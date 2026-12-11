@@ -156,6 +156,58 @@ const request = (record, extra = {}) => ({
   ...extra,
 });
 
+test("Goal coordinator and legacy Resume get owned trees from the shared Git cwd", async () =>
+  fixture(async ({ repo }) => {
+    const sourceBranch = (await git(["branch", "--show-current"], repo)).trim();
+    const source = makeChild(140, repo);
+    await provision([source], "coordinator-owner");
+    const sourceInfo = source.spec.worktreeInfo;
+    assert.ok(sourceInfo);
+
+    // A current Goal can start from the main checkout and receives a new owned integration tree.
+    const coordinator = makeChild(141, repo, {});
+    await provision([coordinator], "coordinator-owner");
+    const first = (await ownedWorktrees("coordinator-owner")).find(
+      (record) => record.taskId === coordinator.taskId,
+    );
+    assert.ok(first);
+    assert.equal(first.repo, repo);
+    assert.notEqual(first.path, repo);
+    assert.notEqual(coordinator.spec.worktreeInfo.borrowed, true);
+
+    // An owned/registered checkout still gets a new tree rather than borrowing a parent tree.
+    const nestedCoordinator = makeChild(143, sourceInfo.path, {});
+    await provision([nestedCoordinator], "coordinator-owner");
+    const nested = (await ownedWorktrees("coordinator-owner")).find(
+      (record) => record.taskId === nestedCoordinator.taskId,
+    );
+    assert.ok(nested);
+    assert.notEqual(nested.path, sourceInfo.path);
+    assert.notEqual(nestedCoordinator.spec.worktreeInfo.borrowed, true);
+
+    // A legacy Goal attempt has only the shared cwd/session. The fresh-resume provisioning path
+    // must create a new owned integration tree rather than borrowing that cwd.
+    const legacyResume = makeChild(142, repo, {});
+    await provision([legacyResume], "coordinator-owner", false);
+    const resumed = (await ownedWorktrees("coordinator-owner")).find(
+      (record) => record.taskId === legacyResume.taskId,
+    );
+    assert.ok(resumed);
+    assert.equal(resumed.repo, repo);
+    assert.notEqual(resumed.path, repo);
+    assert.notEqual(legacyResume.spec.worktreeInfo.borrowed, true);
+    assert.equal((await git(["branch", "--show-current"], repo)).trim(), sourceBranch);
+    assert.equal(
+      await git(["status", "--porcelain"], repo),
+      "",
+      "coordinator work must leave its source checkout unchanged",
+    );
+    await releaseWorktree("coordinator-owner", legacyResume.taskId, legacyResume.childId);
+    await releaseWorktree("coordinator-owner", nestedCoordinator.taskId, nestedCoordinator.childId);
+    await releaseWorktree("coordinator-owner", coordinator.taskId, coordinator.childId);
+    await releaseWorktree("coordinator-owner", source.taskId, source.childId);
+  }));
+
 test(
   "trusted spawning-parent profile policy is independent of child selection, names, " +
     "environment and Goals",

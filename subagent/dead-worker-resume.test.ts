@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { existsSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TuiNativeManager } from "./tui-native.ts";
+import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
+import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
+import { ownedWorktrees, worktreeGit } from "../shared/subagent-worktrees.ts";
+import { isDelegatedGoalLaunchFailure } from "../shared/delegated-goal-errors.ts";
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -45,6 +50,471 @@ async function waitUntil(what: string, predicate: () => boolean | Promise<boolea
     await pause(20);
   }
 }
+
+test("Goal coordinator preflight rejects tmux, concurrency and dirty-checkout issues", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-goal-launch-preflight-"));
+  const repo = join(root, "repo");
+  await mkdir(repo);
+  gitRepository(repo);
+  const restore = withEnvironment({
+    PI_TUI_WORKER_LAUNCHER: "/nix/store/fixture/bin/pi",
+    PI_TUI_WORKER_LAUNCH_MODE: "none",
+  });
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    1,
+  );
+  manager.activate("parent");
+  try {
+    manager.tmux.resolveCaller = async () => {
+      throw new Error("tmux unavailable");
+    };
+    await assert.rejects(manager.preflightGoalLaunch("parent", repo), /tmux unavailable/);
+
+    manager.tmux.resolveCaller = async () => ({
+      socketPath: join(root, "tmux.sock"),
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "a".repeat(64),
+    });
+    manager.groupLimit = 0;
+    await assert.rejects(manager.preflightGoalLaunch("parent", repo), /concurrency limit/);
+    manager.groupLimit = 1;
+    await writeFile(join(repo, "uncommitted"), "change");
+    await assert.rejects(manager.preflightGoalLaunch("parent", repo), /checkout is dirty/);
+  } finally {
+    await manager.shutdown(false);
+    restore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("live legacy Goal Resume leaves the shared cwd before opening an owned worktree", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-goal-legacy-resume-worktree-"));
+  const restore = withEnvironment({
+    HOME: join(root, "home"),
+    PI_CODING_AGENT_DIR: join(root, "agent"),
+    PI_DELEGATED_GOALS_STATE_ROOT: join(root, "goals"),
+    PI_TUI_WORKER_LAUNCHER: "/nix/store/fixture/bin/pi",
+    PI_TUI_WORKER_LAUNCH_MODE: "none",
+  });
+  for (const name of ["home", "agent", "goals", "repo"]) await mkdir(join(root, name));
+  const repo = join(root, "repo");
+  gitRepository(repo);
+  const owner = "legacy-goal-parent";
+  const entryId = "77777777-7777-4777-8777-777777777777";
+  const secondEntryId = "88888888-8888-4888-8888-888888888888";
+  const assignmentFor = (id: string) => ({
+    entryId: id,
+    policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+    goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+  });
+  const assignment = assignmentFor(entryId);
+  const placement = {
+    socketPath: join(root, "tmux.sock"),
+    serverEpoch: "1:2",
+    sessionId: "$1",
+    windowId: "@1",
+    paneId: "%1",
+    ownershipNonce: "b".repeat(64),
+  };
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const dead = new Set<string>();
+  const launches: any[] = [];
+  let exits = 0;
+  manager.activate(owner);
+  manager.tmux.resolveCaller = async () => placement;
+  manager.tmux.waitReady = async () => {};
+  manager.tmux.inspect = async (manifest: any) => ({
+    dead: dead.has(manifest.childId),
+    panePid: process.pid,
+    placement,
+  });
+  manager.tmux.launch = async (input: any) => {
+    if (launches.length === 1)
+      assert.equal(exits, 1, "legacy process must stop before successor launch");
+    launches.push(input);
+    const store = new TuiWorkerStore(input.directory, true);
+    const sessionFile = join(input.directory, "session.jsonl");
+    writeFileSync(
+      sessionFile,
+      JSON.stringify({ type: "session", id: `legacy-${input.attempt}` }) + "\n",
+      { mode: 0o600 },
+    );
+    const manifest: any = {
+      protocol: 1,
+      ownerSessionId: input.ownerSessionId,
+      taskId: input.taskId,
+      runtimeId: `legacy-runtime-${input.attempt}`,
+      groupId: input.groupId,
+      childId: input.childId,
+      attempt: input.attempt,
+      workerEpoch: String(input.attempt).repeat(32),
+      controlToken: String(input.attempt).repeat(64),
+      controlSocket: join(input.directory, "control.sock"),
+      sessionFile,
+      launchMode: "none",
+      presentation: "background",
+      placement,
+      activityCwd: input.activityCwd,
+      cleanupWorktreesOnReap: input.cleanupWorktreesOnReap,
+      automaticWorktrees: input.automaticWorktrees,
+      tools: input.tools,
+      assignedGoal: input.assignedGoal,
+    };
+    store.writeManifest(manifest);
+    return manifest;
+  };
+  manager.verifyGoalStopped = async () => {};
+  manager.startPrompt = async () => {};
+  manager.exitIdleWorker = async (manifest: any) => {
+    exits++;
+    dead.add(manifest.childId);
+  };
+  try {
+    const initial = await manager.launch(
+      {
+        task: "legacy coordinator",
+        background: true,
+        acceptance: ["complete"],
+        tools: assignment.goalTools,
+        worktree: false,
+      },
+      owner,
+      repo,
+      undefined,
+      undefined,
+      undefined,
+      assignment,
+    );
+    await waitUntil("the live legacy coordinator launch", () => launches.length === 1);
+    const priorGroup = manager.groups.get(initial.details.job_id),
+      priorChild = priorGroup.children[0];
+    const prior = {
+      taskId: priorChild.taskId,
+      childId: priorChild.childId,
+      jobId: priorGroup.id,
+      attempt: priorChild.attempt,
+      model: priorChild.spec.model,
+    };
+    const makeEntry = (id: string, child: any) => ({
+      id,
+      revision: 1,
+      text: "legacy Goal",
+      status: "paused",
+      tasks: [],
+      child,
+      tokenBudget: null,
+      tokensUsed: 0,
+      automaticTurns: 0,
+      noProgressTurns: 0,
+      summary: null,
+      waiting: null,
+    });
+    let entries = [makeEntry(entryId, prior)];
+    const saveRegistry = () =>
+      writeFileSync(
+        delegatedGoalStore(owner).path,
+        JSON.stringify({
+          sessionId: owner,
+          registry: { version: 1, revision: entries.length, entries },
+        }),
+        { mode: 0o600 },
+      );
+    saveRegistry();
+
+    const resumed = await manager.launchGoal(
+      owner,
+      repo,
+      {
+        task: "legacy Goal",
+        acceptance: ["complete"],
+        model: priorChild.spec.model,
+        tools: assignment.goalTools,
+        automaticWorktrees: true,
+      },
+      assignment,
+      prior,
+      join(launches[0].directory, "session.jsonl"),
+      true,
+    );
+    const resumedGroup = manager.groups.get(resumed.jobId),
+      resumedChild = resumedGroup.children[0];
+    assert.equal(exits, 1, "the live legacy coordinator exits before a second writer starts");
+    assert.equal(launches.length, 2);
+    assert.equal(launches[1].resumeSessionFile, join(launches[0].directory, "session.jsonl"));
+    assert.ok(resumedChild.spec.worktreeInfo);
+    assert.notEqual(resumedChild.spec.worktreeInfo.path, repo);
+    assert.notEqual(resumedChild.spec.worktreeInfo.borrowed, true);
+
+    const secondInitial = await manager.launch(
+      {
+        task: "dead legacy coordinator",
+        background: true,
+        acceptance: ["complete"],
+        tools: assignment.goalTools,
+        worktree: false,
+      },
+      owner,
+      repo,
+      undefined,
+      undefined,
+      undefined,
+      assignmentFor(secondEntryId),
+    );
+    const deadGroup = manager.groups.get(secondInitial.details.job_id),
+      deadChild = deadGroup.children[0],
+      deadPrior = {
+        taskId: deadChild.taskId,
+        childId: deadChild.childId,
+        jobId: deadGroup.id,
+        attempt: deadChild.attempt,
+        model: deadChild.spec.model,
+      };
+    entries = [...entries, makeEntry(secondEntryId, deadPrior)];
+    saveRegistry();
+    await waitUntil("the second legacy coordinator launch", () => launches.length === 3);
+    dead.add(deadChild.childId);
+    const deadResume = await manager.launchGoal(
+      owner,
+      repo,
+      {
+        task: "dead legacy coordinator",
+        acceptance: ["complete"],
+        model: deadChild.spec.model,
+        tools: assignment.goalTools,
+        automaticWorktrees: true,
+      },
+      assignmentFor(secondEntryId),
+      deadPrior,
+      join(launches[2].directory, "session.jsonl"),
+      true,
+    );
+    const deadResumeChild = manager.groups.get(deadResume.jobId).children[0];
+    assert.equal(exits, 1, "a dead legacy coordinator needs no extra exit request");
+    assert.equal(launches.length, 4);
+    assert.equal(launches[3].resumeSessionFile, join(launches[2].directory, "session.jsonl"));
+    assert.ok(deadResumeChild.spec.worktreeInfo);
+    assert.notEqual(deadResumeChild.spec.worktreeInfo.path, repo);
+    assert.notEqual(deadResumeChild.spec.worktreeInfo.borrowed, true);
+    assert.equal((await worktreeGit(["branch", "--show-current"], repo)).trim(), "main");
+  } finally {
+    await manager.shutdown(false);
+    restore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a recorded Goal worktree creation keeps tmux failure behind the launch fence", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-goal-worktree-effect-boundary-"));
+  const restore = withEnvironment({
+    HOME: join(root, "home"),
+    PI_CODING_AGENT_DIR: join(root, "agent"),
+    PI_TUI_WORKER_LAUNCHER: "/nix/store/fixture/bin/pi",
+    PI_TUI_WORKER_LAUNCH_MODE: "none",
+  });
+  for (const name of ["home", "agent", "repo"]) await mkdir(join(root, name));
+  const repo = join(root, "repo");
+  gitRepository(repo);
+  const owner = "goal-worktree-effect-parent";
+  const placement = {
+    socketPath: join(root, "tmux.sock"),
+    serverEpoch: "1:2",
+    sessionId: "$1",
+    windowId: "@1",
+    paneId: "%1",
+    ownershipNonce: "c".repeat(64),
+  };
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  manager.activate(owner);
+  manager.tmux.resolveCaller = async () => placement;
+  manager.tmux.waitReady = async () => {};
+  manager.tmux.inspect = async () => ({ dead: true, panePid: 1, placement });
+  let worktreeExistedBeforeTmuxFailure = false;
+  manager.tmux.launch = async (input: any) => {
+    worktreeExistedBeforeTmuxFailure = (await ownedWorktrees(owner)).some(
+      (record) => record.taskId === input.taskId && existsSync(record.path),
+    );
+    throw new Error("injected tmux launch failure after worktree provisioning");
+  };
+  try {
+    await assert.rejects(
+      manager.launchGoal(
+        owner,
+        repo,
+        { task: "effect boundary", model: "fixture", tools: [] },
+        {
+          entryId: "99999999-9999-4999-8999-999999999999",
+          policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+          goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+        },
+        undefined,
+        undefined,
+        true,
+      ),
+      isDelegatedGoalLaunchFailure,
+    );
+    assert.equal(worktreeExistedBeforeTmuxFailure, true);
+    const record = (await ownedWorktrees(owner))[0];
+    assert.ok(record);
+    assert.ok(existsSync(record.path));
+    assert.equal((await worktreeGit(["branch", "--show-current"], repo)).trim(), "main");
+  } finally {
+    await manager.shutdown(false);
+    restore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+for (const failureStage of ["store", "save"] as const)
+  for (const goalLaunch of [false, true])
+    test(`${goalLaunch ? "Goal" : "ordinary"} ${failureStage} failure retains state`, async () => {
+      const root = await mkdtemp(join(tmpdir(), "pi-launch-store-effect-"));
+      const restore = withEnvironment({
+        HOME: join(root, "home"),
+        PI_CODING_AGENT_DIR: join(root, "agent"),
+        PI_DELEGATED_GOALS_STATE_ROOT: join(root, "goals"),
+        PI_TUI_WORKER_LAUNCHER: "/nix/store/fixture/bin/pi",
+        PI_TUI_WORKER_LAUNCH_MODE: "none",
+      });
+      for (const name of ["home", "agent", "goals", "repo"]) await mkdir(join(root, name));
+      const repo = join(root, "repo");
+      gitRepository(repo);
+      const owner = `effect-${failureStage}-${goalLaunch}`;
+      const placement = {
+        socketPath: join(root, "tmux.sock"),
+        serverEpoch: "1:2",
+        sessionId: "$1",
+        windowId: "@1",
+        paneId: "%1",
+        ownershipNonce: "d".repeat(64),
+      };
+      const manager: any = new TuiNativeManager(
+        root,
+        () => "native",
+        () => true,
+        16,
+      );
+      const saveManagerState = manager.save.bind(manager);
+      let tmuxLaunches = 0;
+      manager.activate(owner);
+      manager.tmux.resolveCaller = async () => placement;
+      manager.tmux.launch = async () => {
+        tmuxLaunches++;
+        throw new Error("tmux must not launch after store preparation fails");
+      };
+      if (failureStage === "store")
+        manager.initializeWorkerStore = () => {
+          throw new Error("injected worker store failure");
+        };
+      else
+        manager.save = () => {
+          throw new Error("injected group save failure");
+        };
+      const goalTools = ["goal_complete", "goal_blocked", "goal_wait", "update_progress"];
+      try {
+        if (!goalLaunch) {
+          await assert.rejects(
+            manager.launch(
+              {
+                task: "ordinary effect boundary",
+                background: true,
+                acceptance: ["complete"],
+                tools: ["read"],
+                worktree: {},
+              },
+              owner,
+              repo,
+            ),
+            new RegExp(failureStage === "store" ? "worker store failure" : "group save failure"),
+          );
+        } else {
+          const store = delegatedGoalStore(owner);
+          const executor: any = {
+            async preflight() {
+              await manager.preflightGoalLaunch(owner, repo);
+            },
+            async start(entry: any) {
+              const gitCheckout = await manager.preflightGoalLaunch(owner, repo);
+              return await manager.launchGoal(
+                owner,
+                repo,
+                {
+                  task: entry.text,
+                  acceptance: ["complete"],
+                  model: "fixture",
+                  tools: goalTools,
+                  automaticWorktrees: true,
+                },
+                {
+                  entryId: entry.id,
+                  policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+                  goalTools,
+                },
+                undefined,
+                undefined,
+                gitCheckout,
+              );
+            },
+            async resume() {
+              throw new Error("unexpected Resume");
+            },
+            async pause() {},
+          };
+          const registry = new DelegatedGoalRegistry(
+            owner,
+            executor,
+            (state) => store.save(state),
+            store.load(),
+            { initial: store.loadIntent(), save: (intents) => store.saveIntent(intents) },
+          );
+          await registry.mutate(owner, {
+            action: "goals.create",
+            requestId: "create",
+            expectedGoalId: null,
+            objective: "Keep a post-effect failure fenced",
+          });
+          const entry = registry.snapshot().entries[0];
+          await assert.rejects(
+            registry.mutate(owner, {
+              action: "goals.start",
+              requestId: "start",
+              expectedGoalId: entry.id,
+              expectedEntryRevision: entry.revision,
+            }),
+            /injected .* failure/,
+          );
+          assert.notEqual(registry.blockedReason(entry.id), null);
+          assert.equal(store.loadIntent().length, 1);
+        }
+        assert.equal(tmuxLaunches, 0);
+        assert.equal(manager.groups.size, 0, "failed setup removes its in-memory group");
+        const [record] = await ownedWorktrees(owner);
+        assert.ok(record, "the already-created worktree remains registered for cleanup");
+        assert.equal(record.released, true, "failed setup releases the worktree attachment");
+        assert.ok(existsSync(record.path));
+        assert.equal((await worktreeGit(["branch", "--show-current"], repo)).trim(), "main");
+      } finally {
+        manager.save = saveManagerState;
+        await manager.shutdown(false);
+        restore();
+        await rm(root, { recursive: true, force: true });
+      }
+    });
 
 test("resume of a worker whose process died passes the worktree activity check", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-dead-worker-resume-"));

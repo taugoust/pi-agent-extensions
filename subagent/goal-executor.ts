@@ -73,6 +73,7 @@ export function createDelegatedGoalExecutor(options: {
     entry: Readonly<DelegatedGoalEntry>,
     previous?: DelegatedGoalChild,
   ): Promise<GoalChildHandle>;
+  preflight?(entry: Readonly<DelegatedGoalEntry>, previous?: DelegatedGoalChild): Promise<void>;
   recover?(entry: Readonly<DelegatedGoalEntry>): Promise<GoalChildHandle | null>;
   verifyStopped?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
   verifyLaunchAbsent?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
@@ -91,6 +92,13 @@ export function createDelegatedGoalExecutor(options: {
     }
   >();
   const restorationFailures = new Map<string, string>();
+  const completedPreflights = new Set<string>();
+  const preflightKey = (
+    entry: Readonly<DelegatedGoalEntry>,
+    action: "goals.start" | "goals.resume",
+  ) =>
+    `${entry.id}:${action}:${entry.child?.taskId ?? "new"}:${entry.child?.childId ?? ""}:` +
+    `${entry.child?.attempt ?? 0}`;
   let lane: Promise<unknown> = Promise.resolve();
   const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
     const result = lane.then(fn);
@@ -173,6 +181,8 @@ export function createDelegatedGoalExecutor(options: {
     resume: boolean,
   ): Promise<DelegatedGoalChild> {
     const unavailable = restorationFailures.get(entry.id) ?? options.executionUnavailableReason?.();
+    if (options.executionAvailable?.(structuredClone(entry)) === false)
+      throw new Error(unavailable ?? "Dedicated goal execution is unavailable");
     if (unavailable) throw new Error(unavailable);
     if (resume) await recover(entry);
     const previous = resume && bindings.has(entry.id) ? binding(entry) : undefined;
@@ -181,6 +191,19 @@ export function createDelegatedGoalExecutor(options: {
     if (resume && !previous) await verifyStopped(entry);
     if (!resume && (entry.child || bindings.has(entry.id)))
       throw new Error("Goal already has a child");
+    const action = resume ? "goals.resume" : "goals.start";
+    const launchKey = preflightKey(entry, action);
+    if (options.preflight && !completedPreflights.has(launchKey)) {
+      try {
+        await options.preflight(
+          structuredClone(entry),
+          resume ? structuredClone(entry.child!) : undefined,
+        );
+      } catch (error) {
+        throw new DelegatedGoalNoEffectError(errorText(error));
+      }
+    }
+    completedPreflights.delete(launchKey);
     let handle: GoalChildHandle;
     try {
       handle = await options.launch(
@@ -414,6 +437,24 @@ export function createDelegatedGoalExecutor(options: {
         binding(entry);
         b.last = structuredClone(observed);
         return structuredClone(observed);
+      }),
+    preflight: (entry: Readonly<DelegatedGoalEntry>, action: "goals.start" | "goals.resume") =>
+      serialize(async () => {
+        const preflightEntry = structuredClone(entry);
+        const unavailable = options.executionUnavailableReason?.(preflightEntry);
+        if (options.executionAvailable?.(preflightEntry) === false)
+          throw new Error(unavailable ?? "Dedicated goal execution is unavailable");
+        if (unavailable) throw new Error(unavailable);
+        const previous = action === "goals.resume" ? structuredClone(entry.child!) : undefined;
+        if (action === "goals.resume") {
+          await recover(entry);
+          const bound = bindings.has(entry.id) ? binding(entry) : undefined;
+          if (!previous || (bound && !bound.stopped))
+            throw new Error("Previous dedicated goal execution is not stopped");
+          if (!bound) await verifyStopped(entry);
+        }
+        await options.preflight?.(structuredClone(entry), previous);
+        completedPreflights.add(preflightKey(entry, action));
       }),
     start: (entry: Readonly<DelegatedGoalEntry>) => serialize(() => launch(entry, false)),
     resume: (entry: Readonly<DelegatedGoalEntry>) => serialize(() => launch(entry, true)),

@@ -48,6 +48,30 @@
     "why": "A Start that never started its coordinator blocks the Goal for good."
   },
   {
+    "id": "goal-parent-interrupt-pauses-goal",
+    "file": "shared/goal-restore-policy.ts",
+    "find": "return event.parentInterrupt ?",
+    "replace": "return false ?",
+    "adapters": ["goals"],
+    "why": "Parent interrupt must not pause the Goal."
+  },
+  {
+    "id": "preflight-runs-after-launch-intent",
+    "file": "workflows/delegated-goals.ts",
+    "find": "await this.executor.preflight?.(copy(entry), r.action);",
+    "replace": "",
+    "adapters": ["goals"],
+    "why": "Coordinator role, model, and ownership checks must finish before intent is written."
+  },
+  {
+    "id": "goal-coordinator-borrows-shared-checkout",
+    "file": "shared/subagent-worktrees.ts",
+    "find": "if (option === true) {",
+    "replace": "if (option === true || typeof option === \"object\") {",
+    "adapters": ["worktrees"],
+    "why": "Coordinator integration must not borrow a shared checkout."
+  },
+  {
     "id": "launch-intent-not-journaled",
     "file": "workflows/delegated-goals.ts",
     "find": "this.journal.save(copy(prepared.state.intents.map((item) => item.intent)));",

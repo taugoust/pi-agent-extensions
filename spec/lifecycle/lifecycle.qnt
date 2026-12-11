@@ -206,7 +206,16 @@ module lifecycle {
     }
   }
 
-  action goalFocus = any { coordinatorLaunch, prepareMove, coordinatorMove, goalRunMove }
+  action preflightStart = move("goalPreflightStart", canPreflightStart(s), doPreflightStart(s))
+  action preflightNoEffect = move("preflightNoEffect", canNoEffect(s), doNoEffect(s))
+  action goalFocus = any {
+    coordinatorLaunch,
+    prepareMove,
+    coordinatorMove,
+    goalRunMove,
+    preflightStart,
+    preflightNoEffect,
+  }
   action goalFocusCrash = any { parentCrash, parentRestart, goalFocus }
 
   // The attempts adapter replays one real worker per step, so its traces must be short and

@@ -26,16 +26,23 @@ need a decision from your parent or user, ask with request_guidance and wait for
 ask with notify_parent, because the parent can't send a structured answer to a notice. Then wait for
 reviewers or CI; PR events wake you. If a PR is closed without merging, report the goal blocked.
 
-Each worker runs in its own worktree, not in the goal's checkout. Write its task and acceptance
-criteria for that worktree, then review its result and bring the accepted changes into the goal's
-checkout yourself.
+Each worker runs in its own worktree. Write its task and acceptance criteria for that worktree, then
+review its result. For a Git-backed Goal, integrate accepted changes only in the harness-created
+integration checkout returned for the Goal coordinator. This applies even when the Goal repository
+is the current working directory. For a non-Git Goal, use the assigned working directory without
+inventing Git operations.
 
-When the goal's repository is not your current directory, launch the implementing worker with `cwd`
-set to that repository and an explicit `worktree` object, for example
+Never change branches, create branches, or integrate changes in a checkout you did not create and
+that the harness did not explicitly return as your owned worktree. The user's current checkout and
+other workers' checkouts are references only. If integration checkout provisioning is unavailable
+for a Git-backed Goal, stop and report the blocker instead of falling back to another checkout.
+
+When the Goal's repository is not your current directory, launch implementing workers with `cwd` set
+to that repository and an explicit `worktree` object, for example
 `worktree: { base: "origin/main", branch: "feat/short-description" }`. Choose the actual repository
 and intended base and branch. Use the checkout path returned by the worker launch as the location
-for that repository's work. If you have no goal checkout, collect other accepted worker changes in
-this returned integration checkout. Continue to respect harness ownership. Do not treat the path or
+for that repository's work. If you have no Goal checkout, collect other accepted worker changes in
+your returned integration checkout. Continue to respect harness ownership. Do not treat any path or
 branch as yours to clean up, transfer, or publish beyond your assignment. Do not invent a repository
 field for the Goal.
 

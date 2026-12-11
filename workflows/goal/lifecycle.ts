@@ -28,6 +28,7 @@ import {
   truncateNotification,
 } from "./runtime.js";
 import { hasAssistantToolCall } from "./safety.js";
+import { consumeParentInterruptedTurn } from "../../shared/worker-interrupt-context.ts";
 import { DEFAULT_GOAL_SETTINGS, readGoalSettings } from "./settings.js";
 
 const REMOVED_QUEUE_SETTING_WARNING =
@@ -754,11 +755,16 @@ export function registerGoalLifecycle(
     if (!alreadyAwaitingContinuation) runtime.activeGoal = incrementGoal(runtime.activeGoal);
     runtime.recordGoalUsage(runtime.activeGoal, ctx);
 
+    const workerSessionId = sessionIdFor(ctx);
     const stopDecision = lifecycleStep(undefined, {
       type: "restore",
       event: {
         type: "stop-cause",
         stopReason: finalAssistant?.stopReason,
+        parentInterrupt:
+          finalAssistant?.stopReason === "aborted" &&
+          !!workerSessionId &&
+          consumeParentInterruptedTurn(workerSessionId),
         errorMessage: finalAssistant?.errorMessage,
         retryable: finalAssistant ? isRetryableGoalInterruption(finalAssistant) : false,
         usageLimited: finalAssistant ? isUsageLimitedGoalInterruption(finalAssistant) : false,

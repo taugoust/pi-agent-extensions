@@ -40,6 +40,38 @@ module scenarios {
       .then(move("goalCommitLaunch", canCommitLaunch(s), doCommitLaunch(s)))
       .expect(s.goal.status == GoalActive and s.goal.recorded == 1 and coordinatorRunning(s))
 
+  // #611: a parent interrupt aborts only the current coordinator turn and delivers its replacement.
+  run parentInterruptKeepsGoalActiveAndDeliversReplacementTest =
+    goalRunningTest
+      .then(move("parentInterrupt", canParentInterrupt(s), doParentInterrupt(s)))
+      .expect(s.goal.status == GoalActive and coordinatorRunning(s)
+        and att(s, recordedAttempt(s)).runNo == 2 and s.goal.recorded == 1)
+
+  // #615: integration begins in the coordinator's harness-owned Goal tree, never the source
+  // checkout. The coordinator attempt is attached to that isolated tree before its first prompt.
+  run coordinatorUsesOwnedIntegrationTreeTest =
+    goalLaunchingTest
+      .expect(tree(s, "w1").phase == Ready
+        and tree(s, "w1").attached == Set(c1)
+        and tree(s, "w1").branch)
+
+  // A known preflight rejection clears only its intent, so Start can retry in the same epoch.
+  run launchPreflightNoEffectCanRetryTest =
+    init
+      .then(move("goalCreate", canCreate(s), doCreate(s)))
+      .then(move("goalPreflightStart", canPreflightStart(s), doPreflightStart(s)))
+      .then(move("preflightNoEffect", canNoEffect(s), doNoEffect(s)))
+      .expect(s.goal.intent == NoIntent and s.goal.status == GoalPaused)
+      .then(move("goalStart", canStart(s), doWriteIntent(s)))
+      .expect(s.goal.intent == LaunchIntent(1) and not(known(s, ("t1", 1))))
+      .then(move("launch", canLaunch(s, "t1", Root), doLaunch(s, "t1", Root)))
+      .then(move("prepareDone", canPrepareDone(s, "w1"), doPrepareDone(s, "w1")))
+      .then(move("commit", canCommit(s, c1), doCommit(s, c1)))
+      .then(move("releaseGate", canReleaseGate(s, c1), doReleaseGate(s, c1)))
+      .then(move("firstPrompt", canFirstPrompt(s, c1), doFirstPrompt(s, c1)))
+      .then(move("goalCommitLaunch", canCommitLaunch(s), doCommitLaunch(s)))
+      .expect(s.goal.status == GoalActive and s.goal.intent == NoIntent)
+
   // The coordinator commits once and opens a PR from its tree.
   run prOpenTest =
     goalRunningTest
