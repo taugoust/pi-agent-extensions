@@ -291,6 +291,33 @@ const transition = (type, fields = {}, state = initial()) => {
   assert.deepEqual(state, before);
   return result;
 };
+const ownerSettlement = transition(
+  "owner-stopped",
+  { owner: "owner", reason: "dead-owner-reap" },
+  { ...initial(), owner: "owner" },
+);
+assert.equal(ownerSettlement.state.status, "stopped");
+assert.equal(ownerSettlement.state.events.at(-1).kind, "stopped");
+assert.equal(ownerSettlement.state.events.at(-1).reason, "dead-owner-reap");
+assert.equal(ownerSettlement.settled, true);
+assert.ok(
+  transition("owner-stopped", { owner: "other" }, { ...initial(), owner: "owner" }).rejected,
+);
+assert.ok(
+  transition(
+    "owner-stopped",
+    { owner: "owner", reason: "operator-request" },
+    { ...initial(), owner: "owner" },
+  ).rejected,
+);
+assert.equal(
+  transition(
+    "owner-stopped",
+    { owner: "owner", reason: "dead-owner-reap" },
+    { ...initial(), owner: "owner", status: "failed" },
+  ).settled,
+  false,
+);
 const request = { patterns: [{ name: "a", match: "b" }] };
 assert.equal(transition("create-validation", { request }).pollMs, 2000);
 for (const patterns of [

@@ -556,7 +556,20 @@ async function cleanupWatchRunnerRecord(
   }
 }
 
-export async function stopOwnedWatchRunners(
+export async function quiesceOwnedWatchRunners(
+  service: BackgroundJobManager,
+  records: JobRecord[],
+  assertAvailable: () => void | Promise<void> = () => {},
+): Promise<void> {
+  for (const record of records) {
+    await assertAvailable();
+    if (!(await watchMetadataStillMatches(service.store, record.metadata)) || record.result)
+      continue;
+    await cleanupWatchRunnerRecord(service, record, () => service.cancel(record.metadata.id));
+  }
+}
+
+export async function reapOwnedWatchRunners(
   service: BackgroundJobManager,
   records: JobRecord[],
   assertAvailable: () => void | Promise<void> = () => {},
@@ -564,15 +577,17 @@ export async function stopOwnedWatchRunners(
   for (const record of records) {
     await assertAvailable();
     if (!(await watchMetadataStillMatches(service.store, record.metadata))) continue;
-    if (!record.result) {
-      const cancelled = await cleanupWatchRunnerRecord(service, record, () =>
-        service.cancel(record.metadata.id),
-      );
-      if (!cancelled) continue;
-    }
-    await assertAvailable();
     await cleanupWatchRunnerRecord(service, record, () => service.reap(record.metadata.id));
   }
+}
+
+export async function stopOwnedWatchRunners(
+  service: BackgroundJobManager,
+  records: JobRecord[],
+  assertAvailable: () => void | Promise<void> = () => {},
+): Promise<void> {
+  await quiesceOwnedWatchRunners(service, records, assertAvailable);
+  await reapOwnedWatchRunners(service, records, assertAvailable);
 }
 
 /**
@@ -1580,7 +1595,12 @@ export default function backgroundJob(pi: ExtensionAPI) {
             currentControllerToken,
             assertOwned,
           );
-          await stopOwnedWatchRunners(service, owned, assertOwned);
+          await watches.beginOwnerSettlementLocked(assertOwned);
+          await quiesceOwnedWatchRunners(service, owned, assertOwned);
+          await watches.preserveOwnerOutputLocked();
+          await watches.settleOwnerLocked("session-shutdown", assertOwned);
+          await reapOwnedWatchRunners(service, owned, assertOwned);
+          await watches.finishOwnerSettlementLocked(assertOwned);
           return owned.map((record) => record.launch!);
         },
       );

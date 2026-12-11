@@ -2233,21 +2233,18 @@ try {
     readFile(store.path(terminalWatcher.metadata.id, "metadata.json")),
     /ENOENT/,
   );
-  assert.equal(readWatch(shutdownWatchFile).status, "running", "shutdown discarded watch state");
+  assert.equal(readWatch(shutdownWatchFile).status, "stopped");
   assert.equal((await manager.get(otherInfrastructure.metadata.id)).status, "running");
   assert.equal((await manager.get(ordinary.metadata.id)).status, "running");
   for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
-  let recoveredServiceId = shutdownServiceId;
-  await waitFor(async () => {
-    recoveredServiceId = (
-      await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")
-    ).trim();
-    return recoveredServiceId !== shutdownServiceId;
-  }, "reload did not recover the retained watch");
-  assert.equal((await manager.get(recoveredServiceId)).status, "running");
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(
+    (await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")).trim(),
+    shutdownServiceId,
+    "a stopped watch does not restart its removed runner",
+  );
   for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
-  await assert.rejects(readFile(store.path(recoveredServiceId, "metadata.json")), /ENOENT/);
-  assert.equal(readWatch(shutdownWatchFile).status, "running");
+  assert.equal(readWatch(shutdownWatchFile).status, "stopped");
   assert.equal(
     (await manager.backend.paneState(ordinary.metadata.id, ordinaryLaunch)).exists,
     true,
@@ -2350,11 +2347,17 @@ try {
   // Shutdown must not wait on the global launch lock or kill an idle server another
   // legacy launcher may still be using.
   for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
-  let lockedServiceId = recoveredServiceId;
+  await call({
+    action: "watch",
+    log_path: shutdownLog,
+    patterns: [{ name: "stage", match: "stage" }],
+    poll_ms: 250,
+  });
+  let lockedServiceId = shutdownServiceId;
   await waitFor(async () => {
     lockedServiceId = (await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")).trim();
-    return lockedServiceId !== recoveredServiceId;
-  }, "session resume did not recover the watch for the state-lock test");
+    return lockedServiceId !== shutdownServiceId;
+  }, "session resume did not start a watch runner for the state-lock test");
   const lockedService = await manager.get(lockedServiceId);
   const privateSocket = join(runtimeRoot, "tmux.sock");
   const protectedPane = execFileSync(

@@ -113,6 +113,14 @@
     "why": "Two Pis send the same job completion before either records its delivery."
   },
   {
+    "id": "orphan-watch-owner-reap",
+    "file": "background-job/watch-machine.mjs",
+    "find": "w.status = \"stopped\";\n    emit(\"stopped\", { reason: event.reason });",
+    "replace": "w.status = \"running\";\n    emit(\"stopped\", { reason: event.reason });",
+    "adapters": ["jobs"],
+    "why": "A dead owner's watch remains running after its runner is removed."
+  },
+  {
     "id": "watch-misses-last-byte",
     "file": "background-job/watch-machine.mjs",
     "find": "Math.max(0, event.end - w.offset)",

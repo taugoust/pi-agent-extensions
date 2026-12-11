@@ -4,7 +4,7 @@
  * events: Array<object>, droppedThrough: number, patterns: Array<object>}} State
  * @typedef {'poll' | 'emit' | 'identity' | 'bind-identity' | 'rotate' | 'truncate' |
  * 'lease-refused' | 'denied' | 'terminal' | 'chunk' | 'read-success' | 'read-error' |
- * 'ack' | 'events' | 'stop-request' | 'runner-recovery' | 'retention-interest' |
+ * 'ack' | 'events' | 'stop-request' | 'owner-stopped' | 'runner-recovery' | 'retention-interest' |
  * 'retention-sweep' | 'lease-request' | 'lease-result' | 'create-validation' |
  * 'job-admission' | 'native-admission' | 'initial-source' | 'create-record' | 'startup-failed' |
  * 'recover-needed' | 'service-admission' | 'owner' | 'create-admission' | 'grant-view' |
@@ -332,6 +332,14 @@ export function step(state, event) {
     };
   } else if (event.type === "stop-request") {
     return { state: w, status: "stopping" };
+  } else if (event.type === "owner-stopped") {
+    if (w.owner !== event.owner) return { rejected: "Watch owner evidence does not match" };
+    if (!["session-shutdown", "dead-owner-reap"].includes(event.reason))
+      return { rejected: "Invalid watch owner settlement reason" };
+    if (w.status !== "running") return { state: w, settled: false };
+    w.status = "stopped";
+    emit("stopped", { reason: event.reason });
+    return { state: w, settled: true };
   } else {
     if (w.status !== "running") return { rejected: "Watch is not running" };
     switch (event.type) {
