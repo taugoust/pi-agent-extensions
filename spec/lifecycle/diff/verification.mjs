@@ -66,12 +66,16 @@ export async function replay() {
   const result = spawnSync(
     process.execPath,
     ["--experimental-transform-types", "--input-type=module", "-e", source],
-    { cwd: process.cwd(), encoding: "utf8" },
+    {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      timeout: 30_000,
+      maxBuffer: 256 * 1024,
+    },
   );
-  if (result.status !== 0) {
-    mismatches.push(
-      rule("verification-force-reap-adapter", result.stderr || `exit ${result.status}`),
-    );
+  if (result.error || result.status !== 0) {
+    const detail = result.error?.message || result.stderr || `exit ${result.status}`;
+    mismatches.push(rule("verification-force-reap-adapter", detail));
   } else {
     const policy = JSON.parse(result.stdout);
     if (!policy.forcedAccepted || !policy.forcedActions.includes("cleanup"))
