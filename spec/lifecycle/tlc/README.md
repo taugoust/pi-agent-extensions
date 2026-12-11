@@ -224,11 +224,11 @@ tests and the separate #622 work cover different layers.
 
 ## Bounded fail-closed runner
 
-Regular retains a 360-second total deadline, a 120-second compiler cap and a 30-second cap for each
+Regular retains a 420-second total deadline, a 120-second compiler cap and a 30-second cap for each
 native or Java check. The aggregate unit-test process has 60 seconds because it includes several
 Quint processes and product probes. Individual Quint test processes retain 30 seconds. Nix wraps
-regular with 390 seconds and a final 10-second kill margin. The aggregate-test allowance does not
-extend the overall six-minute regular deadline.
+regular with 450 seconds and a final 10-second kill margin. The aggregate-test allowance does not
+extend the overall seven-minute regular deadline.
 
 Configuration 5 exceeded 30 seconds in both engines, including a full-state PrintT prototype. No
 incomplete graph was accepted. Deep therefore runs its six main/reference graph/watch/RPC pairs with

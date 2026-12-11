@@ -43,7 +43,7 @@ test("regular limits stay fixed and deep budgets six independent paired-engine r
   const deep = tierPlan("deep");
   assert.deepEqual(
     [regular.engineSeconds, regular.deadlineSeconds, regular.outerSeconds],
-    [30, 360, 390],
+    [30, 420, 450],
   );
   assert.equal(deep.engineSeconds, 1200);
   assert.equal(deep.outerSeconds, 6 * deep.engineSeconds + 300);

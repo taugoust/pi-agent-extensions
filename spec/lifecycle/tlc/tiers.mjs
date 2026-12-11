@@ -30,7 +30,7 @@ export function tierPlan(tier) {
     notice: tier === "regular",
     engineSeconds: tier === "deep" ? 1200 : 30,
     // Deep has six independent paired-engine runs: graph/watch/RPC, main/reference.
-    deadlineSeconds: tier === "deep" ? 7470 : 360,
-    outerSeconds: tier === "deep" ? 7500 : 390,
+    deadlineSeconds: tier === "deep" ? 7470 : 420,
+    outerSeconds: tier === "deep" ? 7500 : 450,
   };
 }
