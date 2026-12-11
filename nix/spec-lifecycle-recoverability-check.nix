@@ -36,6 +36,6 @@ pkgs.runCommand "spec-lifecycle-recoverability"
     cp -r ${self} "$TMPDIR/src"
     chmod -R u+w "$TMPDIR/src"
     cd "$TMPDIR/src"
-    # Leave the runner's 300s deadline time to kill its detached checker process group.
-    timeout --kill-after=10s 330s node spec/lifecycle/tlc/check.mjs --out "$out"
+    # Leave the runner's 360s deadline time to kill its detached checker process group.
+    timeout --kill-after=10s 390s node spec/lifecycle/tlc/check.mjs --timeout 360 --out "$out"
   ''

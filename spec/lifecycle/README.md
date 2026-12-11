@@ -22,7 +22,7 @@ is who owns what, which moves are allowed, and what must always be true.
 | `jobs.qnt`             | Background jobs, watches and their notifications                                                    |
 | `jobCleanupGuards.qnt` | Positive-death guards for worker-owned job cleanup                                                  |
 | `recovery.qnt`         | A bounded recovery strategy and the strict clean predicate                                          |
-| `userControls.qnt`     | Enforced user stop and audited release of retained work                                             |
+| `userControls.qnt`     | Reference-only forced stop and audited release of retained work                                     |
 | `tlc/`                 | Generated TLA+, exhaustive finite user recovery, temporal checks and checker tests                  |
 | `lifecycle.qnt`        | The state variable, every move, the safety rules and the witnesses                                  |
 | `scenarios.qnt`        | Step-by-step stories, including one for each bug found while writing the model                      |
@@ -113,14 +113,15 @@ left can be reaped.
 
 ## Worktrees
 
-| Phase     | Meaning                                                |
-| --------- | ------------------------------------------------------ |
-| NoTree    | Nothing exists                                         |
-| Preparing | `git worktree add` is running under the record lock    |
-| Ready     | The checkout exists                                    |
-| Removing  | `git worktree remove` is running under the record lock |
-| Removed   | The checkout is gone. The branch may stay              |
-| Forgotten | The registry record is deleted                         |
+| Phase     | Meaning                                                            |
+| --------- | ------------------------------------------------------------------ |
+| NoTree    | Nothing exists                                                     |
+| Preparing | `git worktree add` is running under the record lock                |
+| Ready     | The checkout exists                                                |
+| Removing  | `git worktree remove` is running under the record lock             |
+| Removed   | The checkout is gone. The branch may stay                          |
+| Forgotten | The registry record is deleted                                     |
+| Retained  | Files or branch kept for the user, ownership released and reported |
 
 - A lock names the epoch that took it. A later epoch may take over a stale lock.
 - Preparation finishes only for an attempt that still waits for it. Otherwise it rolls back.
@@ -138,7 +139,8 @@ left can be reaped.
 - A completion reaches the owner exactly once. The flag lives with the job, not with one session
   branch.
 - A watch completes only after its job ended and every line was scanned. Reaping a job drains and
-  completes its watch.
+  completes its watch in this reference abstraction. The exhaustive protocol envelope separately
+  models explicit watch stopping, which does not imply unread log data was consumed.
 
 ## Requests
 
@@ -191,12 +193,13 @@ separately.
 | `watchesDrained`         | A finished watch read the whole log                                |
 
 **Recovery.** [`tlc/`](tlc/README.md) checks **AG EF_user strictClean** on exhaustive finite
-scenario slices. It reverse-traverses only user edges in the complete graph, not random bounded
-recovery traces. Clean excludes stopped Goal-held coordinators, intents, locks, unreaped jobs and
-owned tree leftovers. Dirty or unmerged retained work is released to the user and reported, not
-deleted. Independent `tlx -tlc` and Java TLC graphs and temporal verdicts must agree. Known main
-failures are listed exactly, while a separately labelled reference proposal must pass. The slices,
-fairness, plants and limits are documented there.
+scenario slices, not random bounded recovery traces. Recovery uses user commands and fair completion
+of their initiated protocols, assuming responsive workers and watch runners stay responsive during
+recovery. It does not assume fair user actions or spontaneous settlement. Clean excludes stopped
+Goal-held coordinators, intents, locks, unreaped jobs and owned tree leftovers. Dirty or unmerged
+retained work is released to the user and reported, not deleted. Independent `tlx -tlc` and Java TLC
+graphs and temporal verdicts must agree. Known main failures are listed exactly, while a separately
+labelled reference proposal must pass. The slices, fairness, plants and limits are documented there.
 
 The Quint `recoverable` check remains a bounded strategy diagnostic only. It no longer silently
 restarts a live parent to hide a same-epoch unallocated intent. Its known failure is not a proof
