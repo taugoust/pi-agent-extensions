@@ -171,7 +171,11 @@ test("registry pruning needs reaped proof for every shared worktree user", async
     const borrower = group(root, 2, { child: { reaped: false } });
     const path = join(root, "removed-checkout");
     const other = group(root, 3, { child: { reaped: false, spec: { cwd: path } } });
-    manager.save(creator);
+    const seed = (record: unknown) => {
+      persist(root, record);
+      manager.refreshGroupIndex();
+    };
+    seed(creator);
     allowOwnerObservation(manager);
     await saveOwnedWorktree({
       version: 1,
@@ -199,14 +203,14 @@ test("registry pruning needs reaped proof for every shared worktree user", async
       ],
     });
     assert.equal(await manager.hasWorktreeRegistryDependency(creator), true);
-    manager.save(borrower);
+    seed(borrower);
     assert.equal(await manager.hasWorktreeRegistryDependency(creator), true);
     borrower.children[0].reaped = true;
-    manager.save(borrower);
-    manager.save(other);
+    seed(borrower);
+    seed(other);
     assert.equal(await manager.hasWorktreeRegistryDependency(creator), true);
     other.children[0].reaped = true;
-    manager.save(other);
+    seed(other);
     assert.equal(await manager.hasWorktreeRegistryDependency(creator), false);
     assert.deepEqual(await ownedWorktrees(), []);
   } finally {
