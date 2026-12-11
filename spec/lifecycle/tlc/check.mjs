@@ -123,8 +123,8 @@ GraphView == [clean |-> strictClean, controls |-> controls, coverage |-> coverag
               responseRank |-> responseRank, continuation |-> continuation,
               seedTrace |-> ToString(seedTrace),
               trapClass |-> IF unresponsiveDescendant THEN "owner-and-descendant-hung"
-                ELSE IF hungLive THEN "hung-live-worker"
                 ELSE IF pendingDescendant THEN "pending-descendant-control"
+                ELSE IF hungLive THEN "hung-live-worker"
                 ELSE IF terminalGoalOrphan THEN "terminal-goal-orphan-watch"
                 ELSE IF hungWatchLive THEN "unclassified-watch-trap"
                 ELSE IF s.up /\ s.epoch = 1 /\ s.goal.status = GoalPaused

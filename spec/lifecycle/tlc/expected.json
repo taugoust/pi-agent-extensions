@@ -6,27 +6,9 @@
     "trace": ["init", "create", "startIntent"]
   },
   {
-    "class": "hung-live-worker",
-    "issue": 305,
-    "cause": "A hung coordinator with a pending child cannot finish cleanup after direct stop.",
-    "trace": [
-      "init",
-      "create",
-      "startIntent",
-      "launch",
-      "prepare",
-      "commit",
-      "releaseGate",
-      "firstPrompt",
-      "commitGoal",
-      "borrow",
-      "hang"
-    ]
-  },
-  {
     "class": "pending-descendant-control",
     "issue": 626,
-    "cause": "Root controls require a manifest, absent for a Pending child even after owner exit.",
+    "cause": "A Pending child lacks root controls, including after its owner is directly stopped.",
     "trace": [
       "init",
       "create",

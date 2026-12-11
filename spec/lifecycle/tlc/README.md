@@ -135,8 +135,11 @@ merely because its known failures matched.
   The action requires the exact recorded pane PID, process token, boot ID and PID namespace. It does
   not cover tokenless legacy launches. An empty inventory does not prove no historical effects.
   Human-confirmed record abandonment must still preserve work and use guarded cleanup, as recorded
-  on #623. Slice 7 still has a coordinator-with-active-descendant trap after that coordinator hangs.
-  It remains visible in the main graph and is not treated as a direct-worker force-stop failure.
+  on #623. A transition witness also stops a hung coordinator with a Pending child. Its process is
+  gone and its Goal is paused, but the manifestless child still lacks root cleanup controls. This
+  composed residual trap is #626, not a remaining direct-owner #305 failure. It remains visible
+  until the worker-recovery group's pending-descendant fix merges. Both-hung started descendants
+  remain separately classified as #640.
 - #626 covers manifestless pending-descendant root controls, including after owner exit.
 - #628's observed terminal-Goal orphan is fixed in current main behavior. Owner session shutdown
   consumes daemon cancellation evidence, settles the watch and cleans the runner before Goal exit
@@ -179,7 +182,6 @@ not plant coverage. Each tier rejects unexpected or stale issue classes independ
 | #618 receipt-resume / receipt                    | yes     | no   |
 | #619 stale-batch-reap / batch                    | yes     | no   |
 | #573 same-content-notifications / notifications  | yes     | no   |
-| #305 hung-live-worker                            | yes     | yes  |
 | #640 owner-and-descendant-hung                   | yes     | no   |
 | force-stop                                       | yes     | no   |
 | #626 pending-descendant-control / pending-cancel | yes     | no   |

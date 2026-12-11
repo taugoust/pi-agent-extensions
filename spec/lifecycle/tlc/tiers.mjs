@@ -15,7 +15,6 @@ export const plants = Object.freeze(
 );
 export const issueCoverage = Object.freeze([
   { issue: 622, class: "unallocated-intent", tiers: ["regular"] },
-  { issue: 305, class: "hung-live-worker", tiers: ["regular", "deep"] },
   { issue: 626, class: "pending-descendant-control", tiers: ["regular"] },
   { issue: 640, class: "owner-and-descendant-hung", tiers: ["regular"] },
   { issue: 618, class: "receipt-resume", tiers: ["regular"] },
