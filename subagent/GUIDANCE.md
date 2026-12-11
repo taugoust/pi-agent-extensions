@@ -10,9 +10,10 @@ Workers have two ways to ask a question:
   place.
 
 `notify_parent` and `subagent operation=prompt` never answer a waiting request. Coordinator progress
-notices wake the parent without creating pending guidance; explicit `notify_parent` calls with
-`requires_guidance=true` and `request_guidance` remain separate. Wait reasons are not interpreted as
-requests. Guidance never grants permissions. Permissions keep their own channel.
+notices do not wake the parent by default. Use `wake_parent=true` only when the parent must act now.
+Explicit `notify_parent` calls with `requires_guidance=true` and `request_guidance` remain separate.
+Wait reasons are not interpreted as requests. Guidance never grants permissions. Permissions keep
+their own channel.
 
 ## Files
 
