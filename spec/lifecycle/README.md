@@ -305,11 +305,12 @@ comparing status and outcome. A fresh report that stays cancelled is still a mis
 difference. The freshness regression tests run with
 `node --test spec/lifecycle/diff/attempts/settlement.test.mjs`.
 
-The differential baseline catches 21 of the 22 plants in `diff/planted.json`. The one it misses,
-`completion-redelivered`, drops the jobs extension's own notified check. Quiet state keeps a receipt
-for each delivered completion in the session and drops a second copy (`shared/quiet-state.ts:1818`),
-so the agent still sees the completion once. Catching it would mean counting the poll's enqueue
-calls instead of what reaches the agent.
+The frozen original differential baseline caught 21 of its 22 plants. Mainline additions have since
+expanded `diff/planted.json` to 27 plants. The original expected miss, `completion-redelivered`,
+drops the jobs extension's own notified check. Quiet state keeps a receipt for each delivered
+completion in the session and drops a second copy (`shared/quiet-state.ts:1818`), so the agent still
+sees the completion once. Catching it would mean counting the poll's enqueue calls instead of what
+reaches the agent.
 
 ## Running it by hand
 
