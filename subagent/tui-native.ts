@@ -3186,6 +3186,7 @@ export class TuiNativeManager {
       reason?: string;
       allowFinishedWaiters?: true;
       requireAll?: true;
+      cleanupWorktreeGroupId?: string;
     } = {},
   ): Promise<boolean> {
     const ordered = [...groups].reverse();
@@ -3313,7 +3314,12 @@ export class TuiNativeManager {
       for (const nested of prepared) {
         for (const child of nested.children) {
           if (child.report) this.retainedArtifact(child, child.report, "report");
-          await this.reapChild(nested, child, options, deadGoalAttempts.get(child));
+          const childOptions = {
+            ...(options.force ? { force: true as const, reason: options.reason } : {}),
+            ...(options.allowFinishedWaiters ? { allowFinishedWaiters: true as const } : {}),
+            ...(options.cleanupWorktreeGroupId === nested.id ? { cleanupWorktree: true } : {}),
+          };
+          await this.reapChild(nested, child, childOptions, deadGoalAttempts.get(child));
         }
       }
       return true;
@@ -7996,7 +8002,7 @@ export class TuiNativeManager {
         for (const child of descendant.children) if (child.report) readPrivateJson(child.report);
         const reaped = await this.reapStoppedDescendants([descendant, ...nested], {
           ...(params.force === true ? { force: true, reason: params.reason } : {}),
-          ...(params.cleanup_worktree === true ? { cleanupWorktree: true } : {}),
+          ...(params.cleanup_worktree === true ? { cleanupWorktreeGroupId: descendant.id } : {}),
           requireAll: true,
         });
         if (!reaped)

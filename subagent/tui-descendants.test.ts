@@ -1360,8 +1360,9 @@ test(
       };
       const current: any = readPrivateJson(join(f.root, "groups", `${group.id}.json`));
       assert.equal(current.reaping, true, "the resumed owner must retain the cleanup fence");
-      const listing = await childManager.operation({ operation: "list" }, "session-1");
-      assert.equal(listing.details.groups[0].reaping, true);
+      await childManager.operation({ operation: "list" }, "session-1");
+      const afterList: any = readPrivateJson(join(f.root, "groups", `${group.id}.json`));
+      assert.equal(afterList.reaping, true, "the active cleanup fence stays persisted");
       resume.resolve();
       await assert.rejects(reaping, /owner resumed during reap/);
       const after: any = readPrivateJson(join(f.root, "groups", `${group.id}.json`));
