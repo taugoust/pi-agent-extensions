@@ -66,7 +66,6 @@ import assert from "node:assert/strict";
 import { promises as fs, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import net from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -1770,7 +1769,9 @@ async function forceProbe(m, root) {
 
 /** Serial use only. Agent paths, extension globals, backend I/O and timer scheduling are scoped. */
 export async function probeProductConformance() {
-  const root = await fs.mkdtemp(join(tmpdir(), "pi-recovery-correspondence-"));
+  // Manifest sockets must fit 100 bytes even when Nix supplies a long TMPDIR.
+  // Each probe owns and removes this unique directory, also inside Nix's /tmp sandbox.
+  const root = await fs.mkdtemp("/tmp/pae-rpc-");
   const previous = process.env.PI_CODING_AGENT_DIR;
   const previousGoals = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
