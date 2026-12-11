@@ -447,6 +447,41 @@ test(
   },
 );
 
+test("settled no-job infrastructure failure is retryable after authenticated absence", async () => {
+  const cwd = temp();
+  const gates = [{ command: "retry check" }];
+  const record = initialVerification(identity(cwd), gates);
+  const calls: string[] = [];
+  const failed: VerificationJobs = {
+    async start() {
+      calls.push("start");
+      throw new Error("executor failed before publishing a job");
+    },
+    async resolve() {
+      calls.push("resolve-empty-inventory");
+      return null;
+    },
+    async execute() {
+      throw new Error("an absent job must not be queried");
+    },
+  };
+  try {
+    await runVerification(record, gates, failed, () => {});
+    assert.equal(record.status, "unavailable");
+    assert.equal(record.runs[0].status, "unavailable");
+    assert.equal(record.runs[0].dispatchState, "not-dispatched");
+    assert.deepEqual(calls, ["start", "resolve-empty-inventory"]);
+
+    const retry = supervisor();
+    await runVerification(record, gates, retry.jobs, () => {});
+    assert.equal(retry.starts, 1);
+    assert.equal(record.status, "passed");
+    assert.equal(record.runs[0].dispatchState, "cleaned");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test("recovery keeps saved evidence when the supervisor proves the job is gone", async () => {
   const cwd = temp();
   const gates = [{ command: "check" }];
@@ -583,7 +618,7 @@ for (const replacement of ["turn", "verify"] as const) {
         ),
       );
       assert.equal(reply.ok, false);
-      assert.equal(reply.code, "verification_cleanup_incomplete");
+      assert.equal(reply.code, "cleanup_failed");
     } finally {
       await worker.close();
       rmSync(directory, { recursive: true, force: true });

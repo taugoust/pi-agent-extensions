@@ -17,7 +17,6 @@ export const issueCoverage = Object.freeze([
   { issue: 622, class: "unallocated-intent", tiers: ["regular"] },
   { issue: 305, class: "hung-live-worker", tiers: ["regular", "deep"] },
   { issue: 626, class: "pending-descendant-control", tiers: ["regular"] },
-  { issue: 628, class: "terminal-goal-orphan-watch", tiers: ["regular"] },
   { issue: 618, class: "receipt-resume", tiers: ["regular"] },
   { issue: 619, class: "stale-batch-reap", tiers: ["regular"] },
   { issue: 573, class: "same-content-notifications", tiers: ["regular"] },

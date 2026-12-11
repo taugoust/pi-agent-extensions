@@ -20,6 +20,7 @@ import { processStartToken, TmuxBackend } from "./tmux.js";
 import { reapExpiredRetrieved } from "./retention.js";
 import { readWatch, saveWatch, scanSupervisedWatch, serveWatches } from "./watch-runner.mjs";
 import { OUTPUT_RETENTION_MS } from "./retention.js";
+import { LOCAL_JOB_CONTROLLER_KEY } from "../shared/background-job.js";
 
 const tmux = process.env.TEST_TMUX;
 const runner = process.env.TEST_RUNNER;
@@ -759,8 +760,43 @@ const ctx = {
   hasUI: false,
   isIdle: () => true,
   hasPendingMessages: () => false,
-  sessionManager: { getSessionId: () => "supervised-session", getBranch: () => [] },
+  sessionManager: {
+    getSessionId: () => "supervised-session",
+    getSessionFile: () => verificationSessionFile,
+    getBranch: () => [],
+  },
 };
+const verificationDirectory = await mkdtemp(join(work, "v-"));
+const verificationSessionFile = join(verificationDirectory, "session.jsonl");
+const verificationManifestPath = join(verificationDirectory, "manifest.json");
+await writeFile(verificationSessionFile, "", { mode: 0o600 });
+await writeFile(
+  verificationManifestPath,
+  JSON.stringify({
+    protocol: 1,
+    ownerSessionId: "supervised-session",
+    taskId: "task-1",
+    childId: `subagent-child-${"b".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: "c".repeat(32),
+    runtimeId: "runtime-1",
+    groupId: `subagent-job-${"a".repeat(24)}`,
+    controlToken: "d".repeat(64),
+    controlSocket: join(verificationDirectory, "control.sock"),
+    sessionFile: verificationSessionFile,
+    placement: {
+      socketPath: "/tmp/tmux-test",
+      serverEpoch: "123:456",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "e".repeat(64),
+    },
+    presentation: "background",
+    launchMode: "none",
+  }),
+  { mode: 0o600 },
+);
 const originalSetInterval = globalThis.setInterval;
 globalThis.setInterval = (callback, ms, ...args) =>
   ms === 2000 ? { unref() {} } : originalSetInterval(callback, ms, ...args);
@@ -769,6 +805,9 @@ backgroundJob({
     tool = value;
   },
   registerCommand() {},
+  getActiveTools() {
+    return ["bash"];
+  },
   on(name, handler) {
     handlers.set(name, [...(handlers.get(name) ?? []), handler]);
   },
@@ -786,6 +825,88 @@ const terminal = async (id) => {
 
 try {
   for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
+
+  const previousManifest = process.env.PI_TUI_WORKER_MANIFEST;
+  const previousAuthority = globalThis.__paeCommandAuthorityV1;
+  const receipts = new Map();
+  let rejectNextAuthorization = false;
+  globalThis.__paeCommandAuthorityV1 = {
+    protocol: 1,
+    active: true,
+    async authorize(id, command, cwd) {
+      if (rejectNextAuthorization) {
+        rejectNextAuthorization = false;
+        return;
+      }
+      receipts.set(id, { command, cwd });
+    },
+    consume(id, command, cwd) {
+      const receipt = receipts.get(id);
+      receipts.delete(id);
+      return receipt?.command === command && receipt.cwd === cwd;
+    },
+  };
+  process.env.PI_TUI_WORKER_MANIFEST = verificationManifestPath;
+  const localController = globalThis[LOCAL_JOB_CONTROLLER_KEY];
+  assert.ok(localController, "session start registers the authenticated local controller");
+  try {
+    const throwingCall = `verify:${"c".repeat(32)}:${"1".repeat(24)}`;
+    rejectNextAuthorization = true;
+    await assert.rejects(localController.startVerification(throwingCall, "true"));
+    assert.equal(await localController.resolveVerification(throwingCall, "true"), null);
+
+    const controller = new AbortController();
+    const pendingCall = `verify:${"c".repeat(32)}:${"2".repeat(24)}`;
+    const originalExecute = tool.execute;
+    let releaseExecutor;
+    const executorStarted = new Promise((resolve) => {
+      releaseExecutor = resolve;
+    });
+    let executorGateRelease;
+    const executorGate = new Promise((resolve) => {
+      executorGateRelease = resolve;
+    });
+    tool.execute = async (...args) => {
+      if (args[1].name === pendingCall) {
+        releaseExecutor();
+        await executorGate;
+      }
+      return await originalExecute(...args);
+    };
+    const pendingStart = localController.startVerification(pendingCall, "true", controller.signal);
+    try {
+      await executorStarted;
+      assert.equal(await localController.resolveVerification(pendingCall, "true"), undefined);
+      controller.abort();
+      assert.equal(
+        await localController.resolveVerification(pendingCall, "true"),
+        undefined,
+        "abort does not resolve absence while the non-cooperative executor can still publish",
+      );
+    } finally {
+      executorGateRelease();
+      tool.execute = originalExecute;
+    }
+    await assert.rejects(pendingStart);
+    assert.equal(await localController.resolveVerification(pendingCall, "true"), null);
+
+    const successfulCall = `verify:${"c".repeat(32)}:${"3".repeat(24)}`;
+    const launchedVerification = await localController.startVerification(successfulCall, "true");
+    const verificationJobId = launchedVerification.details.job_id;
+    assert.ok(verificationJobId);
+    await terminal(verificationJobId);
+    assert.equal(
+      await localController.resolveVerification(successfulCall, "true"),
+      verificationJobId,
+      "settled launch still resolves the successfully published job from authenticated inventory",
+    );
+    await manager.reap(verificationJobId);
+  } finally {
+    if (previousManifest === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
+    else process.env.PI_TUI_WORKER_MANIFEST = previousManifest;
+    if (previousAuthority === undefined) delete globalThis.__paeCommandAuthorityV1;
+    else globalThis.__paeCommandAuthorityV1 = previousAuthority;
+  }
 
   // Output and status come from the supervised command, not a native shell.
   const started = await call({
@@ -2225,7 +2346,26 @@ try {
   });
   const ordinary = await manager.start({ command: "sleep 60", cwd: work });
   const ordinaryLaunch = ordinary.launch;
+  const actualReap = BackgroundJobManager.prototype.reap;
+  let quiescedWatchReaps = 0;
+  BackgroundJobManager.prototype.reap = async function (id, ...args) {
+    const metadata = await this.store.readMetadata(id).catch(() => undefined);
+    if (
+      metadata?.sessionId === ownerPiSessionId &&
+      metadata.infrastructure === true &&
+      metadata.name === "Persistent log watch service"
+    ) {
+      assert.ok(await this.store.readResult(id), "watch runner had no terminal result before reap");
+      const launch = await this.store.readLaunch(id);
+      assert.equal((await this.backend.paneState(id, launch)).dead, true);
+      assert.equal(readWatch(shutdownWatchFile).status, "stopped");
+      quiescedWatchReaps++;
+    }
+    return await actualReap.call(this, id, ...args);
+  };
   for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+  BackgroundJobManager.prototype.reap = actualReap;
+  assert.ok(quiescedWatchReaps > 0, "shutdown did not settle watches before removing their runner");
   for (const id of ownedWatchServices)
     await assert.rejects(readFile(store.path(id, "metadata.json")), /ENOENT/);
   await assert.rejects(readFile(store.path(shutdownServiceId, "metadata.json")), /ENOENT/);
@@ -2233,21 +2373,18 @@ try {
     readFile(store.path(terminalWatcher.metadata.id, "metadata.json")),
     /ENOENT/,
   );
-  assert.equal(readWatch(shutdownWatchFile).status, "running", "shutdown discarded watch state");
+  assert.equal(readWatch(shutdownWatchFile).status, "stopped");
   assert.equal((await manager.get(otherInfrastructure.metadata.id)).status, "running");
   assert.equal((await manager.get(ordinary.metadata.id)).status, "running");
   for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
-  let recoveredServiceId = shutdownServiceId;
-  await waitFor(async () => {
-    recoveredServiceId = (
-      await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")
-    ).trim();
-    return recoveredServiceId !== shutdownServiceId;
-  }, "reload did not recover the retained watch");
-  assert.equal((await manager.get(recoveredServiceId)).status, "running");
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(
+    (await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")).trim(),
+    shutdownServiceId,
+    "a stopped watch does not restart its removed runner",
+  );
   for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
-  await assert.rejects(readFile(store.path(recoveredServiceId, "metadata.json")), /ENOENT/);
-  assert.equal(readWatch(shutdownWatchFile).status, "running");
+  assert.equal(readWatch(shutdownWatchFile).status, "stopped");
   assert.equal(
     (await manager.backend.paneState(ordinary.metadata.id, ordinaryLaunch)).exists,
     true,
@@ -2350,11 +2487,17 @@ try {
   // Shutdown must not wait on the global launch lock or kill an idle server another
   // legacy launcher may still be using.
   for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
-  let lockedServiceId = recoveredServiceId;
+  await call({
+    action: "watch",
+    log_path: shutdownLog,
+    patterns: [{ name: "stage", match: "stage" }],
+    poll_ms: 250,
+  });
+  let lockedServiceId = shutdownServiceId;
   await waitFor(async () => {
     lockedServiceId = (await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")).trim();
-    return lockedServiceId !== recoveredServiceId;
-  }, "session resume did not recover the watch for the state-lock test");
+    return lockedServiceId !== shutdownServiceId;
+  }, "session resume did not start a watch runner for the state-lock test");
   const lockedService = await manager.get(lockedServiceId);
   const privateSocket = join(runtimeRoot, "tmux.sock");
   const protectedPane = execFileSync(

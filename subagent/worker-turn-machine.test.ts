@@ -958,7 +958,7 @@ for (const configured of [false, true])
           force,
           openDispatch,
         };
-        if (openDispatch) {
+        if (openDispatch && !force) {
           refused(s, event, "verification_cleanup_incomplete");
           return;
         }

@@ -21,6 +21,7 @@ import { completionMessage, quietRunningHint, selectLines } from "./output-hints
 import { step as completionStep } from "./completion-removal-machine.mjs";
 import { initialDeliveryState } from "./completion-delivery-machine.mjs";
 import { readNativeVerificationManifest } from "../shared/verification-worker.ts";
+import { verificationLaunchStep } from "./verification-launch-machine.mjs";
 import { Type } from "@sinclair/typebox";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { getAgentDir } from "@mariozechner/pi-coding-agent";
@@ -556,7 +557,20 @@ async function cleanupWatchRunnerRecord(
   }
 }
 
-export async function stopOwnedWatchRunners(
+export async function quiesceOwnedWatchRunners(
+  service: BackgroundJobManager,
+  records: JobRecord[],
+  assertAvailable: () => void | Promise<void> = () => {},
+): Promise<void> {
+  for (const record of records) {
+    await assertAvailable();
+    if (!(await watchMetadataStillMatches(service.store, record.metadata)) || record.result)
+      continue;
+    await cleanupWatchRunnerRecord(service, record, () => service.cancel(record.metadata.id));
+  }
+}
+
+export async function reapOwnedWatchRunners(
   service: BackgroundJobManager,
   records: JobRecord[],
   assertAvailable: () => void | Promise<void> = () => {},
@@ -564,15 +578,17 @@ export async function stopOwnedWatchRunners(
   for (const record of records) {
     await assertAvailable();
     if (!(await watchMetadataStillMatches(service.store, record.metadata))) continue;
-    if (!record.result) {
-      const cancelled = await cleanupWatchRunnerRecord(service, record, () =>
-        service.cancel(record.metadata.id),
-      );
-      if (!cancelled) continue;
-    }
-    await assertAvailable();
     await cleanupWatchRunnerRecord(service, record, () => service.reap(record.metadata.id));
   }
+}
+
+export async function stopOwnedWatchRunners(
+  service: BackgroundJobManager,
+  records: JobRecord[],
+  assertAvailable: () => void | Promise<void> = () => {},
+): Promise<void> {
+  await quiesceOwnedWatchRunners(service, records, assertAvailable);
+  await reapOwnedWatchRunners(service, records, assertAvailable);
 }
 
 /**
@@ -1350,21 +1366,15 @@ export default function backgroundJob(pi: ExtensionAPI) {
       async resolveVerification(callId, command, jobId) {
         verificationManifest(callId);
         const dispatch = verificationDispatches.get(callId);
-        if (
-          !jobId &&
-          dispatch &&
-          !dispatch.launching &&
-          dispatch.command === command &&
-          dispatch.cwd === ctx.cwd
-        )
-          return null;
         const service = await manager();
         return await service.store.withSessionLock(owner, async () => {
           const record = await verificationRecord(callId, command, jobId, true);
           if (record) return record.metadata.id;
-          // A live start may still publish a job. A restarted controller has no
-          // such dispatch, and its complete locked inventory proves absence.
-          if (!jobId && dispatch?.launching) return undefined;
+          // Absence is authoritative only after a live executor settles. A
+          // restarted controller has no in-flight executor and uses locked inventory.
+          if (!jobId && dispatch?.command === command && dispatch.cwd === ctx.cwd) {
+            return verificationLaunchStep(dispatch, { type: "resolve" }).jobId;
+          }
           return null;
         });
       },
@@ -1394,37 +1404,45 @@ export default function backgroundJob(pi: ExtensionAPI) {
         if (sessionContext !== ctx || ctx.sessionManager.getSessionId() !== owner)
           throw new Error("Verification job session unavailable");
         const dispatch = { command, cwd: ctx.cwd, launching: false };
+        Object.assign(dispatch, verificationLaunchStep(dispatch, { type: "begin" }).state);
         verificationDispatches.set(callId, dispatch);
         if (verificationDispatches.size > 256)
           verificationDispatches.delete(verificationDispatches.keys().next().value!);
-        const tools = pi.getActiveTools();
-        if (!tools.includes("bash"))
-          throw new Error("Verification cannot expand the worker's command tool authority");
-        const authority = (globalThis as any)[COMMAND_AUTHORITY_KEY] as
-          | CommandAuthority
-          | undefined;
-        if (authority?.protocol !== 1 || !authority.active || !authority.authorize)
-          throw new Error("Live verification command permission authority unavailable");
-        verificationManifest(callId);
-        const id = `verification-job-${createHash("sha256").update(callId).digest("hex")}`;
-        await authority.authorize(id, command, ctx.cwd, owner, signal);
-        if (sessionContext !== ctx || !pi.getActiveTools().includes("bash"))
-          throw new Error("Verification authority changed during approval");
-        // Ordinary tool path consumes exactly that command/cwd receipt and enforces AgentSH
-        // disposition.
-        dispatch.launching = true;
-        return await jobTool.execute(
-          id,
-          {
-            action: "start",
-            command,
-            name: callId.slice(0, 80),
-            [INTERNAL_VERIFICATION_START]: true,
-          } as any,
-          signal,
-          undefined,
-          ctx,
-        );
+        let settlement: "returned" | "threw" = "returned";
+        try {
+          const tools = pi.getActiveTools();
+          if (!tools.includes("bash"))
+            throw new Error("Verification cannot expand the worker's command tool authority");
+          const authority = (globalThis as any)[COMMAND_AUTHORITY_KEY] as
+            | CommandAuthority
+            | undefined;
+          if (authority?.protocol !== 1 || !authority.active || !authority.authorize)
+            throw new Error("Live verification command permission authority unavailable");
+          verificationManifest(callId);
+          const id = `verification-job-${createHash("sha256").update(callId).digest("hex")}`;
+          await authority.authorize(id, command, ctx.cwd, owner, signal);
+          if (sessionContext !== ctx || !pi.getActiveTools().includes("bash"))
+            throw new Error("Verification authority changed during approval");
+          // Ordinary tool path consumes exactly that command/cwd receipt and enforces AgentSH
+          // disposition.
+          return await jobTool.execute(
+            id,
+            {
+              action: "start",
+              command,
+              name: callId.slice(0, 80),
+              [INTERNAL_VERIFICATION_START]: true,
+            } as any,
+            signal,
+            undefined,
+            ctx,
+          );
+        } catch (error) {
+          settlement = "threw";
+          throw error;
+        } finally {
+          Object.assign(dispatch, verificationLaunchStep(dispatch, { type: settlement }).state);
+        }
       },
       async prepareReap(preserve) {
         const deadline = performance.now() + JOB_REAP_TIMEOUT_MS;
@@ -1580,7 +1598,16 @@ export default function backgroundJob(pi: ExtensionAPI) {
             currentControllerToken,
             assertOwned,
           );
-          await stopOwnedWatchRunners(service, owned, assertOwned);
+          await watches.beginOwnerSettlementLocked(
+            "session-shutdown",
+            assertOwned,
+            owned.map((record) => record.metadata),
+          );
+          await quiesceOwnedWatchRunners(service, owned, assertOwned);
+          await watches.preserveOwnerOutputLocked();
+          await watches.settleOwnerLocked("session-shutdown", assertOwned);
+          await reapOwnedWatchRunners(service, owned, assertOwned);
+          await watches.finishOwnerSettlementLocked(assertOwned);
           return owned.map((record) => record.launch!);
         },
       );

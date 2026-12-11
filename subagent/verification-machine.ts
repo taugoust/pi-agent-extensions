@@ -495,6 +495,7 @@ export function step(state: State, event: Event): Result {
       if (!run) return reject("Unknown gate");
       if (event.jobId === null) {
         run.dispatchState = run.jobId && run.evidenceCaptured ? "cleaned" : "not-dispatched";
+        if (run.status === "checking") run.status = "unavailable";
         effects.push("persist");
       } else {
         if (!event.jobId)

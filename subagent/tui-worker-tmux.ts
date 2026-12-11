@@ -19,6 +19,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { JOB_REAP_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import { BackgroundJobManager, resolveExecutable } from "../background-job/manager.ts";
 import { JobStore } from "../background-job/store.ts";
+import { WatchManager } from "../background-job/watch.ts";
 import { TmuxBackend } from "../background-job/tmux.ts";
 import {
   TUI_WORKER_DISCOVERY_ENV,
@@ -1683,18 +1684,29 @@ export class TuiWorkerTmux {
     const sessionId = await workerJobSessionId(manifest.sessionFile, true);
     if (!sessionId) return;
     const store = new TuiWorkerStore(dirname(manifest.sessionFile));
-    await (
-      await this.jobManager()
-    ).reapDeadSession(sessionId, async (report) => {
-      // Retain every pass separately, including a partial cleanup retried after a crash.
-      const artifact = store.artifact("job-cleanup", store.readState().sequence, {
-        workerEpoch: manifest.workerEpoch,
-        report,
+    const service = await this.jobManager();
+    const watches = new WatchManager(service, sessionId);
+    await new JobStore(join(watches.root, "lock-state")).withLock(async (assertOwned) => {
+      // Cancel only after the manager proves this exact session's process owners dead.
+      await service.cancelDeadSession(sessionId);
+      const runnerEvidence = await watches.ownerRunnerEvidenceLocked();
+      await watches.beginOwnerSettlementLocked("dead-owner-reap", assertOwned, runnerEvidence);
+      await assertOwned();
+      await watches.preserveOwnerOutputLocked();
+      await watches.settleOwnerLocked("dead-owner-reap", assertOwned);
+      await assertOwned();
+      await service.reapDeadSession(sessionId, async (report) => {
+        // Retain every pass separately, including a partial cleanup retried after a crash.
+        const artifact = store.artifact("job-cleanup", store.readState().sequence, {
+          workerEpoch: manifest.workerEpoch,
+          report,
+        });
+        atomicPrivateJson(store.path("dead-job-cleanup.json"), {
+          workerEpoch: manifest.workerEpoch,
+          artifact,
+        });
       });
-      atomicPrivateJson(store.path("dead-job-cleanup.json"), {
-        workerEpoch: manifest.workerEpoch,
-        artifact,
-      });
+      await watches.finishOwnerSettlementLocked(assertOwned);
     });
   }
 

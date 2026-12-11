@@ -29,28 +29,6 @@
     ]
   },
   {
-    "class": "terminal-goal-orphan-watch",
-    "issue": 628,
-    "cause": "Terminal Goal exit and dead reap leave a Running watch with no resume route.",
-    "trace": [
-      "init",
-      "create",
-      "startIntent",
-      "launch",
-      "prepare",
-      "commit",
-      "releaseGate",
-      "firstPrompt",
-      "commitGoal",
-      "startOwnedJob",
-      "output",
-      "watch",
-      "pause",
-      "clear",
-      "requestGoalExit"
-    ]
-  },
-  {
     "class": "receipt-resume",
     "issue": 618,
     "cause": "An ambiguous receipt fences retained Resume. Stop and reap still work.",
