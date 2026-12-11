@@ -279,6 +279,12 @@ try {
     task.group_id,
     "User approved recovery after the worker stopped responding",
   ]);
+  task.state = "lost";
+  task.execution = "lost";
+  task.reaped = false;
+  decisions.push("first", "Stop this worker", "Stop this worker", "Close");
+  await commands.get("tasks").handler(taskId, ctx);
+  assert.deepEqual(workerControls[3], ["cancel", taskId]);
   assert(messages.every((m) => m.options.triggerTurn === false));
   assert.equal(decisions.length, 0);
   console.log("task dashboard UX checks passed");

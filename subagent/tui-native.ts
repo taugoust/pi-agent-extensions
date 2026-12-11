@@ -3740,6 +3740,54 @@ export class TuiNativeManager {
         (this.observationEpochs?.get(c.childId) ?? 0) !== observedEpoch)
     );
   }
+  private async consumeOwnForceStopProof(
+    g: Group,
+    c: Child,
+    manifest: TuiWorkerManifest,
+  ): Promise<boolean> {
+    if (this.owner !== g.owner || c.reaped) return false;
+    if (
+      manifest.ownerSessionId !== g.owner ||
+      manifest.groupId !== g.id ||
+      manifest.taskId !== c.taskId ||
+      manifest.childId !== c.childId ||
+      manifest.attempt !== (c.attempt ?? 1) ||
+      manifest.sessionFile !== join(c.directory, "session.jsonl")
+    )
+      throw new Error("Worker stop receipt manifest does not match the current child attempt");
+    const proof = this.tmux.readForceStopProof(manifest);
+    if (!proof) return false;
+    const sameProofIdentity = (candidate: NonNullable<Child["forceStopProof"]>) =>
+      candidate.workerEpoch === manifest.workerEpoch &&
+      candidate.paneId === manifest.placement?.paneId &&
+      candidate.panePid === manifest.panePid &&
+      candidate.processToken === manifest.paneProcessToken &&
+      candidate.processBootId === manifest.processBootId &&
+      candidate.processPidNamespace === manifest.processPidNamespace;
+    if (c.forceStopProof && !sameProofIdentity(c.forceStopProof))
+      throw new Error("Saved worker stop proof belongs to a different child attempt");
+    const wasActive = active(c);
+    const recorded = lifecycleControlTransition(lifecycleControlState(c, g), {
+      type: "verifiedForceStop",
+      identityVerified: true,
+      processDead: true,
+      cancelGroup: g.cancelled,
+      publishCancellation: wasActive,
+      ...(c.runSequence === undefined ? {} : { lastSequence: c.runSequence }),
+    });
+    if (recorded.decision !== "forceStopPublished")
+      throw new Error("Verified worker stop receipt was not accepted by lifecycle policy");
+    applyLifecycleControl(recorded, c, g);
+    c.forceStopProof = proof;
+    c.observationError = undefined;
+    if (wasActive) {
+      c.error = undefined;
+      this.discardPromptsAfterStart(c);
+    }
+    this.save(g);
+    if (c.spec.assignedGoal) await this.reconcileVerifiedStoppedGoal(g, c, proof);
+    return true;
+  }
   private async observe(g: Group, c: Child, observationOnly = false): Promise<void> {
     const observationEpoch = this.observationEpochs?.get(c.childId) ?? 0;
     const cancellationSuperseded = () => this.cancellationSuperseded(c, observationEpoch);
@@ -3851,6 +3899,7 @@ export class TuiNativeManager {
       return;
     }
     try {
+      if (await this.consumeOwnForceStopProof(g, c, m)) return;
       if (cancellationSuperseded()) return;
       try {
         const tombstone = readPrivateJson(
@@ -3879,6 +3928,7 @@ export class TuiNativeManager {
       // A finished worker that exited keeps its saved report and state; nothing is left to ask.
       if (c.exited) return;
       const result = await callTuiWorker(m, { operation: "status" }, { timeoutMs: 1000 });
+      if (await this.consumeOwnForceStopProof(g, c, m)) return;
       if (cancellationSuperseded()) return;
       if (!result.ok) {
         c.observationError = result.code;
@@ -8021,12 +8071,20 @@ export class TuiNativeManager {
           throw new Error("Running or unfinished descendants cannot be cancelled by their parent");
         const manifest = this.manifest(target);
         if (!manifest) throw new Error("Descendant worker identity is unavailable");
-        if (!idle) await this.abortDescendant(manifest);
-        const stopped = await this.cancelIdleDescendant(manifest, !idle);
-        if (!stopped.ok)
-          throw new Error(stopped.message || "Idle descendant cancellation was not confirmed");
-        if ((stopped.data as any)?.parentCancelledIdle !== true)
-          throw new Error("Idle descendant cancellation was not durably recorded");
+        try {
+          if (!idle) await this.abortDescendant(manifest);
+          const stopped = await this.cancelIdleDescendant(manifest, !idle);
+          if (!stopped.ok)
+            throw new Error(stopped.message || "Idle descendant cancellation was not confirmed");
+          if ((stopped.data as any)?.parentCancelledIdle !== true)
+            throw new Error("Idle descendant cancellation was not durably recorded");
+        } catch (error) {
+          throw new Error(
+            `Descendant cancellation failed for owner ${descendant.owner}, ` +
+              `child ${target.childId}: ${String(error)}`,
+            { cause: error },
+          );
+        }
         const discarded = this.discardPromptsAfterStart(target);
         await this.observeDescendants(owner);
         const noun = discarded === 1 ? "prompt" : "prompts";

@@ -1465,6 +1465,19 @@ export class TuiWorkerTmux {
         "Launch artifacts were retained.",
     );
   }
+  /** Read only a stop receipt that matches this retained manifest identity. */
+  readForceStopProof(manifest: TuiWorkerManifest): TuiWorkerStopProof | undefined {
+    const store = new TuiWorkerStore(dirname(manifest.sessionFile));
+    try {
+      const proof = readPrivateJson(store.path(FORCE_STOP_PROOF_FILE));
+      if (!forceStopProofMatches(manifest, proof))
+        throw new Error("Recorded worker stop proof does not match the retained pane identity");
+      return proof;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+  }
   /** Stop an unresponsive worker only after proving its exact recorded pane identity. */
   async forceStopUnresponsive(manifest: TuiWorkerManifest): Promise<TuiWorkerStopProof> {
     const pid = manifest.panePid;

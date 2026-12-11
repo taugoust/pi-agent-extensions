@@ -187,12 +187,13 @@ export function registerTaskDashboard(pi: ExtensionAPI, services: DashboardServi
             current.state === "running" ||
             current.execution === "running" ||
             current.execution === "waiting";
+          const workerStoppable = workerActive || current.execution === "lost";
           const actions = [
             "View task report",
             "Open build output",
             "Review alerts",
             ...(current.can_resume && current.outcome !== "delivered" ? ["Resume saved task"] : []),
-            ...(current.group_id && !current.reaped && workerActive ? ["Stop this worker"] : []),
+            ...(current.group_id && !current.reaped && workerStoppable ? ["Stop this worker"] : []),
             ...(groupHasUnreaped && !workerActive ? ["Reap this worker group"] : []),
             ...(groupHasUnreaped ? ["Force reap worker group"] : []),
             "Refresh",

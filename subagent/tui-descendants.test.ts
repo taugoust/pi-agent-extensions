@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TuiWorkerStore, atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
@@ -2146,6 +2146,27 @@ test("parent cancels a running worker of a coordinator whose Goal stopped", asyn
     assert.equal(childServer.state.active, true);
 
     goalStatus = "blocked";
+    const descendantGroupPath = join(f.root, "groups", `${f.groups[1].id}.json`);
+    const beforeTimeout = readFileSync(descendantGroupPath);
+    const abortDescendant = f.manager.abortDescendant.bind(f.manager);
+    let forceStopCalls = 0;
+    f.manager.abortDescendant = async () => {
+      throw Object.assign(new Error("simulated cancel RPC timeout"), { code: "ETIMEDOUT" });
+    };
+    f.manager.tmux.forceStopUnresponsive = async () => {
+      forceStopCalls++;
+      throw new Error("Foreign descendant must not be force-stopped");
+    };
+    await assert.rejects(cancel(), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.ok(error.message.includes("session-1"));
+      assert.ok(error.message.includes(f.manifests[1].childId));
+      return true;
+    });
+    assert.equal(forceStopCalls, 0, "ancestor cancellation must not kill a live owner's child");
+    assert.deepEqual(readFileSync(descendantGroupPath), beforeTimeout);
+    assert.equal(aborts, 0, "timeout leaves the child untouched");
+    f.manager.abortDescendant = abortDescendant;
     const cancelled = await cancel();
     assert.equal(cancelled.details.child_id, f.manifests[1].childId);
     assert.equal(aborts, 1);

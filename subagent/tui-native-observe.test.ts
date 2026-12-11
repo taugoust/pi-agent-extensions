@@ -236,6 +236,199 @@ test("a pre-cancel running status cannot resurrect a verified force stop", async
   }
 });
 
+test("owner refresh consumes a force-stop receipt after manager reconstruction", async () => {
+  const fixture = await stopFixture(3);
+  let restored: any;
+  const child = fixture.group.children[0];
+  const manifest = fixture.manager.manifest(child);
+  assert.ok(manifest);
+  const store = new TuiWorkerStore(child.directory);
+  const proof = {
+    workerEpoch: manifest.workerEpoch,
+    paneId: manifest.placement.paneId,
+    panePid: manifest.panePid,
+    processToken: manifest.paneProcessToken,
+    processBootId: manifest.processBootId,
+    processPidNamespace: manifest.processPidNamespace,
+    stoppedAt: new Date().toISOString(),
+  };
+  try {
+    if (fixture.manager.timer) clearInterval(fixture.manager.timer);
+    await fixture.manager.refresh(fixture.owner);
+    await fixture.manager.shutdown(false);
+    await fixture.worker.close();
+    atomicPrivateJson(store.path("force-stop-proof.json"), proof);
+
+    restored = new TuiNativeManager(
+      fixture.root,
+      () => "native",
+      () => true,
+      16,
+    ) as any;
+    restored.activate(fixture.owner);
+    if (restored.timer) clearInterval(restored.timer);
+    await restored.refresh(fixture.owner);
+    const restoredGroup = restored.groups.get(fixture.group.id);
+    const restoredChild = restoredGroup.children[0];
+
+    assert.equal(restoredChild.state, "cancelled");
+    assert.equal(restoredChild.verifiedProcessStopped, true);
+    assert.equal(restoredChild.forceStopProof.processToken, proof.processToken);
+    assert.equal(restoredGroup.cancelled, false, "exact-child stop must not cancel the group");
+    const saved = JSON.parse(
+      await readFile(join(fixture.root, "groups", `${fixture.group.id}.json`), "utf8"),
+    );
+    assert.equal(saved.children[0].verifiedProcessStopped, true);
+    assert.equal(saved.children[0].forceStopProof.workerEpoch, proof.workerEpoch);
+    assert.equal(saved.cancelled, false);
+  } finally {
+    await restored?.shutdown(false);
+    await fixture.worker.close().catch(() => {});
+    await fixture.manager.shutdown(false);
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("receipt publication fences an already pending stale status response", async () => {
+  const fixture = await stopFixture(3);
+  const child = fixture.group.children[0];
+  const manifest = fixture.manager.manifest(child);
+  assert.ok(manifest);
+  const statusSocketPath = join(fixture.root, "receipt-race.sock");
+  let connection: any;
+  let request: any;
+  let signalRequest: (() => void) | undefined;
+  const requestReceived = new Promise<void>((resolve) => {
+    signalRequest = resolve;
+  });
+  const server = createServer((socket) => {
+    connection = socket;
+    socket.on("error", () => {});
+    let buffer = "";
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline < 0 || request) return;
+      request = JSON.parse(buffer.slice(0, newline));
+      signalRequest?.();
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(statusSocketPath, resolve);
+  });
+  const realManifest = fixture.manager.manifest.bind(fixture.manager);
+  fixture.manager.manifest = (target: any) => ({
+    ...realManifest(target),
+    controlSocket: statusSocketPath,
+  });
+  fixture.manager.tmux.inspect = async () => ({
+    dead: false,
+    panePid: 21,
+    placement: manifest.placement,
+  });
+  const staleObservation = fixture.manager.observe(fixture.group, child);
+  try {
+    await requestReceived;
+    const proof = {
+      workerEpoch: manifest.workerEpoch,
+      paneId: manifest.placement.paneId,
+      panePid: manifest.panePid,
+      processToken: manifest.paneProcessToken,
+      processBootId: manifest.processBootId,
+      processPidNamespace: manifest.processPidNamespace,
+      stoppedAt: new Date().toISOString(),
+    };
+    atomicPrivateJson(new TuiWorkerStore(child.directory).path("force-stop-proof.json"), proof);
+    connection.end(
+      JSON.stringify({
+        protocol: 1,
+        requestId: request.requestId,
+        workerEpoch: manifest.workerEpoch,
+        ok: true,
+        receipt: "applied",
+        sequence: 999,
+        data: {
+          ownerSessionId: fixture.owner,
+          taskId: child.taskId,
+          runtimeId: manifest.runtimeId,
+          groupId: fixture.group.id,
+          childId: child.childId,
+          attempt: child.attempt,
+          workerEpoch: manifest.workerEpoch,
+          sequence: 999,
+          active: true,
+          readyForPrompts: false,
+          accepted_delivery: false,
+          events: [],
+        },
+      }) + "\n",
+    );
+    await staleObservation;
+    assert.equal(child.state, "cancelled");
+    assert.equal(child.verifiedProcessStopped, true);
+    assert.equal(child.forceStopProof.processToken, proof.processToken);
+    assert.equal(fixture.group.cancelled, false);
+  } finally {
+    connection?.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fixture.worker.close().catch(() => {});
+    await fixture.manager.shutdown(false);
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("foreign stop receipts never apply to a different attempt or process identity", async () => {
+  const fixture = await stopFixture(3);
+  const child = fixture.group.children[0];
+  const manifest = fixture.manager.manifest(child);
+  assert.ok(manifest);
+  const store = new TuiWorkerStore(child.directory);
+  const valid = {
+    workerEpoch: manifest.workerEpoch,
+    paneId: manifest.placement.paneId,
+    panePid: manifest.panePid,
+    processToken: manifest.paneProcessToken,
+    processBootId: manifest.processBootId,
+    processPidNamespace: manifest.processPidNamespace,
+    stoppedAt: new Date().toISOString(),
+  };
+  const mutations = [
+    { workerEpoch: "a".repeat(32) },
+    { paneId: "%wrong" },
+    { panePid: manifest.panePid + 1 },
+    { processToken: `${manifest.panePid}:wrong` },
+    { processBootId: "wrong-boot" },
+    { processPidNamespace: "wrong-namespace" },
+  ];
+  try {
+    if (fixture.manager.timer) clearInterval(fixture.manager.timer);
+    await fixture.manager.refresh(fixture.owner);
+    fixture.manager.tmux.inspect = async () => ({
+      dead: false,
+      panePid: 21,
+      placement: manifest.placement,
+    });
+    for (const mutation of mutations) {
+      atomicPrivateJson(store.path("force-stop-proof.json"), { ...valid, ...mutation });
+      await fixture.manager.observe(fixture.group, child);
+      assert.equal(child.verifiedProcessStopped, undefined);
+      assert.equal(child.forceStopProof, undefined);
+      assert.equal(child.state, "running");
+    }
+    atomicPrivateJson(store.path("force-stop-proof.json"), valid);
+    child.attempt = 2;
+    await fixture.manager.observe(fixture.group, child);
+    assert.equal(child.verifiedProcessStopped, undefined);
+    assert.equal(child.forceStopProof, undefined);
+    child.attempt = 1;
+  } finally {
+    await fixture.worker.close().catch(() => {});
+    await fixture.manager.shutdown(false);
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
 test("exact direct-child cancellation is reachable and leaves siblings unchanged", async () => {
   const fixture = await stopFixture(3);
   const sibling: any = {
