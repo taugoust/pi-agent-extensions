@@ -1,6 +1,6 @@
 import { randomBytes, createHash } from "node:crypto";
 import { step } from "./watch-machine.mjs";
-import { releaseWatchedOutput } from "./watch-output.mjs";
+import { releaseWatchedOutput, retainWatchedOutput } from "./watch-output.mjs";
 import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, saveSupervisorAuthentication } from "./supervisor-auth.mjs";
 import { existsSync, rmSync } from "node:fs";
@@ -10,7 +10,7 @@ import { pinRuntimePath } from "./runtime-path.ts";
 import { JobStore } from "./store.ts";
 import { BackgroundJobManager, resolveExecutable, type SupervisedLogReader } from "./manager.ts";
 import { jobOutputEnd, readWatch, saveWatch } from "./watch-runner.mjs";
-import { READ_LEASE_MAX_MS } from "./supervised-read.mjs";
+import { READ_LEASE_MAX_MS, releaseReadLease } from "./supervised-read.mjs";
 
 export type WatchRequest = {
   log_path?: string;
@@ -408,6 +408,53 @@ export class WatchManager {
     await writeFile(this.file(id) + ".stop", "stop", { mode: 0o600 });
     releaseWatchedOutput(watch);
     return { watch_id: id, status: step(watch, { type: "stop-request" }).status };
+  }
+  /** Prevent runner scans from starting or committing while owner cleanup is in progress. */
+  async beginOwnerSettlementLocked(assertOwned: () => Promise<void> = async () => {}) {
+    await assertOwned();
+    await writeFile(join(this.root, "owner-settling"), "settling", { mode: 0o600 });
+    await assertOwned();
+  }
+  async finishOwnerSettlementLocked(assertOwned: () => Promise<void> = async () => {}) {
+    await assertOwned();
+    rmSync(join(this.root, "owner-settling"), { force: true });
+  }
+  /** Preserve watched job bytes before their job records are reaped. Caller holds lock-state. */
+  async preserveOwnerOutputLocked() {
+    const records = await this.list(undefined, true);
+    for (const record of records) {
+      if (!record.job_id) continue;
+      retainWatchedOutput(this.jobs.store.root, record.job_id);
+    }
+  }
+  /** Settle owned watches after owner death. Caller holds lock-state and the settlement gate. */
+  async settleOwnerLocked(
+    reason: "session-shutdown" | "dead-owner-reap",
+    assertOwned: () => Promise<void> = async () => {},
+  ) {
+    const records = await this.list(undefined, true);
+    let settled = 0;
+    for (const record of records) {
+      await assertOwned();
+      const file = this.file(record.watch_id);
+      const watch = readWatch(file);
+      const stopped = step(watch, {
+        type: "owner-stopped",
+        owner: this.owner,
+        reason,
+        now: Date.now(),
+      });
+      if (stopped.rejected) throw new Error(stopped.rejected);
+      const lease = step(stopped.state, { type: "lease-end" });
+      if (stopped.settled || lease.token) saveWatch(file, lease.state, true);
+      rmSync(file + ".stop", { force: true });
+      if (lease.token) await releaseReadLease(lease.state.supervised, lease.token);
+      if (lease.state.supervised?.authenticationPath)
+        rmSync(lease.state.supervised.authenticationPath, { force: true });
+      await assertOwned();
+      if (stopped.settled) settled++;
+    }
+    return settled;
   }
   async recover() {
     if (step({}, { type: "recover-needed", records: await this.list() }).needed) {

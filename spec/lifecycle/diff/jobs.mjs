@@ -195,6 +195,7 @@ async function build(root) {
     store: await load("store.js"),
     tmux: await load("tmux.js"),
     watchRunner: await load("watch-runner.mjs"),
+    watchMachine: await load("watch-machine.mjs"),
     completionRace: await load("completion-race.mjs"),
     cleanup: await import(pathToFileURL(join(out, "shared/worker-job-cleanup-machine.js")).href),
     native: await import(pathToFileURL(join(out, "subagent/tui-native.js")).href),
@@ -680,6 +681,12 @@ const NO_MASKS = { jobs: new Set(), notified: new Set(), watches: new Set() };
 
 /** The first difference between the model state and the real state, or undefined. */
 function compare(step, real, masks = NO_MASKS) {
+  const settlement = real.watchMachine.step(
+    { status: "running", owner: "dead-owner", sequence: 0, events: [], droppedThrough: 0 },
+    { type: "owner-stopped", owner: "dead-owner", reason: "dead-owner-reap", now: 0 },
+  );
+  if (settlement.state?.status !== "stopped")
+    return { rule: "watch-owner-settlement-diverged", detail: { settlement } };
   const s = step.state;
   for (const j of JOBS) {
     if (masks.jobs.has(j)) continue;

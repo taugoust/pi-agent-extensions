@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { JobStore } from "./store.ts";
 import { BackgroundJobManager } from "./manager.ts";
 import { WatchManager } from "./watch.ts";
-import { scanWatch } from "./watch-runner.mjs";
+import { readWatch, saveWatch, scanWatch } from "./watch-runner.mjs";
 import { processStartToken } from "./tmux.ts";
 
 for (const cleanup of [
@@ -16,6 +16,7 @@ for (const cleanup of [
   "startup",
   "reap",
   "multiple",
+  "owner-stop",
   "live-startup",
   "live-pane",
   "bounded",
@@ -128,13 +129,35 @@ for (const cleanup of [
         await store.initialize();
         assert.ok(await stat(retained));
       }
-      if (["unwatch", "startup", "reap"].includes(cleanup)) {
+      if (["unwatch", "startup", "reap", "owner-stop"].includes(cleanup)) {
+        if (cleanup === "owner-stop")
+          await new JobStore(join(watches.root, "lock-state")).withLock(async (assertOwned) => {
+            await watches.beginOwnerSettlementLocked(assertOwned);
+            await watches.settleOwnerLocked("dead-owner-reap", assertOwned);
+            assert.equal(
+              saveWatch(join(watches.root, `${watch.watch_id}.json`), {
+                ...readWatch(join(watches.root, `${watch.watch_id}.json`)),
+                status: "running",
+              }),
+              false,
+              "an in-flight runner cannot overwrite the settled state",
+            );
+            await watches.finishOwnerSettlementLocked(assertOwned);
+          });
         if (cleanup === "unwatch") await watches.stop(watch.watch_id);
         if (cleanup === "startup") await store.initialize();
         if (cleanup === "reap")
           await manager.reap(id).catch((error) => {
             assert.equal(error.code, "BACKGROUND_JOB_NOT_FOUND");
           });
+        if (cleanup === "owner-stop") {
+          const stopped = await watches.events(watch.watch_id, 0);
+          assert.equal(stopped.status, "stopped");
+          assert.equal(stopped.events.at(-1).kind, "stopped");
+          assert.equal(stopped.events.at(-1).reason, "dead-owner-reap");
+          assert.ok(await stat(retained), "unread job output remains available after settlement");
+          return;
+        }
         await assert.rejects(stat(retained), { code: "ENOENT" });
         return;
       }
