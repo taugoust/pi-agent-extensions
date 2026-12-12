@@ -251,6 +251,7 @@ export type TuiWorkerEvent = {
     | "idle_decision_pending"
     | "idle_decision_resolved"
     | "idle_decision_cancelled"
+    | "idle_decision_skipped"
     | "conversation_tool_start"
     | "conversation_tool_end";
   data?: unknown;
