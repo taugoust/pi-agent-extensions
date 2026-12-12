@@ -138,6 +138,7 @@ import {
 } from "./headless-child-machine.ts";
 import { step as launchCommitStep } from "./launch-commit-machine.ts";
 import {
+  resolveStopControlRequest,
   initial as initialHeadlessControl,
   step as headlessControlStep,
   worktreePolicy as headlessWorktreePolicy,
@@ -217,6 +218,13 @@ type Child = {
   resumeSessionFile?: string;
   compactBeforePrompt?: boolean;
   stopRequested?: boolean;
+  stopControlRequest?: {
+    sourceDigest: string;
+    requestId: string;
+    workerEpoch: string;
+    attempt: number;
+    settled?: boolean;
+  };
   initialPromptDispatching?: boolean;
   verificationBypasses?: Array<{
     attempt: number;
@@ -592,7 +600,17 @@ export class HeadlessForegroundManager {
               (child.spec?.cleanupWorktreesOnReap === undefined ||
                 typeof child.spec.cleanupWorktreesOnReap === "boolean") &&
               (child.spec?.automaticWorktrees === undefined ||
-                typeof child.spec.automaticWorktrees === "boolean"),
+                typeof child.spec.automaticWorktrees === "boolean") &&
+              (child.stopControlRequest === undefined ||
+                (typeof child.stopControlRequest.sourceDigest === "string" &&
+                  /^[a-f0-9]{64}$/.test(child.stopControlRequest.sourceDigest) &&
+                  /^cleanup-cancel-[1-9][0-9]*:[a-f0-9]{24}$/.test(
+                    child.stopControlRequest.requestId,
+                  ) &&
+                  /^[a-f0-9]{32}$/.test(child.stopControlRequest.workerEpoch) &&
+                  child.stopControlRequest.attempt === child.attempt &&
+                  (child.stopControlRequest.settled === undefined ||
+                    typeof child.stopControlRequest.settled === "boolean"))),
           )
         ) {
           for (const child of group.children) {
@@ -2773,21 +2791,72 @@ export class HeadlessForegroundManager {
         continue;
       }
       if (admission === "cancel-active") {
-        const cancelId = userRequestId
-          ? `user-stop:${createHash("sha256").update(userRequestId).digest("hex").slice(0, 48)}`
-          : `cancel:${child.childId}:${randomBytes(8).toString("hex")}`;
+        const existingStop = child.stopControlRequest;
+        const stopRequest = resolveStopControlRequest({
+          existing: existingStop,
+          childId: child.childId,
+          workerEpoch: manifest.workerEpoch,
+          attempt: child.attempt,
+          ...(userRequestId
+            ? { userRequestDigest: createHash("sha256").update(userRequestId).digest("hex") }
+            : {}),
+          freshRequestDigest: createHash("sha256")
+            .update(`${child.childId}:${randomBytes(16).toString("hex")}`)
+            .digest("hex"),
+        });
+        const sourceDigest = stopRequest.sourceDigest;
+        const cancelRequestId = stopRequest.requestId;
+        if (existingStop?.requestId !== cancelRequestId) {
+          child.stopControlRequest = {
+            sourceDigest,
+            requestId: cancelRequestId,
+            workerEpoch: manifest.workerEpoch,
+            attempt: child.attempt,
+            settled: false,
+          };
+          this.persist(group);
+        }
+        const markStopRequestSettled = () => {
+          const stop = child.stopControlRequest;
+          if (
+            stop?.sourceDigest === sourceDigest &&
+            stop.workerEpoch === manifest.workerEpoch &&
+            stop.attempt === child.attempt &&
+            !stop.settled
+          ) {
+            stop.settled = true;
+            this.persist(group);
+          }
+        };
         try {
           const cancelled = await callTuiWorker(
             manifest,
             { operation: "cancel" },
-            { timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS, requestId: cancelId },
+            {
+              timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS,
+              requestId: cancelRequestId,
+              onRequestId: (requestId) => {
+                if (
+                  child.stopControlRequest?.sourceDigest === sourceDigest &&
+                  child.stopControlRequest.workerEpoch === manifest.workerEpoch &&
+                  child.stopControlRequest.attempt === child.attempt &&
+                  child.stopControlRequest.requestId !== requestId
+                ) {
+                  child.stopControlRequest.requestId = requestId;
+                  this.persist(group);
+                }
+              },
+            },
           );
           const cancelDecision = headlessChildTransition(child, {
             type: "stop-cancel-result",
             confirmed: cancelled.ok,
           });
-          if (!cancelDecision.accepted)
+          if (!cancelDecision.accepted) {
+            if (cancelled.receipt === "failed" && cancelled.code !== "ambiguous")
+              markStopRequestSettled();
             throw new Error(cancelled.message || "Worker cancellation was not confirmed");
+          }
           if (cancelDecision.decision !== "cancel-confirmed")
             throw new Error("Worker cancellation decision was not authorized");
         } catch (error) {
@@ -2804,7 +2873,10 @@ export class HeadlessForegroundManager {
             status: child.status,
             timedOut: Date.now() >= deadline,
           });
-          if (poll === "settled-stop") break;
+          if (poll === "settled-stop") {
+            markStopRequestSettled();
+            break;
+          }
           if (poll === "stop-unconfirmed") {
             child.updatedAt = new Date().toISOString();
             this.persist(group);
@@ -3425,21 +3497,13 @@ export class HeadlessForegroundManager {
     if (sealDecision.decision === "unknown-runtime")
       throw new Error("Runtime death is unverified. Reap is refused");
     if (sealDecision.decision === "seal-live-runtime") {
-      const response = await callTuiWorker(
-        manifest,
-        {
-          operation: "prepare_reap",
-          ...(options.force ? { force: true, reason: options.reason! } : {}),
-        },
-        {
-          requestId: `reap:${manifest.workerEpoch}:${
-            options.force
-              ? createHash("sha256").update(options.reason!).digest("hex").slice(0, 12)
-              : "verify"
-          }`,
-          timeoutMs: prepareReapBudget(manifest),
-        },
-      );
+      const reapOperation = {
+        operation: "prepare_reap" as const,
+        ...(options.force ? { force: true, reason: options.reason! } : {}),
+      };
+      const response = await callTuiWorker(manifest, reapOperation, {
+        timeoutMs: prepareReapBudget(manifest),
+      });
       const commandDecision = headlessControlStep(initialHeadlessControl(), {
         type: "worker-command",
         operation: "prepare-reap",

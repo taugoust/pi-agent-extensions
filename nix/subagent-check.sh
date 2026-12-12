@@ -261,6 +261,8 @@ fi
 # Child processes also load TS; CLI flags alone are not inherited. Serialize to
 # avoid timer-test starvation from source transformation and native subprocesses.
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-transform-types"
+rootTracePreload="${fixtureRoot}/worker-trace-preload.mjs"
+export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$rootTracePreload"
 node --experimental-transform-types --test \
   --test-name-pattern="direct and escalated guidance" \
   "$workdir/tui-runtime/subagent/guidance-integration.test.ts"
@@ -278,6 +280,8 @@ runtimeTests=(
   subagent/state-root.test.ts
   subagent/launch-record.test.ts
   subagent/initial-dispatch-recovery.test.ts
+  subagent/acceptance-amendment-recovery.test.ts
+  subagent/acceptance-amendment-recovery-machine.test.ts
   subagent/launch-record-machine.test.ts
   subagent/launch-commit-machine.test.ts
   subagent/native-launch-machine.test.ts

@@ -2,6 +2,62 @@ import { step as nativeReapPolicyStep } from "./native-reap-policy-machine.ts";
 
 /** Pure policy decisions for headless foreground control and cleanup. */
 export type State = { cancelled: boolean; preserveComplete: boolean };
+
+export function canReuseStopControlRequest(
+  existing:
+    | { sourceDigest: string; workerEpoch: string; attempt: number; settled?: boolean }
+    | undefined,
+  sourceDigest: string,
+  workerEpoch: string,
+  attempt: number,
+  stableRequestId = false,
+): boolean {
+  return (
+    existing?.sourceDigest === sourceDigest &&
+    existing.workerEpoch === workerEpoch &&
+    existing.attempt === attempt &&
+    (stableRequestId || existing.settled !== true)
+  );
+}
+export function resolveStopControlRequest(input: {
+  existing?: {
+    sourceDigest: string;
+    requestId: string;
+    workerEpoch: string;
+    attempt: number;
+    settled?: boolean;
+  };
+  childId: string;
+  workerEpoch: string;
+  attempt: number;
+  userRequestDigest?: string;
+  freshRequestDigest: string;
+}): { sourceDigest: string; requestId: string; reused: boolean } {
+  const stableRequestId = input.userRequestDigest !== undefined;
+  const sameWorker =
+    input.existing?.workerEpoch === input.workerEpoch && input.existing.attempt === input.attempt;
+  const pendingStop = sameWorker && input.existing!.settled !== true;
+  const sourceDigest =
+    input.userRequestDigest ??
+    (pendingStop ? input.existing!.sourceDigest : input.freshRequestDigest);
+  const reused = canReuseStopControlRequest(
+    input.existing,
+    sourceDigest,
+    input.workerEpoch,
+    input.attempt,
+    stableRequestId,
+  );
+  return {
+    sourceDigest,
+    requestId: reused
+      ? input.existing!.requestId
+      : `${stableRequestId ? "user-stop" : "cancel"}:${
+          stableRequestId ? sourceDigest : `${input.childId}:${sourceDigest}`
+        }`,
+    reused,
+  };
+}
+
 export type Event =
   | {
       type: "execute";

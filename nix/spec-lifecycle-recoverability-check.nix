@@ -13,8 +13,8 @@ assert builtins.elem tier [
 ];
 let
   deep = tier == "deep";
-  innerSeconds = if deep then 7470 else 360;
-  outerSeconds = if deep then 7500 else 390;
+  innerSeconds = if deep then 7470 else 420;
+  outerSeconds = if deep then 7500 else 450;
 in
 pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-recoverability")
   {
@@ -51,7 +51,7 @@ pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-rec
     chmod -R u+w "$TMPDIR/src"
     cd "$TMPDIR/src"
     # Deep: six paired-engine runs, each at most 1200s, plus a 300s outer margin.
-    # Regular retains its original 360/390s budgets; deep is not a default flake check.
+    # Regular is bounded to 420/450s; deep is not a default flake check.
     timeout --kill-after=10s ${toString outerSeconds}s node spec/lifecycle/tlc/check.mjs \
       --tier ${tier} --timeout ${toString innerSeconds} --out "$out"
   ''

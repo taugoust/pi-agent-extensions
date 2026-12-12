@@ -17,8 +17,10 @@ module finite {
   type Model = {
     s: S, pc: int, last: str, actor: str, recovering: bool,
     fence: bool, inspected: bool, batch: int, reported: Set[str], absent: Set[str],
+    registered: Set[str],
     launching: Set[AttemptId],
-    waiting: bool, notice: bool, deliveryBit: bool, wakeBit: bool,
+    waiting: bool, waitingContent: int, notice: bool, noticeContent: int,
+    deliveryBit: bool, wakeBit: bool,
     hung: Set[AttemptId], rpc: AttemptId -> str, timedOut: Set[AttemptId],
     prepareRefused: Set[AttemptId], jobTarget: AttemptId -> str,
     rpcRunnerGeneration: Set[AttemptId],
@@ -76,9 +78,9 @@ module finite {
     s: if (SLICE == 12) terminalWatchSeed.s else initialState,
     pc: 0, last: "init", actor: "setup", recovering: false,
     fence: false, inspected: false, batch: 0, reported: Set(),
-    absent: if (SLICE == 12) Set("w2") else TREES,
-    launching: Set(), waiting: false,
-    notice: false, deliveryBit: false, wakeBit: false,
+    absent: if (SLICE == 12) Set("w2") else TREES, registered: Set(),
+    launching: Set(), waiting: false, waitingContent: 0,
+    notice: false, noticeContent: -1, deliveryBit: false, wakeBit: false,
     hung: Set(), rpc: Map(), timedOut: Set(), prepareRefused: Set(),
     jobTarget: Map(), rpcRunnerGeneration: Set(),
     watchStop: Set(), watchHung: Set(), jobReapRefused: Set(),
@@ -98,6 +100,14 @@ module finite {
     else if (Set(Ready, Removing).contains(tree(after.s, w).phase)) false
     else before.absent.contains(w))
 
+  // Path absence and Git registration are independent evidence. A worktree add registers
+  // while preparing, and removal clears registration only after Git removal completes.
+  pure def registeredAfter(before: Model, after: Model): Set[str] = TREES.filter(w =>
+    if (tree(before.s, w).phase == NoTree and tree(after.s, w).phase == Preparing) true
+    else if (tree(before.s, w).phase == Preparing and tree(after.s, w).phase == NoTree) false
+    else if (tree(before.s, w).phase == Removing and tree(after.s, w).phase == Removed) false
+    else before.registered.contains(w))
+
   // Native launch.rec stays launching until initial dispatch is confirmed. A graceful-exit
   // RPC during startup does not turn it into a confirmed launch. No prompt is redispatched.
   pure def launchingAfter(before: Model, after: Model): Set[AttemptId] =
@@ -107,7 +117,8 @@ module finite {
 
   action change(name: str, who: str, after: Model): bool =
     m' = after.with("last", name).with("actor", who)
-      .with("absent", absentAfter(m, after)).with("launching", launchingAfter(m, after))
+      .with("absent", absentAfter(m, after)).with("registered", registeredAfter(m, after))
+      .with("launching", launchingAfter(m, after))
       .with("runnerAlive", after.runnerAlive.union(JOBS.filter(j =>
         s.watches.get(j).phase == NoWatch and after.s.watches.get(j).phase == Watching)))
       .with("runnerOwned", after.runnerOwned.union(JOBS.filter(j =>
@@ -402,10 +413,9 @@ module finite {
       cancelLaunchingFor(id),
       userMove("abandon", canAbandon(s, id) and att(s, id).owner == Root,
         doAbandon(s, id)),
-      userMove("candidateCancelPendingDescendant", REFERENCE and PLANT != "pending-cancel"
-        and s.up
-        and known(s, id) and phaseOf(s, id) == Pending and parentTask(id._1) != "",
-        doAbandon(s, id)),
+      userMove("cancelPendingDescendant", PLANT != "pending-cancel"
+        and rootControls(s, id) and known(s, id) and phaseOf(s, id) == Pending
+        and not(att(s, id).proc) and parentTask(id._1) != "", doAbandon(s, id)),
       observeDeathFor(id),
       reapFor(id),
     }
@@ -700,8 +710,8 @@ module finite {
   val resumeAvailable = not(m.fence and att(s, ("t3", 1)).proc)
     or (REFERENCE and PLANT != "receipt")
   val reapAvailable = m.batch == 0 or tree(s, "w2").creator == m.batch
-    or (REFERENCE and PLANT != "batch"
-      and m.absent.contains("w2"))
+    or (PLANT != "batch" and m.absent.contains("w2")
+      and not(m.registered.contains("w2")))
   val controls = resumeAvailable and reapAvailable
   // exitGoalWorker is an existing authenticated Goal control. It can stop the paused owner
   // without making its manifestless pending descendants controllable by the root (#626).
@@ -741,13 +751,18 @@ module finite {
   action internalWake = all {
     ordinaryWaiting, att(s, ("t3", 1)).proc, not(m.recovering),
     change("internalWakeSameContent", "internal", m.with("wakeBit", not(m.wakeBit))
-      .with("notice", if (not(REFERENCE) or PLANT == "notifications") false else m.notice)),
+      .with("notice", if (PLANT == "notifications") false else m.notice)),
+  }
+  action semanticWaitingChange = all {
+    SLICE == 3, ordinaryWaiting, m.waitingContent == 0,
+    change("semanticWaitingChange", "environment", m.with("waitingContent", 1)
+      .with("notice", false)),
   }
   action sendNotice = all {
     ordinaryWaiting or (SLICE == 8 and phaseOf(s, ("t3", 1)) == Idle),
-    not(m.notice), not(m.recovering),
+    (not(m.notice) or m.noticeContent != m.waitingContent), not(m.recovering),
     change("notify", "internal", m.with("notice", true)
-      .with("deliveryBit", not(m.deliveryBit))),
+      .with("noticeContent", m.waitingContent).with("deliveryBit", not(m.deliveryBit))),
   }
   // Every responsive command burst has a strictly decreasing nonnegative rank. Unwatch
   // first enables one stop-file response. Prepare enables one exit response. Other RPCs end.
@@ -761,7 +776,7 @@ module finite {
 
   action step = any {
     setup, hang, hangWatch, user, watchResponses, watchPoll, idleRunnerExits,
-    internalWake, sendNotice,
+    internalWake, semanticWaitingChange, sendNotice,
   }
   val strictClean = clean(ownedProjection(m)) and not(m.fence) and m.batch == 0
     and m.rpc.keys() == Set() and m.runnerAlive == Set()

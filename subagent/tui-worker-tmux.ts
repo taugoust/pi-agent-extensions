@@ -504,6 +504,7 @@ export type TuiWorkerLaunch = {
   routingEnvironment?: Record<string, string>;
   systemPrompt?: string;
   acceptance?: string[];
+  acceptanceRevision?: number;
   verification?: import("./acceptance.ts").VerificationGate[];
   cleanupWorktreesOnReap?: boolean;
   automaticWorktrees?: boolean;
@@ -1202,6 +1203,7 @@ export class TuiWorkerTmux {
       execution: "tmux",
       launchMode: input.launchMode,
       acceptance: input.acceptance ?? [],
+      acceptanceRevision: input.acceptanceRevision ?? 1,
       verification: input.verification,
       tools: input.tools,
       ...(input.assignedGoal ? { assignedGoal: input.assignedGoal } : {}),
@@ -1876,6 +1878,11 @@ export class TuiWorkerTmux {
         records: Array<{ id: string; kind: "pane" | "observed" }>,
       ) => Promise<boolean>;
       onVerifiedStop?: (proof: TuiWorkerStopProof) => Promise<void>;
+      requestId?: string;
+      onRequestId?: (requestId: string) => void | Promise<void>;
+      onCleanupReceipt?: (
+        response: Awaited<ReturnType<typeof callTuiWorker>>,
+      ) => void | Promise<void>;
     } = {},
   ): Promise<TuiWorkerStopProof | undefined> {
     const store = new TuiWorkerStore(dirname(manifest.sessionFile));
@@ -2075,14 +2082,18 @@ export class TuiWorkerTmux {
             ...(options.force ? { force: true, reason: options.reason! } : {}),
           },
           {
-            requestId: `reap:${manifest.workerEpoch}:${
-              options.force
-                ? createHash("sha256").update(options.reason!).digest("hex").slice(0, 12)
-                : "verify"
-            }`,
+            requestId:
+              options.requestId ??
+              `reap:${manifest.workerEpoch}:${
+                options.force
+                  ? createHash("sha256").update(options.reason!).digest("hex").slice(0, 12)
+                  : "verify"
+              }`,
             timeoutMs: prepareReapBudget(manifest),
+            onRequestId: options.onRequestId,
           },
         );
+        await options.onCleanupReceipt?.(response);
         if (!response.ok)
           throw new Error(`Worker reap rejected: ${response.code}: ${response.message}`);
         const deadline = Date.now() + timeoutMs;

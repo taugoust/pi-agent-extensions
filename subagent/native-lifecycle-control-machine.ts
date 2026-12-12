@@ -19,6 +19,17 @@ export type Event =
   | { type: "abortForeground"; background: boolean; closed: boolean }
   | { type: "foregroundContinuation"; closed: boolean; aborted: boolean }
   | { type: "cancelChild"; pending: boolean; reaped: boolean; launching: boolean }
+  | {
+      type: "cancelPendingDescendant";
+      exactGroup: boolean;
+      exactChild: boolean;
+      ownerCannotSchedule: boolean;
+      pending: boolean;
+      allocated: boolean;
+      hasManifest: boolean;
+      launchAmbiguous: boolean;
+      reaped: boolean;
+    }
   | { type: "goalStop"; stopped: boolean }
   | { type: "goalResume"; cancelled: boolean; childCancelled: boolean; restart?: boolean }
   | { type: "goalPriorAttempt"; reaped: boolean; processDead: boolean }
@@ -142,7 +153,10 @@ export type Decision =
 
 export type Result =
   | { accepted: true; decision: Decision; state: State }
-  | { accepted: false; reason: "groupReaping" | "controllerClosed" };
+  | {
+      accepted: false;
+      reason: "groupReaping" | "controllerClosed" | "pendingDescendantUnavailable";
+    };
 
 const accepted = (state: State, decision: Decision, nextState: State = state): Result => ({
   accepted: true,
@@ -176,6 +190,19 @@ export function step(state: State, event: Event): Result {
       if (state.groupReaping && !["status", "output", "result", "cancel"].includes(event.operation))
         return { accepted: false, reason: "groupReaping" };
       return accepted(state, "operationAllowed");
+    case "cancelPendingDescendant":
+      if (
+        !event.exactGroup ||
+        !event.exactChild ||
+        !event.ownerCannotSchedule ||
+        !event.pending ||
+        event.allocated ||
+        event.hasManifest ||
+        event.launchAmbiguous ||
+        event.reaped
+      )
+        return { accepted: false, reason: "pendingDescendantUnavailable" };
+      return accepted(state, "cancelPending", { ...state, childStatus: "cancelled" });
     case "cancelChild": {
       const decision = event.pending
         ? "cancelPending"

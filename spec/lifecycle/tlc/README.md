@@ -114,15 +114,15 @@ into one V8 string. A JIT layout miss falls back to dynamic values rather than r
 the search.
 
 `product-conformance.mjs` measures actual code paths before accepting main expectations. Exact keys
-and values of 46 booleans are checked in `product-facts.json`, including the false content-only
-notification fact. Thirteen pending-descendant outcomes and seventeen watch outcomes are checked
-separately without matching error prose. Probes use real reducers, public manager paths, actual
-notification eligibility and Unix RPC. The #305 probe times out an authenticated local RPC and uses
+and values of 46 booleans are checked in `product-facts.json`, including the true semantic-content
+notification fact. Seven pending-descendant outcomes and seventeen watch outcomes are checked
+separately without matching error prose. The #305 probe times out an authenticated local RPC and uses
 the production process-group verifier against one disposable detached helper. It checks the
-persisted PID, token, boot and namespace proof before reap. It does not launch a Pi worker. Watch
-shutdown checks the real cancellation result, terminal stopped event, stable unread cursor and
-unread bytes, plus daemon cleanup. Other scripted worker liveness, tmux effects and allocation seams
-are documented in that file. These are not end-to-end proofs of every OS process path.
+persisted PID, token, boot and namespace proof before reap. It does not launch a Pi worker. The #628
+watch shutdown probe checks the cancellation result, stopped event, preserved unread cursor and
+bytes, and daemon cleanup. Other probes use real reducers, public manager paths, actual notification
+eligibility and Unix RPC. Scripted worker liveness, tmux effects and allocation seams are documented
+in that file. These are not end-to-end proofs of every OS process path.
 
 ## Main and reference
 
@@ -131,30 +131,25 @@ classes, stale expectations and changed shortest traces fail. Main is not declar
 merely because its known failures matched.
 
 - #622 covers the same-epoch unallocated Start intent. No epoch is silently rotated to hide it.
-- #305's directly owned timed-out cancellation is now measured against a disposable process group.
-  The action requires the exact recorded pane PID, process token, boot ID and PID namespace. It does
-  not cover tokenless legacy launches. An empty inventory does not prove no historical effects.
-  Human-confirmed record abandonment must still preserve work and use guarded cleanup, as recorded
-  on #623. A transition witness also stops a hung coordinator with a Pending child. Its process is
-  gone and its Goal is paused, but the manifestless child still lacks root cleanup controls. This
-  composed residual trap is #626, not a remaining direct-owner #305 failure. It remains visible
-  until the worker-recovery group's pending-descendant fix merges. Both-hung started descendants
-  remain separately classified as #640.
-- #626 covers manifestless pending-descendant root controls, including after owner exit.
-- #628's observed terminal-Goal orphan is fixed in current main behavior. Owner session shutdown
-  consumes daemon cancellation evidence, settles the watch and cleans the runner before Goal exit
-  completes. It preserves unread cursor and bytes. Dead-owner cleanup separately requires exact
-  session/process evidence and no other live attempt of that task.
-- #618 and #619 are normal-control obligations, not falsely classified as global traps. Stop/reap
-  and audited batch force-reap remain alternatives.
-- #573 is an independent same-content notification lasso. Active Goal coordinators suppress these
-  notices, so the repeating-notice slice uses an ordinary waiting worker.
+- #305's directly owned timed-out cancellation is measured against a disposable process group.
+  It requires the exact recorded pane PID, process token, boot ID and PID namespace. Tokenless
+  legacy launches are excluded. An empty inventory does not prove no historical effects.
+  Human-confirmed record abandonment must preserve work and use guarded cleanup, as recorded on #623.
+  A composed case where both coordinator and descendant hang remains the #640 trap.
+- #626 permits root cancellation only for an exact unallocated Pending descendant after owner proof.
+  Active owners, allocated children, manifests and ambiguous launch states remain fenced.
+- #628 owner shutdown consumes daemon cancellation evidence, settles the watch, preserves unread
+  cursor and bytes, and cleans the runner before Goal exit completes. Dead-owner cleanup also
+  requires exact session/process evidence and no other live attempt of that task.
+- #618 remains an ambiguous-receipt control. #619 reconciles only an exact stale root proven absent
+  from both the checkout and Git registration. Stop/reap and audited force-reap remain alternatives.
+- #573 uses semantic waiting identity. Sequence-only wakes and artifact-path changes do not
+  renotify, while changed semantic content does.
 
-Reference mode is explicitly a proposal for remaining candidates. It adds fenced unallocated-launch
-cancellation, receipt inspection, absent-root reconciliation, semantic notice dedupe and
-pending-descendant cancellation. The exact timed-out direct-owner stop and guarded orphan-watch
-settlement are measured current-main behavior, not reference-only authority. The model preserves
-unread counters and never advances a scan to claim completion. None of these candidates changes
+Reference mode remains a proposal for unallocated-launch cancellation and receipt inspection.
+Exact direct-owner force-stop, stale-root reconciliation, semantic waiting identity,
+pending-descendant cancellation and guarded orphan-watch settlement are current-main behavior.
+Dead-owner cleanup requires exact proof and preserves unread data. None of these candidates changes
 product code.
 
 Exhaustive reference slice 7 also caught a model omission. Its trace was
@@ -168,25 +163,27 @@ it does not grant new stop authority or pretend that a hung actor replies. A Qui
 refusal → hang → retry → timeout → exact stop. Root simulation/differential files are unchanged by
 this correction.
 
-Nine semantic plants must fail in reference mode. The requested receipt, batch, Start-intent and
-notification plants are supplemented by release/report, force-stop, pending-cancel and orphan-watch
-plants. They alter guards or effects rather than searching output prose for bug names.
+Nine semantic plants must fail in reference mode. The receipt, batch, Start-intent and notification
+plants are supplemented by release/report, force-stop, pending-cancel and orphan-watch plants. The
+batch, notification and pending-cancel plants remain negative controls for exact root absence,
+semantic-notice quiescence and the unallocated-child fence. They no longer classify fixed issues as
+current-main recovery failures.
 
 Required issue classes and plants are partitioned by `tiers.mjs`. Its tests require all thirteen
 configurations and all nine plants with no gap. Every plant is in regular. Deep adds state coverage,
 not plant coverage. Each tier rejects unexpected or stale issue classes independently.
 
-| Issue/class or plant                             | Regular | Deep |
-| ------------------------------------------------ | ------- | ---- |
-| #622 unallocated-intent / start-intent           | yes     | no   |
-| #618 receipt-resume / receipt                    | yes     | no   |
-| #619 stale-batch-reap / batch                    | yes     | no   |
-| #573 same-content-notifications / notifications  | yes     | no   |
-| #640 owner-and-descendant-hung                   | yes     | no   |
-| force-stop                                       | yes     | no   |
-| #626 pending-descendant-control / pending-cancel | yes     | no   |
-| #628 owner-exit settlement / orphan-watch plant  | yes     | no   |
-| retention-release, retention-report              | yes     | no   |
+| Issue/class or plant                            | Regular | Deep |
+| ----------------------------------------------- | ------- | ---- |
+| #622 unallocated-intent / start-intent          | yes     | no   |
+| #618 receipt-resume / receipt                   | yes     | no   |
+| #640 owner-and-descendant-hung                  | yes     | no   |
+| batch stale-root guard                          | yes     | no   |
+| notifications same-content guard                | yes     | no   |
+| force-stop                                      | yes     | no   |
+| #626 pending-cancel allocation/owner guard      | yes     | no   |
+| #628 owner-exit settlement / orphan-watch plant | yes     | no   |
+| retention-release, retention-report             | yes     | no   |
 
 ## Finite configurations and limits
 
@@ -194,12 +191,12 @@ not plant coverage. Each tier rejects unexpected or stale issue classes independ
 | ----- | ---------------------------------------------------------------------------- |
 | 0     | Same-epoch Start without an allocated attempt                                |
 | 1     | Retained ordinary worker with an ambiguous dispatch receipt                  |
-| 2     | Two attempts, reused checkout, later removal and old batch root              |
-| 3     | Ordinary waiting worker with arbitrarily many same-content internal wakes    |
+| 2     | Two attempts, reused checkout, later removal and an absent unregistered root |
+| 3     | Waiting worker, sequence-only wakes and semantic-content changes             |
 | 4     | Dirty stopped work at the two-commit bound                                   |
 | 5     | Worker-owned job at the three-line bound, watch, question and root-owned job |
 | 6     | Interrupted preparation, stale lock and restart at epoch three               |
-| 7     | Goal coordinator and borrower, pending and running descendants               |
+| 7     | Paused Goal coordinator and unallocated Pending/running descendants          |
 | 8     | Final notice followed by arbitrary stuttering                                |
 | 9     | Completed checkout with newer unmerged and dirty work                        |
 | 10    | Active Goal coordinator suppresses terminal notices                          |
@@ -236,11 +233,11 @@ tests and the separate #622 work cover different layers.
 
 ## Bounded fail-closed runner
 
-Regular retains a 360-second total deadline, a 120-second compiler cap and a 30-second cap for each
+Regular retains a 420-second total deadline, a 120-second compiler cap and a 30-second cap for each
 native or Java check. The aggregate unit-test process has 60 seconds because it includes several
 Quint processes and product probes. Individual Quint test processes retain 30 seconds. Nix wraps
-regular with 390 seconds and a final 10-second kill margin. The aggregate-test allowance does not
-extend the overall six-minute regular deadline.
+regular with 450 seconds and a final 10-second kill margin. The aggregate-test allowance does not
+extend the overall seven-minute regular deadline.
 
 Configuration 5 exceeded 30 seconds in both engines, including a full-state PrintT prototype. No
 incomplete graph was accepted. Deep therefore runs its six main/reference graph/watch/RPC pairs with

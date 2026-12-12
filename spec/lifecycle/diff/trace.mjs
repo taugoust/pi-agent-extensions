@@ -107,14 +107,28 @@ function itfFiles(dir) {
 
 // One trace per scenario test. Scenario moves take no nondeterministic picks, so an adapter must
 // read what changed from the states before and after each step.
-export async function generateScenarios({ dir }) {
+export async function generateScenarios({ dir, file = "scenarios.qnt" }) {
   mkdirSync(dir, { recursive: true });
   const out = join(dir, "{test}_{seq}.itf.json");
-  const result = await quint(["test", "scenarios.qnt", "--backend", "rust", "--out-itf", out]);
+  const result = await quint(["test", file, "--backend", "rust", "--out-itf", out]);
   const files = itfFiles(dir);
   if (files.length === 0)
     throw new Error(`quint produced no scenario traces:\n${result.stdout}\n${result.stderr}`);
   return files;
+}
+
+export function scenarioSteps(file, stateVariable = "s", moveField = "lastMove") {
+  const trace = decode(JSON.parse(readFileSync(file, "utf8")));
+  assert.ok(trace.vars.includes(stateVariable), `Scenario trace lacks ${stateVariable}`);
+  return trace.states.map((raw, index) => {
+    const state = raw[stateVariable];
+    return {
+      index,
+      move: state[moveField],
+      state,
+      before: index > 0 ? trace.states[index - 1][stateVariable] : undefined,
+    };
+  });
 }
 
 // Traces that reach a witness: an invariant that some run must violate. Quint stops each run at

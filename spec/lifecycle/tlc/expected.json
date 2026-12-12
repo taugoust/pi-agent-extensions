@@ -6,23 +6,6 @@
     "trace": ["init", "create", "startIntent"]
   },
   {
-    "class": "pending-descendant-control",
-    "issue": 626,
-    "cause": "A Pending child lacks root controls, including after its owner is directly stopped.",
-    "trace": [
-      "init",
-      "create",
-      "startIntent",
-      "launch",
-      "prepare",
-      "commit",
-      "releaseGate",
-      "firstPrompt",
-      "commitGoal",
-      "borrow"
-    ]
-  },
-  {
     "class": "owner-and-descendant-hung",
     "issue": 640,
     "cause": "Both coordinator and descendant hang. Neither owner can stop the other.",
@@ -56,44 +39,5 @@
       "settle",
       "receiptUndecided"
     ]
-  },
-  {
-    "class": "stale-batch-reap",
-    "issue": 619,
-    "cause": "Normal reap blocks before absence reconciliation. Audited force reap still works.",
-    "trace": [
-      "init",
-      "launch",
-      "prepare",
-      "commit",
-      "releaseGate",
-      "firstPrompt",
-      "stopFirst",
-      "reapFirst",
-      "resumeNewAttempt",
-      "stopSecond",
-      "reapSecond",
-      "removeStart",
-      "removeDone",
-      "oldBatchRoot"
-    ]
-  },
-  {
-    "class": "same-content-notifications",
-    "issue": 573,
-    "cause": "Internal wakes change the notice token without changing outcome or summary.",
-    "lasso": {
-      "prefix": [
-        "init",
-        "launch",
-        "prepare",
-        "commit",
-        "releaseGate",
-        "firstPrompt",
-        "settle",
-        "wait"
-      ],
-      "cycle": ["internalWakeSameContent", "notify"]
-    }
   }
 ]

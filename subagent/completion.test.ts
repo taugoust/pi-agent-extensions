@@ -524,6 +524,66 @@ for (const failure of ["refused", "thrown"])
     }
   });
 
+test(
+  "waiting completion dedupe follows semantic outcome rather than report " + "artifacts",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "pi-waiting-notice-"));
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => true,
+      16,
+    );
+    const directory = join(root, "workers", "f".repeat(24));
+    const store = new TuiWorkerStore(directory, true);
+    const child: any = {
+      childId: `subagent-child-${"b".repeat(24)}`,
+      taskId: `subagent-task-${"c".repeat(24)}`,
+      directory,
+      attempt: 2,
+      state: "waiting",
+      spec: { task: "check" },
+      reportOutcome: {
+        state: "partial",
+        summary: "Final-head checks are running",
+        acceptance: [{ criterion: "checks", status: "not_run", evidence: "running" }],
+        remaining: ["Wait for checks"],
+        next_action: "Wait",
+      },
+    };
+    const group: any = {
+      id: `subagent-job-${"a".repeat(24)}`,
+      background: true,
+      children: [child],
+    };
+    const notifications: any[] = [];
+    manager.notify = (value: any) => {
+      notifications.push(value);
+      return true;
+    };
+    try {
+      child.report = store.report(1, { assistant: { stopReason: "stop" } });
+      manager.notifyTerminal(group, child);
+      child.runSequence = 8;
+      child.report = store.report(2, { assistant: { stopReason: "stop" } });
+      manager.notifyTerminal(group, child);
+      assert.equal(notifications.length, 1, "new report artifacts and self-wakes stay deduped");
+      child.reportOutcome = {
+        ...child.reportOutcome,
+        acceptance: [{ criterion: "checks", status: "passed", evidence: "green" }],
+      };
+      child.runSequence = 9;
+      child.report = store.report(3, { assistant: { stopReason: "stop" } });
+      manager.notifyTerminal(group, child);
+      assert.equal(notifications.length, 2, "a semantic outcome change wakes the parent");
+      assert.notEqual(notifications[0].id, notifications[1].id);
+    } finally {
+      await manager.shutdown(false);
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
 test("only saved delivered or consumed receipts authorize automatic reap", () => {
   const id = "group:child:terminal:identity";
   const receipt = (state: string, receiptId = id) => ({

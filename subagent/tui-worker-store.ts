@@ -16,8 +16,9 @@ import {
   readdirSync,
 } from "node:fs";
 import { dirname, resolve, join, isAbsolute } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { validateManagedGoalAssignment } from "./managed-goal.ts";
+import { validateAcceptance } from "./outcome.ts";
 import { validateVerification, type VerificationRecord } from "./acceptance.ts";
 import { parseTuiWorkerPlacement, parseTuiWorkerRequest } from "../shared/tui-worker-protocol.ts";
 import type {
@@ -37,6 +38,31 @@ export type WorkerState = {
   sealed: boolean;
   phase: "ready" | "running" | "settled" | "closing";
   receipts: Record<string, WorkerReceipt>;
+  /** Bounded no-false-negative fence for IDs whose replay receipts were pruned. */
+  receiptFence?: string;
+  cleanupSequences?: Partial<Record<"cancel" | "exit" | "prepare_reap", number>>;
+  cleanupReceipts?: Partial<
+    Record<
+      "cancel" | "exit" | "prepare_reap",
+      { key: string; digest: string; generation: number; response?: TuiWorkerResponse }
+    >
+  >;
+  acceptanceScope?: {
+    revision: number;
+    criteria: string[];
+    audit: Array<{
+      revision: number;
+      previous: string[];
+      criteria: string[];
+      reason: string;
+      at: string;
+      ownerSessionId: string;
+      attempt: number;
+      workerEpoch: string;
+      requestId: string;
+    }>;
+  };
+  outcomeScopeRevision?: number;
   events: TuiWorkerEvent[];
   notificationStates?: Record<string, string>;
   lastReport?: string;
@@ -184,6 +210,11 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
     throw new Error("Invalid worker manifest");
   const m = value as TuiWorkerManifest;
   validateVerification(m.verification);
+  if (
+    m.acceptanceRevision !== undefined &&
+    (!Number.isSafeInteger(m.acceptanceRevision) || m.acceptanceRevision < 1)
+  )
+    throw new Error("Invalid acceptance revision");
   if (m.assignedGoal !== undefined) {
     validateManagedGoalAssignment(m.assignedGoal);
     if (m.assignedGoal.goalTools.some((tool) => !m.tools?.includes(tool)))
@@ -323,6 +354,50 @@ export class TuiWorkerStore {
   writeManifest(m: TuiWorkerManifest): void {
     atomicPrivateJson(this.path("manifest.json"), this.manifestPaths(validateWorkerManifest(m)));
   }
+  readOwnerLossRequest(workerEpoch: string, logicalRequestId: string): string | undefined {
+    let value: any;
+    try {
+      value = readPrivateJson(this.path("owner-loss-request.json"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    const expectedHash = createHash("sha256")
+      .update(`prepare_reap\\0${logicalRequestId}`)
+      .digest("hex")
+      .slice(0, 24);
+    if (
+      !value ||
+      value.version !== 1 ||
+      value.workerEpoch !== workerEpoch ||
+      value.logicalRequestId !== logicalRequestId ||
+      typeof value.requestId !== "string" ||
+      (value.requestId !== logicalRequestId &&
+        !new RegExp(`^cleanup-prepare_reap-[1-9][0-9]*:${expectedHash}$`).test(value.requestId))
+    )
+      throw new Error("Owner-loss cleanup request identity changed");
+    return value.requestId;
+  }
+  writeOwnerLossRequest(workerEpoch: string, logicalRequestId: string, requestId: string): void {
+    const current = this.readOwnerLossRequest(workerEpoch, logicalRequestId);
+    if (current && current !== requestId && current !== logicalRequestId)
+      throw new Error("Owner-loss cleanup request cannot be rebound");
+    const expectedHash = createHash("sha256")
+      .update(`prepare_reap\\0${logicalRequestId}`)
+      .digest("hex")
+      .slice(0, 24);
+    if (
+      requestId !== logicalRequestId &&
+      !new RegExp(`^cleanup-prepare_reap-[1-9][0-9]*:${expectedHash}$`).test(requestId)
+    )
+      throw new Error("Invalid canonical owner-loss cleanup request ID");
+    atomicPrivateJson(this.path("owner-loss-request.json"), {
+      version: 1,
+      workerEpoch,
+      logicalRequestId,
+      requestId,
+    });
+  }
   readState(reconcileTimeline = false): WorkerState {
     let s: WorkerState;
     try {
@@ -347,10 +422,95 @@ export class TuiWorkerStore {
       !s.receipts ||
       typeof s.receipts !== "object" ||
       Array.isArray(s.receipts) ||
-      Object.keys(s.receipts).length > WORKER_RECEIPT_CAPACITY ||
+      Object.keys(s.receipts).length > WORKER_RECEIPT_CAPACITY + 3 ||
+      (s.receiptFence !== undefined &&
+        (typeof s.receiptFence !== "string" ||
+          !/^[a-f0-9]+$/.test(s.receiptFence) ||
+          s.receiptFence.length !== 131072)) ||
+      (s.cleanupSequences !== undefined &&
+        (!s.cleanupSequences ||
+          typeof s.cleanupSequences !== "object" ||
+          Array.isArray(s.cleanupSequences) ||
+          Object.entries(s.cleanupSequences).some(
+            ([key, sequence]) =>
+              !["cancel", "exit", "prepare_reap"].includes(key) ||
+              !Number.isSafeInteger(sequence) ||
+              (sequence ?? 0) < 1,
+          ))) ||
+      (s.cleanupReceipts !== undefined &&
+        (!s.cleanupReceipts ||
+          typeof s.cleanupReceipts !== "object" ||
+          Array.isArray(s.cleanupReceipts) ||
+          Object.keys(s.cleanupReceipts).some(
+            (key) => !["cancel", "exit", "prepare_reap"].includes(key),
+          ) ||
+          Object.values(s.cleanupReceipts).some(
+            (receipt) =>
+              !receipt ||
+              typeof receipt.key !== "string" ||
+              typeof receipt.digest !== "string" ||
+              !Number.isSafeInteger(receipt.generation) ||
+              receipt.generation < 1 ||
+              Buffer.byteLength(receipt.key) > 160 ||
+              Buffer.byteLength(receipt.digest) > 128,
+          ))) ||
       !["ready", "running", "settled", "closing"].includes(s.phase)
     )
       throw new Error("Invalid worker state");
+    if (
+      s.acceptanceScope !== undefined &&
+      (!Number.isSafeInteger(s.acceptanceScope.revision) ||
+        s.acceptanceScope.revision < 1 ||
+        !Array.isArray(s.acceptanceScope.audit) ||
+        s.acceptanceScope.audit.length > 1000 ||
+        !Array.isArray(s.acceptanceScope.criteria) ||
+        validateAcceptance(s.acceptanceScope.criteria).length !==
+          s.acceptanceScope.criteria.length ||
+        s.acceptanceScope.audit.some(
+          (entry) =>
+            !entry ||
+            !Number.isSafeInteger(entry.revision) ||
+            entry.revision < 2 ||
+            entry.revision > s.acceptanceScope!.revision ||
+            !Array.isArray(entry.previous) ||
+            !Array.isArray(entry.criteria) ||
+            !entry.reason ||
+            Buffer.byteLength(entry.reason) > 1000 ||
+            !/^[a-f0-9]{32}$/.test(entry.workerEpoch) ||
+            typeof entry.ownerSessionId !== "string" ||
+            !entry.ownerSessionId ||
+            Buffer.byteLength(entry.ownerSessionId) > 512 ||
+            validateAcceptance(entry.previous).length < 1 ||
+            validateAcceptance(entry.criteria).length < 1 ||
+            !Number.isSafeInteger(entry.attempt) ||
+            typeof entry.requestId !== "string",
+        ))
+    )
+      throw new Error("Invalid worker acceptance scope");
+    if (
+      s.outcomeScopeRevision !== undefined &&
+      (!Number.isSafeInteger(s.outcomeScopeRevision) || s.outcomeScopeRevision < 1)
+    )
+      throw new Error("Invalid worker outcome scope revision");
+    if (s.acceptanceScope !== undefined) {
+      const manifest = this.readManifest();
+      const initialRevision = manifest.acceptanceRevision ?? 1;
+      if (
+        s.acceptanceScope.revision !== initialRevision + s.acceptanceScope.audit.length ||
+        (s.acceptanceScope.audit.length > 0 &&
+          (s.acceptanceScope.audit.at(-1)?.revision !== s.acceptanceScope.revision ||
+            JSON.stringify(s.acceptanceScope.audit.at(-1)?.criteria) !==
+              JSON.stringify(s.acceptanceScope.criteria))) ||
+        s.acceptanceScope.audit.some(
+          (entry) =>
+            entry.ownerSessionId !== manifest.ownerSessionId ||
+            entry.attempt !== manifest.attempt ||
+            entry.workerEpoch !== manifest.workerEpoch ||
+            !entry.criteria.every((criterion) => entry.previous.includes(criterion)),
+        )
+      )
+        throw new Error("Worker acceptance audit identity or revision changed");
+    }
     if (s.parentCancelledIdle !== undefined && s.parentCancelledIdle !== true)
       throw new Error("Invalid idle cancellation marker");
     if (s.turnsCancelled !== undefined && s.turnsCancelled !== true)

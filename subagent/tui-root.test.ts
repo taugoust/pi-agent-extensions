@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { processIsAlive } from "./tui-worker-tmux.ts";
 import { captureRootPane, waitForRootPaneCondition } from "./tui-root-wait.ts";
 import { reloadRoot } from "./tui-root-reload.ts";
-import { rootFixtureDiagnostics } from "./tui-root-diagnostics.ts";
+import { fixtureFileTail, rootFixtureDiagnostics } from "./tui-root-diagnostics.ts";
 
 const execute = promisify(execFile);
 const launcher = process.env.PI_TUI_ROOT_LAUNCHER;
@@ -65,6 +65,7 @@ test(
       PI_CODING_AGENT_DIR: config,
       PI_TUI_WORKER_STATE_ROOT: join(root, "state"),
       PI_TUI_ROOT_RESULT: result,
+      PI_TUI_ROOT_TRACE: join(root, "control-trace.jsonl"),
       PI_TUI_WORKER_LAUNCHER: launcher!,
       PI_TUI_WORKER_LAUNCH_MODE: mode,
       PI_TUI_ROOT_PERMISSION_FILE: permissionFile,
@@ -279,6 +280,11 @@ test(
       assert.equal(final.result.guard, mode === "guard-only");
     } catch (error) {
       console.error(await rootFixtureDiagnostics(root).catch((failure) => String(failure)));
+      console.error(
+        `ROOT_CONTROL_TRACE\n${await fixtureFileTail(join(root, "control-trace.jsonl")).catch(
+          (failure) => String(failure),
+        )}`,
+      );
       for (const pane of (await tmux("list-panes", "-a", "-F", "#{pane_id}").catch(() => ""))
         .split("\n")
         .filter(Boolean))

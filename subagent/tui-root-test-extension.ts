@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import assert from "node:assert/strict";
 import { writeFile, readFile, appendFile, lstat, readlink, rm, mkdir } from "node:fs/promises";
+import { appendFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import type { ReloadRequest, ReloadEvent } from "./tui-root-reload.ts";
 import { dirname, join } from "node:path";
@@ -20,14 +21,76 @@ import {
 import { FOREGROUND_TASKS_KEY } from "../shared/foreground-tasks.ts";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
-import { processIdentity } from "./tui-worker-tmux.ts";
+import { processIdentity, TuiWorkerTmux } from "./tui-worker-tmux.ts";
+import { TuiNativeManager } from "./tui-native.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { ownedWorktrees, worktreeGit } from "../shared/subagent-worktrees.ts";
 import { canonicalSubagentName } from "./tui-names.ts";
 import { observeTerminal } from "./tui-root-observe.ts";
 
 /** Explicit real-root integration fixture. Never enabled outside tests. */
+function rootTrace(stage: string, value: Record<string, unknown> = {}) {
+  const path = process.env.PI_TUI_ROOT_TRACE;
+  if (!path) return;
+  try {
+    appendFileSync(
+      path,
+      `${JSON.stringify({ at: Date.now(), pid: process.pid, stage, ...value })}\n`,
+      { mode: 0o600 },
+    );
+  } catch {
+    // Test diagnostics must not affect worker lifecycle behavior.
+  }
+}
+function traceMethod(
+  prototype: any,
+  method: string,
+  stage: string,
+  identify: (args: any[]) => any,
+) {
+  const marker = Symbol.for(`pae.root-test-trace-installed.${method}`);
+  if (prototype[marker]) return;
+  const original = prototype[method];
+  if (typeof original !== "function") throw new Error(`Missing root fixture method ${method}`);
+  prototype[method] = async function (...args: any[]) {
+    const identity = identify(args);
+    rootTrace(`${stage}.begin`, identity);
+    try {
+      const result = await original.apply(this, args);
+      rootTrace(`${stage}.end`, {
+        ...identity,
+        workerEpoch: result?.workerEpoch ?? identity.workerEpoch,
+      });
+      return result;
+    } catch (error) {
+      rootTrace(`${stage}.error`, {
+        ...identity,
+        errorName: error instanceof Error ? error.name : "unknown",
+      });
+      throw error;
+    }
+  };
+  prototype[marker] = true;
+}
+function installRootTrace() {
+  if (!process.env.PI_TUI_ROOT_TRACE) return;
+  traceMethod(TuiWorkerTmux.prototype, "launch", "manager.launch", (args) => ({
+    childId: args[0]?.childId,
+    attempt: args[0]?.attempt,
+  }));
+  traceMethod(TuiWorkerTmux.prototype, "waitReady", "manager.waitReady", (args) => ({
+    childId: args[0]?.childId,
+    workerEpoch: args[0]?.workerEpoch,
+  }));
+  traceMethod(TuiNativeManager.prototype, "startPrompt", "manager.startPrompt", (args) => ({
+    childId: args[1]?.childId,
+    attempt: args[1]?.attempt,
+    workerEpoch: args[2]?.workerEpoch,
+  }));
+}
+
 export default function rootTest(pi: ExtensionAPI) {
+  installRootTrace();
   let tool: any;
   let guidanceTool: any;
   let goalTool: any;

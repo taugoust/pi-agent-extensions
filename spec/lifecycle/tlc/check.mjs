@@ -440,8 +440,8 @@ try {
   if (plan.notice) {
     const quietMain = await check(3, false, "", "notice");
     const quietReference = await check(3, true, "", "notice");
-    if (!quietMain.violated || quietReference.violated)
-      throw new Error("Quiescence baseline changed");
+    if (quietMain.violated || quietReference.violated)
+      throw new Error("Unchanged waiting content must not repeat a notice in either model");
     const terminal = await check(8, true, "", "notice");
     if (terminal.violated) throw new Error("A final notice followed by stuttering is not a storm");
     record("terminal-notice-then-stutter", { violated: terminal.violated });
@@ -449,11 +449,10 @@ try {
     if (suppressed.violated)
       throw new Error("Active Goal coordinator must suppress terminal notices");
     record("active-goal-notice-suppressed", { violated: suppressed.violated });
-    const expectedNotice = expected.find((x) => x.class === "same-content-notifications").lasso;
-    if (JSON.stringify(quietMain.lasso) !== JSON.stringify(expectedNotice))
-      throw new Error("Expected same-content notification lasso changed");
-    record("main-notification-lasso", quietMain.lasso);
-    mainClasses.add("same-content-notifications");
+    record("main-notification-quiescence", {
+      mainViolated: quietMain.violated,
+      referenceViolated: quietReference.violated,
+    });
   }
   matchExpected(mainClasses, plan.classes);
   for (const item of expected.filter((x) => x.trace && plan.classes.includes(x.class))) {

@@ -693,9 +693,22 @@ test("hung Goal RPC force-stops, reconciles parent state, then reaps", async () 
   }
 });
 
-test("force reap stops active work before admission and preserves the audit reason", async () => {
+test("force reap preserves an unresolved normal cleanup identity while proving the stop", async () => {
   const fixture = await stopFixture(3, 100, true);
   fixture.manager.cancelTimeoutMs = 100;
+  const child = fixture.group.children[0];
+  const priorRequestId = `cleanup-prepare_reap-1:${"b".repeat(24)}`;
+  child.cleanupRequests = {
+    prepare_reap: {
+      operationKey: `reap:${"e".repeat(32)}:verify`,
+      logicalRequestId: "normal-reap-logical-request",
+      requestId: priorRequestId,
+      workerEpoch: "e".repeat(32),
+      attempt: 1,
+      settled: false,
+    },
+  };
+  fixture.manager.save(fixture.group);
   let stopped = false;
   let stopProof: any;
   fixture.manager.tmux.inspect = async () => ({
@@ -721,6 +734,12 @@ test("force reap stops active work before admission and preserves the audit reas
   fixture.manager.tmux.reap = async (_manifest: any, _timeout: any, options: any) => {
     assert.equal(options.force, true);
     assert.equal(options.reason, "Human confirmed forced recovery");
+    assert.equal(options.requestId, priorRequestId, "force status probe must retain the old binding");
+    await assert.rejects(
+      options.onRequestId(`cleanup-prepare_reap-2:${"c".repeat(24)}`),
+      /cannot be rebound/,
+    );
+    await options.onVerifiedStop(stopProof);
     return stopProof;
   };
   try {
@@ -737,6 +756,8 @@ test("force reap stops active work before admission and preserves the audit reas
     assert.equal(stopped, true);
     assert.equal(fixture.group.children[0].verifiedProcessStopped, true);
     assert.deepEqual(fixture.group.children[0].forceStopProof, stopProof);
+    assert.equal(fixture.group.children[0].cleanupRequests.prepare_reap.requestId, priorRequestId);
+    assert.equal(fixture.group.children[0].cleanupRequests.prepare_reap.settled, true);
     assert.equal(fixture.group.children[0].reaped, true);
   } finally {
     fixture.releaseCancel();

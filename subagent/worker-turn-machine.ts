@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { TuiWorkerRequest, TuiWorkerResponse } from "../shared/tui-worker-protocol.ts";
 import type { WorkerState } from "./tui-worker-store.ts";
 import { step as stepParentInterrupt } from "../shared/worker-interrupt-machine.ts";
@@ -8,6 +9,68 @@ import {
 } from "./worker-interactions-machine.ts";
 
 export const WORKER_RECEIPT_CAPACITY = 4096;
+const effectfulRequest = (request: TuiWorkerRequest) =>
+  [
+    "prompt",
+    "user_prompt",
+    "cancel",
+    "compact",
+    "verify",
+    "exit",
+    "prepare_reap",
+    "promote",
+    "respond_interaction",
+    "idle_decision",
+    "amend_acceptance",
+  ].includes(request.operation) ||
+  (request.operation === "jobs" &&
+    ["cancel", "reap", "ack", "unwatch"].includes(request.params.action));
+const RECEIPT_FENCE_BYTES = 64 * 1024;
+function fenceBytes(value?: string): Buffer {
+  return value ? Buffer.from(value, "hex") : Buffer.alloc(RECEIPT_FENCE_BYTES);
+}
+function receiptFenceIndexes(key: string): number[] {
+  const digest = createHash("sha256").update(key).digest();
+  const first = digest.readUInt32BE(0);
+  const second = (digest.readUInt32BE(4) | 1) >>> 0;
+  const bits = RECEIPT_FENCE_BYTES * 8;
+  return Array.from({ length: 7 }, (_, index) => (first + index * second) % bits);
+}
+function receiptWasPruned(fence: Buffer, key: string): boolean {
+  return receiptFenceIndexes(key).every((bit) => (fence[bit >> 3] & (1 << (bit & 7))) !== 0);
+}
+function addPrunedReceipt(fence: Buffer, key: string): void {
+  for (const bit of receiptFenceIndexes(key)) fence[bit >> 3] |= 1 << (bit & 7);
+}
+function receiptCanBePruned(key: string, value: WorkerState["receipts"][string]): boolean {
+  if (!value.response || value.response.receipt === "queued") return false;
+  if (
+    key.startsWith("model:initial:") ||
+    ((value.response.data as any)?.operation === "verify" &&
+      (value.response.data as any)?.verification?.status === "checking")
+  )
+    return false;
+  return true;
+}
+export function pruneWorkerReceipts(state: WorkerState, capacity: number): WorkerState {
+  const receipts = { ...state.receipts };
+  let fence: Buffer | undefined;
+  while (Object.keys(receipts).length > capacity) {
+    const oldest = Object.keys(receipts).find((key) => receiptCanBePruned(key, receipts[key]));
+    if (!oldest) break;
+    fence ??= fenceBytes(state.receiptFence);
+    addPrunedReceipt(fence, oldest);
+    delete receipts[oldest];
+  }
+  return {
+    ...state,
+    receipts,
+    ...(fence ? { receiptFence: fence.toString("hex") } : {}),
+  };
+}
+export function workerReceiptWasPruned(state: WorkerState, key: string): boolean {
+  return receiptWasPruned(fenceBytes(state.receiptFence), key);
+}
 export function initialWorkerState(): WorkerState {
   return {
     version: 1,
@@ -48,7 +111,7 @@ export function initialWorkerTurnControl(): WorkerTurnControl {
 }
 export type WorkerTurnState = { durable: WorkerState; control: WorkerTurnControl };
 export type WorkerTurnEvent =
-  | { type: "restart"; verification: boolean }
+  | { type: "restart"; verification: boolean; workerEpoch?: string }
   | {
       type: "route";
       request: TuiWorkerRequest;
@@ -63,10 +126,11 @@ export type WorkerTurnEvent =
       digest: string;
       lane: "enqueue" | "dispatch";
       queuedPrompt?: boolean;
+      now?: string;
     }
   | { type: "enqueue-check" }
   | { type: "enqueue"; request: TuiWorkerRequest; key: string; digest: string; canRun: boolean }
-  | { type: "capacity"; mutation: boolean; operation: string }
+  | { type: "capacity"; mutation: boolean; operation: string; key?: string }
   | {
       type: "admission";
       stage: "control" | "operation" | "prompt";
@@ -83,7 +147,14 @@ export type WorkerTurnEvent =
       goal?: { entryId: string | null; status: string | null };
       unavailable: boolean;
     }
-  | { type: "receipt"; key: string; digest: string; response?: TuiWorkerResponse }
+  | {
+      type: "receipt";
+      key: string;
+      digest: string;
+      response?: TuiWorkerResponse;
+      operation?: string;
+      generation?: number;
+    }
   | { type: "complete"; request: TuiWorkerRequest; key: string; digest: string; data?: unknown }
   | {
       type: "operation-failed";
@@ -116,7 +187,19 @@ export type WorkerTurnEvent =
   | { type: "running"; newTurn: boolean; reportWake: boolean; substantiveReport: boolean }
   | { type: "settle-admission"; idle: boolean }
   | { type: "settled"; report: string; waiting: boolean }
-  | { type: "outcome"; artifact: string }
+  | { type: "outcome"; artifact: string; scopeRevision: number }
+  | {
+      type: "amend-acceptance";
+      expectedRevision: number;
+      revision: number;
+      criteria: string[];
+      reason: string;
+      at: string;
+      ownerSessionId: string;
+      attempt: number;
+      workerEpoch: string;
+      requestId: string;
+    }
   | { type: "prompt-reserve" }
   | { type: "interrupt-check"; generation: number; canRun: boolean }
   | { type: "interrupt-generation"; generation: number }
@@ -200,6 +283,14 @@ export type WorkerTurnEffect =
   | {
       type: "reap-verification";
       action: "observe-current" | "join" | "observe-joined" | "run" | "observe-checked" | "cleanup";
+    }
+  | {
+      type: "recover-amendment";
+      action: "apply" | "confirm";
+      request: Extract<TuiWorkerRequest, { operation: "amend_acceptance" }>;
+      key: string;
+      digest: string;
+      at: string;
     };
 export type WorkerTurnResult = {
   accepted: boolean;
@@ -242,10 +333,50 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
     reason,
   });
   const unavailable = () => reject("unavailable", "Worker control unavailable");
-  const receipt = (key: string, digest: string, value?: TuiWorkerResponse) => ({
-    ...d,
-    receipts: { ...d.receipts, [key]: { digest, response: value } },
-  });
+  const receipt = (
+    key: string,
+    digest: string,
+    value?: TuiWorkerResponse,
+    operation?: string,
+    requestGeneration?: number,
+  ) => {
+    const cleanup = ["cancel", "exit", "prepare_reap"].includes(operation ?? "")
+      ? (operation as "cancel" | "exit" | "prepare_reap")
+      : undefined;
+    if (cleanup) {
+      const slot = d.cleanupReceipts?.[cleanup];
+      if (slot?.key === key)
+        return {
+          ...d,
+          cleanupReceipts: {
+            ...d.cleanupReceipts,
+            [cleanup]: { ...slot, response: value },
+          },
+        };
+      const generation = requestGeneration ?? (d.cleanupSequences?.[cleanup] ?? 0) + 1;
+      let fence: Buffer | undefined;
+      if (slot) {
+        fence = fenceBytes(d.receiptFence);
+        addPrunedReceipt(fence, slot.key);
+      }
+      return {
+        ...d,
+        ...(fence ? { receiptFence: fence.toString("hex") } : {}),
+        cleanupReceipts: {
+          ...d.cleanupReceipts,
+          [cleanup]: { key, digest, generation, response: value },
+        },
+        cleanupSequences: { ...d.cleanupSequences, [cleanup]: generation },
+      };
+    }
+    if (Object.hasOwn(d.receipts, key))
+      return { ...d, receipts: { ...d.receipts, [key]: { digest, response: value } } };
+    const next = pruneWorkerReceipts(d, WORKER_RECEIPT_CAPACITY - 1);
+    return {
+      ...next,
+      receipts: { ...next.receipts, [key]: { digest, response: value } },
+    };
+  };
   const reconcile = (generation: number, clock: "activity" | "running", idle: boolean) => {
     const changed =
       generation !== (clock === "activity" ? c.activityGeneration : c.runningGeneration);
@@ -281,7 +412,26 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
     }
     case "restart": {
       const receipts = { ...d.receipts },
+        cleanupReceipts = { ...d.cleanupReceipts },
         effects: WorkerTurnEffect[] = [];
+      const interruptedReap = cleanupReceipts.prepare_reap;
+      if (interruptedReap && !interruptedReap.response && event.workerEpoch) {
+        cleanupReceipts.prepare_reap = {
+          ...interruptedReap,
+          response: {
+            protocol: 1,
+            requestId: interruptedReap.key.replace(/^model:/, ""),
+            workerEpoch: event.workerEpoch,
+            ok: false,
+            code: "cleanup_failed",
+            receipt: "failed",
+            message:
+              "Prior reap preparation was interrupted. Inspect retained cleanup state before " +
+              "starting a new request.",
+          },
+        };
+        effects.push({ type: "persist" });
+      }
       for (const [key, prior] of Object.entries(receipts)) {
         const value = prior.response;
         if (value?.receipt === "queued") {
@@ -317,16 +467,89 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
         }
       }
       if (effects.length || event.verification) effects.unshift({ type: "persist" });
-      return done({ ...d, receipts }, c, effects);
+      return done(
+        {
+          ...d,
+          receipts,
+          ...(d.cleanupReceipts ? { cleanupReceipts } : {}),
+        },
+        c,
+        effects,
+      );
     }
     case "retry": {
       const r = event.request;
       if (r.requestId.startsWith("operator:"))
         return reject("invalid", "Reserved request namespace");
       const prior = Object.hasOwn(d.receipts, event.key) ? d.receipts[event.key] : undefined;
-      if (!prior) return done();
+      const cleanupOperation = ["cancel", "exit", "prepare_reap"].includes(r.operation)
+        ? (r.operation as "cancel" | "exit" | "prepare_reap")
+        : undefined;
+      const cleanup = cleanupOperation ? d.cleanupReceipts?.[cleanupOperation] : undefined;
+      if (cleanup?.key === event.key) {
+        if (cleanup.digest !== event.digest)
+          return reject("invalid", "Request ID reused with different payload");
+        return done(d, c, [
+          ...(r.operation === "prepare_reap" && cleanup.response?.ok
+            ? [{ type: "shutdown" } as const]
+            : []),
+          {
+            type: "reply",
+            response:
+              cleanup.response ??
+              response(r, {
+                ok: false,
+                code: "ambiguous",
+                message: "Prior cleanup is still being decided. Do not replay automatically",
+              }),
+          },
+        ]);
+      }
+      if (!prior) {
+        if (cleanupOperation && r.cleanupGeneration !== undefined) {
+          const current = d.cleanupSequences?.[cleanupOperation] ?? 0;
+          if (r.cleanupGeneration !== current + 1)
+            return reject("stale", "Cleanup request generation is stale or out of order");
+        } else if (effectfulRequest(r) && workerReceiptWasPruned(d, event.key))
+          return reject("stale", "Request receipt was pruned. Refusing replay");
+        return done();
+      }
       if (prior.digest !== event.digest)
         return reject("invalid", "Request ID reused with different payload");
+      if (!prior.response && r.operation === "amend_acceptance") {
+        const scope = d.acceptanceScope;
+        if (!scope) return reject("stale", "Acceptance scope is unavailable");
+        const audit = scope.audit.at(-1);
+        const confirmed =
+          scope.revision === r.revision &&
+          JSON.stringify(scope.criteria) === JSON.stringify(r.criteria) &&
+          audit?.revision === r.revision &&
+          audit.requestId === r.requestId &&
+          audit.workerEpoch === r.workerEpoch &&
+          audit.ownerSessionId === r.ownerSessionId &&
+          audit.attempt === r.attempt &&
+          audit.reason === r.reason &&
+          JSON.stringify(audit.criteria) === JSON.stringify(r.criteria);
+        const canApply =
+          scope.revision === r.expectedRevision &&
+          r.revision === r.expectedRevision + 1 &&
+          r.criteria.length > 0 &&
+          r.criteria.length <= 16 &&
+          r.criteria.every((criterion) => scope.criteria.includes(criterion)) &&
+          !!r.reason.trim();
+        if (!confirmed && !canApply)
+          return reject("stale", "Acceptance amendment intent does not match retained scope");
+        return done(d, c, [
+          {
+            type: "recover-amendment",
+            action: confirmed ? "confirm" : "apply",
+            request: r,
+            key: event.key,
+            digest: event.digest,
+            at: event.now ?? "",
+          },
+        ]);
+      }
       if (event.lane === "dispatch" && event.queuedPrompt && prior.response?.receipt === "queued")
         return done(receipt(event.key, event.digest), c, [{ type: "persist" }]);
       const value =
@@ -344,12 +567,18 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
         { type: "reply", response: value },
       ]);
     }
-    case "capacity":
-      return event.mutation &&
-        !["cancel", "exit", "prepare_reap"].includes(event.operation) &&
-        Object.keys(d.receipts).length >= WORKER_RECEIPT_CAPACITY
+    case "capacity": {
+      const cleanup = ["cancel", "exit", "prepare_reap"].includes(event.operation)
+        ? d.cleanupReceipts?.[event.operation as "cancel" | "exit" | "prepare_reap"]
+        : undefined;
+      if (cleanup && cleanup.key !== event.key && cleanup.response === undefined)
+        return reject("busy", "A cleanup operation is still being decided");
+      const next = pruneWorkerReceipts(d, WORKER_RECEIPT_CAPACITY - 1);
+      const full = Object.keys(next.receipts).length >= WORKER_RECEIPT_CAPACITY;
+      return event.mutation && !["cancel", "exit", "prepare_reap"].includes(event.operation) && full
         ? reject("unavailable", "Worker receipt capacity exhausted")
-        : done();
+        : done(next);
+    }
     case "admission":
       if (event.stage === "control") return c.closing || c.failed ? unavailable() : done();
       if (event.stage === "operation") {
@@ -422,6 +651,7 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
         type: "capacity",
         mutation: true,
         operation: "prompt",
+        key: event.key,
       });
       if (!capacity.accepted) return capacity;
       const queued = response(event.request, {
@@ -442,8 +672,16 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
         [{ type: "reply", response: queued }],
       );
     }
-    case "receipt":
-      return done(receipt(event.key, event.digest, event.response));
+    case "receipt": {
+      const cleanup = ["cancel", "exit", "prepare_reap"].includes(event.operation ?? "")
+        ? d.cleanupReceipts?.[event.operation as "cancel" | "exit" | "prepare_reap"]
+        : undefined;
+      if (cleanup?.key === event.key && cleanup.digest !== event.digest)
+        return reject("invalid", "Request ID reused with different payload");
+      return done(
+        receipt(event.key, event.digest, event.response, event.operation, event.generation),
+      );
+    }
     case "complete": {
       const value = response(event.request, {
         ok: true,
@@ -453,10 +691,17 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
         sequence: d.sequence,
         ...(event.data === undefined ? {} : { data: event.data }),
       });
-      return done(receipt(event.key, event.digest, value), c, [
-        { type: "persist" },
-        { type: "reply", response: value },
-      ]);
+      return done(
+        receipt(
+          event.key,
+          event.digest,
+          value,
+          event.request.operation,
+          event.request.cleanupGeneration,
+        ),
+        c,
+        [{ type: "persist" }, { type: "reply", response: value }],
+      );
     }
     case "operation-failed": {
       const code = {
@@ -480,10 +725,17 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
           ? { data: { abortRequested: true, replacementDispatched: false } }
           : {}),
       });
-      return done(receipt(event.key, event.digest, value), c, [
-        { type: "persist" },
-        { type: "reply", response: value },
-      ]);
+      return done(
+        receipt(
+          event.key,
+          event.digest,
+          value,
+          event.request.operation,
+          event.request.cleanupGeneration,
+        ),
+        c,
+        [{ type: "persist" }, { type: "reply", response: value }],
+      );
     }
     case "verification-receipt": {
       if (d.receipts[event.key]?.digest !== event.digest)
@@ -632,8 +884,47 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
       return done({
         ...d,
         lastOutcome: event.artifact,
+        outcomeScopeRevision: event.scopeRevision,
         reportOutcome: !d.reportWake || !d.reportOutcome ? event.artifact : d.reportOutcome,
       });
+    case "amend-acceptance": {
+      const current = d.acceptanceScope;
+      if (
+        !current ||
+        current.revision !== event.expectedRevision ||
+        event.revision !== event.expectedRevision + 1 ||
+        !event.criteria.length ||
+        event.criteria.length > 16 ||
+        !event.reason.trim() ||
+        Buffer.byteLength(event.reason) > 1000
+      )
+        return reject("stale", "Acceptance scope revision changed");
+      return done({
+        ...d,
+        acceptanceScope: {
+          revision: event.revision,
+          criteria: [...event.criteria],
+          audit: [
+            ...current.audit,
+            {
+              revision: event.revision,
+              previous: [...current.criteria],
+              criteria: [...event.criteria],
+              reason: event.reason,
+              at: event.at,
+              ownerSessionId: event.ownerSessionId,
+              attempt: event.attempt,
+              workerEpoch: event.workerEpoch,
+              requestId: event.requestId,
+            },
+          ],
+        },
+        lastReport: undefined,
+        lastOutcome: undefined,
+        reportOutcome: undefined,
+        outcomeScopeRevision: undefined,
+      });
+    }
     case "prompt-reserve":
       return done({ ...d, active: true, phase: "running" });
     case "interrupt-generation": {
@@ -862,7 +1153,13 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
       });
       return done(
         {
-          ...receipt(event.key, event.digest, value),
+          ...receipt(
+            event.key,
+            event.digest,
+            value,
+            event.request.operation,
+            event.request.cleanupGeneration,
+          ),
           sealed: true,
           reapReservation: reservation,
           jobCleanup: { workerEpoch: event.request.workerEpoch, artifact: event.artifact },
