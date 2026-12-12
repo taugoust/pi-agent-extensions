@@ -369,7 +369,15 @@ runtimePaths=()
 for file in "${runtimeTests[@]}"; do
   runtimePaths+=("$workdir/tui-runtime/$file")
 done
-node --experimental-transform-types --test --test-concurrency=1 "${runtimePaths[@]}"
+# The compiled Bun Pi used here segfaults now and then (#96). Production runs the Node build.
+# Rerun once only when the log shows that crash, so a real failure still fails at once.
+runtimeLog="$workdir/runtime-tests.log"
+if ! node --experimental-transform-types --test --test-concurrency=1 "${runtimePaths[@]}" \
+  2>&1 | tee "$runtimeLog"; then
+  grep -q "Bun has crashed" "$runtimeLog" || exit 1
+  echo "Bun crashed in the runtime tests (#96). Running them once more."
+  node --experimental-transform-types --test --test-concurrency=1 "${runtimePaths[@]}"
+fi
 
 node "$fixtureRoot/assertions.mjs" \
   "$workdir/out/subagent/parallel-result.js" \

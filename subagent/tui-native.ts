@@ -5284,8 +5284,13 @@ export class TuiNativeManager {
         for (const c of g.children) this.notifyTerminal(g, c);
         this.save(g);
         for (const c of g.children)
-          if (this.reapsOnItsOwn(owner, g, c)) autoReapChildren.push({ group: g, child: c });
-        if (await this.goalAttemptReapsOnItsOwn(owner, g)) autoReap.push(g);
+          if (!this.autoReapRefused(c) && this.reapsOnItsOwn(owner, g, c))
+            autoReapChildren.push({ group: g, child: c });
+        if (
+          !g.children.some((c) => this.autoReapRefused(c)) &&
+          (await this.goalAttemptReapsOnItsOwn(owner, g))
+        )
+          autoReap.push(g);
       }
       if (
         [...this.groups.values()].some(
@@ -5610,7 +5615,21 @@ export class TuiNativeManager {
     else delete g.reaping;
     return finalized;
   }
+  /**
+   * Automatic reap refusals by child, keyed by the child's state when refused. Until that state
+   * changes, refresh doesn't retry the reap or wake the parent again (#659). An explicit reap
+   * still runs.
+   */
+  private refusedAutoReaps = new Map<string, string>();
+  private autoReapState(c: Child): string {
+    return JSON.stringify([c.state, c.attempt ?? 1, c.runSequence ?? null, c.reaped === true]);
+  }
+  private autoReapRefused(c: Child): boolean {
+    return this.refusedAutoReaps.get(c.childId) === this.autoReapState(c);
+  }
   private notifyAutomaticReapRefusal(g: Group, c: Child, error: unknown): void {
+    if (this.autoReapRefused(c)) return;
+    this.refusedAutoReaps.set(c.childId, this.autoReapState(c));
     const reason = error instanceof Error ? error.message : String(error);
     const notice = nativeReapRefusalNotice({
       type: "reapRefusalNotice",

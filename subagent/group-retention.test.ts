@@ -1535,3 +1535,28 @@ test("cancelling a coordinator also stops the workers it launched (#665)", async
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("an unchanged automatic reap refusal wakes the parent once (#659)", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = group(root, 1, { child: { reaped: false, state: "completed" } });
+    const child = record.children[0];
+    const notices: unknown[] = [];
+    manager.notify = (notice: unknown) => {
+      notices.push(notice);
+      return true;
+    };
+    const refusal = new Error("Worktree has an ignored .tmp directory");
+    manager.notifyAutomaticReapRefusal(record, child, refusal);
+    manager.notifyAutomaticReapRefusal(record, child, refusal);
+    manager.notifyAutomaticReapRefusal(record, child, refusal);
+    assert.equal(notices.length, 1);
+    assert.equal(manager.autoReapRefused(child), true, "refresh stops retrying it");
+    child.attempt = 2;
+    assert.equal(manager.autoReapRefused(child), false, "a changed worker is tried again");
+    manager.notifyAutomaticReapRefusal(record, child, refusal);
+    assert.equal(notices.length, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
