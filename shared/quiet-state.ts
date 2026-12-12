@@ -124,6 +124,8 @@ type Hub = {
   brokerPending?: number;
   lastGuidanceChild?: string;
   ackTimer?: ReturnType<typeof setTimeout>;
+  /** Automatic resends of uncertain wakes, per receipt key (#660). */
+  redeliveries?: Map<string, number>;
   guidanceSource?: (ctx: any) => QuietUpdate[] | undefined;
   diagnostic?: Diagnostic;
   retryAt?: number;
@@ -177,6 +179,8 @@ const MAX_BATCH_ITEMS = 16;
 const MIN_GUIDANCE_INTERVAL_MS = 30_000;
 const MAX_RETRY_MS = 300_000;
 const ACK_TIMEOUT_MS = 10_000;
+/** How often an uncertain wake is resent before the operator is asked to step in. */
+const MAX_AUTO_REDELIVERIES = 3;
 
 /** Receipt states that mean an update needs no further delivery. */
 
@@ -635,7 +639,9 @@ function restore(hub: Hub, ctx: any, restarting = false) {
   reportUncertainDispatch(
     hub,
     "Uncertain guidance dispatch retained across restore. Inspect actual message history",
-    uncertainDispatchKeys(hub, false),
+    // Pi keeps its own queue across a reload, so a wake sent moments ago may still land.
+    // Only resend once the acknowledgement window has passed.
+    redeliverUncertain(hub, true),
   );
 }
 function resetForRestore(hub: Hub, reason: "reload" | "restart" | "branch-move"): void {
@@ -708,11 +714,15 @@ function notifyFailure(hub: Hub, diagnostic: Diagnostic, retry: boolean): void {
       "duplicate).";
   try {
     hub.ctx.ui.notify(
-      `Harness delivery: ${diagnostic.cause}. ${hub.pending.size} pending. Inspect ` +
+      `${deliveryLabel(retry)}: ${diagnostic.cause}. ${hub.pending.size} pending. Inspect ` +
         `/harness-state status. ${recovery} `,
-      "warning",
+      retry ? "warning" : "error",
     );
   } catch {}
+}
+/** One wording for the notice and the status bar (#663). */
+function deliveryLabel(retrying: boolean): string {
+  return retrying ? "Harness delivery retrying" : "Harness delivery error";
 }
 function clearFailure(hub: Hub): void {
   transition(hub, { type: "policy-clear-failure" });
@@ -733,6 +743,35 @@ function uncertainDispatchKeys(hub: Hub, expiredOnly: boolean): string[] {
     maxBatchItems: MAX_BATCH_ITEMS,
   }).decision as string[];
 }
+/**
+ * Resend wakes whose dispatch is uncertain, once the parent is idle. A duplicate wake costs
+ * one guidance list call. A lost one leaves a worker blocked for hours (#660). Returns the
+ * keys that are still uncertain: the parent is busy, or the resend limit is used up.
+ */
+function redeliverUncertain(hub: Hub, expiredOnly: boolean): string[] {
+  const keys = uncertainDispatchKeys(hub, expiredOnly);
+  if (!keys.length) return keys;
+  let idle = false;
+  try {
+    idle = !!hub.ctx?.isIdle?.();
+  } catch {}
+  if (!idle) return [];
+  hub.redeliveries ??= new Map();
+  const left: string[] = [];
+  for (const key of keys) {
+    const item = hub.pending.get(key);
+    const tries = hub.redeliveries.get(key) ?? 0;
+    if (!item || tries >= MAX_AUTO_REDELIVERIES || !appendReceipt(hub, item, "queued")) {
+      left.push(key);
+      continue;
+    }
+    hub.redeliveries.set(key, tries + 1);
+  }
+  if (left.length < keys.length) queueMicrotask(() => schedule(hub, 0));
+  if (!left.length && hub.diagnostic?.cause.startsWith("Uncertain guidance dispatch"))
+    clearFailure(hub);
+  return left;
+}
 /** Report uncertain dispatches once; repeat only when the set of keys changes. */
 function reportUncertainDispatch(hub: Hub, cause: string, keys: string[]): void {
   const result = transition(hub, { type: "policy-report-uncertain-dispatch", cause, keys });
@@ -744,7 +783,17 @@ function statusBarText(hub: Hub): string | undefined {
   const guidance = transition(hub, { type: "hub-state" }).pendingGuidance!;
   if (disabled(hub)) return "quiet off";
   if (hub.guidanceDisabled) return "quiet guidance paused";
-  if (hub.diagnostic) return `quiet delivery error (${guidance} pending): ${hub.diagnostic.cause}`;
+  if (hub.diagnostic) {
+    const retrying = (hub.retryAt ?? 0) > Date.now();
+    const text = `${deliveryLabel(retrying)} (${guidance} pending): ${hub.diagnostic.cause}`;
+    try {
+      return hub.ctx?.ui?.theme?.fg
+        ? hub.ctx.ui.theme.fg(retrying ? "warning" : "error", text)
+        : text;
+    } catch {
+      return text;
+    }
+  }
   if (guidance) return `quiet guidance ${guidance}`;
   return undefined;
 }
@@ -848,7 +897,7 @@ function acknowledge(hub: Hub): void {
     reportUncertainDispatch(
       hub,
       "Uncertain guidance dispatch: no persisted message acknowledgement",
-      planned.uncertainKeys,
+      redeliverUncertain(hub, true),
     );
 }
 /** After the backoff, retry writing 'queued' receipts that failed earlier. */
@@ -1226,11 +1275,14 @@ function startAckTimer(hub: Hub, items: Item[], delayMs: number): void {
     hub.ackTimer = undefined;
     acknowledge(hub);
     const expired = transition(hub, { type: "ack-timer-expired", items: timer.items });
-    if (expired.uncertainKeys?.length)
+    // A busy parent persists the wake at its next turn boundary, and agent_settled checks
+    // again then. An idle parent that still has no acknowledgement gets the wake resent.
+    const left = expired.uncertainKeys?.length ? redeliverUncertain(hub, true) : [];
+    if (left.length)
       reportFailure(
         hub,
         "Uncertain guidance dispatch: no persisted message acknowledgement",
-        expired.uncertainKeys,
+        left,
         false,
       );
     schedule(hub, delayMs);
