@@ -174,6 +174,7 @@ export class TuiWorkerServer {
     string,
     { resolve(choice: "ignore" | "compact" | "cancel"): void; reject(error: Error): void }
   >();
+  private initialPromptDispatch = false;
   private idleDecisionHistory = new Map<
     string,
     { model: string; idleMinutes: number; contextPercent: number }
@@ -1122,6 +1123,20 @@ export class TuiWorkerServer {
     }
   }
   private async dispatch(r: TuiWorkerRequest, queuedPrompt = false): Promise<TuiWorkerResponse> {
+    const isInitialPrompt =
+      r.operation === "prompt" && r.requestId === `initial:${this.manifest.childId}`;
+    if (!isInitialPrompt) return await this.dispatchRequest(r, queuedPrompt);
+    this.initialPromptDispatch = true;
+    try {
+      return await this.dispatchRequest(r, queuedPrompt);
+    } finally {
+      this.initialPromptDispatch = false;
+    }
+  }
+  private async dispatchRequest(
+    r: TuiWorkerRequest,
+    queuedPrompt = false,
+  ): Promise<TuiWorkerResponse> {
     const { token: _secret, cleanupGeneration: _generation, ...publicRequest } = r;
     const digest = createHash("sha256").update(JSON.stringify(publicRequest)).digest("hex");
     const receiptKey = `model:${r.requestId}`;
@@ -1714,6 +1729,14 @@ export class TuiWorkerServer {
     details: { model: string; idleMinutes: number; contextPercent: number },
     signal?: AbortSignal,
   ): Promise<"ignore" | "compact" | "cancel"> {
+    if (this.initialPromptDispatch) {
+      this.event("idle_decision_skipped", {
+        requestId: `initial:${this.manifest.childId}`,
+        reason: "parent-initial-prompt-already-applies-resume-policy",
+        ...details,
+      });
+      return "ignore";
+    }
     const requestId = `idle:${randomBytes(16).toString("hex")}`;
     const decision = this.interactionStep({
       type: "idle_pending",

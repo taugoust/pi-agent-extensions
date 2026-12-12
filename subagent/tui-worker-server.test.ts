@@ -80,6 +80,60 @@ export function manifestAt(directory: string): TuiWorkerManifest {
   };
 }
 
+test("initial prompt dispatch skips idle decision but later prompts still wait", async () => {
+  const root = await mkdtemp(join(tmpdir(), "initial-idle-skip-"));
+  const store = new TuiWorkerStore(root);
+  const manifest = manifestAt(root);
+  store.writeManifest(manifest);
+  let skippedDecision: Promise<"ignore" | "compact" | "cancel"> | undefined;
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => false,
+    send() {
+      skippedDecision = server.requestIdleDecision({
+        model: "provider/model",
+        idleMinutes: 31,
+        contextPercent: 145,
+      });
+    },
+    abort() {},
+    shutdown() {},
+  });
+  try {
+    const request = workerRequest(
+      manifest,
+      { operation: "prompt", mode: "steer", message: "resume" },
+      `initial:${manifest.childId}`,
+    );
+    const accepted = await server.handle(request);
+    assert.equal(await skippedDecision, "ignore");
+    assert.equal(accepted.receipt, "accepted");
+    assert.equal(
+      server.state.events.some((event) => event.kind === "idle_decision_pending"),
+      false,
+    );
+    assert.equal(
+      server.state.events.some((event) => event.kind === "idle_decision_skipped"),
+      true,
+    );
+
+    // Outside the initial dispatch the parent is still asked. Don't await it: it stays pending.
+    const other = server.requestIdleDecision({
+      model: "provider/model",
+      idleMinutes: 31,
+      contextPercent: 145,
+    });
+    other.catch(() => undefined);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(
+      server.state.events.some((event) => event.kind === "idle_decision_pending"),
+      true,
+    );
+  } finally {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("turn state stays external to separate linked harness and worker trees", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-turn-wt-"));
   const repository = join(root, "repo");
