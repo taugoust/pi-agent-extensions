@@ -2924,7 +2924,8 @@ export class TuiNativeManager {
         }`;
         const priorReapRequest = c.cleanupRequests?.prepare_reap;
         const sameReapIdentity =
-          priorReapRequest?.workerEpoch === manifest.workerEpoch &&
+          priorReapRequest !== undefined &&
+          priorReapRequest.workerEpoch === manifest.workerEpoch &&
           priorReapRequest.attempt === (c.attempt ?? 1);
         const unresolvedReapRequest = sameReapIdentity && !priorReapRequest.settled;
         const preservePriorReapRequest =
