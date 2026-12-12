@@ -1360,3 +1360,86 @@ test("a status read doesn't wait for a stuck refresh of other workers", async ()
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+function stuckReapManager(root: string, record: any) {
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  manager.owner = record.owner;
+  manager.observeDescendants = async () => [];
+  return manager;
+}
+
+test("reap doesn't wait without limit for a stuck refresh of other workers (#662)", async () => {
+  const { root } = fixture();
+  try {
+    const record = retainedReport(root, group(root, 1));
+    persist(root, record);
+    const manager = stuckReapManager(root, record);
+    manager.refresh = () => new Promise(() => {});
+    let reaped = false;
+    manager.reapGroup = async () => {
+      reaped = true;
+    };
+    const started = Date.now();
+    await manager.operation({ operation: "reap", job_id: record.id }, record.owner);
+    assert.ok(Date.now() - started < 15_000);
+    assert.equal(reaped, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Escape stops a reap stuck behind refresh and changes nothing (#662)", async () => {
+  const { root } = fixture();
+  try {
+    const record = retainedReport(root, group(root, 1));
+    persist(root, record);
+    const manager = stuckReapManager(root, record);
+    manager.refresh = () => new Promise(() => {});
+    let reaped = false;
+    manager.reapGroup = async () => {
+      reaped = true;
+    };
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 100);
+    const started = Date.now();
+    await assert.rejects(
+      manager.operation({ operation: "reap", job_id: record.id }, record.owner, controller.signal),
+      /reap cancelled\. Nothing was changed/,
+    );
+    assert.ok(Date.now() - started < 2_000);
+    assert.equal(reaped, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Escape stops waiting for a slow reap that still finishes (#662)", async () => {
+  const { root } = fixture();
+  try {
+    const record = retainedReport(root, group(root, 1));
+    persist(root, record);
+    const manager = stuckReapManager(root, record);
+    manager.refresh = async () => {};
+    let finish!: () => void;
+    manager.reapGroup = () => new Promise<void>((resolve) => (finish = resolve));
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 100);
+    const started = Date.now();
+    await assert.rejects(
+      manager.operation({ operation: "reap", job_id: record.id }, record.owner, controller.signal),
+      /Stopped waiting for the reap/,
+    );
+    assert.ok(Date.now() - started < 2_000);
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    assert.ok(saved.retainedAt);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
