@@ -599,6 +599,18 @@ test(
   },
 );
 
+test("missing owner socket is retryable and does not claim a restart", async (t) => {
+  const { broker } = await fixture(t);
+  const binding = broker.bind(identity("root"));
+  await broker.close();
+  await assert.rejects(requestGuidance(binding, "worker-runtime", input), (error: Error) => {
+    assert.match(error.message, /Guidance socket unavailable \(ENOENT\)/);
+    assert.match(error.message, /Retry the request/);
+    assert.doesNotMatch(error.message, /restarted/);
+    return true;
+  });
+});
+
 test("crash-retained pending records become unavailable without recreating promises", async (t) => {
   const { broker, root, notices } = await fixture(t);
   const waiting = requestGuidance(broker.bind(identity("root")), "runtime", input);
