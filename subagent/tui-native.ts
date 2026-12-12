@@ -1225,6 +1225,7 @@ export class TuiNativeManager {
       this.groupDiskSnapshots.set(g, text);
       return;
     }
+    this.refuseStaleOwnWrite(g, expectedSnapshot);
     this.persistenceWriter(file, g);
     this.savedGroups.set(g.id, text);
     this.groupDiskSnapshots.set(g, text);
@@ -1236,6 +1237,33 @@ export class TuiNativeManager {
         this.savedGroups.delete(g.id);
       }
     } else this.retainedGroups.delete(g.id);
+  }
+  /**
+   * Another process of the same session (the terminal and the Paseo side) may have written this
+   * group since this process last read or wrote it. Writing the in-memory copy would undo that
+   * change, so adopt the newer file and make the caller retry instead (#666).
+   */
+  private refuseStaleOwnWrite(g: Group, expectedSnapshot?: string): void {
+    const known = expectedSnapshot ?? this.groupDiskSnapshots.get(g) ?? this.savedGroups.get(g.id);
+    if (known === undefined) return;
+    let current: Group;
+    try {
+      current = readPrivateJson(join(this.root, "groups", `${g.id}.json`)) as Group;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    const currentText = JSON.stringify(current);
+    if (currentText === known) return;
+    if (current.id !== g.id || current.owner !== g.owner)
+      throw new Error("Group identity changed on disk. Refusing to overwrite it");
+    for (const key of Object.keys(g)) delete (g as any)[key];
+    Object.assign(g, current);
+    this.savedGroups.set(g.id, currentText);
+    this.groupDiskSnapshots.set(g, currentText);
+    throw new Error(
+      `Group ${g.id} changed on disk since this process read it. Reloaded it. Retry the operation`,
+    );
   }
   private reapingCompletionPath(groupId: string, token: string): string {
     if (!/^subagent-job-[a-f0-9]{24}$/.test(groupId) || !/^[a-f0-9]{24}$/.test(token))
