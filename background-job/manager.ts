@@ -614,6 +614,9 @@ export class BackgroundJobManager {
       if (rollback === "publish-launch-failure") {
         await removeStartArtifacts();
         await publishStartCandidate(id);
+        // The caller gets this error instead of a job id, so a later completion notice for the
+        // same job would only be a stray duplicate (#673).
+        await this.store.markNotified(id).catch(() => undefined);
       }
       await this.releaseStartReservation(id);
       throw error;

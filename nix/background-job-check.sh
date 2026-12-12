@@ -55,6 +55,7 @@ background_sources=(
   test.mjs streams.test.mjs runner.mjs watch.ts watch-runner.mjs watch.test.mjs watch-job.test.mjs
   external-pane.ts external-pane-reap.test.mjs pane.test.mjs runtime-path.ts
   startup.test.mjs completion.test.mjs reap-server.test.mjs failed-launch.test.mjs
+  failed-start.test.mjs
   completion-process.mjs completion-race.mjs completion-delivery.test.mjs unlaunched-pane.test.mjs
   readonly-descendants.test.mjs yield.test.mjs identity-race.test.mjs output-hints.ts
   output-hints.test.mjs lock-races.test.mjs supervised-client.mjs supervised-read.mjs
@@ -122,6 +123,7 @@ background_tests=(
   runner.mjs watch-runner.mjs
   watch.test.mjs watch-job.test.mjs pane.test.mjs external-pane-reap.test.mjs
   startup.test.mjs completion.test.mjs reap-server.test.mjs failed-launch.test.mjs
+  failed-start.test.mjs
   completion-process.mjs completion-race.mjs completion-delivery.test.mjs unlaunched-pane.test.mjs
   readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs supervised-client.mjs
   supervised-read.mjs supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
@@ -229,6 +231,7 @@ PI_CODING_AGENT_DIR="$workdir/retention-races-agent" \
 PI_CODING_AGENT_DIR="$workdir/legacy-overlap-agent" \
   node "$outdir/background-job/legacy-overlap.test.mjs"
 node "$outdir/background-job/lock-scope.test.mjs"
+node "$outdir/background-job/failed-start.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/reap-poll-agent" node "$outdir/background-job/reap-poll.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/reap-watch-agent" node "$outdir/background-job/reap-watch.test.mjs"
 TEST_PYTHON="$TEST_PYTHON" PI_CODING_AGENT_DIR="$workdir/terminal-agent" \

@@ -5881,6 +5881,32 @@ export class TuiNativeManager {
     );
   }
   /** Stops a running descendant's turn and its background jobs. */
+  /**
+   * Cancelling a worker also stops the workers it launched, so a cancelled coordinator
+   * leaves nothing running behind it (#665). Returns the workers that could not be stopped.
+   */
+  private async stopDescendantWorkers(groups: Group[], signal?: AbortSignal): Promise<string[]> {
+    const left: string[] = [];
+    for (const group of groups)
+      for (const c of group.children) {
+        if (c.reaped || c.state === "pending") continue;
+        const name = `${this.canonicalTitle(c)} (${c.childId})`;
+        if (signal?.aborted) {
+          left.push(name);
+          continue;
+        }
+        try {
+          const manifest = this.manifest(c);
+          if (!manifest || (await this.tmux.inspect(manifest)).dead) continue;
+          await this.abortDescendant(manifest).catch(() => undefined);
+          const stopped = await this.cancelIdleDescendant(manifest, true);
+          if (!stopped.ok) left.push(name);
+        } catch {
+          left.push(name);
+        }
+      }
+    return left;
+  }
   private async abortDescendant(manifest: TuiWorkerManifest): Promise<void> {
     const aborted = await callTuiWorker(
       manifest,
@@ -9546,14 +9572,27 @@ export class TuiNativeManager {
       );
     }
     if (op === "cancel") {
+      const target = params.child_id && child ? { ...g, children: [child] } : g;
+      let workers: Group[] = [];
+      let listError: string | undefined;
+      try {
+        workers = this.descendantGroups(owner, [target]);
+      } catch (error) {
+        listError = String(error);
+      }
       const discarded = await this.cancelGroup(g, params.child_id ? child : undefined);
       const noun = discarded === 1 ? "prompt" : "prompts";
-      return response(this.text(g) + `\nDiscarded ${discarded} unsent ${noun}.`, {
+      const left = await this.stopDescendantWorkers(workers, signal);
+      const notes =
+        (listError ? `\nCould not list the workers it launched: ${listError}` : "") +
+        (left.length ? `\nWorkers it launched that are still running: ${left.join(", ")}` : "");
+      return response(this.text(g) + `\nDiscarded ${discarded} unsent ${noun}.` + notes, {
         operation: op,
         job_id: g.id,
         ...(params.child_id ? { child_id: child?.childId } : {}),
         group: this.publicGroup(g),
         prompts_discarded: discarded,
+        ...(left.length ? { descendants_still_running: left } : {}),
       });
     }
     if (op === "promote") await this.promote(owner, g.id);
