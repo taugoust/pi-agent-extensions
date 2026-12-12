@@ -552,15 +552,14 @@ export function mergeObservedMetadata(
   if (observed.story) entry.story = mergeGoalStory(entry.story, observed.story);
   if (!observed.review) return;
   validateGoalReview(observed.review, entry.id);
-  for (const ref of observed.review) {
+  const review = observed.review.filter((ref) => {
     const known = entry.review?.some((previous) => previous.id === ref.id);
-    if (!known && !belongsToAttempt(ref, entry.child))
-      throw Error("Observed review belongs to another child attempt");
-  }
+    return known || belongsToAttempt(ref, entry.child);
+  });
   const pendingAttachments = (entry.story?.questions ?? [])
     .filter((question) => question.status === "pending")
     .flatMap((question) => question.attachmentIds ?? []);
-  const merged = mergeGoalReview(entry.review, observed.review, pendingAttachments);
+  const merged = mergeGoalReview(entry.review, review, pendingAttachments);
   entry.review = merged.refs;
   if (merged.truncated) entry.reviewTruncated = true;
 }

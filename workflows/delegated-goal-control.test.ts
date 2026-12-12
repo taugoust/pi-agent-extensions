@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { initialState, step, type Event } from "./delegated-goal-machine.ts";
 import type { DelegatedGoalEntry, DelegatedGoalRequest } from "./delegated-goals.ts";
+import { mergeObservedMetadata } from "./delegated-goal-transitions.ts";
 const base: DelegatedGoalEntry = {
   id: "goal",
   revision: 1,
@@ -47,6 +48,37 @@ test("effect preparation uses observed preflight and exact child and writer iden
   run({ ...event, reason: null }, false);
   assert.equal(run({ ...event, available: true })?.intent?.writerEpoch, "runtime");
   run({ ...event, request, available: false });
+});
+test("status and pause tolerate foreign review references", () => {
+  const entry: DelegatedGoalEntry = {
+    ...base,
+    status: "active",
+    child: { taskId: "task", childId: "child", jobId: "job", attempt: 2 },
+  };
+  const observed = {
+    status: "active" as const,
+    review: [
+      {
+        id: "00000000-0000-4000-8000-000000000001",
+        goalId: "goal",
+        taskId: "old-task",
+        childId: "old-child",
+        attempt: 1,
+        at: 1,
+        title: "Old review",
+        role: "source" as const,
+        kind: "link" as const,
+        target: "https://example.com/old",
+      },
+    ],
+  };
+  const statusEntry = structuredClone(entry);
+  assert.doesNotThrow(() => mergeObservedMetadata(statusEntry, observed));
+  assert.deepEqual(statusEntry.review, []);
+  const pauseEntry = structuredClone(entry);
+  assert.doesNotThrow(() => mergeObservedMetadata(pauseEntry, observed));
+  assert.deepEqual(pauseEntry.review, []);
+  assert.equal(run({ type: "pause-observed", entry, observed })?.entry?.status, "active");
 });
 test("pending pause observation admission treats forbidden clear as unavailable evidence", () => {
   run({ type: "pause-observation-admission", entry: base, observed: { status: "cleared" } }, false);
