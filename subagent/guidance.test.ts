@@ -4,6 +4,8 @@ import { mkdir, mkdtemp, rm, readFile, readdir, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  forwardGuidance,
+  handleForwardedSubagent,
   GuidanceBroker,
   guidanceTarget,
   handleTarget,
@@ -904,4 +906,70 @@ test("a crashed owner's socket directory in the fallback base is removed", async
     await second.close();
     await assert.rejects(readdir(leftover), { code: "ENOENT" });
   });
+});
+
+test("another runtime of the session lists and answers through the owner (#667)", async (t) => {
+  const { broker, root, notices } = await fixture(t, "forward-owner");
+  const binding = broker.bind(identity("forward-owner"));
+  const outcome = requestGuidance(binding, "worker-runtime", input);
+  await notices.next();
+  const page = await forwardGuidance(root, "forward-owner", { operation: "list" });
+  assert.equal(page.total, 1);
+  assert.equal(page.records[0].status, "pending");
+  const settled = await forwardGuidance(root, "forward-owner", {
+    operation: "reply",
+    handle: page.records[0].handle,
+    replyId: "forwarded",
+    answer: { kind: "guidance", guidance: "Use the parser helper." },
+  });
+  assert.equal(settled.status, "answered");
+  assert.deepEqual(await outcome, { kind: "guidance", guidance: "Use the parser helper." });
+  await assert.rejects(
+    forwardGuidance(root, "forward-owner", { operation: "list" }, AbortSignal.abort()),
+    /cancelled/,
+  );
+});
+
+test("a forwarded call with a wrong parent token is refused (#667)", async (t) => {
+  const { root } = await fixture(t, "forward-foreign");
+  const lockFile = join(root, (await readdir(root))[0], "owner.lock");
+  const lock = JSON.parse(await readFile(lockFile, "utf8"));
+  await writeFile(lockFile, JSON.stringify({ ...lock, parentToken: "0".repeat(64) }));
+  await assert.rejects(
+    forwardGuidance(root, "forward-foreign", { operation: "list" }),
+    /Foreign guidance parent/,
+  );
+  await writeFile(lockFile, JSON.stringify(lock));
+});
+
+test("forwarding without an owner says so plainly (#667)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "guidance-test-"));
+  try {
+    await assert.rejects(
+      forwardGuidance(root, "nobody", { operation: "list" }),
+      /No runtime of this session owns coordinator guidance/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("subagent operations forward to the runtime that runs the workers (#667)", async (t) => {
+  const { root } = await fixture(t, "forward-subagent");
+  await assert.rejects(
+    forwardGuidance(root, "forward-subagent", {
+      operation: "subagent",
+      params: { operation: "reap" },
+    }),
+    /cannot run subagent operations/,
+  );
+  const release = handleForwardedSubagent("forward-subagent", async (params) => ({
+    content: [{ type: "text", text: `ran ${String(params.operation)}` }],
+  }));
+  t.after(release);
+  const result = await forwardGuidance(root, "forward-subagent", {
+    operation: "subagent",
+    params: { operation: "reap", job_id: "subagent-job-1" },
+  });
+  assert.equal(result.content[0].text, "ran reap");
 });
