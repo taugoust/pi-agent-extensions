@@ -320,9 +320,9 @@ export function ownedWorktreeCompletionHost(
     // `pi/` was only the legacy naming convention, not an ownership credential.
     decide({ type: "provenance", record: r, absolute: isAbsolute(r.path) });
     decide({ type: "repository", expected: r.commonDir, observed: await fs.realpath(r.commonDir) });
-    // A missing nested checkout may outlive its source coordinator checkout,
-    // even before a reap marker exists. Inspect its stable common Git directory.
-    const repository = exists ? r.repo : r.commonDir;
+    // The recorded source checkout may have been removed while this worktree remains.
+    // Inspect the target itself when present, or its stable common Git directory otherwise.
+    const repository = exists ? r.path : r.commonDir;
     decide({ type: "repository", expected: repository, observed: await fs.realpath(repository) });
     const common = (
       await worktreeGit(
@@ -571,12 +571,12 @@ export function ownedWorktreeCompletionHost(
       await authorizeCleanup();
       await removeIgnoredWorktreeFiles(r.path, signal);
       await authorizeCleanup();
-      await worktreeGit(["worktree", "remove", r.path], r.repo, signal);
+      await worktreeGit(["worktree", "remove", r.path], r.commonDir, signal);
     },
     deleteBranch: async (_session, task, oid) => {
       const r = await guarded(task, oid, true);
       await authorizeCleanup();
-      await worktreeGit(["update-ref", "-d", `refs/heads/${r.branch}`, oid], r.repo, signal);
+      await worktreeGit(["update-ref", "-d", `refs/heads/${r.branch}`, oid], r.commonDir, signal);
     },
     commitMerged: async (_session, task, oid, head) => {
       current();
@@ -686,7 +686,7 @@ export function ownedWorktreeCompletionHost(
       );
       if (!result.ok) throw new Error(result.error);
       await removeIgnoredWorktreeFiles(r.path, signal);
-      await worktreeGit(["worktree", "remove", r.path], r.repo, signal);
+      await worktreeGit(["worktree", "remove", r.path], r.commonDir, signal);
     },
     deleteBranchForReap: async (
       task: string,
@@ -746,7 +746,7 @@ export function ownedWorktreeCompletionHost(
       if (decision.state.decision !== "delete-branch")
         throw new Error(decision.state.reason ?? "Branch cleanup is not safe");
       // update-ref's expected old OID is an atomic compare-and-delete guard.
-      await worktreeGit(["update-ref", "-d", `refs/heads/${r.branch}`, oid], r.repo, signal);
+      await worktreeGit(["update-ref", "-d", `refs/heads/${r.branch}`, oid], r.commonDir, signal);
     },
   });
 }
