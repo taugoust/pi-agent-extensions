@@ -915,6 +915,159 @@ test(
   },
 );
 
+test("workflow snapshots serve cached history while child observation is coalesced", async (t) => {
+  const f = discoveryFixture(t, false);
+  for (let i = 0; i < 54; i++) {
+    let snapshot = await f.send({
+      action: "goals.create",
+      expectedGoalId: null,
+      objective: `Retained Goal ${i}`,
+    });
+    const entry = snapshot.delegatedGoals.entries.at(-1);
+    snapshot = await f.send({
+      action: i < 52 ? "goals.complete" : "goals.clear",
+      expectedGoalId: entry.id,
+      expectedEntryRevision: entry.revision,
+      ...(i < 52 ? { summary: "Completed in the fixture." } : {}),
+    });
+    assert.equal(snapshot.delegatedGoals.entries.at(-1).status, i < 52 ? "complete" : "cleared");
+  }
+
+  async function startGoal(objective) {
+    let snapshot = await f.send({ action: "goals.create", expectedGoalId: null, objective });
+    const entry = snapshot.delegatedGoals.entries.at(-1);
+    snapshot = await f.send({
+      action: "goals.start",
+      expectedGoalId: entry.id,
+      expectedEntryRevision: entry.revision,
+    });
+    assert.equal(snapshot.dialog.kind, "confirm");
+    await f.reply({ operationId: snapshot.operationId, dialogId: snapshot.dialog.id, value: true });
+    for (let i = 0; i < 20; i++) {
+      await Promise.resolve();
+      snapshot = await f.snapshot();
+      if (snapshot.operationId === null) break;
+    }
+    assert.equal(snapshot.delegatedGoals.entries.at(-1).status, "active");
+  }
+  await startGoal("Slow observation one");
+  await startGoal("Slow observation two");
+
+  const entered = [deferred(), deferred()];
+  const gates = [deferred(), deferred()];
+  let observations = 0;
+  globalThis.__testChildObservation = async () => {
+    const index = observations++;
+    entered[index]?.resolve();
+    await gates[index].promise;
+    return { status: "active", waiting: null, tokensUsed: 0 };
+  };
+  async function shortSnapshot() {
+    let timer;
+    try {
+      return await Promise.race([
+        f.snapshot(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error("Snapshot waited for child")), 250);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const initial = await shortSnapshot();
+  assert.equal(initial.delegatedGoals.entries.length, 56);
+  assert.equal(
+    initial.delegatedGoals.entries.filter((goal) => goal.status === "complete").length,
+    52,
+  );
+  assert.equal(
+    initial.delegatedGoals.entries.filter((goal) => goal.status === "cleared").length,
+    2,
+  );
+  assert.equal(initial.delegatedGoals.entries.filter((goal) => goal.status === "active").length, 2);
+  await bounded(entered[0].promise);
+
+  for (let i = 0; i < 12; i++) {
+    const polled = await shortSnapshot();
+    assert.equal(polled.delegatedGoals.entries.length, 56);
+  }
+  assert.equal(observations, 1, "polling must not queue duplicate refreshes");
+  gates[0].resolve();
+  await bounded(entered[1].promise);
+  for (let i = 0; i < 12; i++) await f.snapshot();
+  assert.equal(observations, 2, "one coalesced refresh observes each active child once");
+  gates[1].resolve();
+  await turn();
+  await turn();
+  const refreshed = await f.snapshot();
+  assert.equal(refreshed.delegatedGoals.entries.length, 56);
+  assert.equal(
+    refreshed.delegatedGoals.entries.filter((goal) => goal.status === "complete").length,
+    52,
+  );
+  assert.equal(
+    refreshed.delegatedGoals.entries.filter((goal) => goal.status === "cleared").length,
+    2,
+  );
+});
+
+test("late child observation after disposal cannot publish or reject", async (t) => {
+  const f = discoveryFixture(t, false);
+  let snapshot = await f.send({
+    action: "goals.create",
+    expectedGoalId: null,
+    objective: "Dispose during observation",
+  });
+  const entry = snapshot.delegatedGoals.entries[0];
+  snapshot = await f.send({
+    action: "goals.start",
+    expectedGoalId: entry.id,
+    expectedEntryRevision: entry.revision,
+  });
+  await f.reply({ operationId: snapshot.operationId, dialogId: snapshot.dialog.id, value: true });
+  for (let i = 0; i < 20; i++) {
+    await Promise.resolve();
+    snapshot = await f.snapshot();
+    if (snapshot.operationId === null) break;
+  }
+  const entered = deferred();
+  const gate = deferred();
+  globalThis.__testChildObservation = async () => {
+    entered.resolve();
+    await gate.promise;
+    return { status: "complete", summary: "late result" };
+  };
+  await f.snapshot();
+  await bounded(entered.promise);
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  f.service.dispose();
+  gate.resolve();
+  await turn();
+  await turn();
+  process.off("unhandledRejection", onUnhandled);
+  assert.deepEqual(unhandled, []);
+
+  const replacement = createWorkflowService(
+    {},
+    f.ctx,
+    f.runtime,
+    {},
+    { get: () => ({}) },
+    () => false,
+  );
+  t.after(() => replacement.dispose());
+  const restored = await replacement.handle({
+    sessionId: f.service.sessionId,
+    serviceEpoch: replacement.serviceEpoch,
+    operation: "snapshot",
+  });
+  assert.equal(restored.delegatedGoals.entries[0].status, "active");
+  assert.equal(restored.delegatedGoals.entries[0].summary, null);
+});
+
 test(
   "cold stalled ownership never delays Goal snapshots or confirmed child startup; reads are " +
     "single-flight",
@@ -1453,7 +1606,11 @@ test(
         dialogId: snapshot.dialog.id,
         value: false,
       });
-      snapshot = await snap();
+      for (let i = 0; i < 20; i++) {
+        await Promise.resolve();
+        snapshot = await snap();
+        if (snapshot.operationId === null) break;
+      }
       assert.equal(snapshot.operationId, null);
       executor.executionUnavailableReason = realExecutionUnavailableReason;
       executor.executionAvailable = () => false;
@@ -1553,10 +1710,18 @@ test(
           ],
         },
       };
-      globalThis.__paeDelegatedGoalExecutorV1.observe = async () => ({
-        story: { version: 1, timeline: [], activity: [], questions: [question] },
-        review: [attachment],
-      });
+      const observationEntered = deferred();
+      globalThis.__paeDelegatedGoalExecutorV1.observe = async () => {
+        observationEntered.resolve();
+        return {
+          story: { version: 1, timeline: [], activity: [], questions: [question] },
+          review: [attachment],
+        };
+      };
+      await snap();
+      await bounded(observationEntered.promise);
+      await turn();
+      await turn();
       snapshot = await snap();
       first = snapshot.delegatedGoals.entries[0];
       const attachmentRequest = {

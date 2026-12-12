@@ -402,6 +402,22 @@ export function createWorkflowService(
       throw new Error("Workflow session changed or operation cancelled");
     toolMutation?.check();
   }
+  let delegatedRefresh: Promise<void> | undefined;
+  function refreshDelegatedGoalsInBackground() {
+    if (closed || delegatedRefresh) return;
+    const refresh = (async () => {
+      try {
+        current();
+        await delegated.refresh();
+        current();
+      } catch {
+        // Presentation reads keep the durable cache when child observation fails.
+      }
+    })().finally(() => {
+      if (delegatedRefresh === refresh) delegatedRefresh = undefined;
+    });
+    delegatedRefresh = refresh;
+  }
   function cancel() {
     const op = operation;
     if (
@@ -797,12 +813,7 @@ export function createWorkflowService(
   }
   async function snapshot() {
     current();
-    try {
-      await delegated.refresh();
-    } catch {
-      // Child unavailability must not hide durable metadata.
-    }
-    current();
+    refreshDelegatedGoalsInBackground();
     scheduleWorktrees();
     // Presentation cache only: destructive actions retain their fresh checks.
     const completionRecords = completionInventory?.records ?? [];
