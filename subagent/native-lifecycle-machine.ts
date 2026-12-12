@@ -87,6 +87,8 @@ export type Event =
       hasVerification: boolean;
       cleanupWorktreeRequested: boolean;
       cleanupWorktreesOnReap: boolean;
+      /** Owns a worktree and its last outcome asks for a next action. */
+      unfinishedWorktree: boolean;
     }
   | { type: "settledReapNotificationProof"; notificationCurrent: boolean }
   | { type: "settledReapProcessProof"; exited: boolean; neverLaunched: boolean }
@@ -120,6 +122,8 @@ export type Event =
       hasVerification: boolean;
       cleanupWorktreeRequested: boolean;
       cleanupWorktreesOnReap: boolean;
+      /** Owns a worktree and its last outcome asks for a next action. */
+      unfinishedWorktree: boolean;
     }
   | {
       type: "prepareReapAdmission";
@@ -289,7 +293,8 @@ export function step(state: State, event: Event): Result {
           !event.goalAssigned &&
           !event.hasVerification &&
           !event.cleanupWorktreeRequested &&
-          !event.cleanupWorktreesOnReap,
+          !event.cleanupWorktreesOnReap &&
+          !event.unfinishedWorktree,
       };
     case "settledReapNotificationProof":
       return { accepted: true, decision: event.notificationCurrent };
@@ -337,7 +342,8 @@ export function step(state: State, event: Event): Result {
           !event.goalAssigned &&
           !event.hasVerification &&
           !event.cleanupWorktreeRequested &&
-          !event.cleanupWorktreesOnReap,
+          !event.cleanupWorktreesOnReap &&
+          !event.unfinishedWorktree,
       };
     case "prepareReapAdmission":
       return {
