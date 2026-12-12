@@ -1439,6 +1439,40 @@ test("Escape stops waiting for a slow reap that still finishes (#662)", async ()
     await new Promise((resolve) => setTimeout(resolve, 50));
     const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
     assert.ok(saved.retainedAt);
+test("an own group is never saved over a newer copy on disk (#666)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "group-retention-"));
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  try {
+    mkdirSync(join(root, "groups"), { recursive: true, mode: 0o700 });
+    const record = group(root, 1, { child: { reaped: false, state: "cancelled" } });
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    manager.owner = record.owner;
+    manager.loadRetainedTarget(record.owner, { job_id: record.id });
+    const stale = manager.groups.get(record.id);
+    assert.ok(stale, "the group is loaded in memory");
+    // Another process of the same session marks the worker reaped.
+    const newer = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    newer.children[0].reaped = true;
+    persist(root, newer);
+    // This process then changes its stale copy and saves it.
+    stale.reaping = true;
+    assert.throws(() => manager.save(stale), /changed on disk/);
+    const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    assert.equal(saved.children[0].reaped, true);
+    assert.equal(saved.reaping, undefined);
+    assert.equal(stale.children[0].reaped, true, "memory adopts the newer copy");
+    // After adopting it, a retry saves normally.
+    stale.retainedAt = new Date().toISOString();
+    manager.save(stale);
+    const retried = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    assert.equal(retried.children[0].reaped, true);
+    assert.ok(retried.retainedAt);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
