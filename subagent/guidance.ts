@@ -779,10 +779,12 @@ export class GuidanceBroker {
 }
 
 /** No automatic retry: a failed transport cannot reconstruct a promise or replay an answer. */
-const STALE_BINDING =
-  "Owning coordinator restarted. Guidance binding is stale until it observes this worker again";
 function connectionError(error: NodeJS.ErrnoException): Error {
-  if (error.code === "ECONNREFUSED" || error.code === "ENOENT") return new Error(STALE_BINDING);
+  if (error.code === "ECONNREFUSED" || error.code === "ENOENT")
+    return new Error(
+      `Guidance socket unavailable (${error.code}). The owner may have reloaded its extensions. ` +
+        "It sends this worker a fresh binding when it next observes it. Retry the request shortly",
+    );
   return error;
 }
 export function requestGuidance(

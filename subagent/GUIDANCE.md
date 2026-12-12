@@ -31,7 +31,8 @@ Pending requests are journaled under `state/coordinator-guidance-v1`. When the o
 pending requests become `unavailable`. Answers are never replayed.
 
 Each owner runtime listens on a new socket with new tokens. While the owner is down, a worker's
-request fails with "Owning coordinator restarted". Once the new owner sees the live worker in its
+request fails with "Guidance socket unavailable" and should be retried. This also happens when
+the owner only reloads its extensions, since that starts a new runtime. Once the new owner sees the live worker in its
 regular status poll, it sends the worker a fresh binding (`rebind_guidance`). The worker accepts it
 only if it names the same task, child, attempt and worker epoch. A restarted owner also deletes the
 socket directory its crashed predecessor left in `/tmp`.
