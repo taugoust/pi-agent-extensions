@@ -1,4 +1,4 @@
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { step, type Event } from "./guidance-machine.ts";
 import { createServer, createConnection, type Server, type Socket } from "node:net";
 import {
@@ -186,6 +186,48 @@ export function handleTarget(record: GuidanceRecord): GuidanceTarget {
   };
 }
 const owners = new Map<string, GuidanceBroker>();
+/** The list page the guidance tool shows: pending first, then newest first. */
+export function guidanceListPage(records: GuidanceRecord[], offset = 0, limit = 2) {
+  const sorted = [...records].sort(
+    (a, b) =>
+      Number(b.status === "pending") - Number(a.status === "pending") ||
+      b.createdAt.localeCompare(a.createdAt),
+  );
+  return {
+    history:
+      "Older terminal records are retained in " +
+      "coordinator-guidance-history-v1 session entries, " +
+      "never reconstructed as waiters.",
+    records: sorted
+      .slice(offset, offset + limit)
+      .map((record) => ({ handle: guidanceHandle(record), ...record })),
+    total: sorted.length,
+    ...(offset + limit < sorted.length ? { nextOffset: offset + limit } : {}),
+  };
+}
+/** Operations another runtime of the same session may forward to the owning runtime (#667). */
+export type ForwardedGuidance =
+  | { operation: "list"; offset?: number; limit?: number }
+  | {
+      operation: "reply";
+      handle?: string;
+      target?: GuidanceTarget;
+      replyId: string;
+      answer: { kind: "guidance"; guidance: string };
+    }
+  | { operation: "escalate"; handle?: string; target?: GuidanceTarget }
+  | { operation: "subagent"; params: Record<string, unknown> };
+const subagentHandlers = new Map<string, (params: Record<string, unknown>) => Promise<unknown>>();
+/** Let other runtimes of this session forward subagent lifecycle operations here (#667). */
+export function handleForwardedSubagent(
+  ownerSessionId: string,
+  handler: (params: Record<string, unknown>) => Promise<unknown>,
+): () => void {
+  subagentHandlers.set(ownerSessionId, handler);
+  return () => {
+    if (subagentHandlers.get(ownerSessionId) === handler) subagentHandlers.delete(ownerSessionId);
+  };
+}
 export function pendingGuidance(owner: string, childIds: string[]): boolean {
   return (
     owners
@@ -235,6 +277,9 @@ export class GuidanceBroker {
   private closed = false;
   private lockFile: string;
   private inFlight = new Set<string>();
+  /** Lets another runtime of the same session forward parent operations. Kept in the private
+   * owner lock, which only this user can read. */
+  private parentToken = randomBytes(32).toString("hex");
   constructor(
     readonly ownerSessionId: string,
     root: string,
@@ -352,7 +397,11 @@ export class GuidanceBroker {
     const lock = readPrivateJson(this.lockFile) as any;
     writeFileSync(
       this.lockFile,
-      JSON.stringify({ ...lock, socketDirectory: this.socketDirectory }),
+      JSON.stringify({
+        ...lock,
+        socketDirectory: this.socketDirectory,
+        parentToken: this.parentToken,
+      }),
       {
         mode: 0o600,
       },
@@ -392,7 +441,9 @@ export class GuidanceBroker {
             if (!received) {
               received = true;
               clearTimeout(timer);
-              this.receive(frame, socket);
+              if (frame && typeof frame === "object" && "parentToken" in frame)
+                void this.receiveParent(frame, socket);
+              else this.receive(frame, socket);
             } else {
               exact(frame, ["cancel"]);
               const waiter = this.waiters.get(frame.cancel);
@@ -470,6 +521,47 @@ export class GuidanceBroker {
     const token = randomBytes(32).toString("hex");
     this.bindings.set(token, { scope });
     return { socket: join(this.socketDirectory!, "owner.sock"), token, scope };
+  }
+  /** Run a parent operation forwarded by another runtime of this session (#667). */
+  private async receiveParent(frame: any, socket: Socket) {
+    try {
+      exact(frame, ["version", "parentToken", "parent"]);
+      const given = Buffer.from(String(frame.parentToken));
+      const expected = Buffer.from(this.parentToken);
+      if (
+        frame.version !== 1 ||
+        given.length !== expected.length ||
+        !timingSafeEqual(given, expected)
+      )
+        throw new Error("Foreign guidance parent");
+      const parent = frame.parent as ForwardedGuidance;
+      const target = (): GuidanceTarget => {
+        const handle = (parent as any).handle;
+        if (!!handle === !!(parent as any).target)
+          throw new Error("Give the request's handle from guidance list or its target, not both");
+        if (!handle) return (parent as any).target;
+        const record = this.records.find((candidate) => guidanceHandle(candidate) === handle);
+        if (!record)
+          throw new Error(
+            "Unknown, stale or foreign guidance handle. Run guidance list for the current one",
+          );
+        return handleTarget(record);
+      };
+      let result: unknown;
+      if (parent?.operation === "list")
+        result = guidanceListPage(this.records, parent.offset, parent.limit);
+      else if (parent?.operation === "reply")
+        result = this.reply(target(), parent.replyId, parent.answer);
+      else if (parent?.operation === "escalate") result = await this.forward(target());
+      else if (parent?.operation === "subagent") {
+        const handler = subagentHandlers.get(this.ownerSessionId);
+        if (!handler) throw new Error("The owning runtime cannot run subagent operations");
+        result = await handler(parent.params);
+      } else throw new Error("This guidance operation cannot be forwarded");
+      socket.end(JSON.stringify({ result }) + "\n");
+    } catch (error) {
+      socket.end(JSON.stringify({ error: String(error) }) + "\n");
+    }
   }
   private receive(frame: any, socket: Socket) {
     exact(frame, ["version", "token", "scope", "requestId", "workerRuntimeEpoch", "input"]);
@@ -778,6 +870,79 @@ export class GuidanceBroker {
   }
 }
 
+/**
+ * Forward a parent operation to the runtime that owns this session's guidance, for example
+ * from the terminal side of a session that Paseo also runs (#667).
+ */
+export function forwardGuidance(
+  root: string,
+  ownerSessionId: string,
+  parent: ForwardedGuidance,
+  signal?: AbortSignal,
+): Promise<any> {
+  let lock: any;
+  try {
+    const directory = privateDirectory(join(privateDirectory(root), fingerprint(ownerSessionId)));
+    lock = readPrivateJson(join(directory, "owner.lock"));
+  } catch {
+    return Promise.reject(new Error("No runtime of this session owns coordinator guidance"));
+  }
+  if (typeof lock?.socketDirectory !== "string" || typeof lock?.parentToken !== "string")
+    return Promise.reject(
+      new Error("The guidance owner runtime predates forwarding. Reload it to enable forwarding"),
+    );
+  return new Promise((resolve, reject) => {
+    let data = Buffer.alloc(0);
+    let done = false;
+    const socket = createConnection(join(lock.socketDirectory, "owner.sock"));
+    const finish = (error?: Error, value?: unknown) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      socket.destroy();
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const abort = () => finish(new Error("Guidance call cancelled"));
+    // Escalation waits for the next parent up. Subagent operations such as reap may take a
+    // while. Everything else is quick.
+    const limitMs =
+      parent.operation === "escalate"
+        ? 2 ** 31 - 1
+        : parent.operation === "subagent"
+          ? 120_000
+          : 10_000;
+    const timer = setTimeout(
+      () =>
+        finish(
+          new Error(`The owning runtime did not answer within ${Math.round(limitMs / 1000)} s`),
+        ),
+      limitMs,
+    );
+    timer.unref();
+    if (signal?.aborted) return abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    socket.on("connect", () =>
+      socket.write(JSON.stringify({ version: 1, parentToken: lock.parentToken, parent }) + "\n"),
+    );
+    socket.on("error", (error) => finish(connectionError(error)));
+    socket.on("close", () => finish(new Error("Guidance owner runtime closed the connection")));
+    socket.on("data", (chunk) => {
+      data = Buffer.concat([data, chunk]);
+      if (data.length > 16 * 1024 * 1024) return finish(new Error("Oversized guidance response"));
+      const end = data.indexOf(10);
+      if (end < 0) return;
+      try {
+        const reply = JSON.parse(data.subarray(0, end).toString("utf8"));
+        if (reply.error) throw new Error(String(reply.error));
+        finish(undefined, reply.result);
+      } catch (error) {
+        finish(error as Error);
+      }
+    });
+  });
+}
 /** No automatic retry: a failed transport cannot reconstruct a promise or replay an answer. */
 function connectionError(error: NodeJS.ErrnoException): Error {
   if (error.code === "ECONNREFUSED" || error.code === "ENOENT")

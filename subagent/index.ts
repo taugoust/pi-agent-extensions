@@ -13,8 +13,15 @@ import { fileURLToPath } from "node:url";
 import { completionWasDelivered, TuiNativeManager } from "./tui-native.ts";
 import { nativeTuiStateRoot } from "./state-root.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
+import { OCCUPIED_OWNER_ERROR } from "./headless-owner-machine.ts";
 import { installGuidance } from "./guidance-extension.ts";
-import { guidanceHandle, guidanceLaunchEnvironment, guidanceTarget } from "./guidance.ts";
+import {
+  forwardGuidance,
+  guidanceHandle,
+  guidanceLaunchEnvironment,
+  guidanceTarget,
+  handleForwardedSubagent,
+} from "./guidance.ts";
 import { FOREGROUND_TASKS_KEY } from "../shared/foreground-tasks.ts";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
@@ -2936,17 +2943,14 @@ export default function (pi: ExtensionAPI) {
         `A notification is not an answer or permission.`,
     };
   };
-  const guidanceNotifications = installGuidance(
-    pi,
-    path.join(getAgentDir(), "state", "coordinator-guidance-v1"),
-    (ctx, record) => {
-      if (!quietState.enqueue(ctx, guidanceUpdate(record)))
-        throw new Error(
-          "Notification not queued. Waiter retained for automatic reconciliation. " +
-            "Inspect /harness-state status.",
-        );
-    },
-  );
+  const guidanceRoot = path.join(getAgentDir(), "state", "coordinator-guidance-v1");
+  const guidanceNotifications = installGuidance(pi, guidanceRoot, (ctx, record) => {
+    if (!quietState.enqueue(ctx, guidanceUpdate(record)))
+      throw new Error(
+        "Notification not queued. Waiter retained for automatic reconciliation. " +
+          "Inspect /harness-state status.",
+      );
+  });
   quietState.setGuidanceSource((ctx) => guidanceNotifications.pending(ctx)?.map(guidanceUpdate));
   pi.on("session_start", async (_event, ctx) => {
     if (!extensionShutDown) quietState.reconcile(ctx);
@@ -3088,6 +3092,47 @@ export default function (pi: ExtensionAPI) {
       tuiNative = manager;
     }
     return tuiNative;
+  };
+  /**
+   * Paseo and the terminal can run the same session. Only one of them holds its worker
+   * scheduler. The other forwards lifecycle operations to it instead of refusing (#667).
+   */
+  const FORWARDED_OPERATIONS = new Set([
+    "list",
+    "tasks",
+    "status",
+    "output",
+    "result",
+    "cancel",
+    "reap",
+    "verify",
+  ]);
+  const forwardToSchedulerOwner = async (ctx: any, params: any, signal?: AbortSignal) => {
+    if (!FORWARDED_OPERATIONS.has(params.operation)) return undefined;
+    try {
+      nativeTui(ctx);
+      return undefined;
+    } catch (error) {
+      if (!String(error).includes("owns this session's TUI scheduler")) throw error;
+    }
+    return await forwardGuidance(
+      guidanceRoot,
+      stableSessionId(ctx),
+      { operation: "subagent", params },
+      signal,
+    );
+  };
+  let releaseForwardedSubagent: (() => void) | undefined;
+  const serveForwardedSubagent = (ctx: any) => {
+    releaseForwardedSubagent?.();
+    const owner = stableSessionId(ctx);
+    releaseForwardedSubagent = handleForwardedSubagent(owner, async (params) => {
+      if (!FORWARDED_OPERATIONS.has(params.operation as string))
+        throw new Error(`Subagent ${String(params.operation)} cannot be forwarded`);
+      const foreground = await (await headlessNative(ctx))?.operation(params, owner);
+      if (foreground !== undefined) return foreground;
+      return await nativeTui(ctx)!.operation(params, owner);
+    });
   };
   const releaseOperator = pi.events?.on?.("permission-gate:mode-changed", (event: any) => {
     if (typeof event?.enabled !== "boolean" || event.sessionId !== activeSessionId) return;
@@ -3332,6 +3377,7 @@ export default function (pi: ExtensionAPI) {
     const generation = sessionGeneration;
     lifecycleClosing = false;
     sessionContext = ctx;
+    if (process.platform === "linux") serveForwardedSubagent(ctx);
     const manager = sharedBackgroundSubagentManager(
       path.join(persistentAgentDir(ctx), "state", "background-subagents-v1"),
     );
@@ -4155,6 +4201,8 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", async (event, ctx) => {
     extensionShutDown = true;
     lifecycleClosing = true;
+    releaseForwardedSubagent?.();
+    releaseForwardedSubagent = undefined;
     delete delegatedGoalGlobal.__paeDelegatedGoalExecutorV1;
     const readonlyRegistry = (globalThis as any)[HARNESS_READONLY_KEY] as
       | HarnessReadOnlyRegistry
@@ -4586,7 +4634,18 @@ export default function (pi: ExtensionAPI) {
             );
           throw new Error("Headless foreground helpers cannot invoke subagent lifecycle controls");
         }
-        const foreground = await (await headlessNative(ctx))?.operation(params, owner, signal);
+        // When the other runtime of this session (Paseo or the terminal) owns the headless
+        // foreground service, its foreground tasks stay with it. Worker operations still run
+        // here instead of failing outright (#667).
+        const forwarded = await forwardToSchedulerOwner(ctx, params, signal);
+        if (forwarded !== undefined) return forwarded;
+        let headless: Awaited<ReturnType<typeof headlessNative>>;
+        try {
+          headless = await headlessNative(ctx);
+        } catch (error) {
+          if (!String(error).includes(OCCUPIED_OWNER_ERROR)) throw error;
+        }
+        const foreground = await headless?.operation(params, owner, signal);
         if ((params.operation === "list" || params.operation === "tasks") && foreground) {
           const native = nativeTui(ctx)!;
           const result = await native.operation(params, owner, signal);
@@ -5311,6 +5370,8 @@ export default function (pi: ExtensionAPI) {
             );
           }
           if (params.operation) {
+            const forwarded = await forwardToSchedulerOwner(ctx, params, signal);
+            if (forwarded !== undefined) return forwarded;
             if (params.operation === "list" || params.operation === "tasks") {
               const foregroundOperation = await (
                 await headlessNative(ctx)
