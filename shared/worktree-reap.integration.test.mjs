@@ -1248,13 +1248,15 @@ for (const state of ["removed", "source-directory", "registered", "present"])
         source = join(root, "source-coordinator");
       await git(["worktree", "add", "-b", "pi/source-coordinator", source], repository);
       await saveOwnedWorktree({ ...target, repo: source });
+      // A linked worktree's admin metadata may still resolve the deleted source checkout.
+      // Preserve the actual target worktree and its own Git directory for safety inspection.
       const missingTarget = state === "removed" || state === "source-directory";
       if (missingTarget) await git(["worktree", "remove", target.path], repository);
       if (state === "registered") await fs.rm(target.path, { recursive: true });
       await git(["worktree", "remove", source], repository);
       if (state === "source-directory") await fs.mkdir(source);
       const request = req(records);
-      if (missingTarget) {
+      if (missingTarget || state === "present") {
         const report = await reapOwnedWorktrees(request);
         assert.equal(report.blocked.length, 0);
         assert.ok(report.removed.includes(target.path));
