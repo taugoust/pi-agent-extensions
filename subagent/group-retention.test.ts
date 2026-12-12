@@ -1439,6 +1439,11 @@ test("Escape stops waiting for a slow reap that still finishes (#662)", async ()
     await new Promise((resolve) => setTimeout(resolve, 50));
     const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
     assert.ok(saved.retainedAt);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("an own group is never saved over a newer copy on disk (#666)", async () => {
   const root = mkdtempSync(join(tmpdir(), "group-retention-"));
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
