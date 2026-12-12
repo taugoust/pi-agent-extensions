@@ -915,6 +915,15 @@ function taskChecks(
   });
 }
 
+/** A worker that owns a worktree and reported partial, blocked or checkpointed work expects to be
+ * resumed in that worktree. Reaping removes it, so only its owner may reap it (#656). */
+function unfinishedWorktree(c: Child): boolean {
+  const state = (c.lastOutcome as { state?: string } | undefined)?.state;
+  return (
+    c.spec?.worktreeInfo !== undefined &&
+    (state === "partial" || state === "blocked" || state === "checkpointed")
+  );
+}
 export class TuiNativeManager {
   readonly root: string;
   readonly tmux = new TuiWorkerTmux();
@@ -1136,7 +1145,8 @@ export class TuiNativeManager {
               !Number.isSafeInteger(request.attempt) ||
               request.attempt < 1 ||
               typeof request.settled !== "boolean",
-          )))
+          ))
+      )
         throw new Error("Invalid retained cleanup request identity");
       if (
         child.pendingAcceptanceAmendment !== undefined &&
@@ -5452,6 +5462,7 @@ export class TuiNativeManager {
         hasVerification: !!c.spec?.verification?.length,
         cleanupWorktreeRequested: c.cleanupWorktreeRequested === true,
         cleanupWorktreesOnReap: c.spec?.cleanupWorktreesOnReap === true,
+        unfinishedWorktree: unfinishedWorktree(c),
       }) !== true
     )
       return false;
@@ -5669,6 +5680,7 @@ export class TuiNativeManager {
         hasVerification: !!c.spec?.verification?.length,
         cleanupWorktreeRequested: c.cleanupWorktreeRequested === true,
         cleanupWorktreesOnReap: c.spec?.cleanupWorktreesOnReap === true,
+        unfinishedWorktree: unfinishedWorktree(c),
       }) !== true
     )
       return false;

@@ -224,6 +224,39 @@ test("automatic reap also clears undelivered descendants after their owner exits
   }
 });
 
+test("automatic reap keeps an unfinished worker worktree (#656)", async () => {
+  const f = await fixture();
+  try {
+    const { parent } = prepareAutoReapTree(f);
+    f.manager.completionDelivered = () => true;
+    f.manager.notify = () => true;
+    f.manager.tmux.inspect = async () => ({ dead: true });
+    parent.spec.worktreeInfo = {
+      path: join(f.root, "worktree"),
+      branch: "audit",
+      baseCommit: "0".repeat(40),
+      includedChanges: false,
+    };
+    for (const state of ["checkpointed", "partial", "blocked"]) {
+      parent.lastOutcome = { state, next_action: "resume" };
+      assert.equal(f.manager.reapsOnItsOwn("session-0", f.groups[0], parent), false, state);
+      assert.equal(f.manager.reapsAfterExit(f.groups[0], parent), false, state);
+    }
+    parent.lastOutcome = { state: "delivered" };
+    f.manager.notifyTerminal(f.groups[0], parent);
+    assert.equal(f.manager.reapsOnItsOwn("session-0", f.groups[0], parent), true);
+    delete parent.spec.worktreeInfo;
+    parent.lastOutcome = { state: "checkpointed", next_action: "resume" };
+    assert.equal(
+      f.manager.reapsOnItsOwn("session-0", f.groups[0], parent),
+      true,
+      "without a worktree, resume after reap still works",
+    );
+  } finally {
+    await f.close();
+  }
+});
+
 test("automatic reap leaves a running descendant tree alone", async () => {
   const f = await fixture();
   try {
