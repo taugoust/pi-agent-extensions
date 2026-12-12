@@ -677,6 +677,17 @@ for (const ownerProof of ["finished", "stopped"] as const)
         assert.equal(existsSync(pending.directory), false, "no child worker was allocated");
         const savedCancelled = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
         assert.equal(savedCancelled.children[0].state, "cancelled");
+        // Finished/stopped proof permits cancellation, not foreign-namespace reap
+        // while the owner's process is still alive.
+        await assert.rejects(
+          f.manager.operation({ operation: "reap", job_id: target.id }, "session-0"),
+          /Descendant owner is live/,
+        );
+        const retained = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
+        assert.equal(retained.children[0].reaped, false);
+        f.manager.tmux.inspect = async (manifest: any) => ({
+          dead: manifest.childId === f.manifests[0].childId,
+        });
         await f.manager.operation({ operation: "reap", job_id: target.id }, "session-0");
         const savedReaped = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
         assert.equal(savedReaped.children[0].reaped, true);
