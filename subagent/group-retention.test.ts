@@ -1482,3 +1482,56 @@ test("an own group is never saved over a newer copy on disk (#666)", async () =>
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("cancelling a coordinator also stops the workers it launched (#665)", async () => {
+  const { root } = fixture();
+  try {
+    const record = retainedReport(root, group(root, 1, { child: { reaped: false } }));
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    manager.owner = record.owner;
+    manager.refresh = async () => {};
+    manager.observeDescendants = async () => [];
+    manager.cancelGroup = async () => 0;
+    const worker = (n: number, state: string) => ({
+      ...group(root, n).children[0],
+      reaped: false,
+      state,
+    });
+    const workers = {
+      id: "subagent-job-" + "f".repeat(24),
+      owner: "coordinator-session",
+      children: [worker(2, "running"), worker(3, "completed"), worker(4, "running")],
+    };
+    manager.descendantGroups = (_owner: string, roots: any[]) => {
+      assert.equal(roots[0].id, record.id);
+      return [workers];
+    };
+    manager.manifest = (c: any) => ({ childId: c.childId });
+    manager.tmux = { inspect: async () => ({ dead: false }) };
+    const aborted: string[] = [];
+    manager.abortDescendant = async (m: any) => {
+      aborted.push(m.childId);
+    };
+    manager.cancelIdleDescendant = async (m: any) => ({
+      ok: m.childId !== workers.children[2].childId,
+    });
+    const result = await manager.operation(
+      { operation: "cancel", job_id: record.id },
+      record.owner,
+    );
+    assert.deepEqual(
+      aborted,
+      workers.children.map((c) => c.childId),
+    );
+    assert.equal(result.details.descendants_still_running.length, 1);
+    assert.match(result.content[0].text, /still running: .*subagent-child-0+4/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
