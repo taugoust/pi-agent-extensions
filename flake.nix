@@ -15,6 +15,10 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    # The Pi that production runs (nix-config pins the same input). The subagent check runs its
+    # real TUI tests on it, because the compiled Bun build in packages.pi segfaults (#96).
+    nixpkgs-pi.url = "github:NixOS/nixpkgs/master";
+
     pi-mcp-adapter = {
       url = "github:nicobailon/pi-mcp-adapter";
       flake = false;
@@ -37,6 +41,7 @@
       nixpkgs,
       home-manager,
       llm-agents-nix,
+      nixpkgs-pi,
       pi-mcp-adapter,
       pi-openai-fast-mode,
       treefmt-nix,
@@ -261,10 +266,11 @@
           subagent =
             let
               isLinux = pkgs.stdenv.hostPlatform.isLinux;
+              productionPi = nixpkgs-pi.legacyPackages.${system}.pi-coding-agent;
             in
             import ./nix/subagent-check.nix {
               inherit self pkgs;
-              piPackage = if isLinux then self.packages.${system}.pi else null;
+              piPackage = if isLinux then productionPi else null;
             };
           subagent-finalizer = import ./nix/subagent-finalizer-check.nix { inherit self pkgs; };
           subagent-quint = import ./nix/subagent-quint-check.nix { inherit self pkgs; };
