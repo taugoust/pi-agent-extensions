@@ -55,7 +55,9 @@ if (tracePath) {
     };
     socket.on("connect", () => record({ stage: "client-connect", socketId, endpoint, ...request }));
     socket.on("data", (chunk) => {
-      responseBuffer = Buffer.concat([responseBuffer, chunk]);
+      // A caller may set an encoding on the socket, so data can arrive as a string.
+      const bytes = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      responseBuffer = Buffer.concat([responseBuffer, bytes]);
       const newline = responseBuffer.indexOf(10);
       if (newline < 0) return;
       try {
