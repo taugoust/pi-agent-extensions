@@ -44,6 +44,7 @@ module delivery {
     move("dispatchCompletions", canDispatchCompletions(s), doDispatchCompletions(s)),
     move("dispatchGuidance", canDispatchGuidance(s), doDispatchGuidance(s)),
     move("persist", canPersist(s), doPersist(s)),
+    move("redeliver", canRedeliver(s), doRedeliver(s)),
     move("settle", canSettle(s), doSettle(s)),
     move("prompt", canPrompt(s), doPrompt(s)),
     move("navigate", canNavigate(s), doNavigate(s)),
@@ -55,6 +56,7 @@ module delivery {
   action wakeMove = any {
     move("dispatchGuidance", canDispatchGuidance(s), doDispatchGuidance(s)),
     move("persist", canPersist(s), doPersist(s)),
+    move("redeliver", canRedeliver(s), doRedeliver(s)),
     move("settle", canSettle(s), doSettle(s)),
     move("prompt", canPrompt(s), doPrompt(s)),
     move("navigate", canNavigate(s), doNavigate(s)),
@@ -92,6 +94,7 @@ module delivery {
     move("dispatchCompletions", canDispatchCompletions(s), doDispatchCompletions(s)),
     move("dispatchGuidance", canDispatchGuidance(s), doDispatchGuidance(s)),
     move("persist", canPersist(s), doPersist(s)),
+    move("redeliver", canRedeliver(s), doRedeliver(s)),
     move("settle", canSettle(s), doSettle(s)),
     move("prompt", canPrompt(s), doPrompt(s)),
     move("hold", canHold(s), doHold(s)),
@@ -122,6 +125,7 @@ module delivery {
   action steadyWakeMove = any {
     move("dispatchGuidance", canDispatchGuidance(s), doDispatchGuidance(s)),
     move("persist", canPersist(s), doPersist(s)),
+    move("redeliver", canRedeliver(s), doRedeliver(s)),
     move("settle", canSettle(s), doSettle(s)),
     move("prompt", canPrompt(s), doPrompt(s)),
   }
@@ -244,6 +248,8 @@ module delivery {
   // C repeats a reply after a reload.
   val w_replyRetryAfterReload = not(last == "reply" and s.out == "ok"
     and rec(s, "r1").status == Answered and rec(s, "r1").epoch < s.epoch)
+  // Pi lost a guidance wake and the hub queued it again.
+  val w_redelivered = not(last == "redeliver")
   // A human question waits at R while the guidance wake of r1 is on its way.
   val w_humanWithGuidanceWake = not(waiting(s, "r2") and lastReceipt(s, "g1") == RDispatching)
 }

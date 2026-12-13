@@ -1,14 +1,1 @@
-[
-  {
-    "adapter": "hub",
-    "rule": "restart:uncertain-dispatch",
-    "design": "uncertain dispatch waits for the operator",
-    "why": "a guidance dispatch lost in a crash stays uncertain until /harness-state retry-guidance"
-  },
-  {
-    "adapter": "hub-trunk",
-    "rule": "restart:uncertain-dispatch",
-    "design": "uncertain dispatch waits for the operator",
-    "why": "a guidance dispatch lost in a crash stays uncertain until /harness-state retry-guidance"
-  }
-]
+[]
