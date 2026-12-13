@@ -1941,6 +1941,37 @@ test("enqueue negotiation falls back to one legacy prompt on older workers", asy
   }
 });
 
+test("a compaction longer than the frame timeout still gets its receipt (#679)", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-slow-compact-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    send() {},
+    compact: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    },
+    abort() {},
+    shutdown() {},
+  });
+  server.frameTimeoutMs = 150;
+  try {
+    await server.start();
+    const response = await callTuiWorker(
+      manifest,
+      { operation: "compact" },
+      { requestId: "resume-compact:slow", timeoutMs: 5000 },
+    );
+    assert.equal(response.ok, true);
+    assert.equal(response.receipt, "applied");
+    assert.ok(server.state.receipts["model:resume-compact:slow"]?.response);
+  } finally {
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("prompt receipt is returned while a preceding control operation is held", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pi-worker-held-control-"));
   const store = new TuiWorkerStore(directory);

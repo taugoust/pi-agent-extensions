@@ -116,8 +116,8 @@ the search.
 `product-conformance.mjs` measures actual code paths before accepting main expectations. Exact keys
 and values of 46 booleans are checked in `product-facts.json`, including the true semantic-content
 notification fact. Seven pending-descendant outcomes and seventeen watch outcomes are checked
-separately without matching error prose. The #305 probe times out an authenticated local RPC and uses
-the production process-group verifier against one disposable detached helper. It checks the
+separately without matching error prose. The #305 probe times out an authenticated local RPC and
+uses the production process-group verifier against one disposable detached helper. It checks the
 persisted PID, token, boot and namespace proof before reap. It does not launch a Pi worker. The #628
 watch shutdown probe checks the cancellation result, stopped event, preserved unread cursor and
 bytes, and daemon cleanup. Other probes use real reducers, public manager paths, actual notification
@@ -131,11 +131,11 @@ classes, stale expectations and changed shortest traces fail. Main is not declar
 merely because its known failures matched.
 
 - #622 covers the same-epoch unallocated Start intent. No epoch is silently rotated to hide it.
-- #305's directly owned timed-out cancellation is measured against a disposable process group.
-  It requires the exact recorded pane PID, process token, boot ID and PID namespace. Tokenless
-  legacy launches are excluded. An empty inventory does not prove no historical effects.
-  Human-confirmed record abandonment must preserve work and use guarded cleanup, as recorded on #623.
-  A composed case where both coordinator and descendant hang remains the #640 trap.
+- #305's directly owned timed-out cancellation is measured against a disposable process group. It
+  requires the exact recorded pane PID, process token, boot ID and PID namespace. Tokenless legacy
+  launches are excluded. An empty inventory does not prove no historical effects. Human-confirmed
+  record abandonment must preserve work and use guarded cleanup, as recorded on #623. A composed
+  case where both coordinator and descendant hang remains the #640 trap.
 - #626 permits root cancellation only for an exact unallocated Pending descendant after owner proof.
   Active owners, allocated children, manifests and ambiguous launch states remain fenced.
 - #628 owner shutdown consumes daemon cancellation evidence, settles the watch, preserves unread
@@ -146,11 +146,10 @@ merely because its known failures matched.
 - #573 uses semantic waiting identity. Sequence-only wakes and artifact-path changes do not
   renotify, while changed semantic content does.
 
-Reference mode remains a proposal for unallocated-launch cancellation and receipt inspection.
-Exact direct-owner force-stop, stale-root reconciliation, semantic waiting identity,
-pending-descendant cancellation and guarded orphan-watch settlement are current-main behavior.
-Dead-owner cleanup requires exact proof and preserves unread data. None of these candidates changes
-product code.
+Reference mode remains a proposal for unallocated-launch cancellation and receipt inspection. Exact
+direct-owner force-stop, stale-root reconciliation, semantic waiting identity, pending-descendant
+cancellation and guarded orphan-watch settlement are current-main behavior. Dead-owner cleanup
+requires exact proof and preserves unread data. None of these candidates changes product code.
 
 Exhaustive reference slice 7 also caught a model omission. Its trace was
 `init → create → startIntent → launch → prepare → commit → releaseGate → firstPrompt → commitGoal`
