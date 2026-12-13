@@ -1,6 +1,6 @@
 # Usage: source openai-fast-mode-check.sh
 # Inputs: fastModePackage, bundle, defaultBundle, pi, hmEnabledByDefault,
-# hmFileCount, hmFilesManifest (JSON entries: name, source, recursive), rpcTest.
+# hmAddedFiles, hmFilesManifest (JSON entries: name, source, recursive), rpcTest.
 set -euo pipefail
 
 test "$(jq -r .version "$fastModePackage/package.json")" = 0.3.0
@@ -10,8 +10,12 @@ extension_count='[.pi.extensions[] | select(. == "node_modules/pi-openai-fast-mo
 test "$(jq "$extension_count | length" "$bundle/package.json")" = 1
 test "$(jq "$extension_count | length" "$defaultBundle/package.json")" = 1
 test "$hmEnabledByDefault" = 0
-# The extension directory plus its defaults and the quiet-state default.
-test "$hmFileCount" = 3
+# Enabling fast mode adds exactly its extension directory and its defaults.
+expected_added=".pi/agent/defaults/openai-fast-mode.json .pi/agent/extensions/pi-openai-fast-mode"
+if [ "$hmAddedFiles" != "$expected_added" ]; then
+  echo "fast mode added: $hmAddedFiles, expected: $expected_added" >&2
+  exit 1
+fi
 
 work="$TMPDIR/fast-mode"
 agent="$work/agent"

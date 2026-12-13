@@ -194,17 +194,23 @@ module moves {
 
   pure def doAnswer(s: S): S = s.with("idleAsk", false)
 
-  // prepare_reap. Without force it needs a current pass. It never drops an open dispatch.
+  // prepare_reap. Without force it needs a current pass, no running flight and no open
+  // dispatch. A forced reap goes ahead past a flight and an open dispatch, so a stuck worker
+  // can still be recovered (#383). The reap itself stops the worker's jobs.
   pure def canReap(s: S, force: bool): bool = and {
     s.up,
     s.phase == PSettled,
     not(s.idleAsk),
-    not(s.flight),
+    force or not(s.flight),
+    // A normal reap waiting for its flight holds the worker's queue. A forced one waits behind it.
+    not(s.reapWaiting),
     not(s.recovering),
-    not(unresolved(s)),
+    force or not(unresolved(s)),
     force or not(s.configured) or readStatus(s) == VPassed,
   }
 
+  // A forced reap past a flight or an open dispatch leaves the record as it is. Its open
+  // dispatches stay on record, and the reap's job cleanup stops their jobs (#383).
   pure def doReap(s: S, force: bool): S =
     s.with("phase", PSealed).with("forced", force).with("sealPass", readStatus(s) == VPassed)
 

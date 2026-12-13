@@ -36,7 +36,11 @@ pkgs.runCommand "openai-fast-mode-check"
     inherit bundle defaultBundle pi;
     fastModePackage = pi-openai-fast-mode;
     hmEnabledByDefault = if hmBase.programs.pi.extensions.openai-fast-mode.enable then "1" else "0";
-    hmFileCount = toString (builtins.length (builtins.attrNames hmFiles));
+    # The files fast mode adds on top of the default module. Other default extensions
+    # (issue, questionnaire, ...) come and go without touching this check.
+    hmAddedFiles = toString (
+      builtins.filter (name: !(hmBase.home.file ? ${name})) (builtins.attrNames hmFiles)
+    );
     hmFilesManifest = pkgs.writeText "hm-files.json" (
       builtins.toJSON (
         map (name: {

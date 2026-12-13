@@ -127,7 +127,8 @@ module scenarios {
       .then(move("gateReapFail", canReapFail(s), doReapFail(s)))
       .expect(s.rec.status == VUnavailable and unresolved(s))
       .then(move("settle", canSettle(s), doSettle(s)))
-      .then(refused(canReap(s, true)))
+      // A normal reap is refused while the dispatch is open. A forced one may recover it (#383).
+      .expect(canReap(s, true) and not(canReap(s, false)))
       .then(move("prompt", canPrompt(s), doPrompt(s)))
       .expect(unresolved(s) and noUntrackedJob and readStatus(s) == VInterrupted)
 

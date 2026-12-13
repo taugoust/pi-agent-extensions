@@ -216,17 +216,19 @@ async function startParent(
       check();
     });
   let requestId = 0;
-  const rpc = async (type, fields = {}) => {
+  const rpc = async (type, fields = {}, timeoutMs = 20_000) => {
     const id = `profile-${++requestId}`;
     child.stdin.write(`${JSON.stringify({ id, type, ...fields })}\n`);
     const response = await wait(
       () => events.find((event) => event.type === "response" && event.id === id),
       `${type} response`,
+      timeoutMs,
     );
     assert.equal(response.success, true, JSON.stringify(response));
     return response.data;
   };
-  await rpc("get_state");
+  // Pi's first reply waits for startup, which took over 20 s with many checks building at once.
+  await rpc("get_state", {}, 90_000);
   const promptAndWait = async (message, timeoutMs = 20_000) => {
     const start = events.length;
     // Completion notifications can start another parent turn between prompts.

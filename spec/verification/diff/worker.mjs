@@ -155,7 +155,9 @@ function modelView(s) {
 function reapProbes(s) {
   if (!s.up || s.recovering || s.phase !== "PSettled" || s.reapWaiting) return [];
   if (!(s.idleAsk || s.flight || unresolved(s))) return [];
-  return [true, false];
+  // A forced reap goes ahead past a flight and an open dispatch (#383), so probe force only
+  // when an idle question blocks it.
+  return s.idleAsk ? [true, false] : [false];
 }
 
 // ---------------------------------------------------------------- Scripted supervisor

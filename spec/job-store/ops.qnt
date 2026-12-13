@@ -161,12 +161,16 @@ module ops {
   // backend.launch splits a pane and starts the runner, which waits at the launch gate. If the
   // job directory is gone, the runner can't report ready. If the job already has a result or a
   // cancel request, the runner gives up at once. Either way the launch fails and its pane is
-  // killed, and the start ends.
+  // killed, and the start ends. The caller gets the error instead of a job id, so a finished
+  // job is marked notified and never sends a completion notice later (#673).
   pure def doStartSpawn(x: S, p: str): S = {
     val j = opOf(x, p).job
     val r = job(x, j)
     if (r.dir != DirLive) finish(x, p)
-    else if (terminal(r.result) or r.cancel) finish(setJob(x, j, r.with("runner", RDone)), p)
+    else if (terminal(r.result) or r.cancel)
+      finish(setJob(x, j, r
+        .with("runner", RDone)
+        .with("notified", r.notified or terminal(r.result))), p)
     else stage(setJob(x, j, r.with("runner", RGate).with("pane", true)), p, "spawned")
   }
 

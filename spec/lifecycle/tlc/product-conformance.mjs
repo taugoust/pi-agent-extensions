@@ -28,6 +28,7 @@
  * pendingDescendantRootControlsBlockedAfterOwnerExit Same refusals persist after verified exit.
  * pendingDescendantOwnCancelReapAllowed Direct owner authority can cancelPending then reap.
  * pendingDescendantNoWorkerAllocated   No borrower process, RPC or cleanup effect was allocated.
+ * pendingDescendantRootReapWaitsForOwnerExit Root reap is refused while the owner is alive (#656).
  * pendingDescendantTrace              Structured command/evidence trace, not a boolean.
  * receiptResumeFenced                 An undecided saved receipt rejects explicit Resume.
  * staleBatchAbsentRootBlocked         An old batch root is refused before absence inspection.
@@ -1005,8 +1006,11 @@ async function pendingDescendantProbe(m, root) {
           ) &&
           preserveCalls === 0 &&
           teardown === 0 &&
-          beforeReap.accepted &&
           afterReap.accepted,
+        // #656: stopped-owner proof allows the cancel, not the reap, while the owner process
+        // is alive. Once the owner exits the root reaps it.
+        pendingDescendantRootReapWaitsForOwnerExit:
+          !beforeReap.accepted && /Descendant owner is live/.test(beforeReap.error ?? ""),
       },
       trace,
     };
