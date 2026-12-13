@@ -155,6 +155,15 @@ function helperAvailable(helper: readonly string[]): boolean {
   }
 }
 
+/** Picks the pane started for this launch from `list-panes -a` output (#680). */
+export function launchIdentityForNonce(listing: string, nonce: string): string | undefined {
+  const matches = listing
+    .split("\n")
+    .filter((line) => line.includes(`.${nonce} `) || line.endsWith(`.${nonce}`))
+    .map((line) => line.split("|").slice(0, 3).join("|"));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export class TmuxBackend implements JobProcessBackend {
   constructor(
     private readonly store: JobStore,
@@ -364,6 +373,14 @@ export class TmuxBackend implements JobProcessBackend {
       }
       if (result.stdout.includes("pi-job-placement-mismatch"))
         throw new Error("Caller tmux placement changed before launch");
+      // tmux sometimes prints nothing for the split inside if-shell (#680). The command carries
+      // a unique nonce, so the pane, if tmux made one, can still be found.
+      if (!result.stdout.trim()) {
+        result = {
+          ...result,
+          stdout: await this.paneByLaunchNonce(nonce, placement.socketPath),
+        };
+      }
       try {
         return await this.finishLaunch(
           id,
@@ -481,6 +498,24 @@ export class TmuxBackend implements JobProcessBackend {
       true,
       socketPath,
     ).catch(() => undefined);
+  }
+
+  /** The `window|pane|pid` identity of the pane whose start command carries the nonce. */
+  private async paneByLaunchNonce(nonce: string, socketPath: string): Promise<string> {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const listed = await this.run(
+        ["list-panes", "-a", "-F", "#{window_id}|#{pane_id}|#{pane_pid}|#{pane_start_command}"],
+        true,
+        socketPath,
+      );
+      const identity = launchIdentityForNonce(listed.stdout, nonce);
+      if (identity) return identity;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error(
+      "tmux returned no launch reply and no job pane started. Nothing is running. " +
+        "Start the job again",
+    );
   }
 
   private async finishLaunch(
