@@ -98,16 +98,17 @@ test("watch trace normalizes verified identities to stable runner roles", () => 
   );
 });
 
-test("root may cancel and reap exact unallocated Pending descendants after owner stop", () => {
+test("root cancels unallocated Pending descendants after owner stop, reaps after exit", () => {
   assert.equal(facts.pendingDescendantPausedOwnerVerified, true);
   assert.equal(facts.pendingDescendantRootControlsBlocked, false);
   assert.equal(facts.pendingDescendantRootControlsBlockedAfterOwnerExit, false);
   assert.equal(facts.pendingDescendantOwnCancelReapAllowed, true);
   assert.equal(facts.pendingDescendantNoWorkerAllocated, true);
+  assert.equal(facts.pendingDescendantRootReapWaitsForOwnerExit, true);
   assert.equal(facts.pendingDescendantTrace.length, 7);
   assert.deepEqual(
     facts.pendingDescendantTrace.slice(0, 2).map((step) => step.accepted),
-    [true, true],
+    [true, false],
   );
   assert.equal(facts.pendingDescendantTrace[2].accepted, true);
   assert.equal(facts.pendingDescendantTrace[2].ownerProcessAlive, false);

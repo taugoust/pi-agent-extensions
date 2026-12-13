@@ -97,7 +97,9 @@ module verification {
       move("verify", canVerify(s), doVerify(s)),
       move("gateDirty", canDirty(s, k), doDirty(s)),
       gateMove,
-      reapMove,
+      // Only normal reaps. A forced one seals early and keeps walks from reaching a pass.
+      move("prepareReap", canReap(s, false), doReap(s, false)),
+      move("reapCheck", canReapCheck(s), doReapCheck(s)),
     }
   }
 
@@ -177,8 +179,8 @@ module verification {
   // prepare_reap without force needs a current pass.
   val sealNeedsPass = s.phase == PSealed and s.configured and not(s.forced) implies s.sealPass
 
-  // Reap never drops an open dispatch.
-  val sealLeavesNoDispatch = s.phase == PSealed implies not(unresolved(s))
+  // A normal reap never leaves an open dispatch. A forced one may (#383).
+  val sealLeavesNoDispatch = s.phase == PSealed and not(s.forced) implies not(unresolved(s))
 
   val safety = and {
     acceptedNeedsCurrentPass, acceptedNotWhileAsking, passBelongsToTurn, passMatchesWorkspace,
