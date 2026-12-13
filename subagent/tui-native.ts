@@ -304,6 +304,9 @@ function nativeLaunchAuthorized(state: NativeLaunchState, event: NativeLaunchEve
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** How long a prompt or read waits for the shared refresh before going ahead without it. */
 const BOUNDED_REFRESH_MS = 10_000;
+// A worker's status reads the whole job store. 1 s was too short while the worker or the host
+// was busy, so observation kept reporting a live worker as unavailable.
+const OBSERVATION_TIMEOUT_MS = 5_000;
 /** These operations check their own target, so a slow refresh of other workers can't hold them. */
 const BOUNDED_REFRESH_OPS = new Set(["prompt", "status", "output", "list", "tasks", "reap"]);
 const STALE_VIEW_NOTE =
@@ -4231,7 +4234,11 @@ export class TuiNativeManager {
       }
       // A finished worker that exited keeps its saved report and state; nothing is left to ask.
       if (c.exited) return;
-      const result = await callTuiWorker(m, { operation: "status" }, { timeoutMs: 1000 });
+      const result = await callTuiWorker(
+        m,
+        { operation: "status" },
+        { timeoutMs: OBSERVATION_TIMEOUT_MS },
+      );
       if (await this.consumeOwnForceStopProof(g, c, m)) return;
       if (cancellationSuperseded()) return;
       if (!result.ok) {
@@ -4414,7 +4421,7 @@ export class TuiNativeManager {
       const events = await callTuiWorker(
         m,
         { operation: "events", afterSequence: c.notifiedSequence },
-        { timeoutMs: 1000 },
+        { timeoutMs: OBSERVATION_TIMEOUT_MS },
       );
       if (cancellationSuperseded()) return;
       if (events.ok) {

@@ -128,6 +128,12 @@ function guidanceSnapshot() {
 
 /** Runs inside the actual TUI process. Observers own no lifetime-critical fd. */
 export class TuiWorkerServer {
+  /**
+   * How long a connection may stay silent before it sends its request frame. Once the frame
+   * has arrived the caller's own deadline applies, so a long operation such as compacting a
+   * large session keeps its connection and its response (#679).
+   */
+  frameTimeoutMs = 35_000;
   readonly manifest: TuiWorkerManifest;
   readonly state: WorkerState;
   private server?: net.Server;
@@ -2221,7 +2227,7 @@ export class TuiWorkerServer {
         return;
       }
       this.sockets.add(socket);
-      socket.setTimeout(35_000, () => socket.destroy());
+      socket.setTimeout(this.frameTimeoutMs, () => socket.destroy());
       socket.on("error", () => undefined);
       socket.on("close", () => this.sockets.delete(socket));
       let bytes = Buffer.alloc(0),
@@ -2239,6 +2245,7 @@ export class TuiWorkerServer {
         const newline = bytes.indexOf(10);
         if (newline < 0) return;
         received = true;
+        socket.setTimeout(0);
         if (newline !== bytes.length - 1) {
           socket.destroy();
           return;
