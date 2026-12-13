@@ -44,7 +44,7 @@ module hub {
   pure def doConsume(s: S): S = addReceipt(s, "c1", RConsumed).with("out", "ok")
 
   // ---------------------------------------------------------------- Dispatch
-  // Wakes go out only to an idle agent with nothing queued in Pi, and not while held.
+  // Completions go out only to an idle agent with nothing queued in Pi, and not while held.
   pure def canSend(s: S): bool = and { s.up, s.idle, s.inPi == Set(), not(s.held) }
 
   pure def canDispatchCompletions(s: S): bool = canSend(s) and lastReceipt(s, "c1") == RQueued
@@ -56,11 +56,15 @@ module hub {
   pure def guidanceReady(s: S): Set[str] =
     GUIDANCE_WAKES.filter(k => lastReceipt(s, k) == RQueued)
 
-  pure def canDispatchGuidance(s: S): bool = canSend(s) and guidanceReady(s) != Set()
+  // Guidance does not wait for an idle agent (#644). Pi takes it as steering for the next turn
+  // boundary, next to whatever it already holds. Only a hold stops it.
+  pure def canDispatchGuidance(s: S): bool = and { s.up, not(s.held), guidanceReady(s) != Set() }
 
   pure def doDispatchGuidance(s: S): S = {
     val ready = guidanceReady(s)
-    ready.fold(s, (x, k) => addReceipt(x, k, RDispatching)).with("inPi", ready).with("out", "ok")
+    ready.fold(s, (x, k) => addReceipt(x, k, RDispatching))
+      .with("inPi", s.inPi.union(ready))
+      .with("out", "ok")
   }
 
   // Pi persists the message and starts a turn. Its message_end acknowledges every wake that
@@ -75,6 +79,25 @@ module hub {
       .with("idle", false)
       .with("out", "ok")
   }
+
+  // Pi lost the message: the agent is idle and the message was never persisted. Once the
+  // acknowledgement window passes, the hub queues its guidance wakes again (#660), unless wakes
+  // are held. A completion is marked delivered when Pi takes it (#373), so it is never resent.
+  // The resend is bounded.
+  pure def canRedeliver(s: S): bool = and {
+    s.up,
+    s.idle,
+    not(s.held),
+    s.inPi != Set(),
+    s.inPi.forall(k => GUIDANCE_WAKES.contains(k) and lastReceipt(s, k) == RDispatching),
+    s.inPi.forall(k => s.redelivered.get(k) < MAX_REDELIVERIES),
+  }
+
+  pure def doRedeliver(s: S): S =
+    s.inPi.fold(s, (x, k) => addReceipt(x, k, RQueued)
+      .with("redelivered", x.redelivered.set(k, x.redelivered.get(k) + 1)))
+      .with("inPi", Set())
+      .with("out", "ok")
 
   // ---------------------------------------------------------------- The session around it
   // The turn ends. The hub restores from the log, which changes nothing it already knew.

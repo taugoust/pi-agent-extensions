@@ -100,8 +100,9 @@ ordering interaction with split extension shutdown and activation. Follow-up wor
 | notice              | up, not sent yet                                  | the notice entry and Queued in one step                         |
 | consume             | up                                                | Consumed                                                        |
 | dispatchCompletions | up, idle, Pi holds nothing, not held, `c1` Queued | Dispatching, the message goes to Pi                             |
-| dispatchGuidance    | the same, some guidance wake Queued               | every queued guidance wake goes out in one message              |
+| dispatchGuidance    | up, not held, some guidance wake Queued (#644)    | every queued guidance wake goes out, also to a busy agent       |
 | persist             | Pi holds a message                                | the message is in the current branch. Dispatching wakes deliver |
+| redeliver           | up, idle, not held, Pi holds only guidance, < 3   | Pi lost it. Its guidance wakes are Queued again (#660)          |
 | prompt, settle      | idle, busy                                        | a turn starts or ends. The hub restores, which changes nothing  |
 | navigate            | up, idle, Pi holds nothing                        | the other branch is current                                     |
 | hold, release       | up                                                | a wake hold starts or ends                                      |
@@ -117,6 +118,10 @@ Rules worth knowing:
   `sendMessage` proves nothing.
 - After a restart Pi's queue is gone, so a dispatching wake without a persisted message was never
   seen and is sent again. After a reload the queue survives and the hub keeps waiting for it.
+- Guidance goes to a busy agent as steering, next to anything Pi already holds (#644). Completions
+  still wait for an idle agent with nothing in Pi.
+- A guidance wake the idle agent never persisted is queued again after the acknowledgement window,
+  at most 3 times per wake (#660). The model reads that as Pi having lost the message.
 - The hub follows the broker (`norm`). A live request has a wake. The wake of a request that ended
   is consumed if it was not delivered yet.
 
@@ -242,9 +247,8 @@ reload is opened again after it.
 A known bug has its own rule name, `<move>:<bug>`, and it is recognised only in the situation it
 explains. Any other difference is named `<move>:<field>`, so a new bug in the same field still fails
 the run. A trace goes on after a known mismatch. The wake or field it broke is masked for the rest
-of the trace, and everything else is still compared. The uncertain dispatch after a restart is
-resolved the way an operator would, with `/harness-state retry-guidance`, and then compared in full.
-The report says per rule how many traces hit it and how many steps were replayed after it.
+of the trace, and everything else is still compared. The report says per rule how many traces hit it
+and how many steps were replayed after it.
 
 Besides random traces, each adapter replays witness traces. Quint writes a trace that violates a
 witness, so it ends in the rare state the witness names. `--long` replays 10 times the traces, each
@@ -261,18 +265,17 @@ that run. With `--long` or another seed a known rule that no trace hit is only a
 
 Every move of the model is covered by at least one adapter.
 
-| Rule                         | Adapters              | Explanation                                             |
-| ---------------------------- | --------------------- | ------------------------------------------------------- |
-| `settle:branch-restore`      | hub                   | #398. Restore after a turn reads one branch             |
-| `restart:branch-restore`     | hub                   | #398. Restore after a restart reads one branch          |
-| `reload:branch-restore`      | hub                   | #398. Restore after a reload reads one branch           |
-| `release:branch-restore`     | hub                   | #398. Restore after a compaction reads one branch       |
-| `offer:branch-restore`       | hub                   | #373. A settled completion is queued again on Y         |
-| `crash:delivered-unsent`     | hub, hub-trunk        | #373. Delivered before Pi persisted it, then lost       |
-| `restart:uncertain-dispatch` | hub, hub-trunk        | design. A lost guidance dispatch waits for the operator |
-| `rebind:token-reissued`      | hub, broker, guidance | #399. A second rebind drops the first token             |
-| `reply:retry-refused`        | hub, broker, guidance | #399. An exact reply retry is refused after a reload    |
-| `escalateAbort:link-kept`    | hub, broker           | #399. An aborted escalation keeps its link              |
+| Rule                      | Adapters              | Explanation                                          |
+| ------------------------- | --------------------- | ---------------------------------------------------- |
+| `settle:branch-restore`   | hub                   | #398. Restore after a turn reads one branch          |
+| `restart:branch-restore`  | hub                   | #398. Restore after a restart reads one branch       |
+| `reload:branch-restore`   | hub                   | #398. Restore after a reload reads one branch        |
+| `release:branch-restore`  | hub                   | #398. Restore after a compaction reads one branch    |
+| `offer:branch-restore`    | hub                   | #373. A settled completion is queued again on Y      |
+| `crash:delivered-unsent`  | hub, hub-trunk        | #373. Delivered before Pi persisted it, then lost    |
+| `rebind:token-reissued`   | hub, broker, guidance | #399. A second rebind drops the first token          |
+| `reply:retry-refused`     | hub, broker, guidance | #399. An exact reply retry is refused after a reload |
+| `escalateAbort:link-kept` | hub, broker           | #399. An aborted escalation keeps its link           |
 
 **Sensitivity.** `diff/planted.json` lists realistic bugs.
 `nix run .#spec -- delivery --sensitivity` plants each in a copy of the repository and counts the
@@ -327,11 +330,9 @@ Confirmed and already filed: #373. A completion is marked delivered when Pi acce
 (`crash:delivered-unsent`). A completion settled on one branch is accepted and queued again on
 another (`offer:branch-restore`).
 
-A design difference, not counted as a bug: the hub never resends a guidance dispatch it can't
-confirm (`shared/quiet-state.ts:1122`, `:1285-1302`). After a restart Pi's queue is provably gone,
-so a resend can't duplicate, but the hub reports "Uncertain guidance dispatch" and waits for
-`/harness-state retry-guidance`. Broker guidance doesn't care, since the restart ends its request.
-Notices and idle-decision controls wait for the operator.
+An earlier design difference is gone: the hub used to wait for `/harness-state retry-guidance` after
+a guidance dispatch it couldn't confirm. Since #660 it resends the wake on its own, which is what
+the model always did after a restart.
 
 Checked and not counted:
 
