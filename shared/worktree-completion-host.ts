@@ -345,9 +345,29 @@ export function ownedWorktreeCompletionHost(
     });
     let identityChanged = treeObservation.flag!;
     const registeredWorktree = treeObservation.registered!;
+    const idleReservedRoot = decide({
+      type: "idle-root",
+      reserved: reservedRoot,
+      idle: reservedRoot ? ctx.isIdle() : false,
+      pending: reservedRoot ? ctx.hasPendingMessages() : false,
+    }).flag!;
+    let processError: string | undefined;
+    let processActive: boolean | undefined;
+    let processFailed = false;
+    try {
+      // Coordinator reap uses its authenticated agent/job controllers instead
+      // of host-wide process enumeration. General worktree completion leaves
+      // the Linux cwd/fd inspection unchanged.
+      processActive = ctx.managedWorktreeActivity
+        ? await ctx.managedWorktreeActivity(r.path)
+        : await worktreeHasActiveUsers(r.path, idleReservedRoot);
+    } catch (error: any) {
+      processError = error.message;
+      processFailed = true;
+    }
     let remainingFiles = false;
     const remainingPaths = new Set<string>();
-    if (exists) {
+    if (exists && !processActive) {
       const realPath = await fs.realpath(r.path);
       const gitDir = (
           await worktreeGit(["rev-parse", "--path-format=absolute", "--git-dir"], r.path, signal)
@@ -486,26 +506,6 @@ export function ownedWorktreeCompletionHost(
         throw new Error("Branch history evidence unavailable");
       }
       branchIdentity = digest.digest("hex");
-    }
-    const idleReservedRoot = decide({
-      type: "idle-root",
-      reserved: reservedRoot,
-      idle: reservedRoot ? ctx.isIdle() : false,
-      pending: reservedRoot ? ctx.hasPendingMessages() : false,
-    }).flag!;
-    let processError: string | undefined;
-    let processActive: boolean | undefined;
-    let processFailed = false;
-    try {
-      // Coordinator reap uses its authenticated agent/job controllers instead
-      // of host-wide process enumeration. General worktree completion leaves
-      // the Linux cwd/fd inspection unchanged.
-      processActive = ctx.managedWorktreeActivity
-        ? await ctx.managedWorktreeActivity(r.path)
-        : await worktreeHasActiveUsers(r.path, idleReservedRoot);
-    } catch (error: any) {
-      processError = error.message;
-      processFailed = true;
     }
     const inspection = decide({
       type: "inspection",

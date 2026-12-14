@@ -759,6 +759,138 @@ test("#437 enqueue alone cannot reap a child before its saved delivery receipt",
   }
 });
 
+test("#699 direct reap reloads a target evicted during descendant observation", async () => {
+  const f = await settledGroupFixture();
+  f.group.version = 1;
+  for (const child of f.group.children) child.operatorCapability = "c".repeat(64);
+  f.manager.save(f.group);
+  f.manager.canEvictRetainedGroup = () => true;
+  let releaseObservation!: () => void;
+  let observationStarted!: () => void;
+  const started = new Promise<void>((resolve) => (observationStarted = resolve));
+  const gate = new Promise<void>((resolve) => (releaseObservation = resolve));
+  let reaped = false;
+  f.manager.observeDescendants = async () => {
+    observationStarted();
+    await gate;
+    f.manager.indexRetainedGroup(f.group);
+    f.manager.groups.delete(f.group.id);
+    return [];
+  };
+  f.manager.reapGroup = async () => {
+    reaped = true;
+  };
+  try {
+    const operation = f.manager.operation({ operation: "reap", job_id: f.group.id }, f.group.owner);
+    await started;
+    releaseObservation();
+    const result = await operation;
+    assert.equal(result.details.operation, "reap");
+    assert.equal(reaped, true);
+  } finally {
+    releaseObservation();
+    await f.manager.shutdown(false);
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+test("#699 refresh and list return while automatic worktree cleanup is still running", async () => {
+  const f = await settledGroupFixture();
+  (f.children[0].spec as any).cleanupWorktreesOnReap = true;
+  f.manager.reapsOnItsOwn = () => true;
+  f.manager.descendantsReaped = () => true;
+  f.manager.completionDelivered = () => true;
+  let releaseCleanup!: () => void;
+  let cleanupStarted!: () => void;
+  const started = new Promise<void>((resolve) => (cleanupStarted = resolve));
+  const blocked = new Promise<void>((resolve) => (releaseCleanup = resolve));
+  f.manager.reapChild = async (_group: any, child: any) => {
+    cleanupStarted();
+    await blocked;
+    child.reaped = true;
+  };
+  try {
+    const refresh = f.manager.refresh("parent").then(() => true);
+    await started;
+    assert.equal(
+      await Promise.race([refresh, new Promise((resolve) => setImmediate(() => resolve(false)))]),
+      true,
+    );
+    const listed = await f.manager.operation({ operation: "list" }, "parent");
+    assert.ok(listed.details.groups.length);
+  } finally {
+    releaseCleanup();
+    await f.manager.shutdown(false);
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+test("#699 a long explicit reap returns after its wait and notifies when done", async () => {
+  const f = await settledGroupFixture();
+  let releaseCleanup!: () => void;
+  let cleanupStarted!: () => void;
+  const started = new Promise<void>((resolve) => (cleanupStarted = resolve));
+  const blocked = new Promise<void>((resolve) => (releaseCleanup = resolve));
+  const notices: any[] = [];
+  let noticeReceived!: () => void;
+  const noticed = new Promise<void>((resolve) => (noticeReceived = resolve));
+  f.manager.notify = (notice: any) => {
+    notices.push(notice);
+    noticeReceived();
+    return true;
+  };
+  f.manager.refresh = async () => {};
+  f.manager.observeDescendants = async () => [];
+  f.manager.reapGroup = async () => {
+    f.group.reaping = true;
+    cleanupStarted();
+    await blocked;
+    f.group.reaping = false;
+  };
+  try {
+    f.manager.reapWaitMs = 20;
+    const pending = f.manager.operation(
+      { operation: "reap", job_id: f.group.id, cleanup_worktree: true },
+      f.group.owner,
+    );
+    await Promise.race([
+      started,
+      pending.then(() => {
+        throw new Error("Cleanup did not reach its gate");
+      }),
+    ]);
+    // The cleanup stays blocked, yet the reap call returns after its wait.
+    const response = await Promise.race([
+      pending,
+      new Promise((resolve) => setTimeout(() => resolve(undefined), 5_000)),
+    ]);
+    assert.equal(response?.details.reap_running, true);
+    const attempt = f.children[0].attempt;
+    await assert.rejects(
+      f.manager.operation(
+        { operation: "resume", job_id: f.group.id, child_id: f.children[0].childId },
+        f.group.owner,
+      ),
+    );
+    await assert.rejects(
+      f.manager.operation(
+        { operation: "prompt", job_id: f.group.id, child_id: f.children[0].childId },
+        f.group.owner,
+      ),
+    );
+    assert.equal(f.children[0].attempt, attempt);
+    const listed = await f.manager.operation({ operation: "list" }, f.group.owner);
+    assert.ok(listed.details.groups.length);
+    releaseCleanup();
+    await Promise.allSettled([...f.manager.reapFlights]);
+    await noticed;
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].job_id, f.group.id);
+    assert.equal(notices[0].wake_parent, true);
+  } finally {
+    releaseCleanup();
+    await f.manager.shutdown(false);
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
 test("#437 requested worktree cleanup keeps its guard without blocking siblings", async () => {
   const f = await settledGroupFixture();
   (f.children[0].spec as any).cleanupWorktreesOnReap = true;

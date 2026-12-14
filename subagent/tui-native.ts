@@ -288,6 +288,26 @@ import type {
 } from "../shared/tui-worker-protocol.ts";
 
 const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
+/** Worktree cleanup can be slow, so automatic reaps that do it run in the background (#699). */
+const cleansWorktree = (c: Child) =>
+  c.cleanupWorktreeRequested === true || c.spec.cleanupWorktreesOnReap === true;
+/** Resolves after ms without keeping the process alive. */
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.());
+/** Wakes the parent once a reap that ran in the background finishes or is refused. */
+export function cleanupReapNotice(
+  jobId: string,
+  childId: string | undefined,
+  message: string,
+): QuietUpdate {
+  return {
+    kind: "notification",
+    id: `reap:${jobId}:${randomBytes(8).toString("hex")}`,
+    job_id: jobId,
+    child_id: childId,
+    message: message.slice(0, 4000),
+    wake_parent: true,
+  };
+}
 function nativeLaunchPolicy(state: NativeLaunchState, event: NativeLaunchEvent) {
   const result = rootLaunchStep({ transport: "tmux", stage: "reserved" } as RootLaunchState, {
     type: "nativePolicy",
@@ -994,6 +1014,8 @@ export class TuiNativeManager {
   private groupIndexTimer?: ReturnType<typeof setInterval>;
   private groupWatcher?: ReturnType<typeof watch>;
   private reapFlights = new Set<Promise<void>>();
+  /** How long an explicit reap blocks the caller before it continues in the background. */
+  private reapWaitMs = 30_000;
   private verificationObservations = new WeakMap<
     Child,
     { digest: string; manifest: string; contract: string; accepted: boolean }
@@ -5502,17 +5524,24 @@ export class TuiNativeManager {
     } finally {
       this.lifecycleFlight({ type: "endRefresh", flight });
     }
-    // Outside the shared queue, since reap takes it too. A failed reap leaves the group for
-    // an explicit reap later.
-    for (const { group, child } of autoReapChildren)
-      await this.reapSettledChild(owner, group, child).catch(() => undefined);
+    // Reap cleanup runs outside refresh so list and other read-only observations stay responsive.
+    // Track these flights so shutdown still waits for their durable completion.
+    const startReap = (flight: Promise<void>) => {
+      this.lifecycleFlight({ type: "beginReap", flight });
+      void flight.finally(() => this.lifecycleFlight({ type: "endReap", flight })).catch(() => {});
+    };
+    for (const { group, child } of autoReapChildren) {
+      const flight = this.reapSettledChild(owner, group, child);
+      if (cleansWorktree(child)) startReap(flight);
+      else await flight.catch(() => undefined);
+    }
     for (const g of autoReap) {
-      try {
-        await this.reapGroup(g, owner, [], { automaticReap: true });
-      } catch (error) {
+      const flight = this.reapGroup(g, owner, [], { automaticReap: true }).catch((error) => {
         const child = g.children[0];
         if (child) this.notifyAutomaticReapRefusal(g, child, error);
-      }
+      });
+      if (g.children.some(cleansWorktree)) startReap(flight);
+      else await flight;
     }
   }
   private async expireLaunch(g: Group, c: Child, observationOnly = false): Promise<boolean> {
@@ -8681,6 +8710,10 @@ export class TuiNativeManager {
           `${op} cancelled. Nothing was changed`,
         )
       : [];
+    if (directTarget) {
+      this.loadRetainedTarget(owner, params);
+      ownedGroups = [...this.groups.values()].filter((group) => group.owner === owner);
+    }
     let descendant = descendants.find((g) =>
       params.job_id
         ? g.id === params.job_id
@@ -9845,34 +9878,61 @@ export class TuiNativeManager {
         g.retainedAt = new Date().toISOString();
         this.save(g);
       });
-      await untilAborted(
-        finished,
+      const reapResult = () => {
+        const cleanup = g.children
+          .filter((c) => c.worktreeCleanup)
+          .map((c) => ({ child_id: c.childId, ...c.worktreeCleanup! }));
+        const retained = cleanup.flatMap((report) => report.retainedParentWorktrees ?? []);
+        const kept = cleanup.flatMap((report) => report.retainedWorktrees ?? []);
+        return response(
+          this.text(g) +
+            (retained.length
+              ? `\nRetained parent-owned worktrees (borrower detached. ` +
+                `Original owner remains responsible): ${retained.map((row) => row.path).join(", ")}`
+              : "") +
+            (kept.length
+              ? `\nKept worktrees whose cleanup was refused. Review them by hand: ` +
+                kept.map((row) => row.path).join(", ")
+              : ""),
+          {
+            operation: op,
+            job_id: g.id,
+            group: this.publicGroup(g),
+            ...(cleanup.length ? { worktree_cleanup: cleanup } : {}),
+          },
+        );
+      };
+      // Worktree cleanup can take a long time on a large checkout. A reap that is not done
+      // soon keeps running in the background and reports through a notice (#699).
+      const done = await untilAborted(
+        Promise.race([finished.then(() => true), delay(this.reapWaitMs).then(() => false)]),
         signal,
         "Stopped waiting for the reap. It continues in the background and finishes or " +
           "refuses on its own",
       );
-      const cleanup = g.children
-        .filter((c) => c.worktreeCleanup)
-        .map((c) => ({ child_id: c.childId, ...c.worktreeCleanup! }));
-      const retained = cleanup.flatMap((report) => report.retainedParentWorktrees ?? []);
-      const kept = cleanup.flatMap((report) => report.retainedWorktrees ?? []);
-      const result = response(
-        this.text(g) +
-          (retained.length
-            ? `\nRetained parent-owned worktrees (borrower detached. ` +
-              `Original owner remains responsible): ${retained.map((row) => row.path).join(", ")}`
-            : "") +
-          (kept.length
-            ? `\nKept worktrees whose cleanup was refused. Review them by hand: ` +
-              kept.map((row) => row.path).join(", ")
-            : ""),
-        {
+      if (!done) {
+        void finished
+          .then(
+            () => {
+              const text = reapResult().content[0].text;
+              this.evictRetainedGroups(owner);
+              return text;
+            },
+            (error) =>
+              `Reap was refused for ${g.id}. ${error instanceof Error ? error.message : error}`,
+          )
+          .then((message) =>
+            this.notify?.(cleanupReapNotice(g.id, g.children[0]?.childId, message)),
+          )
+          .catch(() => undefined);
+        return response(`Reap is still running for ${g.id}. A notice follows when it ends.`, {
           operation: op,
           job_id: g.id,
+          reap_running: true,
           group: this.publicGroup(g),
-          ...(cleanup.length ? { worktree_cleanup: cleanup } : {}),
-        },
-      );
+        });
+      }
+      const result = reapResult();
       this.evictRetainedGroups(owner);
       return result;
     }

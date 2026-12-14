@@ -40,7 +40,7 @@ import { guidanceLaunchEnvironment, pendingGuidance } from "./guidance.ts";
 import { nativeResultReport } from "./result-report.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { spawn, execFile } from "node:child_process";
-import { TuiNativeManager } from "./tui-native.ts";
+import { TuiNativeManager, cleanupReapNotice } from "./tui-native.ts";
 import { workerWorktreeContext, type WorktreeIdentity } from "../shared/worker-worktree-context.ts";
 import {
   provisionWorktrees,
@@ -490,6 +490,9 @@ export class HeadlessForegroundManager {
   private closed = false;
   private spawnProcess = spawn;
   private concurrency = initialConcurrency();
+  private reapFlights = new Map<string, Promise<unknown>>();
+  /** How long an explicit reap blocks the caller before it continues in the background. */
+  private reapWaitMs = 30_000;
   private concurrencyTransition(event: ConcurrencyEvent) {
     const result = concurrencyStep(this.concurrency, event);
     this.concurrency = result.state;
@@ -2946,7 +2949,11 @@ export class HeadlessForegroundManager {
     this.observerTimer = undefined;
     await this.observerFlight?.catch(() => undefined);
     await this.queue.catch(() => undefined);
-    await Promise.allSettled([...this.activeLaunches, ...this.inFlight]);
+    await Promise.allSettled([
+      ...this.activeLaunches,
+      ...this.inFlight,
+      ...this.reapFlights.values(),
+    ]);
     try {
       if (cancelForeground && this.owner)
         for (const group of this.groups.values()) {
@@ -4374,7 +4381,7 @@ export class HeadlessForegroundManager {
     const op = params.operation;
     if (op === "list" || op === "tasks") {
       for (const group of this.groups.values())
-        if (group.owner === owner)
+        if (group.owner === owner && !this.reapFlights.has(group.id))
           await Promise.all(group.children.map((child) => this.observe(group, child)));
       const tasks = [...this.groups.values()]
         .filter((group) => group.owner === owner)
@@ -4513,6 +4520,15 @@ export class HeadlessForegroundManager {
       child = group.children[(params.child ?? 1) - 1];
     }
     if (!group || !child) return undefined;
+    if (this.reapFlights.has(group.id)) {
+      if (op === "reap")
+        return {
+          content: [{ type: "text", text: `Reap is already running for ${group.id}.` }],
+          details: { tui_subagent: true, backend: "native", operation: op, job_id: group.id },
+        };
+      if (!["list", "tasks", "status", "result", "output"].includes(op))
+        throw new Error(`Reap is running for ${group.id}. Retry after its notice`);
+    }
     const capabilityDecision = headlessControlStep(initialHeadlessControl(), {
       type: "operation-capability",
       operation: op,
@@ -4621,91 +4637,131 @@ export class HeadlessForegroundManager {
       });
       if (reapDecision.decision === "active-work")
         throw new Error("Headless worker group is busy. reap never cancels active work");
-      for (const targetChild of group.children) {
-        if (params.cleanup_worktree === true && !targetChild.cleanupWorktreeRequested) {
-          targetChild.cleanupWorktreeRequested = true;
-          this.persist(group);
-        }
-        this.bumpGeneration(targetChild);
-        const targetManifest = this.manifest(targetChild);
-        if (!targetManifest) {
-          let absent = false;
-          try {
-            lstatSync(targetChild.directory);
-          } catch (error: any) {
-            if (error.code === "ENOENT") absent = true;
-            else throw error;
+      const runReap = async () => {
+        for (const targetChild of group.children) {
+          if (params.cleanup_worktree === true && !targetChild.cleanupWorktreeRequested) {
+            targetChild.cleanupWorktreeRequested = true;
+            this.persist(group);
           }
-          const missingManifestDecision = headlessControlStep(initialHeadlessControl(), {
-            type: "missing-manifest-reap",
-            requireCancelled: false,
-            directoryAbsent: absent,
-            status: targetChild.status,
-            started: targetChild.started,
-            workerAlive: targetChild.workerAlive,
-            launching: targetChild.launching === true,
-            initialPromptDispatching: targetChild.initialPromptDispatching === true,
-            launcherPidPresent: Boolean(targetChild.launcherPid),
-            launcherTokenPresent: false,
-          });
-          if (missingManifestDecision.decision === "reap-unlaunched") {
-            const worktreeFacts = this.worktreeReapFacts(group, targetChild);
-            const cleanupDecision = headlessControlStep(initialHeadlessControl(), worktreeFacts);
-            const worktreePolicy = headlessWorktreePolicy(worktreeFacts);
-            if (cleanupDecision.decision !== "skip-worktree-cleanup")
-              await this.reconcileWorktrees(
-                group,
-                targetChild,
-                {
-                  ...(params.force === true ? { force: true as const, reason: params.reason } : {}),
-                  mergedRootPolicy: worktreePolicy.mergedRootPolicy,
-                },
-                cleanupDecision.decision === "reconcile-borrowed-worktree",
-              );
-            targetChild.reaped = true;
-            if (targetChild.spec.worktree)
-              await releaseWorktree(group.owner, targetChild.taskId, targetChild.childId);
-            continue;
+          this.bumpGeneration(targetChild);
+          const targetManifest = this.manifest(targetChild);
+          if (!targetManifest) {
+            let absent = false;
+            try {
+              lstatSync(targetChild.directory);
+            } catch (error: any) {
+              if (error.code === "ENOENT") absent = true;
+              else throw error;
+            }
+            const missingManifestDecision = headlessControlStep(initialHeadlessControl(), {
+              type: "missing-manifest-reap",
+              requireCancelled: false,
+              directoryAbsent: absent,
+              status: targetChild.status,
+              started: targetChild.started,
+              workerAlive: targetChild.workerAlive,
+              launching: targetChild.launching === true,
+              initialPromptDispatching: targetChild.initialPromptDispatching === true,
+              launcherPidPresent: Boolean(targetChild.launcherPid),
+              launcherTokenPresent: false,
+            });
+            if (missingManifestDecision.decision === "reap-unlaunched") {
+              const worktreeFacts = this.worktreeReapFacts(group, targetChild);
+              const cleanupDecision = headlessControlStep(initialHeadlessControl(), worktreeFacts);
+              const worktreePolicy = headlessWorktreePolicy(worktreeFacts);
+              if (cleanupDecision.decision !== "skip-worktree-cleanup")
+                await this.reconcileWorktrees(
+                  group,
+                  targetChild,
+                  {
+                    ...(params.force === true
+                      ? { force: true as const, reason: params.reason }
+                      : {}),
+                    mergedRootPolicy: worktreePolicy.mergedRootPolicy,
+                  },
+                  cleanupDecision.decision === "reconcile-borrowed-worktree",
+                );
+              targetChild.reaped = true;
+              if (targetChild.spec.worktree)
+                await releaseWorktree(group.owner, targetChild.taskId, targetChild.childId);
+              continue;
+            }
+            throw new Error(
+              "Headless worker manifest is missing. Process death and job cleanup cannot be " +
+                "verified",
+            );
           }
-          throw new Error(
-            "Headless worker manifest is missing. Process death and job cleanup cannot be verified",
+          await this.sealAndReap(
+            group,
+            targetChild,
+            targetManifest,
+            params.force === true ? { force: true, reason: params.reason } : {},
           );
-        }
-        await this.sealAndReap(
-          group,
-          targetChild,
-          targetManifest,
-          params.force === true ? { force: true, reason: params.reason } : {},
-        );
-        const bypassDecision = headlessControlStep(initialHeadlessControl(), {
-          type: "verification-bypass",
-          force: params.force === true,
-          gatesConfigured: Boolean(targetChild.spec.verification?.length),
-        });
-        if (bypassDecision.decision === "record-verification-bypass") {
-          targetChild.verificationBypasses ??= [];
-          targetChild.verificationBypasses.push({
-            attempt: targetChild.attempt,
-            workerEpoch: targetManifest.workerEpoch,
-            reason: params.reason,
-            at: new Date().toISOString(),
+          const bypassDecision = headlessControlStep(initialHeadlessControl(), {
+            type: "verification-bypass",
+            force: params.force === true,
+            gatesConfigured: Boolean(targetChild.spec.verification?.length),
           });
-          this.persist(group);
+          if (bypassDecision.decision === "record-verification-bypass") {
+            targetChild.verificationBypasses ??= [];
+            targetChild.verificationBypasses.push({
+              attempt: targetChild.attempt,
+              workerEpoch: targetManifest.workerEpoch,
+              reason: params.reason,
+              at: new Date().toISOString(),
+            });
+            this.persist(group);
+          }
         }
-      }
-      this.persist(group);
-      const result = this.result(group);
-      const cleanup = group.children
-        .filter((child) => child.worktreeCleanup)
-        .map((child) => ({ child_id: child.childId, ...child.worktreeCleanup! }));
-      const retained = cleanup.flatMap((report) => report.retainedParentWorktrees ?? []);
-      if (cleanup.length) result.details.worktree_cleanup = cleanup;
-      if (retained.length)
-        result.content[0].text +=
-          `\nRetained parent-owned worktrees ` +
-          `(borrower detached. Original owner remains responsible): ` +
-          `${retained.map((row) => row.path).join(", ")}`;
-      return result;
+        this.persist(group);
+        const result = this.result(group);
+        const cleanup = group.children
+          .filter((child) => child.worktreeCleanup)
+          .map((child) => ({ child_id: child.childId, ...child.worktreeCleanup! }));
+        const retained = cleanup.flatMap((report) => report.retainedParentWorktrees ?? []);
+        if (cleanup.length) result.details.worktree_cleanup = cleanup;
+        if (retained.length)
+          result.content[0].text +=
+            `\nRetained parent-owned worktrees ` +
+            `(borrower detached. Original owner remains responsible): ` +
+            `${retained.map((row) => row.path).join(", ")}`;
+        return result;
+      };
+      // Worktree cleanup can take a long time on a large checkout. A reap that is not done
+      // soon keeps running in the background and reports through a notice (#699).
+      const flight = runReap();
+      this.reapFlights.set(group.id, flight);
+      void flight.finally(() => this.reapFlights.delete(group.id)).catch(() => undefined);
+      const done = await Promise.race([
+        flight.then(() => true),
+        new Promise<false>((resolve) => setTimeout(() => resolve(false), this.reapWaitMs).unref()),
+      ]);
+      if (done) return flight;
+      void flight
+        .then(
+          (result) => result.content[0].text,
+          (error) =>
+            `Reap was refused for ${group.id}. ${error instanceof Error ? error.message : error}`,
+        )
+        .then((message) =>
+          this.notify?.(cleanupReapNotice(group.id, group.children[0]?.childId, message)),
+        )
+        .catch(() => undefined);
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Reap is still running for ${group.id}. A notice follows when it ends.`,
+          },
+        ],
+        details: {
+          tui_subagent: true,
+          backend: "native",
+          operation: op,
+          job_id: group.id,
+          reap_running: true,
+        },
+      };
     }
     if (op === "result" || op === "output") {
       let retained = false;
@@ -4756,7 +4812,7 @@ export class HeadlessForegroundManager {
           unavailable = fallback.decision === "result-unavailable";
         }
       }
-      await this.observe(group, child);
+      if (!this.reapFlights.has(group.id)) await this.observe(group, child);
       const availability = headlessControlStep(initialHeadlessControl(), {
         type: "result-availability",
         unavailable,
