@@ -2500,6 +2500,147 @@ test("native resume compacts only measured high context or an explicit request",
   }
 });
 
+test("native resume reports an unsent prompt after the compact deadline", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-resume-slow-compact-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const directory = join(root, "workers", "a".repeat(24));
+  const store = new TuiWorkerStore(directory, true);
+  const manifest: any = {
+    protocol: 1,
+    ownerSessionId: "parent",
+    taskId: "task",
+    runtimeId: "runtime",
+    groupId: `subagent-job-${"a".repeat(24)}`,
+    childId: `subagent-child-${"b".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: "c".repeat(32),
+    controlToken: "d".repeat(64),
+    controlSocket: join(directory, "control.sock"),
+    sessionFile: join(directory, "session.jsonl"),
+    launchMode: "none",
+    presentation: "background",
+    placement: {
+      socketPath: "/tmp/tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "e".repeat(64),
+    },
+  };
+  store.writeManifest(manifest);
+  let compactions = 0;
+  let sends = 0;
+  const compactionGate = () => {
+    let started!: () => void;
+    let finished!: () => void;
+    return {
+      onStart: new Promise<void>((resolve) => (started = resolve)),
+      onFinish: new Promise<void>((resolve) => (finished = resolve)),
+      start: () => started(),
+      finish: () => finished(),
+    };
+  };
+  let gate = compactionGate();
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    send() {
+      sends++;
+    },
+    abort() {},
+    shutdown() {},
+    async compact() {
+      gate.start();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      compactions++;
+      gate.finish();
+    },
+  });
+  const child: any = {
+    childId: manifest.childId,
+    taskId: manifest.taskId,
+    directory,
+    state: "completed",
+    spec: { task: "work" },
+    started: true,
+    notifiedSequence: 0,
+    operatorCapability: "f".repeat(64),
+  };
+  const group: any = {
+    id: manifest.groupId,
+    owner: "parent",
+    background: true,
+    mode: "single",
+    launchMode: "none",
+    caller: manifest.placement,
+    children: [child],
+  };
+  manager.owner = "parent";
+  manager.groups.set(group.id, group);
+  manager.tmux.inspect = async () => ({ dead: false });
+  const originalSetTimeout = globalThis.setTimeout;
+  (globalThis as any).setTimeout = (callback: unknown, delay: number, ...args: unknown[]) =>
+    originalSetTimeout(callback as TimerHandler, delay === 300_000 ? 100 : delay, ...args);
+  try {
+    await worker.start();
+    worker.outcome({
+      version: 1,
+      state: "checkpointed",
+      summary: "Saved milestone",
+      acceptance: [],
+      artifacts: [],
+      remaining: ["continue"],
+      next_action: "Continue",
+    });
+    worker.settled({
+      contextTokens: 50_000,
+      contextWindow: 1_000_000,
+      assistant: { stopReason: "stop", content: [{ type: "text", text: "Retained milestone" }] },
+    });
+
+    const resume = manager.operation(
+      { operation: "resume", task_id: child.taskId, compact: true, message: "Continue" },
+      "parent",
+    );
+    const notSent = assert.rejects(resume, (error: any) => {
+      assert.equal(error.code, "RESUME_PROMPT_NOT_SENT");
+      return true;
+    });
+    await gate.onFinish;
+    await notSent;
+    assert.equal(compactions, 1);
+    assert.equal(sends, 0);
+
+    gate = compactionGate();
+    const controller = new AbortController();
+    const abortedResume = manager.operation(
+      { operation: "resume", task_id: child.taskId, compact: true, message: "Continue" },
+      "parent",
+      controller.signal,
+    );
+    const abortedNotSent = assert.rejects(abortedResume, (error: any) => {
+      assert.equal(error.code, "RESUME_PROMPT_NOT_SENT");
+      return true;
+    });
+    await gate.onStart;
+    controller.abort();
+    await gate.onFinish;
+    await abortedNotSent;
+    assert.equal(compactions, 2);
+    assert.equal(sends, 0);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    await worker.close();
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("native refresh coalesces callers behind one slow scan", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-refresh-singleflight-"));
   const manager: any = new TuiNativeManager(
