@@ -4,6 +4,12 @@ import type { State } from "./quiet-state-control-machine.ts";
 import { step } from "./quiet-state-machine.ts";
 import type { Item } from "./quiet-state-machine.ts";
 import type { QuietStateReceipt } from "./quiet-state.ts";
+import {
+  MAX_PARENT_NOTIFICATION_BYTES,
+  MAX_QUIET_STATE_BATCH_BYTES,
+  MAX_QUIET_STATE_RECEIPT_BYTES,
+  MAX_QUIET_STATE_UPDATE_BYTES,
+} from "./notification-limits.ts";
 const item: Item = {
   key: "notification:x",
   revision: "r",
@@ -150,7 +156,7 @@ test("notification input and identities reject every malformed boundary", () => 
     { message: " " },
     { message: "x", extra: 1 },
     { message: 1 },
-    { message: "x".repeat(1001) },
+    { message: "x".repeat(MAX_PARENT_NOTIFICATION_BYTES + 1) },
     { message: "\u0001" },
     { message: "x", requires_guidance: "yes" },
   ])
@@ -159,9 +165,21 @@ test("notification input and identities reject every malformed boundary", () => 
       false,
     );
   assert.equal(
-    step(state, { type: "notification-validation", params: { message: "x" }, messageBytes: 2001 })
-      .valid,
+    step(state, {
+      type: "notification-validation",
+      params: { message: "x" },
+      messageBytes: MAX_PARENT_NOTIFICATION_BYTES + 1,
+    }).valid,
     false,
+  );
+  const modelSized = "x".repeat(4741);
+  assert.equal(
+    step(state, {
+      type: "notification-validation",
+      params: { message: modelSized },
+      messageBytes: Buffer.byteLength(modelSized),
+    }).valid,
+    true,
   );
   for (const requires_guidance of [undefined, true, false])
     assert.equal(
@@ -242,10 +260,10 @@ test("enqueue routing preserves identity precedence and budget limits", () => {
     "foreign-owner",
   );
   for (const [bytes, batchBytes, wake, oversized] of [
-    [3000, 6000, true, false],
-    [3001, 1, false, true],
-    [1, 6001, true, true],
-    [1, 6001, false, false],
+    [MAX_QUIET_STATE_UPDATE_BYTES, MAX_QUIET_STATE_BATCH_BYTES, true, false],
+    [MAX_QUIET_STATE_UPDATE_BYTES + 1, 1, false, true],
+    [1, MAX_QUIET_STATE_BATCH_BYTES + 1, true, true],
+    [1, MAX_QUIET_STATE_BATCH_BYTES + 1, false, false],
   ] as const)
     assert.equal(
       step(state, {
@@ -445,8 +463,8 @@ test("runtime observations, resets and receipt persistence are pure transitions"
     undefined,
   );
   for (const [size, writerAvailable, allowed] of [
-    [4096, true, true],
-    [4097, true, false],
+    [MAX_QUIET_STATE_RECEIPT_BYTES, true, true],
+    [MAX_QUIET_STATE_RECEIPT_BYTES + 1, true, false],
     [1, false, false],
   ] as const)
     assert.equal(

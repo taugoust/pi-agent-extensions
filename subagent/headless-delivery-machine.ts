@@ -1,3 +1,5 @@
+import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
+
 /** Notification transport policy. Reading artifacts and calling the notifier are shell effects. */
 export type State = {
   cursor: number;
@@ -65,7 +67,7 @@ export function step(state: State, event: Event): Result {
         event.pathFound &&
         typeof event.message === "string" &&
         event.messageBytes !== undefined &&
-        event.messageBytes <= 1000
+        event.messageBytes <= MAX_PARENT_NOTIFICATION_BYTES
       )
         return {
           state: { ...state, pending: { sequence: event.sequence, phase: "delivery" } },

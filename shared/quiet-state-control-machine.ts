@@ -1,5 +1,11 @@
 import type { QuietStateReceipt, QuietUpdate } from "./quiet-state.js";
 import {
+  MAX_PARENT_NOTIFICATION_BYTES,
+  MAX_QUIET_STATE_BATCH_BYTES,
+  MAX_QUIET_STATE_RECEIPT_BYTES,
+  MAX_QUIET_STATE_UPDATE_BYTES,
+} from "./notification-limits.js";
+import {
   alreadyHandled,
   completionSuperseded,
   isCompletion,
@@ -199,8 +205,8 @@ export function step(previous: State, event: Event): Result {
         valid:
           typeof message === "string" &&
           !!message.trim() &&
-          message.length <= 1000 &&
-          event.messageBytes <= 2000 &&
+          message.length <= MAX_PARENT_NOTIFICATION_BYTES &&
+          event.messageBytes <= MAX_PARENT_NOTIFICATION_BYTES &&
           !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(message) &&
           (params.requires_guidance === undefined || typeof params.requires_guidance === "boolean"),
       };
@@ -217,7 +223,8 @@ export function step(previous: State, event: Event): Result {
       return {
         ...result,
         oversized:
-          event.item.bytes > 3000 || (isIdleWake(event.item.data) && event.batchBytes > 6000),
+          event.item.bytes > MAX_QUIET_STATE_UPDATE_BYTES ||
+          (isIdleWake(event.item.data) && event.batchBytes > MAX_QUIET_STATE_BATCH_BYTES),
       };
     case "enqueue-route": {
       const data = event.data;
@@ -369,7 +376,10 @@ export function step(previous: State, event: Event): Result {
       return result;
     }
     case "receipt-write-check":
-      return { ...result, allowed: event.size <= 4096 && event.writerAvailable };
+      return {
+        ...result,
+        allowed: event.size <= MAX_QUIET_STATE_RECEIPT_BYTES && event.writerAvailable,
+      };
     case "receipt-write-failed":
       state.stats.receiptFailed = (state.stats.receiptFailed ?? 0) + 1;
       return { ...result, report: event.item.data.activity !== true };

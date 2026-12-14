@@ -1,5 +1,9 @@
 import { readExtensionDefaults } from "./extension-defaults.js";
 import { setStatusIfChanged } from "./status-line.ts";
+import {
+  MAX_QUIET_STATE_BATCH_BYTES,
+  MAX_QUIET_STATE_UPDATE_BYTES,
+} from "./notification-limits.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import { admitHarnessWake } from "./idle-admission.js";
@@ -172,8 +176,8 @@ export const QUIET_STATE_RECEIPT_CUSTOM_TYPE = "harness-state-receipt";
 
 // Size limits.
 const MAX_PENDING = 512;
-const MAX_UPDATE_BYTES = 3000;
-const MAX_BATCH_BYTES = 6000;
+const MAX_UPDATE_BYTES = MAX_QUIET_STATE_UPDATE_BYTES;
+const MAX_BATCH_BYTES = MAX_QUIET_STATE_BATCH_BYTES;
 const MAX_BATCH_ITEMS = 16;
 
 // Timing.
@@ -2076,7 +2080,7 @@ export function notifyParent(
 ) {
   if (!validNotificationParams(params))
     throw new Error(
-      "Invalid parent notification: concise message (1000 characters/2000 bytes) and optional " +
+      "Invalid parent notification: concise message (8 KiB) and optional " +
         "requires_guidance boolean only",
     );
   if (

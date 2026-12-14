@@ -3214,9 +3214,8 @@ export class HeadlessForegroundManager {
             const artifact = readPrivateJson(path) as any;
             text =
               event.kind === "notification"
-                ? `Parent notification: ${String(artifact.message ?? "").slice(0, 1000)}`
-                : `Task outcome: ` +
-                  `${String(artifact.summary ?? artifact.state ?? "reported").slice(0, 1000)}`;
+                ? `Parent notification: ${String(artifact.message ?? "")}`
+                : `Task outcome: ` + `${String(artifact.summary ?? artifact.state ?? "reported")}`;
           }
         }
         if (text)
