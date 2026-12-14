@@ -256,6 +256,7 @@ export function registerGoalLifecycle(
 
   pi.on("session_tree", (_event, ctx) => {
     if (!sessionActive) return;
+    runtime.resetGoalPersistence(ctx.sessionManager);
     lifecycleAbort.abort(new DOMException("Goal context replaced", "AbortError"));
     lifecycleAbort = new AbortController();
     lifecycleGeneration += 1;
