@@ -370,6 +370,14 @@ const GOAL_STOP_TIMEOUT_MS = 30_000;
 const GOAL_STOP_RETRY_MS = 100;
 const GOAL_SETTLE_TIMEOUT_MS = 10_000;
 
+export class ResumePromptNotSentError extends Error {
+  readonly code = "RESUME_PROMPT_NOT_SENT";
+  constructor(cause: unknown) {
+    super("Resume compaction did not return a receipt. The resume prompt was not sent.", { cause });
+    this.name = "ResumePromptNotSentError";
+  }
+}
+
 export class ManagedGoalStopPendingError extends Error {
   constructor() {
     super("Managed Goal execution is not authoritatively stopped");
@@ -9546,11 +9554,16 @@ export class TuiNativeManager {
           stale,
         );
       if (op === "resume" && (params.compact === true || requiresCompaction)) {
-        const compacted = await callTuiWorker(
-          m!,
-          { operation: "compact" },
-          { timeoutMs: 300_000, signal },
-        );
+        let compacted;
+        try {
+          compacted = await callTuiWorker(
+            m!,
+            { operation: "compact" },
+            { timeoutMs: 300_000, signal },
+          );
+        } catch (error) {
+          throw new ResumePromptNotSentError(error);
+        }
         if (this.cancellationSuperseded(c))
           throw new Error("Worker cancellation or stop superseded resume compaction");
         if (!compacted.ok)
