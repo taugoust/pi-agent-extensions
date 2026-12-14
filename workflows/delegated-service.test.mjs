@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 // Real service and registry; narrow dependency seams isolate filesystem inventories,
 // legacy goal commands and SDK types. No Pi process, provider or child is launched.
@@ -1914,3 +1914,85 @@ test(
     }
   },
 );
+
+test("a restarted parent settles a saved Goal start that never produced a child (#707)", async (t) => {
+  const f = discoveryFixture(t, false);
+  const created = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Start after an interrupted launch",
+      steps: [{ text: "Do the work", status: "pending" }],
+      request_id: "create-interrupted",
+    },
+    f.ctx,
+  );
+  const entry = created.goal;
+  const sessionId = f.ctx.sessionManager.getSessionId();
+  f.service.dispose();
+  // Pi died inside goals.start: the intent was journaled, but no child was launched.
+  const hash = createHash("sha256").update(sessionId).digest("hex");
+  writeFileSync(
+    join(f.root, `${hash}.json.intent`),
+    JSON.stringify({
+      sessionId,
+      intent: {
+        requestId: "interrupted-start",
+        action: "goals.start",
+        entryId: entry.id,
+        expectedEntryRevision: entry.revision,
+        previousChild: null,
+        writerEpoch: "previous-parent-epoch",
+      },
+    }),
+  );
+  const verified = [];
+  globalThis.__paeDelegatedGoalExecutorV1.verifyLaunchAbsent = async (candidate) => {
+    verified.push(candidate.id);
+  };
+  const service = createWorkflowService(
+    {
+      appendEntry() {
+        throw Error("No parent message");
+      },
+    },
+    f.ctx,
+    f.runtime,
+    {},
+    { get: () => ({}) },
+    () => false,
+  );
+  t.after(() => service.dispose());
+  const identity = { sessionId, serviceEpoch: service.serviceEpoch };
+  let snapshot = await bounded(service.handle({ ...identity, operation: "snapshot" }));
+  const current = snapshot.delegatedGoals.entries.find((candidate) => candidate.id === entry.id);
+  snapshot = await bounded(
+    service.handle({
+      ...identity,
+      operation: "start",
+      requestId: randomUUID(),
+      action: "goals.start",
+      expectedGoalId: entry.id,
+      expectedEntryRevision: current.revision,
+    }),
+  );
+  assert.equal(snapshot.dialog?.kind, "confirm", snapshot.notice ?? "start stayed blocked");
+  await service.handle({
+    ...identity,
+    operation: "send",
+    requestId: randomUUID(),
+    operationId: snapshot.operationId,
+    dialogId: snapshot.dialog.id,
+    value: true,
+  });
+  for (let i = 0; i < 20; i++) {
+    await Promise.resolve();
+    snapshot = await service.handle({ ...identity, operation: "snapshot" });
+    if (snapshot.operationId === null) break;
+  }
+  assert.deepEqual(verified, [entry.id], "the restarted parent must verify the launch is absent");
+  const started = snapshot.delegatedGoals.entries.find((candidate) => candidate.id === entry.id);
+  assert.equal(started.status, "active", snapshot.notice ?? "start did not activate");
+  assert.equal(f.starts(), 1);
+  assert.ok(!readdirSync(f.root).some((name) => name.endsWith(".intent")));
+});
