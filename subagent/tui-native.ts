@@ -547,6 +547,7 @@ type Child = {
   reaped?: boolean;
   cleanupWorktreeRequested?: boolean;
   worktreeCleanup?: ReapReport;
+  autoReapRefusalState?: string;
   error?: string;
   observationError?: string;
   report?: string;
@@ -3528,6 +3529,7 @@ export class TuiNativeManager {
       reason?: string;
       allowFinishedWaiters?: true;
       requireAll?: true;
+      automatic?: true;
       cleanupWorktreeGroupId?: string;
     } = {},
   ): Promise<boolean> {
@@ -3542,6 +3544,11 @@ export class TuiNativeManager {
       ),
     );
     if (!actionGroups.length) return true;
+    if (
+      options.automatic &&
+      actionGroups.some((group) => group.children.some((child) => this.autoReapRefused(child)))
+    )
+      return false;
     let processGone = new Map<string, boolean | "unknown">();
     for (const nested of actionGroups)
       if (!processGone.has(nested.owner))
@@ -5632,12 +5639,18 @@ export class TuiNativeManager {
     return JSON.stringify([c.state, c.attempt ?? 1, c.runSequence ?? null, c.reaped === true]);
   }
   private autoReapRefused(c: Child): boolean {
-    return this.refusedAutoReaps.get(c.childId) === this.autoReapState(c);
+    const state = this.autoReapState(c);
+    return this.refusedAutoReaps.get(c.childId) === state || c.autoReapRefusalState === state;
   }
   private notifyAutomaticReapRefusal(g: Group, c: Child, error: unknown): void {
     if (this.autoReapRefused(c)) return;
-    this.refusedAutoReaps.set(c.childId, this.autoReapState(c));
-    const reason = error instanceof Error ? error.message : String(error);
+    const state = this.autoReapState(c);
+    this.refusedAutoReaps.set(c.childId, state);
+    c.autoReapRefusalState = state;
+    const reason = (error instanceof Error ? error.message : String(error)).replace(
+      /\n?Full worktree cleanup failure report: .+$/,
+      "",
+    );
     const notice = nativeReapRefusalNotice({
       type: "reapRefusalNotice",
       id: terminalNotificationId(g, c),
@@ -5663,8 +5676,14 @@ export class TuiNativeManager {
         /* The unreaped worker remains available for explicit repair. */
       }
     }
+    try {
+      this.save(g);
+    } catch {
+      /* The in-memory fence still avoids repeated attempts in this manager. */
+    }
   }
   private async reapSettledChild(owner: string, g: Group, c: Child): Promise<void> {
+    if (this.autoReapRefused(c)) return;
     let reserved = false;
     await this.serial(async () => {
       if (
@@ -5698,7 +5717,10 @@ export class TuiNativeManager {
       if (!this.descendantsReaped(owner, { ...g, children: [c] })) {
         if (!(await this.canAutoReapDescendants(owner, g, c))) return;
         const nested = this.descendantGroups(owner, [{ ...g, children: [c] }]);
-        const reaped = await this.reapStoppedDescendants(nested, { requireAll: true });
+        const reaped = await this.reapStoppedDescendants(nested, {
+          requireAll: true,
+          automatic: true,
+        });
         if (!reaped || !this.descendantsReaped(owner, { ...g, children: [c] })) return;
       }
       let completionDelivered = false;
@@ -8372,6 +8394,7 @@ export class TuiNativeManager {
         {
           ...(params.force === true ? { force: true, reason: params.reason } : {}),
           ...(allowFinishedWaiters ? { allowFinishedWaiters: true } : {}),
+          ...(params.automaticReap === true ? { automatic: true } : {}),
         },
       );
       for (const c of g.children)
