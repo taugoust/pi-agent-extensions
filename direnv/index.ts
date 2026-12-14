@@ -8,6 +8,7 @@
  * into the trusted parent process in that mode.
  */
 
+import { setStatusIfChanged } from "../shared/status-line.ts";
 import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { agentSHRuntimeDisposition, classifyAgentSHStartup } from "../shared/agentsh-mode.js";
@@ -40,7 +41,7 @@ export default function (pi: ExtensionAPI) {
     const current = (async () => {
       if (previous) await previous;
       if (ctx.hasUI) {
-        ctx.ui.setStatus("direnv", ctx.ui.theme.fg("warning", "direnv …"));
+        setStatusIfChanged(ctx.ui, "direnv", ctx.ui.theme.fg("warning", "direnv …"));
       }
       const disposition = runtimeDisposition();
       if (disposition.kind === "full") {
@@ -87,12 +88,12 @@ export default function (pi: ExtensionAPI) {
   function renderSupervisedResult(result: DirenvRefreshResult, ctx: ExtensionContext) {
     switch (result.state) {
       case "no_envrc":
-        if (ctx.hasUI) ctx.ui.setStatus("direnv", undefined);
+        if (ctx.hasUI) setStatusIfChanged(ctx.ui, "direnv", undefined);
         return;
       case "loaded":
       case "unchanged":
         failureReported = false;
-        if (ctx.hasUI) ctx.ui.setStatus("direnv", ctx.ui.theme.fg("success", "direnv ✓"));
+        if (ctx.hasUI) setStatusIfChanged(ctx.ui, "direnv", ctx.ui.theme.fg("success", "direnv ✓"));
         return;
       case "not_allowed":
         reportFailure(
@@ -128,7 +129,8 @@ export default function (pi: ExtensionAPI) {
     failureReported = true;
     const bounded = message.replace(/[\r\n]+/g, " ").slice(0, DIAGNOSTIC_LIMIT);
     if (ctx.hasUI) {
-      ctx.ui.setStatus(
+      setStatusIfChanged(
+        ctx.ui,
         "direnv",
         ctx.ui.theme.fg(level === "warning" ? "warning" : "error", "direnv ✗"),
       );
@@ -153,7 +155,7 @@ export default function (pi: ExtensionAPI) {
       proc.on("close", (code) => {
         if (code !== 0) {
           if (ctx.hasUI) {
-            ctx.ui.setStatus("direnv", ctx.ui.theme.fg("error", "direnv ✗"));
+            setStatusIfChanged(ctx.ui, "direnv", ctx.ui.theme.fg("error", "direnv ✗"));
           }
           resolve();
           return;
@@ -162,14 +164,14 @@ export default function (pi: ExtensionAPI) {
         applyEnv(stdout, ctx);
         // No env changes means everything is in sync — still a success
         if (ctx.hasUI && !stdout.trim()) {
-          ctx.ui.setStatus("direnv", ctx.ui.theme.fg("success", "direnv ✓"));
+          setStatusIfChanged(ctx.ui, "direnv", ctx.ui.theme.fg("success", "direnv ✓"));
         }
         resolve();
       });
 
       proc.on("error", () => {
         if (ctx.hasUI) {
-          ctx.ui.setStatus("direnv", ctx.ui.theme.fg("error", "direnv ✗"));
+          setStatusIfChanged(ctx.ui, "direnv", ctx.ui.theme.fg("error", "direnv ✗"));
         }
         resolve();
       });
@@ -197,11 +199,11 @@ export default function (pi: ExtensionAPI) {
       }
 
       if (ctx.hasUI && loadedCount > 0) {
-        ctx.ui.setStatus("direnv", ctx.ui.theme.fg("success", "direnv ✓"));
+        setStatusIfChanged(ctx.ui, "direnv", ctx.ui.theme.fg("success", "direnv ✓"));
       }
     } catch {
       if (ctx.hasUI) {
-        ctx.ui.setStatus("direnv", ctx.ui.theme.fg("error", "direnv ✗"));
+        setStatusIfChanged(ctx.ui, "direnv", ctx.ui.theme.fg("error", "direnv ✗"));
       }
     }
   }

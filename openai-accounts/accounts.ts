@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setStatusIfChanged } from "../shared/status-line.ts";
 import { unlinkSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { lazyStream } from "@earendil-works/pi-ai";
@@ -2787,7 +2788,7 @@ function updateStatus(
 
 function setStatus(ctx: ExtensionContext, value: string | undefined): void {
   try {
-    ctx.ui.setStatus(ACCOUNTS_STATUS_KEY, value);
+    setStatusIfChanged(ctx.ui, ACCOUNTS_STATUS_KEY, value);
   } catch (error) {
     if (!isStaleContextError(error)) throw error;
   }

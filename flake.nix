@@ -252,6 +252,12 @@
             piPackage = self.packages.${system}.pi;
             extensionBundle = self.packages.${system}.default;
           };
+          status-churn = import ./nix/status-churn-check.nix {
+            inherit pkgs;
+            # The Node-based production Pi, which loads every extension.
+            piPackage = nixpkgs-pi.legacyPackages.${system}.pi-coding-agent;
+            extensionBundle = self.packages.${system}.default;
+          };
           btw-runtime = import ./nix/btw-runtime-check.nix {
             inherit pkgs;
             piPackage = self.packages.${system}.pi;

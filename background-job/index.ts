@@ -1,3 +1,4 @@
+import { setStatusIfChanged } from "../shared/status-line.ts";
 import { createHash } from "node:crypto";
 import {
   initial as cleanupInitial,
@@ -914,12 +915,13 @@ export default function backgroundJob(pi: ExtensionAPI) {
       const running = (await (await manager()).listSession(ownerSessionId, 1000)).filter(
         (record) => record.status === "running" || record.status === "starting",
       ).length;
-      ctx.ui.setStatus(
+      setStatusIfChanged(
+        ctx.ui,
         "background-jobs",
         running > 0 ? ctx.ui.theme.fg("accent", `jobs ${running}`) : undefined,
       );
     } catch {
-      ctx.ui.setStatus("background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
+      setStatusIfChanged(ctx.ui, "background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
     }
   };
 
@@ -1063,7 +1065,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
       if (current()) await updateStatus(ctx);
     } catch {
       if (current() && ctx.hasUI)
-        ctx.ui.setStatus("background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
+        setStatusIfChanged(ctx.ui, "background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
     } finally {
       releasePoll?.();
       resolvePollCompletion?.();
@@ -1676,7 +1678,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
       );
       for (const record of records) await deliverTerminal(ctx, service, record);
     } catch (error) {
-      if (ctx.hasUI) ctx.ui.setStatus("background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
+      if (ctx.hasUI)
+        setStatusIfChanged(ctx.ui, "background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
     }
   });
 
