@@ -1915,7 +1915,7 @@ test(
   },
 );
 
-test("a restarted parent settles a saved Goal start that never produced a child (#707)", async (t) => {
+test("a restarted parent settles a Goal start that never launched a child (#707)", async (t) => {
   const f = discoveryFixture(t, false);
   const created = await f.service.manageSavedGoal(
     {
