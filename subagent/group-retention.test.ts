@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -949,7 +950,7 @@ test("a live owner lease prevents expiry cleanup", async () => {
   }
 });
 
-test("cleanup progresses beyond the first eight blocked retained candidates", async () => {
+test("one sweep reaches an eligible group behind eight referenced ones", async () => {
   const { root } = fixture();
   try {
     const blocked = Array.from({ length: 8 }, (_, index) => group(root, index + 1));
@@ -966,10 +967,154 @@ test("cleanup progresses beyond the first eight blocked retained candidates", as
     );
     allowOwnerObservation(manager);
 
-    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
     const removed = await manager.cleanupExpiredGroups(expiry);
     assert.ok(removed.includes(eligible.id));
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// A root Pi session owns groups without being any worker's session, so its liveness is unknown.
+const rootOwner = (n: number) => `root-session-${n}`;
+const keptReason = (root: string, id: string) =>
+  JSON.parse(readFileSync(join(root, ".group-retention-report.json"), "utf8")).kept[id];
+
+test("an expired reaped group of an unknown owner is deleted with its workers (#695)", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = durableWorker(root, group(root, 1, { owner: rootOwner(1) }));
+    persist(root, record);
+
+    assert.equal(await manager.ownerProcessGone(record.owner, [record]), "unknown");
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), [record.id]);
+    assert.equal(existsSync(record.children[0].directory), false);
+    assert.equal(existsSync(join(root, "groups", `${record.id}.json`)), false);
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("other unknown-owner groups are left alone and the reason is kept (#695)", async () => {
+  const { root, manager } = fixture();
+  try {
+    const recent = durableWorker(
+      root,
+      group(root, 1, { owner: rootOwner(1), retainedAt: new Date(expiry).toISOString() }),
+    );
+    const unstamped = durableWorker(
+      root,
+      group(root, 2, { owner: rootOwner(2), retainedAt: undefined }),
+    );
+    const unreaped = group(root, 3, { owner: rootOwner(3), child: { reaped: false } });
+    const reaping = group(root, 4, { owner: rootOwner(4), reaping: true });
+    const records = [recent, unstamped, unreaped, reaping];
+    records.forEach((record) => persist(root, record));
+    const before = records.map((record) =>
+      readFileSync(join(root, "groups", `${record.id}.json`), "utf8"),
+    );
+
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    records.forEach((record, index) => {
+      assert.equal(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"), before[index]);
+      assert.equal(existsSync(manager.ownerLockPath(record.owner)), false);
+      assert.equal(typeof keptReason(root, record.id), "string");
+    });
+    assert.equal(existsSync(recent.children[0].directory), true);
+    assert.equal(existsSync(unstamped.children[0].directory), true);
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a live owner holding its lease still blocks cleanup of an expired group (#695)", async () => {
+  const { root, manager } = fixture();
+  const holder: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  try {
+    const record = durableWorker(root, group(root, 1, { owner: rootOwner(1) }));
+    persist(root, record);
+    const lease = holder.tryOwnerLease(record.owner);
+    assert.ok(lease);
+
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    assert.equal(existsSync(record.children[0].directory), true);
+    assert.equal(existsSync(join(root, "groups", `${record.id}.json`)), true);
+    assert.equal(readFileSync(join(lease.lock, lease.ownerFile), "utf8"), lease.contents);
+    assert.equal(typeof keptReason(root, record.id), "string");
+    holder.releaseOwnerLease(lease);
+  } finally {
+    await holder.shutdown(false);
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("four six-hourly sweeps clear more than a busy day of expired groups (#695)", async () => {
+  const { root, manager } = fixture();
+  try {
+    const busiestDay = 170;
+    const records = Array.from({ length: 200 }, (_, index) =>
+      group(root, index + 1, { owner: rootOwner(index + 1) }),
+    );
+    records.forEach((record) => persist(root, record));
+
+    let removed = 0;
+    for (let sweep = 0; sweep < 4; sweep++)
+      removed += (await manager.cleanupExpiredGroups(expiry)).length;
+    assert.ok(removed > busiestDay, `removed ${removed}`);
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("worker metadata beyond the old 64 MiB scan budget does not pin groups (#695)", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = group(root, 1);
+    persist(root, record);
+    const unrelated = join(root, "workers", "a".repeat(24));
+    mkdirSync(unrelated, { recursive: true, mode: 0o700 });
+    const padding = JSON.stringify({ padding: "x".repeat(4 * 1024 * 1024) });
+    for (let index = 0; index < 17; index++)
+      writeFileSync(join(unrelated, `state-${index}.json`), padding, { mode: 0o600 });
+
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), [record.id]);
+    assert.equal(existsSync(unrelated), true);
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a reference written to worker metadata during the sweep still pins the group", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = group(root, 1);
+    persist(root, record);
+    const other = join(root, "workers", "a".repeat(24));
+    mkdirSync(other, { recursive: true, mode: 0o700 });
+    writeFileSync(join(other, "state.json"), "{}", { mode: 0o600 });
+    const original = manager.removalReferences.bind(manager);
+    manager.removalReferences = (...args: any[]) => {
+      const referenced = original(...args);
+      writeFileSync(join(other, "state.json.tmp"), JSON.stringify({ ref: record.id }), {
+        mode: 0o600,
+      });
+      renameSync(join(other, "state.json.tmp"), join(other, "state.json"));
+      return referenced;
+    };
+
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    assert.equal(existsSync(join(root, "groups", `${record.id}.json`)), true);
+  } finally {
+    await manager.shutdown(false);
     rmSync(root, { recursive: true, force: true });
   }
 });

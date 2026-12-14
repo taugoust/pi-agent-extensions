@@ -686,10 +686,17 @@ type NativeOwnerLock = {
   ownerFile: string;
   contents: string;
 };
+/** Which retention references each worker directory's JSON files contain, scanned once a sweep. */
+type WorkerReferenceIndex = {
+  references: Set<string>;
+  pattern: RegExp;
+  /** `found` is undefined when the directory could not be scanned safely. */
+  directories: Map<string, { version: string; found?: Set<string> }>;
+};
 type Disposition = "native" | "guard-only" | "full" | "unavailable";
 const REAPED_GROUP_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-const MAX_RETENTION_SWEEP_GROUPS = 8;
-const MAX_REFERENCE_SCAN_BYTES = 64 * 1024 * 1024;
+// The sweep runs every 6 hours, so 64 groups a sweep is 256 a day, above the busiest intake.
+const MAX_RETENTION_SWEEP_GROUPS = 64;
 const MAX_DELEGATED_GOALS_BYTES = 4 * 1024 * 1024;
 const active = (child: Child) =>
   ["pending", "launching", "running", "waiting"].includes(child.state);
@@ -2280,11 +2287,8 @@ export class TuiNativeManager {
         this.observerLeases.delete(owner);
     };
   }
-  private removalReferences(
-    candidate: Group,
-    groupsDirectory: string,
-    candidateDirectories: Set<string>,
-  ): boolean {
+  /** Strings whose presence elsewhere pins a group. Undefined when a session id is missing. */
+  private removalReferenceSet(candidate: Group): Set<string> | undefined {
     const references = new Set<string>([candidate.id]);
     for (const child of candidate.children) {
       references.add(child.childId);
@@ -2294,9 +2298,93 @@ export class TuiNativeManager {
       if (child.started) {
         const sessionId =
           child.workerSessionId ?? workerSessionId(join(child.directory, "session.jsonl"));
-        if (!sessionId) return true;
+        if (!sessionId) return;
         references.add(sessionId);
       }
+    }
+    return references;
+  }
+  private workerReferenceIndex(references: Set<string>): WorkerReferenceIndex {
+    const alternatives = [...references]
+      .sort((a, b) => b.length - a.length)
+      .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    // The lookahead finds a match at every position, so overlapping references are all seen.
+    const pattern = new RegExp(`(?=(${alternatives.join("|") || "(?!)"}))`, "g");
+    return { references, pattern, directories: new Map() };
+  }
+  private scanWorkerReferences(directory: string, index: WorkerReferenceIndex) {
+    try {
+      privateDirectory(directory);
+      const matches = new Set<string>();
+      for (const name of readdirSync(directory)) {
+        if (!name.endsWith(".json")) continue;
+        const path = join(directory, name);
+        const info = lstatSync(path);
+        if (!info.isFile() || info.isSymbolicLink()) return;
+        const contents = JSON.stringify(readPrivateJson(path));
+        for (const match of contents.matchAll(index.pattern)) matches.add(match[1]);
+      }
+      // The longest reference wins at each position. Shorter ones starting there are prefixes.
+      const found = new Set<string>();
+      for (const match of matches)
+        for (const reference of index.references)
+          if (match.startsWith(reference)) found.add(reference);
+      return found;
+    } catch {
+      return;
+    }
+  }
+  /**
+   * Rescan worker directories changed since the last scan, at most `budget` of them. Returns
+   * false if the root is unsafe and "more" when the budget ran out.
+   */
+  private refreshWorkerReferences(
+    index: WorkerReferenceIndex,
+    budget = Infinity,
+  ): boolean | "more" {
+    const workersDirectory = join(this.root, "workers");
+    const seen = new Set<string>();
+    try {
+      for (const entry of readdirSync(workersDirectory, { withFileTypes: true })) {
+        const directory = join(workersDirectory, entry.name);
+        if (!entry.isDirectory() || entry.isSymbolicLink()) return false;
+        seen.add(directory);
+        // Worker JSON is replaced by rename, so any change moves the directory's mtime.
+        const info = lstatSync(directory);
+        const version = `${info.ino}:${info.mtimeMs}:${info.ctimeMs}`;
+        if (index.directories.get(directory)?.version === version) continue;
+        if (budget-- <= 0) return "more";
+        index.directories.set(directory, {
+          version,
+          found: this.scanWorkerReferences(directory, index),
+        });
+      }
+    } catch {
+      return false;
+    }
+    for (const directory of index.directories.keys())
+      if (!seen.has(directory)) index.directories.delete(directory);
+    return true;
+  }
+  private async removalReferences(
+    candidate: Group,
+    groupsDirectory: string,
+    candidateDirectories: Set<string>,
+    workerReferences: WorkerReferenceIndex,
+  ): Promise<boolean> {
+    const references = this.removalReferenceSet(candidate);
+    if (!references) return true;
+    if ([...references].some((reference) => !workerReferences.references.has(reference)))
+      return true;
+    // A full scan reads hundreds of megabytes. Yield between chunks so Pi stays responsive.
+    let refreshed: boolean | "more";
+    while ((refreshed = this.refreshWorkerReferences(workerReferences, 16)) === "more")
+      await new Promise((resolve) => setImmediate(resolve));
+    // The last pass runs without yielding, so nothing changes before the caller acts on it.
+    if (!refreshed || this.refreshWorkerReferences(workerReferences) !== true) return true;
+    for (const [directory, { found }] of workerReferences.directories) {
+      if (candidateDirectories.has(directory)) continue;
+      if (!found || [...references].some((reference) => found.has(reference))) return true;
     }
     for (const name of readdirSync(groupsDirectory)) {
       if (name === `${candidate.id}.json` || !/^subagent-job-[a-f0-9]{24}\.json$/.test(name))
@@ -2320,28 +2408,6 @@ export class TuiNativeManager {
         }
         const body = JSON.stringify(other);
         if ([...references].some((reference) => body.includes(reference))) return true;
-      } catch {
-        return true;
-      }
-    }
-    const workersDirectory = join(this.root, "workers");
-    let bytesRead = 0;
-    for (const entry of readdirSync(workersDirectory, { withFileTypes: true })) {
-      const directory = join(workersDirectory, entry.name);
-      if (!entry.isDirectory() || entry.isSymbolicLink()) return true;
-      if (candidateDirectories.has(directory)) continue;
-      try {
-        privateDirectory(directory);
-        for (const name of readdirSync(directory)) {
-          if (!name.endsWith(".json")) continue;
-          const path = join(directory, name);
-          const info = lstatSync(path);
-          if (!info.isFile() || info.isSymbolicLink()) return true;
-          bytesRead += info.size;
-          if (bytesRead > MAX_REFERENCE_SCAN_BYTES) return true;
-          const contents = JSON.stringify(readPrivateJson(path));
-          if ([...references].some((reference) => contents.includes(reference))) return true;
-        }
       } catch {
         return true;
       }
@@ -2710,6 +2776,31 @@ export class TuiNativeManager {
     }
     return true;
   }
+  /** Record why the sweep kept each group, so a stuck backlog can be explained. */
+  private recordRetentionKeepReasons(
+    names: string[],
+    removed: string[],
+    kept: Map<string, string>,
+  ): void {
+    const path = join(this.root, ".group-retention-report.json");
+    try {
+      let previous: Record<string, unknown> = {};
+      try {
+        const saved = readPrivateJson(path) as any;
+        if (saved?.version === 1 && saved.kept && typeof saved.kept === "object")
+          previous = saved.kept;
+      } catch {}
+      const gone = new Set(removed);
+      const report: Record<string, string> = {};
+      for (const name of names) {
+        const id = name.slice(0, -5);
+        if (gone.has(id)) continue;
+        const reason = kept.get(id) ?? previous[id];
+        if (typeof reason === "string") report[id] = reason;
+      }
+      atomicPrivateJson(path, { version: 1, at: new Date().toISOString(), kept: report });
+    } catch {}
+  }
   /** Bounded, explicit low-frequency cleanup for fully retained inactive-owner groups. */
   async cleanupExpiredGroups(now = Date.now()): Promise<string[]> {
     const flight = this.cleanupExpiredGroupFiles(now);
@@ -2744,6 +2835,23 @@ export class TuiNativeManager {
       const rotated =
         start < 0 ? allNames : [...allNames.slice(start), ...allNames.slice(0, start)];
       const names = rotated.slice(0, MAX_RETENTION_SWEEP_GROUPS);
+      const kept = new Map<string, string>();
+      const keep = (name: string, reason: string) => kept.set(name.slice(0, -5), reason);
+      let workerReferences: WorkerReferenceIndex | undefined;
+      // Scan worker JSON once for the whole batch rather than once per group.
+      const batchWorkerReferences = () => {
+        if (workerReferences) return workerReferences;
+        const references = new Set<string>();
+        for (const name of names) {
+          try {
+            const batchGroup = readPrivateJson(join(groupsDirectory, name)) as Group;
+            for (const reference of this.removalReferenceSet(batchGroup) ?? [])
+              references.add(reference);
+          } catch {}
+        }
+        workerReferences = this.workerReferenceIndex(references);
+        return workerReferences;
+      };
       let attempted = cursor;
       try {
         for (const name of names) {
@@ -2766,16 +2874,41 @@ export class TuiNativeManager {
                   !/^[a-f0-9]{64}$/.test(child.operatorCapability) ||
                   !/^[a-f0-9]{24}$/.test(basename(child.directory)) ||
                   child.directory !== join(this.root, "workers", basename(child.directory)),
-              ) ||
-              !this.cleanupCandidateEligible(group)
-            )
+              )
+            ) {
+              keep(name, "invalid-group");
               continue;
+            }
+            if (!this.cleanupCandidateEligible(group)) {
+              keep(name, "not-fully-reaped");
+              continue;
+            }
           } catch {
+            keep(name, "unreadable-group");
             continue;
           }
           const ownerGone = await this.ownerProcessGone(group.owner, [group]);
-          const release = this.observerLease(group.owner, ownerGone === true);
-          if (!release) continue;
+          if (ownerGone === false) {
+            keep(name, "owner-running");
+            continue;
+          }
+          const retainedSince = Date.parse(group.retainedAt ?? "");
+          const expired =
+            Number.isFinite(retainedSince) && now - retainedSince >= REAPED_GROUP_RETENTION_MS;
+          // A root Pi session owner has no worker record, so its liveness stays unknown. Only a
+          // fully reaped, expired group may take that owner's lease. A live holder refuses it.
+          if (ownerGone === "unknown" && !expired) {
+            keep(
+              name,
+              Number.isFinite(retainedSince) ? "within-retention" : "retention-start-unknown",
+            );
+            continue;
+          }
+          const release = this.observerLease(group.owner, ownerGone === true || expired);
+          if (!release) {
+            keep(name, "owner-lease-unavailable");
+            continue;
+          }
           try {
             await assertOwned();
             group = readPrivateJson(join(groupsDirectory, name)) as Group;
@@ -2784,15 +2917,25 @@ export class TuiNativeManager {
               group.id !== name.slice(0, -5) ||
               !this.ownsObserverLease(group.owner) ||
               !this.cleanupCandidateEligible(group)
-            )
-              continue;
-            const retainedAt = Date.parse(group.retainedAt ?? "");
-            if (!Number.isFinite(retainedAt)) {
-              group.retainedAt = new Date(now).toISOString();
-              atomicPrivateJson(join(groupsDirectory, name), group);
+            ) {
+              keep(name, "changed-during-cleanup");
               continue;
             }
-            if (now - retainedAt < REAPED_GROUP_RETENTION_MS) continue;
+            const retainedAt = Date.parse(group.retainedAt ?? "");
+            if (!Number.isFinite(retainedAt)) {
+              if (ownerGone !== true) {
+                keep(name, "retention-start-unknown");
+                continue;
+              }
+              group.retainedAt = new Date(now).toISOString();
+              atomicPrivateJson(join(groupsDirectory, name), group);
+              keep(name, "retention-started");
+              continue;
+            }
+            if (now - retainedAt < REAPED_GROUP_RETENTION_MS) {
+              keep(name, "within-retention");
+              continue;
+            }
             if (
               group.reaping ||
               group.children.some(
@@ -2802,20 +2945,31 @@ export class TuiNativeManager {
                   child.terminalNotificationFailure !== undefined ||
                   !worktreeCleanupResolved(child),
               )
-            )
+            ) {
+              keep(name, "activity-or-worktree-cleanup-pending");
               continue;
+            }
             const candidateDirectories = new Set([
               ...group.children.map((child) => child.directory),
               ...(group.cleanupPending?.workers.map((worker) =>
                 this.quarantineWorkerPath(worker),
               ) ?? []),
             ]);
-            if (
-              (await this.hasWorktreeRegistryDependency(group)) ||
-              this.hasGoalDependency(group) ||
-              this.removalReferences(group, groupsDirectory, candidateDirectories)
-            )
+            if (await this.hasWorktreeRegistryDependency(group)) {
+              keep(name, "worktree-dependency");
               continue;
+            }
+            if (this.hasGoalDependency(group)) {
+              keep(name, "goal-dependency");
+              continue;
+            }
+            const references = batchWorkerReferences();
+            if (
+              await this.removalReferences(group, groupsDirectory, candidateDirectories, references)
+            ) {
+              keep(name, "referenced");
+              continue;
+            }
             let pending = group.cleanupPending;
             if (!pending) {
               const workers: RetainedWorkerProof[] = [];
@@ -2832,7 +2986,10 @@ export class TuiNativeManager {
                 }
                 workers.push(proof);
               }
-              if (!verified) continue;
+              if (!verified) {
+                keep(name, "worker-proof-unavailable");
+                continue;
+              }
               pending = {
                 at: new Date(now).toISOString(),
                 snapshot: this.cleanupSnapshot(group),
@@ -2843,7 +3000,10 @@ export class TuiNativeManager {
               pending.signature = this.cleanupProof(group, pending, this.retentionKey());
               atomicPrivateJson(join(groupsDirectory, name), group);
             }
-            if (!this.cleanupCandidateEligible(group)) continue;
+            if (!this.cleanupCandidateEligible(group)) {
+              keep(name, "changed-during-cleanup");
+              continue;
+            }
             for (const child of group.children) {
               if (!existsSync(child.directory)) continue;
               if (!child.started)
@@ -2862,11 +3022,15 @@ export class TuiNativeManager {
             }
             const snapshot = JSON.stringify(group);
             await assertOwned();
+            keep(name, "changed-during-cleanup");
             if (!this.ownsObserverLease(group.owner)) continue;
             const current = readPrivateJson(join(groupsDirectory, name)) as Group;
             if (JSON.stringify(current) !== snapshot || !this.cleanupCandidateEligible(current))
               continue;
-            if (await this.hasWorktreeRegistryDependency(group)) continue;
+            if (await this.hasWorktreeRegistryDependency(group)) {
+              keep(name, "worktree-dependency");
+              continue;
+            }
             await assertOwned();
             if (!this.ownsObserverLease(group.owner)) continue;
             const finalGroup = readPrivateJson(join(groupsDirectory, name)) as Group;
@@ -2874,7 +3038,12 @@ export class TuiNativeManager {
               JSON.stringify(finalGroup) !== snapshot ||
               !this.cleanupCandidateEligible(finalGroup) ||
               this.hasGoalDependency(group) ||
-              this.removalReferences(group, groupsDirectory, candidateDirectories)
+              (await this.removalReferences(
+                group,
+                groupsDirectory,
+                candidateDirectories,
+                references,
+              ))
             )
               continue;
             for (const child of group.children) {
@@ -2896,15 +3065,20 @@ export class TuiNativeManager {
             for (const worker of pending.workers)
               this.removeRetainedWorkerDirectory(worker.directory, worker);
             unlinkSync(join(groupsDirectory, name));
+            kept.delete(group.id);
             removed.push(group.id);
             this.forgetGroup(group.id);
             this.groupIndex.delete(group.id);
+          } catch (error) {
+            keep(name, "cleanup-error");
+            throw error;
           } finally {
             release();
           }
         }
       } finally {
         if (attempted) atomicPrivateJson(cursorPath, { version: 1, after: attempted });
+        this.recordRetentionKeepReasons(allNames, removed, kept);
       }
     });
     return removed;
