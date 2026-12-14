@@ -260,6 +260,15 @@ test("directory artifacts return only observation and traversal effects", () => 
         accept({ ...base, directory, path }).effect,
         directory ? "ignored-container" : "retain",
       );
+  // Known build output may go with its contents; an ignored file of that name still blocks.
+  const generated = { ...base, ignored: ["target", "pkg/node_modules", "notes"] };
+  for (const path of ["target", "target/debug", "pkg/node_modules"])
+    assert.equal(accept({ ...generated, directory: true, path }).effect, "skip");
+  assert.equal(accept({ ...generated, directory: false, path: "target" }).effect, "retain");
+  assert.equal(
+    accept({ ...generated, directory: true, path: "notes" }).effect,
+    "ignored-container",
+  );
   const ignoredAncestor = { ...base, ignored: ["issues/plans"] };
   assert.equal(
     accept({ ...ignoredAncestor, directory: true, path: "issues" }).effect,
