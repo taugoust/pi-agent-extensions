@@ -240,13 +240,13 @@ export function step(state: State, event: Event): Result {
       const remaining = new Set<string>();
       let flag = false;
       for (const entry of event.entries) {
-        if (entry.startsWith("!! ") || (entry.startsWith("?? ") && pythonBytecode(entry.slice(3))))
-          continue;
+        if (entry.startsWith("!! ")) continue;
+        if (entry.startsWith("?? ") && pythonBytecode(entry.slice(3))) continue;
         flag = true;
         const protectedEntry = entry.match(/^(?:initialized submodule|index flag [^:]+): (.*)$/);
         const statusPath = entry.length >= 4 ? entry.slice(3) : entry;
-        for (const path of protectedEntry ? [protectedEntry[1]] : statusPath.split(" -> "))
-          if (path) remaining.add(path);
+        const path = protectedEntry?.[1] ?? statusPath;
+        if (path) remaining.add(path);
       }
       return accept({
         flag,
@@ -258,8 +258,11 @@ export function step(state: State, event: Event): Result {
     }
     case "artifact": {
       const { path, tracked, ignored } = event;
-      if (path === ".git" || ignored.some((e) => path === e || path.startsWith(`${e}/`)))
-        return accept({ effect: "skip" });
+      if (path === ".git") return accept({ effect: "skip" });
+      if (ignored.includes(path))
+        return accept({ effect: event.directory ? "ignored-container" : "retain" });
+      if (ignored.some((e) => path.startsWith(`${e}/`)))
+        return accept({ effect: event.directory ? "ignored-container" : "retain" });
       if (event.directory) {
         const untracked = !tracked.includes(path) && !tracked.some((f) => f.startsWith(`${path}/`));
         if (!untracked) return accept({ effect: "recurse" });
