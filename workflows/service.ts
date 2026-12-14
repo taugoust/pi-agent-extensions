@@ -282,6 +282,13 @@ export function createWorkflowService(
           throw new Error("Owned child stop verification is unavailable");
         return executor.verifyStopped(entry);
       },
+      // Lets a restarted parent settle a start that never produced a child (#707).
+      verifyLaunchAbsent: (entry) => {
+        const executor = childExecutor();
+        if (!executor.verifyLaunchAbsent)
+          throw new Error("Goal launch absence verification is unavailable");
+        return executor.verifyLaunchAbsent(entry);
+      },
       observe: (entry) => {
         try {
           const executor = childExecutor();
