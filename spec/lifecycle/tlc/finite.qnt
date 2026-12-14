@@ -673,6 +673,19 @@ module finite {
       .with("recovering", true)),
   }
   action forceStop = { nondet id = ATTEMPT_IDS.oneOf() forceStopFor(id) }
+  // Reference proposal for #640 and #723. Once a descendant's owner is proven stopped and its
+  // process is gone, root already controls the descendant. After that descendant times out an
+  // authenticated RPC, root may use the same exact-identity stop. A live owner keeps its authority.
+  action candidateStopOrphanFor(id: AttemptId): bool = all {
+    REFERENCE, forceStopEnabled, s.up, m.timedOut.contains(id), canUserStop(s, id),
+    att(s, id).proc, known(s, id), match att(s, id).owner {
+      | Root => false
+      | ByAttempt(owner) => isStopped(s, owner) and not(att(s, owner).proc)
+    },
+    change("candidateRootStopOrphanedDescendant", "user",
+      finishRpc(m.with("s", doUserStop(s, id)), id).with("recovering", true)),
+  }
+  action candidateStopOrphan = { nondet id = ATTEMPT_IDS.oneOf() candidateStopOrphanFor(id) }
 
   pure def orphanWatchOwnerGone(x: Model, j: str): bool = match job(x.s, j).owner {
     | Root => false
@@ -743,8 +756,8 @@ module finite {
   }
   action user = any {
     userAttempt, userTree, userJob, requestRpc, requestJobRpc, requestDirectCancel,
-    directOwnerReap, requestGoalExit, rpcResponses, rpcTimeout, forceStop, orphanWatchCleanup,
-    envelopeUser,
+    directOwnerReap, requestGoalExit, rpcResponses, rpcTimeout, forceStop, candidateStopOrphan,
+    orphanWatchCleanup, envelopeUser,
   }
 
   val ordinaryWaiting = SLICE == 3 and m.waiting and phaseOf(s, ("t3", 1)) == Idle

@@ -136,6 +136,9 @@ merely because its known failures matched.
   launches are excluded. An empty inventory does not prove no historical effects. Human-confirmed
   record abandonment must preserve work and use guarded cleanup, as recorded on #623. A composed
   case where both coordinator and descendant hang remains the #640 trap.
+- #723 covers a coordinator that exits by Goal control while its background descendant hangs. The
+  descendant outlives the coordinator. Root controls it but has only RPC cancellation, which times
+  out.
 - #626 permits root cancellation only for an exact unallocated Pending descendant after owner proof.
   Active owners, allocated children, manifests and ambiguous launch states remain fenced.
 - #628 owner shutdown consumes daemon cancellation evidence, settles the watch, preserves unread
@@ -146,10 +149,13 @@ merely because its known failures matched.
 - #573 uses semantic waiting identity. Sequence-only wakes and artifact-path changes do not
   renotify, while changed semantic content does.
 
-Reference mode remains a proposal for unallocated-launch cancellation and receipt inspection. Exact
-direct-owner force-stop, stale-root reconciliation, semantic waiting identity, pending-descendant
-cancellation and guarded orphan-watch settlement are current-main behavior. Dead-owner cleanup
-requires exact proof and preserves unread data. None of these candidates changes product code.
+Reference mode remains a proposal for unallocated-launch cancellation, receipt inspection and
+stopping an orphaned descendant (#640, #723). Once a descendant's owner is proven stopped and gone,
+root may stop that descendant with the exact-identity stop after it times out an authenticated RPC.
+A live owner keeps its authority. Exact direct-owner force-stop, stale-root reconciliation, semantic
+waiting identity, pending-descendant cancellation and guarded orphan-watch settlement are
+current-main behavior. Dead-owner cleanup requires exact proof and preserves unread data. None of
+these candidates changes product code.
 
 Exhaustive reference slice 7 also caught a model omission. Its trace was
 `init → create → startIntent → launch → prepare → commit → releaseGate → firstPrompt → commitGoal`
@@ -177,6 +183,7 @@ not plant coverage. Each tier rejects unexpected or stale issue classes independ
 | #622 unallocated-intent / start-intent          | yes     | no   |
 | #618 receipt-resume / receipt                   | yes     | no   |
 | #640 owner-and-descendant-hung                  | yes     | no   |
+| #723 hung-live-worker                           | yes     | no   |
 | batch stale-root guard                          | yes     | no   |
 | notifications same-content guard                | yes     | no   |
 | force-stop                                      | yes     | no   |
