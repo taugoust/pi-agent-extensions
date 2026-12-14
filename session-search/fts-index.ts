@@ -49,7 +49,11 @@ export class FtsSessionIndex {
     this.db.exec("PRAGMA journal_mode = WAL");
     chmodExisting(`${this.dbPath}-wal`);
     chmodExisting(`${this.dbPath}-shm`);
-    this.db.exec(`
+    // Take the write lock up front. Without it the statement reads the schema
+    // and then upgrades, which fails at once when another session writes.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.exec(`
       CREATE VIRTUAL TABLE IF NOT EXISTS sessions USING fts5(
         id UNINDEXED,
         file UNINDEXED,
@@ -67,6 +71,11 @@ export class FtsSessionIndex {
         tokenize='porter unicode61'
       )
     `);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw error;
+    }
     this.dropOldDuplicatesOnce();
   }
 
