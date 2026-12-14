@@ -132,6 +132,22 @@
         "type": "github"
       }
     },
+    "pi-claude-bridge": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796836445,
+        "narHash": "sha256-PtyAv+KSbL4ruNv0q1mEo0FkwCpPeutc+ocAudcduRY=",
+        "owner": "elidickinson",
+        "repo": "pi-claude-bridge",
+        "rev": "a9a9b3a7a6dad7c7bb5603fa78c8484f0a2508a3",
+        "type": "github"
+      },
+      "original": {
+        "owner": "elidickinson",
+        "repo": "pi-claude-bridge",
+        "type": "github"
+      }
+    },
     "pi-mcp-adapter": {
       "flake": false,
       "locked": {
@@ -171,6 +187,7 @@
         "llm-agents-nix": "llm-agents-nix",
         "nixpkgs": "nixpkgs",
         "nixpkgs-pi": "nixpkgs-pi",
+        "pi-claude-bridge": "pi-claude-bridge",
         "pi-mcp-adapter": "pi-mcp-adapter",
         "pi-openai-fast-mode": "pi-openai-fast-mode",
         "treefmt-nix": "treefmt-nix_2"
