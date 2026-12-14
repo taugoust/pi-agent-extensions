@@ -15,6 +15,29 @@ type Source = Awaited<ReturnType<NonNullable<HarnessReadOnlySubagents["sessionSo
 type Physical = NonNullable<OwnedWorktree["physicalIdentity"]>;
 type Directory = NonNullable<OwnedWorktree["checkoutIdentity"]>;
 export const pythonBytecode = (path: string) => /(^|\/)__pycache__\/[^/]+\.py[co]$/.test(path);
+// Ignored build output that tools regenerate. Only these ignored directories may be removed
+// with their contents. Any other ignored file or directory with files blocks cleanup (#689).
+const GENERATED_OUTPUT = new Set([
+  "node_modules",
+  "target",
+  "dist",
+  "build",
+  "out",
+  ".direnv",
+  ".venv",
+  ".cache",
+  ".next",
+  ".turbo",
+  "__pycache__",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+]);
+export const generatedOutput = (path: string) =>
+  path
+    .replace(/\/$/, "")
+    .split("/")
+    .some((segment) => GENERATED_OUTPUT.has(segment));
 
 type Identity = { ownerSessionId: string; taskId: string; childId: string };
 export type State = {
@@ -240,13 +263,13 @@ export function step(state: State, event: Event): Result {
       const remaining = new Set<string>();
       let flag = false;
       for (const entry of event.entries) {
-        if (entry.startsWith("!! ") || (entry.startsWith("?? ") && pythonBytecode(entry.slice(3))))
-          continue;
+        if (entry.startsWith("!! ")) continue;
+        if (entry.startsWith("?? ") && pythonBytecode(entry.slice(3))) continue;
         flag = true;
         const protectedEntry = entry.match(/^(?:initialized submodule|index flag [^:]+): (.*)$/);
         const statusPath = entry.length >= 4 ? entry.slice(3) : entry;
-        for (const path of protectedEntry ? [protectedEntry[1]] : statusPath.split(" -> "))
-          if (path) remaining.add(path);
+        const path = protectedEntry?.[1] ?? statusPath;
+        if (path) remaining.add(path);
       }
       return accept({
         flag,
@@ -258,8 +281,11 @@ export function step(state: State, event: Event): Result {
     }
     case "artifact": {
       const { path, tracked, ignored } = event;
-      if (path === ".git" || ignored.some((e) => path === e || path.startsWith(`${e}/`)))
-        return accept({ effect: "skip" });
+      if (path === ".git") return accept({ effect: "skip" });
+      if (ignored.some((e) => path === e || path.startsWith(`${e}/`))) {
+        if (event.directory && generatedOutput(path)) return accept({ effect: "skip" });
+        return accept({ effect: event.directory ? "ignored-container" : "retain" });
+      }
       if (event.directory) {
         const untracked = !tracked.includes(path) && !tracked.some((f) => f.startsWith(`${path}/`));
         if (!untracked) return accept({ effect: "recurse" });

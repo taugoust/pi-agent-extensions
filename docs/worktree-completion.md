@@ -67,8 +67,11 @@ filesystem inventory. Cleanup refuses main/user worktrees, reused/replaced paths
 checkouts, branches checked out elsewhere, locked/stale registrations, dirty tracked files,
 untracked/ignored files, untracked empty directories, protected index flags and initialized
 submodules. In coordinator cleanup, an ignored directory with no files beneath it does not block,
-even when nested below an unignored directory. Files, symlinks and unrelated untracked empty
-directories still block. Cleanup never uses force removal or accepts an arbitrary caller path.
+even when nested below an unignored directory. Ignored build-output directories with a known name
+(`node_modules`, `target`, `dist`, `build`, `out`, `.direnv`, `.venv`, `.cache`, `.next`, `.turbo`
+and Python caches) are removed with their contents. Any other ignored file blocks. Files, symlinks
+and unrelated untracked empty directories still block. Cleanup never uses force removal or accepts
+an arbitrary caller path.
 
 General `/worktree cleanup` synchronously inspects same-UID Linux processes' current directories and
 open descriptors. Unsupported platforms or inaccessible evidence fail closed, preserving an explicit

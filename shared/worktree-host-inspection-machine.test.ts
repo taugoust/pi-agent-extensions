@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { step, type Event, type State } from "./worktree-host-machine.ts";
 import type { OwnedWorktree } from "./subagent-worktrees.ts";
+import { parsePorcelainStatus } from "../workflows/worktree/git.ts";
 const state: State = { owner: "owner", allowed: [], ownerIds: [] };
 const physical = { dev: "1", ino: "2", birthtimeMs: "3", gitDir: "/common/worktrees/worker" };
 const checkout = { dev: "4", ino: "5", birthtimeMs: "6" };
@@ -182,7 +183,8 @@ test("status artifact filtering preserves protected and renamed paths", () => {
       "?? __pycache__/x.pyc",
       "?? nested/__pycache__/x.pyo",
       " M tracked",
-      "R  old -> new",
+      "R  new -> literal",
+      "R  old",
       "initialized submodule: module",
       "index flag skip-worktree: hidden",
       "?",
@@ -192,7 +194,15 @@ test("status artifact filtering preserves protected and renamed paths", () => {
   });
   assert.equal(result.flag, true);
   assert.deepEqual(result.ignored, ["ignored"]);
-  assert.deepEqual(result.remaining, ["tracked", "old", "new", "module", "hidden", "?", "x.pyc"]);
+  assert.deepEqual(result.remaining, [
+    "tracked",
+    "new -> literal",
+    "old",
+    "module",
+    "hidden",
+    "?",
+    "x.pyc",
+  ]);
   const clean = accept({ type: "inventory", entries: ["!! ignored/", "?? __pycache__/x.pyc"] });
   assert.equal(clean.flag, false);
   assert.deepEqual(clean.remaining, []);
@@ -210,6 +220,30 @@ test("status artifact filtering preserves protected and renamed paths", () => {
     ["__pycache__/x.pyc", "nested/__pycache__/x.pyo"],
   );
 });
+test("NUL porcelain status preserves literal paths and both rename and copy paths", () => {
+  assert.deepEqual(
+    parsePorcelainStatus(
+      [
+        '?? quoted " path',
+        "?? line\nbreak",
+        "?? tab\tpath",
+        "R  renamed -> literal",
+        "old name",
+        "C  copied",
+        "source name",
+      ].join("\0") + "\0",
+    ),
+    [
+      '?? quoted " path',
+      "?? line\nbreak",
+      "?? tab\tpath",
+      "R  renamed -> literal",
+      "R  old name",
+      "C  copied",
+      "C  source name",
+    ],
+  );
+});
 test("directory artifacts return only observation and traversal effects", () => {
   const base: Extract<Event, { type: "artifact" }> = {
     type: "artifact",
@@ -219,8 +253,22 @@ test("directory artifacts return only observation and traversal effects", () => 
     ignored: ["ignored"],
   };
   for (const directory of [true, false])
-    for (const path of [".git", "ignored", "ignored/sub"])
-      assert.equal(accept({ ...base, directory, path }).effect, "skip");
+    assert.equal(accept({ ...base, directory, path: ".git" }).effect, "skip");
+  for (const path of ["ignored", "ignored/sub"])
+    for (const directory of [true, false])
+      assert.equal(
+        accept({ ...base, directory, path }).effect,
+        directory ? "ignored-container" : "retain",
+      );
+  // Known build output may go with its contents; an ignored file of that name still blocks.
+  const generated = { ...base, ignored: ["target", "pkg/node_modules", "notes"] };
+  for (const path of ["target", "target/debug", "pkg/node_modules"])
+    assert.equal(accept({ ...generated, directory: true, path }).effect, "skip");
+  assert.equal(accept({ ...generated, directory: false, path: "target" }).effect, "retain");
+  assert.equal(
+    accept({ ...generated, directory: true, path: "notes" }).effect,
+    "ignored-container",
+  );
   const ignoredAncestor = { ...base, ignored: ["issues/plans"] };
   assert.equal(
     accept({ ...ignoredAncestor, directory: true, path: "issues" }).effect,
