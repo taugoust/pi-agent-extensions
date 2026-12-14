@@ -6,6 +6,7 @@
  * invoke pi-auto, pi-supervised, agentsh wrap, or create nested AgentSH sessions.
  */
 
+import { setStatusIfChanged } from "../shared/status-line.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -3191,12 +3192,13 @@ export default function (pi: ExtensionAPI) {
       const running = (await backgroundManager.list(stableSessionId(ctx), 1000)).filter(
         isBackgroundSubagentActive,
       ).length;
-      ctx.ui.setStatus(
+      setStatusIfChanged(
+        ctx.ui,
         "background-subagents",
         running ? ctx.ui.theme.fg("accent", `subagents ${running}`) : undefined,
       );
     } catch {
-      ctx.ui.setStatus("background-subagents", ctx.ui.theme.fg("error", "subagents ✗"));
+      setStatusIfChanged(ctx.ui, "background-subagents", ctx.ui.theme.fg("error", "subagents ✗"));
     }
   };
 
@@ -3363,7 +3365,7 @@ export default function (pi: ExtensionAPI) {
         await updateBackgroundStatus(ctx);
     } catch {
       if (generation === sessionGeneration && sessionContext === ctx && ctx.hasUI)
-        ctx.ui.setStatus("background-subagents", ctx.ui.theme.fg("error", "subagents ✗"));
+        setStatusIfChanged(ctx.ui, "background-subagents", ctx.ui.theme.fg("error", "subagents ✗"));
     } finally {
       pollRunning = false;
     }
@@ -4193,7 +4195,7 @@ export default function (pi: ExtensionAPI) {
         sessionContext === ctx &&
         ctx.hasUI
       ) {
-        ctx.ui.setStatus("background-subagents", ctx.ui.theme.fg("error", "subagents ✗"));
+        setStatusIfChanged(ctx.ui, "background-subagents", ctx.ui.theme.fg("error", "subagents ✗"));
       }
     }
   });

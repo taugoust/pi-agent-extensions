@@ -1,4 +1,5 @@
 import { readExtensionDefaults } from "./extension-defaults.js";
+import { setStatusIfChanged } from "./status-line.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import { admitHarnessWake } from "./idle-admission.js";
@@ -802,7 +803,7 @@ function refreshStatus(hub: Hub) {
   if (!ctx?.hasUI) return;
   const text = statusBarText(hub);
   try {
-    ctx.ui.setStatus("quiet-state", text);
+    setStatusIfChanged(ctx.ui, "quiet-state", text);
   } catch {}
 }
 

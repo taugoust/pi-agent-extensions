@@ -1,4 +1,5 @@
 import { Text } from "@earendil-works/pi-tui";
+import { setWidgetIfChanged } from "../shared/status-line.ts";
 import type {
   ContextEvent,
   ExtensionAPI,
@@ -94,14 +95,15 @@ export default function progressWidgetExtension(
   const publish = (ctx: ExtensionContext): void => {
     if (!ownsSession(ctx) || !ctx.hasUI) return;
     if (!settings.enabled || steps.length === 0 || widgetHidden) {
-      ctx.ui.setWidget(WIDGET_KEY, undefined);
+      setWidgetIfChanged(ctx.ui, WIDGET_KEY, undefined);
       return;
     }
 
     const snapshot = cloneProgressSteps(steps);
     const widgetSettings = { ...settings };
     if (ctx.mode === "rpc") {
-      ctx.ui.setWidget(
+      setWidgetIfChanged(
+        ctx.ui,
         WIDGET_KEY,
         renderProgressWidget(snapshot, ctx.ui.theme, RPC_WIDGET_WIDTH, {
           settings: widgetSettings,
@@ -110,7 +112,8 @@ export default function progressWidgetExtension(
       );
       return;
     }
-    ctx.ui.setWidget(
+    setWidgetIfChanged(
+      ctx.ui,
       WIDGET_KEY,
       (tui, theme) => ({
         render: (width) =>
@@ -134,13 +137,15 @@ export default function progressWidgetExtension(
 
     const total = steps.length;
     if (ctx.mode === "rpc") {
-      ctx.ui.setWidget(
+      setWidgetIfChanged(
+        ctx.ui,
         WIDGET_KEY,
         renderCompletionSummary(total, ctx.ui.theme, RPC_WIDGET_WIDTH),
         WIDGET_OPTIONS,
       );
     } else {
-      ctx.ui.setWidget(
+      setWidgetIfChanged(
+        ctx.ui,
         WIDGET_KEY,
         (_tui, theme) => ({
           render: (width) => renderCompletionSummary(total, theme, width),
@@ -163,7 +168,7 @@ export default function progressWidgetExtension(
       }
       completionTimer = undefined;
       widgetHidden = true;
-      ctx.ui.setWidget(WIDGET_KEY, undefined);
+      setWidgetIfChanged(ctx.ui, WIDGET_KEY, undefined);
     }, COMPLETION_SUMMARY_MS);
   };
 
@@ -434,9 +439,9 @@ export default function progressWidgetExtension(
       const ownerSession = ctx.sessionManager;
       activeWidgetOwner = {
         sessionManager: ownerSession,
-        clear: () => ctx.ui.setWidget(WIDGET_KEY, undefined),
+        clear: () => setWidgetIfChanged(ctx.ui, WIDGET_KEY, undefined),
       };
-      ctx.ui.setWidget(WIDGET_KEY, undefined);
+      setWidgetIfChanged(ctx.ui, WIDGET_KEY, undefined);
     }
     widgetHidden = false;
     settings = cloneDefaultSettings();
