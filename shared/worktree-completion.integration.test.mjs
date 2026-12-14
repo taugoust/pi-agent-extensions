@@ -50,7 +50,8 @@ const {
   requestMergedPrCleanup,
 } = await import("./worktree-completion.ts");
 const { registerWorktreeCommand, removeFlow } = await import("../workflows/worktree/command.ts");
-const { listWorktrees, removeWorktree } = await import("../workflows/worktree/git.ts");
+const { listWorktrees, removeWorktree, worktreeInventory } =
+  await import("../workflows/worktree/git.ts");
 // Restrict process inventory to processes created by these fixtures. No live session is
 // inspected/deleted.
 const fixturePids = new Set([String(process.pid)]),
@@ -682,6 +683,22 @@ test("blocking path diagnostics are bounded and deterministic", () =>
     assert.equal(second, first);
     assert.ok(first.length < 2000);
   }));
+for (const [kind, relative] of [
+  ["direct file", "ignored/file"],
+  ["nested file", "ignored/nested/file"],
+])
+  test(`ignored directory with a ${kind} blocks cleanup`, () =>
+    fixture(async (f) => {
+      await mark(f.host, task, "Reviewed");
+      await fs.mkdir(join(f.path, relative.slice(0, relative.lastIndexOf("/"))), {
+        recursive: true,
+      });
+      await fs.writeFile(join(f.path, relative), "user data");
+      const result = await cleanup(f.host, task);
+      assert.ok(result.blockedReason);
+      assert.equal(await fs.readFile(join(f.path, relative), "utf8"), "user data");
+      assert.ok(await fs.stat(f.path));
+    }));
 test("ignored file blocks cleanup and is preserved", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
@@ -710,6 +727,30 @@ test("ignored symlink blocks cleanup and is preserved", () =>
     assert.equal(await fs.readFile(target, "utf8"), "user data");
     assert.ok(await fs.stat(f.path));
   }));
+for (const [kind, path] of [
+  ["quote", 'quoted " name'],
+  ["newline", "line\nbreak"],
+  ["tab", "tab\tseparated"],
+])
+  test(`status diagnostics preserve a literal ${kind} path`, () =>
+    fixture(async (f) => {
+      await mark(f.host, task, "Reviewed");
+      await fs.writeFile(join(f.path, path), "valuable");
+      const inventory = await worktreeInventory(
+        {
+          exec: async (_command, args, options) => ({
+            stdout: await git(args, options.cwd),
+            stderr: "",
+            code: 0,
+          }),
+        },
+        f.path,
+      );
+      assert.ok(inventory.includes(`?? ${path}`));
+      const reason = (await cleanup(f.host, task)).blockedReason;
+      assert.ok(reason.includes(JSON.stringify(path)));
+      assert.ok(await fs.stat(f.path));
+    }));
 test("status diagnostics preserve arrow and Unicode paths", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
