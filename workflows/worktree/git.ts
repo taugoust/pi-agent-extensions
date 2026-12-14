@@ -306,6 +306,25 @@ export async function removeWorktree(
   await runGit(pi, args, cwd, signal, GIT_MUTATION_TIMEOUT_MS);
 }
 
+export function parsePorcelainStatus(output: string): string[] {
+  const fields = output.split("\0");
+  const entries: string[] = [];
+  for (let index = 0; index < fields.length; index++) {
+    const field = fields[index];
+    if (!field) continue;
+    if (field.length < 4 || field[2] !== " ")
+      throw new GitWorktreeError("Git status returned invalid porcelain data.");
+    const status = field.slice(0, 2);
+    entries.push(`${status} ${field.slice(3)}`);
+    if (status.includes("R") || status.includes("C")) {
+      const source = fields[++index];
+      if (!source) throw new GitWorktreeError("Git status returned an incomplete rename.");
+      entries.push(`${status} ${source}`);
+    }
+  }
+  return entries;
+}
+
 export async function worktreeInventory(
   pi: Pick<ExtensionAPI, "exec">,
   path: string,
@@ -314,6 +333,7 @@ export async function worktreeInventory(
   const statusArgs = [
     "status",
     "--porcelain=v1",
+    "-z",
     "--untracked-files=all",
     "--ignored=matching",
     "--ignore-submodules=none",
@@ -332,16 +352,17 @@ export async function worktreeInventory(
       "foreach",
       "--recursive",
       "--quiet",
-      "git status --porcelain=v1 --untracked-files=all --ignored=matching --ignore-submodules=none",
+      "git status --porcelain=v1 -z --untracked-files=all --ignored=matching " +
+        "--ignore-submodules=none",
     ],
     path,
     signal,
   );
   return [
-    ...nonEmptyLines(status.stdout),
+    ...parsePorcelainStatus(status.stdout),
     ...indexInventory,
     ...initializedSubmodules,
-    ...nonEmptyLines(submodules.stdout),
+    ...parsePorcelainStatus(submodules.stdout),
   ];
 }
 
