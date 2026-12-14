@@ -62,6 +62,16 @@ programs.pi = {
 };
 ```
 
+## Claude bridge package
+
+Use `inputs.pi-agent-extensions.packages.${pkgs.stdenv.hostPlatform.system}.pi-claude-bridge` for
+the Claude Code provider package. Add it to `programs.pi.packages` as needed. The non-flake
+`pi-claude-bridge` input is pinned in this repository's `flake.lock`. Update it with
+`nix flake update pi-claude-bridge`, then update `npmDepsHash` in `nix/pi-claude-bridge/default.nix`
+if its dependencies changed. The `pi-claude-bridge` flake check builds the package and runs its
+installation checks. Consumer repositories own host settings and credentials, not the bridge source
+pin.
+
 ## Native Pi configuration and ownership
 
 | Option              | Default                                                          | Meaning                                                                                                                  |

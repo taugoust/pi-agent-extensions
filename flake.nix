@@ -24,6 +24,11 @@
       flake = false;
     };
 
+    pi-claude-bridge = {
+      url = "github:elidickinson/pi-claude-bridge";
+      flake = false;
+    };
+
     pi-openai-fast-mode = {
       url = "github:johncmunson/pi-openai-fast-mode/v0.3.0";
       flake = false;
@@ -43,6 +48,7 @@
       llm-agents-nix,
       nixpkgs-pi,
       pi-mcp-adapter,
+      pi-claude-bridge,
       pi-openai-fast-mode,
       treefmt-nix,
       ...
@@ -133,6 +139,9 @@
                 doCheck = false;
                 doInstallCheck = false;
               });
+          pi-claude-bridge = pkgs.callPackage ./nix/pi-claude-bridge {
+            src = pi-claude-bridge;
+          };
           pi-openai-fast-mode = pkgs.callPackage ./nix/pi-openai-fast-mode {
             src = pi-openai-fast-mode;
           };
@@ -230,6 +239,7 @@
             ;
         })
         // {
+          pi-claude-bridge = self.packages.${system}.pi-claude-bridge;
           format = (treefmtFor system).config.build.check self;
           openai-fast-mode = import ./nix/openai-fast-mode-check.nix {
             inherit self pkgs pi-openai-fast-mode;
