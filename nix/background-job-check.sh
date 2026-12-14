@@ -30,6 +30,7 @@ shared_sources=(
   task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
   process-identity.mjs process-identity.d.mts process-identity.test.mjs
   quiet-state.ts idle-admission.ts extension-defaults.ts extension-config-manifest.json
+  notification-limits.ts
   quiet-state.test.ts quiet-state-machine.ts quiet-state-machine.test.ts
   quiet-state-control-machine.ts quiet-state-control-machine.test.ts
   quiet-state-dispatch-machine.ts quiet-state-dispatch-machine.test.ts
