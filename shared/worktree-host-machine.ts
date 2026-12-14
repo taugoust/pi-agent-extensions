@@ -259,9 +259,7 @@ export function step(state: State, event: Event): Result {
     case "artifact": {
       const { path, tracked, ignored } = event;
       if (path === ".git") return accept({ effect: "skip" });
-      if (ignored.includes(path))
-        return accept({ effect: event.directory ? "ignored-container" : "retain" });
-      if (ignored.some((e) => path.startsWith(`${e}/`)))
+      if (ignored.some((e) => path === e || path.startsWith(`${e}/`)))
         return accept({ effect: event.directory ? "ignored-container" : "retain" });
       if (event.directory) {
         const untracked = !tracked.includes(path) && !tracked.some((f) => f.startsWith(`${path}/`));
