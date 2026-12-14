@@ -10,8 +10,6 @@ buildNpmPackage {
   version = (builtins.fromJSON (builtins.readFile (src + "/package.json"))).version;
   inherit src;
 
-  # Pi supplies its own modules. Only retain the locked runtime graph; some
-  # upstream development-only lock entries also lack integrity hashes.
   postPatch = "${python3}/bin/python3 ${./prune-dev-dependencies.py}";
   npmDepsHash = "sha256-MQwWUcztDVSOkoPv5pBM/Oyjjky9uDFVqtYpx/A9L7w=";
   npmFlags = [
