@@ -10,6 +10,7 @@ import {
   readTaskOutcome,
   outcomeSummary,
   normalizeOutcomeReport,
+  MAX_TASK_OUTCOME_BYTES,
 } from "./outcome.js";
 const complete = {
   version: 1,
@@ -127,8 +128,8 @@ try {
   const link = join(root, "link.json");
   symlinkSync(file, link);
   assert.throws(() => readTaskOutcome(link));
-  writeFileSync(file, "x".repeat(16385));
-  assert.throws(() => readTaskOutcome(file), /16 KiB/);
+  writeFileSync(file, "x".repeat(MAX_TASK_OUTCOME_BYTES + 1));
+  assert.throws(() => readTaskOutcome(file), /128 KiB/);
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
@@ -143,9 +144,14 @@ const failing = { ...complete, acceptance: [{ criterion: "test passes", status: 
 assert.throws(() =>
   validateTaskOutcome(normalizeOutcomeReport({ ...failing, remaining: ["fix it"] })),
 );
-// A long summary is shortened instead of refused.
+// Model-sized summaries and artifact lists are accepted across outcome validation.
 const long = normalizeOutcomeReport({ ...complete, summary: "x".repeat(5000) });
-assert.ok(Buffer.byteLength(validateTaskOutcome(long, ["test passes"]).summary) <= 2000);
+assert.equal(validateTaskOutcome(long, ["test passes"]).summary.length, 5000);
+const manyArtifacts = normalizeOutcomeReport({
+  ...complete,
+  artifacts: Array.from({ length: 24 }, (_, i) => `artifact-${i}.log`),
+});
+assert.equal(validateTaskOutcome(manyArtifacts, ["test passes"]).artifacts.length, 24);
 // Plain artifact paths are accepted.
 const plain = normalizeOutcomeReport({ ...complete, artifacts: ["out.txt"] });
 assert.deepEqual(validateTaskOutcome(plain, ["test passes"]).artifacts, [{ path: "out.txt" }]);

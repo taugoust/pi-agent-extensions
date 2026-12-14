@@ -56,6 +56,7 @@ sources=(
   shared/quiet-state-machine.ts
   shared/quiet-state-machine.test.ts
   shared/quiet-state-control-machine.ts
+  shared/notification-limits.ts
   shared/quiet-state-control-machine.test.ts
   shared/quiet-state-dispatch-machine.ts
   shared/quiet-state-dispatch-machine.test.ts

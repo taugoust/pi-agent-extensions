@@ -106,7 +106,10 @@ function alignAcceptance(acceptance: any[], expected: string[]): void {
   if (unresolved.length && unresolved.length === open.length && !numbered)
     unresolved.forEach((entry, position) => claim(entry, open[position]));
 }
-const SUMMARY_LIMIT = 2000;
+export const MAX_TASK_OUTCOME_SUMMARY_BYTES = 12_000;
+export const MAX_TASK_OUTCOME_ARTIFACTS = 64;
+export const MAX_TASK_OUTCOME_BYTES = 128 * 1024;
+const SUMMARY_LIMIT = MAX_TASK_OUTCOME_SUMMARY_BYTES;
 
 /** Shorten text to at most limit bytes, marking the cut with an ellipsis. */
 function clip(text: string, limit: number): string {
@@ -193,12 +196,12 @@ export function validateTaskOutcome(v: any, expected: string[] = []): TaskOutcom
     throw new Error("Invalid task outcome fields");
   if (v.version !== 1 || !["delivered", "partial", "blocked", "checkpointed"].includes(v.state))
     throw new Error("Invalid task outcome state/version");
-  str(v.summary, 2000, "outcome summary");
+  str(v.summary, MAX_TASK_OUTCOME_SUMMARY_BYTES, "outcome summary");
   if (
     !Array.isArray(v.acceptance) ||
     v.acceptance.length > 16 ||
     !Array.isArray(v.artifacts) ||
-    v.artifacts.length > 16 ||
+    v.artifacts.length > MAX_TASK_OUTCOME_ARTIFACTS ||
     !Array.isArray(v.remaining) ||
     v.remaining.length > 16
   )
@@ -252,7 +255,8 @@ export function validateTaskOutcome(v: any, expected: string[] = []): TaskOutcom
     (!v.remaining.length || v.acceptance.some((a: any) => a.status === "failed"))
   )
     throw new Error("Routine continuation requires remaining work and no failed acceptance checks");
-  if (Buffer.byteLength(JSON.stringify(v)) > 16384) throw new Error("Outcome exceeds 16 KiB");
+  if (Buffer.byteLength(JSON.stringify(v)) > MAX_TASK_OUTCOME_BYTES)
+    throw new Error("Outcome exceeds 128 KiB");
   return JSON.parse(JSON.stringify(v));
 }
 export function readTaskOutcome(file: string, expected: string[] = []): TaskOutcome | undefined {
@@ -264,9 +268,9 @@ export function readTaskOutcome(file: string, expected: string[] = []): TaskOutc
     throw e;
   }
   try {
-    const data = Buffer.alloc(16385);
+    const data = Buffer.alloc(MAX_TASK_OUTCOME_BYTES + 1);
     const n = readSync(fd, data, 0, data.length, 0);
-    if (n > 16384) throw new Error("Outcome exceeds 16 KiB");
+    if (n > MAX_TASK_OUTCOME_BYTES) throw new Error("Outcome exceeds 128 KiB");
     return validateTaskOutcome(JSON.parse(data.subarray(0, n).toString("utf8")), expected);
   } finally {
     closeSync(fd);

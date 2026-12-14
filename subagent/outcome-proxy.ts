@@ -1,6 +1,10 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
-import { writeTaskOutcome } from "./outcome.ts";
+import {
+  MAX_TASK_OUTCOME_ARTIFACTS,
+  MAX_TASK_OUTCOME_SUMMARY_BYTES,
+  writeTaskOutcome,
+} from "./outcome.ts";
 const file = process.env.PI_SUBAGENT_OUTCOME_PATH;
 delete process.env.PI_SUBAGENT_OUTCOME_PATH;
 export default function taskOutcomeTool(pi: ExtensionAPI) {
@@ -16,7 +20,7 @@ export default function taskOutcomeTool(pi: ExtensionAPI) {
     parameters: Type.Object({
       version: Type.Literal(1),
       state: Type.String({ pattern: "^(delivered|partial|blocked|checkpointed)$" }),
-      summary: Type.String({ maxLength: 2000 }),
+      summary: Type.String({ maxLength: MAX_TASK_OUTCOME_SUMMARY_BYTES }),
       acceptance: Type.Array(
         Type.Object({
           criterion: Type.String({ maxLength: 500 }),
@@ -30,7 +34,7 @@ export default function taskOutcomeTool(pi: ExtensionAPI) {
           path: Type.String({ maxLength: 4096 }),
           sha256: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
         }),
-        { maxItems: 16 },
+        { maxItems: MAX_TASK_OUTCOME_ARTIFACTS },
       ),
       remaining: Type.Array(Type.String({ maxLength: 500 }), { maxItems: 16 }),
       next_action: Type.Optional(Type.String({ maxLength: 2000 })),

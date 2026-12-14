@@ -22,7 +22,13 @@ import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { processIsAlive, TuiWorkerTmux, WorkerAliasProjection } from "./tui-worker-tmux.ts";
-import { normalizeOutcomeReport, validateTaskOutcome } from "./outcome.ts";
+import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
+import {
+  MAX_TASK_OUTCOME_ARTIFACTS,
+  MAX_TASK_OUTCOME_SUMMARY_BYTES,
+  normalizeOutcomeReport,
+  validateTaskOutcome,
+} from "./outcome.ts";
 import { ModelInactivityWatch } from "./model-inactivity.ts";
 import type { LocalJobController } from "../shared/background-job.ts";
 
@@ -1177,7 +1183,11 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     parameters: {
       type: "object",
       properties: {
-        message: { type: "string", minLength: 1, maxLength: 1000 },
+        message: {
+          type: "string",
+          minLength: 1,
+          maxLength: MAX_PARENT_NOTIFICATION_BYTES,
+        },
         requires_guidance: { type: "boolean" },
         wake_parent: { type: "boolean" },
       },
@@ -1189,7 +1199,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         !worker ||
         worker.sealed ||
         typeof params.message !== "string" ||
-        Buffer.byteLength(params.message) > 1000
+        Buffer.byteLength(params.message) > MAX_PARENT_NOTIFICATION_BYTES
       )
         throw new Error("Worker notification unavailable or invalid");
       notificationTimes = notificationTimes.filter((time) => time > Date.now() - 60_000);
@@ -1257,7 +1267,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         state: { type: "string", enum: ["delivered", "partial", "blocked", "checkpointed"] },
         summary: {
           type: "string",
-          description: "What you did. Kept to 2000 characters. Put notes and follow-ups here.",
+          maxLength: MAX_TASK_OUTCOME_SUMMARY_BYTES,
+          description: "What you did. Put notes and follow-ups here.",
         },
         acceptance: {
           type: "array",
@@ -1277,7 +1288,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         },
         artifacts: {
           type: "array",
-          maxItems: 16,
+          maxItems: MAX_TASK_OUTCOME_ARTIFACTS,
           items: {
             anyOf: [
               { type: "string", description: "A file path." },

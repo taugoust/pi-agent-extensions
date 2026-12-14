@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
+import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
 
 export default function parentNotifications(pi: ExtensionAPI) {
   pi.registerTool({
@@ -14,9 +15,9 @@ export default function parentNotifications(pi: ExtensionAPI) {
     parameters: Type.Object({
       message: Type.String({
         minLength: 1,
-        maxLength: 1000,
+        maxLength: MAX_PARENT_NOTIFICATION_BYTES,
         description:
-          "Concise finding, implication, and any specific question. Maximum 2000 UTF-8 bytes. Do " +
+          "Concise finding, implication, and any specific question. Maximum 8 KiB. Do " +
           "not paste reports or logs.",
       }),
       requires_guidance: Type.Optional(Type.Boolean()),

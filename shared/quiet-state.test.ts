@@ -276,7 +276,8 @@ const quietNotes = installQuietState(notesFixture.pi, 5);
 await notesFixture.emit("session_start");
 const child = "subagent-child-" + "a".repeat(24);
 const owner = ctx.sessionManager.getSessionId();
-const rpcReceipt = notifyParent(owner, child, "finding", { message: "A concise discovery" });
+const modelSizedMessage = "line one\n" + "🧪é\t\n".repeat(700) + "complete";
+const rpcReceipt = notifyParent(owner, child, "finding", { message: modelSizedMessage });
 assert.deepEqual(
   Object.keys(rpcReceipt.details).sort(),
   ["accepted", "notification_id", "requires_guidance"],
@@ -284,13 +285,20 @@ assert.deepEqual(
 );
 assert.equal(rpcReceipt.details.accepted, true);
 assert.equal(rpcReceipt.details.requires_guidance, false);
+assert.equal(
+  entries.find((e) => e.customType === "harness-child-notification").data.update.message,
+  modelSizedMessage,
+  "quiet-state admission retains the complete model-sized notification",
+);
 entries.find((e) => e.customType === "harness-child-notification").data.update.displayName =
   "Canonical Review";
 assert.equal(notesFixture.messages.length, 0, "routine child finding woke the model");
 await notesFixture.commands.get("harness-state").handler("show", ctx);
 assert.equal(notesFixture.messages.length, 1);
 assert.equal(notesFixture.messages[0].options.triggerTurn, false);
-assert.match(notesFixture.messages[0].message.content, /Canonical Review: A concise discovery/);
+assert.ok(
+  notesFixture.messages[0].message.content.includes(`Canonical Review: ${modelSizedMessage}`),
+);
 assert.doesNotMatch(notesFixture.messages[0].message.content, /subagent-child-/);
 
 // Native children are recorded only as receipts; show lists them too, once each, without a wake.
@@ -299,27 +307,31 @@ quietNotes.enqueue(ctx, {
   kind: "notification",
   id: "native-1",
   child_id: nativeChild,
-  message: "native finding",
+  message: modelSizedMessage,
   requires_guidance: false,
 });
 quietNotes.enqueue(ctx, {
   kind: "notification",
   id: "native-1",
   child_id: nativeChild,
-  message: "native finding",
+  message: modelSizedMessage,
   requires_guidance: false,
 });
 await pause(40);
 assert.equal(notesFixture.messages.length, 1, "native routine finding woke the model");
+assert.equal(
+  entries.find(
+    (entry) =>
+      entry.customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE && entry.data.update.id === "native-1",
+  )?.data.update.message,
+  modelSizedMessage,
+  "native quiet-state enqueue retains the complete model-sized notification",
+);
 await notesFixture.commands.get("harness-state").handler("show", ctx);
 const shown = notesFixture.messages.at(-1).message.content;
-assert.match(shown, /Canonical Review: A concise discovery/);
-assert.equal(shown.match(/native finding/g)?.length, 1, "native finding missing or duplicated");
-assert.equal(
-  shown.match(/A concise discovery/g)?.length,
-  1,
-  "RPC finding duplicated by its receipt",
-);
+assert.ok(shown.includes(`Canonical Review: ${modelSizedMessage}`));
+assert.equal(shown.match(/Canonical Review:/g)?.length, 1, "RPC finding duplicated by its receipt");
+assert.doesNotMatch(shown, /native finding/);
 notesFixture.messages.splice(1);
 
 // Dismissal requires an explicit scope and consumes only pending guidance, durably.

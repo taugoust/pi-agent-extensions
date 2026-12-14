@@ -4510,7 +4510,7 @@ export class TuiNativeManager {
                       id: `${g.id}:${c.childId}:${event.sequence}`,
                       child_id: c.childId,
                       displayName: this.canonicalTitle(c),
-                      message: String(data.message ?? "").slice(0, 1000),
+                      message: String(data.message ?? ""),
                       requires_guidance: data.requires_guidance === true,
                       ...(data.wake_parent === true ? { wake_parent: true } : {}),
                       through_sequence: event.sequence,
