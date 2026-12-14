@@ -302,12 +302,18 @@ async function runInheritedChild(name) {
   let authorityStable;
   let oldAuthorityActive;
   if (name === "local-allow") {
-    results.push(
-      await tool(
-        { toolName: "bash", toolCallId: "tool-safe", input: { command: "printf safe" } },
-        ctx,
-      ),
-    );
+    const input = { command: "printf safe" };
+    results.push(await tool({ toolName: "bash", toolCallId: "tool-safe", input }, ctx));
+    // #715: later tool_call handlers may add defaults such as timeout, but the
+    // authorized command must stay fixed.
+    input.timeout = 120;
+    assert(input.timeout === 120, "authorized Bash input rejected a timeout default");
+    let commandChanged = false;
+    try {
+      input.command = "printf changed";
+      commandChanged = input.command !== "printf safe";
+    } catch {}
+    assert(!commandChanged, "authorized Bash command was changed after authorization");
   }
   if (name === "background-allow") {
     results.push(
