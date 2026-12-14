@@ -3,13 +3,15 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, rm, access } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
 const suite = await mkdtemp(join(tmpdir(), "workflows-sdk-")),
   oldDir = process.env.PI_CODING_AGENT_DIR,
+  oldHome = process.env.HOME,
   oldFetch = globalThis.fetch;
+process.env.HOME = suite;
 process.env.PI_CODING_AGENT_DIR = join(suite, "agent");
 let network = 0;
 globalThis.fetch = async () => {
@@ -33,6 +35,8 @@ after(async () => {
   globalThis.fetch = oldFetch;
   if (oldDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = oldDir;
+  if (oldHome === undefined) delete process.env.HOME;
+  else process.env.HOME = oldHome;
   await rm(suite, { recursive: true, force: true });
 });
 const git = (cwd, ...args) =>
@@ -669,6 +673,11 @@ test(
         () => true,
       );
       assert.ok(child.spec.worktreeInfo?.path);
+      assert.equal(
+        child.spec.worktreeInfo.path.startsWith(join(suite, ".worktrees") + sep),
+        true,
+        "SDK fixture worktrees must stay inside the disposable suite directory",
+      );
       await releaseWorktree(f.session.sessionManager.getSessionId(), taskId, childId);
       const snapshot = await until(
         f.snapshot,
