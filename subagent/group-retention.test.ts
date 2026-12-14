@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   existsSync,
+  readdirSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1536,26 +1538,153 @@ test("cancelling a coordinator also stops the workers it launched (#665)", async
   }
 });
 
+test("an automatic reap refusal stops the same manager from retrying", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = group(root, 89, { child: { reaped: false, state: "completed" } });
+    const child = record.children[0];
+    let attempts = 0;
+    manager.owner = record.owner;
+    manager.serial = async (fn: () => Promise<unknown>) => fn();
+    manager.reapsOnItsOwn = () => true;
+    manager.descendantsReaped = () => true;
+    manager.completionDelivered = () => true;
+    manager.reapChild = async () => {
+      attempts++;
+      throw new Error("Worktree reap blocked");
+    };
+    manager.save = () => {};
+    manager.notify = () => true;
+    await manager.reapSettledChild(record.owner, record, child);
+    await manager.reapSettledChild(record.owner, record, child);
+    assert.equal(attempts, 1, "unchanged automatic refusal is not retried");
+    child.attempt++;
+    await manager.reapSettledChild(record.owner, record, child);
+    assert.equal(attempts, 2, "a changed worker state permits another automatic attempt");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a repeated worktree refusal retains one stable artifact", async () => {
+  const { root } = fixture();
+  try {
+    const record = group(root, 90);
+    durableWorker(root, record);
+    const store = new TuiWorkerStore(record.children[0].directory);
+    const refusal = Object.assign(new Error("Worktree reap blocked"), {
+      report: { blocked: [{ path: "/worktree", reason: "dirty" }] },
+    });
+    const first = store.retainWorktreeReapFailure(refusal);
+    const repeated = store.retainWorktreeReapFailure(
+      Object.assign(
+        new Error("Worktree reap blocked\nFull worktree cleanup failure report: /tmp/random.json"),
+        { report: refusal.report },
+      ),
+    );
+    const distinct = store.retainWorktreeReapFailure(
+      Object.assign(new Error("Worktree reap blocked"), {
+        report: { blocked: [{ path: "/worktree", reason: "new changes" }] },
+      }),
+    );
+    assert.equal(repeated, first, "unchanged refusal keeps its evidence path");
+    assert.notEqual(distinct, first, "a distinct refusal keeps separate evidence");
+    assert.equal(
+      readdirSync(record.children[0].directory).filter((name) =>
+        name.startsWith("job-cleanup-refusal-"),
+      ).length,
+      2,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("refusal evidence refuses an existing unsafe artifact path", async () => {
+  const { root } = fixture();
+  try {
+    const record = group(root, 91);
+    durableWorker(root, record);
+    const store = new TuiWorkerStore(record.children[0].directory);
+    const refusal = new Error("Worktree reap blocked");
+    const path = store.retainWorktreeReapFailure(refusal);
+    unlinkSync(path);
+    const target = join(root, "outside.json");
+    writeFileSync(target, "{}", { mode: 0o600 });
+    symlinkSync(target, path);
+    assert.throws(() => store.retainWorktreeReapFailure(refusal));
+    rmSync(path);
+    mkdirSync(path, { mode: 0o700 });
+    assert.throws(() => store.retainWorktreeReapFailure(refusal));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("an unchanged automatic reap refusal wakes the parent once (#659)", async () => {
   const { root, manager } = fixture();
   try {
     const record = group(root, 1, { child: { reaped: false, state: "completed" } });
     const child = record.children[0];
+    manager.owner = record.owner;
     const notices: unknown[] = [];
     manager.notify = (notice: unknown) => {
       notices.push(notice);
       return true;
     };
-    const refusal = new Error("Worktree has an ignored .tmp directory");
+    const refusal = new Error(
+      "Worktree reap blocked\nFull worktree cleanup failure report: /tmp/job-cleanup-a.json",
+    );
     manager.notifyAutomaticReapRefusal(record, child, refusal);
     manager.notifyAutomaticReapRefusal(record, child, refusal);
     manager.notifyAutomaticReapRefusal(record, child, refusal);
     assert.equal(notices.length, 1);
     assert.equal(manager.autoReapRefused(child), true, "refresh stops retrying it");
+    assert.equal(
+      child.autoReapRefusalState,
+      manager.autoReapState(child),
+      "the refusal fence survives manager restart",
+    );
+    const restarted: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    const restoredChild = saved.children[0];
+    assert.equal(restarted.autoReapRefused(restoredChild), true);
     child.attempt = 2;
     assert.equal(manager.autoReapRefused(child), false, "a changed worker is tried again");
     manager.notifyAutomaticReapRefusal(record, child, refusal);
     assert.equal(notices.length, 2);
+
+    const first = notices[0] as any;
+    const restartedNotices: unknown[] = [];
+    const restartedManager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    restartedManager.notify = (notice: unknown) => {
+      restartedNotices.push(notice);
+      return true;
+    };
+    restartedManager.notifyAutomaticReapRefusal(
+      record,
+      { ...child, attempt: 1, autoReapRefusalState: undefined },
+      new Error(
+        "Worktree reap blocked\nFull worktree cleanup failure report: /tmp/job-cleanup-b.json",
+      ),
+    );
+    const afterRestart = restartedNotices[0] as any;
+    assert.equal(afterRestart.id, first.id);
+    assert.equal(
+      afterRestart.message,
+      first.message,
+      "artifact path must not alter notice identity",
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
