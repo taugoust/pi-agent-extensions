@@ -1847,7 +1847,8 @@ class ModalEditor extends CustomEditor {
     const contentWidth = Math.max(1, width - paddingX * 2);
     this.autoWrapWidth = Math.max(1, contentWidth - (paddingX ? 0 : 1));
 
-    const rendered = super.render(width);
+    // Pi 1.9+ may return a cached, read-only array, so edit a copy.
+    const rendered = [...super.render(width)];
 
     // Use one cursor renderer: DECSCUSR supplies the hardware bar/block in
     // every mode. Keeping the software block underneath a hardware block can
