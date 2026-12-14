@@ -255,6 +255,37 @@ test("guarded cleanup ignores nested empty ignored directories", () =>
     assert.equal((await cleanup(f.host, task)).phase, "cleaned");
     await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
   }));
+test("#699 active worktree refusal skips expensive ignored subtree inspection", () =>
+  fixture(async (f) => {
+    await fs.mkdir(join(f.path, "ignored"));
+    await fs.writeFile(join(f.path, ".gitignore"), "ignored/*\n");
+    await git(["add", ".gitignore"], f.path);
+    await git(["commit", "-m", "Ignore large output"], f.path);
+    await Promise.all(
+      Array.from({ length: 20_000 }, (_, index) =>
+        fs.writeFile(join(f.path, "ignored", `payload-${index}`), "preserve\n"),
+      ),
+    );
+    const ignoredStatus = await git(
+      ["status", "--porcelain=v1", "--ignored=matching", "-z"],
+      f.path,
+    );
+    assert.ok(ignoredStatus.includes("!! ignored/payload-0\0"));
+    f.ctx.managedWorktreeActivity = async () => true;
+    const readdir = fs.readdir;
+    let inspectedIgnoredDirectory = false;
+    fs.readdir = async (path, ...args) => {
+      if (String(path) === join(f.path, "ignored")) inspectedIgnoredDirectory = true;
+      return readdir(path, ...args);
+    };
+    try {
+      const inspection = await f.host.inspectForReap(task);
+      assert.equal(inspection.active, true);
+      assert.equal(inspectedIgnoredDirectory, false);
+    } finally {
+      fs.readdir = readdir;
+    }
+  }));
 test("guarded cleanup retains ignored files and symlinks", () =>
   fixture(async (f) => {
     await fs.mkdir(join(f.path, "issues", "plans"), { recursive: true });

@@ -184,15 +184,17 @@ test("a paused Goal coordinator's dirty owned root refuses reap until force audi
     // Once the Goal is paused, automatic reap still refuses the dirty owned root.
     saveGoal(owner, entryId, "paused", group);
     await manager.refresh(owner);
-    assert.notEqual(child.reaped, true);
-    assert.equal(readFileSync(join(worktree, ".dev", "evidence.txt"), "utf8"), "keep me\n");
-    assert.ok(
+    // Automatic worktree cleanup runs in the background (#699). Wait for its refusal notice.
+    await waitUntil("the automatic reap refusal", () =>
       notices.some(
         (notice) =>
           String(notice.message).includes(worktree) &&
           String(notice.message).includes("evidence.txt"),
       ),
     );
+    await waitUntil("the automatic reap to settle", () => manager.reapFlights.size === 0);
+    assert.notEqual(child.reaped, true);
+    assert.equal(readFileSync(join(worktree, ".dev", "evidence.txt"), "utf8"), "keep me\n");
     const listed = await manager.operation({ operation: "list" }, owner);
     assert.ok(
       listed.details.groups.some((item: any) =>

@@ -1705,6 +1705,75 @@ test("headless owned-root reap refuses dirty files and preserves the checkout", 
   });
 });
 
+test("#699 a long headless reap returns after its wait and notifies when done", async () => {
+  await headlessWorktreeFixture("merged", async (fixture) => {
+    fixture.child.spec.cleanupWorktreesOnReap = true;
+    let releaseCleanup!: () => void;
+    let cleanupStarted!: () => void;
+    const started = new Promise<void>((resolve) => (cleanupStarted = resolve));
+    const blocked = new Promise<void>((resolve) => (releaseCleanup = resolve));
+    const notices: any[] = [];
+    let noticeReceived!: () => void;
+    const noticed = new Promise<void>((resolve) => (noticeReceived = resolve));
+    fixture.manager.notify = (notice: any) => {
+      notices.push(notice);
+      noticeReceived();
+      return true;
+    };
+    fixture.manager.manifest = () => fixture.manifest;
+    fixture.manager.sealAndReap = async () => {
+      cleanupStarted();
+      await blocked;
+      fixture.child.reaped = true;
+    };
+    try {
+      fixture.manager.reapWaitMs = 20;
+      const pending = fixture.manager.operation(
+        { operation: "reap", job_id: fixture.group.id, cleanup_worktree: true },
+        identity.ownerSessionId,
+      );
+      await Promise.race([
+        started,
+        pending.then((result: any) => {
+          throw new Error(`Cleanup did not reach its gate. ${JSON.stringify(result)}`);
+        }),
+      ]);
+      // The cleanup stays blocked, yet the reap call returns after its wait.
+      const response = await Promise.race([
+        pending,
+        new Promise((resolve) => setTimeout(() => resolve(undefined), 5_000)),
+      ]);
+      assert.equal(response?.details.reap_running, true);
+      const attempt = fixture.child.attempt;
+      await assert.rejects(
+        fixture.manager.operation(
+          { operation: "resume", task_id: fixture.child.taskId },
+          identity.ownerSessionId,
+        ),
+      );
+      await assert.rejects(
+        fixture.manager.operation(
+          { operation: "prompt", task_id: fixture.child.taskId },
+          identity.ownerSessionId,
+        ),
+      );
+      assert.equal(fixture.child.attempt, attempt);
+      const listed = await fixture.manager.operation(
+        { operation: "list" },
+        identity.ownerSessionId,
+      );
+      assert.equal(listed.details.tasks[0].status, "completed");
+      releaseCleanup();
+      await Promise.allSettled([...fixture.manager.reapFlights.values()]);
+      await noticed;
+      assert.equal(notices.length, 1);
+      assert.equal(notices[0].job_id, fixture.group.id);
+      assert.equal(notices[0].wake_parent, true);
+    } finally {
+      releaseCleanup();
+    }
+  });
+});
 test("headless owned-root reap removes a clean merged checkout and branch", async () => {
   await headlessWorktreeFixture("merged", async (fixture) => {
     await fixture.manager.sealAndReap(fixture.group, fixture.child, fixture.manifest);
