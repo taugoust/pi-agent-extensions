@@ -34,10 +34,11 @@ export class FtsSessionIndex {
     chmodSync(options.indexDir, 0o700);
     this.dbPath = join(options.indexDir, "sessions-fts.db");
     assertIndexFilesSafe(options.indexDir);
-    if (!existsSync(this.dbPath)) {
-      const fd = openSync(this.dbPath, "wx", 0o600);
-      closeSync(fd);
-    } else {
+    try {
+      // Another session may create the file at the same moment.
+      closeSync(openSync(this.dbPath, "wx", 0o600));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       chmodSync(this.dbPath, 0o600);
     }
     chmodExisting(`${this.dbPath}-wal`);
