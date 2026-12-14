@@ -9,6 +9,7 @@ import {
   writeFileSync,
   fsyncSync,
   fstatSync,
+  existsSync,
   renameSync,
   unlinkSync,
   lstatSync,
@@ -709,13 +710,40 @@ export class TuiWorkerStore {
   }
   /** Failed cleanup evidence is not a seal or successful job-cleanup receipt. */
   retainWorktreeReapFailure(error: unknown): string {
-    return this.artifact("job-cleanup", this.readState(false).sequence + 1, {
-      workerEpoch: this.readManifest().workerEpoch,
-      retainedAt: new Date().toISOString(),
-      worktreeCleanupFailed: true,
-      message: error instanceof Error ? error.message : String(error),
-      report: (error as any)?.report,
-    });
+    const message = (error instanceof Error ? error.message : String(error)).replace(
+      /\n?Full worktree cleanup failure report: .+$/,
+      "",
+    );
+    const report = (error as any)?.report;
+    const workerEpoch = this.readManifest().workerEpoch;
+    const identity = createHash("sha256")
+      .update(JSON.stringify({ workerEpoch, message, report }))
+      .digest("hex");
+    const path = this.path(`job-cleanup-refusal-${identity}.json`);
+    if (existsSync(path)) {
+      const existing = readPrivateJson(path) as {
+        workerEpoch?: string;
+        worktreeCleanupFailed?: boolean;
+        message?: string;
+        report?: unknown;
+      };
+      if (
+        existing.workerEpoch !== workerEpoch ||
+        existing.worktreeCleanupFailed !== true ||
+        existing.message !== message ||
+        JSON.stringify(existing.report) !== JSON.stringify(report)
+      )
+        throw new Error("Retained worktree refusal evidence identity mismatch");
+    } else {
+      atomicPrivateJson(path, {
+        workerEpoch,
+        retainedAt: new Date().toISOString(),
+        worktreeCleanupFailed: true,
+        message,
+        report,
+      });
+    }
+    return path;
   }
   artifact(
     kind: "report" | "notification" | "outcome" | "job-cleanup",
