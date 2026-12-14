@@ -33,6 +33,8 @@ import { appendGoalPromptMarker } from "./markers.js";
 import {
   type ActiveGoal,
   clearLegacyPersistedGoal,
+  GOAL_ACCOUNTING_ENTRY_TYPE,
+  latestPersistedGoal,
   type LegacyQueueState,
   type SafetyPauseCause,
   serializeGoalState,
@@ -219,7 +221,32 @@ interface PendingGoalContract {
 }
 
 const MAX_TOKEN_BUDGET = 1_000_000;
-type GoalStateEntry = { type?: string; customType?: string; data?: { goal?: ActiveGoal | null } };
+function goalSemanticSignature(goal: ActiveGoal) {
+  const {
+    tokensUsed: _tokensUsed,
+    timeUsedSeconds: _timeUsedSeconds,
+    baselineTokens: _baselineTokens,
+    activeStartedAt: _activeStartedAt,
+    updatedAt: _updatedAt,
+    ...semantic
+  } = goal;
+  return JSON.stringify(semantic);
+}
+function goalAccountingSignature(goal: ActiveGoal) {
+  return JSON.stringify([
+    goal.tokensUsed,
+    goal.timeUsedSeconds,
+    goal.baselineTokens,
+    goal.activeStartedAt,
+    goal.updatedAt,
+  ]);
+}
+type GoalStateEntry = {
+  [key: string]: unknown;
+  type?: string;
+  customType?: string;
+  data?: { goal?: ActiveGoal | null };
+};
 type GoalStateBranch = { getBranch?: () => GoalStateEntry[] };
 const BUDGET_WRAP_UP_MESSAGE_TYPE = "goal-budget-wrap-up";
 const BUDGET_WRAP_UP_PROMPT = [
@@ -300,6 +327,7 @@ export class GoalRuntime {
   private prContext?: StatusContext;
   private workflowOwner?: WorkflowMutexOwner;
   private workflowSession?: object;
+  private persistedGoal?: ActiveGoal;
   private pendingGoalContract?: PendingGoalContract;
   pendingGoalPromptMarkers = new Map<string, PendingGoalPrompt>();
   claimedGoalPromptMarkers = new Map<string, string>();
@@ -329,8 +357,14 @@ export class GoalRuntime {
   bindWorkflowSession(session: object) {
     this.pendingGoalContract = undefined;
     this.workflowSession = session;
+    this.persistedGoal = latestPersistedGoal((session as GoalStateBranch).getBranch?.() ?? []);
     this.workflowOwner = undefined;
     this.workflowMutex.bindSession(session);
+  }
+
+  resetGoalPersistence(session: object) {
+    if (this.workflowSession !== session) return;
+    this.persistedGoal = latestPersistedGoal((session as GoalStateBranch).getBranch?.() ?? []);
   }
 
   unbindWorkflowSession(session: object) {
@@ -339,6 +373,7 @@ export class GoalRuntime {
     this.workflowMutex.unbindSession(session);
     this.workflowOwner = undefined;
     this.workflowSession = undefined;
+    this.persistedGoal = undefined;
   }
 
   acquireWorkflow(session?: unknown) {
@@ -1495,14 +1530,9 @@ export class GoalRuntime {
     ) {
       this.clearTerminalDetails();
     }
-    // Compare against the immutable persisted record, not activeGoal: accounting
-    // and some lifecycle paths mutate that object in place. SDK message_end usage
-    // and earlier sibling tool checkpoints must not stale a model's task revision.
-    const session = this.workflowSession as GoalStateBranch | undefined;
-    const previous = session
-      ?.getBranch?.()
-      .findLast((entry) => entry.type === "custom" && entry.customType === GOAL_STATE_ENTRY_TYPE)
-      ?.data?.goal;
+    // Compare against the cached immutable record, not activeGoal. The session branch is
+    // scanned only when a session is bound or replaced, never on each persist.
+    const previous = this.persistedGoal;
     Object.assign(
       goal,
       stepGoalLifecycle(undefined, {
@@ -1513,7 +1543,23 @@ export class GoalRuntime {
         now: Date.now(),
       }),
     );
-    this.pi.appendEntry(GOAL_STATE_ENTRY_TYPE, serializeGoalState(goal));
+    const semanticChanged =
+      !previous || goalSemanticSignature(previous) !== goalSemanticSignature(goal);
+    if (semanticChanged) {
+      this.pi.appendEntry(GOAL_STATE_ENTRY_TYPE, serializeGoalState(goal));
+    } else if (goalAccountingSignature(previous) !== goalAccountingSignature(goal)) {
+      this.pi.appendEntry(GOAL_ACCOUNTING_ENTRY_TYPE, {
+        accounting: {
+          id: goal.id,
+          tokensUsed: goal.tokensUsed,
+          timeUsedSeconds: goal.timeUsedSeconds,
+          baselineTokens: goal.baselineTokens,
+          activeStartedAt: goal.activeStartedAt,
+          updatedAt: goal.updatedAt,
+        },
+      });
+    }
+    this.persistedGoal = structuredClone(goal);
     this.activeGoal = goal;
     this.trackPolicySignature(goal);
     this.pi.events.emit("pi:goal-progress", {});
@@ -1524,6 +1570,7 @@ export class GoalRuntime {
 
   clearPersistedGoal(cwd: string, clearedGoal?: ActiveGoal, reason = "goal cleared") {
     this.pi.appendEntry(GOAL_STATE_ENTRY_TYPE, serializeGoalState(undefined));
+    this.persistedGoal = undefined;
     this.pi.events.emit("pi:goal-progress", {});
     if (clearedGoal) {
       this.publishGoalState({

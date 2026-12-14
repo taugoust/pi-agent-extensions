@@ -14,6 +14,7 @@ import {
   type Item,
   type HistoryEntry,
   type MachineState,
+  activityInvalidatesOpenCompletion,
   completionIdentity,
   hasSequence,
 } from "./quiet-state-machine.js";
@@ -511,6 +512,19 @@ function appendReceipt(hub: Hub, item: Item, state: QuietStateReceiptState): boo
   } catch {
     return failed();
   }
+  transition(hub, { type: "receipt-observed", receipt });
+  return true;
+}
+/** Remember a receipt in memory without writing it to the session. */
+function observeReceipt(hub: Hub, item: Item, state: QuietStateReceiptState): true {
+  const receipt: QuietStateReceipt = {
+    v: 1,
+    key: item.key,
+    revision: item.revision,
+    state,
+    at: Date.now(),
+    update: clone(item.data),
+  };
   transition(hub, { type: "receipt-observed", receipt });
   return true;
 }
@@ -1783,7 +1797,8 @@ function recordControlResolution(hub: Hub, data: QuietUpdate, delayMs: number): 
   return persisted;
 }
 /** Activity invalidation must persist even while delivery is disabled, and
- * never move backwards when an older async observation arrives late. */
+ * never move backwards when an older async observation arrives late. Routine
+ * activity stays in memory. It is written only when it makes an open completion stale. */
 function recordWorkerActivity(hub: Hub, data: QuietUpdate, delayMs: number): boolean {
   let item = toItem({
     ...data,
@@ -1794,7 +1809,9 @@ function recordWorkerActivity(hub: Hub, data: QuietUpdate, delayMs: number): boo
   const planned = transition(hub, { type: "activity", item });
   if (planned.decision === "recorded") return true;
   item = planned.effects[0].item;
-  const persisted = appendReceipt(hub, item, "recorded");
+  const persisted = activityInvalidatesOpenCompletion(machineState(hub), item)
+    ? appendReceipt(hub, item, "recorded")
+    : observeReceipt(hub, item, "recorded");
   transition(hub, { type: "activity-written", item, success: persisted });
   revokeConsumedWake(hub);
   schedule(hub, delayMs);

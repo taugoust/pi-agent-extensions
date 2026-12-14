@@ -1205,6 +1205,47 @@ assert.equal(
 );
 await durableReload.emit("session_shutdown", { reason: "exit" });
 
+// Routine activity with no open completion stays in memory instead of growing the session.
+entries = [];
+idle = true;
+pending = false;
+sessionName = `quiet-activity-memory-${process.pid}`;
+const memoryFx = fixture(),
+  memoryQuiet = installQuietState(memoryFx.pi, 5);
+await memoryFx.emit("session_start");
+for (let seq = 1; seq <= 50; seq++)
+  assert.equal(
+    memoryQuiet.enqueue(ctx, {
+      kind: "subagent",
+      id: "memory-activity",
+      job_id: "memory-group",
+      child_id: "worker",
+      activity: true,
+      through_sequence: seq,
+    }),
+    true,
+  );
+assert.equal(
+  entries.filter((e) => e.data?.update?.activity).length,
+  0,
+  "routine activity was written to the session",
+);
+const memoryCompletion = (seq: number) => ({
+  kind: "subagent" as const,
+  id: `memory:${seq}`,
+  job_id: "memory-group",
+  child_id: "worker",
+  completion: true,
+  through_sequence: seq,
+});
+memoryQuiet.enqueue(ctx, memoryCompletion(40));
+await pause(40);
+assert.equal(memoryFx.messages.length, 0, "in-memory activity lost its invalidation");
+memoryQuiet.enqueue(ctx, memoryCompletion(60));
+await pause(40);
+assert.equal(memoryFx.messages.length, 1, "later completion was suppressed");
+await memoryFx.emit("session_shutdown", { reason: "exit" });
+
 // Completions that arrive close together share one wake instead of one each.
 entries = [];
 idle = true;
