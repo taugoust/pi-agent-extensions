@@ -22,14 +22,14 @@ requires 3 fresh human turns, so idle alone cannot cause a retry cost loop. Shut
 session switches cancel timers and in-flight learning without starting or waiting for extraction.
 
 New facts and lessons are pending and are not searchable or recalled until accepted with
-`/memory review`; no model can approve them. A small `Memory: N pending · /memory review` status
-hint counts all pending facts and undeleted lessons, restores on startup, and updates after learning
-and review. While extraction is running, the same hint also shows `learning …`; completion restores
-the pending count or clears the hint. Review offers accept, edit, reject, and forget. Acceptance
-atomically checks the displayed content is still pending and unchanged; otherwise it asks you to
-review again rather than approving an unseen replacement. `/memory search <query>` and
-`/memory forget [query]` operate on approved memory. Accepted memory is injected only into later
-user runs when relevant, with a short verification caveat.
+`/memory review`; no model can approve them. A small `Memory: N pending` status hint counts all
+pending facts and undeleted lessons, restores on startup, and updates after learning and review.
+While extraction is running, the same hint also shows `learning …`; completion restores the pending
+count or clears the hint. Review offers accept, edit, reject, and forget. Acceptance atomically
+checks the displayed content is still pending and unchanged; otherwise it asks you to review again
+rather than approving an unseen replacement. `/memory search <query>` and `/memory forget [query]`
+operate on approved memory. Accepted memory is injected only into later user runs when relevant,
+with a short verification caveat.
 
 The SQLite database is `$XDG_STATE_HOME/pi-memory/memory.db` (or `$HOME/.local/state` when
 `XDG_STATE_HOME` is unset). The database and SQLite sidecars are owner-only, including existing

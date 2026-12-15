@@ -723,6 +723,24 @@ test("learned candidates stay invisible until human review accepts them", async 
   assert.equal(store.getSemantic("pref.editor"), undefined);
 });
 
+test("a successful learning pass posts no notice; the status bar reports the count", async (t) => {
+  const extraction = deferred<any>();
+  const fixture = await runtimeFixture(t, { complete: () => extraction.promise });
+  await fixture.emit("session_start");
+  await confirmInput(fixture, "I prefer helix and checks before publishing.");
+  await fixture.command("learn");
+  await flushTasks();
+  // Only what the finished pass posts matters; starting a manual pass is announced.
+  const noticesBefore = fixture.notifications.length;
+  extraction.resolve(modelResult());
+  await flushTasks();
+  const pending = fixture.stores[0]!.countPending();
+  assert.ok(pending > 0, "the pass added candidates");
+  assert.deepEqual(fixture.notifications.slice(noticesBefore), []);
+  assertPendingHint(fixture, pending);
+  assert.doesNotMatch([...fixture.statuses.values()].join(" "), /\/memory/);
+});
+
 test("human edit overrides a high-confidence fact and requires reapproval", async (t) => {
   const fixture = await runtimeFixture(t);
   await fixture.emit("session_start");

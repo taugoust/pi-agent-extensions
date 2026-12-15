@@ -2,6 +2,7 @@ import { deepStrictEqual } from "node:assert";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -3079,6 +3080,70 @@ async function main() {
 
     await shutdownSession(pi);
     await supervisor.close();
+  });
+
+  // Bun's node:http reports a missing Unix socket as FailedToOpenSocket, not ENOENT
+  // or ECONNREFUSED. That is still a pre-dispatch failure and must reconnect (#243).
+  await check("Bun missing-socket failures reconnect before dispatch", async () => {
+    clearAgentSHEnv();
+    const sessionId = "sess-bun-missing-socket";
+    let execRequests = 0;
+    const supervisor = await withRestartableRestSupervisor(async (request) => {
+      if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId)
+        return {
+          id: sessionId,
+          session_id: sessionId,
+          workspace: "/workspace",
+          worktree: "/workspace",
+        };
+      if (request.method === "GET" && request.url === "/api/v1/approvals") return [];
+      if (
+        request.method === "POST" &&
+        request.url === "/api/v1/sessions/" + sessionId + "/tools/exec_bash"
+      ) {
+        execRequests += 1;
+        return { ok: true, result: { exit_code: 0, stdout: "ran after reconnect", stderr: "" } };
+      }
+      return { statusCode: 404, body: { error: "unexpected supervisor request", request } };
+    });
+    process.env.AGENTSH_SESSION_ID = sessionId;
+    process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+    const pi = createPi();
+    sandbox(pi);
+    const ctx = createContext();
+    await startSession(pi, ctx);
+    const originalRequest = http.request;
+    let bunErrors = 0;
+    http.request = function (...args) {
+      const req = originalRequest.apply(this, args);
+      const emit = req.emit;
+      req.emit = function (event, error, ...rest) {
+        if (event === "error" && (error?.code === "ENOENT" || error?.code === "ECONNREFUSED")) {
+          error.code = "FailedToOpenSocket";
+          bunErrors += 1;
+        }
+        return emit.call(this, event, error, ...rest);
+      };
+      return req;
+    };
+    syncBuiltinESMExports();
+    try {
+      await supervisor.stop();
+      const restart = (async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        await supervisor.start();
+      })();
+      const result = await globalThis.__AGENTSH_PI__.exec("bun-missing-socket");
+      await restart;
+      assert(bunErrors > 0, "the fixture never produced a missing-socket failure");
+      assert(result.stdout === "ran after reconnect", "command failed instead of reconnecting");
+      assert(execRequests === 1, "command was dispatched " + execRequests + " times");
+    } finally {
+      http.request = originalRequest;
+      syncBuiltinESMExports();
+      await shutdownSession(pi);
+      await supervisor.close();
+    }
   });
 
   // The typed direnv API targets the exact REST session, uses the effective
@@ -6256,6 +6321,11 @@ async function main() {
           );
           if (request.method === "POST" && resolve) {
             resolutions.push({ id: resolve[1], ...body });
+            if (resolve[1] === "relay-failure") {
+              response.writeHead(500, { "content-type": "application/json" });
+              response.end(JSON.stringify({ error: "broker unavailable" }));
+              return;
+            }
             approvals = approvals.filter((approval) => approval.id !== resolve[1]);
             response.writeHead(200, { "content-type": "application/json" });
             response.end(JSON.stringify({ resolved: true }));
@@ -6406,7 +6476,41 @@ async function main() {
             unattendedPayloads[0]?.request?.guest_kind === "network",
           "unattended classifier omitted descriptor-bound Draft markers",
         );
+        assert(
+          unattendedCtx.abortCalls === 0 && unattendedCtx.shutdownCalls === 0,
+          "a relayed denial stopped the worker",
+        );
         await shutdownSession(unattendedPi);
+
+        // A denial the broker fails to accept leaves the request blocked; the unattended
+        // worker must stop rather than carry on without its answer.
+        const previousExitCode = process.exitCode;
+        approvals = [makeApproval("relay-failure", unattendedSession)];
+        const failingPi = createPi();
+        const failingCtx = createContext({ hasUI: false, cwd: root });
+        failingCtx.modelRegistry.streamSimple = unattendedCtx.modelRegistry.streamSimple;
+        sandbox(failingPi);
+        await startSession(failingPi, failingCtx);
+        await waitFor(
+          () => failingCtx.shutdownCalls === 1,
+          "unattended worker kept running after its denial could not be relayed",
+        );
+        assert(
+          resolutions.some(
+            (resolution) => resolution.id === "relay-failure" && resolution.approved === false,
+          ),
+          "the denial was never sent to the broker",
+        );
+        assert(failingCtx.abortCalls === 1, "the failed relay did not abort the worker's turn");
+        assert(
+          failingPi.entries.some(
+            (entry) =>
+              entry.customType === "agentsh-unattended-denials-v1" && entry.data.stopped === true,
+          ),
+          "the stop was not persisted",
+        );
+        process.exitCode = previousExitCode;
+        await shutdownSession(failingPi);
       } finally {
         await new Promise((resolve) => server.close(() => resolve()));
         for (const [key, value] of Object.entries(previousEnv)) {
