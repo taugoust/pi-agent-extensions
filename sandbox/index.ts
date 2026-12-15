@@ -422,6 +422,8 @@ type SupervisorState = ApprovalState<ApprovalClient, AbortController> &
     /** Bounded structured child histories used for child-request classifier context. */
     subagentHistories: Map<string, SubagentStreamState>;
     autoRecent: AutoDecisionRecord[];
+    /** Stops a standalone unattended worker after an unrelayed egress denial. */
+    failUnattendedWorker?: (ctx: ExtensionContext, reason: string) => void;
   };
 
 const PROTOCOL_VERSION = 1;
@@ -489,22 +491,23 @@ function supervisorErrorCode(error: unknown) {
 }
 
 // These connect(2) failures prove that no request reached the Unix listener.
+// Bun's node:http reports a missing Unix socket as FailedToOpenSocket.
 // Do not broaden this to message matching: HTTP bodies and post-dispatch errors
 // can contain the same words without being safe to replay.
+const SAFE_CONNECT_CODES = new Set(["ECONNREFUSED", "ENOENT", "FailedToOpenSocket"]);
 function supervisorSocketUnavailable(error: unknown) {
-  const code = supervisorErrorCode(error);
-  return code === "ECONNREFUSED" || code === "ENOENT";
+  return SAFE_CONNECT_CODES.has(supervisorErrorCode(error));
 }
 
 class SafeSupervisorConnectError extends Error {
-  readonly code: "ECONNREFUSED" | "ENOENT";
+  readonly code: string;
   readonly diagnostic: string;
 
   constructor(error: unknown) {
     const cause = asError(error);
     super("AgentSH supervisor is unavailable");
     this.name = "SafeSupervisorConnectError";
-    this.code = supervisorErrorCode(error) as "ECONNREFUSED" | "ENOENT";
+    this.code = supervisorErrorCode(error);
     this.diagnostic = cause.message;
   }
 }
@@ -3867,12 +3870,7 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
           `Draft egress denial could not be relayed. Request remains blocked. ` +
           `${decision.reason} (${asError(resolutionError).message})`;
         notify(ctx, failure, "error");
-        // Existing worker-stop scope is tracked separately in #569.
-        if (audited.standalone && unattendedDenialState) {
-          unattendedDenialState.stopped = true;
-          persistUnattendedDenialState();
-          stopUnattendedWorker(ctx, failure);
-        }
+        if (audited.standalone && ctx) state.failUnattendedWorker?.(ctx, failure);
         break;
       }
     }
@@ -5167,6 +5165,12 @@ export default function sandbox(pi: ExtensionAPI) {
     } catch {
       // The next tool result still sees the in-memory counters; shutdown reports their reason.
     }
+  };
+  state.failUnattendedWorker = (ctx, reason) => {
+    if (!unattendedDenialState) return;
+    unattendedDenialState.stopped = true;
+    persistUnattendedDenialState();
+    stopUnattendedWorker(ctx, reason);
   };
   const transitionDenials = (event: DenialEvent) => {
     const result = denialStep({ ...denialMachine, budget: unattendedDenialState }, event);
