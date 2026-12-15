@@ -152,11 +152,20 @@ try {
       .digest("hex")
       .slice(0, 16)}`,
   );
+  const originalListOwners = BackgroundJobManager.prototype.listReadOnlyOwners;
+  let inventoryScans = 0;
+  BackgroundJobManager.prototype.listReadOnlyOwners = function (...args) {
+    inventoryScans++;
+    return originalListOwners.apply(this, args);
+  };
   const first = await api.list({ sessionId: "owner-0", limit: 50 });
   await assert.rejects(access(join(runtime, "tmux.conf")), /ENOENT/);
   assert.equal(first.items.length, 50);
   assert.ok(first.nextCursor);
   const second = await api.list({ sessionId: "owner-0", limit: 50, cursor: first.nextCursor });
+  // A later page of an unchanged listing does not scan the whole job inventory again (#671).
+  assert.equal(inventoryScans, 1, "the second page rescanned every job");
+  BackgroundJobManager.prototype.listReadOnlyOwners = originalListOwners;
   const all = [...first.items, ...second.items];
   assert.equal(all.length, 60);
   assert.equal(new Set(all.map((item) => item.jobId)).size, 60);
