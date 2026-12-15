@@ -19,7 +19,8 @@ registerHooks({
       return {
         shortCircuit: true,
         url: `data:text/javascript,${encodeURIComponent(
-          "export const getAgentDir=()" + "=>process.env.PI_WORKTREE_FIXTURE_AGENT_DIR;",
+          "export const getAgentDir=()" +
+            "=>process.env.PI_WORKTREE_FIXTURE_AGENT_DIR; export const SessionManager={}",
         )}`,
       };
     if (specifier.endsWith(".js") && specifier.startsWith(".")) {
