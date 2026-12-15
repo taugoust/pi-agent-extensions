@@ -46,81 +46,6 @@ const isIgnorableProcReadError = (error: any) =>
   error.code === "ENOENT" || error.code === "ESRCH" || error.code === "EACCES";
 /** On-demand same-user process evidence; inaccessible cwd/fd reads are skipped. */
 
-/**
- * True when a directory holds nothing but Python bytecode caches: __pycache__ directories with
- * only .pyc or .pyo files, possibly nested in otherwise empty directories.
- */
-async function onlyPythonBytecode(directory: string): Promise<boolean> {
-  const entries = await fs.readdir(directory, { withFileTypes: true });
-  const observations: boolean[] = [];
-  for (const entry of entries) {
-    const event: Extract<HostEvent, { type: "bytecode-entry" }> = {
-      type: "bytecode-entry",
-      parent: directory,
-      file: entry.isFile(),
-      directory: entry.isDirectory(),
-      name: entry.name,
-    };
-    let result = classify(event);
-    if (result.effect === "recurse") {
-      event.nested = await onlyPythonBytecode(join(directory, entry.name));
-      result = classify(event);
-    }
-    observations.push(result.flag!);
-    // Preserve short-circuit filesystem observation.
-    if (!result.flag) break;
-  }
-  return classify({ type: "bytecode-directory", count: entries.length, entries: observations })
-    .flag!;
-}
-
-/** Inspects an ignored subtree through reducer-selected recursion and fail-closed observations. */
-async function inspectIgnoredSubtree(
-  directory: string,
-  prefix: string,
-  ignoredPaths: string[],
-): Promise<boolean> {
-  let entries: import("node:fs").Dirent[];
-  try {
-    const info = await fs.lstat(directory);
-    if (!info.isDirectory() || info.isSymbolicLink())
-      throw new Error("path is not a real directory");
-    entries = await fs.readdir(directory, { withFileTypes: true });
-  } catch (error) {
-    return classify({
-      type: "ignored-subtree-directory",
-      path: prefix,
-      ignoredPaths,
-      entries: [],
-      error: String(error),
-    }).flag!;
-  }
-  const children: boolean[] = [];
-  for (const entry of entries) {
-    const observation = classify({
-      type: "ignored-subtree-entry",
-      directory: entry.isDirectory(),
-      file: entry.isFile(),
-      symlink: entry.isSymbolicLink(),
-    });
-    children.push(
-      observation.effect === "recurse"
-        ? await inspectIgnoredSubtree(
-            join(directory, entry.name),
-            `${prefix}/${entry.name}`,
-            ignoredPaths,
-          )
-        : observation.flag!,
-    );
-  }
-  return classify({
-    type: "ignored-subtree-directory",
-    path: prefix,
-    ignoredPaths,
-    entries: children,
-  }).flag!;
-}
-
 export async function worktreeHasActiveUsers(
   path: string,
   excludeCurrentProcess = false,
@@ -406,36 +331,24 @@ export function ownedWorktreeCompletionHost(
       identityChanged ||= physicalChanged;
       const inventory = await worktreeInventory({ exec }, r.path, signal);
       const artifacts = decide({ type: "inventory", entries: inventory });
-      const ignoredPaths = artifacts.ignored!;
+      const ignoredPaths = inventory
+        .filter((entry) => entry.startsWith("!! "))
+        .map((entry) => entry.slice(3).replace(/\/$/, ""));
       remainingFiles = artifacts.flag!;
       for (const path of artifacts.remaining!) remainingPaths.add(path);
-      // Git status omits empty untracked directories: preserve those artifacts too.
       const tracked = (await worktreeGit(["ls-files", "-z"], r.path, signal))
         .split("\0")
         .filter(Boolean);
       const inspectDirectory = async (directory: string, prefix = ""): Promise<void> => {
         for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
           const path = prefix + entry.name;
-          const event: Extract<HostEvent, { type: "artifact" }> = {
+          const result = decide({
             type: "artifact",
             path,
             directory: entry.isDirectory(),
             tracked,
             ignored: ignoredPaths,
-          };
-          let result = decide(event);
-          if (result.effect === "ignored-container") {
-            const allowed = await inspectIgnoredSubtree(
-              join(directory, entry.name),
-              path,
-              ignoredPaths,
-            );
-            result = { ...result, effect: allowed ? "skip" : "retain" };
-          }
-          if (result.effect === "bytecode") {
-            event.bytecodeOnly = await onlyPythonBytecode(join(directory, entry.name));
-            result = decide(event);
-          }
+          });
           if (result.effect === "recurse")
             await inspectDirectory(join(directory, entry.name), `${path}/`);
           if (result.effect === "retain") {
@@ -787,14 +700,6 @@ async function inRemoteDefaultBranch(
 
 async function removeIgnoredWorktreeFiles(path: string, signal?: AbortSignal): Promise<void> {
   await worktreeGit(["clean", "-fdX"], path, signal);
-  await removeUntrackedPythonBytecode(path, signal);
-}
-
-/** Delete untracked Python bytecode so it doesn't stop Git from removing the worktree. */
-async function removeUntrackedPythonBytecode(path: string, signal?: AbortSignal): Promise<void> {
-  const paths = (await worktreeGit(["ls-files", "--others", "-z"], path, signal)).split("\0");
-  const untracked = classify({ type: "bytecode-files", paths }).remaining!;
-  for (const file of untracked) await fs.rm(join(path, file), { force: true });
 }
 
 export function ownedWorktreeReapHost(
