@@ -2338,12 +2338,22 @@ test("parent cancels a worker of a coordinator that died", async () => {
     f.groups[1].children[0].state = "running";
     f.groups[1].children[0].report = undefined;
     atomicPrivateJson(join(f.root, "groups", `${f.groups[1].id}.json`), f.groups[1]);
-    await f.manager.operation(
+    f.manager.abortDescendant = async () => {
+      throw Object.assign(new Error("simulated cancel RPC timeout"), { code: "ETIMEDOUT" });
+    };
+    let forceStopCalls = 0;
+    f.manager.tmux.forceStopUnresponsive = async (manifest: any) => {
+      assert.equal(manifest.childId, f.manifests[1].childId);
+      forceStopCalls++;
+      return {};
+    };
+    const cancelled = await f.manager.operation(
       { operation: "cancel", child_id: f.manifests[1].childId },
       "session-0",
     );
-    assert.equal(childServer.state.active, false);
-    assert.equal(childServer.state.parentCancelledIdle, true);
+    assert.equal(cancelled.details.force_stopped, true);
+    assert.equal(forceStopCalls, 1, "stopped owner permits exact-identity force-stop");
+    assert.equal(childServer.state.active, true, "hung child cannot answer cancellation");
     assert.equal(f.manager.groups.get(f.groups[0].id).children[0].state, "lost");
   } finally {
     if (previousGoals === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;

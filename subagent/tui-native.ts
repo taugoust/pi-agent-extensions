@@ -6127,6 +6127,38 @@ export class TuiNativeManager {
       }
     return stopped;
   }
+  /** A stopped Goal can still have a live coordinator process. Force-stop is only safe after
+   * every coordinator attempt for this owner is also proven gone. */
+  private async goneStoppedGoalOwner(owner: string): Promise<boolean> {
+    let found = false;
+    for (const group of this.groups.values())
+      for (const child of group.children) {
+        if (
+          goalEvidenceDecision({
+            type: "ownerCandidate",
+            owner,
+            workerSessionId: child.workerSessionId,
+            assigned: !!child.spec.assignedGoal,
+            reaped: child.reaped === true,
+            kind: "goal",
+          }) !== true
+        )
+          continue;
+        found = true;
+        await this.observe(group, child, true);
+        if (
+          goalEvidenceDecision({
+            type: "stoppedGoalEvidence",
+            goalDone: this.goalDone(group, child),
+            coordinatorStopped: this.stoppedCoordinator(child),
+          }) !== true
+        )
+          return false;
+        const manifest = this.manifest(child);
+        if (!manifest || !(await this.tmux.inspect(manifest)).dead) return false;
+      }
+    return found;
+  }
   /** A coordinator that ended, or idles under a Goal that stopped before it finished, runs no
    * more turns on its own. */
   private stoppedCoordinator(child: Child): boolean {
@@ -8824,11 +8856,39 @@ export class TuiNativeManager {
         try {
           if (!idle) await this.abortDescendant(manifest);
           const stopped = await this.cancelIdleDescendant(manifest, !idle);
-          if (!stopped.ok)
-            throw new Error(stopped.message || "Idle descendant cancellation was not confirmed");
+          if (!stopped.ok) {
+            const error = Object.assign(
+              new Error(stopped.message || "Idle descendant cancellation was not confirmed"),
+              { code: stopped.code },
+            );
+            throw error;
+          }
           if ((stopped.data as any)?.parentCancelledIdle !== true)
             throw new Error("Idle descendant cancellation was not durably recorded");
         } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          const timedOut =
+            (error as NodeJS.ErrnoException)?.code === "ETIMEDOUT" ||
+            /timed? ?out|timeout|did not answer|without receipt/i.test(message);
+          if (stoppedOwner && timedOut && (await this.goneStoppedGoalOwner(descendant.owner))) {
+            try {
+              await this.tmux.forceStopUnresponsive(manifest);
+            } catch (stopError) {
+              throw new Error(
+                `Descendant cancellation failed for owner ${descendant.owner}, ` +
+                  `child ${target.childId}: ${String(stopError)}`,
+                { cause: stopError },
+              );
+            }
+            // The verified pane stop is enough. Do not publish a root-owned cancellation record.
+            return response("Unresponsive descendant stopped after its owner exited.", {
+              operation: op,
+              job_id: descendant.id,
+              child_id: target.childId,
+              descendant: true,
+              force_stopped: true,
+            });
+          }
           throw new Error(
             `Descendant cancellation failed for owner ${descendant.owner}, ` +
               `child ${target.childId}: ${String(error)}`,
