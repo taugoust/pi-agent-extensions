@@ -90,6 +90,8 @@ const runnerPath = pinRuntimePath(
 
 const JOB_PATTERN = "^job-[0-9a-f]{24}$";
 const POLL_MS = 2000;
+// How long a later page may reuse the first page's job listing; ancestry is still rechecked.
+const READONLY_LIST_REUSE_MS = 30_000;
 const EXPIRY_SHUTDOWN_WAIT_MS = 3000;
 const COMMAND_AUTHORITY_KEY = "__paeCommandAuthorityV1";
 
@@ -1123,6 +1125,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
       )
         throw new Error("Read-only jobs service is stale or unavailable");
     };
+    // The last full listing, so cursor pages reuse it instead of rescanning every job (#671).
+    let listSnapshot:
+      | { at: number; fingerprint: string; ancestryFingerprint: string; all: any[] }
+      | undefined;
     readonlyJobs = {
       protocol: HARNESS_READONLY_PROTOCOL,
       sessionId: owner,
@@ -1135,12 +1141,28 @@ export default function backgroundJob(pi: ExtensionAPI) {
           throw new Error("Invalid read-only jobs page");
         const service = await readonlyManager();
         assertReadonlyOwner();
+        let cursorFingerprint: string | undefined;
+        if (input.cursor !== undefined) {
+          if (input.cursor.length > 256) throw new Error("Invalid read-only jobs cursor");
+          cursorFingerprint = JSON.parse(
+            Buffer.from(input.cursor, "base64url").toString("utf8"),
+          ).fingerprint;
+        }
         const ancestry = readJobAncestry(nativeTuiStateRoot(process.env, homedir()), owner);
-        const all = await service.listReadOnlyOwners(ancestry.owners);
+        // A later page of the same recent listing reuses it when ownership is unchanged.
+        const reused =
+          listSnapshot &&
+          cursorFingerprint === listSnapshot.fingerprint &&
+          ancestry.fingerprint === listSnapshot.ancestryFingerprint &&
+          Date.now() - listSnapshot.at < READONLY_LIST_REUSE_MS
+            ? listSnapshot
+            : undefined;
+        const all = reused ? reused.all : await service.listReadOnlyOwners(ancestry.owners);
         assertReadonlyOwner();
         if (
+          !reused &&
           readJobAncestry(nativeTuiStateRoot(process.env, homedir()), owner).fingerprint !==
-          ancestry.fingerprint
+            ancestry.fingerprint
         )
           throw new Error("Read-only job ancestry changed. Retry");
         const fingerprint = createHash("sha256")
@@ -1156,9 +1178,15 @@ export default function backgroundJob(pi: ExtensionAPI) {
             ),
           )
           .digest("hex");
+        if (!reused)
+          listSnapshot = {
+            at: Date.now(),
+            fingerprint,
+            ancestryFingerprint: ancestry.fingerprint,
+            all,
+          };
         let offset = 0;
         if (input.cursor !== undefined) {
-          if (input.cursor.length > 256) throw new Error("Invalid read-only jobs cursor");
           const page = JSON.parse(Buffer.from(input.cursor, "base64url").toString("utf8"));
           if (
             page.fingerprint !== fingerprint ||

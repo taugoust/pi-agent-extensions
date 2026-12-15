@@ -35,17 +35,20 @@ inventing Git operations.
 
 Never change branches, create branches, or integrate changes in a checkout you did not create and
 that the harness did not explicitly return as your owned worktree. The user's current checkout and
-other workers' checkouts are references only. If integration checkout provisioning is unavailable
-for a Git-backed Goal, stop and report the blocker instead of falling back to another checkout.
+other workers' checkouts are references only.
+
+If the Goal has no integration checkout, for example because it started outside a repository, do not
+ask your parent for one. Launch your first worker for that repository with an explicit `worktree`
+object as described below; the checkout returned by that launch is your integration checkout. Stop
+and report a blocker only if that launch cannot return a checkout.
 
 When the Goal's repository is not your current directory, launch implementing workers with `cwd` set
 to that repository and an explicit `worktree` object, for example
 `worktree: { base: "origin/main", branch: "feat/short-description" }`. Choose the actual repository
 and intended base and branch. Use the checkout path returned by the worker launch as the location
-for that repository's work. If you have no Goal checkout, collect other accepted worker changes in
-your returned integration checkout. Continue to respect harness ownership. Do not treat any path or
-branch as yours to clean up, transfer, or publish beyond your assignment. Do not invent a repository
-field for the Goal.
+for that repository's work, and collect other accepted worker changes there. Continue to respect
+harness ownership. Do not treat any path or branch as yours to clean up, transfer, or publish beyond
+your assignment. Do not invent a repository field for the Goal.
 
 Use background notifications and yield when there is no useful immediate work. Yield ends the
 current run, not the conversation or your responsibility for workers. Respond to guidance requests

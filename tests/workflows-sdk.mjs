@@ -152,7 +152,9 @@ async function fixture(mode = "text", existing) {
         }
         if (mode === "wait") {
           response.stopReason = "toolUse";
+          // goal_wait needs a visible reply in the same assistant message.
           response.content = [
+            { type: "text", text: "Waiting for the test to wake this goal." },
             {
               type: "toolCall",
               id: randomUUID(),
@@ -272,6 +274,13 @@ async function fixture(mode = "text", existing) {
       }),
     );
   const dialog = () => until(snapshot, (s) => !!s.dialog, "dialog");
+  // This chat's Goal starts with /goal, as a user would. The Work tab can only pause,
+  // resume, edit or clear it. The command run is not awaited: it lasts the whole Goal turn.
+  const goal = (objective, tokenBudget) => {
+    const run = session.prompt(`/goal --tokens ${tokenBudget} ${objective}`);
+    run.catch(() => {});
+    return run;
+  };
   const answer = async (value) => {
     const s = await dialog();
     return service.handle(
@@ -294,6 +303,7 @@ async function fixture(mode = "text", existing) {
     snapshot,
     request,
     start,
+    goal,
     dialog,
     answer,
     calls,
@@ -797,32 +807,22 @@ test("workflow IDs, dialogs and cancellation are idempotent and stale-safe", asy
     await f.dispose();
   }
 });
-test(
-  "Goal remains off until native confirmation and completes through the actual Pi tool " +
-    "pipeline",
-  async () => {
-    const f = await fixture("complete");
-    try {
-      assert.equal((await f.snapshot()).goal, null);
-      assert.equal(f.calls.length, 0);
-      await f.start("goal.start", {
-        objective: "Produce the deterministic fixture outcome",
-        tokenBudget: 1000,
-      });
-      await f.dialog();
-      assert.equal(f.calls.length, 0);
-      await f.answer(true);
-      const s = await until(f.snapshot, (s) => !!s.lastCompletion?.summary, "goal complete");
-      assert.equal(f.calls.length, 1);
-      assert.equal(s.goal, null);
-      assert.match(s.lastCompletion.summary, /Verified/);
-      assert.equal(network, 0);
-      assert.deepEqual(f.errors, []);
-    } finally {
-      await f.dispose();
-    }
-  },
-);
+test("/goal completes through the actual Pi tool pipeline", async () => {
+  const f = await fixture("complete");
+  try {
+    assert.equal((await f.snapshot()).goal, null);
+    assert.equal(f.calls.length, 0);
+    f.goal("Produce the deterministic fixture outcome", 1000);
+    const s = await until(f.snapshot, (s) => !!s.lastCompletion?.summary, "goal complete");
+    assert.equal(f.calls.length, 1);
+    assert.equal(s.goal, null);
+    assert.match(s.lastCompletion.summary, /Verified/);
+    assert.equal(network, 0);
+    assert.deepEqual(f.errors, []);
+  } finally {
+    await f.dispose();
+  }
+});
 for (const [mode, cause, maxCalls] of [
   ["text", "continuation_limit", 4],
   ["repeat", "no_progress", 3],
@@ -830,11 +830,7 @@ for (const [mode, cause, maxCalls] of [
   test(`Goal ${cause} stops repeated actual SDK turns`, async () => {
     const f = await fixture(mode);
     try {
-      await f.start("goal.start", {
-        objective: "Continue until explicitly verified complete",
-        tokenBudget: 10000,
-      });
-      await f.answer(true);
+      f.goal("Continue until explicitly verified complete", 10000);
       const s = await until(f.snapshot, (s) => s.goal?.status === "paused", "safety pause");
       assert.equal(s.goal.safetyPauseCause, cause);
       const branch = f.session.sessionManager.getBranch();
@@ -884,11 +880,7 @@ test(
     for (const mode of ["text", "complete"]) {
       const budget = await fixture(mode);
       try {
-        await budget.start("goal.start", {
-          objective: "Budget-limited fixture",
-          tokenBudget: 1,
-        });
-        await budget.answer(true);
+        budget.goal("Budget-limited fixture", 1);
         const limited = await until(
           budget.snapshot,
           (s) =>
@@ -906,17 +898,13 @@ test(
     }
     const f = await fixture("hold");
     try {
-      await f.start("goal.start", {
-        objective: "Wait for cancellation",
-        tokenBudget: 1000,
-      });
-      await f.answer(true);
+      f.goal("Wait for cancellation", 1000);
       await until(f.snapshot, (s) => f.calls.length === 1 && !s.busy, "provider started");
       await f.start("worktree.add");
       const refused = await until(f.snapshot, (s) => !s.busy, "active Goal worktree refusal");
       assert.match(refused.notice, /Pause Goal/);
       assert.equal(git(f.cwd, "branch", "--list").trim(), "* main");
-      await f.start("goal.pause");
+      await f.start("goal.pause", chatGoal(await f.snapshot()));
       await until(f.snapshot, (s) => s.goal?.status === "paused" && !s.busy, "paused");
       assert.equal(f.calls[0].options.signal.aborted, true);
       assert.equal(f.calls.length, 1);
@@ -974,11 +962,7 @@ test(
     const first = await fixture("text");
     let resumed;
     try {
-      await first.start("goal.start", {
-        objective: "Persist bounded work",
-        tokenBudget: 10000,
-      });
-      await first.answer(true);
+      first.goal("Persist bounded work", 10000);
       const before = await until(
         first.snapshot,
         (s) => s.goal?.status === "paused",
@@ -1048,20 +1032,24 @@ test(
   "changing the selected model invalidates an outstanding Goal approval without reverting the " +
     "user's selection",
   async () => {
-    const f = await fixture("complete");
+    const f = await fixture("hold");
     try {
-      await f.start("goal.start", {
-        objective: "Stale model approval",
-        tokenBudget: 1000,
-      });
+      f.goal("Stale model approval", 1000);
+      await until(f.snapshot, (s) => s.goal?.status === "active", "goal started");
+      await f.start("goal.pause", chatGoal(await f.snapshot()));
+      await until(f.snapshot, (s) => s.goal?.status === "paused" && !s.busy, "paused");
+      f.release();
+      await f.session.waitForIdle();
+      const callsBefore = f.calls.length;
+      await f.start("goal.resume", chatGoal(await f.snapshot()));
       await f.dialog();
       const replacement = f.runtime.getModel("openai", "gpt-6-astra");
       assert.ok(replacement);
       await f.session.setModel(replacement);
       await f.answer(true);
       const state = await until(f.snapshot, (s) => !s.busy, "stale model rejected");
-      assert.equal(state.goal, null);
-      assert.equal(f.calls.length, 0);
+      assert.equal(state.goal.status, "paused");
+      assert.equal(f.calls.length, callsBefore);
       assert.match(state.notice, /model, thinking, tools or limits changed/);
       assert.equal(f.session.model.id, "gpt-6-astra");
     } finally {
@@ -1074,8 +1062,7 @@ test(
   async () => {
     const f = await fixture("wait");
     try {
-      await f.start("goal.start", { objective: "Wait for explicit wake", tokenBudget: 1000 });
-      await f.answer(true);
+      f.goal("Wait for explicit wake", 1000);
       const waiting = await until(f.snapshot, (s) => !!s.goal?.waiting && !s.busy, "quiet wait");
       await f.session.waitForIdle();
       for (let i = 0; i < 5; i++) await f.snapshot();
@@ -1100,7 +1087,7 @@ test(
         "a newly accepted wait must not authorize automatic continuation",
       );
       f.setMode("complete");
-      await f.start("goal.resume");
+      await f.start("goal.resume", chatGoal(await f.snapshot()));
       await f.dialog();
       assert.equal(f.calls.length, 2);
       await f.answer(true);
@@ -1119,11 +1106,7 @@ test(
 test("A custom external wake clears a Goal wait and runs the active goal", async () => {
   const f = await fixture("wait");
   try {
-    await f.start("goal.start", {
-      objective: "Wait for a custom external wake",
-      tokenBudget: 1000,
-    });
-    await f.answer(true);
+    f.goal("Wait for a custom external wake", 1000);
     const waiting = await until(
       f.snapshot,
       (s) => !!s.goal?.waiting && !s.busy,
