@@ -279,7 +279,7 @@ if (activationChildMode) {
     }
   });
 
-  test("activation takes a lease released between its attempt and the reconciliation check", async () => {
+  test("activation takes a lease released before its reconciliation check", async () => {
     const { root, manager } = fixture();
     const owner = "release-race";
     const release = manager.observerLease(owner, true);
