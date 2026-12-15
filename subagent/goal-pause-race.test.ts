@@ -3,6 +3,9 @@ import { test } from "node:test";
 import { createDelegatedGoalExecutor, type ChildGoalSnapshot } from "./goal-executor.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { DelegatedGoalEntry } from "../workflows/delegated-goals.ts";
 import { openRetainedSession } from "./retained-session.ts";
 
@@ -268,6 +271,24 @@ test("reaped active goal pauses without a session and completes with fresh evide
   });
   assert.equal(state.entries[0].status, "complete");
   assert.equal(state.entries[0].tasks[0].status, "completed");
+});
+
+test("retained inspection does not initialize an empty failed-launch session", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-empty-retained-session-"));
+  const sessionFile = join(directory, "session.jsonl");
+  await writeFile(sessionFile, "", { mode: 0o600 });
+  let opens = 0;
+  try {
+    const manager = await openRetainedSession(sessionFile, "expected-session", () => {
+      opens++;
+      return { getSessionId: () => "new-session" };
+    });
+    assert.equal(manager, null);
+    assert.equal(opens, 0);
+    assert.equal(await readFile(sessionFile, "utf8"), "");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("retained session identity mismatch and other IO errors reject saved Pause", async () => {

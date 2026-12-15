@@ -7,7 +7,8 @@ export async function openRetainedSession<T extends { getSessionId(): string }>(
   check: (sessionFile: string) => Promise<unknown> = stat,
 ): Promise<T | null> {
   try {
-    await check(sessionFile);
+    const info = await check(sessionFile);
+    if (info && typeof info === "object" && "size" in info && info.size === 0) return null;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
