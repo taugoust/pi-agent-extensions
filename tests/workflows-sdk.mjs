@@ -281,7 +281,8 @@ async function fixture(mode = "text", existing) {
     run.catch(() => {});
     return run;
   };
-  const answer = async (value) => {
+  // confirmLoss sends the shown removal preview's fingerprint, as a client does.
+  const answer = async (value, { confirmLoss = false } = {}) => {
     const s = await dialog();
     return service.handle(
       request({
@@ -289,6 +290,7 @@ async function fixture(mode = "text", existing) {
         operationId: s.dialog.operationId,
         dialogId: s.dialog.id,
         value,
+        ...(confirmLoss ? { confirmedLoss: s.worktreeRemovalPreview.lossFingerprint } : {}),
       }),
     );
   };
@@ -352,8 +354,12 @@ test(
       await f.start("worktree.remove");
       let select = await f.dialog();
       await f.answer(select.dialog.options.find((o) => o.includes(target)));
-      let stopped = await until(f.snapshot, (s) => !s.busy, "dirty refusal");
-      assert.match(stopped.notice, /Removal refused/);
+      // Dirty removal shows the files it would lose; declining keeps them.
+      const dirty = await f.dialog();
+      assert.equal(dirty.dialog.kind, "confirm");
+      assert.match(dirty.dialog.message, /untracked\.txt/);
+      await f.answer(false);
+      await until(f.snapshot, (s) => !s.busy, "declined dirty removal");
       await access(join(target, "untracked.txt"));
       await rm(join(target, "untracked.txt"));
       await writeFile(join(target, "ignored.txt"), "approved only explicitly");
@@ -363,15 +369,19 @@ test(
       const removal = await f.dialog();
       assert.match(removal.dialog.message, /ignored.txt/);
       await writeFile(join(target, "ignored-new.txt"), "changed after preview");
-      await f.answer(true);
-      stopped = await until(f.snapshot, (s) => !s.busy, "inventory race refusal");
-      assert.match(stopped.notice, /ignored data changed/);
-      await access(target);
+      await f.answer(true, { confirmLoss: true });
+      // Data that changed after confirmation is shown again instead of being deleted.
+      const repreview = await f.dialog();
+      assert.notEqual(repreview.dialog.id, removal.dialog.id);
+      assert.match(repreview.dialog.message, /ignored-new\.txt/);
+      await f.answer(false);
+      await until(f.snapshot, (s) => !s.busy, "declined re-preview");
+      await access(join(target, "ignored-new.txt"));
       await f.start("worktree.remove");
       select = await f.dialog();
       await f.answer(select.dialog.options.find((o) => o.includes(target)));
       await f.dialog();
-      await f.answer(true);
+      await f.answer(true, { confirmLoss: true });
       await until(
         f.snapshot,
         (s) => !s.busy && !s.worktrees.some((t) => t.path === target),
@@ -492,7 +502,9 @@ test(
       previousState = process.env.PI_TUI_WORKER_STATE_ROOT;
     const previousExecutor = globalThis.__paeDelegatedGoalExecutorV1;
     process.env.PI_CODING_AGENT_DIR = join(f.root, "agent");
-    process.env.PI_TUI_WORKER_STATE_ROOT = join(f.root, "private-state");
+    // Worker control sockets must fit the Unix socket path limit, so keep this root short.
+    const stateRoot = await mkdtemp(join(tmpdir(), "pi-tui-"));
+    process.env.PI_TUI_WORKER_STATE_ROOT = stateRoot;
     const { TuiWorkerStore, atomicPrivateJson } = await jiti.import(
       "../subagent/tui-worker-store.ts",
     );
@@ -653,6 +665,7 @@ test(
       else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
       if (previousState === undefined) delete process.env.PI_TUI_WORKER_STATE_ROOT;
       else process.env.PI_TUI_WORKER_STATE_ROOT = previousState;
+      await rm(stateRoot, { recursive: true, force: true });
       await f.dispose();
     }
   },
@@ -724,14 +737,11 @@ test(
         childId,
         spec: { task: "Fail setup", name: "failed", cwd: f.cwd, worktree: { changes: "exclude" } },
       };
-      let checks = 0;
+      // The launch context changes as soon as Git has created the worktree.
+      const onlyMain = () =>
+        git(f.cwd, "worktree", "list", "--porcelain").split("\n\n").filter(Boolean).length === 1;
       await assert.rejects(
-        provisionWorktrees(
-          [child],
-          f.session.sessionManager.getSessionId(),
-          undefined,
-          () => ++checks < 3,
-        ),
+        provisionWorktrees([child], f.session.sessionManager.getSessionId(), undefined, onlyMain),
         /Worktree launch context changed/,
       );
       const failed = (await ownedWorktrees(f.session.sessionManager.getSessionId())).find(
