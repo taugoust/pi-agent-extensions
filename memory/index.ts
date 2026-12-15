@@ -323,7 +323,7 @@ export default function memoryExtension(
   function updatePendingHint(ctx: any): void {
     if (!ctx?.hasUI) return;
     const count = getStore(ctx)?.countPending() ?? 0;
-    const pending = count > 0 ? `${count} pending · /memory review` : "";
+    const pending = count > 0 ? `${count} pending` : "";
     const activity = learning ? "learning …" : "";
     const hint = [activity, pending].filter(Boolean).join(" · ");
     ctx.ui.setStatus(MEMORY_STATUS_KEY, hint ? `Memory: ${hint}` : undefined);
@@ -378,8 +378,8 @@ export default function memoryExtension(
         if (!isCurrent()) return;
         const consumed = new Set(inputBatch.map((input) => input.id));
         confirmedInputs = confirmedInputs.filter((input) => !consumed.has(input.id));
+        // The status bar's pending count already reports new candidates.
         updatePendingHint(ctx);
-        notify(ctx, `${count} candidate memories added for review.`);
       })
       .catch((error) => {
         if (!isCurrent()) return;
