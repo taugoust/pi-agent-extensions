@@ -279,6 +279,31 @@ if (activationChildMode) {
     }
   });
 
+  test("activation takes a lease released between its attempt and the reconciliation check", async () => {
+    const { root, manager } = fixture();
+    const owner = "release-race";
+    const release = manager.observerLease(owner, true);
+    assert.equal(typeof release, "function");
+    const successor: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      8,
+    );
+    successor.localReconciliationLease = () => {
+      release!();
+      return false;
+    };
+    try {
+      successor.activate(owner);
+      assert.equal(successor.owner, owner);
+    } finally {
+      await successor.shutdown(false);
+      await manager.shutdown(false);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("activation waits briefly for a dead-owner reconciliation lease", async () => {
     const { root, manager } = fixture();
     const owner = "resume-during-reconciliation";
