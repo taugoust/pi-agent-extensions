@@ -62,7 +62,8 @@ async function scaleLongTimeouts(run: () => Promise<void>) {
   ) => {
     if (typeof ms === "number" && ms >= 30_000) {
       delays.push(ms);
-      ms /= 100;
+      // Short enough for the suite, long enough that load can't outrun a real cleanup (#580).
+      ms /= 10;
     }
     return original(callback, ms, ...args);
   };
@@ -1478,7 +1479,6 @@ test("headless reap RPC budget includes configured verification and job cleanup"
     const expectedBudget = 90_000;
     assert.deepEqual(delays, [expectedBudget]);
     assert.equal(cleanupFinished, true);
-    assert.ok(expectedBudget / 100 > 30_000 / 100);
     assert.equal(verificationStarts, manifest.verification.length);
     assert.equal(child.reaped, true);
   } finally {
