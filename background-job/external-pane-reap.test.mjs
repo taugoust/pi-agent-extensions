@@ -4,7 +4,13 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { processStartToken } from "./tmux.js";
-import { inspectPane, PaneAbsentError, PaneGoneError, reapPane } from "./external-pane.js";
+import {
+  inspectPane,
+  PaneAbsentError,
+  PaneGoneError,
+  reapPane,
+  requireSamePane,
+} from "./external-pane.js";
 
 const expectedEnvironment = [
   "FAKE_TMUX_CALL_LOG",
@@ -87,6 +93,11 @@ if (args.includes("list-panes")) {
   process.stdout.write("|||||||||||\\n");
 } else if (mode === "server-only-empty") {
   process.stdout.write(process.env.FAKE_SERVER_PID + "|||||||||||\\n");
+} else if (mode === "dead-empty-pane-pid") {
+  process.stdout.write(
+    process.env.FAKE_SERVER_PID +
+      "|%1||1|7|created|/tmp|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|owner||$1|@1\\n",
+  );
 } else if (
   [
     "no-server",
@@ -166,6 +177,13 @@ try {
   await assert.rejects(reapPane(tmux, identity));
   process.env.FAKE_TMUX_MODE = "malformed-list";
   await assert.rejects(reapPane(tmux, identity));
+  process.env.FAKE_TMUX_MODE = "dead-empty-pane-pid";
+  const deadPane = await inspectPane(tmux, identity.paneId, socket);
+  assert.equal(deadPane.dead, true);
+  assert.equal(deadPane.exitCode, 7);
+  assert.equal(deadPane.identity.paneId, identity.paneId);
+  assert.doesNotThrow(() => requireSamePane(identity, deadPane));
+  process.env.FAKE_TMUX_MODE = "no-sessions";
   for (const mode of ["no-sessions", "no-sessions-upper"]) {
     process.env.FAKE_TMUX_MODE = mode;
     await assert.rejects(inspectPane(tmux, identity.paneId, socket), assertLegacyGone);

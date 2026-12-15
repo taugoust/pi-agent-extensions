@@ -4559,9 +4559,7 @@ export class TuiNativeManager {
             ? report.error.slice(0, 2000)
             : report.wakeStopReason === "error" || report.wakeStopReason === "aborted"
               ? `Notification wake ended with ${report.wakeStopReason}`
-              : report.assistant?.stopReason === "toolUse" && state.readyForPrompts === false
-                ? "Worker command authority unavailable"
-                : undefined;
+              : undefined;
         if (verificationFailedForDelivery(c))
           c.error =
             `Runtime verification ${state.verification?.status ?? "unavailable"}. ` +
