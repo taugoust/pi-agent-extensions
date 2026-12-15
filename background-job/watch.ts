@@ -359,7 +359,11 @@ export class WatchManager {
       infrastructure: true,
     });
     await assertOwned?.();
-    await writeFile(join(this.root, "service"), job.metadata.id, { mode: 0o600 });
+    // Replace atomically: a reader must never see the truncated file mid-write.
+    const service = join(this.root, "service");
+    const temporary = `${service}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    await writeFile(temporary, job.metadata.id, { mode: 0o600 });
+    renameSync(temporary, service);
   }
   async list(childId?: string, strict = false): Promise<any[]> {
     let names: string[];
