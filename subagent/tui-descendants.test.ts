@@ -206,6 +206,74 @@ async function runAutoReapTest(f: any, delivered: boolean) {
   ]);
 }
 
+test("dead-owner sweep reaps finished groups but leaves live work alone", async () => {
+  const f = await fixture();
+  try {
+    const manager = f.manager;
+    manager.owner = "root-session";
+    const finished = f.groups.slice(0, 3);
+    for (const [index, group] of finished.entries()) {
+      const child = group.children[0];
+      child.state = index === 0 ? "cancelled" : index === 2 ? "lost" : "completed";
+      child.reaped = false;
+      child.spec.assignedGoal = index === 0 ? { entryId: "cancelled-goal" } : undefined;
+      child.report ??= f.stores[index].report(1, {
+        assistant: { stopReason: "stop", content: `finished-${index}` },
+      });
+      atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
+    }
+    const liveWorkerGroup = {
+      ...f.groups[3],
+      id: `subagent-job-${"5".repeat(24)}`,
+      owner: "dead-owner-with-live-worker",
+      children: [
+        {
+          ...f.groups[3].children[0],
+          childId: `subagent-child-${"5".repeat(24)}`,
+          taskId: `subagent-task-${"5".repeat(24)}`,
+          state: "running",
+          reaped: false,
+        },
+      ],
+    };
+    atomicPrivateJson(join(f.root, "groups", `${liveWorkerGroup.id}.json`), liveWorkerGroup);
+
+    manager.ownerProcessGone = async (owner: string) => (owner === "unrelated" ? false : true);
+    manager.processEvidence = async () => false;
+    manager.descendantGroups = (_owner: string, roots: any[]) =>
+      roots?.[0]?.id === finished[0].id ? finished.slice(1) : [];
+    manager.observe = async () => {};
+    manager.refresh = async () => {};
+    manager.tmux.reap = async (manifest: any) => {
+      f.reaped.push(manifest.childId);
+    };
+    const sweep = manager.reapDeadOwnerGroups.bind(manager);
+    let resolveSweepStarted!: () => void;
+    const sweepStarted = new Promise<void>((resolve) => (resolveSweepStarted = resolve));
+    let sweepFlight: Promise<void> | undefined;
+    manager.reapDeadOwnerGroups = (owner: string) => {
+      sweepFlight = sweep(owner);
+      resolveSweepStarted();
+      return sweepFlight;
+    };
+    manager.activate("root-session");
+    await sweepStarted;
+    await sweepFlight;
+    assert.deepEqual(
+      f.reaped,
+      [...finished].reverse().map((group) => group.children[0].childId),
+    );
+    for (const group of finished) {
+      const saved = readPrivateJson(join(f.root, "groups", `${group.id}.json`)) as any;
+      assert.equal(saved.children[0].reaped, true);
+    }
+    assert.equal(liveWorkerGroup.children[0].reaped, false);
+    assert.equal(f.groups[3].children[0].reaped, false);
+  } finally {
+    await f.close();
+  }
+});
+
 test("automatic reap clears delivered descendants after their owner exits", async () => {
   const f = await fixture();
   try {

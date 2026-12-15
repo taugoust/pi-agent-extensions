@@ -1,10 +1,21 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 export function getAgentDir() {
   if (process.env.PI_CODING_AGENT_DIR) return process.env.PI_CODING_AGENT_DIR;
   if (!process.env.PI_SUBAGENT_TEST_AGENT_DIR)
     throw new Error("Tests must pass an isolated agent directory");
   return process.env.PI_SUBAGENT_TEST_AGENT_DIR;
+}
+export class SessionManager {
+  static open(path, _sessionDir, cwd) {
+    const id = randomUUID();
+    writeFileSync(
+      path,
+      JSON.stringify({ type: "session", id, timestamp: new Date().toISOString(), cwd }) + "\n",
+    );
+    return { getSessionId: () => id };
+  }
 }
 export async function compact() {
   throw new Error("Native compaction is not available in the test double");

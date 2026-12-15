@@ -2352,6 +2352,53 @@ test(
   },
 );
 
+test("native no-report results preserve terminal failure status", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-native-no-report-result-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const failedChild: any = {
+    childId: `subagent-child-${"a".repeat(24)}`,
+    taskId: `subagent-task-${"b".repeat(24)}`,
+    directory: join(root, "workers", "c".repeat(24)),
+    state: "failed",
+    error: "startup failed before report",
+    spec: { task: "failed launch" },
+  };
+  const pendingChild: any = {
+    childId: `subagent-child-${"d".repeat(24)}`,
+    taskId: `subagent-task-${"e".repeat(24)}`,
+    directory: join(root, "workers", "f".repeat(24)),
+    state: "pending",
+    spec: { task: "not launched yet" },
+  };
+  const group: any = {
+    id: `subagent-job-${"1".repeat(24)}`,
+    owner: "parent",
+    children: [failedChild, pendingChild],
+  };
+  manager.owner = "parent";
+  manager.groups.set(group.id, group);
+  try {
+    const failed = await manager.operation(
+      { operation: "result", job_id: group.id, child: 1 },
+      "parent",
+    );
+    assert.equal(failed.details.failed, true);
+    const pending = await manager.operation(
+      { operation: "result", job_id: group.id, child: 2 },
+      "parent",
+    );
+    assert.equal(pending.details.failed, false);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("native resume compacts only measured high context or an explicit request", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-resume-compact-failure-"));
   const manager: any = new TuiNativeManager(

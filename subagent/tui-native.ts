@@ -1912,14 +1912,15 @@ export class TuiNativeManager {
     }, 1000);
     this.timer.unref?.();
     if (this.retentionTimer) clearInterval(this.retentionTimer);
-    this.retentionTimer = setInterval(
-      () => {
-        void this.cleanupExpiredGroups().catch(() => undefined);
-      },
-      6 * 60 * 60 * 1000,
-    );
+    const maintenance = () => {
+      void this.cleanupExpiredGroups()
+        .catch(() => undefined)
+        .then(() => this.reapDeadOwnerGroups(owner))
+        .catch(() => undefined);
+    };
+    this.retentionTimer = setInterval(maintenance, 6 * 60 * 60 * 1000);
     this.retentionTimer.unref?.();
-    void this.cleanupExpiredGroups().catch(() => undefined);
+    maintenance();
     void this.refresh(owner).catch(() => undefined);
   }
   private liveOperatorMode(owner: string): boolean {
@@ -2218,6 +2219,74 @@ export class TuiNativeManager {
         observed,
       }).effect === "held"
     );
+  }
+  private async reapDeadOwnerGroups(owner: string): Promise<void> {
+    if (this.inventoryErrors.length) return;
+    try {
+      this.refreshGroupIndex();
+      const allNames = [...this.groupIndex.keys()].map((id) => `${id}.json`).sort();
+      let cursor: string | undefined;
+      try {
+        const saved = readPrivateJson(join(this.root, ".group-retention-cursor.json")) as any;
+        if (/^subagent-job-[a-f0-9]{24}\.json$/.test(saved.after)) cursor = saved.after;
+      } catch {}
+      const start = cursor ? allNames.findIndex((name) => name > cursor!) : -1;
+      const rotated =
+        start < 0 ? allNames : [...allNames.slice(start), ...allNames.slice(0, start)];
+      const candidates = rotated
+        .slice(0, MAX_RETENTION_SWEEP_GROUPS)
+        .map((name) => name.slice(0, -5));
+      const covered = new Set<string>();
+      let processedGroups = 0;
+      for (const id of candidates) {
+        if (covered.has(id)) continue;
+        let root: Group | undefined;
+        try {
+          root = this.readGroupFromDisk(id);
+        } catch {
+          continue;
+        }
+        if (
+          !root ||
+          root.owner === owner ||
+          (await this.ownerProcessGone(root.owner, [root])) !== true
+        )
+          continue;
+        let descendants: Group[];
+        try {
+          descendants = this.descendantGroups(root.owner, [root]);
+        } catch {
+          continue;
+        }
+        const groups = [root, ...descendants];
+        if (processedGroups + groups.length > MAX_RETENTION_SWEEP_GROUPS) continue;
+        processedGroups += groups.length;
+        groups.forEach((group) => covered.add(group.id));
+        let finished = true;
+        for (const group of groups) {
+          if ((await this.ownerProcessGone(group.owner, groups)) !== true) {
+            finished = false;
+            break;
+          }
+          for (const child of group.children) {
+            if (active(child) && (await this.processEvidence(child)) !== true) {
+              finished = false;
+              break;
+            }
+          }
+          if (!finished) break;
+        }
+        if (finished) {
+          try {
+            await this.reapStoppedDescendants(groups, { automatic: true });
+          } catch {
+            // A refused group must not block other finished owners in this batch.
+          }
+        }
+      }
+    } catch {
+      // A later session activation retries the bounded sweep.
+    }
   }
   /** Resolve the exact worker process that owns a session before any dead-owner takeover. */
   private async ownerProcessGone(
@@ -8941,7 +9010,11 @@ export class TuiNativeManager {
         ) ?? descendant.children[(params.child ?? 1) - 1];
       if (op === "result") {
         if (!c || active(c) || !c.report)
-          return response("Descendant result not ready.", { operation: op, job_id: descendant.id });
+          return response("Descendant result not ready.", {
+            operation: op,
+            job_id: descendant.id,
+            failed: c?.state === "failed" || (!!c && verificationFailedForDelivery(c)),
+          });
         const raw = await this.readRetainedResult(owner, () => readPrivateJson(c.report!));
         const bytes = Buffer.from(reportText(c, raw));
         const offset = params.offset ?? 0,
@@ -9048,13 +9121,18 @@ export class TuiNativeManager {
               operation: op,
               job_id: selected.id,
               unavailable: true,
+              failed: child.state === "failed" || verificationFailedForDelivery(child),
             });
           retainedResult = true;
         } else {
           const snapshot = status.data as any;
           if (snapshot.active) this.notifyActivity(selected, child, snapshot.sequence);
           if (snapshot.active || !snapshot.lastReport)
-            return response("Result not ready. Use wait.", { operation: op, job_id: selected.id });
+            return response("Result not ready. Use wait.", {
+              operation: op,
+              job_id: selected.id,
+              failed: child.state === "failed" || verificationFailedForDelivery(child),
+            });
           // A finished run whose background jobs still run left a checkpoint report.
           checkpoint =
             snapshot.waitingOnJobs === true ||
@@ -10011,6 +10089,7 @@ export class TuiNativeManager {
         return response(c?.error ? `Worker failed: ${c.error}` : "Result not ready. Use wait.", {
           operation: op,
           job_id: g.id,
+          failed: c?.state === "failed" || (!!c && verificationFailedForDelivery(c)),
         });
       const raw = (await this.readRetainedResult(owner, () => readPrivateJson(c.report!))) as any;
       if (retainedResult || c.reaped)

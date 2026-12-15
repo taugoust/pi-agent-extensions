@@ -8,11 +8,11 @@ import {
   type Readiness,
   type Recovery,
 } from "./launch-commit-machine.ts";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { access, readFile, readdir, realpath, writeFile, copyFile, chmod } from "node:fs/promises";
-import { constants } from "node:fs";
+import { closeSync, constants, fsyncSync, openSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
@@ -835,6 +835,19 @@ export class TuiWorkerTmux {
         // Pi preserves permissions when opening an existing --session path; if
         // left absent, its default create mode may be group/world-readable.
         await writeFile(sessionFile, "", { flag: "wx", mode: 0o600 });
+        SessionManager.open(sessionFile, undefined, cwd);
+        const sessionFd = openSync(sessionFile, constants.O_RDONLY | constants.O_NOFOLLOW);
+        try {
+          fsyncSync(sessionFd);
+        } finally {
+          closeSync(sessionFd);
+        }
+        const directoryFd = openSync(dirname(sessionFile), constants.O_RDONLY);
+        try {
+          fsyncSync(directoryFd);
+        } finally {
+          closeSync(directoryFd);
+        }
       }
       protocol.completed("sessionPrepared");
       const manifestPath = store.path("manifest.json");

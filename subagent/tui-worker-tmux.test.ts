@@ -67,6 +67,10 @@ for (const foreground of [false, true]) {
           assert.equal(intent.ownerToken, await processIdentity(process.pid));
           assert.equal(intent.serverEpoch, "1:2");
           assert.equal(intent.socketPath, "/tmp/fake");
+          const sessionHeader = JSON.parse(await readFile(join(root, "session.jsonl"), "utf8"));
+          assert.equal(sessionHeader.type, "session");
+          assert.equal(sessionHeader.cwd, root);
+          assert.ok(sessionHeader.id, "the SDK identity exists before the worker process starts");
           const command = args[args.indexOf(";") - 1];
           assert.equal(intent.launchToken, intent.nonce);
           assert.equal(
