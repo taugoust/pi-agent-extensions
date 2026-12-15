@@ -9012,7 +9012,11 @@ export class TuiNativeManager {
         ) ?? descendant.children[(params.child ?? 1) - 1];
       if (op === "result") {
         if (!c || active(c) || !c.report)
-          return response("Descendant result not ready.", { operation: op, job_id: descendant.id });
+          return response("Descendant result not ready.", {
+            operation: op,
+            job_id: descendant.id,
+            failed: c?.state === "failed" || (!!c && verificationFailedForDelivery(c)),
+          });
         const raw = await this.readRetainedResult(owner, () => readPrivateJson(c.report!));
         const bytes = Buffer.from(reportText(c, raw));
         const offset = params.offset ?? 0,
@@ -9119,13 +9123,18 @@ export class TuiNativeManager {
               operation: op,
               job_id: selected.id,
               unavailable: true,
+              failed: child.state === "failed" || verificationFailedForDelivery(child),
             });
           retainedResult = true;
         } else {
           const snapshot = status.data as any;
           if (snapshot.active) this.notifyActivity(selected, child, snapshot.sequence);
           if (snapshot.active || !snapshot.lastReport)
-            return response("Result not ready. Use wait.", { operation: op, job_id: selected.id });
+            return response("Result not ready. Use wait.", {
+              operation: op,
+              job_id: selected.id,
+              failed: child.state === "failed" || verificationFailedForDelivery(child),
+            });
           // A finished run whose background jobs still run left a checkpoint report.
           checkpoint =
             snapshot.waitingOnJobs === true ||
@@ -10082,6 +10091,7 @@ export class TuiNativeManager {
         return response(c?.error ? `Worker failed: ${c.error}` : "Result not ready. Use wait.", {
           operation: op,
           job_id: g.id,
+          failed: c?.state === "failed" || (!!c && verificationFailedForDelivery(c)),
         });
       const raw = (await this.readRetainedResult(owner, () => readPrivateJson(c.report!))) as any;
       if (retainedResult || c.reaped)
