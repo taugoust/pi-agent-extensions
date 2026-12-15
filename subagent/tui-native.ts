@@ -1840,13 +1840,16 @@ export class TuiNativeManager {
   }
   private acquireSchedulerLease(owner: string): NativeOwnerLock | undefined {
     let lease = this.tryOwnerLease(owner);
-    if (lease || !this.localReconciliationLease(owner)) return lease;
+    if (lease) return lease;
+    // The reconciliation lease may be released between the failed attempt and this check.
+    // Once it is gone, the lock may be free, so try once more before giving up.
+    if (!this.localReconciliationLease(owner)) return this.tryOwnerLease(owner);
     const deadline = Date.now() + 3000;
     while (Date.now() < deadline) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
       lease = this.tryOwnerLease(owner);
       if (lease) return lease;
-      if (!this.localReconciliationLease(owner)) return;
+      if (!this.localReconciliationLease(owner)) return this.tryOwnerLease(owner);
     }
     return;
   }
