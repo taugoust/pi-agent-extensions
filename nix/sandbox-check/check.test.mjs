@@ -6524,6 +6524,49 @@ async function main() {
 
   // Typed AgentSH REST failures render as domain errors without exposing
   // transport framing, internal paths, or raw response bodies.
+  // A JSON null line from a mock supervisor rejects the request instead of throwing
+  // from the socket handler (#595). The client is called directly; no session is opened.
+  await check(
+    "mock supervisor null frames reject the request",
+    async () => {
+      const MockSupervisorClient =
+        importedModule.MockSupervisorClient ?? importedModule.default?.MockSupervisorClient;
+      assert(typeof MockSupervisorClient === "function", "mock client export is missing");
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-null-frame-"));
+      const socketPath = path.join(dir, "mock.sock");
+      const sockets = new Set();
+      const server = net.createServer((socket) => {
+        sockets.add(socket);
+        socket.on("close", () => sockets.delete(socket));
+        socket.on("data", () => socket.write("null\n"));
+      });
+      await new Promise((resolve) => server.listen(socketPath, resolve));
+      const uncaught = [];
+      const onUncaught = (error) => uncaught.push(error);
+      process.on("uncaughtException", onUncaught);
+      try {
+        let rejected;
+        try {
+          await new MockSupervisorClient(socketPath).request("hello", {}, { timeoutMs: 2000 });
+        } catch (error) {
+          rejected = error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        assert(
+          uncaught.length === 0,
+          "null frame escaped as an uncaught exception: " + uncaught.map(String).join("; "),
+        );
+        assert(rejected, "null frame did not reject the request");
+      } finally {
+        process.off("uncaughtException", onUncaught);
+        for (const socket of sockets) socket.destroy();
+        await new Promise((resolve) => server.close(resolve));
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    10000,
+  );
+
   await check("typed AgentSH REST failures", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-domain-errors";

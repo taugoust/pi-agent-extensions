@@ -1375,7 +1375,7 @@ function notify(
   ctx.ui.notify(message, level);
 }
 
-class MockSupervisorClient {
+export class MockSupervisorClient {
   #nextId = 1;
   readonly mode = "mock-ndjson" as const;
   constructor(readonly socketPath: string) {}
@@ -1431,6 +1431,10 @@ class MockSupervisorClient {
             message = JSON.parse(line) as SupervisorMessage;
           } catch (error) {
             done(asError(error));
+            return;
+          }
+          if (!message || typeof message !== "object") {
+            done(new Error("Supervisor sent a frame that is not an object"));
             return;
           }
           if (message.id && message.id !== id) continue;
@@ -1686,6 +1690,10 @@ class MockApprovalWatcher {
           message = JSON.parse(line) as SupervisorMessage;
         } catch (error) {
           this.onError(asError(error));
+          continue;
+        }
+        if (!message || typeof message !== "object") {
+          this.onError(new Error("Supervisor sent a frame that is not an object"));
           continue;
         }
         if (message.id && message.id !== this.#requestId) continue;
