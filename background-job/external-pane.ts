@@ -181,8 +181,13 @@ export async function inspectPane(
     throw new PaneAbsentError("pane", "Tmux pane no longer exists");
   if (fields.length !== 12 || fields[1] !== paneId || !["0", "1"].includes(fields[3]))
     throw new Error(`Malformed tmux pane response: ${JSON.stringify(fields).slice(0, 1000)}`);
-  const serverPid = Number(fields[0]),
-    panePid = Number(fields[2]);
+  const serverPid = Number(fields[0]);
+  const dead = fields[3] === "1";
+  const reportedPanePid = Number(fields[2]);
+  const panePid =
+    dead && (!Number.isSafeInteger(reportedPanePid) || reportedPanePid < 1)
+      ? serverPid
+      : reportedPanePid;
   if (
     !Number.isSafeInteger(serverPid) ||
     serverPid < 1 ||
@@ -195,7 +200,6 @@ export async function inspectPane(
     (await lstat(`/proc/${serverPid}`)).uid !== process.getuid?.()
   )
     throw new Error("Tmux server belongs to another user");
-  const dead = fields[3] === "1";
   const identity: PaneIdentity = {
     socket: canonical,
     sessionId: fields[10],
@@ -228,9 +232,10 @@ export function requireSamePane(expected: PaneIdentity, actual: PaneObservation)
       expected.sessionId !== undefined &&
       expected.sessionId !== got.sessionId) ||
     (expected.windowId !== undefined && expected.windowId !== got.windowId) ||
-    ["socket", "serverPid", "serverToken", "paneId", "panePid", "created"].some(
+    ["socket", "serverPid", "serverToken", "paneId", "created"].some(
       (k) => (expected as any)[k] !== (got as any)[k],
     ) ||
+    (!actual.dead && expected.panePid !== got.panePid) ||
     (!actual.dead && expected.paneToken !== undefined && expected.paneToken !== got.paneToken) ||
     (expected.controlToken !== undefined && expected.controlToken !== got.controlToken)
   ) {

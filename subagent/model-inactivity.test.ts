@@ -92,7 +92,7 @@ test("stale callbacks cannot warn or discard the current timer", () => {
   callbacks[0]();
   assert.equal(warnings, 0);
   watch.end();
-  assert.deepEqual(cleared, [1, 2]);
+  assert.deepEqual(cleared, [1, 2], "ending clears the current timer after stale callbacks run");
   watch.start();
   callbacks[1]();
   assert.equal(warnings, 0);

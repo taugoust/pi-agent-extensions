@@ -2766,7 +2766,7 @@ test("managed Goal completion cancel preserves delivery and refuses job exit wak
   }
 });
 
-test("authority loss is a failed native result, including old tool-only reports", async () => {
+test("temporary prompt admission does not fail tool-only native reports", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-failed-report-"));
   const manager: any = new TuiNativeManager(
     root,
@@ -2841,20 +2841,21 @@ test("authority loss is a failed native result, including old tool-only reports"
   };
   try {
     await server.start();
-    for (const error of [undefined, "Worker command authority unavailable at settlement"]) {
-      server.running(true);
-      server.settled({ assistant, ...(error ? { error } : {}) });
-      await manager.observe(group, child);
-      assert.equal(child.state, "failed");
-      assert.match(child.error, /authority unavailable/i);
-      assert.equal(manager.publicGroup(group).status, "failed");
-      const result = await manager.operation({ operation: "result", job_id: group.id }, "parent");
-      assert.match(
-        result.content[0].text,
-        /authority unavailable/i,
-        "failed worker returned an empty answer",
-      );
-    }
+    server.running(true);
+    server.settled({ assistant });
+    await manager.observe(group, child);
+    assert.notEqual(child.state, "failed", "temporary prompt admission is not a terminal failure");
+    assert.equal(child.error, undefined);
+
+    server.running(true);
+    server.settled({ assistant, error: "Worker command authority unavailable at settlement" });
+    await manager.observe(group, child);
+    assert.equal(child.state, "failed");
+    assert.match(child.error, /authority unavailable/i);
+    assert.equal(manager.publicGroup(group).status, "failed");
+    const result = await manager.operation({ operation: "result", job_id: group.id }, "parent");
+    assert.match(result.content[0].text, /authority unavailable/i);
+
     // A recovered live authority must not erase a retained execution failure.
     available = true;
     await manager.observe(group, child);
