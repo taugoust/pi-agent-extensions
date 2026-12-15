@@ -193,8 +193,9 @@ test("status artifact filtering preserves protected and renamed paths", () => {
     ],
   });
   assert.equal(result.flag, true);
-  assert.deepEqual(result.ignored, ["ignored"]);
   assert.deepEqual(result.remaining, [
+    "__pycache__/x.pyc",
+    "nested/__pycache__/x.pyo",
     "tracked",
     "new -> literal",
     "old",
@@ -203,22 +204,9 @@ test("status artifact filtering preserves protected and renamed paths", () => {
     "?",
     "x.pyc",
   ]);
-  const clean = accept({ type: "inventory", entries: ["!! ignored/", "?? __pycache__/x.pyc"] });
-  assert.equal(clean.flag, false);
-  assert.deepEqual(clean.remaining, []);
-  assert.deepEqual(
-    accept({
-      type: "bytecode-files",
-      paths: [
-        "x.pyc",
-        "__pycache__/x.pyc",
-        "nested/__pycache__/x.pyo",
-        "__pycache__/x.py",
-        "__pycache__/sub/x.pyc",
-      ],
-    }).remaining,
-    ["__pycache__/x.pyc", "nested/__pycache__/x.pyo"],
-  );
+  const ignoredOnly = accept({ type: "inventory", entries: ["!! ignored/"] });
+  assert.equal(ignoredOnly.flag, false);
+  assert.deepEqual(ignoredOnly.remaining, []);
 });
 test("NUL porcelain status preserves literal paths and both rename and copy paths", () => {
   assert.deepEqual(
@@ -242,116 +230,6 @@ test("NUL porcelain status preserves literal paths and both rename and copy path
       "C  copied",
       "C  source name",
     ],
-  );
-});
-test("directory artifacts return only observation and traversal effects", () => {
-  const base: Extract<Event, { type: "artifact" }> = {
-    type: "artifact",
-    path: "untracked",
-    directory: false,
-    tracked: ["tracked", "dir/file"],
-    ignored: ["ignored"],
-  };
-  for (const directory of [true, false])
-    assert.equal(accept({ ...base, directory, path: ".git" }).effect, "skip");
-  for (const path of ["ignored", "ignored/sub"])
-    for (const directory of [true, false])
-      assert.equal(
-        accept({ ...base, directory, path }).effect,
-        directory ? "ignored-container" : "retain",
-      );
-  // Known build output may go with its contents; an ignored file of that name still blocks.
-  const generated = { ...base, ignored: ["target", "pkg/node_modules", "notes"] };
-  for (const path of ["target", "target/debug", "pkg/node_modules"])
-    assert.equal(accept({ ...generated, directory: true, path }).effect, "skip");
-  assert.equal(accept({ ...generated, directory: false, path: "target" }).effect, "retain");
-  assert.equal(
-    accept({ ...generated, directory: true, path: "notes" }).effect,
-    "ignored-container",
-  );
-  const ignoredAncestor = { ...base, ignored: ["issues/plans"] };
-  assert.equal(
-    accept({ ...ignoredAncestor, directory: true, path: "issues" }).effect,
-    "ignored-container",
-  );
-  assert.equal(
-    accept({ ...ignoredAncestor, directory: true, path: "issues", tracked: ["issues/file"] })
-      .effect,
-    "recurse",
-  );
-  assert.equal(accept({ ...base, path: "tracked" }).effect, "skip");
-  assert.equal(accept(base).effect, "retain");
-  assert.equal(accept({ ...base, directory: true, path: "dir" }).effect, "recurse");
-  assert.equal(accept({ ...base, directory: true }).effect, "bytecode");
-  for (const bytecodeOnly of [true, false])
-    assert.equal(
-      accept({ ...base, directory: true, bytecodeOnly }).effect,
-      bytecodeOnly ? "skip" : "retain",
-    );
-});
-test("ignored subtree entries select recursion and retain files or symlinks", () => {
-  assert.equal(
-    accept({ type: "ignored-subtree-entry", directory: true, file: false, symlink: false }).effect,
-    "recurse",
-  );
-  for (const [directory, file, symlink] of [
-    [false, true, false],
-    [false, false, true],
-    [true, false, true],
-    [false, false, false],
-  ] as const) {
-    const result = accept({ type: "ignored-subtree-entry", directory, file, symlink });
-    assert.equal(result.effect, "retain");
-    assert.equal(result.flag, false);
-  }
-});
-test("ignored subtree directory decisions preserve files, unrelated empties and errors", () => {
-  const decide = (path: string, ignoredPaths: string[], entries: boolean[], error?: string) =>
-    step(state, { type: "ignored-subtree-directory", path, ignoredPaths, entries, error });
-  assert.equal(decide("issues/plans", ["issues/plans"], []).effect, "skip");
-  assert.equal(decide("issues/plans/nested", ["issues/plans"], []).effect, "skip");
-  assert.equal(decide("issues/plans", ["issues/plans"], [true]).effect, "skip");
-  assert.equal(decide("issues", ["issues/plans"], [true]).effect, "skip");
-  assert.equal(decide("issues", ["issues/plans"], []).effect, "retain");
-  assert.equal(decide("issues/plans", ["issues/plans"], [false]).effect, "retain");
-  const emptyIgnoredDirectory = decide("issues/plans", ["issues/plans"], []).flag!;
-  const unrelatedEmptySibling = decide("issues/other", ["issues/plans"], []).flag!;
-  assert.equal(emptyIgnoredDirectory, true);
-  assert.equal(unrelatedEmptySibling, false);
-  assert.equal(
-    decide("issues", ["issues/plans"], [emptyIgnoredDirectory, unrelatedEmptySibling]).effect,
-    "retain",
-  );
-  assert.equal(decide("issues", ["issues/plans"], [], "permission denied").ok, false);
-});
-test("bytecode directories require nonempty cache-only descendants", () => {
-  for (const cache of [true, false])
-    for (const file of [true, false])
-      for (const directory of [true, false])
-        for (const name of ["x.pyc", "x.pyo", "x.py", "x.pyc.tmp"])
-          for (const nested of [undefined, true, false]) {
-            const result = accept({
-              type: "bytecode-entry",
-              parent: cache ? "/nested/__pycache__" : "/nested",
-              file,
-              directory,
-              name,
-              nested,
-            });
-            assert.equal(
-              result.flag,
-              cache ? file && /\.py[co]$/.test(name) : directory && nested === true,
-            );
-            assert.equal(
-              result.effect,
-              !cache && directory && nested === undefined ? "recurse" : "skip",
-            );
-          }
-  assert.equal(accept({ type: "bytecode-directory", count: 0, entries: [] }).flag, false);
-  assert.equal(accept({ type: "bytecode-directory", count: 2, entries: [true, true] }).flag, true);
-  assert.equal(
-    accept({ type: "bytecode-directory", count: 2, entries: [true, false] }).flag,
-    false,
   );
 });
 const inspection: Extract<Event, { type: "inspection" }> = {

@@ -241,69 +241,29 @@ test(
       assert.ok(await fs.stat(f.repo));
     }),
 );
-test("guarded cleanup ignores a direct empty ignored directory", () =>
+test("guarded cleanup removes ignored files and directories of arbitrary names", () =>
   fixture(async (f) => {
-    await fs.mkdir(join(f.path, "ignored"));
-    await mark(f.host, task, "Reviewed fixture with an empty ignored directory");
-    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
-    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
-  }));
-test("guarded cleanup ignores nested empty ignored directories", () =>
-  fixture(async (f) => {
-    await fs.mkdir(join(f.path, "ignored", "nested"), { recursive: true });
-    await fs.mkdir(join(f.path, "issues", "plans", "nested"), { recursive: true });
-    await mark(f.host, task, "Reviewed fixture with empty ignored directories");
-    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
-    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
-  }));
-test("#699 active worktree refusal skips expensive ignored subtree inspection", () =>
-  fixture(async (f) => {
-    await fs.mkdir(join(f.path, "ignored"));
-    await fs.writeFile(join(f.path, ".gitignore"), "ignored/*\n");
-    await git(["add", ".gitignore"], f.path);
-    await git(["commit", "-m", "Ignore large output"], f.path);
-    await Promise.all(
-      Array.from({ length: 20_000 }, (_, index) =>
-        fs.writeFile(join(f.path, "ignored", `payload-${index}`), "preserve\n"),
-      ),
+    await fs.appendFile(
+      join(f.row.commonDir, "info", "exclude"),
+      "\n.env\nignored/\nnode_modules/\ncustom-output/\n",
     );
-    const ignoredStatus = await git(
-      ["status", "--porcelain=v1", "--ignored=matching", "-z"],
-      f.path,
-    );
-    assert.ok(ignoredStatus.includes("!! ignored/payload-0\0"));
-    f.ctx.managedWorktreeActivity = async () => true;
-    const readdir = fs.readdir;
-    let inspectedIgnoredDirectory = false;
-    fs.readdir = async (path, ...args) => {
-      if (String(path) === join(f.path, "ignored")) inspectedIgnoredDirectory = true;
-      return readdir(path, ...args);
-    };
-    try {
-      const inspection = await f.host.inspectForReap(task);
-      assert.equal(inspection.active, true);
-      assert.equal(inspectedIgnoredDirectory, false);
-    } finally {
-      fs.readdir = readdir;
-    }
-  }));
-test("guarded cleanup retains ignored files and symlinks", () =>
-  fixture(async (f) => {
-    await fs.mkdir(join(f.path, "issues", "plans"), { recursive: true });
-    await fs.writeFile(join(f.path, "issues", "plans", "keep"), "preserve\n");
+    await fs.writeFile(join(f.path, ".env"), "secret\n");
+    await fs.mkdir(join(f.path, "ignored", "a"), { recursive: true });
+    await fs.writeFile(join(f.path, "ignored", "a", "file"), "ignored\n");
+    await fs.mkdir(join(f.path, "node_modules", "x"), { recursive: true });
+    await fs.writeFile(join(f.path, "node_modules", "x", "package"), "ignored\n");
+    await fs.mkdir(join(f.path, "custom-output", "nested"), { recursive: true });
+    await fs.writeFile(join(f.path, "custom-output", "nested", "artifact"), "ignored\n");
     await mark(f.host, task, "Reviewed fixture with ignored data");
-    const result = await cleanup(f.host, task);
-    assert.ok(result.blockedReason);
-    assert.equal(await fs.readFile(join(f.path, "issues", "plans", "keep"), "utf8"), "preserve\n");
+    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
   }));
-test("guarded cleanup retains a symlink inside an ignored directory", () =>
+test("guarded cleanup removes untracked empty directories", () =>
   fixture(async (f) => {
-    await fs.mkdir(join(f.path, "issues", "plans"), { recursive: true });
-    await fs.symlink("missing-target", join(f.path, "issues", "plans", "link"));
-    await mark(f.host, task, "Reviewed fixture with ignored symlink");
-    const result = await cleanup(f.host, task);
-    assert.ok(result.blockedReason);
-    assert.equal(await fs.readlink(join(f.path, "issues", "plans", "link")), "missing-target");
+    await fs.mkdir(join(f.path, "empty", "nested"), { recursive: true });
+    await mark(f.host, task, "Reviewed fixture with an empty untracked directory");
+    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
   }));
 test("completion works with harness and worker in separate linked checkouts", () =>
   fixture(async (f) => {
@@ -714,50 +674,6 @@ test("blocking path diagnostics are bounded and deterministic", () =>
     assert.equal(second, first);
     assert.ok(first.length < 2000);
   }));
-for (const [kind, relative] of [
-  ["direct file", "ignored/file"],
-  ["nested file", "ignored/nested/file"],
-])
-  test(`ignored directory with a ${kind} blocks cleanup`, () =>
-    fixture(async (f) => {
-      await mark(f.host, task, "Reviewed");
-      await fs.mkdir(join(f.path, relative.slice(0, relative.lastIndexOf("/"))), {
-        recursive: true,
-      });
-      await fs.writeFile(join(f.path, relative), "user data");
-      const result = await cleanup(f.host, task);
-      assert.ok(result.blockedReason);
-      assert.equal(await fs.readFile(join(f.path, relative), "utf8"), "user data");
-      assert.ok(await fs.stat(f.path));
-    }));
-test("ignored file blocks cleanup and is preserved", () =>
-  fixture(async (f) => {
-    await mark(f.host, task, "Reviewed");
-    await fs.writeFile(join(f.path, "ignored"), "user data");
-    const result = await cleanup(f.host, task);
-    assert.match(result.blockedReason, /ignored/);
-    assert.equal(await fs.readFile(join(f.path, "ignored"), "utf8"), "user data");
-    assert.ok(await fs.stat(f.path));
-  }));
-test("empty ignored directory can be removed", () =>
-  fixture(async (f) => {
-    await mark(f.host, task, "Reviewed");
-    await fs.mkdir(join(f.path, "ignored"));
-    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
-    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
-  }));
-test("ignored symlink blocks cleanup and is preserved", () =>
-  fixture(async (f) => {
-    await mark(f.host, task, "Reviewed");
-    const target = join(f.root, "target");
-    await fs.writeFile(target, "user data");
-    await fs.symlink(target, join(f.path, "ignored"));
-    const result = await cleanup(f.host, task);
-    assert.match(result.blockedReason, /ignored/);
-    assert.equal(await fs.readlink(join(f.path, "ignored")), target);
-    assert.equal(await fs.readFile(target, "utf8"), "user data");
-    assert.ok(await fs.stat(f.path));
-  }));
 for (const [kind, path] of [
   ["quote", 'quoted " name'],
   ["newline", "line\nbreak"],
@@ -816,14 +732,15 @@ test("status diagnostics preserve both paths in a copy", () =>
     assert.ok(reason.includes(JSON.stringify(destination)));
     assert.ok(await fs.stat(f.path));
   }));
-test("quoted Unicode bytecode is recognized and removed", () =>
+test("quoted Unicode bytecode remains protected as an untracked file", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
     const directory = "café -> data/__pycache__";
+    const path = join(f.path, directory, "module.pyc");
     await fs.mkdir(join(f.path, directory), { recursive: true });
-    await fs.writeFile(join(f.path, directory, "module.pyc"), "bytecode");
-    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
-    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
+    await fs.writeFile(path, "bytecode");
+    assert.ok((await cleanup(f.host, task)).blockedReason);
+    assert.equal(await fs.readFile(path, "utf8"), "bytecode");
   }));
 test("advance then reset to same OID remains blocked by ref history", () =>
   fixture(async (f) => {
@@ -1084,21 +1001,18 @@ test("initialized submodule remains protected during cleanup", () =>
     assert.match((await cleanup(f.host, task)).blockedReason, /submodule/);
     assert.ok(await fs.stat(join(f.path, "submodule", "nested-file")));
   }));
-test("empty untracked directory blocks and late ignored output is preserved", () =>
+test("late ignored output is removed during guarded cleanup", () =>
   fixture(async (f) => {
+    await fs.appendFile(join(f.row.commonDir, "info", "exclude"), "\nlate-ignored\n");
     await mark(f.host, task, "Reviewed");
-    await fs.mkdir(join(f.path, "empty"));
-    assert.match((await cleanup(f.host, task)).blockedReason, /empty/);
-    await fs.rmdir(join(f.path, "empty"));
     const remove = f.host.removeWorktree;
     f.host.removeWorktree = async (...args) => {
-      await fs.writeFile(join(f.path, "ignored"), "late artifact");
+      await fs.writeFile(join(f.path, "late-ignored"), "late artifact");
       return remove(...args);
     };
     const result = await cleanup(f.host, task);
-    assert.equal(result.phase, "removal-pending");
-    assert.equal(await fs.readFile(join(f.path, "ignored"), "utf8"), "late artifact");
-    assert.ok(await fs.stat(f.path));
+    assert.equal(result.phase, "cleaned");
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
   }));
 test("reaped failed and cancelled attempts do not retain a ready checkout", () =>
   fixture(async (f) => {

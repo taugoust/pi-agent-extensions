@@ -1162,7 +1162,7 @@ test("reap allows nested empty ignored issue-plan directories", async () =>
     assert.ok(report.removed.includes(target.path));
     await assert.rejects(fs.stat(target.path), { code: "ENOENT" });
   }));
-test("reap blocks a file in an ignored issue-plan directory", async () =>
+test("reap removes ignored files and symlinks", async () =>
   fixture(async (root, records) => {
     const target = records[1],
       ignoreRules = join(root, "fixture-ignore-rules"),
@@ -1170,23 +1170,11 @@ test("reap blocks a file in an ignored issue-plan directory", async () =>
     await fs.writeFile(ignoreRules, "issues/plans/\n");
     await git(["config", "core.excludesFile", ignoreRules], target.path);
     await fs.mkdir(join(target.path, "issues", "plans"), { recursive: true });
-    await fs.writeFile(retained, "preserve\n");
-    await assert.rejects(reapOwnedWorktrees(req(records)));
-    assert.equal(await fs.readFile(retained, "utf8"), "preserve\n");
-    assert.ok(await fs.stat(target.path));
-  }));
-test("reap blocks a symlink in an ignored issue-plan directory", async () =>
-  fixture(async (root, records) => {
-    const target = records[1],
-      ignoreRules = join(root, "fixture-ignore-rules"),
-      retained = join(target.path, "issues", "plans", "link");
-    await fs.writeFile(ignoreRules, "issues/plans/\n");
-    await git(["config", "core.excludesFile", ignoreRules], target.path);
-    await fs.mkdir(join(target.path, "issues", "plans"), { recursive: true });
-    await fs.symlink("missing-target", retained);
-    await assert.rejects(reapOwnedWorktrees(req(records)));
-    assert.equal(await fs.readlink(retained), "missing-target");
-    assert.ok(await fs.stat(target.path));
+    await fs.writeFile(retained, "ignored\n");
+    await fs.symlink("missing-target", join(target.path, "issues", "plans", "link"));
+    const report = await reapOwnedWorktrees(req(records));
+    assert.equal(report.removed.length, 3);
+    await assert.rejects(fs.stat(target.path), { code: "ENOENT" });
   }));
 test("empty uninitialized submodule does not block reap", async () =>
   fixture(async (_root, records) => {
@@ -1816,18 +1804,17 @@ test("partial cleanup reports the blocking path for a repaired retry", async () 
         "cleaned",
     );
   }));
-test("ignored-only generated output is removable but untracked work remains protected", async () =>
+test("arbitrary ignored output is removable and untracked work remains protected", async () =>
   fixture(async (_root, records) => {
     const target = records[1];
-    await fs.appendFile(join(target.commonDir, "info", "exclude"), "\ntarget/\n");
-    await fs.mkdir(join(target.path, "target", "debug"), { recursive: true });
-    await fs.writeFile(join(target.path, "target", "debug", "artifact"), "ignored\n");
+    await fs.appendFile(join(target.commonDir, "info", "exclude"), "\ncustom-output/\n");
+    await fs.mkdir(join(target.path, "custom-output", "debug"), { recursive: true });
+    await fs.writeFile(join(target.path, "custom-output", "debug", "artifact"), "ignored\n");
     const status = await git(
       ["status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"],
       target.path,
     );
-    assert.match(status, /!! target\//);
-    assert.ok(await fs.stat(target.path));
+    assert.ok(status.includes("!! custom-output/"));
     const protectedTarget = records[2];
     await fs.writeFile(join(protectedTarget.path, "untracked"), "keep\n");
     await assert.rejects(reapOwnedWorktrees(req(records)));
@@ -1838,22 +1825,17 @@ test("ignored-only generated output is removable but untracked work remains prot
     await assert.rejects(fs.stat(target.path), { code: "ENOENT" });
     await assert.rejects(fs.stat(protectedTarget.path), { code: "ENOENT" });
   }));
-test("python bytecode caches don't block reap, other files in them do", async () =>
+test("untracked Python bytecode remains protected like other untracked files", async () =>
   fixture(async (_root, records) => {
     const target = records[1];
-    const cache = join(target.path, "pkg", "__pycache__");
-    await fs.mkdir(cache, { recursive: true });
-    await fs.writeFile(join(cache, "mod.cpython-313.pyc"), "bytecode");
-    const other = records[2];
-    const odd = join(other.path, "__pycache__");
-    await fs.mkdir(odd, { recursive: true });
-    await fs.writeFile(join(odd, "notes.txt"), "keep\n");
+    const bytecode = join(target.path, "pkg", "__pycache__", "module.pyc");
+    await fs.mkdir(join(target.path, "pkg", "__pycache__"), { recursive: true });
+    await fs.writeFile(bytecode, "bytecode");
     await assert.rejects(reapOwnedWorktrees(req(records)));
-    assert.equal(await fs.readFile(join(odd, "notes.txt"), "utf8"), "keep\n");
-    await fs.rm(odd, { recursive: true });
+    assert.equal(await fs.readFile(bytecode, "utf8"), "bytecode");
+    await fs.rm(bytecode);
     const report = await reapOwnedWorktrees(req(records));
     assert.equal(report.removed.length, 3);
-    await assert.rejects(fs.stat(target.path), { code: "ENOENT" });
   }));
 test(
   "reap reconciles a missing unstarted path and retains its branch " + "after Git deregisters it",
