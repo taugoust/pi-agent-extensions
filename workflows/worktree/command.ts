@@ -812,13 +812,12 @@ async function selectWorktree(
       },
     },
   });
-  await commandFor(ctx).wait("selection", () =>
-    runMenu(ctx, menu, {
-      getState: () => undefined,
-      signal,
-      isCurrent: () => !signal?.aborted,
-    }),
-  );
+  // The bound ctx.ui.select already waits through the command runtime.
+  await runMenu(ctx, menu, {
+    getState: () => undefined,
+    signal,
+    isCurrent: () => !signal?.aborted,
+  });
   return selected;
 }
 
