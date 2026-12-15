@@ -110,23 +110,29 @@ test(
     const pi = createPi();
     subagent(pi as any);
     const ctx = createCtx("completed-start-session");
-    await emit(pi, "session_start", { reason: "startup" }, ctx);
-    const held = await leases();
-    assert.ok(
-      held.some((file) => /\/owner-[0-9a-f]{32}\.lock$/.test(file)),
-      `normal start did not activate the native manager: ${held.join(", ")}`,
-    );
-    assert.ok(
-      held.some((file) => /\/headless-owner-[0-9a-f]{32}\.lock$/.test(file)),
-      `normal start did not activate the headless manager: ${held.join(", ")}`,
-    );
-    assert.equal(globals.__paeLocalSubagentControllerV1?.sessionId, "completed-start-session");
-    await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
-    assert.deepEqual(await leases(), [], "shutdown left an owner lease behind");
-    assertNoSessionGlobals("completed-start-session");
-    await emit(pi, "session_start", { reason: "startup" }, ctx);
-    assert.deepEqual(await leases(), [], "late session_start reactivated a manager");
-    assertNoSessionGlobals("completed-start-session");
+    try {
+      await emit(pi, "session_start", { reason: "startup" }, ctx);
+      const held = await leases();
+      assert.ok(
+        held.some((file) => /\/owner-[0-9a-f]{32}\.lock$/.test(file)),
+        `normal start did not activate the native manager: ${held.join(", ")}`,
+      );
+      assert.ok(
+        held.some((file) => /\/headless-owner-[0-9a-f]{32}\.lock$/.test(file)),
+        `normal start did not activate the headless manager: ${held.join(", ")}`,
+      );
+      assert.equal(globals.__paeLocalSubagentControllerV1?.sessionId, "completed-start-session");
+      await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
+      assert.deepEqual(await leases(), [], "shutdown left an owner lease behind");
+      assertNoSessionGlobals("completed-start-session");
+      await emit(pi, "session_start", { reason: "startup" }, ctx);
+      assert.deepEqual(await leases(), [], "late session_start reactivated a manager");
+      assertNoSessionGlobals("completed-start-session");
+    } finally {
+      // A failed assertion must not leave live managers, leases and timers behind:
+      // they would hang the suite before it reports the failure (#588).
+      await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
+    }
   },
 );
 
@@ -138,10 +144,16 @@ test("shutdown racing an in-flight session_start leaves nothing behind", async (
     const sessionId = `racing-start-session-${turns}`;
     const ctx = createCtx(sessionId);
     const starting = emit(pi, "session_start", { reason: "startup" }, ctx);
-    for (let turn = 0; turn < turns; turn++) await new Promise((resolve) => setImmediate(resolve));
-    await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
-    await starting;
-    assert.deepEqual(await leases(), [], `lease survived shutdown after ${turns} turns`);
-    assertNoSessionGlobals(sessionId);
+    try {
+      for (let turn = 0; turn < turns; turn++)
+        await new Promise((resolve) => setImmediate(resolve));
+      await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
+      await starting;
+      assert.deepEqual(await leases(), [], `lease survived shutdown after ${turns} turns`);
+      assertNoSessionGlobals(sessionId);
+    } finally {
+      await starting.catch(() => {});
+      await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
+    }
   }
 });

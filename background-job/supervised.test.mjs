@@ -2496,7 +2496,8 @@ try {
   let lockedServiceId = shutdownServiceId;
   await waitFor(async () => {
     lockedServiceId = (await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")).trim();
-    return lockedServiceId !== shutdownServiceId;
+    // A complete, different job ID; never a partial read of the file.
+    return /^job-[0-9a-f]{24}$/.test(lockedServiceId) && lockedServiceId !== shutdownServiceId;
   }, "session resume did not start a watch runner for the state-lock test");
   const lockedService = await manager.get(lockedServiceId);
   const privateSocket = join(runtimeRoot, "tmux.sock");
