@@ -64,6 +64,7 @@ async function fixture(t) {
         if (args.includes("kill-pane")) paneKills.push(args.at(-1));
         if (rejectSplitWindows && args.includes("split-window"))
           return { stdout: "", stderr: "no space for a new pane", code: 1 };
+        if (args.includes("display-message")) return { stdout: "$1\n", stderr: "", code: 0 };
         return { stdout: args.includes("kill-pane") ? "" : "%42\n", stderr: "", code: 0 };
       }
       throw new Error(`Unexpected command ${file}`);
@@ -109,7 +110,9 @@ test("systemd falls back to a new viewer window when the target pane cannot spli
   });
   assert.equal(record.launch.paneId, "%42");
   assert.equal(commandCalls.filter(({ args }) => args.includes("split-window")).length, 1);
-  assert.equal(commandCalls.filter(({ args }) => args.includes("new-window")).length, 1);
+  const fallback = commandCalls.find(({ args }) => args.includes("new-window"));
+  assert.ok(fallback);
+  assert.equal(fallback.args[fallback.args.indexOf("-t") + 1], "$1");
 });
 
 test("systemd launch record has no fabricated pane process identity", async (t) => {
