@@ -290,7 +290,7 @@ export function parseLaunch(value: unknown): JobLaunch {
     const viewerSocketPath = string(data.viewerSocketPath, "viewer socket path", 4096);
     const paneId = string(data.paneId, "viewer pane id", 64);
     if (
-      !/^pi-job-job-[0-9a-f]{24}\\.service$/.test(unit) ||
+      !/^pi-job-job-[0-9a-f]{24}\.service$/.test(unit) ||
       !outputPath.startsWith("/") ||
       !viewerSocketPath.startsWith("/") ||
       !/^%[0-9]+$/.test(paneId)

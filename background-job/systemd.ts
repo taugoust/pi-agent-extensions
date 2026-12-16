@@ -50,6 +50,7 @@ export class SystemdBackend implements JobProcessBackend {
   private async openViewer(id: string, jobDir: string, placement?: JobPlacement): Promise<string> {
     const socket = placement?.socketPath ?? this.store.socketPath;
     const target = placement?.paneId;
+    if (socket === this.store.socketPath) await this.store.initializeRuntime();
     const output = shellQuote(`${jobDir}/output.log`);
     const unit = `pi-job-${id}.service`;
     const follower = [
@@ -61,21 +62,26 @@ export class SystemdBackend implements JobProcessBackend {
       `printf '\\nJob ended with exit status %s. Closing viewer shortly.\\n' "$status"`,
       "sleep 3",
     ].join("; ");
+    const prefix = [
+      "-S",
+      socket,
+      ...(socket === this.store.socketPath ? ["-f", this.store.tmuxConfigPath] : []),
+    ];
+    let viewerCommand: string[];
+    if (target) {
+      viewerCommand = ["split-window", "-d", "-P", "-F", "#{pane_id}", "-t", target];
+    } else {
+      const existing = await this.run(this.tmuxPath, [...prefix, "has-session", "-t", "pi-jobs"], {
+        timeout: 5000,
+      });
+      viewerCommand =
+        existing.code === 0
+          ? ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "pi-jobs:"]
+          : ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "pi-jobs"];
+    }
     const result = await this.run(
       this.tmuxPath,
-      [
-        "-S",
-        socket,
-        ...(socket === this.store.socketPath ? ["-f", this.store.tmuxConfigPath] : []),
-        ...(target
-          ? ["split-window", "-d", "-P", "-F", "#{pane_id}", "-t", target]
-          : ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "pi-jobs"]),
-        "-c",
-        jobDir,
-        "sh",
-        "-c",
-        follower,
-      ],
+      [...prefix, ...viewerCommand, "-c", jobDir, "sh", "-c", follower],
       { timeout: 5000 },
     );
     if (result.code !== 0) throw new Error(`Could not open systemd job viewer: ${result.stderr}`);
@@ -98,12 +104,9 @@ export class SystemdBackend implements JobProcessBackend {
       await validatePlacement(this.tmuxPath, placement);
     }
     const unit = `pi-job-${id}`;
-    const env = { ...process.env, TMUX: undefined, TMUX_PANE: undefined };
+    // The runner loads the job's private environment file after launch. Do not copy secrets into
+    // systemd-run argv or the unit's Environment property.
     const args = ["--user", "--unit", unit, "--collect", "--working-directory", cwd];
-    for (const [key, value] of Object.entries(env)) {
-      if (value !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(key))
-        args.push(`--setenv=${key}=${value}`);
-    }
     args.push(this.nodePath, this.runnerPath, jobDir, shell, "1048576");
     const started = await this.run("systemd-run", args, { timeout: 10000 });
     if (started.code !== 0) throw new Error(`systemd-run failed: ${started.stderr}`);
@@ -119,10 +122,7 @@ export class SystemdBackend implements JobProcessBackend {
       viewerSocketPath: placement?.socketPath ?? this.store.socketPath,
       unit: `${unit}.service`,
       outputPath: `${jobDir}/output.log`,
-      windowId: "systemd",
       paneId,
-      panePid: 1,
-      paneStartToken: "systemd",
       launchedAt: new Date().toISOString(),
     };
   }
