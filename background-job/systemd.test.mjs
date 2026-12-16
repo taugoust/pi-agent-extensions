@@ -15,6 +15,7 @@ async function fixture(t) {
   const units = new Map();
   const paneKills = [];
   const commandCalls = [];
+  let rejectSplitWindows = false;
   let environmentEvidence;
   const backend = new SystemdBackend(
     store,
@@ -61,6 +62,8 @@ async function fixture(t) {
       }
       if (file === "tmux") {
         if (args.includes("kill-pane")) paneKills.push(args.at(-1));
+        if (rejectSplitWindows && args.includes("split-window"))
+          return { stdout: "", stderr: "no space for a new pane", code: 1 };
         return { stdout: args.includes("kill-pane") ? "" : "%42\n", stderr: "", code: 0 };
       }
       throw new Error(`Unexpected command ${file}`);
@@ -75,11 +78,14 @@ async function fixture(t) {
     paneKills,
     commandCalls,
     environmentEvidence: () => environmentEvidence,
+    rejectSplitWindows: () => {
+      rejectSplitWindows = true;
+    },
   };
 }
 
-const start = (manager, root) =>
-  manager.start({ command: "printf ignored", cwd: root, infrastructure: true });
+const start = (manager, root, placement) =>
+  manager.start({ command: "printf ignored", cwd: root, infrastructure: true, placement });
 
 function setTestSecret(t) {
   const previous = process.env.PI_BACKGROUND_JOB_TEST_SECRET;
@@ -89,6 +95,22 @@ function setTestSecret(t) {
     else process.env.PI_BACKGROUND_JOB_TEST_SECRET = previous;
   });
 }
+
+test("systemd falls back to a new viewer window when the target pane cannot split", async (t) => {
+  const { root, store, manager, commandCalls, rejectSplitWindows } = await fixture(t);
+  rejectSplitWindows();
+  const record = await start(manager, root, {
+    socketPath: store.socketPath,
+    sessionId: "$1",
+    windowId: "@1",
+    paneId: "%0",
+    panePid: 1,
+    paneStartToken: "test",
+  });
+  assert.equal(record.launch.paneId, "%42");
+  assert.equal(commandCalls.filter(({ args }) => args.includes("split-window")).length, 1);
+  assert.equal(commandCalls.filter(({ args }) => args.includes("new-window")).length, 1);
+});
 
 test("systemd launch record has no fabricated pane process identity", async (t) => {
   const { root, manager } = await fixture(t);

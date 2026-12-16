@@ -79,11 +79,29 @@ export class SystemdBackend implements JobProcessBackend {
           ? ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "pi-jobs:"]
           : ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "pi-jobs"];
     }
-    const result = await this.run(
-      this.tmuxPath,
-      [...prefix, ...viewerCommand, "-c", jobDir, "sh", "-c", follower],
-      { timeout: 5000 },
-    );
+    const viewerArgs = [...prefix, ...viewerCommand, "-c", jobDir, "sh", "-c", follower];
+    let result = await this.run(this.tmuxPath, viewerArgs, { timeout: 5000 });
+    if (result.code !== 0 && target) {
+      result = await this.run(
+        this.tmuxPath,
+        [
+          ...prefix,
+          "new-window",
+          "-d",
+          "-P",
+          "-F",
+          "#{pane_id}",
+          "-t",
+          target,
+          "-c",
+          jobDir,
+          "sh",
+          "-c",
+          follower,
+        ],
+        { timeout: 5000 },
+      );
+    }
     if (result.code !== 0) throw new Error(`Could not open systemd job viewer: ${result.stderr}`);
     const pane = result.stdout.trim();
     if (!/^%[0-9]+$/.test(pane)) throw new Error("tmux returned no systemd viewer pane identity");
