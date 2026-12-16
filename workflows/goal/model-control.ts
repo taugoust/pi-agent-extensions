@@ -26,6 +26,11 @@ import {
   type GoalRuntime,
 } from "./runtime.js";
 import { readGoalTasks } from "../../shared/goal-progress.ts";
+import {
+  GOAL_TASK_SNAPSHOT_ENTRY,
+  isGoalTaskSnapshot,
+  placeGoalTaskContext,
+} from "./task-context.ts";
 import { ProgressParameters } from "../../progress/progress-state.js";
 import { mergeGoalTasks } from "./mutations.ts";
 import {
@@ -422,20 +427,24 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
   );
 
   pi.on("context", (event, ctx) => {
-    const messages = event.messages.filter(
-      (message) => !(message.role === "custom" && message.customType === "goal-task-context"),
-    );
     const goal = runtime.activeGoal;
     runtime.markGoalSeen(goal);
-    if (goal)
-      messages.push({
-        role: "custom",
-        customType: "goal-task-context",
-        content: goalContext(goal, readGoalTasks(ctx, goal)),
-        display: false,
-        timestamp: 0,
-      });
-    return { messages };
+    const snapshots = ctx.sessionManager
+      .getBranch()
+      .flatMap((entry) =>
+        entry.type === "custom" &&
+        entry.customType === GOAL_TASK_SNAPSHOT_ENTRY &&
+        isGoalTaskSnapshot(entry.data)
+          ? [entry.data]
+          : [],
+      );
+    const placed = placeGoalTaskContext(
+      event.messages,
+      snapshots,
+      goal && { goalId: goal.id, content: goalContext(goal, readGoalTasks(ctx, goal)) },
+    );
+    if (placed.snapshot) pi.appendEntry(GOAL_TASK_SNAPSHOT_ENTRY, placed.snapshot);
+    return { messages: placed.messages as typeof event.messages };
   });
 }
 

@@ -74,6 +74,7 @@ tests=(
   workflows/goal/prompt-machine.test.ts
   workflows/goal/goal-wait-machine.test.ts
   workflows/goal/short-text.test.ts
+  workflows/goal/task-context.test.ts
   workflows/goal/tools-cleanup.test.ts
   workflows/goal/merged-pr-worktree.test.ts
   workflows/goal/pr-record-machine.test.ts
