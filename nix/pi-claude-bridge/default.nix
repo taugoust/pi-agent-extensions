@@ -4,6 +4,8 @@
   src,
   python3,
   nodejs,
+  stdenv,
+  autoPatchelfHook,
 }:
 buildNpmPackage {
   pname = "pi-claude-bridge";
@@ -19,11 +21,19 @@ buildNpmPackage {
   npmInstallFlags = [ "--omit=dev" ];
   dontNpmBuild = true;
 
+  nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [ autoPatchelfHook ];
+  buildInputs = lib.optionals stdenv.hostPlatform.isLinux [ stdenv.cc.cc.lib ];
+
   installPhase = builtins.readFile ./install.sh;
 
   doInstallCheck = true;
   nativeInstallCheckInputs = [ nodejs ];
-  installCheckPhase = builtins.readFile ./install-check.sh;
+  installCheckPhase = ''
+    ${builtins.readFile ./install-check.sh}
+    ${lib.optionalString stdenv.hostPlatform.isLinux ''
+      node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude --version
+    ''}
+  '';
 
   meta = {
     description = "Claude Agent SDK provider for Pi";
