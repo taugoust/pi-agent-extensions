@@ -2630,6 +2630,21 @@ const SubagentItem = Type.Object({
   worktree: SubagentWorktree,
 });
 
+/**
+ * The same schema without descriptions. `tasks` and `chain` items take the single-launch fields,
+ * which the top level already describes, so repeating the text would only cost prompt tokens.
+ */
+function withoutDescriptions<T>(schema: T): T {
+  if (Array.isArray(schema)) return schema.map(withoutDescriptions) as T;
+  if (!schema || typeof schema !== "object") return schema;
+  const copy: Record<PropertyKey, unknown> = {};
+  // Reflect.ownKeys keeps TypeBox's symbol keys, so validation is unchanged.
+  for (const key of Reflect.ownKeys(schema))
+    if (key !== "description") copy[key] = withoutDescriptions((schema as any)[key]);
+  return copy as T;
+}
+const SubagentItemFields = withoutDescriptions(SubagentItem);
+
 function subagentParams() {
   // Keep a flat object for provider/tool-schema compatibility. Advertise the
   // operation-specific shapes in descriptions; validate before any dispatch.
@@ -2871,19 +2886,19 @@ function subagentParams() {
     ),
     worktree: SubagentWorktree,
     tasks: Type.Optional(
-      Type.Array(SubagentItem, {
+      Type.Array(SubagentItemFields, {
         maxItems: MAX_PARALLEL_TASKS,
         description:
-          "Launch only: parallel subagent tasks. Each item requires acceptance " +
-          "criteria. Max 8, up to 4 run concurrently.",
+          "Launch only: parallel subagent tasks. Each item takes the single-launch fields " +
+          "(task and acceptance required). Max 8, up to 4 run concurrently.",
       }),
     ),
     chain: Type.Optional(
-      Type.Array(SubagentItem, {
+      Type.Array(SubagentItemFields, {
         maxItems: MAX_PARALLEL_TASKS,
         description:
-          "Launch only: sequential subagent steps. Each item requires acceptance " +
-          "criteria. Max 8. Each task may use {previous}.",
+          "Launch only: sequential subagent steps. Each item takes the single-launch fields " +
+          "(task and acceptance required). Max 8. Each task may use {previous}.",
       }),
     ),
     ...(process.env.PI_AGENTSH_EXPOSE_SUBAGENT_TIMEOUT === "1"
