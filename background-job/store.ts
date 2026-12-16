@@ -268,9 +268,43 @@ export function parseLaunch(value: unknown): JobLaunch {
   const data = object(value, "job launch");
   exactKeys(
     data,
-    ["schemaVersion", "windowId", "paneId", "panePid", "paneStartToken", "launchedAt"],
-    ["socketPath", "sessionId", "serverPid", "serverStartToken", "ownershipToken"],
+    ["schemaVersion", "launchedAt"],
+    [
+      "windowId",
+      "paneId",
+      "panePid",
+      "paneStartToken",
+      "socketPath",
+      "sessionId",
+      "serverPid",
+      "serverStartToken",
+      "ownershipToken",
+      "unit",
+      "outputPath",
+      "viewerSocketPath",
+    ],
   );
+  if (data.unit !== undefined) {
+    const unit = string(data.unit, "systemd unit", 128);
+    const outputPath = string(data.outputPath, "output path", 4096);
+    const viewerSocketPath = string(data.viewerSocketPath, "viewer socket path", 4096);
+    const paneId = string(data.paneId, "viewer pane id", 64);
+    if (
+      !/^pi-job-job-[0-9a-f]{24}\\.service$/.test(unit) ||
+      !outputPath.startsWith("/") ||
+      !viewerSocketPath.startsWith("/") ||
+      !/^%[0-9]+$/.test(paneId)
+    )
+      throw new Error("invalid systemd launch identity");
+    return {
+      schemaVersion: JOB_SCHEMA_VERSION,
+      unit,
+      outputPath,
+      viewerSocketPath,
+      paneId,
+      launchedAt: iso(data.launchedAt, "launch time"),
+    };
+  }
   if (
     data.socketPath === undefined &&
     ["sessionId", "serverPid", "serverStartToken", "ownershipToken"].some(

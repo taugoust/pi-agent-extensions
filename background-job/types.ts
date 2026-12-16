@@ -49,10 +49,13 @@ export type JobLaunch = {
   serverPid?: number;
   serverStartToken?: string;
   ownershipToken?: string;
-  windowId: string;
-  paneId: string;
-  panePid: number;
-  paneStartToken: string;
+  windowId?: string;
+  paneId?: string;
+  panePid?: number;
+  paneStartToken?: string;
+  unit?: string;
+  outputPath?: string;
+  viewerSocketPath?: string;
   launchedAt: string;
 };
 

@@ -62,6 +62,7 @@ import { watchMenu } from "../shared/watch-menu.ts";
 import { installQuietState } from "../shared/quiet-state.ts";
 import { JOB_REAP_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import { processStartToken, TmuxBackend } from "./tmux.ts";
+import { SystemdBackend } from "./systemd.ts";
 import type { JobMetadata, JobRecord } from "./types.ts";
 import {
   JOB_BROKER_KEY,
@@ -845,10 +846,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
         ]);
         const runner = runnerPath();
         const helper = await resolveTerminalHelper();
-        const service = new BackgroundJobManager(
-          store,
-          new TmuxBackend(store, tmux, node, runner, helper),
-        );
+        const backend =
+          process.env.PI_BACKGROUND_JOB_BACKEND === "systemd"
+            ? new SystemdBackend(store, tmux, node, runner)
+            : new TmuxBackend(store, tmux, node, runner, helper);
+        const service = new BackgroundJobManager(store, backend);
         if (startup.kind === "full") {
           // Adopted logs are only read through the supervisor in supervised sessions.
           const actor = { kind: "tool", label: "Pi background_job" };
@@ -907,7 +909,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
     const stateRoot = join(getAgentDir(), "state", "background-jobs-v1");
     const store = new JobStore(stateRoot, runtimeRoot(stateRoot));
     const [tmux, node] = await Promise.all([resolveExecutable("tmux"), resolveExecutable("node")]);
-    return new BackgroundJobManager(store, new TmuxBackend(store, tmux, node, runnerPath()));
+    const backend =
+      process.env.PI_BACKGROUND_JOB_BACKEND === "systemd"
+        ? new SystemdBackend(store, tmux, node, runnerPath())
+        : new TmuxBackend(store, tmux, node, runnerPath());
+    return new BackgroundJobManager(store, backend);
   };
 
   const updateStatus = async (ctx: ExtensionContext) => {

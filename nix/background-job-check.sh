@@ -40,7 +40,8 @@ shared_sources=(
 )
 background_sources=(
   index.ts manager.ts cleanup-owner.ts cleanup-owner.test.ts publication.ts publication.test.ts
-  manager-publication-race.test.ts dead-session-cleanup.test.ts retention.ts retention.test.mjs
+  systemd.ts systemd.test.mjs manager-publication-race.test.ts dead-session-cleanup.test.ts
+  retention.ts retention.test.mjs
   retention-races.test.mjs platform.test.ts legacy-overlap.test.mjs store.ts tmux.ts
   owned-lock-machine.ts owned-lock-machine.test.mjs
   reader-gate-machine.ts reader-gate-machine.test.mjs
@@ -121,7 +122,8 @@ background_tests=(
   execution-start.mjs execution-start.test.mjs
   verification-launch-machine.mjs verification-launch-machine.test.mjs
   execution-adoption.mjs execution-adoption.test.mjs
-  test.mjs streams.test.mjs retention.test.mjs retention-races.test.mjs legacy-overlap.test.mjs
+  test.mjs systemd.test.mjs streams.test.mjs retention.test.mjs retention-races.test.mjs
+  legacy-overlap.test.mjs
   runner.mjs watch-runner.mjs
   watch.test.mjs watch-job.test.mjs pane.test.mjs external-pane-reap.test.mjs
   startup.test.mjs completion.test.mjs reap-server.test.mjs failed-launch.test.mjs
@@ -181,6 +183,7 @@ substituteInPlace "$outdir/background-job/streams.test.mjs" \
 node "$outdir/background-job/streams.test.mjs"
 node "$outdir/background-job/startup.test.mjs"
 node "$outdir/background-job/test.mjs"
+node "$outdir/background-job/systemd.test.mjs"
 node "$outdir/background-job/watch-machine.test.mjs"
 node "$outdir/background-job/watch.test.mjs"
 node "$outdir/background-job/watch-job.test.mjs"

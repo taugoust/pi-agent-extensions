@@ -21,6 +21,7 @@ import { BackgroundJobManager, resolveExecutable } from "../background-job/manag
 import { JobStore } from "../background-job/store.ts";
 import { WatchManager } from "../background-job/watch.ts";
 import { TmuxBackend } from "../background-job/tmux.ts";
+import { SystemdBackend } from "../background-job/systemd.ts";
 import {
   TUI_WORKER_DISCOVERY_ENV,
   TUI_WORKER_MANIFEST_ENV,
@@ -1814,7 +1815,11 @@ export class TuiWorkerTmux {
     await store.initialize();
     const tmux = await resolveExecutable("tmux");
     const runner = fileURLToPath(new URL("../background-job/runner.mjs", import.meta.url));
-    return new BackgroundJobManager(store, new TmuxBackend(store, tmux, process.execPath, runner));
+    const backend =
+      process.env.PI_BACKGROUND_JOB_BACKEND === "systemd"
+        ? new SystemdBackend(store, tmux, process.execPath, runner)
+        : new TmuxBackend(store, tmux, process.execPath, runner);
+    return new BackgroundJobManager(store, backend);
   }
 
   /** Called only after inspection proves this worker dead. Its retained output is not reaped. */
