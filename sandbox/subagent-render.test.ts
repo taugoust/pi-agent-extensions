@@ -39,7 +39,7 @@ function renderLines(component: any, width = 120): string[] {
     "registry/large",
   );
   formatSubagentUsage({ contextTokens: 1_234 });
-  formatSubagentUsage({});
+  assert.equal(formatSubagentUsage({}), "");
 }
 
 {
@@ -174,8 +174,11 @@ const singleResult = {
 }
 
 {
-  renderLines(
-    renderSubagentResult({ content: [{ type: "text", text: "plain fallback" }] }, {}, theme),
+  assert.deepEqual(
+    renderLines(
+      renderSubagentResult({ content: [{ type: "text", text: "plain fallback" }] }, {}, theme),
+    ),
+    ["plain fallback"],
   );
   renderLines(renderSubagentResult({ content: [] }, {}, theme));
 }

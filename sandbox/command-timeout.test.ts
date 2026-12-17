@@ -413,10 +413,9 @@ const liveMetadata = {
   assert.equal(execution.timeoutSource, "policy_cap");
   assert.equal(execution.clientExecutionTimeoutMs, 120);
   assert.equal(execution.clientExecutionTimeoutSource, "policy_cap");
-  assert.equal(
-    execution.withToolOutput("partial stdout\nFull output: \/remote\/artifact"),
-    execution,
-  );
+  const toolOutput = "partial stdout\nFull output: \/remote\/artifact";
+  assert.equal(execution.withToolOutput(toolOutput), execution);
+  assert.equal(execution.modelOutput, toolOutput);
 
   const legacy = new CommandExecutionTimeoutError({
     clientExecutionTimeoutMs: 80,

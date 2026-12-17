@@ -138,6 +138,7 @@ for (const testCase of presentationCases) approvalPresentation(testCase.approval
 
 function choiceRows(choices: ApprovalChoice[]) {
   return choices.map((choice) => [
+    choice.label,
     choice.decision,
     choice.scope,
     choice.scope_kind ?? null,
@@ -158,8 +159,8 @@ const choiceCases: Array<{
       fields: { scope_options: [null, {}, { scope_kind: "file", scope_key: " " }] },
     },
     expected: [
-      ["deny", "once", null, null],
-      ["approve", "once", null, null],
+      ["Deny once", "deny", "once", null, null],
+      ["Allow once", "approve", "once", null, null],
     ],
   },
   {
@@ -187,10 +188,16 @@ const choiceCases: Array<{
       },
     },
     expected: [
-      ["deny", "once", null, null],
-      ["approve", "once", null, null],
-      ["approve", "session", "network", "network:login.example:22"],
-      ["approve", "once", "command-run", "command-run:all-approvals"],
+      ["Deny", "deny", "once", null, null],
+      ["Allow once", "approve", "once", null, null],
+      ["Allow for session", "approve", "session", "network", "network:login.example:22"],
+      [
+        "Allow all accesses for command",
+        "approve",
+        "once",
+        "command-run",
+        "command-run:all-approvals",
+      ],
     ],
   },
   {
@@ -224,12 +231,36 @@ const choiceCases: Array<{
       },
     },
     expected: [
-      ["deny", "once", null, null],
-      ["approve", "once", null, null],
-      ["approve", "once", "command-run", "command-run:all-approvals"],
-      ["approve", "session", "command", "command-invocation:deploy-hw-pdi"],
-      ["approve", "session", "command", "command-executable:deploy-hw"],
-      ["deny", "session", "command", "command-invocation:deploy-hw-pdi"],
+      ["Deny once", "deny", "once", null, null],
+      ["Allow once", "approve", "once", null, null],
+      [
+        "Allow all requests for this command invocation",
+        "approve",
+        "once",
+        "command-run",
+        "command-run:all-approvals",
+      ],
+      [
+        "Allow this exact invocation for session",
+        "approve",
+        "session",
+        "command",
+        "command-invocation:deploy-hw-pdi",
+      ],
+      [
+        "Allow any deploy-hw invocation for session",
+        "approve",
+        "session",
+        "command",
+        "command-executable:deploy-hw",
+      ],
+      [
+        "Deny this exact invocation for session",
+        "deny",
+        "session",
+        "command",
+        "command-invocation:deploy-hw-pdi",
+      ],
     ],
   },
   {
@@ -254,11 +285,17 @@ const choiceCases: Array<{
       },
     },
     expected: [
-      ["deny", "once", null, null],
-      ["approve", "once", null, null],
-      ["approve", "session", "file", "file:/workspace/src/file.ts"],
-      ["approve", "session", "file-dir", "file-dir:/workspace/src"],
-      ["approve", "session", "file-tree", "file-tree:/"],
+      ["Deny once", "deny", "once", null, null],
+      ["Allow once", "approve", "once", null, null],
+      ["Allow this file for session", "approve", "session", "file", "file:/workspace/src/file.ts"],
+      [
+        "Allow /workspace/src/* for session (one level)",
+        "approve",
+        "session",
+        "file-dir",
+        "file-dir:/workspace/src",
+      ],
+      ["Allow /** for session", "approve", "session", "file-tree", "file-tree:/"],
     ],
   },
 ];
@@ -303,12 +340,22 @@ const resolutionCases: Array<{
   {
     name: "unknown choice fails closed",
     choice: "not offered",
-    expected: { decision: "deny", scope: "once" },
+    expected: {
+      decision: "deny",
+      scope: "once",
+      scope_kind: undefined,
+      scope_key: undefined,
+    },
   },
   {
     name: "cancelled choice fails closed",
     choice: undefined,
-    expected: { decision: "deny", scope: "once" },
+    expected: {
+      decision: "deny",
+      scope: "once",
+      scope_kind: undefined,
+      scope_key: undefined,
+    },
   },
 ];
 
@@ -413,6 +460,8 @@ for (const testCase of bodyCases) {
     testCase.expected,
     testCase.name,
   );
+  if (testCase.resolution.reason !== undefined)
+    assert.equal(body.reason, testCase.resolution.reason);
 }
 
 // Pane and process approvals, in the shape AgentSH lists them, name exactly what Pi would follow
@@ -460,10 +509,10 @@ for (const testCase of bodyCases) {
   });
   const choices = approvalChoices(pane);
   assert.deepEqual(
-    choices.map((choice) => [choice.decision, choice.scope, choice.scope_kind]),
+    choices.map((choice) => [choice.label, choice.decision, choice.scope, choice.scope_kind]),
     [
-      ["deny", "once", undefined],
-      ["approve", "once", undefined],
+      ["Deny once", "deny", "once", undefined],
+      ["Allow once", "approve", "once", undefined],
     ],
   );
   // Flat fields are not a subject.
@@ -494,10 +543,10 @@ for (const testCase of bodyCases) {
     summary: "Let Pi watch pid 42",
   });
   assert.deepEqual(
-    approvalChoices(process).map((choice) => [choice.decision, choice.scope]),
+    approvalChoices(process).map((choice) => [choice.label, choice.decision, choice.scope]),
     [
-      ["deny", "once"],
-      ["approve", "once"],
+      ["Deny once", "deny", "once"],
+      ["Allow once", "approve", "once"],
     ],
   );
 }
@@ -540,11 +589,20 @@ for (const testCase of bodyCases) {
       ...fields,
     },
   });
-  for (const operation of ["read", "write", "open"]) approvalPresentation(linked(operation));
+  for (const operation of ["read", "write", "open"]) {
+    const details = approvalPresentation(linked(operation)).details;
+    assert(details.some((detail) => detail.includes("/workspace/notes.md")));
+    assert(details.some((detail) => detail.includes("/home/user/.ssh/config")));
+  }
+  for (const fields of [{ target_path: "/workspace/notes.md" }, { target_path: undefined }]) {
+    const details = approvalPresentation(linked("read", fields)).details;
+    assert(details.some((detail) => detail.includes("/workspace/notes.md")));
+  }
   // Control characters in the target must not leak into presentation details.
   const unsafeDetails = approvalPresentation(
     linked("read", { target_path: "/tmp/a\nb\u202e" }),
   ).details;
+  assert(unsafeDetails.some((detail) => detail.includes("/tmp/a b")));
   assert(
     unsafeDetails.every((detail) => !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e]/u.test(detail)),
   );

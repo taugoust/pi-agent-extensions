@@ -32,8 +32,7 @@ try {
     () => undefined,
     (message) => warnings.push(message),
   )();
-  void defaults;
-  void defaultPrompt;
+  for (const value of Object.values(defaults)) assert.ok(defaultPrompt.includes(value));
 
   // Each slot can be replaced independently; untouched slots retain shipped contents.
   const environment = write("environment.md", "env-custom-value");
@@ -43,7 +42,11 @@ try {
     () => {},
     () => ({ environment, blockCategories }),
   )();
-  void partial;
+  assert.ok(partial.includes("env-custom-value"));
+  assert.ok(partial.includes("blocks-custom-value"));
+  assert.ok(partial.includes(defaults.allowExceptions));
+  assert.ok(!partial.includes(defaults.environment));
+  assert.ok(!partial.includes(defaults.blockCategories));
 
   const allSlots = classifierPromptLoader(
     () => undefined,
@@ -54,7 +57,8 @@ try {
       allowExceptions: write("exceptions.md", "exceptions-custom-value"),
     }),
   )();
-  void allSlots;
+  assert.ok(allSlots.includes("exceptions-custom-value"));
+  assert.ok(!allSlots.includes("{{"));
 
   // A full replacement remains a complete replacement and bypasses slot composition.
   const replacement = write("full.md", "entire-custom-template");
@@ -63,8 +67,8 @@ try {
     () => {},
     () => ({ environment, blockCategories }),
   )();
-  void full;
-  classifierSystemPrompt("entire-custom-template");
+  assert.equal(full, classifierSystemPrompt("entire-custom-template"));
+  assert.ok(!full.includes("env-custom-value"));
 
   // Invalid full replacements fall back to the composed default, not a raw template.
   const missing = join(temp, "missing.md");
@@ -73,7 +77,8 @@ try {
     () => missing,
     (message) => fallbackWarnings.push(message),
   )();
-  void fallback;
+  assert.equal(fallback, defaultPrompt);
+  assert.ok(!fallback.includes("{{"));
   assert.equal(fallbackWarnings.length, 1);
 
   // Invalid slot files fall back independently to their shipped defaults.
@@ -83,7 +88,7 @@ try {
     (message) => badSlotWarnings.push(message),
     () => ({ environment: missing }),
   )();
-  void slotFallback;
+  assert.equal(slotFallback, defaultPrompt);
   assert.equal(badSlotWarnings.length, 1);
   assert.ok(defaultTemplate.length > 0);
   assert.deepEqual(warnings, []);

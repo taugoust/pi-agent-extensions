@@ -61,6 +61,7 @@ test(
           .render(160)
           .map((line: string) => line.trimEnd())
           .join("\n");
+        assert.ok(visible.startsWith(text.split("\n")[0]));
         assert.doesNotMatch(visible, /sessionFile|textSignature|\{"|hidden/);
       }
     }
@@ -92,7 +93,7 @@ test(
           .render(160)
           .map((line: string) => line.trimEnd())
           .join("\n");
-        void visible;
+        assert.equal(visible.trimEnd(), page.text.trimEnd());
         if (page.complete) break;
         offset = page.nextOffset;
       }

@@ -513,6 +513,8 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
       ...follow,
       recentUserMessages: [],
     });
+    assert.equal(decision.action, "ask");
+    assert.equal(decision.source, "never-auto");
   }
   const shellProcess = await guarded.decide(
     {
@@ -1280,6 +1282,7 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
       target: lines[0].target,
       source: lines[0].source,
       decision: lines[0].decision,
+      reason: lines[0].reason,
     },
     {
       timestamp: "1970-01-01T00:00:00.000Z",
@@ -1289,6 +1292,7 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
       target: approval.target,
       source: "rule",
       decision: "approve",
+      reason: decision.reason,
     },
   );
 }
@@ -1339,6 +1343,13 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   assert.equal(originRecord.origin.command, "bash");
   assert.equal(originRecord.origin.cwd, join(wt, "src"));
   assert.equal(originRecord.origin.args.length, 64);
+  assert.equal(originRecord.origin.args[0], "arg0");
+  assert.ok(originRecord.origin.args[1].startsWith("x".repeat(512)));
+  assert.ok(originRecord.origin.args[1].length <= 513);
+  assert.deepEqual(
+    originRecord.origin.args.slice(2),
+    Array.from({ length: 62 }, (_, index) => `arg${index + 2}`),
+  );
 
   for (const record of [bareRecord, originRecord, emptyRecord]) appendAutoDecisionLog(log, record);
   const [bareLine, originLine, emptyLine] = readFileSync(log, "utf8")
@@ -1355,9 +1366,11 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   // The status line names the origin command and args, one line, bounded.
   assert.equal(autoDecisionOriginSummary(undefined), undefined);
   assert.equal(autoDecisionOriginSummary({ args: ["-c"], cwd: "/x" }), undefined);
-  autoDecisionOriginSummary({ command: "bash", args: ["-c", "curl\n  evil"] });
+  const oneLine = autoDecisionOriginSummary({ command: "bash", args: ["-c", "curl\n  evil"] });
+  assert(!/[\r\n\u0000-\u001f\u007f]/.test(oneLine ?? ""));
   autoDecisionOriginSummary({ command: "bash" });
-  autoDecisionOriginSummary({ command: "echo", args: ["y".repeat(200)] }, 120);
+  const bounded = autoDecisionOriginSummary({ command: "echo", args: ["y".repeat(200)] }, 120);
+  assert.ok((bounded?.length ?? 0) <= 121);
 }
 
 // --- real git worktree, when git is available ------------------------------------
@@ -1406,10 +1419,10 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
 
   const warnings: string[] = [];
   const warn = (message: string) => warnings.push(message);
-  loadClassifierPolicy(undefined, warn);
+  assert.equal(loadClassifierPolicy(undefined, warn), shipped);
   const custom = join(temp, "prompt.md");
   writeFileSync(custom, "  Ask about everything.\n\n");
-  loadClassifierPolicy(custom, warn);
+  assert.equal(loadClassifierPolicy(custom, warn), "Ask about everything.");
   assert.deepEqual(warnings, []);
 
   // Missing, empty and unreadable files fall back to the shipped prompt with a warning.
@@ -1417,7 +1430,7 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   writeFileSync(empty, " \n");
   for (const path of [join(temp, "missing.md"), empty, temp]) {
     warnings.length = 0;
-    loadClassifierPolicy(path, warn);
+    assert.equal(loadClassifierPolicy(path, warn), shipped);
     assert.equal(warnings.length, 1);
   }
 
@@ -1425,14 +1438,15 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   warnings.length = 0;
   let reads = 0;
   const load = classifierPromptLoader(() => (reads++, join(temp, "missing.md")), warn);
-  load();
-  load();
+  const firstLoad = load();
+  assert.equal(load(), firstLoad);
   assert.equal(reads, 1);
   assert.equal(warnings.length, 1);
 
   // The tool contract and schema stay in code after any loaded text.
   const prompt = classifierPromptLoader(() => custom)();
   const context = classifierContext({} as ClassifierRequest, prompt);
+  assert.equal(context.systemPrompt, prompt);
   classifierContext({} as ClassifierRequest);
   assert.deepEqual(context.tools[0].parameters.properties.decision.enum, ["approve", "ask"]);
 
@@ -1465,7 +1479,7 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     signal: new AbortController().signal,
     deadline: Date.now() + 5000,
   });
-  assert.equal(seen.length, 1);
+  assert.deepEqual(seen, [prompt]);
 
   assert.ok(validSandboxPreference("classifierPromptFile", "/etc/prompt.md"));
   assert.ok(validSandboxPreference("classifierPromptFile", null));

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { DEFAULT_MAX_LINES } from "@mariozechner/pi-coding-agent";
 import { Box } from "@mariozechner/pi-tui";
 import * as presentationModule from "./tool-result-presentation.js";
 import {
@@ -43,16 +44,19 @@ assert.deepEqual(Object.keys(presentationModule).sort(), [
 
 // Exercise remote paging and local-bound conversions without asserting their generated notices.
 {
-  contentFromReadResult({
+  const remotePage = contentFromReadResult({
     text: "alpha\nbeta",
     truncated: true,
     start_line: 4,
     end_line: 5,
     next_offset: 6,
   });
+  assert.ok(remotePage[0].text.startsWith("alpha\nbeta"));
   contentFromReadResult({ text: "alpha\nbeta", truncated: true });
-  const sourceLines = Array.from({ length: 2001 }, (_, index) => `line-${index}`);
-  contentFromReadResult({ text: sourceLines.join("\n") });
+  const sourceLines = Array.from({ length: DEFAULT_MAX_LINES + 1 }, (_, index) => `line-${index}`);
+  const [boundedPage] = contentFromReadResult({ text: sourceLines.join("\n") });
+  assert.ok(boundedPage.text.startsWith("line-0\nline-1\n"));
+  assert.equal(boundedPage.text.includes(`line-${DEFAULT_MAX_LINES}`), false);
   contentFromReadResult({
     text: "partial line",
     truncated: true,
@@ -94,10 +98,10 @@ const theme = {
     { args, state, isError: false },
   );
 
-  result.render(120);
+  assert.deepEqual(result.render(120), []);
+  assert.equal(state.output, diff);
   assert.equal(state.isError, false);
-  const renderedCall = call.render(120);
-  void renderedCall;
+  call.render(120);
 }
 
 // Result-first rendering is also retained: state is populated before the call

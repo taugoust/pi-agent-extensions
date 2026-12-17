@@ -151,6 +151,7 @@ try {
   } catch (error) {
     invalidBindingError = error;
   }
+  assert.notEqual(invalidBindingError, undefined);
   assert.equal(requests.length, requestCount, "invalid binding sent a broker request");
   assert(!String(invalidBindingError).includes(tokenB), "error exposed the broker capability");
 

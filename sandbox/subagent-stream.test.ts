@@ -181,6 +181,7 @@ function newState(label = "child"): SubagentStreamState {
       result: { content: [{ type: "text", text: "ok" }] },
     }),
   );
+  assert.equal(state.toolStatus, undefined);
   subagentLiveToolStatus(state);
   assert.equal((subagentLiveToolStatus(state) ?? "").includes(secret), false);
   assert.deepEqual(state.completedTools.at(-1)?.args, {
@@ -280,6 +281,7 @@ function newState(label = "child"): SubagentStreamState {
       result: { content: [{ type: "text", text: "matched" }] },
     }),
   );
+  assert.equal(state.toolStatus, undefined);
 
   assert.deepEqual(
     state.completedTools.map((tool) => ({ name: tool.name, args: tool.args })),
@@ -342,7 +344,8 @@ function newState(label = "child"): SubagentStreamState {
       result: { content: [{ type: "text", text: "ENOENT" }] },
     }),
   );
-  subagentLiveToolStatus(state);
+  assert.equal(state.toolStatus, undefined);
+  assert.equal(subagentLiveToolStatus(state), undefined);
   appendSubagentStdoutChunk(
     state,
     line({

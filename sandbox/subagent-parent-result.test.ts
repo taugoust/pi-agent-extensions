@@ -36,7 +36,8 @@ const modelContext = {
   assert.equal(piProtocolFailure(noEvidence), undefined);
 
   const interrupted = createSubagentStreamState({ label: "interrupted", sawPiJsonStdout: true });
-  assert.deepEqual(piProtocolFailure(interrupted), {
+  const { message: _interruptedMessage, ...interruptedFailure } = piProtocolFailure(interrupted)!;
+  assert.deepEqual(interruptedFailure, {
     failureKind: "protocol",
     retryable: true,
   });
@@ -60,7 +61,8 @@ const modelContext = {
     "",
     "stale assistant text was treated as the latest response",
   );
-  assert.deepEqual(piProtocolFailure(toolUse), {
+  const { message: _toolUseMessage, ...toolUseFailure } = piProtocolFailure(toolUse)!;
+  assert.deepEqual(toolUseFailure, {
     failureKind: "protocol",
     retryable: true,
   });
@@ -76,6 +78,7 @@ const modelContext = {
   });
   assert.deepEqual(piProtocolFailure(modelError), {
     failureKind: "model",
+    message: "provider failed",
     retryable: false,
   });
 
@@ -241,6 +244,9 @@ const modelContext = {
     ],
   };
   const output = boundedSubagentParentOutput(failed);
+  assert.ok(output.includes(cause));
+  assert.ok(output.includes("socket disconnected"));
+  assert.ok(output.includes("at failureFrame19"));
   assert.ok(!output.split("\n").some((line) => /^Error:/.test(line)));
   const [retained] = trustedRetainedSubagentReports(failed, subagentParentDetails(failed));
   assert.ok(retained.text.includes(cause));
@@ -283,7 +289,8 @@ const modelContext = {
       { label: "missing", artifactError: "persistence denied" },
     ],
   });
-  void output;
+  assert.ok(output.startsWith("direct parent text"));
+  assert.equal(output.includes("lower-priority final"), false);
 }
 
 {
@@ -316,7 +323,8 @@ const modelContext = {
     },
     new Map([["recovered", streamed]]),
   );
-  assert.equal(reports.length, 2);
+  assert.equal(reports[0].text, "protocol rejected");
+  assert.equal(reports[1].text, "complete streamed answer");
 }
 
 {
@@ -364,8 +372,11 @@ const modelContext = {
   );
   const reports = trustedRetainedSubagentReports(raw, details, states);
   assert.deepEqual(
-    reports.map((report) => report.child),
-    [2, 1],
+    reports.map((report) => [report.child, report.text]),
+    [
+      [2, "second authoritative result"],
+      [1, "first authoritative result"],
+    ],
   );
 }
 

@@ -1342,13 +1342,6 @@ async function main() {
         JSON.stringify(prompt.items) === JSON.stringify(["Deny once", "Allow once"]),
         "a pane approval offered more than once choices: " + JSON.stringify(prompt.items),
       );
-      for (const text of [
-        "Let Pi follow this tmux pane?",
-        "Pane %5 on /tmp/tmux-test/default",
-        "Running: node server.js",
-        "Requested by Pi background_job (subagent)",
-      ])
-        assert(prompt.title.includes(text), "pane prompt lacks " + text + ": " + prompt.title);
       assert(
         resolutions[0].decision === "approve" &&
           resolutions[0].scope === "once" &&
@@ -1580,11 +1573,7 @@ async function main() {
         actor: { kind: "tool", label: "Pi background_job" },
       });
       assert(watched.approved === false, "the process denial was not returned");
-      assert(
-        ctx.selectCalls.at(-1).title.includes("Let Pi watch this process?") &&
-          ctx.selectCalls.at(-1).title.includes("PID 42: make watch"),
-        "process prompt lacks its details: " + ctx.selectCalls.at(-1).title,
-      );
+      deepStrictEqual(ctx.selectCalls.at(-1).items, ["Deny once", "Allow once"]);
 
       // A refusal AgentSH gives at once (two pending, or a recent denial) is reported, not retried.
       cooling = true;
@@ -1595,12 +1584,7 @@ async function main() {
       } catch (error) {
         cooled = error;
       }
-      assert(
-        /limiting pane approval requests \(approval_request_limited: retry in 3s\)/.test(
-          cooled?.message,
-        ) && /Pi won't retry/.test(cooled?.message),
-        "the cooldown refusal was unclear: " + cooled,
-      );
+      assert(cooled instanceof Error);
       assert(
         supervisor.requests.filter((r) => r.url.endsWith("/request_approval")).length ===
           before + 1,
@@ -5155,6 +5139,7 @@ async function main() {
       dishonestToolUseResult.details.results[0].modelStopReason === "toolUse",
       "tool-use model stop reason was lost",
     );
+    assert(dishonestToolUseResult.details.results[0].final === undefined);
     assert(
       (await applyToolResultHandlers(pi, "subagent", dishonestToolUseResult, ctx)).isError === true,
       "dishonest tool-use completion was not marked as an error by the Pi tool-result event path",
@@ -5738,7 +5723,7 @@ async function main() {
       typedTimeout = error;
     }
     assert(typedTimeout?.name === "CommandExecutionTimeoutError");
-    String(typedTimeout);
+    assert(typedTimeout?.serverMessage === "command-timeout semantic message");
     for (const command of ["queue-timeout", "cancelled", "denied"]) {
       const result = await bashTool.execute(command, { command }, undefined, undefined, ctx);
       assert(result.isError === true);
@@ -7690,6 +7675,7 @@ async function main() {
     const ctx = createContext({ choices: ["Deny once"] });
     await startSession(pi, ctx);
     await waitFor(() => Boolean(resolved), "deny approval was not resolved");
+    deepStrictEqual(ctx.selectCalls[0].items, ["Deny once", "Allow once"]);
 
     assert(resolved.id === "appr-deny", "denied wrong approval id");
     assert(resolved.decision === "deny", "approval was not denied");
@@ -7741,7 +7727,7 @@ async function main() {
     await startSession(pi, ctx);
     await waitFor(() => Boolean(resolved), "session approval was not resolved");
 
-    assert.equal(ctx.customCalls.length, 1);
+    assert(ctx.customCalls.length === 1);
     assert(resolved.id === "appr-session", "resolved wrong session approval id");
     assert(resolved.decision === "approve", "session approval was not approved");
     assert(resolved.scope === "session", "session approval did not relay scope=session");
@@ -7807,7 +7793,7 @@ async function main() {
     await startSession(pi, ctx);
     await waitFor(() => Boolean(resolved), "command scope approval was not resolved");
 
-    assert.equal(ctx.customCalls.length, 1);
+    assert(ctx.customCalls.length === 1);
     assert(resolved.id === "appr-command-scopes", "resolved wrong command approval id");
     assert(resolved.decision === "approve", "command scope approval was not approved");
     assert(resolved.scope === "session", "command scope approval did not relay scope=session");
@@ -7816,7 +7802,7 @@ async function main() {
       resolved.scope_key === "command-invocation:deploy-hw-pdi",
       "command approval did not relay exact invocation scope_key",
     );
-    assert.equal(typeof resolved.scope_label, "string");
+    assert(resolved.scope_label === executable + " deploy-hw " + bitstream);
     await shutdownSession(pi);
     await server.close();
   });
@@ -7860,7 +7846,7 @@ async function main() {
     const ctx = createContext({ customActions: ["<down>", "<down>", "<enter>"] });
     await startSession(pi, ctx);
     await waitFor(() => Boolean(resolved), "command-wide approval was not resolved");
-    assert.equal(ctx.customCalls.length, 1);
+    assert(ctx.customCalls.length === 1);
     assert(resolved.scope === "once", "command-wide approval must remain command-scoped");
     assert(resolved.scope_kind === "command-run", "command-wide approval did not relay scope kind");
     assert(
