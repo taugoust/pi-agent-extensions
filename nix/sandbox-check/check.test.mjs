@@ -8211,6 +8211,7 @@ async function main() {
       () => ctx.notifications.length > 0,
       "stale approval notification was not delivered",
     );
+    assert(ctx.notifications.every(({ level }) => level === "info"));
 
     await shutdownSession(pi);
     await server.close();
