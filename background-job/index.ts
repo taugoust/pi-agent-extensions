@@ -638,12 +638,16 @@ function preview(command: string, maximum = 100): string {
 }
 
 function recordLine(record: JobRecord): string {
+  return `${record.metadata.id}  ${statusLine(record)}`;
+}
+
+/** Status, age and name, without the job ID. */
+function statusLine(record: JobRecord): string {
   const code =
     record.result?.exitCode === null || record.result?.exitCode === undefined
       ? ""
       : ` exit=${record.result.exitCode}`;
   return (
-    `${record.metadata.id}  ` +
     `${jobStatusLabel(record.status, Boolean(record.metadata.observed && !record.metadata.pane))}` +
     `${code}  ${age(record)}  ` +
     `${record.metadata.name ? preview(record.metadata.name, 80) : preview(record.metadata.command)}`
@@ -764,25 +768,9 @@ function quietNote(store: JobStore, record: JobRecord): string | undefined {
   }
 }
 
-/** Why a job of ours cannot prompt on /dev/tty, as recorded by its runner. */
-function terminalNote(store: JobStore, record: JobRecord): string | undefined {
-  if (!record.launch || record.metadata.observed || record.metadata.pane) return undefined;
-  try {
-    const state = JSON.parse(readFileSync(store.path(record.metadata.id, "terminal.json"), "utf8"));
-    if (state?.controlling !== false) return undefined;
-    const reason = typeof state.reason === "string" ? sanitizeOutput(state.reason) : "unknown";
-    return (
-      `No controlling terminal: ${preview(reason, 200)}.\n` +
-      "Commands that prompt on /dev/tty, such as sudo, cannot ask for input."
-    );
-  } catch {
-    return undefined;
-  }
-}
-
 function recordTextWithNotes(store: JobStore, record: JobRecord): string {
-  const notes = [quietNote(store, record), terminalNote(store, record)].filter(Boolean);
-  return [recordText(record), ...notes].join("\n");
+  const note = quietNote(store, record);
+  return note ? `${recordText(record)}\n${note}` : recordText(record);
 }
 
 function toolResult(text: string, details: Record<string, unknown>, isError = false) {
@@ -1974,15 +1962,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
             for (const record of records) owned(record);
             response = {
               ...toolResult(
-                [
-                  "Yielded the current run. Conversation remains available. Work is not " +
-                    "suspended or cancelled. Completion notifications arrive independently.",
-                  records.length
-                    ? records
-                        .map((record) => recordTextWithNotes(service.store, record))
-                        .join("\n\n")
-                    : "No background jobs for this Pi session.",
-                ].join("\n"),
+                records.length
+                  ? records.map(statusLine).join("\n")
+                  : "No background jobs for this Pi session.",
                 { action: params.action, jobs: records.map(publicDetails) },
               ),
               terminate: true,
