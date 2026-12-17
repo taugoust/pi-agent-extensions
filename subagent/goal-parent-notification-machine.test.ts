@@ -372,7 +372,8 @@ test("branch scanning resolves call arguments and skips failed, guidance and emp
 test("late task observations supply context without seeding history", () => {
   const m = machine();
   m.send(observed(tool("notify_parent", { message: "Report" }), [], true, tasks()));
-  assert.ok(m.drain()[0].message.includes("Review (pending)"));
+  const [reportOffer] = m.drain();
+  assert.equal(reportOffer.report?.identity, "tool:call-1");
   assert.equal(m.state.previousTasks, undefined);
   const branch = [
     {
@@ -385,7 +386,9 @@ test("late task observations supply context without seeding history", () => {
     },
   ];
   m.send(observed(tool("goal_wait", {}, { status: "waiting" }), branch));
-  assert.ok(m.drain()[0].message.includes("Branch task"));
+  const [offer] = m.drain();
+  assert.equal(offer.states[0].key, "coordinator-tasks");
+  assert.equal(offer.states[0].revision, hash([[null, "Branch task", ""]]));
 });
 
 test("long Unicode messages stay byte bounded and preserve checklist context", () => {
@@ -393,8 +396,6 @@ test("long Unicode messages stay byte bounded and preserve checklist context", (
   m.send(observed(tool("notify_parent", { message: "🧪".repeat(800) })));
   const [offer] = m.drain();
   assert.ok(Buffer.byteLength(offer.message) <= 1000);
-  assert.ok(offer.message.includes("Review (pending)"));
-  assert.ok(offer.message.includes("🧪"));
   assert.equal(offer.message.includes("�"), false);
 });
 

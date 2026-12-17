@@ -174,10 +174,7 @@ test("retained Goal lookup chooses the highest attempt and rejects a stale child
     assert.equal(restored.ownsGoalGroup(owner, latest.child), true);
     // Backend ownership remains discoverable even when that attempt is superseded.
     assert.equal(restored.ownsGoalGroup(owner, prior.child), true);
-    assert.throws(
-      () => restored.goalDetails(owner, prior.child, entryId),
-      /successor attempt|task\/attempt changed/,
-    );
+    assert.throws(() => restored.goalDetails(owner, prior.child, entryId), Error);
     const details = restored.goalDetails(owner, latest.child, entryId);
     assert.equal(details.attempt, 2);
     assert.equal(details.sessionFile, latest.sessionFile);

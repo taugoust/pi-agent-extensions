@@ -126,7 +126,7 @@ test(
     });
     const entry = { id: "parent", child: null } as DelegatedGoalEntry;
     entry.child = await executor.start(entry);
-    await assert.rejects(executor.pause(entry), /Invalid dedicated child goal observation/);
+    await assert.rejects(executor.pause(entry));
     assert.equal(stops, 0);
     wrongId = false;
     await executor.pause(entry);

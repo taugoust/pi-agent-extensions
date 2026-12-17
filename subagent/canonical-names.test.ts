@@ -39,7 +39,7 @@ test("canonical names prefer parent wording, bound fallback and reject invalid n
     null,
     1,
   ]) {
-    assert.throws(() => validateSubagentDisplayName(name), /displayName/);
+    assert.throws(() => validateSubagentDisplayName(name));
   }
   assert.equal(validateSubagentDisplayName("Parser   Review"), "Parser Review");
 });

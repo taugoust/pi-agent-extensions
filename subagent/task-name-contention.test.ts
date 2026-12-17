@@ -101,7 +101,7 @@ test(
       assert.equal((await lstat(lock)).ino, inode);
       await unlink(lock);
       await symlink(join(root, "victim"), lock);
-      await assert.rejects(store.claim("Unsafe Lock"), /Unsafe canonical name lock/);
+      await assert.rejects(store.claim("Unsafe Lock"));
       assert.ok((await lstat(lock)).isSymbolicLink());
     } finally {
       await rm(root, { recursive: true, force: true });

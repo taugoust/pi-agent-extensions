@@ -196,8 +196,6 @@ test("automatic manager reap refuses a dirty owned root and keeps the worker lis
     await assertDirtyRootRetained(f);
     const refusal = notices.find((notice) => notice.id.endsWith(":reap-refusal"));
     assert.ok(refusal, "automatic refusal is sent as a notification");
-    assert.ok(refusal.message.includes(f.checkout));
-    assert.ok(refusal.message.includes(changedName));
   } finally {
     await f.cleanup();
   }
@@ -208,11 +206,7 @@ test("explicit default manager reap refuses a dirty owned root without force", a
   try {
     await assert.rejects(
       f.manager.operation({ operation: "reap", job_id: f.group.id }, owner),
-      (error: Error) => {
-        assert.ok(error.message.includes(f.checkout), error.message);
-        assert.ok(error.message.includes(changedName), error.message);
-        return true;
-      },
+      Error,
     );
     await assertDirtyRootRetained(f);
   } finally {

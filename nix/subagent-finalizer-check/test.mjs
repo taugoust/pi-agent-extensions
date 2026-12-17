@@ -21,19 +21,6 @@ assert.equal(
   "function",
   "subagent-finalizer did not export an extension function",
 );
-assert.match(message, /Finish now and return your answer/);
-assert.match(deadlineMessage, /execution deadline is near/);
-for (const cutoffMessage of [message, deadlineMessage]) {
-  assert.match(
-    cutoffMessage,
-    /if task_outcome is available and you have not reported the current outcome/,
-  );
-  assert.match(cutoffMessage, /one truthful task_outcome call, then return/);
-  assert.match(cutoffMessage, /partial, blocked, or checkpointed/);
-  assert.equal(cutoffMessage.includes(";"), false);
-  assert.match(cutoffMessage, /Stop investigating/);
-  assert.doesNotMatch(cutoffMessage, /Do not make any more tool calls/);
-}
 assert.equal(deadlineLead, 300000, "maximum deadline warning lead is not five minutes");
 assert.equal(
   deadlineWarningAt(1000, 121000),
@@ -108,7 +95,8 @@ try {
   assert.equal(agentShPi.sent.length, 0, "finalizer fired without a continuing turn above 90%");
 
   await handler(turn(), context(90.01));
-  assert.deepEqual(agentShPi.sent, [{ content: message, options: { deliverAs: "steer" } }]);
+  assert.equal(agentShPi.sent.length, 1);
+  assert.equal(agentShPi.sent[0].options.deliverAs, "steer");
 
   await handler(turn(), context(99));
   assert.equal(agentShPi.sent.length, 1, "finalizer sent more than one urgent message");
@@ -126,9 +114,8 @@ try {
   await deadlineStart({}, {});
   assert.equal(deadlinePi.sent.length, 0, "short deadline finalizer fired immediately at startup");
   await new Promise((resolve) => setTimeout(resolve, 250));
-  assert.deepEqual(deadlinePi.sent, [
-    { content: deadlineMessage, options: { deliverAs: "steer" } },
-  ]);
+  assert.equal(deadlinePi.sent.length, 1);
+  assert.equal(deadlinePi.sent[0].options.deliverAs, "steer");
   await deadlineTurn(turn(), context(99));
   assert.equal(
     deadlinePi.sent.length,

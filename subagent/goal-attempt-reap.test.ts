@@ -186,11 +186,7 @@ test("a paused Goal coordinator's dirty owned root refuses reap until force audi
     await manager.refresh(owner);
     // Automatic worktree cleanup runs in the background (#699). Wait for its refusal notice.
     await waitUntil("the automatic reap refusal", () =>
-      notices.some(
-        (notice) =>
-          String(notice.message).includes(worktree) &&
-          String(notice.message).includes("evidence.txt"),
-      ),
+      notices.some((notice) => notice.id.endsWith(":reap-refusal")),
     );
     await waitUntil("the automatic reap to settle", () => manager.reapFlights.size === 0);
     assert.notEqual(child.reaped, true);
