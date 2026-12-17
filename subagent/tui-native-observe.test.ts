@@ -2234,6 +2234,7 @@ test(
       // global refresh.
       manager.refreshFlight = new Promise(() => {});
       let result = await manager.operation({ operation: "result", job_id: group.id }, "parent");
+      assert.equal(result.details.artifact, undefined);
       worker.running(false);
       worker.settled({
         error: "new failure",
@@ -2261,6 +2262,7 @@ test(
       const snapshot = (worker as any).snapshot.bind(worker);
       (worker as any).snapshot = async () => ({ ...(await snapshot()), lastReport: undefined });
       result = await manager.operation({ operation: "result", child_id: child.childId }, "parent");
+      assert.equal(result.details.artifact, undefined);
       (worker as any).snapshot = snapshot;
 
       const pendingJobId = `job-${"f".repeat(24)}`;

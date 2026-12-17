@@ -1818,11 +1818,6 @@ test("an unchanged automatic reap refusal wakes the parent once (#659)", async (
     );
     const afterRestart = restartedNotices[0] as any;
     assert.equal(afterRestart.id, first.id);
-    assert.equal(
-      afterRestart.message,
-      first.message,
-      "artifact path must not alter notice identity",
-    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

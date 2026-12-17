@@ -221,7 +221,23 @@ test("new explicit report is offered before a quiet checklist and accepted once"
   m.outcome();
   assert.equal(m.state.pendingReports.has(receipt("tool:report-1").key), true);
   m.send(observed(progress("completed"), [report()]));
-  assert.equal(m.drain().length, 1);
+  const [quietChecklist] = m.drain();
+  assert.equal(quietChecklist.report, undefined);
+  assert.equal(m.state.pendingReports.has(receipt("tool:report-1").key), true);
+
+  const pr = tool(
+    "goal_pr",
+    { pr: "github.com/org/repo#7" },
+    { prs: [{ ref: "github.com/org/repo#7" }] },
+  );
+  m.send(observed(pr, [report()]));
+  const [wake] = m.drain();
+  assert.equal(wake.wakeParent, true);
+  assert.equal(wake.report?.identity, "tool:report-1");
+  assert.equal(m.state.sentReports.has(receipt("tool:report-1").key), true);
+  m.send(observed(pr, [report()]));
+  const [replay] = m.drain();
+  assert.equal(replay.report, undefined);
 });
 
 test("refused explicit and attached offers stay retryable", () => {

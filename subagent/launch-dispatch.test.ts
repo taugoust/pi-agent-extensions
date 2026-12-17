@@ -298,6 +298,9 @@ test("startup prompts follow the initial task and its embedded instructions", as
     assert.equal(f.messages.length, 1);
     await f.manager.observe(f.group, f.child);
     await until(() => f.messages.length === 2);
+    // Initial task and held instruction are raw input data; the later prompt stays separate.
+    assert.ok(f.messages[0].indexOf("fixture task") < f.messages[0].indexOf("HELD_WITH_TASK"));
+    assert.equal(f.messages[0].includes("AFTER_START"), false);
     assert.equal(f.messages[1], "AFTER_START");
     assert.equal(f.child.heldPrompts, undefined);
     assert.equal(f.child.promptsAfterStart, undefined);

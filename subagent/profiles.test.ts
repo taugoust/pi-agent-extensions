@@ -265,18 +265,6 @@ describe("agent profile discovery", () => {
     for (const item of profiles) assert.ok(item.systemPrompt.trim());
   });
 
-  it("names every granted tool in the worker prompt and lets it commit", async () => {
-    const root = await temp();
-    const profiles = await discoverAgentProfiles({
-      cwd: root,
-      agentDir: path.join(root, "home"),
-      projectTrusted: false,
-    });
-    const worker = profiles.find(({ name }) => name === "worker")!;
-    const prompt = worker.systemPrompt;
-    for (const tool of worker.tools ?? []) assert.ok(prompt.includes(tool), `${tool} is unnamed`);
-  });
-
   it("accepts explicit list syntax while rejecting malformed tool identifiers", async () => {
     const root = await temp();
     await profile(

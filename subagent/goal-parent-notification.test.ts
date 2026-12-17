@@ -958,7 +958,7 @@ test("reports skip empty assistant turns and fit byte limits with Unicode heads"
 });
 
 test("a report sent but not yet confirmed is not attached to the next notice", () => {
-  const sent: Array<{ message: string; keys: string[] }> = [];
+  const sent: Array<{ keys: string[] }> = [];
   let handler: ((event: ToolResultEvent) => void) | undefined;
   const branch = [textMessage("assistant", "MODULE_REPORT: storage is done.")];
   registerGoalParentNotifications(
@@ -966,8 +966,8 @@ test("a report sent but not yet confirmed is not attached to the next notice", (
       handler = callback;
       return () => {};
     },
-    () => (message, states) => {
-      sent.push({ message, keys: states.map((state) => state.key) });
+    () => (_message, states) => {
+      sent.push({ keys: states.map((state) => state.key) });
       return true;
     },
     () => branch,
@@ -980,4 +980,8 @@ test("a report sent but not yet confirmed is not attached to the next notice", (
   handler!(toolResult("update_progress", {}, { steps: [{ id: "1", text: "a", status: "done" }] }));
   handler!(wait("Waiting for the table worker"));
   assert.equal(sent.length, 3);
+  assert.deepEqual(
+    sent.map((notice) => notice.keys.some((key) => key.startsWith("coordinator-report:"))),
+    [true, false, false],
+  );
 });

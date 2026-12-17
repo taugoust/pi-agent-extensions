@@ -116,6 +116,8 @@ async function handle(command) {
   }
   if (mode === "parent-job" && command.type === "extension_ui_response") {
     const result = JSON.parse(command.value);
+    commands.push({ type: command.type, id: command.id, result });
+    send({ type: "fixture_commands", commands });
     assistantEnd(result.content?.[0]?.text ?? result.error);
     agentStreaming = false;
     send({ type: "agent_settled" });
@@ -883,6 +885,12 @@ try {
       (event) => event.message?.content?.[0]?.text === "parent-owned job accepted",
     ),
   );
+  const deniedJob = createSession("parent-job");
+  assert.equal((await deniedJob.rpc.start("no broker")).code, 0);
+  const denial = deniedJob.events
+    .findLast((event) => event.type === "fixture_commands")
+    ?.commands.find((command: any) => command.type === "extension_ui_response");
+  assert.equal(typeof denial?.result.error, "string");
   await exercise("steer");
   await exercise("follow_up");
   await exercise("interrupt");

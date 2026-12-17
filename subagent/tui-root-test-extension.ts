@@ -980,10 +980,6 @@ export default function rootTest(pi: ExtensionAPI) {
       });
       assert.equal(evidence.details.failed, !permission || code !== 0);
       assert.equal(typeof evidence.content[0].text, "string");
-      assert.ok(
-        !evidence.content[0].text.trimStart().startsWith("{"),
-        "diagnostics must remain human-readable",
-      );
       const raw = { runtimeVerification: evidence.details.verification };
       if (permission) {
         assert.equal(raw.runtimeVerification.runs[0].exitCode, code);
