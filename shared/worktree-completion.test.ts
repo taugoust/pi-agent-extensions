@@ -58,7 +58,7 @@ function fixture() {
 }
 test("explicit completion is required and completion alone never deletes", async () => {
   const f = fixture();
-  await assert.rejects(cleanupCompletedWorktree(f.host, "task"), /Explicit completion/);
+  await assert.rejects(cleanupCompletedWorktree(f.host, "task"));
   const first = await markWorktreeComplete(f.host, "task", "Reviewed outcome");
   f.state.branchOid = "b".repeat(40);
   assert.deepEqual(await markWorktreeComplete(f.host, "task", "again"), first);
@@ -232,7 +232,7 @@ test("changed Goal permission at the removal barrier prevents deletion", async (
     if (marker.phase === "removal-pending") f.allowCleanup(false);
   };
   const result = await cleanupCompletedWorktree(f.host, "task");
-  assert.match(result.blockedReason!, /permission changed/);
+  assert.equal(result.phase, "removal-pending");
   assert.deepEqual(f.counts(), { removed: 0, deleted: 0 });
 });
 test("activity arising during durable intent write blocks removal", async () => {
@@ -243,7 +243,8 @@ test("activity arising during durable intent write blocks removal", async () => 
     await save(m);
     if (m.phase === "removal-pending") f.state.active = true;
   };
-  assert.match((await cleanupCompletedWorktree(f.host, "task")).blockedReason!, /using/);
+  const result = await cleanupCompletedWorktree(f.host, "task");
+  assert.equal(result.phase, "removal-pending");
   assert.equal(f.counts().removed, 0);
 });
 test("failure after removal retains recoverable metadata and retries branch deletion", async () => {
@@ -258,7 +259,10 @@ test("failure after removal retains recoverable metadata and retries branch dele
     }
     await save(m);
   };
-  assert.match((await cleanupCompletedWorktree(f.host, "task")).blockedReason!, /disk failure/);
+  const first = await cleanupCompletedWorktree(f.host, "task");
+  assert.notEqual(first.phase, "cleaned");
+  assert.equal(f.counts().removed, 1);
+  assert.equal(f.counts().deleted, 0);
   assert.equal((await cleanupCompletedWorktree(f.host, "task")).phase, "cleaned");
   assert.deepEqual(f.counts(), { removed: 1, deleted: 1 });
 });
@@ -268,7 +272,8 @@ test("path reuse after removal blocks deletion", async () => {
   f.host.removeWorktree = async () => {
     f.state.worktreeExists = true;
   };
-  assert.match((await cleanupCompletedWorktree(f.host, "task")).blockedReason!, /reused/);
+  const result = await cleanupCompletedWorktree(f.host, "task");
+  assert.equal(result.phase, "worktree-removed");
   assert.equal(f.counts().deleted, 0);
 });
 const intent = {

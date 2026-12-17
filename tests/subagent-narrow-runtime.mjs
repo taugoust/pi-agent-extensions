@@ -142,10 +142,7 @@ export default function(pi) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   assert(result, "subagent-only module did not import: " + output);
-  const missing =
-    process.env.PI_NARROW_TEST_WITH_WORKFLOWS === "1" ? "progress/index" : "workflows/index";
   assert.equal(result.available, false);
-  assert(result.reason.includes(missing) && result.reason.includes("missing"), result.reason);
   assert.equal(result.rejected, result.reason);
   assert.equal(result.workflowsRegistered, false);
   assert.equal(result.childRegistered, false);

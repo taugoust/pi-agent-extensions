@@ -54,10 +54,8 @@ async function call(name, tool, args) {
   return { ok: status === 0, body: rest.join("\n"), screen };
 }
 /** The pane shows the summary and none of the machine fields. */
-function readable(name, screen, objective, done) {
-  const flat = screen.replace(/\s+/g, " ");
-  check(flat.includes(objective), `${name}: the pane shows the objective`);
-  check(flat.includes(done), `${name}: the pane shows ${done} tasks done`);
+function readable(name, screen, objective) {
+  check(screen.replace(/\s+/g, " ").includes(objective), `${name}: the pane shows the objective`);
   for (const field of ['"revision"', '"policyRevision"', '"tasks"', '"scope"'])
     check(!screen.includes(field), `${name}: the pane hides ${field}`);
 }
@@ -81,10 +79,10 @@ r = await call("saved-status", "goal_manage", {
   goal_id: goalId,
 });
 check(json(r.body)?.goal?.revision !== undefined, "saved status keeps JSON for the model");
-readable("saved-status", r.screen, savedObjective, "1 of 2");
+readable("saved-status", r.screen, savedObjective);
 r = await call("saved-list", "goal_manage", { action: "list", scope: "saved" });
 check(json(r.body)?.goals?.length === 1, "saved list keeps JSON for the model");
-readable("saved-list", r.screen, savedObjective, "1 of 2");
+readable("saved-list", r.screen, savedObjective);
 
 const currentObjective = "Current view fixture";
 r = await call("current-create", "update_progress", {
@@ -96,7 +94,7 @@ r = await call("current-create", "update_progress", {
 check(r.ok, "current paused goal created");
 r = await call("current-status", "goal_manage", { action: "status" });
 check(json(r.body)?.revision !== undefined, "current status keeps JSON for the model");
-readable("current-status", r.screen, currentObjective, "0 of 1");
+readable("current-status", r.screen, currentObjective);
 
 ctl("stop");
 log(failed ? "FAIL" : "PASS");

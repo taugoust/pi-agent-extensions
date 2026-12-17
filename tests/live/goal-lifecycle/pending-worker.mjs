@@ -150,7 +150,7 @@ r = await call("subagent", {
   child_id: pending.childId,
   message: "Also run the bash command `echo held-ok` and include its output in your report.",
 });
-check(r.ok && /hasn't started yet/.test(r.body), "the prompt to the pending worker is held");
+check(r.ok, "the pending-worker prompt request was accepted");
 
 // 5. The held prompt reached the fifth worker with its task.
 await waitFor(

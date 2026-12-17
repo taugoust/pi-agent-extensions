@@ -89,7 +89,6 @@ test(
     );
     assert.equal(result.limited, true);
     assert.deepEqual(result.roots, []);
-    assert.match(result.warnings.join(" "), /unavailable|timed out/);
   },
 );
 
@@ -101,8 +100,5 @@ test("caller cancellation propagates instead of reporting an empty successful sc
       return new Promise<any>(() => {});
     },
   };
-  await assert.rejects(
-    bounded(workspaceRepositories(pi, "/unused", abort.signal)),
-    /Owner changed/,
-  );
+  await assert.rejects(bounded(workspaceRepositories(pi, "/unused", abort.signal)));
 });

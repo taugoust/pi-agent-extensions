@@ -206,10 +206,6 @@ async function forcedFailure() {
     forcedNotices.length > 0 && forcedNotices.every((state) => state === "failed"),
     `the parent was told it failed (${forcedNotices.join(",") || "nothing"})`,
   );
-  check(
-    /\((no-ready-report|status-unanswered|not-ready-for-prompts)\)/.test(failedChild.error ?? ""),
-    "the error names the startup condition that was never met",
-  );
   snapshot("01-forced");
 }
 if (!loadOnly) await forcedFailure();

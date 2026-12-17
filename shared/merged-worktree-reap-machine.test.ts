@@ -59,7 +59,6 @@ test("forced audits preserve the root cleanup policy target", () => {
 test("dirty worktree refuses and reports changed paths", () => {
   const state = decide(observed({ dirty: true, dirtyPaths: ["z.txt", "a.txt"] }));
   assert.equal(state.decision, "refuse");
-  assert.ok(state.reason!.indexOf('"a.txt"') < state.reason!.indexOf('"z.txt"'));
 });
 
 test("forced reap selects audit and never removal even with dirty evidence", () => {

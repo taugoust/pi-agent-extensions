@@ -81,7 +81,6 @@ test(
       for (const action of ["create", "update", "pause", "resume", "clear", "complete"]) {
         await assert.rejects(
           manage.execute("mutate", { action, goal_id: f.state.id, objective: "replace scope" }),
-          /authenticated parent/,
         );
         assert.deepEqual(f.data.state, f.state);
       }

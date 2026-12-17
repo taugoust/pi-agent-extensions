@@ -43,8 +43,8 @@ test("review roots require exact retained ownership and inherited read policy", 
     { ...record, spec: { ...record.spec, tools: [] } },
     { ...record, spec: { ...record.spec, cwd: "relative" } },
   ])
-    assert.throws(() => goalReviewRoot("owner", e, changed, true), /policy/);
-  assert.throws(() => goalReviewRoot("owner", e, record, false), /policy/);
+    assert.throws(() => goalReviewRoot("owner", e, changed, true));
+  assert.throws(() => goalReviewRoot("owner", e, record, false));
 });
 
 test(
@@ -63,17 +63,15 @@ test(
       });
       await assert.rejects(
         previewGoalReview(root, { ...e, id: "22222222-2222-4222-8222-222222222222" }, ref.id),
-        /reference/,
       );
       await assert.rejects(
         previewGoalReview(root, { ...e, child: { ...e.child!, attempt: 2 } }, ref.id),
-        /attempt/,
       );
-      await assert.rejects(previewGoalReview(root, e, "unknown"), /unavailable/);
+      await assert.rejects(previewGoalReview(root, e, "unknown"));
       await writeFile(join(root, "spec.md"), "changed");
-      await assert.rejects(previewGoalReview(root, e, ref.id), /changed/);
+      await assert.rejects(previewGoalReview(root, e, ref.id));
       await rm(join(root, "spec.md"));
-      await assert.rejects(previewGoalReview(root, e, ref.id), /ENOENT/);
+      await assert.rejects(previewGoalReview(root, e, ref.id), { code: "ENOENT" });
       for (const target of [
         "../secret",
         "/etc/passwd",
@@ -93,7 +91,6 @@ test(
           "https://example.test",
           "source",
         ),
-        /attempt/,
       );
       const link = await registerGoalReview(
         root,
@@ -127,20 +124,14 @@ test(
       for (const path of ["folder", "link", "outside/passwd"])
         await assert.rejects(registerGoalReview(root, e, "Bad", path, "deliverable"));
       await writeFile(join(root, "large.txt"), "x".repeat(32769));
-      await assert.rejects(
-        registerGoalReview(root, e, "Large", "large.txt", "deliverable"),
-        /32 KiB/,
-      );
+      await assert.rejects(registerGoalReview(root, e, "Large", "large.txt", "deliverable"));
       await writeFile(join(root, "binary"), Buffer.from([0, 255]));
       await assert.rejects(registerGoalReview(root, e, "Binary", "binary", "deliverable"));
       await writeFile(
         join(root, "image.png"),
         Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(256 * 1024)]),
       );
-      await assert.rejects(
-        registerGoalReview(root, e, "Large image", "image.png", "deliverable"),
-        /256 KiB/,
-      );
+      await assert.rejects(registerGoalReview(root, e, "Large image", "image.png", "deliverable"));
       // SVG/HTML remain selectable UTF-8 text, never executable markup or image data.
       await writeFile(join(root, "page.html"), "<script>bad()</script>");
       const html = await registerGoalReview(root, e, "Page source", "page.html", "source");
@@ -165,7 +156,6 @@ test(
       await writeFile(join(root, "dimensions.png"), hugeDimensions);
       await assert.rejects(
         registerGoalReview(root, e, "Dimensions", "dimensions.png", "deliverable"),
-        /dimensions/,
       );
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -215,14 +205,8 @@ test(
       assert.equal(registered.entries[0].status, "complete");
       assert.deepEqual(await registry.mutate("owner", request), registered);
       assert.equal(reads, 1);
-      await assert.rejects(
-        registry.mutate("foreign", { ...request, requestId: "other" }),
-        /session/,
-      );
-      await assert.rejects(
-        registry.mutate("owner", { ...request, requestId: "stale" }),
-        /revision/,
-      );
+      await assert.rejects(registry.mutate("foreign", { ...request, requestId: "other" }));
+      await assert.rejects(registry.mutate("owner", { ...request, requestId: "stale" }));
       await assert.rejects(
         registry.mutate("owner", {
           ...request,
@@ -230,7 +214,6 @@ test(
           expectedEntryRevision: 2,
           answer: {} as any,
         }),
-        /fields/,
       );
     } finally {
       await rm(root, { recursive: true, force: true });

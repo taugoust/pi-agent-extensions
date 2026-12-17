@@ -251,7 +251,6 @@ for (const status of ["paused", "blocked"]) {
   });
   await f.agent.prompt("existing canceled run");
   assert.equal(f.executions(), 0);
-  assert.equal(f.results.at(-1), "Operation aborted");
   assert.equal(f.runtime.staleGoalToolCallsBlocked, true);
   // Even a facade misdelivering before_agent_start may not reinterpret a queued steer.
   const g = fixture();

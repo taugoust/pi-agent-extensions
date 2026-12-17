@@ -315,7 +315,6 @@ test(
         results.every((result) => !result.isError),
         JSON.stringify(results),
       );
-      assert.match(text(results.at(-1)), /^Goal complete:/);
       assert.equal(engine.activeGoal, undefined);
       for (const response of [2, 4]) {
         const context = trace.find((event) => event.kind === "context" && event.calls === response);

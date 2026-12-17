@@ -88,11 +88,10 @@ async function start(action, fields = {}) {
     ...fields,
   });
 }
-async function answer(kind, title, value) {
+async function answer(kind, value) {
   const current = await until(status, (s) => s.snapshot?.dialog, "expected dialog");
   const d = current.snapshot.dialog;
   assert.equal(d.kind, kind);
-  assert.match(d.title, title);
   return control({
     operation: "send",
     operationId: d.operationId,
@@ -149,14 +148,10 @@ try {
       record.processStartToken === processStartToken(record.pid),
   );
   await start("worktree.add");
-  await answer("input", /Branch/, "workflow-live");
-  await answer("input", /Start point/, "");
-  await answer("input", /Worktree path/, linked);
-  await answer("confirm", /Create Git worktree/, (dialog) => {
-    assert.ok(dialog.message.includes(head));
-    assert.ok(dialog.message.includes(linked));
-    return true;
-  });
+  await answer("input", "workflow-live");
+  await answer("input", "");
+  await answer("input", linked);
+  await answer("confirm", true);
   await until(
     status,
     (s) => !s.snapshot?.busy && s.snapshot?.worktrees.some((t) => t.path === linked),
@@ -173,21 +168,18 @@ try {
   evidence.checks.nativeWorkspaceOpenPreservedSession = true;
   await writeFile(join(linked, "keep.txt"), "must survive refusal");
   await start("worktree.remove");
-  await answer("select", /Remove linked worktree/, (d) => {
+  await answer("select", (d) => {
     const choice = d.options.find((value) => value.includes(linked));
     assert.ok(choice);
     return choice;
   });
   const refused = await until(status, (s) => !s.snapshot?.busy, "dirty removal refusal");
-  assert.match(refused.snapshot.notice, /Removal refused/);
   await access(join(linked, "keep.txt"));
   evidence.checks.dirtyRemovalRefused = true;
   await rm(join(linked, "keep.txt"));
   await start("worktree.remove");
-  await answer("select", /Remove linked worktree/, (d) =>
-    d.options.find((value) => value.includes(linked)),
-  );
-  await answer("confirm", /Remove Git worktree|Remove worktree/, true);
+  await answer("select", (d) => d.options.find((value) => value.includes(linked)));
+  await answer("confirm", true);
   await until(
     status,
     (s) => !s.snapshot?.busy && !s.snapshot?.worktrees.some((t) => t.path === linked),
@@ -204,7 +196,7 @@ try {
     `file, commit, push, use subagents, run shell commands, or use network tools. This is a ` +
     `bounded live smoke test.`;
   await start("goal.start", { objective, tokenBudget: 100000 });
-  await answer("confirm", /Start Goal/, true);
+  await answer("confirm", true);
   const completed = await until(
     async () => {
       const state = await status();

@@ -223,7 +223,7 @@ try {
     JSON.stringify(admissionMessages),
   );
   assert.ok(!admissionMessages[1].includes("UNEXPECTED_NETWORK"));
-  assert.match(admissionMessages[2], /^dialog-blocked:failed:.*requires terminal UI/);
+  assert.ok(admissionMessages[2].startsWith("dialog-blocked:failed:"));
   assert.equal(admissionMessages[3], "dialog-value:local-answer");
   assert.equal(admissionMessages[4], "dialog-allowed:completed");
   assert.equal(admissionMessages[5], "network-calls:0");

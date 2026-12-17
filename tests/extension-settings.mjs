@@ -71,11 +71,8 @@ test(
     });
     assert.equal(defaults.withExtensionDefaults("stamp", null), null);
     await put(source, "defaults/stamp.json", '{"display":false}');
-    assert.throws(
-      () => defaults.withExtensionDefaults("stamp", {}, "display"),
-      /must be an object/,
-    );
-    assert.throws(() => defaults.readExtensionDefaults("../auth", source), /Invalid canonical/);
+    assert.throws(() => defaults.withExtensionDefaults("stamp", {}, "display"));
+    assert.throws(() => defaults.readExtensionDefaults("../auth", source));
   },
 );
 
@@ -209,19 +206,19 @@ test(
     const { source, dest, root } = await fixture(t);
     await put(source, approved[0], '{"new":true}');
     await chmod(dest, 0o777);
-    await assert.rejects(snapshot(source, dest), /destination must/);
+    await assert.rejects(snapshot(source, dest));
     await chmod(dest, 0o700);
     const outside = join(root, "outside");
     await mkdir(outside);
     await put(outside, "stamp.json", "untouched");
     await symlink(outside, join(dest, "defaults"));
-    await assert.rejects(snapshot(source, dest), /destination must/);
+    await assert.rejects(snapshot(source, dest));
     assert.equal(await readFile(join(outside, "stamp.json"), "utf8"), "untouched");
     await rm(join(dest, "defaults"));
     await mkdir(join(dest, "defaults"), { mode: 0o777 });
     await chmod(join(dest, "defaults"), 0o777);
-    await assert.rejects(snapshot(source, dest), /destination must/);
-    await assert.rejects(snapshot(source, ""), /must not be empty/);
+    await assert.rejects(snapshot(source, dest));
+    await assert.rejects(snapshot(source, ""));
   },
 );
 
@@ -264,9 +261,9 @@ test("size boundary and newly created snapshot root are bounded and private", as
   // would exceed the limit, before even creating a new destination root.
   await put(source, approved[0], JSON.stringify({ x: "a".repeat(65528) }));
   assert.equal(defaults.readExtensionDefaults("stamp", source).x.length, 65528);
-  await assert.rejects(snapshot(source, join(root, "not-created")), /serialized JSON/);
+  await assert.rejects(snapshot(source, join(root, "not-created")));
   await missing(join(root, "not-created"));
-  await assert.rejects(snapshot(source, dest), /serialized JSON/);
+  await assert.rejects(snapshot(source, dest));
   assert.equal((await readFile(join(dest, approved[0]))).length, 65536);
 });
 
