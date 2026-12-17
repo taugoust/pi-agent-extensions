@@ -1500,3 +1500,33 @@ await producer.emit("session_shutdown", { reason: "exit" });
   await current.emit("session_shutdown", { reason: "exit" });
 }
 console.log("quiet-state remediation tests passed");
+
+// Pi logs a wake message after the send returns. If the turn settles before the
+// acknowledgement, the restore that notices the message must still save the delivery,
+// because subagent auto-reap reads it from the session (#751).
+entries = [];
+idle = true;
+sessionName = `quiet-late-log-${process.pid}`;
+const lateLog = fixture();
+const lateSends: any[] = [];
+lateLog.pi.sendMessage = (message: any) => lateSends.push(message);
+const lateLogQuiet = installQuietState(lateLog.pi, 5);
+await lateLog.emit("session_start");
+lateLogQuiet.enqueue(ctx, { kind: "subagent", id: "late-log", completion: true });
+await pause(80);
+assert.equal(lateSends.length, 1);
+entries.push({
+  type: "custom_message",
+  customType: lateSends[0].customType,
+  details: lateSends[0].details,
+});
+await lateLog.emit("agent_settled");
+assert.equal(
+  entries
+    .filter(
+      (e) => e.customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE && e.data.update.id === "late-log",
+    )
+    .at(-1).data.state,
+  "delivered",
+);
+await lateLog.emit("session_shutdown", { reason: "quit" });
