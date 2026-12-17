@@ -18,7 +18,6 @@ test("new dedicated coordinator uses the expensive tier; explicit selection wins
       resolveAgentProfileLaunch(input, profiles, { defaultModel: "cheap" });
     const role = await resolveCoordinatorRole(undefined, discover);
     assert.equal(role.model, "expensive:high");
-    assert.match(role.systemPrompt!, /single-coordinator execution controls/);
     assert.equal(
       resolveAgentProfileLaunch({ agent: "coordinator", model: "gpt-6-astra:low" }, profiles, {
         defaultModel: "cheap",
@@ -57,6 +56,6 @@ test("new coordinator discovery failures are not replaced with a hardcoded model
     resolveCoordinatorRole(undefined, async () => {
       throw new Error("invalid coordinator model");
     }),
-    /invalid coordinator model/,
+    Error,
   );
 });

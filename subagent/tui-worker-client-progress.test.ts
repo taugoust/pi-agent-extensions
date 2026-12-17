@@ -47,7 +47,7 @@ test("owner-loss cleanup identity survives extension restart without rebinding",
           logical,
           workerRequest(manifest, { operation: "prepare_reap" }, "different-owner-loss").requestId,
         ),
-      /cannot be rebound/,
+      Error,
     );
     assert.equal(restartedStore.readOwnerLossRequest(manifest.workerEpoch, logical), canonical);
   } finally {

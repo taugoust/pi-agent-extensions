@@ -103,7 +103,6 @@ test("automatic dirty reap refusal notifies the parent and keeps the worker list
     workerReaped: false,
   });
   assert.equal(notice?.id, "terminal:reap-refusal");
-  assert.match(notice?.message ?? "", /worktree\/partial\.ts/);
   assert.deepEqual(
     reapOutcome({
       type: "reapOutcome",

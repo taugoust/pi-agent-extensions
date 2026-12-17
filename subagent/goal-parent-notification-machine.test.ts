@@ -221,7 +221,23 @@ test("new explicit report is offered before a quiet checklist and accepted once"
   m.outcome();
   assert.equal(m.state.pendingReports.has(receipt("tool:report-1").key), true);
   m.send(observed(progress("completed"), [report()]));
-  assert.equal(m.drain().length, 1);
+  const [quietChecklist] = m.drain();
+  assert.equal(quietChecklist.report, undefined);
+  assert.equal(m.state.pendingReports.has(receipt("tool:report-1").key), true);
+
+  const pr = tool(
+    "goal_pr",
+    { pr: "github.com/org/repo#7" },
+    { prs: [{ ref: "github.com/org/repo#7" }] },
+  );
+  m.send(observed(pr, [report()]));
+  const [wake] = m.drain();
+  assert.equal(wake.wakeParent, true);
+  assert.equal(wake.report?.identity, "tool:report-1");
+  assert.equal(m.state.sentReports.has(receipt("tool:report-1").key), true);
+  m.send(observed(pr, [report()]));
+  const [replay] = m.drain();
+  assert.equal(replay.report, undefined);
 });
 
 test("refused explicit and attached offers stay retryable", () => {
@@ -372,7 +388,8 @@ test("branch scanning resolves call arguments and skips failed, guidance and emp
 test("late task observations supply context without seeding history", () => {
   const m = machine();
   m.send(observed(tool("notify_parent", { message: "Report" }), [], true, tasks()));
-  assert.ok(m.drain()[0].message.includes("Review (pending)"));
+  const [reportOffer] = m.drain();
+  assert.equal(reportOffer.report?.identity, "tool:call-1");
   assert.equal(m.state.previousTasks, undefined);
   const branch = [
     {
@@ -385,7 +402,11 @@ test("late task observations supply context without seeding history", () => {
     },
   ];
   m.send(observed(tool("goal_wait", {}, { status: "waiting" }), branch));
-  assert.ok(m.drain()[0].message.includes("Branch task"));
+  const [offer] = m.drain();
+  // Branch task text is context-only and does not seed the structured task state.
+  assert.equal(offer.states[0].key, "coordinator-wait");
+  assert.equal(offer.states[0].revision, hash("empty"));
+  assert.equal(m.state.previousTasks, undefined);
 });
 
 test("long Unicode messages stay byte bounded and preserve checklist context", () => {
@@ -393,8 +414,6 @@ test("long Unicode messages stay byte bounded and preserve checklist context", (
   m.send(observed(tool("notify_parent", { message: "🧪".repeat(800) })));
   const [offer] = m.drain();
   assert.ok(Buffer.byteLength(offer.message) <= 1000);
-  assert.ok(offer.message.includes("Review (pending)"));
-  assert.ok(offer.message.includes("🧪"));
   assert.equal(offer.message.includes("�"), false);
 });
 

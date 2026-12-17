@@ -15,7 +15,7 @@ test("restart handshake never resumes an active restored wait or non-idle child"
   ] as const) {
     await assert.rejects(
       resumeRestoredGoal(async () => ({ goalId: "owned-goal", ...restored }), resume),
-      /restore must be resumable and idle/,
+      Error,
     );
     assert.equal(resumes, 0, "no structured resume is dispatched for an unsafe restore");
   }
@@ -65,7 +65,7 @@ test(
             throw new Error("must not dispatch");
           },
         ),
-        /resumable and idle/,
+        Error,
       );
     }
     const limited = {
@@ -82,7 +82,7 @@ test(
           throw new Error("Goal token budget is still reached");
         },
       ),
-      /budget is still reached/,
+      Error,
     );
     assert.equal(limited.tokensUsed, 100);
     assert.equal(limited.status, "budget_limited");

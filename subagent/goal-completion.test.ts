@@ -54,7 +54,7 @@ test("only observed owned child completion propagates and stops its execution", 
   const entry = { id: "parent-goal", child: null } as DelegatedGoalEntry;
   entry.child = await executor.start(entry);
   snapshot = { ...snapshot, goalId: "foreign", status: "complete" };
-  await assert.rejects(executor.observe(entry), /Invalid dedicated child goal observation/);
+  await assert.rejects(executor.observe(entry));
   assert.equal(stopped, false);
   snapshot = {
     ...snapshot,

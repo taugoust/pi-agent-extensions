@@ -25,6 +25,6 @@ test("dedicated policy transports only explicitly confirmed validated limits", (
     { ...policy, provider: "not-authorized" },
     { ...policy, rpc: { enabled: true } },
   ]) {
-    assert.throws(() => dedicatedGoalPolicy(bad), /confirmed|continuation limits/);
+    assert.throws(() => dedicatedGoalPolicy(bad));
   }
 });

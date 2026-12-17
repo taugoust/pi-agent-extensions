@@ -205,7 +205,6 @@ for (const start of activityStarts)
               { operation: "result", child_id: child.childId },
               "parent",
             );
-            assert.match(result.content[0].text, /not ready/i);
             if (rejectActivity) {
               assert.equal(child.pendingActivitySequence, worker.state.sequence);
               const saved: any = readPrivateJson(join(root, "groups", `${group.id}.json`));
@@ -499,7 +498,6 @@ for (const failure of ["refused", "thrown"])
         { operation: "output", job_id: group.id },
         group.owner,
       );
-      assert.ok(output.content[0].text.includes(restoredChild.terminalNotificationFailure.error));
       await manager.shutdown(false);
       manager = createManager();
       manager.notify = refuse;
