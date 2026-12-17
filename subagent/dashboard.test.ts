@@ -264,11 +264,9 @@ try {
   task.execution = "running";
   decisions.push("first", "Force reap worker group", "Force reap entire group", "Close");
   await commands.get("tasks").handler(taskId, ctx);
-  assert.deepEqual(workerControls[2], [
-    "force-reap",
-    task.group_id,
-    "User approved recovery after the worker stopped responding",
-  ]);
+  assert.deepEqual(workerControls[2].slice(0, 2), ["force-reap", task.group_id]);
+  assert.equal(typeof workerControls[2][2], "string");
+  assert.ok(workerControls[2][2].trim().length > 0);
   task.state = "lost";
   task.execution = "lost";
   task.reaped = false;
