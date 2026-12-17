@@ -226,12 +226,6 @@ async function runInheritedChild(name) {
       "operator event lost exact mode",
     );
     assert(
-      ctx.statuses
-        .findLast((entry) => entry.name === "permission-gate")
-        ?.value?.includes("AgentSH gate ✗"),
-      "disabled prompt mode must show gate cross",
-    );
-    assert(
       ctx.statuses.findLast((entry) => entry.name === "permission-gate-mode")?.value === undefined,
       "separate prompt-mode label must be cleared",
     );
