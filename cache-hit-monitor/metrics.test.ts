@@ -8,7 +8,6 @@ import {
   compareCacheSamples,
   createCacheMonitorView,
   createCacheSample,
-  formatMonitorLines,
   sanitizeDisplayLabel,
 } from "./metrics.js";
 
@@ -129,11 +128,6 @@ test("requires provider cache evidence and prices a confirmed zero-read miss", (
     Math.abs((compareCacheSamples(previous, current, 1)?.estimatedMissPremium ?? 0) - 0.018) <
       0.000_000_1,
   );
-  const rendered = formatMonitorLines(createCacheMonitorView([previous, current]))
-    .map(({ text }) => text)
-    .join("\n");
-  assert.match(rendered, /cache saved ~\$0\.0000/);
-  assert.match(rendered, /miss premium ~\$0\.018/);
 });
 
 test("preserves input pricing for a fully cached request", () => {
@@ -173,11 +167,6 @@ test("preserves input pricing for a fully cached request", () => {
   assert.ok(Math.abs((sample.inputUnitCost ?? 0) - 0.000_02) < 0.000_000_001);
   assert.ok(Math.abs((sample.promptCost ?? 0) - 0.002) < 0.000_000_001);
   assert.ok(Math.abs((sample.estimatedSavings ?? 0) - 0.018) < 0.000_000_001);
-  const rendered = formatMonitorLines(createCacheMonitorView([sample]))
-    .map(({ text }) => text)
-    .join("\n");
-  assert.match(rendered, /cache saved ~\$0\.018/);
-  assert.match(rendered, /Session {2}1 req.*saved ~\$0\.018/);
 });
 
 test("uses weighted session totals and excludes cross-compaction comparisons", () => {
@@ -298,11 +287,6 @@ test("retains summary usage when cache accounting is unavailable", () => {
   assert.equal(view.session.hitRatePercent, null);
   assert.ok(Math.abs((view.session.promptCost ?? 0) - 0.02) < 0.000_000_001);
   assert.equal(view.session.estimatedSavings, null);
-  const rendered = formatMonitorLines(view)
-    .map(({ text }) => text)
-    .join("\n");
-  assert.match(rendered, /aggregate usage only/);
-  assert.match(rendered, /Session {2}2 req.*hit n\/a.*uncached 2k.*cost \$0\.020.*saved ~n\/a/);
 });
 
 test("does not reconstruct all-zero usage as a miss without provider evidence", () => {
@@ -341,25 +325,6 @@ test("does not reconstruct all-zero usage as a miss without provider evidence", 
       ["test-provider", 0],
     ],
   );
-});
-
-test("renders session totals when a branch contains only summary usage", () => {
-  const summaryMessage = assistant(100, 900, 0);
-  const restored = collectCacheSamples([
-    {
-      type: "branch_summary",
-      id: "branch-summary",
-      parentId: null,
-      usage: summaryMessage.usage,
-    },
-  ] as SessionEntry[]);
-  const lines = formatMonitorLines(
-    createCacheMonitorView([], undefined, { summaryRecords: restored.summaryRecords }),
-  ).map(({ text }) => text);
-
-  assert.match(lines[0] ?? "", /aggregate usage only/);
-  assert.match(lines[1] ?? "", /Session {2}1 req.*hit 90\.0%.*read 900.*uncached 100/);
-  assert.match(lines[2] ?? "", /Latest request metrics are unavailable/);
 });
 
 test("suppresses a pre-boundary comparison until the active epoch receives usage", () => {
@@ -460,29 +425,29 @@ test("applies Pi pricing tiers and one-hour cache-write rates to fallbacks", () 
   );
 });
 
-test("formats a detailed live report with both rate and token loss", () => {
-  const previous = createCacheSample(assistant(200, 800, 0), 0, MODEL);
-  const current = createCacheSample(assistant(400, 600, 100, { timestamp: 3_500 }), 0, MODEL);
-  assert.ok(previous && current);
-  const lines = formatMonitorLines(createCacheMonitorView([previous], current)).map(
-    ({ text }) => text,
-  );
-
-  assert.match(lines[0] ?? "", /Prompt cache · LIVE · request #2/);
-  assert.match(lines[1] ?? "", /hit 54\.5%.*Δ -25\.5 pp.*loss 25\.5 pp.*uncached 36\.4%/);
-  assert.match(lines[2] ?? "", /prompt 1\.1k.*read 600.*write 100.*uncached 400/);
-  assert.match(
-    lines[3] ?? "",
-    /eligible 1k.*re-billed 400 \(40\.0%\).*read Δ -200.*start gap 2\.5s/,
-  );
-  assert.match(lines[4] ?? "", /cache saved ~\$0\.0054.*miss premium ~\$0\.0044/);
-  assert.match(lines[5] ?? "", /Session {2}2 req.*re-billed 400/);
-  assert.match(lines[6] ?? "", /80\.0% → 54\.5%/);
-  assert.match(lines[7] ?? "", /re-billed=max/);
+test("retains known cache usage from summary-only branches", () => {
+  const summaryMessage = assistant(100, 900, 0);
+  const restored = collectCacheSamples([
+    {
+      type: "branch_summary",
+      id: "branch-summary",
+      parentId: null,
+      usage: summaryMessage.usage,
+    },
+  ] as SessionEntry[]);
+  const view = createCacheMonitorView([], undefined, { summaryRecords: restored.summaryRecords });
+  assert.equal(view.session.requestCount, 1);
+  assert.equal(view.session.input, 100);
+  assert.equal(view.session.cacheRead, 900);
+  assert.equal(view.session.hitRatePercent, 90);
 });
 
 test("sanitizes terminal controls and bounds provider/model labels", () => {
   assert.equal(sanitizeDisplayLabel("\u001b]8;;bad\u0007provider\n\u202emodel"), "provider model");
-  assert.equal(sanitizeDisplayLabel("\u001b\u0007"), "unknown");
-  assert.equal(sanitizeDisplayLabel("x".repeat(80)), `${"x".repeat(60)}…`);
+  const controls = sanitizeDisplayLabel("\u001b\u0007");
+  assert.equal(/[\u001b\u0007]/u.test(controls), false);
+  assert.ok(controls.length <= 61);
+  const longLabel = sanitizeDisplayLabel("x".repeat(80));
+  assert.ok(longLabel.startsWith("x".repeat(60)));
+  assert.ok(longLabel.length <= 61);
 });

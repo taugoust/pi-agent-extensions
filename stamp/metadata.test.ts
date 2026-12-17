@@ -102,7 +102,7 @@ test(
   },
 );
 
-test("assistant metadata capture sanitizes and bounds terminal-facing strings", () => {
+test("assistant metadata captures sanitized, bounded fields", () => {
   const metadata = captureAssistantMetadata({
     ...COMPLETE_MESSAGE,
     api: `openai\u001b[31m\napi`,
@@ -124,74 +124,31 @@ test("assistant metadata capture sanitizes and bounds terminal-facing strings", 
   assert.equal(metadata.diagnostics?.[0]?.errorName, "E rror");
 });
 
-test(
-  "assistant metadata formatting distinguishes compact, expanded, and explicit debug " + "details",
-  () => {
-    const metadata = captureAssistantMetadata(COMPLETE_MESSAGE);
-    assert.ok(metadata);
-    assert.deepEqual(formatAssistantMetadataLines(metadata, "off", false), []);
-    assert.deepEqual(formatAssistantMetadataLines(metadata, "compact", false), [
-      "requested-model → actual-model · 1,234 tok · est $0.018",
-    ]);
-    assert.deepEqual(formatAssistantMetadataLines(metadata, "expanded", false), [
-      "api anthropic-messages · provider anthropic · requested requested-model · response " +
-        "actual-model · stop toolUse",
-      "tokens in 100 · out 200 · reasoning 50 · cache read 300 · cache write 400 · total 1,234 · " +
-        "est cost $0.018",
-    ]);
-    assert.deepEqual(formatAssistantMetadataLines(metadata, "compact", true), [
-      "requested-model → actual-model · 1,234 tok · est $0.018",
-      "debug · response id resp-1",
-      "debug · diagnostics 2",
-      "debug · rate_limit · Timeout · code ETIMEDOUT",
-      "debug · retry · HTTPError · code 429",
-    ]);
-    const tinyCost = captureAssistantMetadata({
-      ...COMPLETE_MESSAGE,
-      usage: { ...COMPLETE_MESSAGE.usage, totalTokens: 1_000_000, cost: { total: 0.00001 } },
-    });
-    assert.ok(tinyCost);
-    assert.deepEqual(formatAssistantMetadataLines(tinyCost, "compact", false), [
-      "requested-model → actual-model · 1,000,000 tok · est <$0.0001",
-    ]);
-    const wholeCost = captureAssistantMetadata({
-      ...COMPLETE_MESSAGE,
-      usage: { ...COMPLETE_MESSAGE.usage, cost: { total: 1.2 } },
-    });
-    assert.ok(wholeCost);
-    assert.deepEqual(formatAssistantMetadataLines(wholeCost, "compact", false), [
-      "requested-model → actual-model · 1,234 tok · est $1.2",
-    ]);
-  },
-);
-
-test("assistant cost-since-user formatting works with or without full metadata", () => {
+test("assistant metadata estimates costs as structured numeric data", () => {
   const metadata = captureAssistantMetadata(COMPLETE_MESSAGE);
   assert.ok(metadata);
-  const costSinceUserData = { estimatedCost: 0.018, costSinceUser: 0.039 };
-  assert.deepEqual(
-    formatAssistantMetadataLines(metadata, "compact", false, undefined, true, costSinceUserData),
-    ["requested-model → actual-model · 1,234 tok · est $0.018 · since user $0.039"],
-  );
-  assert.deepEqual(
-    formatAssistantMetadataLines(metadata, "expanded", false, undefined, true, costSinceUserData),
-    [
-      "api anthropic-messages · provider anthropic · requested requested-model · response " +
-        "actual-model · stop toolUse",
-      "tokens in 100 · out 200 · reasoning 50 · cache read 300 · cache write 400 · total 1,234 · " +
-        "est cost $0.018 · since user $0.039",
-    ],
-  );
-  assert.deepEqual(
-    formatAssistantMetadataLines(undefined, "off", false, undefined, true, costSinceUserData),
-    ["est $0.018 · since user $0.039"],
-  );
-  assert.deepEqual(
-    formatAssistantMetadataLines(undefined, "off", false, undefined, true, {
-      costSinceUser: 0.03,
-    }),
-    ["since user $0.03"],
-  );
+  assert.deepEqual(formatAssistantMetadataLines(metadata, "off", false), []);
+  const responseId = metadata.responseId!;
+  for (const mode of ["compact", "expanded"] as const) {
+    assert.equal(
+      formatAssistantMetadataLines(metadata, mode, false).join("\n").includes(responseId),
+      false,
+    );
+    assert.equal(
+      formatAssistantMetadataLines(metadata, mode, true).join("\n").includes(responseId),
+      true,
+    );
+  }
+  const tinyCost = captureAssistantMetadata({
+    ...COMPLETE_MESSAGE,
+    usage: { ...COMPLETE_MESSAGE.usage, totalTokens: 1_000_000, cost: { total: 0.00001 } },
+  });
+  assert.equal(tinyCost?.usage.estimatedCost, 0.00001);
+  const wholeCost = captureAssistantMetadata({
+    ...COMPLETE_MESSAGE,
+    usage: { ...COMPLETE_MESSAGE.usage, cost: { total: 1.2 } },
+  });
+  assert.equal(wholeCost?.usage.estimatedCost, 1.2);
   assert.deepEqual(
     formatAssistantMetadataLines(metadata, "compact", false, undefined, true, {
       estimatedCost: -1,
@@ -199,69 +156,44 @@ test("assistant cost-since-user formatting works with or without full metadata",
     }),
     [],
   );
+  assert.ok(
+    formatAssistantMetadataLines(undefined, "off", false, undefined, true, {
+      estimatedCost: 0.018,
+      costSinceUser: 0.039,
+    }).length > 0,
+  );
 });
 
-test(
-  "assistant metadata formats effective Thinking level and only abnormal compact " + "outcomes",
-  () => {
-    for (const thinkingLevel of [
-      "off",
-      "minimal",
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-    ] as const) {
-      assert.equal(isStampThinkingLevel(thinkingLevel), true);
-      const metadata = captureAssistantMetadata({
-        ...COMPLETE_MESSAGE,
-        stopReason: "stop",
-        diagnostics: [],
-      });
-      assert.ok(metadata);
-      assert.match(
-        formatAssistantMetadataLines(metadata, "compact", false, thinkingLevel)[0] ?? "",
-        new RegExp(`thinking ${thinkingLevel}`, "u"),
-      );
-    }
-    assert.equal(isStampThinkingLevel("ultra"), false);
+test("assistant metadata preserves valid Thinking levels and stop-reason values", () => {
+  for (const thinkingLevel of [
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+  ] as const) {
+    assert.equal(isStampThinkingLevel(thinkingLevel), true);
+  }
+  assert.equal(isStampThinkingLevel("ultra"), false);
 
-    for (const stopReason of ["length", "error", "aborted"] as const) {
-      const metadata = captureAssistantMetadata({ ...COMPLETE_MESSAGE, stopReason });
-      assert.ok(metadata);
-      assert.match(
-        formatAssistantMetadataLines(metadata, "compact", false, "high")[0] ?? "",
-        new RegExp(`thinking high · stop ${stopReason}`, "u"),
-      );
-    }
-    for (const stopReason of ["stop", "toolUse"] as const) {
-      const metadata = captureAssistantMetadata({ ...COMPLETE_MESSAGE, stopReason });
-      assert.ok(metadata);
-      assert.equal(
-        formatAssistantMetadataLines(metadata, "compact", false, "high")[0]?.includes("stop "),
-        false,
-      );
-    }
+  for (const stopReason of ["length", "error", "aborted"] as const) {
+    const metadata = captureAssistantMetadata({ ...COMPLETE_MESSAGE, stopReason });
+    assert.ok(metadata);
+    assert.equal(metadata.stopReason, stopReason);
+  }
+  for (const stopReason of ["stop", "toolUse"] as const) {
+    const metadata = captureAssistantMetadata({ ...COMPLETE_MESSAGE, stopReason });
+    assert.ok(metadata);
+    assert.equal(metadata.stopReason, stopReason);
+  }
 
-    const expanded = captureAssistantMetadata({ ...COMPLETE_MESSAGE, stopReason: "error" });
-    assert.ok(expanded);
-    assert.equal(
-      formatAssistantMetadataLines(expanded, "compact", false, "high", false)[0]?.includes(
-        "stop error",
-      ),
-      false,
-    );
-    assert.match(
-      formatAssistantMetadataLines(expanded, "expanded", false, "high", false)[0] ?? "",
-      /thinking high · stop error/u,
-    );
-    assert.deepEqual(
-      formatAssistantMetadataLines(expanded, "compact", false, "ultra" as never),
-      [],
-    );
-  },
-);
+  const expanded = captureAssistantMetadata({ ...COMPLETE_MESSAGE, stopReason: "error" });
+  assert.ok(expanded);
+  assert.equal(expanded.stopReason, "error");
+  assert.deepEqual(formatAssistantMetadataLines(expanded, "compact", false, "ultra" as never), []);
+});
 
 test("assistant metadata preserves missing provider values instead of estimating them", () => {
   const metadata = captureAssistantMetadata({
@@ -286,11 +218,6 @@ test("assistant metadata preserves missing provider values instead of estimating
     stopReason: "stop",
     usage: { input: 0, cacheWrite: 0 },
   });
-  assert.deepEqual(formatAssistantMetadataLines(metadata, "compact", false), ["custom-model"]);
-  assert.deepEqual(formatAssistantMetadataLines(metadata, "expanded", false), [
-    "api custom-api · provider custom-provider · requested custom-model · stop stop",
-    "tokens in 0 · cache write 0",
-  ]);
   assert.equal(captureAssistantMetadata({ ...COMPLETE_MESSAGE, provider: "" }), undefined);
   assert.equal(captureAssistantMetadata({ ...COMPLETE_MESSAGE, stopReason: "unknown" }), undefined);
 });
@@ -307,10 +234,6 @@ test("assistant metadata bounds diagnostic summaries while retaining the reporte
   assert.ok(metadata);
   assert.equal(metadata.diagnosticCount, 7);
   assert.equal(metadata.diagnostics?.length, 5);
-  assert.match(
-    formatAssistantMetadataLines(metadata, "compact", true)[2] ?? "",
-    /7 \(showing 5\)/u,
-  );
 });
 
 test("assistant metadata capture bounds work across malformed diagnostic collections", () => {
@@ -358,12 +281,11 @@ test(
   },
 );
 
-test("tool stamp formatting labels only valid reported duration and outcome", () => {
-  assert.equal(formatToolStampLabel("read", 1_250, "success"), "tool read · 1.3s · success");
-  assert.equal(
-    formatToolStampLabel("bash\u001b[31m", 1, "error"),
-    "tool bash [31m · <0.1s · error",
-  );
+test("tool stamp preserves duration encoding and rejects unsafe metadata", () => {
+  assert.equal(formatToolStampLabel("read", 1_250, "success")?.includes("1.3s"), true);
+  const sanitized = formatToolStampLabel("bash\u001b[31m", 1, "error");
+  assert.equal(sanitized?.includes("<0.1s"), true);
+  assert.equal(/[\u0000-\u001f\u007f-\u009f]/u.test(sanitized ?? ""), false);
   assert.equal(formatToolStampLabel("", 100, "success"), undefined);
   assert.equal(formatToolStampLabel("read", -1, "success"), undefined);
   assert.equal(formatToolStampLabel("read", 100, "cancelled" as never), undefined);

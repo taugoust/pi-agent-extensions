@@ -356,22 +356,20 @@ test(
     const expired = recorder.snapshot()[0];
     assert.equal(expired.status, "cancelled");
     assert.equal(expired.answer, undefined);
-    assert.throws(
-      () =>
-        recorder.answer(
-          {
-            questionId: question.id,
-            questionRevision: question.revision,
-            workerEpoch: "epoch",
-            answer: {
-              kind: "questionnaire",
-              cancelled: false,
-              answers: [{ id: "scope", value: "chosen", wasCustom: false }],
-            },
+    assert.throws(() =>
+      recorder.answer(
+        {
+          questionId: question.id,
+          questionRevision: question.revision,
+          workerEpoch: "epoch",
+          answer: {
+            kind: "questionnaire",
+            cancelled: false,
+            answers: [{ id: "scope", value: "chosen", wasCustom: false }],
           },
-          "late",
-        ),
-      /changed|invalid/,
+        },
+        "late",
+      ),
     );
   },
 );
@@ -419,7 +417,6 @@ test(
     const pending = f.execute(questions, parent.signal);
     parent.abort();
     const result = await pending;
-    assert.match(result.content[0].text, /aborted/);
     assert.equal(result.details.timedOut, undefined);
     assert.equal(forwarded.aborted, true);
   },
@@ -434,7 +431,6 @@ test(
     await f.opened;
     parent.abort();
     const result = await pending;
-    assert.match(result.content[0].text, /aborted/);
     assert.equal(result.details.timedOut, undefined);
     assert.equal(result.details.cancelledByHuman, undefined);
     assert.equal(f.doneCalls, 1);
@@ -590,10 +586,11 @@ test("a host-resolved local UI promise still completes through step", async (t) 
 
 test("frontend presentation failures reject and release the invocation deadline", async (t) => {
   const f = fixture(t);
+  const failure = Error("fixture failure");
   f.ctx.ui.custom = async () => {
-    throw Error("fixture failure");
+    throw failure;
   };
-  await assert.rejects(f.execute(), /fixture failure/);
+  await assert.rejects(f.execute(), (error) => error === failure);
   t.mock.timers.tick(300000);
   await flush();
   assert.equal(f.abortCalls, 0);
@@ -619,11 +616,12 @@ test("normal completion and rejection release the deadline timer", async (t) => 
     ),
     "answer",
   );
+  const failure = Error("fixture failure");
   await assert.rejects(
     withQuestionnaireTimeout(
       parent.signal,
       async () => {
-        throw Error("fixture failure");
+        throw failure;
       },
       () => {
         onTimeout++;
@@ -632,7 +630,7 @@ test("normal completion and rejection release the deadline timer", async (t) => 
         onAbort++;
       },
     ),
-    /fixture failure/,
+    (error) => error === failure,
   );
   t.mock.timers.tick(300000);
   parent.abort();

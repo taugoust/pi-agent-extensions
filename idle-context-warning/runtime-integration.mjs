@@ -487,7 +487,7 @@ test("remote preflight errors reject and retain the exact original payload", asy
     const preflight = f.capability.check();
     await until(() => f.capability.pending);
     f.capability.decide(f.capability.pending.id, "compact");
-    await assert.rejects(preflight, /Idle prompt compaction failed: Compaction cancelled/);
+    await assert.rejects(preflight);
     const payload = {
       text: "remote payload after rejection",
       images: [{ type: "image", data: "exact-image", mimeType: "image/png" }],

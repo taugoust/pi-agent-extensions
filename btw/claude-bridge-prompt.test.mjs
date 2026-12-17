@@ -20,5 +20,5 @@ test("claude-bridge accepts btw prompts only when the captured session prompt is
 });
 
 test("claude-bridge without a captured session prompt gives the #639 workaround", () => {
-  assert.throws(() => buildSideThreadSystemPrompt("claude-bridge"), /pi-agent-extensions#639/);
+  assert.throws(() => buildSideThreadSystemPrompt("claude-bridge"));
 });

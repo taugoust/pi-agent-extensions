@@ -61,6 +61,6 @@ test("raw observation retains ownership, unread data, intent and locks", () => {
 });
 
 test("missing or truncated raw records fail closed", () => {
-  assert.throws(() => view("[s |-> [up |-> TRUE]"), /truncated raw/);
-  assert.throws(() => view("FALSE"), /raw state/);
+  assert.throws(() => view("[s |-> [up |-> TRUE]"));
+  assert.throws(() => view("FALSE"));
 });

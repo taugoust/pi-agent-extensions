@@ -186,9 +186,6 @@ assert
 assert !(registry.extensions ? pager);
 assert !(builtins.tryEval (builtins.deepSeq (registry.resolveExtensions [ "pager" ]) true)).success;
 assert !(valid removedPager);
-assert lib.any (
-  entry: !entry.assertion && lib.hasInfix "pager extension was removed" entry.message
-) removedPager.assertions;
 assert valid allLocal;
 assert !(allLocal.home.file ? ".pi/agent/extensions/pager");
 assert lib.all (

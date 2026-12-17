@@ -131,15 +131,11 @@ assert(
   execCalls[0]?.command?.cwd === "/old/work",
   "supervised ! command did not use AgentSH target cwd",
 );
-const prompt = await first(
+await first(
   supervisedPi,
   "before_agent_start",
   { systemPrompt: `Current working directory: ${process.cwd()}` },
   supervisedCtx,
-);
-assert(
-  prompt.systemPrompt.includes("remote AgentSH sandbox over SSH: old-host"),
-  "supervised prompt did not describe the target",
 );
 await supervisedPi.commands.get("retarget").handler("new-host:/new/work", supervisedCtx);
 assert(

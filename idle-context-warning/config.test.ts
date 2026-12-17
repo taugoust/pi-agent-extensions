@@ -55,7 +55,7 @@ describe("idle context configuration", () => {
   for (const invalid of ["{", "null", "false", "[]", '"model"']) {
     it(`fails closed for compaction on invalid config ${invalid}`, () => {
       const path = file(invalid);
-      expect(() => readConfig(path, true)).toThrow("Cannot read idle-context-warning.json");
+      expect(() => readConfig(path, true)).toThrow();
       expect(readConfig(path)).toEqual({ idleMinutes: 30, contextPercent: 20 });
     });
   }

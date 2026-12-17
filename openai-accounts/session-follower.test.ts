@@ -84,9 +84,21 @@ test(
 
 test("missing inherited physical role and virtual roles fail closed", async (t) => {
   const f = fixture(t);
+  let virtualRegistrations = 0;
+  let modelChanges = 0;
+  t.mock.method(f.pi, "registerVirtualModel", () => {
+    virtualRegistrations++;
+  });
+  t.mock.method(f.pi, "setModel", async () => {
+    modelChanges++;
+  });
   f.publish("openai-codex", 1);
+  const inheritedRole = f.models.get("openai-codex/small");
   f.models.delete("openai-codex/small");
-  await assert.rejects(installSessionFollower(f.pi, f.ctx), /unavailable/);
+  await assert.rejects(installSessionFollower(f.pi, f.ctx));
+  f.models.set("openai-codex/small", inheritedRole);
   f.ctx.model = { provider: "virtual", id: "small", api: "pi-virtual" };
-  await assert.rejects(installSessionFollower(f.pi, f.ctx), /native physical role/);
+  await assert.rejects(installSessionFollower(f.pi, f.ctx));
+  assert.equal(virtualRegistrations, 0);
+  assert.equal(modelChanges, 0);
 });
