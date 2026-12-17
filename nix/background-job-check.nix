@@ -27,6 +27,7 @@ pkgs.runCommand "background-job-extension-check"
       pkgs.nodejs
       pkgs.tmux
       pkgs.procps
+      pkgs.python3
       pkgs.typescript
     ];
   }

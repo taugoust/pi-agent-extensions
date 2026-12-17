@@ -44,8 +44,8 @@ Extensions are **opt-in**, except `/issue`, which is enabled by default in the N
 Background jobs run in transient systemd user units on Linux and open a tmux output viewer. Paseo
 imports those viewer panes while the owning Pi process is alive.
 
-| [Progress](OBSERVABILITY.md) | Keep multi-step work visible. | | [Auto](auto) | Opt into automatic
-continuation with `/auto`. |
+[Progress](OBSERVABILITY.md) keeps multi-step work visible. [Auto](auto) enables automatic
+continuation with `/auto`.
 
 ### Tools and terminal
 

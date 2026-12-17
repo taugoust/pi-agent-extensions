@@ -67,7 +67,6 @@ import {
   JOB_BROKER_KEY,
   LOCAL_JOB_CONTROLLER_KEY,
   backgroundJobParameters,
-  backgroundJobStartAvailable,
   validateJobParams,
   type JobParams,
   type JobPlacement,
@@ -453,29 +452,6 @@ async function readJobMetadataIfPresent(
   }
 }
 
-async function hasRetainedInfrastructure(store: JobStore): Promise<boolean | undefined> {
-  const ids = await listJobIdsIfPresent(store);
-  if (!ids) return undefined;
-  let next = 0;
-  let found = false;
-  await Promise.all(
-    Array.from({ length: Math.min(8, ids.length) }, async () => {
-      while (next < ids.length && !found) {
-        const id = ids[next++];
-        let metadata;
-        try {
-          metadata = await store.readMetadata(id);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-          throw error;
-        }
-        if (metadata.infrastructure) found = true;
-      }
-    }),
-  );
-  return found;
-}
-
 export async function readOwnedWatchRunners(
   service: BackgroundJobManager,
   owner: string,
@@ -818,6 +794,7 @@ function toolResult(text: string, details: Record<string, unknown>, isError = fa
 }
 
 export default function backgroundJob(pi: ExtensionAPI) {
+  if (process.platform !== "linux") return;
   const startup = classifyAgentSHStartup(process.env);
   let managerPromise: Promise<BackgroundJobManager> | undefined;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
@@ -1693,38 +1670,27 @@ export default function backgroundJob(pi: ExtensionAPI) {
     name: "background_job",
     label: "Background Job",
     description:
-      (process.platform === "darwin"
-        ? "Inspect and manage extension-owned jobs. Native start and adoption are unavailable " +
-          "on macOS. Use watch to monitor existing logs. "
-        : "Run durable shell jobs in tmux. ") +
+      "Run durable shell jobs in systemd user units with tmux output viewers. " +
       "Use job_id to inspect status/output, yield, signal, cancel, or reap. " +
       "yield returns an immediate status snapshot and never retrieves output. " +
       "Status, list, and notifications do not count as retrieving output. For terminal native " +
       "jobs, output starts/resets a five-minute auto-reap timer. Unread, active, and adopted " +
       "jobs are excluded. " +
-      (process.platform === "darwin"
-        ? ""
-        : "Adopt existing panes without restarting them (in supervised sessions only the " +
-          "pane's foreground job, until it ends). pid + log_path provides observation only. ") +
+      "Adopt existing panes without restarting them (in supervised sessions only the " +
+      "pane's foreground job, until it ends). pid + log_path provides observation only. " +
       "Jobs survive Pi exit. " +
-      (process.platform === "darwin" ? "" : "Re-adopt panes after restarting Pi. ") +
+      "Re-adopt panes after restarting Pi. " +
       "cancel stops execution. reap removes the owned pane and retained output. Log monitoring " +
       "uses watch, events, ack, and unwatch. In supervised sessions a log watch leases its file " +
       "from AgentSH for its watch_timeout_ms, or 4 hours without one, then asks once more. " +
-      (process.platform === "darwin" ? "" : "An adopted log is leased for 4 hours the same way. ") +
+      "An adopted log is leased for 4 hours the same way. " +
       "stdout and stderr are captured in full: run " +
       "commands unfiltered (no | tail, | grep or | sort) and read them with action=output, " +
       "using lines, from (start|end) and match to narrow it. Output is bounded to 50 KiB/2000 " +
       "lines.",
-    promptSnippet:
-      process.platform === "darwin"
-        ? "Inspect and manage extension-owned background jobs. Native start and adoption " +
-          "are unavailable on macOS."
-        : "Run and manage background shell jobs.",
+    promptSnippet: "Run and manage background shell jobs.",
     promptGuidelines: [
-      ...(process.platform === "darwin"
-        ? []
-        : ["Use background_job for long-running commands. Use bash for short foreground work."]),
+      "Use background_job for long-running commands. Use bash for short foreground work.",
       "Use yield when there is no useful immediate work: it returns an immediate status snapshot " +
         "and, as the sole tool, ends only the current run. It does not suspend the conversation, " +
         "wait for completion, retrieve output, or cancel work. Mixed batches and queued messages " +
@@ -1743,8 +1709,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
     parameters: backgroundJobParameters(),
     async execute(toolCallId, rawParams, signal, _onUpdate, ctx) {
       const params = rawParams as Params;
-      if (params.action === "start" && !backgroundJobStartAvailable())
-        throw new Error("Native background job start is supported only on Linux");
       validateJobParams(params);
       const releaseOperation = reapReservation.enter();
       try {

@@ -190,7 +190,7 @@ module ops {
   pure def canStartReady(x: S, p: str): bool = at(x, p, "start", "launched")
 
   // A result or a cancel request that arrived during launch kills the runner. Its dead pane
-  // stays for inspection until a reap closes it (TmuxBackend.kill). Otherwise launch-ready
+  // stays for inspection until a reap closes it. Otherwise launch-ready
   // opens the gate and the command starts.
   pure def doStartReady(x: S, p: str): S = {
     val j = opOf(x, p).job

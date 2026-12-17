@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { JobParameters, JOB_REQUEST_TITLE, validateJobParams } from "../shared/background-job.js";
 
 export default function parentOwnedJobs(pi: ExtensionAPI) {
+  if (process.platform !== "linux") return;
   pi.registerTool({
     name: "background_job",
     label: "Parent-owned background job",

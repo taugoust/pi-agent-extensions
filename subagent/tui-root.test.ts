@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,17 +14,13 @@ import { fixtureFileTail, rootFixtureDiagnostics } from "./tui-root-diagnostics.
 const execute = promisify(execFile);
 const launcher = process.env.PI_TUI_ROOT_LAUNCHER;
 const mode = process.env.PI_TUI_ROOT_MODE ?? "none";
-const userSystemdAvailable =
-  process.platform === "linux" &&
-  !!process.env.XDG_RUNTIME_DIR &&
-  existsSync(join(process.env.XDG_RUNTIME_DIR, "systemd", "private"));
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 test(
   "actual root subagent tool: guarded/native launch, crash hydration, group control, explicit " +
     "resume and reap",
-  { skip: !launcher || !userSystemdAvailable, timeout: 900_000 },
+  { skip: !launcher, timeout: 900_000 },
   async () => {
     const root = await mkdtemp(join(tmpdir(), "pi-root-"));
     const socket = join(root, "tmux.sock"),

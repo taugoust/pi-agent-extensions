@@ -81,9 +81,17 @@ export class SystemdBackend implements JobProcessBackend {
           ? ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "pi-jobs:"]
           : ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "pi-jobs"];
     }
-    const startedServer = await this.run(this.tmuxPath, [...prefix, "start-server"], {
-      timeout: 5000,
-    });
+    const startedServer = await this.run(
+      this.tmuxPath,
+      [
+        ...prefix,
+        "start-server",
+        ...(socket === this.store.socketPath ? [";", "set-option", "-g", "exit-empty", "off"] : []),
+      ],
+      {
+        timeout: 5000,
+      },
+    );
     if (startedServer.code !== 0)
       throw new Error(`Could not start systemd viewer tmux server: ${startedServer.stderr}`);
     const server = await this.run(this.tmuxPath, [...prefix, "display-message", "-p", "#{pid}"], {
@@ -169,7 +177,19 @@ export class SystemdBackend implements JobProcessBackend {
     if (started.code !== 0) throw new Error(`systemd-run failed: ${started.stderr}`);
     let paneId: string;
     try {
-      paneId = await this.openViewer(id, jobDir, placement);
+      if (!placement || placement.socketPath === this.store.socketPath)
+        paneId = await this.store.withRuntimeLock(async () => {
+          try {
+            return await this.openViewer(id, jobDir, placement);
+          } finally {
+            await this.run(
+              this.tmuxPath,
+              ["-S", this.store.socketPath, "set-option", "-g", "exit-empty", "on"],
+              { timeout: 5000 },
+            );
+          }
+        });
+      else paneId = await this.openViewer(id, jobDir, placement);
     } catch (error) {
       await this.systemctl(["stop", `${unit}.service`]);
       throw error;
@@ -206,6 +226,18 @@ export class SystemdBackend implements JobProcessBackend {
   async signal(_id: string, launch: JobLaunch, signal: NodeJS.Signals): Promise<void> {
     if (!launch.unit) throw new Error("Systemd unit identity is missing");
     const result = await this.systemctl(["kill", "--signal", signal, launch.unit]);
+    if (result.code !== 0) throw new Error(result.stderr);
+  }
+
+  async requestKill(_id: string, launch: JobLaunch): Promise<void> {
+    if (!launch.unit) throw new Error("Systemd unit identity is missing");
+    const result = await this.systemctl([
+      "kill",
+      "--kill-whom=main",
+      "--signal",
+      "SIGUSR2",
+      launch.unit,
+    ]);
     if (result.code !== 0) throw new Error(result.stderr);
   }
 
