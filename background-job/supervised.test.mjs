@@ -16,7 +16,8 @@ import backgroundJob, {
 } from "./index.js";
 import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
-import { processStartToken, TmuxBackend } from "./tmux.js";
+import { processStartToken } from "./tmux.js";
+import { SystemdBackend } from "./systemd.js";
 import { reapExpiredRetrieved } from "./retention.js";
 import { readWatch, saveWatch, scanSupervisedWatch, serveWatches } from "./watch-runner.mjs";
 import { OUTPUT_RETENTION_MS } from "./retention.js";
@@ -730,7 +731,7 @@ const store = new JobStore(root, runtimeRoot);
 await store.initialize();
 const manager = new BackgroundJobManager(
   store,
-  new TmuxBackend(store, tmux, process.execPath, runner),
+  new SystemdBackend(store, tmux, process.execPath, runner),
 );
 const callerSocket = join(work, "caller.sock");
 execFileSync(tmux, [
@@ -2404,190 +2405,7 @@ try {
   concurrentController = undefined;
   await manager.cancel(ordinary.metadata.id);
   await manager.reap(ordinary.metadata.id);
-  assert.equal(await manager.backend.cleanupPrivateRuntime(otherInfrastructure.launch), false);
-  assert.match(
-    execFileSync(
-      tmux,
-      ["-S", join(runtimeRoot, "tmux.sock"), "list-panes", "-a", "-F", "#{pane_id}"],
-      {
-        encoding: "utf8",
-      },
-    ),
-    new RegExp(`^${foreignPane}$`, "m"),
-    "cleanup killed an unrecognized pane",
-  );
   execFileSync(tmux, ["-S", join(runtimeRoot, "tmux.sock"), "kill-pane", "-t", foreignPane]);
-  await waitFor(async () => {
-    try {
-      return (
-        (await processStartToken(otherInfrastructure.launch.serverPid)) !==
-        otherInfrastructure.launch.serverStartToken
-      );
-    } catch (error) {
-      if (["ENOENT", "ESRCH"].includes(error.code)) return true;
-      throw error;
-    }
-  }, "private server did not stop after its final pane closed");
-  assert.equal(await manager.backend.cleanupPrivateRuntime(otherInfrastructure.launch), true);
-  await assert.rejects(readFile(join(runtimeRoot, "tmux.sock")), /ENOENT/);
-
-  let runtimeLaunchEntered;
-  let releaseRuntimeLaunch;
-  const runtimeLaunchReady = new Promise((resolve) => {
-    runtimeLaunchEntered = resolve;
-  });
-  const runtimeLaunchGate = new Promise((resolve) => {
-    releaseRuntimeLaunch = resolve;
-  });
-  const initializeRuntime = store.initializeRuntime.bind(store);
-  store.initializeRuntime = async () => {
-    runtimeLaunchEntered();
-    await runtimeLaunchGate;
-    await initializeRuntime();
-  };
-  const racingLaunch = manager.start({
-    command: "sleep 60",
-    cwd: work,
-    sessionId: ownerPiSessionId,
-    name: "launch cleanup race",
-    infrastructure: true,
-  });
-  await runtimeLaunchReady;
-  const racingCleanup = store.withRuntimeLock(() =>
-    manager.backend.cleanupPrivateRuntime(otherInfrastructure.launch),
-  );
-  await waitFor(
-    async () =>
-      (await readdir(store.root)).some((name) => name.startsWith(".runtime-lock-candidate-")),
-    "cleanup did not queue behind the private launch lock",
-  );
-  releaseRuntimeLaunch();
-  const launchedDuringCleanup = await racingLaunch;
-  store.initializeRuntime = initializeRuntime;
-  assert.equal(await racingCleanup, false, "stale cleanup removed a newly launched runtime");
-  assert.equal(
-    (
-      await manager.backend.paneState(
-        launchedDuringCleanup.metadata.id,
-        launchedDuringCleanup.launch,
-      )
-    ).exists,
-    true,
-    "cleanup killed a private launch that won the runtime lock",
-  );
-  await manager.cancel(launchedDuringCleanup.metadata.id);
-  await manager.reap(launchedDuringCleanup.metadata.id);
-  assert.equal(
-    await store.withRuntimeLock(() =>
-      manager.backend.cleanupPrivateRuntime(launchedDuringCleanup.launch),
-    ),
-    true,
-  );
-
-  // Shutdown must not wait on the global launch lock or kill an idle server another
-  // legacy launcher may still be using.
-  for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
-  await call({
-    action: "watch",
-    log_path: shutdownLog,
-    patterns: [{ name: "stage", match: "stage" }],
-    poll_ms: 250,
-  });
-  let lockedServiceId = shutdownServiceId;
-  await waitFor(async () => {
-    lockedServiceId = (await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")).trim();
-    // A complete, different job ID; never a partial read of the file.
-    return /^job-[0-9a-f]{24}$/.test(lockedServiceId) && lockedServiceId !== shutdownServiceId;
-  }, "session resume did not start a watch runner for the state-lock test");
-  const lockedService = await manager.get(lockedServiceId);
-  const privateSocket = join(runtimeRoot, "tmux.sock");
-  const protectedPane = execFileSync(
-    tmux,
-    ["-S", privateSocket, "new-window", "-d", "-P", "-F", "#{pane_id}", "sleep 60"],
-    { encoding: "utf8" },
-  ).trim();
-  let unlockState;
-  let stateLockEntered;
-  const stateLockReady = new Promise((resolve) => {
-    stateLockEntered = resolve;
-  });
-  const stateLockGate = new Promise((resolve) => {
-    unlockState = resolve;
-  });
-  const heldStateLock = store.withLock(async () => {
-    stateLockEntered();
-    await stateLockGate;
-  });
-  await stateLockReady;
-  const originalWithLock = JobStore.prototype.withLock;
-  const originalTryWithStateLock = JobStore.prototype.tryWithStateLock;
-  let blockingStateAttempts = 0;
-  let stateLockResult;
-  JobStore.prototype.withLock = async function (...args) {
-    if (this.root === store.root) {
-      blockingStateAttempts++;
-      throw new Error("shutdown attempted to wait for the state lock");
-    }
-    return await originalWithLock.apply(this, args);
-  };
-  JobStore.prototype.tryWithStateLock = async function (...args) {
-    if (this.root === store.root) {
-      stateLockResult = await originalTryWithStateLock.apply(this, args);
-      return stateLockResult;
-    }
-    return await originalTryWithStateLock.apply(this, args);
-  };
-  try {
-    for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
-    assert.equal(blockingStateAttempts, 0, "shutdown tried to wait for the global state lock");
-    assert.equal(stateLockResult?.acquired, false, "shutdown acquired a busy state lock");
-    await assert.rejects(readFile(store.path(lockedServiceId, "metadata.json")), /ENOENT/);
-    const watchRunnerPane = await manager.backend.paneState(lockedServiceId, lockedService.launch);
-    assert.equal(
-      watchRunnerPane.exists && !watchRunnerPane.dead,
-      false,
-      "shutdown left the watch runner pane active",
-    );
-    assert.equal(statSync(runtimeRoot).isDirectory(), true);
-    assert.equal(statSync(privateSocket).isSocket(), true);
-    assert.match(
-      execFileSync(tmux, ["-S", privateSocket, "list-panes", "-a", "-F", "#{pane_id}"], {
-        encoding: "utf8",
-      }),
-      new RegExp(`^${protectedPane}$`, "m"),
-      "shutdown removed the server pane protected by the state lock",
-    );
-    assert.equal(
-      await processStartToken(lockedService.launch.serverPid),
-      lockedService.launch.serverStartToken,
-    );
-  } finally {
-    JobStore.prototype.withLock = originalWithLock;
-    JobStore.prototype.tryWithStateLock = originalTryWithStateLock;
-    unlockState();
-    await heldStateLock;
-  }
-  execFileSync(tmux, ["-S", privateSocket, "kill-pane", "-t", protectedPane]);
-  const stateCleanupResult = await store.withRuntimeLock(
-    async (assertRuntimeOwned) =>
-      await store.tryWithStateLock(async (assertStateOwned) =>
-        manager.backend.cleanupPrivateRuntime(lockedService.launch, async () => {
-          await assertRuntimeOwned();
-          await assertStateOwned();
-        }),
-      ),
-  );
-  assert.deepEqual(stateCleanupResult, { acquired: true, value: true });
-  const cleanedAgain = await store.withRuntimeLock(
-    async (assertRuntimeOwned) =>
-      await store.tryWithStateLock(async (assertStateOwned) =>
-        manager.backend.cleanupPrivateRuntime(lockedService.launch, async () => {
-          await assertRuntimeOwned();
-          await assertStateOwned();
-        }),
-      ),
-  );
-  assert.deepEqual(cleanedAgain, { acquired: true, value: true });
 
   // A supervisor that goes away fails the job instead of running it natively.
   await new Promise((resolve) => server.close(resolve));

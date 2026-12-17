@@ -379,7 +379,19 @@ export async function discoverAgentProfiles(options: {
     }
     for (const profile of found) effective.set(profile.name, profile);
   }
-  return [...effective.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return [...effective.values()]
+    .map((profile) =>
+      process.platform === "linux"
+        ? profile
+        : {
+            ...profile,
+            tools: profile.tools?.filter((tool) => tool !== "background_job"),
+            systemPrompt: profile.systemPrompt
+              .replaceAll(", background_job", "")
+              .replaceAll("Run long commands with background_job. ", ""),
+          },
+    )
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export interface AgentProfileLaunchInput {

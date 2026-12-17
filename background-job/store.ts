@@ -268,9 +268,43 @@ export function parseLaunch(value: unknown): JobLaunch {
   const data = object(value, "job launch");
   exactKeys(
     data,
-    ["schemaVersion", "windowId", "paneId", "panePid", "paneStartToken", "launchedAt"],
-    ["socketPath", "sessionId", "serverPid", "serverStartToken", "ownershipToken"],
+    ["schemaVersion", "launchedAt"],
+    [
+      "windowId",
+      "paneId",
+      "panePid",
+      "paneStartToken",
+      "socketPath",
+      "sessionId",
+      "serverPid",
+      "serverStartToken",
+      "ownershipToken",
+      "unit",
+      "outputPath",
+      "viewerSocketPath",
+    ],
   );
+  if (data.unit !== undefined) {
+    const unit = string(data.unit, "systemd unit", 128);
+    const outputPath = string(data.outputPath, "output path", 4096);
+    const viewerSocketPath = string(data.viewerSocketPath, "viewer socket path", 4096);
+    const paneId = string(data.paneId, "viewer pane id", 64);
+    if (
+      !/^pi-job-job-[0-9a-f]{24}\.service$/.test(unit) ||
+      !outputPath.startsWith("/") ||
+      !viewerSocketPath.startsWith("/") ||
+      !/^%[0-9]+$/.test(paneId)
+    )
+      throw new Error("invalid systemd launch identity");
+    return {
+      schemaVersion: JOB_SCHEMA_VERSION,
+      unit,
+      outputPath,
+      viewerSocketPath,
+      paneId,
+      launchedAt: iso(data.launchedAt, "launch time"),
+    };
+  }
   if (
     data.socketPath === undefined &&
     ["sessionId", "serverPid", "serverStartToken", "ownershipToken"].some(
@@ -504,7 +538,7 @@ export class JobStore {
     await this.assertPrivateDirectory(this.runtimeRoot);
     await writeFile(
       this.tmuxConfigPath,
-      "set-option -g @pi_background_server v1\nset-option -g remain-on-exit on\nset-option -g " +
+      "set-option -g remain-on-exit on\nset-option -g " +
         "remain-on-exit-format ''\nset-option -g history-limit 2000\nset-option -g status off\n",
       { mode: 0o600 },
     );
@@ -1188,64 +1222,6 @@ export class JobStore {
   async withLock<T>(operation: (assertOwned: () => Promise<void>) => Promise<T>): Promise<T> {
     await this.initialize();
     return await this.withOwnedLock(".lock", "state", operation);
-  }
-
-  async tryWithStateLock<T>(
-    operation: (assertOwned: () => Promise<void>) => Promise<T>,
-  ): Promise<{ acquired: boolean; value?: T }> {
-    try {
-      await this.assertPrivateDirectory(this.root);
-      await this.assertPrivateDirectory(this.jobsRoot);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { acquired: false };
-      throw error;
-    }
-    const lock = join(this.root, ".lock");
-    const owner = await this.createLockOwner();
-    const ownerName = `owner-${owner.token}`;
-    const ownerPath = join(lock, ownerName);
-    const candidate = join(this.root, `.lock-candidate-${owner.token}`);
-    let acquired = false;
-    try {
-      await mkdir(candidate, { mode: 0o700 });
-      await writeFile(join(candidate, ownerName), `${JSON.stringify(owner)}\n`, {
-        mode: 0o600,
-        flag: "wx",
-      });
-      try {
-        await lstat(lock);
-        return { acquired: false };
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
-      try {
-        await rename(candidate, lock);
-        acquired = true;
-      } catch (error) {
-        if (isLockContention(error)) return { acquired: false };
-        throw error;
-      }
-      const assertOwned = async () => {
-        if (!(await this.hasLockOwner(ownerPath, owner)))
-          throw new Error("Background-job state lock ownership lost");
-      };
-      await assertOwned();
-      const value = await operation(assertOwned);
-      await assertOwned();
-      return { acquired: true, value };
-    } finally {
-      try {
-        if (acquired) {
-          if (
-            !(await this.hasLockOwner(ownerPath, owner)) ||
-            !(await this.retireLockOwner(lock, ownerName, ".lock-retired-"))
-          )
-            throw new Error("Background-job state lock ownership lost");
-        }
-      } finally {
-        await rm(candidate, { recursive: true, force: true });
-      }
-    }
   }
 
   async withRuntimeLock<T>(

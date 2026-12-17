@@ -1,5 +1,9 @@
 # Background-job store reference model
 
+Background jobs now use systemd only. The `store-tmux` adapter and its launch tests were removed.
+References below to `TmuxBackend`, its source line numbers and `store-tmux` results document
+historical findings from the removed backend. They are not instructions for running it.
+
 This is a Quint model of how the background-job store should behave when several Pi processes and
 job runners share it. The store is `<agent>/state/background-jobs-v1`, implemented by
 `background-job/store.ts`, `background-job/manager.ts` and `background-job/runner.mjs`. The model

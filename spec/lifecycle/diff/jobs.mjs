@@ -140,7 +140,7 @@ async function build(root) {
       repo,
       "--outDir",
       out,
-      ...["index.ts", "manager.ts", "store.ts", "watch.ts", "tmux.ts"].map((file) =>
+      ...["index.ts", "manager.ts", "store.ts", "watch.ts", "tmux.ts", "systemd.ts"].map((file) =>
         join(repo, "background-job", file),
       ),
       join(repo, "subagent", "tui-native.ts"),
@@ -195,6 +195,7 @@ async function build(root) {
     manager: await load("manager.js"),
     store: await load("store.js"),
     tmux: await load("tmux.js"),
+    systemd: await load("systemd.js"),
     watchRunner: await load("watch-runner.mjs"),
     watchMachine: await load("watch-machine.mjs"),
     completionRace: await load("completion-race.mjs"),
@@ -210,7 +211,7 @@ async function build(root) {
  * runner, so watches are scanned only when the model scans. Every other job runs for real.
  */
 function standInInfrastructure(modules) {
-  const proto = modules.tmux.TmuxBackend.prototype;
+  const proto = modules.systemd.SystemdBackend.prototype;
   if (proto.__standIn) return;
   const fake = new Set();
   const original = {};
@@ -325,7 +326,7 @@ function newTrace(context) {
   const store = new modules.store.JobStore(stateRoot, runtimeRoot(stateRoot));
   const manager = new modules.manager.BackgroundJobManager(
     store,
-    new modules.tmux.TmuxBackend(store, "tmux", process.execPath, modules.runner),
+    new modules.systemd.SystemdBackend(store, "tmux", process.execPath, modules.runner),
   );
   const tag = randomBytes(4).toString("hex");
   return {

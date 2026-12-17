@@ -260,7 +260,7 @@ type SingleResult = {
   task_outcome?: TaskOutcomeSummary;
   task_id?: string;
   attempt?: number;
-  capabilities?: { background_job: boolean; job_scope: string; tools?: string[] };
+  capabilities?: { background_job?: boolean; job_scope?: string; tools?: string[] };
   warning?: string;
   lastEvent?: unknown;
   lastToolCall?: {
@@ -973,8 +973,9 @@ async function runSingleSubagent(
     exitCode: -1,
     backgroundState: "running",
     capabilities: {
-      background_job: jobEnabled,
-      job_scope: "parent session / this retained task only",
+      ...(jobEnabled
+        ? { background_job: true, job_scope: "parent session / this retained task only" }
+        : {}),
       tools: effectiveTools,
     },
     messages: [],

@@ -40,8 +40,12 @@ Extensions are **opt-in**, except `/issue`, which is enabled by default in the N
 | [Workflows](workflows/README.md)      | Manage Git worktrees and explicitly authorized Goals.                                                                                                                                                                                                                                                                                                                                     |
 | [Subagent](docs/subagent-profiles.md) | Delegate single, parallel or chained work with named profiles, [coordinator-first guidance](subagent/GUIDANCE.md), [reliable notification delivery and recovery](docs/guidance-notifications.md), [automatic worktree creation/reuse and parent-controlled cleanup](docs/automatic-subagent-worktrees.md), and optional [supervised runtime verification](docs/subagent-verification.md). |
 | [Background jobs](background-job)     | Run, monitor and clean up durable shell jobs.                                                                                                                                                                                                                                                                                                                                             |
-| [Progress](OBSERVABILITY.md)          | Keep multi-step work visible.                                                                                                                                                                                                                                                                                                                                                             |
-| [Auto](auto)                          | Opt into automatic continuation with `/auto`.                                                                                                                                                                                                                                                                                                                                             |
+
+Background jobs run in transient systemd user units on Linux and open a tmux output viewer. Paseo
+imports those viewer panes while the owning Pi process is alive.
+
+[Progress](OBSERVABILITY.md) keeps multi-step work visible. [Auto](auto) enables automatic
+continuation with `/auto`.
 
 ### Tools and terminal
 

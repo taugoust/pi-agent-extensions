@@ -211,6 +211,26 @@ describe("agent profile discovery", () => {
     await assert.rejects(discover(root), /must be true or false/);
   });
 
+  it("does not offer background jobs in Darwin builtin profiles", async () => {
+    const root = await temp();
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
+    try {
+      const profiles = await discoverAgentProfiles({
+        cwd: root,
+        agentDir: path.join(root, "home"),
+        projectTrusted: false,
+      });
+      assert.ok(profiles.length > 0);
+      for (const profile of profiles) {
+        assert.equal(Boolean(profile.tools?.includes("background_job")), false);
+        assert.equal(profile.systemPrompt.includes("background_job"), false);
+      }
+    } finally {
+      Object.defineProperty(process, "platform", { configurable: true, value: platform });
+    }
+  });
+
   it("gives every builtin jobs and fetch, and only the worker edits", async () => {
     const root = await temp();
     const profiles = await discoverAgentProfiles({

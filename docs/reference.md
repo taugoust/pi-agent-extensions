@@ -358,7 +358,7 @@ extensions have stopped.
 </details>
 <details>
 <summary>
-  <strong>background-job</strong> - Durable shell jobs in the calling agent's tmux window
+  <strong>background-job</strong> - Durable systemd jobs with tmux output viewers
 </summary>
 <br>
 
@@ -373,27 +373,27 @@ extensions have stopped.
   changed Nix installation symlinks rather than stale `.js` resolution. After activation, reload
   each affected live session separately.
 - **Command**: `/background-jobs`
-- **Dependencies**: tmux and Node.js (installed by the Home Manager module)
+- **Dependencies**: Linux with a systemd user manager, tmux and Node.js
 
-**Description**: On Linux, runs long native commands as panes in the calling agent's tmux window,
-without overriding Pi's Bash tool. The caller must be in tmux; placement is resolved from its actual
-pane, not the user's current focus. Child Pi TUIs therefore place their jobs beside themselves.
-Infrastructure watchers retain a separate private backend. Jobs, private metadata, and a bounded 1
-MiB output tail live under Pi's private agent state directory and survive turns, compaction,
-extension reload, session replacement, and Pi exit. Model-facing control operations are bound to the
-owning Pi session and use opaque job IDs. Only adoption accepts an exact existing tmux pane
-ID/server; no API accepts arbitrary tmux commands. Output returned to the model is further limited
-to 50 KiB/2000 lines. New-command concurrency is 64 jobs and per-working-directory concurrency is
-32; adopted panes do not consume launch slots. User jobs are not automatically pruned merely because
-they completed. Completion and cancellation retain inspectable panes and records. Terminal native
-jobs are fully reaped (owned pane, output, and metadata) five minutes after their most recent output
-inspection. `output` starts/resets this persistent timer; status, list, yield, read-only UI
-previews, and notifications do not. Unread results, active jobs, and adopted panes/processes are
-excluded. Expiry is checked while Pi is running and on the next session start after Pi exits. `reap`
-explicitly removes a terminal job's verified owned pane and runtime state; it rejects running jobs
-and does not remove sibling panes. Infrastructure services have a separate 20-terminal-record
-retention limit; they never displace recent user jobs or unread outcomes. Watcher startup resolves
-symlinked entrypoints and backs off 30 seconds after an immediate startup exit.
+**Description**: Runs long native commands in transient systemd user units without overriding Pi's
+Bash tool. The extension is disabled entirely on other platforms. The caller must be in tmux. Output
+viewers open beside its actual pane, not the user's current focus. Infrastructure watchers use the
+same systemd backend with private output viewers. Jobs, private metadata, and a bounded 1 MiB output
+tail live under Pi's private agent state directory and survive turns, compaction, extension reload,
+session replacement, and Pi exit. Model-facing control operations are bound to the owning Pi session
+and use opaque job IDs. Only adoption accepts an exact existing tmux pane ID/server; no API accepts
+arbitrary tmux commands. Output returned to the model is further limited to 50 KiB/2000 lines.
+New-command concurrency is 64 jobs and per-working-directory concurrency is 32; adopted panes do not
+consume launch slots. User jobs are not automatically pruned merely because they completed.
+Completion and cancellation retain inspectable output and records. Terminal native jobs are fully
+reaped (owned pane, output, and metadata) five minutes after their most recent output inspection.
+`output` starts/resets this persistent timer; status, list, yield, read-only UI previews, and
+notifications do not. Unread results, active jobs, and adopted panes/processes are excluded. Expiry
+is checked while Pi is running and on the next session start after Pi exits. `reap` explicitly
+removes a terminal job's verified owned pane and runtime state; it rejects running jobs and does not
+remove sibling panes. Infrastructure services have a separate 20-terminal-record retention limit;
+they never displace recent user jobs or unread outcomes. Watcher startup resolves symlinked
+entrypoints and backs off 30 seconds after an immediate startup exit.
 
 A `yield` returns an immediate snapshot and asks Pi to end the current run when it is the sole tool.
 Mixed tool batches or queued messages may continue. It does not lock the agent or suspend the
@@ -498,15 +498,12 @@ capability, so the parent's relay shows the request as the child's. AgentSH suba
 can't watch logs, since the watch service would poll from outside the child. Arbitrary tmux commands
 and pane input are not exposed as job-tool operations. Reaping revalidates server, process and pane
 ownership; stale identities fail closed rather than risking an unrelated pane. Startup uses a
-runner/controller identity handshake and a bounded, cancellation-aware launch gate. If a
-caller-window split is explicitly rejected for lack of space, the backend may retile that same
-window and retry once; it never creates a hidden visible-job session or closes an unrelated pane.
+runner/controller identity handshake and a bounded, cancellation-aware launch gate. If a caller-pane
+split is rejected, the output viewer falls back to a new window in the same session. It never closes
+an unrelated pane.
 
-A job's pane is its controlling terminal, so `/dev/tty` opens and prompts such as sudo's can ask for
-input in the pane. A small python3 helper (`release-terminal.py`) hands the pane terminal from the
-runner to the job; the Nix bundle points it at a store python3 (`runtime-tools.json`), and
-`PI_BACKGROUND_JOB_PYTHON` overrides it. Without python3 a job runs without a controlling terminal,
-and its status says so.
+Jobs run in transient systemd user units and do not have a controlling terminal. Their tmux pane is
+an output viewer, and commands that require interactive terminal input are not supported.
 
 Cleanup holds the host-wide retention lock only for short sections around deleting each job, never
 across another session's slow work, and lock waiters killed while waiting leave no lasting lock
@@ -1411,10 +1408,9 @@ untracked child process.
 
 ### Existing tmux work and full Pi restarts
 
-Native background launch and adoption are Linux-only. On macOS, `background_job` keeps supported
-inspection and log monitoring, but its schema omits `start` and `adopt`. Use `action=watch` with
-`log_path` for existing logs. Background subagent launch is also unavailable there. Darwin launch
-and adoption portability is tracked separately in
+Background jobs are Linux-only. On macOS, the extension registers no tools, commands or status.
+Subagent profiles do not offer the job tool there. Background subagent launch is also unavailable
+there. Darwin portability is tracked separately in
 [issue #612](https://github.com/taugoust/pi-agent-extensions/issues/612).
 
 On Linux, an agent can attach any eligible existing pane as a managed background job:

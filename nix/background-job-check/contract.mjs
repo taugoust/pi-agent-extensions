@@ -91,39 +91,7 @@ try {
     registerCommand() {},
     on() {},
   });
-  const darwinTool = darwinTools.get("background_job");
-  const darwinProperties = darwinTool.parameters.properties ?? darwinTool.parameters.args[0];
-  const actionSchema = darwinProperties.action;
-  const actionPattern = actionSchema.pattern ?? actionSchema.args[0].pattern;
-  const darwinActions = new RegExp(actionPattern);
-  if (darwinActions.test("start") || darwinActions.test("adopt"))
-    throw new Error("Darwin background_job schema offered unsupported start or adoption");
-  if (!darwinTool.description.includes("Native start and adoption are unavailable on macOS"))
-    throw new Error("Darwin background_job description hid unsupported operations");
-  if (!darwinTool.description.includes("Use watch to monitor existing logs"))
-    throw new Error("Darwin background_job description omitted log watch guidance");
-  if (darwinProperties.pid || darwinProperties.pane_id)
-    throw new Error("Darwin background_job schema offered unsupported process or pane adoption");
-  await assert.rejects(
-    darwinTool.execute(
-      "darwin-start",
-      { action: "start", command: "touch forbidden" },
-      undefined,
-      undefined,
-      {
-        cwd: process.cwd(),
-        sessionManager: { getSessionId: () => "darwin-session" },
-      },
-    ),
-    /supported only on Linux/,
-  );
-  await assert.rejects(
-    darwinTool.execute("darwin-adopt", { action: "adopt" }, undefined, undefined, {
-      cwd: process.cwd(),
-      sessionManager: { getSessionId: () => "darwin-session" },
-    }),
-    /Adoption is supported only on Linux. Use watch to monitor existing logs/,
-  );
+  assert.equal(darwinTools.size, 0);
 } finally {
   Object.defineProperty(process, "platform", { configurable: true, value: originalPlatform });
 }

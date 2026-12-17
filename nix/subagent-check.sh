@@ -260,6 +260,14 @@ if [[ -n "$piBin" ]]; then
   export PI_TUI_ROOT_LAUNCHER="$tuiRootLauncher"
   export PI_TUI_ROOT_MODE="$tuiRootMode"
 fi
+# Real-root jobs use process-backed units because the sandbox has no user manager.
+mkdir -p "$workdir/systemd-bin" "$workdir/systemd-state"
+cp "$srcRoot/nix/fake-systemd.py" "$workdir/systemd-bin/systemd-run"
+chmod +x "$workdir/systemd-bin/systemd-run"
+patchShebangs "$workdir/systemd-bin/systemd-run"
+ln -s systemd-run "$workdir/systemd-bin/systemctl"
+export TEST_SYSTEMD_STATE="$workdir/systemd-state"
+export PATH="$workdir/systemd-bin:$PATH"
 # Child processes also load TS; CLI flags alone are not inherited. Serialize to
 # avoid timer-test starvation from source transformation and native subprocesses.
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-transform-types"

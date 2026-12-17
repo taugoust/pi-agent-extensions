@@ -118,7 +118,7 @@ const fakeBackend = {
         break;
       } catch {}
       if (!alive(child.pid)) {
-        // Like TmuxBackend.cleanupFailedLaunch.
+        // A failed launch removes its simulated pane.
         fs.rmSync(panePath(id), { force: true });
         throw new Error("background-job runner did not publish a matching startup identity");
       }
@@ -159,7 +159,7 @@ const fakeBackend = {
     if (!fs.existsSync(panePath(id)) || !alive(launch.panePid)) throw new Error("pane is dead");
     process.kill(launch.panePid, signal);
   },
-  // Like TmuxBackend.kill, it keeps the dead pane for inspection.
+  // Keep the simulated dead pane for inspection until reap.
   async kill(id, launch) {
     if (alive(launch.panePid)) {
       try {
@@ -175,52 +175,13 @@ const fakeBackend = {
       throw new Error(`Background job ${id} pane is still running; cancel it first`);
     fs.rmSync(panePath(id), { force: true });
   },
-  // Like TmuxBackend.reapUnlaunched, it finds the pane by its job id.
-  async reapUnlaunched(id) {
-    if (!fs.existsSync(panePath(id))) return;
-    const pid = Number(fs.readFileSync(panePath(id), "utf8"));
-    for (let attempt = 0; alive(pid) && attempt < 20; attempt++) await sleep(25);
-    if (alive(pid)) throw new Error(`Background job ${id} pane is still running; cancel it first`);
-    fs.rmSync(panePath(id), { force: true });
-  },
   attachCommand() {
     return "";
   },
 };
 
-// The real TmuxBackend on the test's private tmux server, stopping at the same events. The pane
-// command is a wrapper (CTL/node-runner) that records the runner pid and preloads the hook.
-async function tmuxBackend() {
-  const { TmuxBackend } = await import(moduleUrl("tmux.ts"));
-  const real = new TmuxBackend(store, process.env.DIFF_TMUX, join(ctl, "node-runner"), runnerPath);
-  return {
-    async launch(id, cwd, jobDir, shell, options) {
-      await event("launching", { id });
-      const launch = await real.launch(id, cwd, jobDir, shell, options);
-      await event("spawned", { id });
-      return launch;
-    },
-    async paneState(id, launch) {
-      const state = await real.paneState(id, launch);
-      await event("probe");
-      return state;
-    },
-    capture: (id, launch) => real.capture(id, launch),
-    async signal(id, launch, signal) {
-      await event("signalling");
-      await real.signal(id, launch, signal);
-    },
-    requestKill: (id, launch) => real.requestKill(id, launch),
-    kill: (id, launch) => real.kill(id, launch),
-    reap: (id, launch) => real.reap(id, launch),
-    reapUnlaunched: (id, jobDir) => real.reapUnlaunched(id, jobDir),
-    attachCommand: (launch) => real.attachCommand(launch),
-  };
-}
-
 const store = new JobStore(join(root, "state"), join(root, "runtime"));
-const backend = process.env.DIFF_BACKEND === "tmux" ? await tmuxBackend() : fakeBackend;
-const manager = new BackgroundJobManager(store, backend);
+const manager = new BackgroundJobManager(store, fakeBackend);
 
 const view = (record) => ({ status: record.status, result: record.result?.status });
 

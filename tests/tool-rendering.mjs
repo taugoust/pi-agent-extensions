@@ -189,8 +189,6 @@ for (const file of [
   "background-job/yield.test.mjs",
 ])
   await jiti.import(join(source, file));
-if (process.env.TEST_TMUX && process.env.TEST_RUNNER)
-  await jiti.import(join(source, "background-job/retention.test.mjs"));
 const { installGuidance } = await jiti.import(join(source, "subagent/guidance-extension.ts"));
 let guidance;
 installGuidance(
