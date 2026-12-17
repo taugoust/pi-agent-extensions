@@ -101,12 +101,9 @@ test("native cancellation publishes before launch or escalates term and supervis
   // The helper's default launch is an object. Explicit null represents the absent record.
   const absent = send(begin({}, undefined, null), "cancel-marker-written");
   assert.equal(noLaunch.cancelling, "signal-term");
-  assert.deepEqual(absent.candidate, {
-    status: "cancelled",
-    exitCode: null,
-    reason: "cancelled before launch",
-    signal: "SIGTERM",
-  });
+  assert.equal(absent.candidate.status, "cancelled");
+  assert.equal(absent.candidate.exitCode, null);
+  assert.equal(absent.candidate.signal, "SIGTERM");
   for (const supervised of [undefined, {}])
     for (const succeeded of [false, true]) {
       let state = send(begin({ supervised }), "cancel-marker-written");

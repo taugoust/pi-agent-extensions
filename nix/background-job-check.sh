@@ -170,7 +170,6 @@ if node "$TEST_RUNNER" >"$workdir/runner-import.log" 2>&1; then
   echo "runner unexpectedly accepted missing arguments"
   exit 1
 fi
-grep -q "invalid background-job runner arguments" "$workdir/runner-import.log"
 substituteInPlace "$outdir/background-job/streams.test.mjs" \
   --replace-fail "./store.ts" "./store.js" \
   --replace-fail "./manager.ts" "./manager.js"

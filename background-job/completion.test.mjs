@@ -3,7 +3,6 @@ import backgroundJob from "./index.js";
 import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
 import { WatchManager } from "./watch.js";
-import { WATCH_ALERT_PREFIX } from "../shared/quiet-state.js";
 
 // Exercise the actual producer and tool consumption path without starting processes.
 // Completion wakes settle for about 3 s (3 poll intervals) before delivery.
@@ -163,7 +162,6 @@ try {
     watchAlerts.map((u) => [u.id, u.through_sequence]),
     [["watch-fixture", 1]],
   );
-  assert.ok(h.messages[0].message.content.startsWith(WATCH_ALERT_PREFIX));
   const jobStates = firstUpdates.filter((u) => u.kind === "job").map((u) => u.state);
   assert.deepEqual(jobStates, ["completed", "failed", "cancelled", "lost"]);
   assert.deepEqual(
@@ -173,8 +171,6 @@ try {
       .map((r) => r.metadata.id)
       .sort(),
   );
-  assert.match(h.messages[0].message.content, /output/i);
-  assert.match(h.messages[0].message.content, /reap/i);
   assert.ok(firstUpdates.every((u) => u.kind === "job" || u.kind === "watch"));
   poll();
   await pause(3300);

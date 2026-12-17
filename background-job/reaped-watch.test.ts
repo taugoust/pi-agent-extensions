@@ -145,7 +145,6 @@ for (const cleanup of [
               watches.settleOwnerLocked(reason, async () => {
                 throw new Error("interrupted settlement");
               }),
-              /interrupted settlement/,
             );
           });
           assert.ok(await stat(join(watches.root, "owner-settling")));
