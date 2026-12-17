@@ -31,7 +31,7 @@ buildNpmPackage {
   installCheckPhase = ''
     ${builtins.readFile ./install-check.sh}
     ${lib.optionalString stdenv.hostPlatform.isLinux ''
-      node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude --version
+      node_modules/@anthropic-ai/claude-agent-sdk-linux-${stdenv.hostPlatform.node.arch}/claude --version
     ''}
   '';
 
