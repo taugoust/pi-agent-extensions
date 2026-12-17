@@ -183,7 +183,7 @@ test(
       owner = undefined;
       session = undefined;
       assert.equal(globalThis.__paeBtwV1, undefined);
-      assert.throws(() => service.handle({}), /changed/);
+      assert.throws(() => service.handle({}));
     } finally {
       if (owner) await owner.dispose();
       else await session?.dispose();

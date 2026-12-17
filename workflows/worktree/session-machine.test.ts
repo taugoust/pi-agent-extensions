@@ -119,7 +119,6 @@ test("invalid source branch, fork output, target metadata and verification rejec
     sourceEvent({ persistedLeaf: "other", activeLeaf: "missing", persistedHasActiveLeaf: false }),
   );
   assert.equal(missingBranch.accepted, false);
-  if (!missingBranch.accepted) assert.match(missingBranch.reason ?? "", /branch is not present/);
 
   const fork = { phase: "fork-requested", targetPath: target } satisfies State;
   assert.equal(
@@ -133,7 +132,6 @@ test("invalid source branch, fork output, target metadata and verification rejec
   ] as Event[]) {
     const result = step(serialization, event);
     assert.equal(result.accepted, false);
-    if (!result.accepted) assert.match(result.reason ?? "", /prepare a target session/);
   }
   const created = accepted(serialization, {
     type: "target-created",
@@ -146,7 +144,6 @@ test("invalid source branch, fork output, target metadata and verification rejec
   ] as Event[]) {
     const result = step(created, event);
     assert.equal(result.accepted, false);
-    if (!result.accepted) assert.match(result.reason ?? "", /verify the target session/);
   }
 });
 

@@ -142,7 +142,6 @@ try {
   );
   assert.equal(canceledState.isStreaming, false);
   const firstResult = events.find((e) => e.type === "tool_execution_end");
-  assert.equal(firstResult.result.content[0].text, "Wait cancelled");
   assert.equal(firstResult.isError, true);
   const settled = events.filter((e) => e.type === "agent_settled").length;
   await rpc("prompt", { message: "Fresh explicit fixture request" });

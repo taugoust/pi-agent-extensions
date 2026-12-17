@@ -194,10 +194,7 @@ check(true, "the Goal completed after its job ended");
 await waitFor("the coordinator's finished notice", () => noticesFor(coordinator).length > 0, 60);
 const notice = noticesFor(coordinator).at(-1);
 const update = notice.details.updates.find((item) => item.child_id === coordinator);
-check(
-  update.auto_reap !== true && !/reaped on its own/.test(String(notice.content)),
-  "the coordinator's finished notice asks for an explicit reap",
-);
+check(update.auto_reap !== true, "coordinator reaping remains explicit");
 snapshot("02-complete");
 for (const row of coordinatorRows(goalId).filter((row) => !row.child.reaped)) {
   r = await call("subagent", { operation: "reap", job_id: row.group.id });

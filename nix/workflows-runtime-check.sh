@@ -101,7 +101,8 @@ timeout 150s node "$probe" "$pi_package/bin/pi" \
   "$workflows_only/workflows" --expect goal worktree
 timeout 150s node "$probe" "$pi_package/bin/pi" \
   "$subagent_only/subagent" --expect background
-# A normal CLI exit is insufficient: missing registration must fail for the intended reason.
+# Positive package-load controls above succeed. This negative control verifies missing
+# registration fails.
 node "$source_root/nix/workflows-runtime-check/missing-registration.mjs" \
   "$probe" "$pi_package/bin/pi" "$bundle/workflows"
 printf 'Worktree and Goal commands registered in the actual immutable Pi runtime.\n' >"$out"

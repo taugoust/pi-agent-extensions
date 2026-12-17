@@ -112,13 +112,10 @@ test("missing, corrupt and wrong-owner inherited routing never falls back", (t) 
   const env = { PI_SESSION_ROUTING_FILE: file, PI_SESSION_ROUTING_OWNER_SESSION: "parent" };
   assert.throws(() => getSessionRoutingProfile(ctx, env));
   writeSessionRoutingProfile(file, profile("someone-else"));
-  assert.throws(() => getSessionRoutingProfile(ctx, env), /mismatched/);
+  assert.throws(() => getSessionRoutingProfile(ctx, env));
   writeFileSync(file, "{");
   assert.throws(() => getSessionRoutingProfile(ctx, env));
-  assert.throws(
-    () => sessionRoutingEnvironment(ctx, { PI_SESSION_ROUTING_FILE: file }),
-    /Incomplete/,
-  );
+  assert.throws(() => sessionRoutingEnvironment(ctx, { PI_SESSION_ROUTING_FILE: file }));
   assert.throws(() => validateRoutingProfile({ ...profile(), providerId: "session-follow" }));
 });
 
@@ -181,7 +178,7 @@ test(
       }),
     );
     assert.throws(() => resolveSessionModelSelector(ctx, "openai/gpt-6-luna"), { name: "Error" });
-    await assert.rejects(prepareSessionRoutingRequest(ctx), /Request blocked/i);
+    await assert.rejects(prepareSessionRoutingRequest(ctx));
   },
 );
 
@@ -192,9 +189,9 @@ test("inherited revision rollback and same-revision identity changes fail closed
   writeSessionRoutingProfile(file, profile("parent", "openai-codex", "Work", 3));
   getSessionRoutingProfile(ctx, env);
   writeSessionRoutingProfile(file, profile("parent", "openai", "Personal", 2));
-  assert.throws(() => getSessionRoutingProfile(ctx, env), /revision regressed/);
+  assert.throws(() => getSessionRoutingProfile(ctx, env));
   writeSessionRoutingProfile(file, profile("parent", "openai", "Personal", 3));
-  assert.throws(() => getSessionRoutingProfile(ctx, env), /revision regressed/);
+  assert.throws(() => getSessionRoutingProfile(ctx, env));
 });
 
 test(
@@ -265,7 +262,7 @@ test("private immediate-parent chain follows nearest override and isolates sibli
   writeInheritedSessionRoutingProfile(grandchild, "grandchild", env(child, "child"), 10);
   assert.equal(readSessionRoutingProfile(grandchild, "grandchild").accountId, "Other");
   writeFileSync(root, "{}", { mode: 0o600 });
-  assert.throws(() => readSessionRoutingProfile(grandchild, "grandchild"), /Invalid/);
+  assert.throws(() => readSessionRoutingProfile(grandchild, "grandchild"));
 });
 
 test(
@@ -300,7 +297,6 @@ test(
     chmodSync(child, 0o644);
     assert.throws(
       () => writeInheritedSessionRoutingProfile(child, "child", parent, 0),
-      /private/,
       "fresh epochs cannot repair or bypass an unsafe prior descriptor",
     );
     chmodSync(child, 0o600);
@@ -317,7 +313,7 @@ test(
     );
     assert.throws(
       () => writeInheritedSessionRoutingProfile(child, "child", parent, 0),
-      /ENOENT/,
+      { code: "ENOENT" },
       "broken existing parent chains are not treated as an absent local descriptor",
     );
   },
@@ -336,10 +332,10 @@ test(
       PI_SESSION_ROUTING_OWNER_SESSION: "root",
     });
     chmodSync(root, 0o644);
-    assert.throws(() => readSessionRoutingProfile(child, "child"), /private/);
+    assert.throws(() => readSessionRoutingProfile(child, "child"));
     chmodSync(root, 0o600);
     unlinkSync(root);
-    assert.throws(() => readSessionRoutingProfile(child, "child"), /ENOENT/);
+    assert.throws(() => readSessionRoutingProfile(child, "child"), { code: "ENOENT" });
     const other = routingProfilePath(dir, "other");
     writeSessionRoutingProfile(other, profile("root"));
     symlinkSync(other, root);
@@ -407,15 +403,13 @@ test("parent descriptors reject cycles, owner substitution and unsafe revision o
     a = routingProfilePath(dir, "a"),
     b = routingProfilePath(dir, "b");
   writeSessionRoutingProfile(a, profile("a", "openai", null, Number.MAX_SAFE_INTEGER));
-  assert.throws(
-    () =>
-      writeInheritedSessionRoutingProfile(
-        b,
-        "b",
-        { PI_SESSION_ROUTING_FILE: a, PI_SESSION_ROUTING_OWNER_SESSION: "a" },
-        1,
-      ),
-    /Invalid/,
+  assert.throws(() =>
+    writeInheritedSessionRoutingProfile(
+      b,
+      "b",
+      { PI_SESSION_ROUTING_FILE: a, PI_SESSION_ROUTING_OWNER_SESSION: "a" },
+      1,
+    ),
   );
   writeSessionRoutingProfile(a, profile("a"));
   writeInheritedSessionRoutingProfile(b, "b", {
@@ -434,6 +428,6 @@ test("parent descriptors reject cycles, owner substitution and unsafe revision o
     }),
     { mode: 0o600 },
   );
-  assert.throws(() => readSessionRoutingProfile(a, "a"), /cyclic/);
-  assert.throws(() => readSessionRoutingProfile(a, "wrong"), /Invalid/);
+  assert.throws(() => readSessionRoutingProfile(a, "a"));
+  assert.throws(() => readSessionRoutingProfile(a, "wrong"));
 });

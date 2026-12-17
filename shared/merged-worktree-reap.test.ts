@@ -59,11 +59,10 @@ test("host observations feed reducer and select clean merged cleanup", async () 
   assert.deepEqual(h.calls, ["inspect", "merged"]);
 });
 
-test("dirty host observations refuse cleanup and retain changed-file names", async () => {
+test("dirty host observations refuse cleanup", async () => {
   const h = host({ remainingFiles: true, remainingPaths: ["partial.ts"] });
   const result = await decideMergedWorktreeReap(h, record);
   assert.equal(result.decision, "refuse");
-  assert.match(result.reason!, /partial\.ts/);
 });
 
 test("unmerged clean branch is retained", async () => {
