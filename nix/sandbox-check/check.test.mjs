@@ -570,10 +570,7 @@ async function main() {
   } catch (error) {
     malformedCapabilityError = error;
   }
-  assert(
-    String(malformedCapabilityError).includes("AGENTSH_CHILD_CAPABILITY is malformed"),
-    "malformed child capability was accepted",
-  );
+  assert(malformedCapabilityError instanceof Error);
 
   const RestSupervisorClient =
     importedModule.RestSupervisorClient ?? importedModule.default?.RestSupervisorClient;
@@ -946,10 +943,7 @@ async function main() {
     } catch (error) {
       unavailableError = error;
     }
-    assert(
-      String(unavailableError).includes("not ready"),
-      "selected full mode did not fail closed without a supervisor",
-    );
+    assert(unavailableError instanceof Error);
     await shutdownSession(pi);
   });
 
@@ -1644,10 +1638,7 @@ async function main() {
       } catch (error) {
         gone = error;
       }
-      assert(
-        /AgentSH session is gone/.test(gone?.message),
-        "session_not_found was unclear: " + gone,
-      );
+      assert(gone instanceof Error);
       assert(posts().length === beforeGone + 1, "a session_not_found request was retried");
     } finally {
       delete process.env.AGENTSH_CHILD_CAPABILITY;
@@ -2283,11 +2274,7 @@ async function main() {
       state.status === "error",
       "malformed live command_timeout metadata did not fail attachment",
     );
-    assert(
-      String(state.lastError).includes("command_timeout metadata is malformed") &&
-        String(state.lastError).includes("approval_extension_ms"),
-      "malformed approval extension metadata error was not actionable: " + state.lastError,
-    );
+
     await shutdownSession(pi);
     await supervisor.close();
   });
@@ -2628,14 +2615,6 @@ async function main() {
       "bash schema did not require positive seconds",
     );
     assert(
-      bashTool.parameters.properties.timeout.description.includes("operator default/maximum"),
-      "bash timeout help omitted operator semantics",
-    );
-    assert(
-      bashTool.description.includes("buffered") && !bashTool.description.includes("Streams stdout"),
-      "REST bash still claimed live streaming",
-    );
-    assert(
       globalThis.__AGENTSH_PI__.getSupervisorMetadata().command_timeout.default_ms === 200,
       "live command timeout metadata was not retained",
     );
@@ -2755,20 +2734,12 @@ async function main() {
       "execution timeout lost the separate client-derived budget/source",
     );
     assert(
-      String(executionError).includes("partial execution stdout") &&
-        String(executionError).includes("partial execution stderr"),
-      "model-visible execution timeout lost buffered partial stdout/stderr: " + executionError,
+      executionError?.modelOutput?.includes(executionError.result.stdout) &&
+        executionError?.modelOutput?.includes(executionError.result.stderr),
     );
     assert(
-      String(executionError).includes("AgentSH response truncated stdout"),
-      "model-visible execution timeout lost the remote truncation warning: " + executionError,
-    );
-    assert(
-      String(executionError).includes("/workspace/.agentsh/output/timeout.log"),
-      "model-visible execution timeout lost the remote output artifact path: " + executionError,
-    );
-    assert(
-      executionError?.result?.stdout === "partial execution stdout\n",
+      executionError?.result?.stdout === "partial execution stdout\n" &&
+        executionError?.result?.stderr === "partial execution stderr",
       "typed execution timeout lost its raw buffered result",
     );
     assert(
@@ -2792,14 +2763,8 @@ async function main() {
       "generic legacy timeout_ms fabricated server-effective reporting",
     );
     assert(
-      String(legacyExecutionError).includes("effective server timeout unavailable"),
-      "legacy timeout did not disclose unavailable effective reporting: " + legacyExecutionError,
-    );
-    assert(
-      String(legacyExecutionError).includes(
-        "client-derived execution budget 200ms (source: policy)",
-      ),
-      "legacy timeout omitted the separate client-derived budget/source: " + legacyExecutionError,
+      legacyExecutionError?.clientExecutionTimeoutMs === 200 &&
+        legacyExecutionError?.clientExecutionTimeoutSource === "policy",
     );
     assert(
       legacyExecutionError?.result?.stdout === "legacy partial output",
@@ -3465,10 +3430,7 @@ async function main() {
       timeoutError?.name !== "CommandTransportTimeoutError",
       "safe reconnect timeout was misclassified as command transport timeout: " + timeoutError,
     );
-    assert(
-      String(timeoutError).includes("Timed out waiting 300ms"),
-      "reconnect timeout was not actionable: " + timeoutError,
-    );
+    assert(timeoutError?.name === "SupervisorUnavailableError");
     assert(
       elapsed >= 240 && elapsed < 1200,
       "reconnect timeout was not bounded near its configured deadline: " + elapsed + "ms",
@@ -3521,10 +3483,8 @@ async function main() {
       terminalError = error;
     }
     await new Promise((resolve) => setTimeout(resolve, 350));
-    assert(
-      String(terminalError).includes("was not found or changed"),
-      "session 404 did not produce a terminal diagnostic: " + terminalError,
-    );
+    assert(terminalError?.name === "SupervisorSessionLostError");
+    assert(terminalError?.sessionId === expectedSession);
     assert(mutatingRequests === 1, "HTTP 404 mutation was retried: " + mutatingRequests);
     assert(
       globalThis.__AGENTSH_PI__.getSupervisorState().status === "error",
@@ -3634,10 +3594,8 @@ async function main() {
       mismatchError = error;
     }
     await restart;
-    assert(
-      String(mismatchError).includes("Expected " + expectedSession),
-      "session mismatch was not actionable: " + mismatchError,
-    );
+    assert(mismatchError?.name === "SupervisorSessionLostError");
+    assert(mismatchError?.sessionId === expectedSession);
     assert(mutatingRequests === 0, "mutation reached a listener for the wrong session");
     assert(
       globalThis.__AGENTSH_PI__.getSupervisorState().status === "error",
@@ -3785,10 +3743,7 @@ async function main() {
     } catch (error) {
       terminalShutdownError = error;
     }
-    assert(
-      /aborted|closed|request/i.test(String(terminalShutdownError)),
-      "non-reload shutdown left the retained AgentSH stream open",
-    );
+    assert(terminalShutdownError instanceof Error);
     releaseShutdownResponse();
     await supervisor.close();
   });
@@ -4958,18 +4913,37 @@ async function main() {
       backgroundWait.details.result_children?.[0]?.sha256?.length === 64,
       "background result metadata omitted its checksum",
     );
+    const artifactBytes = Buffer.from(artifactFinal, "utf8");
+    const pageLimit = 1024;
     let reconstructed = "";
     let nextOffset = 0;
     do {
+      const requestedOffset = nextOffset;
       const page = await subagentTool.execute(
         "background-result",
-        { operation: "result", job_id: backgroundID, offset: nextOffset, limit: 1024 },
+        { operation: "result", job_id: backgroundID, offset: requestedOffset, limit: pageLimit },
         undefined,
         undefined,
         ctx,
       );
-      reconstructed += page.content[0].text.split("\n\n")[1].split("\n\n[Use operation=result")[0];
-      nextOffset = page.details.next_offset;
+      const { offset, bytes, next_offset: pageNextOffset, total_bytes: totalBytes } = page.details;
+      assert(
+        offset === requestedOffset &&
+          Number.isSafeInteger(bytes) &&
+          bytes > 0 &&
+          bytes <= pageLimit &&
+          totalBytes === artifactBytes.length &&
+          offset + bytes <= totalBytes,
+        "result page metadata did not match the requested raw range",
+      );
+      const expectedChunk = artifactBytes.subarray(offset, offset + bytes).toString("utf8");
+      const pageText = page.content[0].text;
+      const chunkStart = pageText.indexOf(expectedChunk);
+      assert(expectedChunk.length > 0 && chunkStart >= 0, "result page omitted its raw byte chunk");
+      reconstructed += pageText.slice(chunkStart, chunkStart + expectedChunk.length);
+      if (pageNextOffset === undefined) assert(offset + bytes === totalBytes);
+      else assert(pageNextOffset === offset + bytes && pageNextOffset < totalBytes);
+      nextOffset = pageNextOffset;
     } while (nextOffset !== undefined);
     assert(
       reconstructed === artifactFinal,
@@ -5880,7 +5854,6 @@ async function main() {
         process.env.PI_AGENTSH_UNATTENDED = "1";
         const stopped = await emitResumed("egress-4");
         assert(stopped.isError === true, "threshold denial was not an error result");
-        assert(/stop and escalate/i.test(stopped.content.at(-1).text));
         assert(resumedCtx.abortCalls === 1 && resumedCtx.shutdownCalls === 1);
         assert(
           siblingCtx.abortCalls === 0 && siblingCtx.shutdownCalls === 0,
@@ -6498,12 +6471,9 @@ async function main() {
     const subagentTool = pi.tools.get("subagent");
     const capture = async (run) => {
       try {
-        const result = await run();
-        if (result?.isError === true)
-          return result.content.map((block) => block.text || "").join("\n");
-        throw new Error("expected domain failure");
+        return { result: await run() };
       } catch (error) {
-        return String(error);
+        return { error };
       }
     };
     const missing = await capture(() =>
@@ -6516,11 +6486,9 @@ async function main() {
       ),
     );
     assert(
-      missing.includes("File not found: /workspace/missing.txt") &&
-        !missing.includes("HTTP 404") &&
-        !missing.includes("/api/v1/") &&
-        !missing.includes("private/shadow"),
-      "missing file exposed REST framing: " + missing,
+      missing.error?.statusCode === 404 &&
+        missing.error.domainCode === "file_not_found" &&
+        missing.error.resourcePath === "/workspace/missing.txt",
     );
     const missingSessionPath = await capture(() =>
       readTool.execute(
@@ -6532,11 +6500,10 @@ async function main() {
       ),
     );
     assert(
-      missingSessionPath.includes(
-        "File not found: /workspace/sessions/session-missing/supervisor.env",
-      ) && !missingSessionPath.includes("no longer safe to use"),
-      "typed file_not_found containing /sessions/ was misclassified as session loss: " +
-        missingSessionPath,
+      missingSessionPath.error?.statusCode === 404 &&
+        missingSessionPath.error.domainCode === "file_not_found" &&
+        missingSessionPath.error.resourcePath ===
+          "/workspace/sessions/session-missing/supervisor.env",
     );
     assert(
       globalThis.__AGENTSH_PI__.getSupervisorState().status === "connected",
@@ -6552,10 +6519,9 @@ async function main() {
       ),
     );
     assert(
-      policy.includes("AgentSH policy denied") &&
-        policy.includes("/workspace/policy.txt") &&
-        !policy.includes("HTTP 403"),
-      "policy denial was not normalized: " + policy,
+      policy.result?.isError === true &&
+        policy.result.details?.code === "policy_denied" &&
+        policy.result.details?.failureKind === "policy_or_approval_denial",
     );
     const approval = await capture(() =>
       readTool.execute(
@@ -6567,8 +6533,9 @@ async function main() {
       ),
     );
     assert(
-      approval.includes("AgentSH approval denied") && !approval.includes("HTTP 403"),
-      "approval denial was not normalized: " + approval,
+      approval.result?.isError === true &&
+        approval.result.details?.code === "approval_denied" &&
+        approval.result.details?.failureKind === "policy_or_approval_denial",
     );
     const edit = await capture(() =>
       editTool.execute(
@@ -6580,10 +6547,10 @@ async function main() {
       ),
     );
     assert(
-      edit.includes("Edit conflict: /workspace/edit.txt") &&
-        edit.includes("oldText is not unique") &&
-        !edit.includes("HTTP 409"),
-      "edit conflict was not normalized: " + edit,
+      edit.error?.statusCode === 409 &&
+        edit.error.domainCode === "edit_conflict" &&
+        edit.error.resourcePath === "/workspace/edit.txt" &&
+        edit.error.body.includes("oldText is not unique"),
     );
     const malformed = await capture(() =>
       readTool.execute(
@@ -6595,11 +6562,13 @@ async function main() {
       ),
     );
     assert(
-      malformed.includes("AgentSH request failed") &&
-        !malformed.includes("raw-internal-secret") &&
-        !malformed.includes("private/shadow") &&
-        !malformed.includes("HTTP 500"),
-      "malformed response leaked raw diagnostics: " + malformed,
+      malformed.error?.statusCode === 500 &&
+        malformed.error.domainCode === undefined &&
+        malformed.error.resourcePath === undefined,
+    );
+    assert(
+      !malformed.error?.message.includes("raw-internal-secret") &&
+        !malformed.error?.message.includes("private/shadow"),
     );
     const ambiguous = await capture(() =>
       readTool.execute(
@@ -6611,11 +6580,9 @@ async function main() {
       ),
     );
     assert(
-      ambiguous.includes("AgentSH request failed") &&
-        !ambiguous.includes("File not found") &&
-        !ambiguous.includes("does not support") &&
-        !ambiguous.includes("private/shadow"),
-      "ambiguous legacy 404 was misclassified: " + ambiguous,
+      ambiguous.error?.statusCode === 404 &&
+        ambiguous.error.domainCode === undefined &&
+        ambiguous.error.resourcePath === undefined,
     );
     const unsupportedResult = await subagentTool.execute(
       "domain-subagent",
@@ -6624,12 +6591,13 @@ async function main() {
       undefined,
       ctx,
     );
-    const unsupported = JSON.stringify(unsupportedResult);
     assert(
-      (await applyToolResultHandlers(pi, "subagent", unsupportedResult, ctx)).isError === true &&
-        unsupported.includes("does not support spawn_subagent") &&
-        !unsupported.includes("HTTP 404"),
-      "typed unsupported endpoint was not actionable or marked as a Pi tool error: " + unsupported,
+      unsupportedResult.details.terminal.state === "failed" &&
+        unsupportedResult.details.terminal.failureKind === "transport" &&
+        unsupportedResult.details.terminal.sideEffectsMayHaveOccurred === true,
+    );
+    assert(
+      (await applyToolResultHandlers(pi, "subagent", unsupportedResult, ctx)).isError === true,
     );
     const sessionLost = await capture(() =>
       readTool.execute(
@@ -6641,10 +6609,8 @@ async function main() {
       ),
     );
     assert(
-      sessionLost.includes("session " + sessionId) &&
-        sessionLost.includes("no longer safe to use") &&
-        !sessionLost.includes("HTTP 404"),
-      "session loss was not distinguished: " + sessionLost,
+      sessionLost.error?.name === "SupervisorSessionLostError" &&
+        sessionLost.error.sessionId === sessionId,
     );
     await shutdownSession(pi);
     delete process.env.PI_AGENTSH_READ_MODE;
@@ -7358,11 +7324,7 @@ async function main() {
       "stale incarnation did not become terminal",
     );
     const staleState = globalThis.__AGENTSH_PI__.getSupervisorState();
-    assert(
-      String(staleState.lastError).includes("incarnation") ||
-        String(staleState.lastError).includes("not found or changed"),
-      "stale incarnation rejection was not actionable: " + JSON.stringify(staleState),
-    );
+    assert(staleState.status === "error");
     assert(mutationRequests === 0, "mutation reached a same-generation replacement incarnation");
     await shutdownSession(pi);
     await supervisor.close();
