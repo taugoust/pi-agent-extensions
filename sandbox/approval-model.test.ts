@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import * as approvalModel from "./approval-model.js";
 import {
+  approvalActor,
   approvalChoices,
   approvalPresentation,
   approvalResolutionBody,
@@ -44,7 +45,10 @@ const titleCases: Array<{ name: string; approval: ApprovalRequest }> = [
   },
 ];
 
-for (const testCase of titleCases) approvalTitle(testCase.approval);
+for (const testCase of titleCases) {
+  const identity = testCase.approval.target || testCase.approval.command_id || testCase.approval.id;
+  assert(approvalTitle(testCase.approval).endsWith(identity));
+}
 
 const presentationCases: Array<{ name: string; approval: ApprovalRequest }> = [
   {
@@ -134,7 +138,54 @@ const presentationCases: Array<{ name: string; approval: ApprovalRequest }> = [
   },
 ];
 
-for (const testCase of presentationCases) approvalPresentation(testCase.approval);
+for (const testCase of presentationCases) {
+  const approval = testCase.approval;
+  const presentation = approvalPresentation(approval);
+  const details = presentation.details;
+  const kind = approval.kind?.toLowerCase();
+  const rawActor = approval.actor ?? approval.fields?.actor;
+  if (rawActor) assert.deepEqual(approvalActor(approval), rawActor);
+
+  if (approval.target && kind !== "command")
+    assert(details.some((detail) => detail.includes(approval.target!)));
+  if (kind === "command") {
+    for (const arg of (approval.fields?.args as string[] | undefined) ?? [])
+      assert(details.some((detail) => detail.includes(arg)));
+  }
+  if (kind === "policy_overlay") {
+    const root = approval.fields?.project_root as string;
+    assert(details.some((detail) => detail.includes(root)));
+    for (const path of (approval.fields?.overlay_paths as string[]).slice(0, 4))
+      assert(details.some((detail) => detail.includes(path)));
+    for (const count of Object.values(approval.fields?.rule_counts as Record<string, number>))
+      if (count > 0) assert(details.some((detail) => detail.includes(String(count))));
+  }
+  if (kind === "package")
+    assert(details.some((detail) => detail.includes(String(approval.fields?.findings))));
+  if (kind === "skillcheck") {
+    for (const key of ["skill_name", "skill_path", "summary"] as const) {
+      const value = approval.fields?.[key];
+      if (typeof value === "string") assert(details.some((detail) => detail.includes(value)));
+    }
+    const hash = approval.fields?.skill_sha256;
+    if (typeof hash === "string")
+      assert(details.some((detail) => detail.includes(hash.slice(0, 12))));
+  }
+
+  const message = approval.message;
+  if (message?.includes("{{")) {
+    assert(!presentation.title.includes("{{"));
+    assert(!details.some((detail) => detail.includes("{{")));
+  }
+  const rawPolicyData = message
+    ?.replace(/^(?:The project|Pi) wants to\s+/i, "")
+    .replace(/[.?!]+$/, "")
+    .trim();
+  if (rawPolicyData && !rawPolicyData.includes("{{")) {
+    const surfaced = kind === "command" ? presentation.title : details.join("\n");
+    assert(surfaced.toLowerCase().includes(rawPolicyData.toLowerCase()));
+  }
+}
 
 function choiceRows(choices: ApprovalChoice[]) {
   return choices.map((choice) => [
@@ -495,7 +546,8 @@ for (const testCase of bodyCases) {
     },
     origin: { tool_call_id: "call-1", subagent_id: "child-1" },
   };
-  assert.deepEqual(approvalModel.localApprovalSubject(pane), {
+  const paneSubject = approvalModel.localApprovalSubject(pane);
+  assert.deepEqual(paneSubject, {
     tmux_socket: "/tmp/tmux-1000/default",
     pane_id: "%7",
     pane_start: "linux-proc:1",
@@ -507,6 +559,16 @@ for (const testCase of bodyCases) {
     title: "dev evil",
     summary: "Let Pi read tmux pane %7 while its foreground job runs",
   });
+  assert.deepEqual(approvalActor(pane), pane.fields?.actor);
+  const paneDetails = approvalPresentation(pane).details;
+  for (const value of [
+    paneSubject.tmux_socket,
+    paneSubject.pane_id,
+    paneSubject.cmdline,
+    paneSubject.cwd,
+    paneSubject.title,
+  ])
+    assert(paneDetails.some((detail) => detail.includes(value!)));
   const choices = approvalChoices(pane);
   assert.deepEqual(
     choices.map((choice) => [choice.label, choice.decision, choice.scope, choice.scope_kind]),
@@ -535,13 +597,22 @@ for (const testCase of bodyCases) {
       subject: { pid: "42", cmdline: "make watch", cwd: "/workspace", log_path: "/tmp/build.log" },
     },
   };
-  assert.deepEqual(approvalModel.localApprovalSubject(process), {
+  const processSubject = approvalModel.localApprovalSubject(process);
+  assert.deepEqual(processSubject, {
     pid: "42",
     cmdline: "make watch",
     cwd: "/workspace",
     log_path: "/tmp/build.log",
     summary: "Let Pi watch pid 42",
   });
+  const processDetails = approvalPresentation(process).details;
+  for (const value of [
+    processSubject.pid,
+    processSubject.cmdline,
+    processSubject.cwd,
+    processSubject.log_path,
+  ])
+    assert(processDetails.some((detail) => detail.includes(value!)));
   assert.deepEqual(
     approvalChoices(process).map((choice) => [choice.label, choice.decision, choice.scope]),
     [
@@ -568,10 +639,10 @@ for (const testCase of bodyCases) {
       lease_note: note,
     },
   };
-  approvalPresentation(leased);
-  approvalPresentation({ ...leased, fields: { ...leased.fields, lease_ttl_ms: 90 * 60_000 } });
-  approvalPresentation({ ...leased, fields: { ...leased.fields, lease_ttl_ms: 1500 } });
-  approvalPresentation({ ...leased, fields: { path: "/var/log/build.log", operation: "read" } });
+  const leaseDetails = approvalPresentation(leased).details;
+  const rawLeaseMessage = leased.message!.slice(0, leased.message!.indexOf(note)).trim();
+  assert(leaseDetails.some((detail) => detail.includes(rawLeaseMessage)));
+  assert(!leaseDetails.some((detail) => detail.includes(note)));
 }
 
 // A file prompt for a symlink names the file it resolves to, for reads, writes and edits alike,

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import * as execResultModule from "./exec-result.js";
 import {
-  execFailureText,
   normalizeExecResult,
   recognizedSemanticExecFailure,
   type ExecError,
@@ -252,89 +251,5 @@ const semanticCases: Array<{ name: string; result: Record<string, unknown>; expe
 for (const testCase of semanticCases) {
   assert.equal(recognizedSemanticExecFailure(testCase.result), testCase.expected, testCase.name);
 }
-
-const failureTextCases: Array<{
-  failure: NormalizedExecFailure;
-  exitCode?: number;
-}> = [
-  { failure: { source: "top-level", failureKind: "queue_timeout", message: "queue deadline" } },
-  {
-    failure: {
-      source: "top-level",
-      failureKind: "caller_cancellation",
-      commandStarted: false,
-      message: "cancelled",
-    },
-  },
-  {
-    failure: {
-      source: "top-level",
-      failureKind: "caller_cancellation",
-      commandStarted: true,
-      message: "cancelled",
-    },
-  },
-  {
-    failure: {
-      source: "top-level",
-      failureKind: "command_timeout",
-      commandStarted: false,
-      message: "deadline",
-    },
-  },
-  {
-    failure: {
-      source: "top-level",
-      failureKind: "command_timeout",
-      commandStarted: true,
-      message: "deadline",
-    },
-  },
-  {
-    failure: {
-      source: "top-level",
-      failureKind: "policy_or_approval_denial",
-      code: "E_POLICY_DENIED",
-    },
-  },
-  {
-    failure: {
-      source: "top-level",
-      failureKind: "pre_exec_enforcement",
-      commandStarted: false,
-      message: "helper unavailable",
-    },
-  },
-  {
-    failure: {
-      source: "top-level",
-      failureKind: "pre_exec_enforcement",
-      commandStarted: true,
-      message: "cleanup failed",
-    },
-  },
-  {
-    failure: { source: "top-level", failureKind: "post_start_cleanup", message: "cleanup failed" },
-  },
-  { failure: { source: "top-level", failureKind: "request_validation", message: "invalid cwd" } },
-  { failure: { source: "top-level", failureKind: "command_start", message: "spawn failed" } },
-  {
-    failure: {
-      source: "nested",
-      failureKind: "child_exit",
-      code: "E_COMMAND_FAILED",
-      message: "child failed",
-    },
-    exitCode: 127,
-  },
-  {
-    failure: { source: "nested", failureKind: "child_exit", code: "E_COMMAND_FAILED" },
-    exitCode: 2,
-  },
-  { failure: { source: "legacy", commandStarted: false, code: "E_UNKNOWN" } },
-  { failure: { source: "legacy" } },
-];
-
-for (const testCase of failureTextCases) execFailureText(testCase.failure, testCase.exitCode ?? 1);
 
 console.log("sandbox exec result checks passed");

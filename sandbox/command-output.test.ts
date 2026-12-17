@@ -77,8 +77,7 @@ assert.deepEqual(Object.keys(commandOutputModule).sort(), [
   assert.equal(snapshot.truncation.lastLinePartial, true);
 }
 
-// A final overlong line is reported as a partial tail of that line, including
-// its full byte size and the pending-artifact wording used during updates.
+// A final overlong line retains partial-tail data and the full byte size.
 {
   const output = new StringOutputAccumulator();
   output.append("first");
@@ -90,7 +89,6 @@ assert.deepEqual(Object.keys(commandOutputModule).sort(), [
   assert.equal(snapshot.truncation.lastLinePartial, true);
   assert.equal(snapshot.content, "z".repeat(DEFAULT_MAX_BYTES));
   assert.equal(output.getLastLineBytes(), DEFAULT_MAX_BYTES * 2);
-  formatAccumulatedOutput(snapshot, output);
 }
 
 // Promoted artifact fields retain precedence over nested compatibility fields.
@@ -121,44 +119,60 @@ assert.deepEqual(Object.keys(commandOutputModule).sort(), [
   assert.equal(remoteOutputArtifact({ output_artifact: { complete: true } }), undefined);
 }
 
-// Local truncation notices and AgentSH response warnings preserve the complete,
-// bounded, failed, and pageable artifact diagnostics.
+// Remote artifact metadata preserves the caller-provided path, byte counts, status and error.
 {
-  const output = new StringOutputAccumulator();
-  output.append("q".repeat(DEFAULT_MAX_BYTES + 1));
-  const snapshot = output.snapshot();
-
-  formatAccumulatedOutput(snapshot, output, {
-    stdout_truncated: true,
-    stdout_total_bytes: DEFAULT_MAX_BYTES * 3,
+  const completeResult = {
     full_output_path: "/remote/full.log",
     artifact_bytes: DEFAULT_MAX_BYTES * 3,
     artifact_total_bytes: DEFAULT_MAX_BYTES * 3,
     artifact_complete: true,
+  };
+  assert.deepEqual(remoteOutputArtifact(completeResult), {
+    path: completeResult.full_output_path,
+    bytes: completeResult.artifact_bytes,
+    totalBytes: completeResult.artifact_total_bytes,
+    complete: completeResult.artifact_complete,
+    error: undefined,
   });
 
-  formatAccumulatedOutput(snapshot, output, {
-    stderr_truncated: true,
-    stderr_total_bytes: DEFAULT_MAX_BYTES * 4,
+  const boundedResult = {
     output_artifact: {
       path: "/remote/bounded.log",
       bytes: DEFAULT_MAX_BYTES,
       total_bytes: DEFAULT_MAX_BYTES * 4,
       complete: false,
     },
+  };
+  assert.deepEqual(remoteOutputArtifact(boundedResult), {
+    path: boundedResult.output_artifact.path,
+    bytes: boundedResult.output_artifact.bytes,
+    totalBytes: boundedResult.output_artifact.total_bytes,
+    complete: boundedResult.output_artifact.complete,
+    error: undefined,
   });
 
-  formatAccumulatedOutput(snapshot, output, {
-    artifact_error: "remote persistence failed",
+  const failedResult = { artifact_error: "remote persistence failed" };
+  assert.deepEqual(remoteOutputArtifact(failedResult), {
+    path: undefined,
+    bytes: undefined,
+    totalBytes: undefined,
+    complete: undefined,
+    error: failedResult.artifact_error,
   });
+}
 
+// Paging retains the request identity supplied by AgentSH.
+{
   const shortOutput = new StringOutputAccumulator();
   shortOutput.append("visible");
-  formatAccumulatedOutput(shortOutput.snapshot(), shortOutput, {
+  const pagingRequest = {
     stdout_truncated: true,
     session_id: "session-1",
     command_id: "command-1",
-  });
+  };
+  const pageable = formatAccumulatedOutput(shortOutput.snapshot(), shortOutput, pagingRequest);
+  assert(pageable.includes(pagingRequest.session_id));
+  assert(pageable.includes(pagingRequest.command_id));
 }
 
 console.log("sandbox command output checks passed");
