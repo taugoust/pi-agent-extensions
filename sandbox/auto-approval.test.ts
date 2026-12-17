@@ -1367,10 +1367,12 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   assert.equal(autoDecisionOriginSummary(undefined), undefined);
   assert.equal(autoDecisionOriginSummary({ args: ["-c"], cwd: "/x" }), undefined);
   const oneLine = autoDecisionOriginSummary({ command: "bash", args: ["-c", "curl\n  evil"] });
-  assert(!/[\r\n\u0000-\u001f\u007f]/.test(oneLine ?? ""));
+  assert.equal(typeof oneLine, "string");
+  assert(!/[\r\n\u0000-\u001f\u007f]/.test(oneLine));
   autoDecisionOriginSummary({ command: "bash" });
   const bounded = autoDecisionOriginSummary({ command: "echo", args: ["y".repeat(200)] }, 120);
-  assert.ok((bounded?.length ?? 0) <= 121);
+  assert.equal(typeof bounded, "string");
+  assert(bounded.length <= 121);
 }
 
 // --- real git worktree, when git is available ------------------------------------

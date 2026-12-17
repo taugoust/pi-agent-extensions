@@ -323,8 +323,10 @@ const modelContext = {
     },
     new Map([["recovered", streamed]]),
   );
-  assert.equal(reports[0].text, "protocol rejected");
-  assert.equal(reports[1].text, "complete streamed answer");
+  assert.deepEqual(
+    reports.map((report) => report.text),
+    ["protocol rejected", "complete streamed answer"],
+  );
 }
 
 {
