@@ -2,11 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import backgroundJob from "./index.ts";
 import { processStartToken } from "./tmux.ts";
-import {
-  backgroundJobActionPattern,
-  backgroundJobParameters,
-  backgroundJobStartAvailable,
-} from "../shared/background-job.ts";
 
 test("Darwin registers no background job integration", () => {
   const platform = process.platform;
@@ -25,25 +20,6 @@ test("Darwin registers no background job integration", () => {
   } finally {
     Object.defineProperty(process, "platform", { configurable: true, value: platform });
   }
-});
-
-test("Darwin background-job schema omits native start and Linux retains it", () => {
-  const darwin = new RegExp(backgroundJobActionPattern("darwin"));
-  const linux = new RegExp(backgroundJobActionPattern("linux"));
-  assert.equal(backgroundJobStartAvailable("darwin"), false);
-  assert.equal(darwin.test("start"), false);
-  assert.equal(darwin.test("adopt"), false);
-  assert.equal(darwin.test("watch"), true);
-  const darwinSchema = backgroundJobParameters("darwin");
-  const darwinProperties = darwinSchema.properties ?? darwinSchema.args[0];
-  assert.equal("pid" in darwinProperties, false);
-  assert.equal("pane_id" in darwinProperties, false);
-  assert.equal("log_path" in darwinProperties, true);
-  assert.equal(darwin.test("list"), true);
-  assert.equal(backgroundJobStartAvailable("linux"), true);
-  assert.equal(linux.test("start"), true);
-  const linuxSchema = backgroundJobParameters("linux");
-  assert.equal("pid" in (linuxSchema.properties ?? linuxSchema.args[0]), true);
 });
 
 test("background-job token adapter preserves Linux and Darwin identities", async () => {
