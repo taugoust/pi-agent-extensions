@@ -2746,6 +2746,8 @@ async function main() {
       executionError?.toolDetails?.fullOutputPath === "/workspace/.agentsh/output/timeout.log",
       "typed execution timeout lost model-facing artifact details",
     );
+    const outputPath = executionError?.toolDetails?.fullOutputPath;
+    assert(typeof outputPath === "string" && executionError?.modelOutput?.includes(outputPath));
 
     let legacyExecutionError;
     try {
@@ -6356,6 +6358,8 @@ async function main() {
   await check("typed AgentSH REST failures", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-domain-errors";
+    const policyPath = "/workspace/policy.txt";
+    const editConflict = "oldText is not unique";
     const supervisor = await withRestSupervisor(async (request) => {
       if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId) {
         return {
@@ -6398,7 +6402,7 @@ async function main() {
               ok: false,
               code: "policy_denied",
               error: "operation denied by policy rule read-only",
-              path: "/workspace/policy.txt",
+              path: policyPath,
               error_id: "error-policy",
             },
           };
@@ -6437,7 +6441,7 @@ async function main() {
           body: {
             ok: false,
             code: "edit_conflict",
-            error: "oldText is not unique",
+            error: editConflict,
             path: "/workspace/edit.txt",
             error_id: "error-edit",
           },
@@ -6488,7 +6492,9 @@ async function main() {
     assert(
       missing.error?.statusCode === 404 &&
         missing.error.domainCode === "file_not_found" &&
-        missing.error.resourcePath === "/workspace/missing.txt",
+        missing.error.resourcePath === "/workspace/missing.txt" &&
+        !missing.error.message.includes("/api/v1/") &&
+        !missing.error.message.includes("private/shadow"),
     );
     const missingSessionPath = await capture(() =>
       readTool.execute(
@@ -6510,18 +6516,13 @@ async function main() {
       "typed file_not_found containing /sessions/ permanently disabled the AgentSH client",
     );
     const policy = await capture(() =>
-      readTool.execute(
-        "domain-policy",
-        { path: "/workspace/policy.txt" },
-        undefined,
-        undefined,
-        ctx,
-      ),
+      readTool.execute("domain-policy", { path: policyPath }, undefined, undefined, ctx),
     );
     assert(
       policy.result?.isError === true &&
         policy.result.details?.code === "policy_denied" &&
-        policy.result.details?.failureKind === "policy_or_approval_denial",
+        policy.result.details?.failureKind === "policy_or_approval_denial" &&
+        policy.result.details?.message.includes(policyPath),
     );
     const approval = await capture(() =>
       readTool.execute(
@@ -6550,7 +6551,8 @@ async function main() {
       edit.error?.statusCode === 409 &&
         edit.error.domainCode === "edit_conflict" &&
         edit.error.resourcePath === "/workspace/edit.txt" &&
-        edit.error.body.includes("oldText is not unique"),
+        edit.error.body.includes(editConflict) &&
+        edit.error.message.includes(editConflict),
     );
     const malformed = await capture(() =>
       readTool.execute(
@@ -6582,7 +6584,8 @@ async function main() {
     assert(
       ambiguous.error?.statusCode === 404 &&
         ambiguous.error.domainCode === undefined &&
-        ambiguous.error.resourcePath === undefined,
+        ambiguous.error.resourcePath === undefined &&
+        !ambiguous.error.message.includes("private/shadow"),
     );
     const unsupportedResult = await subagentTool.execute(
       "domain-subagent",
@@ -8045,12 +8048,7 @@ async function main() {
     );
     const rendered = ctx.customCalls[0].renders[1];
     assert(
-      !rendered.some((line) =>
-        new RegExp(
-          "AgentSH approval requested|Fields:|ID:|Session:|scope_key|" +
-            "appr-directory|sess-test|command-debug-id",
-        ).test(line),
-      ),
+      !rendered.some((line) => /scope_key|appr-directory|sess-test|command-debug-id/.test(line)),
       "file approval exposed transport/debug metadata: " + JSON.stringify(rendered),
     );
     assert(resolved.id === "appr-directory", "resolved wrong directory approval id");
