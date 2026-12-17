@@ -4546,13 +4546,19 @@ export default function (pi: ExtensionAPI) {
             {
               type: "text",
               text: truncateByBytes(
-                [
-                  "Yielded the current run. Conversation remains available. " +
-                    "Work is not suspended or cancelled. Completion and " +
-                    "guidance notifications arrive independently.",
-                  ...groups.map((group) => `${group.job_id} ${group.status}`),
-                  ...(!groups.length ? ["No background subagents for this Pi session."] : []),
-                ].join("\n"),
+                groups.length
+                  ? groups
+                      .flatMap((group: any) =>
+                        group.children?.length
+                          ? group.children.map(
+                              (child: any) =>
+                                `${child.status}  ` +
+                                `${child.displayName ?? child.label ?? group.job_id}`,
+                            )
+                          : [`${group.status}  ${group.job_id}`],
+                      )
+                      .join("\n")
+                  : "No background subagents for this Pi session.",
               ),
             },
           ],
