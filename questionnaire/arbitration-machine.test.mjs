@@ -253,6 +253,7 @@ for (const outcome of [null, { kind: "terminal" }])
 for (const outcome of [
   { kind: "answered", answers: [answer] },
   { kind: "cancelled" },
+  { kind: "cancelled", reason: "declined" },
   { kind: "cancelled", byUser: true },
 ])
   test(`remote winner ${JSON.stringify(outcome)}`, () => {
@@ -264,6 +265,7 @@ for (const outcome of [
       won.state.result.failure?.code,
       outcome.kind === "cancelled" && !outcome.byUser ? "interaction_unavailable" : undefined,
     );
+    assert.equal(won.state.result.failure?.reason, outcome.reason);
     assert.deepEqual(types(won), [
       ...(outcome.byUser ? ["abort-agent"] : []),
       "complete-local",
@@ -310,8 +312,8 @@ for (const first of completions)
 
 for (const [fields, outcome] of [
   [{ availability: "absent", aborted: true }, null],
-  [{ availability: "unknown" }, { kind: "cancelled" }],
-  [{ aborted: true }, { kind: "cancelled" }],
+  [{ availability: "unknown" }, { kind: "cancelled", reason: "bridge-unknown" }],
+  [{ aborted: true }, { kind: "cancelled", reason: "aborted" }],
 ])
   test(`Paseo bridge evidence ${JSON.stringify(fields)}`, () => {
     const result = advance(paseo(), bridge(fields));
@@ -364,7 +366,7 @@ for (const [questions, hasInput] of [
   test(`unavailable custom input fails closed ${hasInput}`, () => {
     const state = advance(paseo(questions), bridge({ hasInput })).state;
     assert.deepEqual(advance(state, choice(OTHER_CHOICE, { hasInput })).effects, [
-      { type: "remote-complete", outcome: { kind: "cancelled" } },
+      { type: "remote-complete", outcome: { kind: "cancelled", reason: "unknown-choice" } },
     ]);
   });
 for (const phase of ["selecting", "input"]) {
@@ -379,40 +381,44 @@ for (const phase of ["selecting", "input"]) {
       assert.deepEqual(result.effects, [
         {
           type: "remote-complete",
-          outcome: {
-            kind: connection === "disconnected" ? "terminal" : "cancelled",
-          },
+          outcome:
+            connection === "disconnected"
+              ? { kind: "terminal" }
+              : { kind: "cancelled", reason: "declined" },
         },
       ]);
     });
   test(`abort and transport failure in remote ${phase} are not human cancellation`, () => {
-    for (const event of [
-      reply(phase === "input" ? "custom" : CANCEL_CHOICE, {
-        aborted: true,
-        connection: "disconnected",
-      }),
-      { type: "transport-error" },
+    for (const [event, reason] of [
+      [
+        reply(phase === "input" ? "custom" : CANCEL_CHOICE, {
+          aborted: true,
+          connection: "disconnected",
+        }),
+        "aborted",
+      ],
+      [{ type: "transport-error" }, "transport-error"],
     ])
       assert.deepEqual(advance(pending(), event).effects, [
-        { type: "remote-complete", outcome: { kind: "cancelled" } },
+        { type: "remote-complete", outcome: { kind: "cancelled", reason } },
       ]);
   });
 }
 for (const [value, outcome] of [
   [TERMINAL_CHOICE, { kind: "terminal" }],
   [CANCEL_CHOICE, { kind: "cancelled", byUser: true }],
-  ["unknown", { kind: "cancelled" }],
+  ["unknown", { kind: "cancelled", reason: "unknown-choice" }],
 ])
   test(`remote selection ${value}`, () => {
     const state = advance(paseo(), bridge()).state;
     assert.deepEqual(advance(state, choice(value)).effects, [{ type: "remote-complete", outcome }]);
   });
 for (const value of ["", " \n\t "])
-  test(`blank remote input ${JSON.stringify(value)} is not an answer`, () => {
+  test(`blank remote input ${JSON.stringify(value)} is the user cancelling`, () => {
     let state = advance(paseo(), bridge()).state;
     state = advance(state, choice(OTHER_CHOICE)).state;
     assert.deepEqual(advance(state, input(value)).effects, [
-      { type: "remote-complete", outcome: { kind: "cancelled" } },
+      { type: "remote-complete", outcome: { kind: "cancelled", byUser: true } },
     ]);
   });
 

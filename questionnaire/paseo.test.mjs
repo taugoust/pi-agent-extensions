@@ -65,21 +65,21 @@ test("legacy bridge without input preserves terminal fallback and fixed options"
   assert.deepEqual(await answerQuestionnaireInPaseo([question]), { kind: "terminal" });
 });
 
-for (const [name, value] of [
-  ["cancelled", undefined],
-  ["empty", ""],
-  ["blank", " \n\t "],
+for (const [name, value, outcome] of [
+  ["declined", undefined, { kind: "cancelled", reason: "declined" }],
+  ["empty", "", { kind: "cancelled", byUser: true }],
+  ["blank", " \n\t ", { kind: "cancelled", byUser: true }],
 ]) {
   test(`${name} custom input does not fabricate an answer`, async () => {
     bridge(
       async () => other,
       async () => value,
     );
-    assert.deepEqual(await answerQuestionnaireInPaseo([question]), { kind: "cancelled" });
+    assert.deepEqual(await answerQuestionnaireInPaseo([question]), outcome);
   });
 }
 
-test("only explicit remote Cancel carries human cancellation provenance", async () => {
+test("explicit remote Cancel carries human cancellation provenance", async () => {
   bridge(async () => "Cancel questionnaire");
   assert.deepEqual(await answerQuestionnaireInPaseo([question]), {
     kind: "cancelled",
@@ -88,7 +88,10 @@ test("only explicit remote Cancel carries human cancellation provenance", async 
   bridge(async () => {
     throw new Error("unavailable");
   });
-  assert.deepEqual(await answerQuestionnaireInPaseo([question]), { kind: "cancelled" });
+  assert.deepEqual(await answerQuestionnaireInPaseo([question]), {
+    kind: "cancelled",
+    reason: "transport-error",
+  });
 });
 
 test("remote input failure cancels rather than becoming a selected answer", async () => {
@@ -98,7 +101,10 @@ test("remote input failure cancels rather than becoming a selected answer", asyn
       throw new Error("disconnected");
     },
   );
-  assert.deepEqual(await answerQuestionnaireInPaseo([question]), { kind: "cancelled" });
+  assert.deepEqual(await answerQuestionnaireInPaseo([question]), {
+    kind: "cancelled",
+    reason: "transport-error",
+  });
 });
 
 test("custom and selected answers retain multi-question order", async () => {
@@ -153,6 +159,7 @@ test("an aborted tool signal still cancels rather than falling back on disconnec
   };
   assert.deepEqual(await answerQuestionnaireInPaseo([question], controller.signal), {
     kind: "cancelled",
+    reason: "aborted",
   });
 });
 
