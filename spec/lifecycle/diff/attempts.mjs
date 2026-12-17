@@ -271,8 +271,6 @@ class Trace {
           await this.driver.request("prompt", { jobId: real.jobId });
         } catch (error) {
           const text = error.message;
-          if (/previous parent owner/.test(text))
-            throw new Mismatch("prompt-refused-after-parent-restart", text);
           throw new Mismatch("prompt-refused", text);
         }
         return;
@@ -310,8 +308,6 @@ class Trace {
           await this.driver.request("reap", { jobId: real.jobId });
         } catch (error) {
           const text = error.message;
-          if (/lacks a verified child-local job cleanup seal/.test(text))
-            throw new Mismatch("crashed-headless-worker-not-reapable", text);
           throw new Mismatch("reap-refused", text);
         }
         return;

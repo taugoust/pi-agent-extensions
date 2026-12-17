@@ -19,13 +19,29 @@ test("session reader rejects files resolved outside transcript roots", async () 
       id: "fixture",
       timestamp: "2026-01-01T00:00:00.000Z",
       cwd: "/isolated/project",
-    }) + "\n",
+    }) +
+      "\n" +
+      JSON.stringify({
+        type: "message",
+        id: "allowed-message",
+        message: { role: "user", content: "allowed transcript payload" },
+      }) +
+      "\n",
   );
-  await writeFile(outside, "private outside content\n");
+  await writeFile(
+    outside,
+    `${JSON.stringify({ type: "session", id: "outside" })}\n${JSON.stringify({
+      type: "message",
+      id: "private-message",
+      message: { role: "user", content: "PRIVATE_OUTSIDE_TRANSCRIPT_MARKER" },
+    })}\n`,
+  );
   await symlink(outside, link);
   try {
-    assert.match(await readSessionConversation(transcript, [sessions]), /Session: fixture/);
-    assert.match(await readSessionConversation(link, [sessions]), /Access denied/);
+    const allowed = await readSessionConversation(transcript, [sessions]);
+    const denied = await readSessionConversation(link, [sessions]);
+    assert.ok(allowed.includes("allowed transcript payload"));
+    assert.doesNotMatch(denied, /PRIVATE_OUTSIDE_TRANSCRIPT_MARKER/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

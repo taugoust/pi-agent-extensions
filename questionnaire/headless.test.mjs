@@ -76,7 +76,6 @@ try {
       },
     ],
   );
-  assert.match(result.content[0].text, /\n/);
   assert.ok(requests[0].signal instanceof AbortSignal);
   assert.equal(controller.signal.aborted, false, "questionnaire cleanup aborted the agent signal");
   assert.equal(requests[0].input.questions[1].allowOther, true);
@@ -106,14 +105,16 @@ try {
     service(answer);
     const invalid = await execute();
     assert.equal(invalid.details.cancelled, true, "invalid answer was accepted");
-    assert.match(
-      invalid.content[0].text,
-      /Error:/,
-      "invalid response attributed to user cancellation",
-    );
+    assert.equal(invalid.details.cancelledByHuman, undefined);
+    assert.equal(invalid.details.failure?.code, "interaction_unavailable");
+    assert.equal(invalid.isError, true);
   }
   service({ kind: "questionnaire", cancelled: true, answers: [] });
-  assert.equal((await execute()).content[0].text, "User cancelled the questionnaire");
+  const cancelled = await execute();
+  assert.equal(cancelled.details.cancelled, true);
+  assert.equal(cancelled.details.cancelledByHuman, true);
+  assert.equal(cancelled.details.failure, undefined);
+  assert.equal(cancelled.isError, false);
   const before = requests.length;
   const aborted = new AbortController();
   aborted.abort();
@@ -131,13 +132,17 @@ try {
   service(() => {
     throw Error("UI transport unavailable");
   });
-  assert.match((await execute()).content[0].text, /interaction failed/);
+  const transportFailure = await execute();
+  assert.equal(transportFailure.details.cancelledByHuman, undefined);
+  assert.equal(transportFailure.details.failure?.code, "interaction_unavailable");
+  assert.equal(transportFailure.isError, true);
   delete globalThis.__paeWorkerInteractionsV1;
-  assert.match((await execute()).content[0].text, /service unavailable/);
-  assert.match(
-    (await execute(undefined, { ...ctx, mode: "print", hasUI: false })).content[0].text,
-    /UI not available/,
-  );
+  const serviceFailure = await execute();
+  assert.equal(serviceFailure.details.failure?.code, "interaction_unavailable");
+  assert.equal(serviceFailure.isError, true);
+  const headlessFailure = await execute(undefined, { ...ctx, mode: "print", hasUI: false });
+  assert.equal(headlessFailure.details.failure?.code, "interaction_unavailable");
+  assert.equal(headlessFailure.isError, true);
   const tui = {
     ...ctx,
     mode: "tui",

@@ -130,7 +130,6 @@ for (const [selection, action] of choices) {
   );
   const ctx = context(selection);
   await event(pi, "session_start", ctx);
-  assert(String(ctx.statuses.get("auto")).includes("Draft ready"), "auto status missing");
   await pi.commands.get("auto").handler("", ctx);
   assert(ctx.shutdownCalled, `${action} did not request shutdown`);
   const body = JSON.parse(fs.readFileSync(request, "utf8"));

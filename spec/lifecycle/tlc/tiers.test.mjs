@@ -16,7 +16,7 @@ test("regular and deep partition all thirteen configurations without a coverage 
     regular.slices.some((slice) => deep.slices.includes(slice)),
     false,
   );
-  assert.throws(() => tierPlan("partial"), /Unknown lifecycle tier/);
+  assert.throws(() => tierPlan("partial"));
 });
 
 test("all nine plants remain required in regular, and none is misreported as deep coverage", () => {

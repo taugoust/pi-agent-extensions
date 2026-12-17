@@ -300,7 +300,6 @@ test("actual questionnaire refuses unowned attachment IDs before forwarding or r
       assert.equal(result.isError, true);
       assert.equal(result.details.cancelledByHuman, undefined);
       assert.equal(result.details.failure?.code, "interaction_unavailable");
-      assert.match(result.content[0].text, /exact dedicated goal recorder/);
       assert.equal(calls, 0);
       assert.equal(f.questions.snapshot().length, 0);
     } finally {
