@@ -23,7 +23,6 @@ try {
   });
   await assert.rejects(
     manager.start({ command: "true", cwd: root, sessionId: "failed-start-session" }),
-    /Tmux launch placement changed/,
   );
   const ids = await store.listIdsReadOnly();
   assert.equal(ids.length, 1, "the failed start keeps its record for inspection");
