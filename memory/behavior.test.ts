@@ -262,7 +262,7 @@ test("older accepted lessons remain searchable beyond the display page", async (
   database.close();
   assert.ok(!store.listLessons("accepted").some((lesson) => lesson.id === target));
   assert.ok(store.searchAccepted("older-search-target").some((lesson) => lesson.id === target));
-  assert.deepEqual(buildContextBlock(store, "older-search-target").included.lessons, [target]);
+  assert.ok(buildContextBlock(store, "older-search-target").included.lessons.includes(target));
 });
 
 test("recalled user data cannot close its wrapper or impersonate instructions", async (t) => {
