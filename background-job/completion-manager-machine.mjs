@@ -85,10 +85,7 @@ export function managerStep(state, event) {
     case "close-pane":
       if (event.record.launch)
         return event.canReap ? accept("closing", ["reap-launch"]) : reject("backend cannot reap");
-      return accept(
-        "closing",
-        !event.record.metadata.pane && !event.record.metadata.observed ? ["reap-unlaunched"] : [],
-      );
+      return accept("closing", []);
     case "launch-probe":
       return accept("rechecking", event.priorLaunch ? [] : ["read-launch"]);
     case "launch-recheck":

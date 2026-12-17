@@ -12,6 +12,8 @@ async function fixture(t) {
   t.after(() => rm(root, { recursive: true, force: true }));
   const store = new JobStore(join(root, "state"), join(root, "runtime"));
   await store.initialize();
+  await store.initializeRuntime();
+  await writeFile(store.socketPath, "mock tmux socket");
   const units = new Map();
   const paneKills = [];
   const commandCalls = [];
@@ -64,7 +66,12 @@ async function fixture(t) {
         if (args.includes("kill-pane")) paneKills.push(args.at(-1));
         if (rejectSplitWindows && args.includes("split-window"))
           return { stdout: "", stderr: "no space for a new pane", code: 1 };
-        if (args.includes("display-message")) return { stdout: "$1\n", stderr: "", code: 0 };
+        if (args.includes("display-message"))
+          return {
+            stdout: `${args.includes("#{session_id}") ? "$1" : process.pid}\n`,
+            stderr: "",
+            code: 0,
+          };
         return { stdout: args.includes("kill-pane") ? "" : "%42\n", stderr: "", code: 0 };
       }
       throw new Error(`Unexpected command ${file}`);
@@ -116,11 +123,24 @@ test("systemd falls back to a new viewer window when the target pane cannot spli
 });
 
 test("systemd launch record has no fabricated pane process identity", async (t) => {
-  const { root, manager } = await fixture(t);
+  const { root, manager, commandCalls } = await fixture(t);
   const record = await start(manager, root);
   assert.equal(record.launch.panePid, undefined);
   assert.equal(record.launch.paneStartToken, undefined);
   assert.equal(record.launch.windowId, undefined);
+  const createPane = commandCalls.find(
+    ({ file, args }) => file === "tmux" && args.includes("new-window"),
+  );
+  assert.ok(createPane);
+  const command = createPane.args.at(-1);
+  const match = /^PASEO_BACKGROUND_JOB_LAUNCH=([A-Za-z0-9_-]+)\.([a-f0-9]{64}) /.exec(command);
+  assert.ok(match, "viewer command carries Paseo launch evidence");
+  const intentPath = Buffer.from(match[1], "base64url").toString();
+  const intent = JSON.parse(await readFile(intentPath, "utf8"));
+  assert.equal(intent.nonce, match[2]);
+  assert.equal(intent.jobId, record.metadata.id);
+  assert.equal(intent.command, command);
+  assert.equal(intent.ownerPid, process.pid);
 });
 
 test("manager runs systemd jobs through status, output, completion, cancel and reap", async (t) => {

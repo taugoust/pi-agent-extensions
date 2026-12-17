@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { readFile, realpath, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import type { JobPlacement } from "../shared/background-job.ts";
 import type { JobStore } from "./store.ts";
 import type { JobLaunch } from "./types.ts";
 import {
+  processStartToken,
   resolveLocalPlacement,
   validatePlacement,
   type JobProcessBackend,
@@ -79,7 +81,39 @@ export class SystemdBackend implements JobProcessBackend {
           ? ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "pi-jobs:"]
           : ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "pi-jobs"];
     }
-    const viewerArgs = [...prefix, ...viewerCommand, "-c", jobDir, "sh", "-c", follower];
+    const startedServer = await this.run(this.tmuxPath, [...prefix, "start-server"], {
+      timeout: 5000,
+    });
+    if (startedServer.code !== 0)
+      throw new Error(`Could not start systemd viewer tmux server: ${startedServer.stderr}`);
+    const server = await this.run(this.tmuxPath, [...prefix, "display-message", "-p", "#{pid}"], {
+      timeout: 5000,
+    });
+    if (server.code !== 0 || !/^\d+$/.test(server.stdout.trim()))
+      throw new Error(`Could not identify systemd viewer tmux server: ${server.stderr}`);
+    const serverPid = Number(server.stdout.trim());
+    const serverToken = await processStartToken(serverPid);
+    const ownerToken = await processStartToken(process.pid);
+    const nonce = randomBytes(32).toString("hex");
+    const intentPath = `${jobDir}/launch-intent.json`;
+    const command =
+      `PASEO_BACKGROUND_JOB_LAUNCH=${Buffer.from(intentPath).toString("base64url")}.${nonce} ` +
+      `sh -c ${shellQuote(follower)}`;
+    await writeFile(
+      intentPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        nonce,
+        command,
+        jobId: id,
+        socketPath: await realpath(socket),
+        serverEpoch: `${serverPid}:${serverToken.split(":").at(-1)}`,
+        ownerPid: process.pid,
+        ownerToken: `${process.pid}:${ownerToken.split(":").at(-1)}`,
+      }),
+      { mode: 0o600, flag: "wx" },
+    );
+    const viewerArgs = [...prefix, ...viewerCommand, "-c", jobDir, command];
     let result = await this.run(this.tmuxPath, viewerArgs, { timeout: 5000 });
     if (result.code !== 0 && target) {
       const targetSession = await this.run(
@@ -101,9 +135,7 @@ export class SystemdBackend implements JobProcessBackend {
             targetSession.stdout.trim(),
             "-c",
             jobDir,
-            "sh",
-            "-c",
-            follower,
+            command,
           ],
           { timeout: 5000 },
         );

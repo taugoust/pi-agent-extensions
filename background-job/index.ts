@@ -47,7 +47,6 @@ import {
 import { normalizeByteRead, releaseReadLease } from "./supervised-read.mjs";
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { reapExpiredRetrieved } from "./retention.ts";
-import { resolveTerminalHelper } from "./terminal-helper.ts";
 import { JobStore } from "./store.ts";
 import { WatchManager, type SupervisedWatchAccess } from "./watch.ts";
 import {
@@ -61,7 +60,7 @@ import {
 import { watchMenu } from "../shared/watch-menu.ts";
 import { installQuietState } from "../shared/quiet-state.ts";
 import { JOB_REAP_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
-import { processStartToken, TmuxBackend } from "./tmux.ts";
+import { processStartToken } from "./tmux.ts";
 import { SystemdBackend } from "./systemd.ts";
 import type { JobMetadata, JobRecord } from "./types.ts";
 import {
@@ -844,12 +843,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
           resolveExecutable("tmux"),
           resolveExecutable("node"),
         ]);
-        const runner = runnerPath();
-        const helper = await resolveTerminalHelper();
-        const backend =
-          process.env.PI_BACKGROUND_JOB_BACKEND === "systemd"
-            ? new SystemdBackend(store, tmux, node, runner)
-            : new TmuxBackend(store, tmux, node, runner, helper);
+        const backend = new SystemdBackend(store, tmux, node, runnerPath());
         const service = new BackgroundJobManager(store, backend);
         if (startup.kind === "full") {
           // Adopted logs are only read through the supervisor in supervised sessions.
@@ -909,10 +903,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
     const stateRoot = join(getAgentDir(), "state", "background-jobs-v1");
     const store = new JobStore(stateRoot, runtimeRoot(stateRoot));
     const [tmux, node] = await Promise.all([resolveExecutable("tmux"), resolveExecutable("node")]);
-    const backend =
-      process.env.PI_BACKGROUND_JOB_BACKEND === "systemd"
-        ? new SystemdBackend(store, tmux, node, runnerPath())
-        : new TmuxBackend(store, tmux, node, runnerPath());
+    const backend = new SystemdBackend(store, tmux, node, runnerPath());
     return new BackgroundJobManager(store, backend);
   };
 
@@ -1626,43 +1617,24 @@ export default function backgroundJob(pi: ExtensionAPI) {
       const service = await manager();
       const watches = new WatchManager(service, owner);
       const currentControllerToken = await processStartToken(process.pid);
-      const runtimeLaunches = await new JobStore(join(watches.root, "lock-state")).withLock(
-        async (assertOwned) => {
-          const owned = await readOwnedWatchRunners(
-            service,
-            owner,
-            currentControllerToken,
-            assertOwned,
-          );
-          await watches.beginOwnerSettlementLocked(
-            "session-shutdown",
-            assertOwned,
-            owned.map((record) => record.metadata),
-          );
-          await quiesceOwnedWatchRunners(service, owned, assertOwned);
-          await watches.preserveOwnerOutputLocked();
-          await watches.settleOwnerLocked("session-shutdown", assertOwned);
-          await reapOwnedWatchRunners(service, owned, assertOwned);
-          await watches.finishOwnerSettlementLocked(assertOwned);
-          return owned.map((record) => record.launch!);
-        },
-      );
-      if (runtimeLaunches.length === 0) return;
-      const infrastructureRemains = await hasRetainedInfrastructure(service.store);
-      if (infrastructureRemains !== false) return;
-      await service.store.withRuntimeLock(async (assertRuntimeOwned) => {
-        const stateLock = await service.store.tryWithStateLock(async (assertStateOwned) => {
-          for (const launch of runtimeLaunches)
-            if (
-              await (service.backend as TmuxBackend).cleanupPrivateRuntime(launch, async () => {
-                await assertRuntimeOwned();
-                await assertStateOwned();
-              })
-            )
-              return true;
-          return false;
-        });
-        if (!stateLock.acquired || !stateLock.value) return;
+      await new JobStore(join(watches.root, "lock-state")).withLock(async (assertOwned) => {
+        const owned = await readOwnedWatchRunners(
+          service,
+          owner,
+          currentControllerToken,
+          assertOwned,
+        );
+        await watches.beginOwnerSettlementLocked(
+          "session-shutdown",
+          assertOwned,
+          owned.map((record) => record.metadata),
+        );
+        await quiesceOwnedWatchRunners(service, owned, assertOwned);
+        await watches.preserveOwnerOutputLocked();
+        await watches.settleOwnerLocked("session-shutdown", assertOwned);
+        await reapOwnedWatchRunners(service, owned, assertOwned);
+        await watches.finishOwnerSettlementLocked(assertOwned);
+        return undefined;
       });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);

@@ -2486,8 +2486,6 @@ export class BackgroundJobManager {
     if (!decision.accepted) throw new Error("Backend does not support explicit pane reap");
     for (const effect of decision.effects) {
       if (effect === "reap-launch") await this.backend.reap!(id, record.launch!);
-      if (effect === "reap-unlaunched")
-        await this.backend.reapUnlaunched?.(id, this.store.jobDir(id));
     }
   }
 

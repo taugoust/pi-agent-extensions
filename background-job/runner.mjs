@@ -241,7 +241,7 @@ function controllingTerminal() {
 
 /**
  * The job takes the pane as its controlling terminal when the runner has none: the
- * release-terminal helper gave it up before exec'ing this runner. Records the answer.
+ * runner deliberately runs without a controlling terminal. Records the answer.
  */
 function terminalHandoff() {
   let state;

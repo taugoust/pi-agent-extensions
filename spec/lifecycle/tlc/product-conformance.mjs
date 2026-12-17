@@ -130,6 +130,7 @@ async function productModules() {
       watch,
       jobs,
       tmux,
+      systemd,
       jobStore,
       watchRunner,
       workerServer,
@@ -151,6 +152,7 @@ async function productModules() {
         "background-job/watch.ts",
         "background-job/manager.ts",
         "background-job/tmux.ts",
+        "background-job/systemd.ts",
         "background-job/store.ts",
         "background-job/watch-runner.mjs",
         "subagent/tui-worker-server.ts",
@@ -173,6 +175,7 @@ async function productModules() {
       ...watch,
       ...jobs,
       ...tmux,
+      ...systemd,
       ...jobStore,
       watchRunner,
       ...workerServer,
@@ -1101,9 +1104,9 @@ async function hungWatchProbe(m, root) {
   };
   // Only process/terminal I/O is scripted. Manager/controller/worker admission code is untouched.
   const originals = Object.fromEntries(
-    Object.keys(backend).map((key) => [key, m.TmuxBackend.prototype[key]]),
+    Object.keys(backend).map((key) => [key, m.SystemdBackend.prototype[key]]),
   );
-  for (const [key, value] of Object.entries(backend)) m.TmuxBackend.prototype[key] = value;
+  for (const [key, value] of Object.entries(backend)) m.SystemdBackend.prototype[key] = value;
   const globals = new Map(
     Object.keys(globalThis)
       .filter((key) => key.startsWith("__pae"))
@@ -1722,7 +1725,7 @@ async function hungWatchProbe(m, root) {
     await manager?.shutdown(false);
     for (const handler of handlers.get("session_shutdown") ?? [])
       await handler({ reason: "quit" }, ctx);
-    for (const key of Object.keys(backend)) m.TmuxBackend.prototype[key] = originals[key];
+    for (const key of Object.keys(backend)) m.SystemdBackend.prototype[key] = originals[key];
     for (const key of Object.keys(globalThis).filter((key) => key.startsWith("__pae")))
       if (!globals.has(key)) delete globalThis[key];
     for (const [key, value] of globals) globalThis[key] = value;
