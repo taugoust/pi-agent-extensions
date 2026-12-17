@@ -387,8 +387,10 @@ test("late task observations supply context without seeding history", () => {
   ];
   m.send(observed(tool("goal_wait", {}, { status: "waiting" }), branch));
   const [offer] = m.drain();
-  assert.equal(offer.states[0].key, "coordinator-tasks");
-  assert.equal(offer.states[0].revision, hash([[null, "Branch task", ""]]));
+  // Branch task text is context-only and does not seed the structured task state.
+  assert.equal(offer.states[0].key, "coordinator-wait");
+  assert.equal(offer.states[0].revision, hash("empty"));
+  assert.equal(m.state.previousTasks, undefined);
 });
 
 test("long Unicode messages stay byte bounded and preserve checklist context", () => {

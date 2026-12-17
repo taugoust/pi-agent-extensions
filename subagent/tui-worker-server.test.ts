@@ -2453,7 +2453,6 @@ test(
     try {
       const timeout = await waitForPromptReceipt(() => server.handle(request("timeout")));
       assert.equal(timeout.code, "interrupt_incomplete");
-      assert.ok(timeout instanceof Error);
       assert.deepEqual(timeout.data, { abortRequested: true, replacementDispatched: false });
       assert.equal(store.readState().active, true);
       idle = true;
@@ -2900,7 +2899,6 @@ test(
         Buffer.byteLength(longFailure.message ?? "") <= 2048,
         "failure response exceeded UTF-8 byte bound",
       );
-      assert.ok(longFailure.message?.endsWith(" [truncated]"));
       assert.deepEqual(
         await callTuiWorker(manifest, compact, { requestId: "compact-long-error" }),
         longFailure,

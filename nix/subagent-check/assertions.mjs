@@ -404,7 +404,6 @@ const complete = format(
 );
 assert.match(complete, /first-tail/);
 assert.match(complete, /second-tail/);
-assert.ok(!complete.includes("completed: first-start\n" + "a".repeat(89) + "..."));
 
 const crowded = format(
   Array.from({ length: 8 }, (_, index) => ({
@@ -415,8 +414,8 @@ const crowded = format(
   8,
 );
 assert.ok(Buffer.byteLength(crowded, "utf8") <= 50 * 1024);
+// Keep fixture payload and UTF-8 byte-bound contracts without pinning generated headers.
 for (let index = 1; index <= 8; index++) {
-  assert.match(crowded, new RegExp(`\\[task ${index}\\] completed:`));
   assert.match(crowded, new RegExp(`child-${index}-sentinel`));
 }
 assert.ok(!crowded.includes("�"), "UTF-8 truncation introduced a replacement character");

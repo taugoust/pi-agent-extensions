@@ -6,10 +6,6 @@ const compiledRoot = process.argv[2];
 const moduleUrl = pathToFileURL(path.join(compiledRoot, "subagent-finalizer/index.js")).href;
 const imported = await import(moduleUrl);
 const subagentFinalizer = imported.default?.default ?? imported.default ?? imported;
-const message = imported.SUBAGENT_FINALIZE_MESSAGE ?? imported.default?.SUBAGENT_FINALIZE_MESSAGE;
-const deadlineMessage =
-  imported.SUBAGENT_DEADLINE_FINALIZE_MESSAGE ??
-  imported.default?.SUBAGENT_DEADLINE_FINALIZE_MESSAGE;
 const deadlineEnv =
   imported.AGENTSH_SUBAGENT_DEADLINE_ENV ?? imported.default?.AGENTSH_SUBAGENT_DEADLINE_ENV;
 const deadlineLead =

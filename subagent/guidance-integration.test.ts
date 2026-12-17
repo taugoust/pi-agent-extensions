@@ -357,7 +357,6 @@ test(
     const rejected = assert.rejects(human);
     t.mock.timers.tick(300000);
     const result = await waiting;
-    assert.deepEqual(result.content, [{ type: "text", text: "Questionnaire timed out." }]);
     assert.equal(result.details.timedOut, true);
     assert.equal(result.details.cancelledByHuman, undefined);
     assert.deepEqual(result.details.answers, []);

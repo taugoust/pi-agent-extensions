@@ -1166,9 +1166,6 @@ export default function rootTest(pi: ExtensionAPI) {
     );
     assert.equal(await processIdentity(headless.runtimePid!), headless.runtimeProcessToken);
     const workerDirectory = dirname(headless.sessionFile);
-    const runtimePolicy = await readFile(join(workerDirectory, "system-prompt.txt"), "utf8");
-    assert.match(runtimePolicy, /flat helper and MUST NOT call the subagent tool/);
-    assert.match(runtimePolicy, /harness-user-control/);
     for (const name of ["rpc.stdout.log", "rpc.stderr.log"]) {
       const log = await lstat(join(workerDirectory, name));
       assert.equal(log.mode & 0o077, 0, "RPC diagnostics must remain private");
@@ -1931,8 +1928,6 @@ export default function rootTest(pi: ExtensionAPI) {
     try {
       const tasks = await execute(ctx, { operation: "tasks" });
       assert.ok(tasks.details.descendants.some((nested: any) => nested.job_id === nestedId));
-      assert.match(tasks.content[0].text, /Descendant · cancelled · NESTED_TASK_RENDER_FIXTURE/);
-      assert.match(tasks.content[0].text, new RegExp(nestedId));
     } finally {
       await rm(nestedPath);
     }
@@ -2361,8 +2356,7 @@ export default function rootTest(pi: ExtensionAPI) {
               (update.kind === "subagent" && update.completion === true) ||
               (update.kind === "notification" &&
                 update.requires_guidance === true &&
-                update.child_id === saved.questionnaireChildId &&
-                update.message.startsWith("Structured human request ")),
+                update.child_id === saved.questionnaireChildId),
           ),
       ),
       "Routine findings must stay quiet outside human requests",

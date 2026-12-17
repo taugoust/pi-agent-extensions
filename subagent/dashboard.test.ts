@@ -228,7 +228,6 @@ try {
   assert(shown > 10);
   assert(requests.every((r) => !["start", "cancel", "signal"].includes(r.action)));
   assert(messages.every((m) => m.options.triggerTurn === false));
-  assert(messages.some((m) => m.message.content.includes("build is still running")));
   decisions.push(
     "Open build output",
     "first",

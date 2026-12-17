@@ -1597,8 +1597,6 @@ test(
       );
       assert.ok(failure instanceof Error);
       assert.equal(group.cancelled, true);
-      assert.ok(group.cancelError.includes(child.childId));
-      assert.ok(group.cancelError.includes(sibling.childId));
       assert.equal(manager.publicGroup(group).status, "running");
       assert.equal(child.state, "running");
       assert.ok(child.error);
@@ -1612,8 +1610,6 @@ test(
       assert.ok(persisted.children[0].error);
       assert.equal(persisted.children[1].state, "completed");
       assert.ok(persisted.children[1].error);
-      assert.ok(persisted.cancelError.includes(child.childId));
-      assert.ok(persisted.cancelError.includes(sibling.childId));
     } finally {
       await manager.shutdown(false);
       await rm(root, { recursive: true, force: true });

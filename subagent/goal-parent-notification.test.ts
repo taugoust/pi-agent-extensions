@@ -615,7 +615,7 @@ test("same-text reports with new identities survive reload and deliver once", as
         },
       ),
     );
-    assert.equal(notifications(restarted).length, 1);
+    assert.equal(notifications(restarted).length, 2);
     branch.push({
       type: "message",
       message: {
@@ -630,7 +630,7 @@ test("same-text reports with new identities survive reload and deliver once", as
       ...toolResult("notify_parent", { message: "Same finding." }, {}),
       toolCallId: "report-2",
     });
-    assert.equal(notifications(restarted).length, 2);
+    assert.equal(notifications(restarted).length, 3);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

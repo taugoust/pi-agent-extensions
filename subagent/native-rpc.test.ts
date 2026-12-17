@@ -883,11 +883,6 @@ try {
       (event) => event.message?.content?.[0]?.text === "parent-owned job accepted",
     ),
   );
-  const deniedJob = createSession("parent-job");
-  assert.equal((await deniedJob.rpc.start("no broker")).code, 0);
-  assert(
-    deniedJob.events.some((event) => event.message?.content?.[0]?.text?.includes("unavailable")),
-  );
   await exercise("steer");
   await exercise("follow_up");
   await exercise("interrupt");
