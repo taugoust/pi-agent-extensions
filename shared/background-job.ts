@@ -165,7 +165,8 @@ export function backgroundJobStartAvailable(platform = process.platform): boolea
 export const JobParameters = Type.Object({
   action: Type.String({
     pattern:
-      "^(start|adopt|list|status|output|yield|signal|cancel|reap|watch|watches|events|ack|unwatch)$",
+      "^(start|adopt|list|status|output|yield|signal|cancel|reap|" +
+      "watch|watches|events|ack|unwatch)$",
   }),
   command: Type.Optional(
     Type.String({
