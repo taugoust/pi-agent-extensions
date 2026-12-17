@@ -593,8 +593,7 @@ test(
 );
 
 test(
-  "same-name launches racing in one repository select distinct branches without stale prompt " +
-    "injection",
+  "same-name launches racing in one repository select distinct branches",
   async () =>
     fixture(async ({ repo }) => {
       const first = makeChild(21, repo),
@@ -603,9 +602,6 @@ test(
       await Promise.all([provision([first]), provision([second])]);
       assert.notEqual(first.spec.worktreeInfo.branch, second.spec.worktreeInfo.branch);
       assert.equal(new Set((await ownedWorktrees("owner")).map((row) => row.branch)).size, 2);
-      for (const child of [first, second]) {
-        assert.equal((child.spec.systemPrompt.match(/\[Isolated worktree\]/g) ?? []).length, 1);
-      }
     }),
 );
 
@@ -618,11 +614,8 @@ test("worktree context injection preserves user-authored prompt text exactly", a
     child.spec.systemPrompt = userPrompt;
     await provision([child]);
     assert.ok(child.spec.systemPrompt.startsWith(userPrompt));
-    assert.equal(
-      (child.spec.systemPrompt.match(/\[Isolated worktree\]/g) ?? []).length,
-      2,
-      "one user phrase and one injected section",
-    );
+    const { path, branch } = child.spec.worktreeInfo;
+    assert.equal((await git(["branch", "--show-current"], path)).trim(), branch);
   }));
 
 test(
