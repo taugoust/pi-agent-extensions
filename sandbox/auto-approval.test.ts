@@ -1366,12 +1366,23 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   // The status line names the origin command and args, one line, bounded.
   assert.equal(autoDecisionOriginSummary(undefined), undefined);
   assert.equal(autoDecisionOriginSummary({ args: ["-c"], cwd: "/x" }), undefined);
-  const oneLine = autoDecisionOriginSummary({ command: "bash", args: ["-c", "curl\n  evil"] });
+  const oneLineOrigin = { command: "bash", args: ["-c", "curl\n  evil"] };
+  const oneLine = autoDecisionOriginSummary(oneLineOrigin);
   assert.equal(typeof oneLine, "string");
+  assert(oneLine.startsWith(oneLineOrigin.command));
+  for (const segment of oneLineOrigin.args[1]
+    .split("\n")
+    .map((part) => part.trim())
+    .filter(Boolean))
+    assert(oneLine.includes(segment));
   assert(!/[\r\n\u0000-\u001f\u007f]/.test(oneLine));
-  autoDecisionOriginSummary({ command: "bash" });
-  const bounded = autoDecisionOriginSummary({ command: "echo", args: ["y".repeat(200)] }, 120);
+  const bareCommand = { command: "bash" };
+  assert.equal(autoDecisionOriginSummary(bareCommand), bareCommand.command);
+  const boundedOrigin = { command: "echo", args: ["y".repeat(200)] };
+  const bounded = autoDecisionOriginSummary(boundedOrigin, 120);
   assert.equal(typeof bounded, "string");
+  assert(bounded.startsWith(boundedOrigin.command));
+  assert(bounded.includes(boundedOrigin.args[0].slice(0, 100)));
   assert(bounded.length <= 121);
 }
 

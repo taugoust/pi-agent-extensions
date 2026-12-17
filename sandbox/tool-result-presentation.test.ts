@@ -108,11 +108,13 @@ const theme = {
 // component exists, and the later call includes the settled output.
 {
   const state: any = {};
-  renderSandboxEditToolResult({ content: [{ type: "text", text: "Edited later.ts" }] }, {}, theme, {
+  const laterResult = { content: [{ type: "text", text: "Edited later.ts" }] };
+  renderSandboxEditToolResult(laterResult, {}, theme, {
     args: { path: "later.ts" },
     state,
     isError: false,
   });
+  assert(state.output.includes(laterResult.content[0].text));
   const call = renderSandboxEditToolCall({ path: "later.ts" }, theme, { state });
   call.render(120);
 }
@@ -120,39 +122,50 @@ const theme = {
 // Without shared self-shell state, result text is shown above a diff. Error
 // presentation takes precedence over diff presentation in either shell mode.
 {
+  const standaloneText = "Edited standalone.ts";
+  const standaloneDiff = "@@\n-old\n+new";
   const standalone = renderSandboxEditToolResult(
     {
-      content: [{ type: "text", text: "Edited standalone.ts" }],
-      details: { diff: "@@\n-old\n+new" },
+      content: [{ type: "text", text: standaloneText }],
+      details: { diff: standaloneDiff },
     },
     {},
     theme,
     { args: { path: "standalone.ts" } },
   );
-  standalone.render(120);
+  const standaloneOutput = standalone.render(120).join("\n");
+  assert(standaloneOutput.includes(standaloneText));
+  for (const rawDiffLine of standaloneDiff.split("\n"))
+    assert(standaloneOutput.includes(rawDiffLine));
 
+  const rawError = "edit failed";
+  const ignoredDiff = "ignored diff";
   const failed = renderSandboxEditToolResult(
     {
-      content: [{ type: "text", text: "edit failed" }],
-      details: { diff: "ignored diff" },
+      content: [{ type: "text", text: rawError }],
+      details: { diff: ignoredDiff },
     },
     {},
     theme,
     { args: { path: "standalone.ts" }, isError: true },
   );
-  failed.render(120);
+  const failedOutput = failed.render(120).join("\n");
+  assert(failedOutput.includes(rawError));
+  assert(!failedOutput.includes(ignoredDiff));
 
   const state: any = {};
   const call = renderSandboxEditToolCall({ path: "failed.ts" }, theme, { state });
+  const sharedError = "shared edit failed";
   renderSandboxEditToolResult(
     {
-      content: [{ type: "text", text: "shared edit failed" }],
+      content: [{ type: "text", text: sharedError }],
       details: { diff: "ignored shared diff" },
     },
     {},
     theme,
     { args: { path: "failed.ts" }, state, isError: true },
   );
+  assert(state.output.includes(sharedError));
   assert.equal(state.isError, true);
   call.render(120);
 }

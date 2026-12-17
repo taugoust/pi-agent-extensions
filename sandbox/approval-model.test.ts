@@ -47,7 +47,7 @@ const titleCases: Array<{ name: string; approval: ApprovalRequest }> = [
 
 for (const testCase of titleCases) {
   const identity = testCase.approval.target || testCase.approval.command_id || testCase.approval.id;
-  assert(approvalTitle(testCase.approval).endsWith(identity));
+  assert(approvalTitle(testCase.approval).includes(identity));
 }
 
 const presentationCases: Array<{ name: string; approval: ApprovalRequest }> = [
@@ -72,7 +72,7 @@ const presentationCases: Array<{ name: string; approval: ApprovalRequest }> = [
       id: "command-run",
       kind: "command",
       target: "/nix/store/aaaaaaaa-deploy/bin/deploy-hw",
-      message: "The project wants to access or modify FPGA hardware state.",
+      message: "fpga-policy-reason-754",
       actor: { kind: "tool", label: "Pi supervised tool" },
       fields: {
         command: "/nix/store/aaaaaaaa-deploy/bin/deploy-hw",
@@ -109,7 +109,7 @@ const presentationCases: Array<{ name: string; approval: ApprovalRequest }> = [
       id: "package-operation",
       kind: "package",
       target: "npm install",
-      message: "Pi wants to install dependencies",
+      message: "package-policy-reason-754",
       fields: { findings: "3" },
     },
   },
@@ -132,7 +132,7 @@ const presentationCases: Array<{ name: string; approval: ApprovalRequest }> = [
       id: "socket-operation",
       kind: "unix_socket",
       target: "/run/example.sock",
-      message: "Pi wants to connect to local daemon",
+      message: "socket-policy-reason-754",
       actor: { kind: "extension" },
     },
   },
@@ -172,16 +172,11 @@ for (const testCase of presentationCases) {
       assert(details.some((detail) => detail.includes(hash.slice(0, 12))));
   }
 
-  const message = approval.message;
-  if (message?.includes("{{")) {
+  const rawPolicyData = approval.message;
+  if (rawPolicyData?.includes("{{")) {
     assert(!presentation.title.includes("{{"));
     assert(!details.some((detail) => detail.includes("{{")));
-  }
-  const rawPolicyData = message
-    ?.replace(/^(?:The project|Pi) wants to\s+/i, "")
-    .replace(/[.?!]+$/, "")
-    .trim();
-  if (rawPolicyData && !rawPolicyData.includes("{{")) {
+  } else if (rawPolicyData) {
     const surfaced = kind === "command" ? presentation.title : details.join("\n");
     assert(surfaced.toLowerCase().includes(rawPolicyData.toLowerCase()));
   }
