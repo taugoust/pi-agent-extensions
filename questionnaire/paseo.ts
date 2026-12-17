@@ -1,5 +1,6 @@
 import {
   step,
+  type UnavailableReason,
   TERMINAL_CHOICE,
   OTHER_CHOICE,
   CANCEL_CHOICE,
@@ -34,7 +35,7 @@ export interface PaseoAnswer {
 
 export type PaseoQuestionnaireOutcome =
   | { kind: "answered"; answers: PaseoAnswer[] }
-  | { kind: "cancelled"; byUser?: true }
+  | { kind: "cancelled"; byUser?: true; reason?: UnavailableReason }
   | { kind: "terminal" };
 
 type RemoteQuestionnaireSettings = {

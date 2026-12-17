@@ -27,10 +27,18 @@ export interface QuestionnaireResult {
   questions: Question[];
   answers: Answer[];
   cancelled: boolean;
-  failure?: { code: "interaction_unavailable" };
+  failure?: { code: "interaction_unavailable"; reason?: UnavailableReason };
   cancelledByHuman?: true;
   timedOut?: true;
 }
+
+/** Why a questionnaire ended without a human answer or cancellation. */
+export type UnavailableReason =
+  | "bridge-unknown"
+  | "aborted"
+  | "transport-error"
+  | "declined"
+  | "unknown-choice";
 
 export const TERMINAL_CHOICE = "Answer in terminal";
 export const OTHER_CHOICE = "Other (write an answer)";
@@ -272,7 +280,12 @@ export function step(state: State, event: Event): Transition {
             ...(outcome.kind === "cancelled"
               ? outcome.byUser
                 ? { cancelledByHuman: true as const }
-                : { failure: { code: "interaction_unavailable" as const } }
+                : {
+                    failure: {
+                      code: "interaction_unavailable" as const,
+                      ...(outcome.reason ? { reason: outcome.reason } : {}),
+                    },
+                  }
               : {}),
           },
           "remote",
@@ -291,7 +304,7 @@ export function step(state: State, event: Event): Transition {
             questions: state.questions,
             answers: [],
             cancelled: true,
-            failure: { code: "interaction_unavailable" },
+            failure: { code: "interaction_unavailable", reason: "aborted" },
           },
           "caller",
         );
@@ -303,28 +316,33 @@ export function step(state: State, event: Event): Transition {
   if (event.type === "bridge") {
     if (state.phase !== "created") return reject(state);
     if (event.availability === "absent") return remoteComplete(state, null);
-    if (event.availability === "unknown") return remoteComplete(state, { kind: "cancelled" });
+    if (event.availability === "unknown")
+      return remoteComplete(state, { kind: "cancelled", reason: "bridge-unknown" });
     if (state.questions.length === 0)
       return remoteComplete(state, { kind: "answered", answers: [] });
-    if (event.aborted) return remoteComplete(state, { kind: "cancelled" });
+    if (event.aborted) return remoteComplete(state, { kind: "cancelled", reason: "aborted" });
     return accept({ ...state, phase: "selecting", hasInput: event.hasInput }, [
       { type: "select", index: 0 },
     ]);
   }
   if (event.type === "transport-error") {
     if (state.phase === "created") return reject(state);
-    return remoteComplete(state, { kind: "cancelled" });
+    return remoteComplete(state, { kind: "cancelled", reason: "transport-error" });
   }
   if (event.type !== "choice" && event.type !== "input") return reject(state);
   if (state.phase !== (event.type === "choice" ? "selecting" : "input")) return reject(state);
-  if (event.aborted) return remoteComplete(state, { kind: "cancelled" });
+  if (event.aborted) return remoteComplete(state, { kind: "cancelled", reason: "aborted" });
   const question = state.questions[state.index];
   if (event.type === "input") {
     if (event.value === undefined)
-      return remoteComplete(state, {
-        kind: event.connection === "disconnected" ? "terminal" : "cancelled",
-      });
-    if (!event.value.trim()) return remoteComplete(state, { kind: "cancelled" });
+      return remoteComplete(
+        state,
+        event.connection === "disconnected"
+          ? { kind: "terminal" }
+          : { kind: "cancelled", reason: "declined" },
+      );
+    // An empty answer is the user giving up on the question.
+    if (!event.value.trim()) return remoteComplete(state, { kind: "cancelled", byUser: true });
     return nextCard(state, {
       id: question.id,
       value: event.value,
@@ -334,9 +352,12 @@ export function step(state: State, event: Event): Transition {
   }
   if (event.choice === TERMINAL_CHOICE) return remoteComplete(state, { kind: "terminal" });
   if (event.choice === undefined)
-    return remoteComplete(state, {
-      kind: event.connection === "disconnected" ? "terminal" : "cancelled",
-    });
+    return remoteComplete(
+      state,
+      event.connection === "disconnected"
+        ? { kind: "terminal" }
+        : { kind: "cancelled", reason: "declined" },
+    );
   if (event.choice === CANCEL_CHOICE)
     return remoteComplete(state, { kind: "cancelled", byUser: true });
   if (event.choice === OTHER_CHOICE && question.allowOther !== false && event.hasInput)
@@ -344,7 +365,7 @@ export function step(state: State, event: Event): Transition {
       { type: "input", index: state.index },
     ]);
   const index = question.options.findIndex((o, i) => `${i + 1}. ${o.label}` === event.choice);
-  if (index < 0) return remoteComplete(state, { kind: "cancelled" });
+  if (index < 0) return remoteComplete(state, { kind: "cancelled", reason: "unknown-choice" });
   const option = question.options[index];
   return nextCard(state, {
     id: question.id,
