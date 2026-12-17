@@ -619,13 +619,16 @@ function restore(hub: Hub, ctx: any, restarting = false) {
   const entries = sessionEntries(ctx);
   resetForRestore(hub, restarting ? "restart" : "reload");
   const history: HistoryEntry[] = [];
+  const persisted = new Map<string, QuietStateReceiptState>();
   for (const entry of entries) {
     if (isCustomEntry(entry, DIAGNOSTIC_CUSTOM)) restoreDiagnostic(hub, entry.data);
     if (isCustomEntry(entry, CONTROL_CUSTOM) && entry.data?.v === 1)
       restoreControl(hub, entry.data);
     const receipt = receiptFrom(entry);
-    if (receipt) history.push({ type: "receipt", receipt });
-    else
+    if (receipt) {
+      history.push({ type: "receipt", receipt });
+      persisted.set(receipt.key, receipt.state);
+    } else
       history.push({
         type: "message",
         at: entryTimestamp(entry),
@@ -633,6 +636,11 @@ function restore(hub: Hub, ctx: any, restarting = false) {
       });
   }
   transition(hub, { type: "restore-history", entries: history });
+  // A logged message proves a dispatched update arrived. Save that, so readers of the
+  // session (such as subagent auto-reap) see the delivery and not a stuck dispatch (#751).
+  for (const receipt of hub.receipts.values())
+    if (receipt.state === "delivered" && persisted.get(receipt.key) === "dispatching")
+      appendReceipt(hub, toItem(receipt.update, receipt.at), "delivered");
   for (const receipt of hub.receipts.values()) {
     const restored = transition(hub, {
       type: "restore-open",
