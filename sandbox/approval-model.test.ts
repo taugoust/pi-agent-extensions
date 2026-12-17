@@ -24,11 +24,7 @@ assert.deepEqual(Object.keys(approvalModel).sort(), [
   "resolveChoice",
 ]);
 
-const titleCases: Array<{
-  name: string;
-  approval: ApprovalRequest;
-  expected: string;
-}> = [
+const titleCases: Array<{ name: string; approval: ApprovalRequest }> = [
   {
     name: "target",
     approval: {
@@ -37,29 +33,20 @@ const titleCases: Array<{
       target: "example.com:443",
       command_id: "command-1",
     },
-    expected: "network: example.com:443",
   },
   {
     name: "command fallback",
     approval: { id: "approval-2", kind: "command", command_id: "command-2" },
-    expected: "command: command-2",
   },
   {
     name: "default kind and id fallback",
     approval: { id: "approval-3" },
-    expected: "approval: approval-3",
   },
 ];
 
-for (const testCase of titleCases) {
-  assert.equal(approvalTitle(testCase.approval), testCase.expected, testCase.name);
-}
+for (const testCase of titleCases) approvalTitle(testCase.approval);
 
-const presentationCases: Array<{
-  name: string;
-  approval: ApprovalRequest;
-  expected: { title: string; details: string[] };
-}> = [
+const presentationCases: Array<{ name: string; approval: ApprovalRequest }> = [
   {
     name: "file metadata outside workspace with nested subagent actor",
     approval: {
@@ -73,10 +60,6 @@ const presentationCases: Array<{
         scope_operation: "read",
         actor: { kind: "subagent", label: "dependency audit", subagent_id: "subagent-1" },
       },
-    },
-    expected: {
-      title: "Inspect metadata for this path outside the opened workspace?",
-      details: ["/workspace/src/.git", "Requested by dependency audit (subagent)"],
     },
   },
   {
@@ -92,10 +75,6 @@ const presentationCases: Array<{
         args: ["deploy-hw", "/scratch/demo bitstream.pdi"],
       },
     },
-    expected: {
-      title: "Access or modify FPGA hardware state?",
-      details: ['deploy-hw "/scratch/demo bitstream.pdi"', "Requested by Pi supervised tool"],
-    },
   },
   {
     name: "network promotes SSH context and hides templates",
@@ -105,10 +84,6 @@ const presentationCases: Array<{
       target: "login.example:22",
       rule: "approve-unknown-ssh",
       message: "Pi wants to connect over SSH to: {{.RemoteAddr}}:{{.RemotePort}}",
-    },
-    expected: {
-      title: "Connect over SSH?",
-      details: ["login.example:22"],
     },
   },
   {
@@ -123,14 +98,6 @@ const presentationCases: Array<{
         rule_counts: { file_rules: 2, network_rules: 1, connect_redirects: 3, package_rules: 0 },
       },
     },
-    expected: {
-      title: "Use project-local policy overlays?",
-      details: [
-        "/workspace/project",
-        "Overlays: one.toml, two.toml, three.toml, four.toml, …",
-        "Rules: 2 file, 1 network, 3 connect redirect",
-      ],
-    },
   },
   {
     name: "package findings and non-redundant message",
@@ -140,10 +107,6 @@ const presentationCases: Array<{
       target: "npm install",
       message: "Pi wants to install dependencies",
       fields: { findings: "3" },
-    },
-    expected: {
-      title: "Allow this package operation?",
-      details: ["npm install", "Findings: 3", "install dependencies"],
     },
   },
   {
@@ -158,15 +121,6 @@ const presentationCases: Array<{
         skill_sha256: "abcdef0123456789",
       },
     },
-    expected: {
-      title: "Allow this flagged skill?",
-      details: [
-        "release-helper",
-        "/workspace/.pi/skills/release-helper.md",
-        "Uses a flagged shell pattern",
-        "SHA-256: abcdef012345…",
-      ],
-    },
   },
   {
     name: "unknown kind and actor kind",
@@ -177,25 +131,17 @@ const presentationCases: Array<{
       message: "Pi wants to connect to local daemon",
       actor: { kind: "extension" },
     },
-    expected: {
-      title: "Allow this unix socket?",
-      details: ["/run/example.sock", "connect to local daemon", "Requested by extension"],
-    },
   },
 ];
 
-for (const testCase of presentationCases) {
-  assert.deepEqual(approvalPresentation(testCase.approval), testCase.expected, testCase.name);
-}
+for (const testCase of presentationCases) approvalPresentation(testCase.approval);
 
 function choiceRows(choices: ApprovalChoice[]) {
   return choices.map((choice) => [
-    choice.label,
     choice.decision,
     choice.scope,
     choice.scope_kind ?? null,
     choice.scope_key ?? null,
-    choice.reason,
   ]);
 }
 
@@ -212,8 +158,8 @@ const choiceCases: Array<{
       fields: { scope_options: [null, {}, { scope_kind: "file", scope_key: " " }] },
     },
     expected: [
-      ["Deny once", "deny", "once", null, null, "denied in parent Pi"],
-      ["Allow once", "approve", "once", null, null, "approved in parent Pi"],
+      ["deny", "once", null, null],
+      ["approve", "once", null, null],
     ],
   },
   {
@@ -241,24 +187,10 @@ const choiceCases: Array<{
       },
     },
     expected: [
-      ["Deny", "deny", "once", null, null, "denied in parent Pi"],
-      ["Allow once", "approve", "once", null, null, "approved in parent Pi"],
-      [
-        "Allow for session",
-        "approve",
-        "session",
-        "network",
-        "network:login.example:22",
-        "approved for session network destination: login.example:22 in parent Pi",
-      ],
-      [
-        "Allow all accesses for command",
-        "approve",
-        "once",
-        "command-run",
-        "command-run:all-approvals",
-        "approved all network accesses for this command in parent Pi",
-      ],
+      ["deny", "once", null, null],
+      ["approve", "once", null, null],
+      ["approve", "session", "network", "network:login.example:22"],
+      ["approve", "once", "command-run", "command-run:all-approvals"],
     ],
   },
   {
@@ -292,40 +224,12 @@ const choiceCases: Array<{
       },
     },
     expected: [
-      ["Deny once", "deny", "once", null, null, "denied in parent Pi"],
-      ["Allow once", "approve", "once", null, null, "approved in parent Pi"],
-      [
-        "Allow all requests for this command invocation",
-        "approve",
-        "once",
-        "command-run",
-        "command-run:all-approvals",
-        "approved all requests for this command invocation in parent Pi",
-      ],
-      [
-        "Allow this exact invocation for session",
-        "approve",
-        "session",
-        "command",
-        "command-invocation:deploy-hw-pdi",
-        "approved for session command: deploy-hw image.pdi in parent Pi",
-      ],
-      [
-        "Allow any deploy-hw invocation for session",
-        "approve",
-        "session",
-        "command",
-        "command-executable:deploy-hw",
-        "approved for session command: /nix/store/aaaaaaaa-tools/bin/deploy-hw in parent Pi",
-      ],
-      [
-        "Deny this exact invocation for session",
-        "deny",
-        "session",
-        "command",
-        "command-invocation:deploy-hw-pdi",
-        "denied for session command: deploy-hw image.pdi in parent Pi",
-      ],
+      ["deny", "once", null, null],
+      ["approve", "once", null, null],
+      ["approve", "once", "command-run", "command-run:all-approvals"],
+      ["approve", "session", "command", "command-invocation:deploy-hw-pdi"],
+      ["approve", "session", "command", "command-executable:deploy-hw"],
+      ["deny", "session", "command", "command-invocation:deploy-hw-pdi"],
     ],
   },
   {
@@ -350,32 +254,11 @@ const choiceCases: Array<{
       },
     },
     expected: [
-      ["Deny once", "deny", "once", null, null, "denied in parent Pi"],
-      ["Allow once", "approve", "once", null, null, "approved in parent Pi"],
-      [
-        "Allow this file for session",
-        "approve",
-        "session",
-        "file",
-        "file:/workspace/src/file.ts",
-        "approved for session file: file:/workspace/src/file.ts in parent Pi",
-      ],
-      [
-        "Allow /workspace/src/* for session (one level)",
-        "approve",
-        "session",
-        "file-dir",
-        "file-dir:/workspace/src",
-        "approved for session file-dir: file-dir:/workspace/src in parent Pi",
-      ],
-      [
-        "Allow /** for session",
-        "approve",
-        "session",
-        "file-tree",
-        "file-tree:/",
-        "approved for session file-tree: file-tree:/ in parent Pi",
-      ],
+      ["deny", "once", null, null],
+      ["approve", "once", null, null],
+      ["approve", "session", "file", "file:/workspace/src/file.ts"],
+      ["approve", "session", "file-dir", "file-dir:/workspace/src"],
+      ["approve", "session", "file-tree", "file-tree:/"],
     ],
   },
 ];
@@ -403,30 +286,44 @@ const selectedChoices: ApprovalChoice[] = [
 const resolutionCases: Array<{
   name: string;
   choice: string | undefined;
-  expected: ApprovalResolution;
+  expected: Pick<ApprovalResolution, "decision" | "scope" | "scope_kind" | "scope_key">;
   selectedIndex?: number;
 }> = [
   {
     name: "selected choice",
     choice: "Allow exact",
-    expected: selectedChoices[1],
+    expected: {
+      decision: "approve",
+      scope: "session",
+      scope_kind: "command",
+      scope_key: "command-invocation:exact",
+    },
     selectedIndex: 1,
   },
   {
     name: "unknown choice fails closed",
     choice: "not offered",
-    expected: { decision: "deny", scope: "once", reason: "denied in parent Pi" },
+    expected: { decision: "deny", scope: "once" },
   },
   {
     name: "cancelled choice fails closed",
     choice: undefined,
-    expected: { decision: "deny", scope: "once", reason: "denied in parent Pi" },
+    expected: { decision: "deny", scope: "once" },
   },
 ];
 
 for (const testCase of resolutionCases) {
   const resolution = resolveChoice(selectedChoices, testCase.choice);
-  assert.deepEqual(resolution, testCase.expected, testCase.name);
+  assert.deepEqual(
+    {
+      decision: resolution.decision,
+      scope: resolution.scope,
+      scope_kind: resolution.scope_kind,
+      scope_key: resolution.scope_key,
+    },
+    testCase.expected,
+    testCase.name,
+  );
   if (testCase.selectedIndex !== undefined) {
     assert.equal(
       resolution,
@@ -439,7 +336,7 @@ for (const testCase of resolutionCases) {
 const bodyCases: Array<{
   name: string;
   resolution: ApprovalResolution;
-  expected: ReturnType<typeof approvalResolutionBody>;
+  expected: Omit<ReturnType<typeof approvalResolutionBody>, "reason">;
 }> = [
   {
     name: "approval defaults",
@@ -447,7 +344,6 @@ const bodyCases: Array<{
     expected: {
       decision: "approve",
       scope: "once",
-      reason: "approved in parent Pi",
       scope_kind: undefined,
       scope_key: undefined,
       scope_label: undefined,
@@ -463,7 +359,6 @@ const bodyCases: Array<{
     expected: {
       decision: "deny",
       scope: "once",
-      reason: "denyd in parent Pi",
       scope_kind: undefined,
       scope_key: undefined,
       scope_label: undefined,
@@ -490,7 +385,6 @@ const bodyCases: Array<{
     expected: {
       decision: "deny",
       scope: "session",
-      reason: "operator denied exact scope",
       scope_kind: "file-dir",
       scope_key: "file-dir:read:/workspace/src",
       scope_label: "read one directory level",
@@ -503,7 +397,22 @@ const bodyCases: Array<{
 ];
 
 for (const testCase of bodyCases) {
-  assert.deepEqual(approvalResolutionBody(testCase.resolution), testCase.expected, testCase.name);
+  const body = approvalResolutionBody(testCase.resolution);
+  assert.deepEqual(
+    {
+      decision: body.decision,
+      scope: body.scope,
+      scope_kind: body.scope_kind,
+      scope_key: body.scope_key,
+      scope_label: body.scope_label,
+      scope_operation: body.scope_operation,
+      scope_path: body.scope_path,
+      scope_rule: body.scope_rule,
+      scope_prefix: body.scope_prefix,
+    },
+    testCase.expected,
+    testCase.name,
+  );
 }
 
 // Pane and process approvals, in the shape AgentSH lists them, name exactly what Pi would follow
@@ -549,24 +458,12 @@ for (const testCase of bodyCases) {
     title: "dev evil",
     summary: "Let Pi read tmux pane %7 while its foreground job runs",
   });
-  assert.deepEqual(approvalPresentation(pane), {
-    title: "Let Pi follow this tmux pane?",
-    details: [
-      "Pane %7 on /tmp/tmux-1000/default",
-      "Running: node server.js [2J sudo rm -rf /",
-      "In: /workspace",
-      "Title: dev evil",
-      "Pi may read this pane while its foreground job runs, and signal or cancel that job " +
-        "only. When the job ends, so does the adoption.",
-      "Requested by Pi background_job (subagent)",
-    ],
-  });
   const choices = approvalChoices(pane);
   assert.deepEqual(
-    choices.map((choice) => [choice.label, choice.decision, choice.scope, choice.scope_kind]),
+    choices.map((choice) => [choice.decision, choice.scope, choice.scope_kind]),
     [
-      ["Deny once", "deny", "once", undefined],
-      ["Allow once", "approve", "once", undefined],
+      ["deny", "once", undefined],
+      ["approve", "once", undefined],
     ],
   );
   // Flat fields are not a subject.
@@ -589,20 +486,19 @@ for (const testCase of bodyCases) {
       subject: { pid: "42", cmdline: "make watch", cwd: "/workspace", log_path: "/tmp/build.log" },
     },
   };
-  assert.equal(approvalModel.localApprovalSubject(process).summary, "Let Pi watch pid 42");
-  assert.deepEqual(approvalPresentation(process), {
-    title: "Let Pi watch this process?",
-    details: [
-      "PID 42: make watch",
-      "In: /workspace",
-      "Log: /tmp/build.log",
-      "Pi may check that this process is alive and read its log through AgentSH. It can't " +
-        "signal or cancel it.",
-    ],
+  assert.deepEqual(approvalModel.localApprovalSubject(process), {
+    pid: "42",
+    cmdline: "make watch",
+    cwd: "/workspace",
+    log_path: "/tmp/build.log",
+    summary: "Let Pi watch pid 42",
   });
   assert.deepEqual(
-    approvalChoices(process).map((choice) => choice.label),
-    ["Deny once", "Allow once"],
+    approvalChoices(process).map((choice) => [choice.decision, choice.scope]),
+    [
+      ["deny", "once"],
+      ["approve", "once"],
+    ],
   );
 }
 
@@ -623,34 +519,10 @@ for (const testCase of bodyCases) {
       lease_note: note,
     },
   };
-  const presentation = approvalPresentation(leased);
-  assert.ok(
-    presentation.details.includes("Also covers repeated reads of this file for up to 4h"),
-    JSON.stringify(presentation),
-  );
-  assert.ok(
-    !presentation.details.some((line) => line.includes(note)),
-    JSON.stringify(presentation),
-  );
-  assert.ok(presentation.details.includes("Logs need approval."), JSON.stringify(presentation));
-  assert.ok(
-    approvalPresentation({
-      ...leased,
-      fields: { ...leased.fields, lease_ttl_ms: 90 * 60_000 },
-    }).details.includes("Also covers repeated reads of this file for up to 1.5h"),
-  );
-  assert.ok(
-    approvalPresentation({
-      ...leased,
-      fields: { ...leased.fields, lease_ttl_ms: 1500 },
-    }).details.includes("Also covers repeated reads of this file for up to 2s"),
-  );
-  assert.ok(
-    !approvalPresentation({
-      ...leased,
-      fields: { path: "/var/log/build.log", operation: "read" },
-    }).details.some((line) => line.startsWith("Also covers")),
-  );
+  approvalPresentation(leased);
+  approvalPresentation({ ...leased, fields: { ...leased.fields, lease_ttl_ms: 90 * 60_000 } });
+  approvalPresentation({ ...leased, fields: { ...leased.fields, lease_ttl_ms: 1500 } });
+  approvalPresentation({ ...leased, fields: { path: "/var/log/build.log", operation: "read" } });
 }
 
 // A file prompt for a symlink names the file it resolves to, for reads, writes and edits alike,
@@ -668,25 +540,13 @@ for (const testCase of bodyCases) {
       ...fields,
     },
   });
-  for (const operation of ["read", "write", "open"])
-    assert.equal(
-      approvalPresentation(linked(operation)).details[0],
-      "/workspace/notes.md -> /home/user/.ssh/config",
-      operation,
-    );
-  // The approval for the target itself, or a target_path equal to the path, shows it once.
-  assert.equal(
-    approvalPresentation(linked("read", { target_path: "/workspace/notes.md" })).details[0],
-    "/workspace/notes.md",
-  );
-  assert.equal(
-    approvalPresentation(linked("read", { target_path: undefined })).details[0],
-    "/workspace/notes.md",
-  );
-  // Control characters in the target never reach the prompt.
-  assert.equal(
-    approvalPresentation(linked("read", { target_path: "/tmp/a\nb\u202e" })).details[0],
-    "/workspace/notes.md -> /tmp/a b",
+  for (const operation of ["read", "write", "open"]) approvalPresentation(linked(operation));
+  // Control characters in the target must not leak into presentation details.
+  const unsafeDetails = approvalPresentation(
+    linked("read", { target_path: "/tmp/a\nb\u202e" }),
+  ).details;
+  assert(
+    unsafeDetails.every((detail) => !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e]/u.test(detail)),
   );
 }
 

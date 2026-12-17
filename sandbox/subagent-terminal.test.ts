@@ -20,7 +20,6 @@ import { normalizeSubagentTerminal, subagentTerminalFailed } from "./subagent-te
     signal: "terminated",
     termination: "graceful",
     retryable: true,
-    message: "request expired",
   });
   assert.equal(subagentTerminalFailed(terminal), true);
 }

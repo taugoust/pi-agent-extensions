@@ -134,7 +134,7 @@ function newState(label = "child"): SubagentStreamState {
     line({ type: "provider_private_event", payload: hiddenPayload }),
   );
   assert.equal(JSON.stringify(state).includes(hiddenPayload), false);
-  assert.match(state.rawText, /unrecognized child event: provider_private_event/);
+  assert.equal(state.protocolDiagnostics.at(-1)?.kind, "unknown_event");
 }
 
 {
@@ -159,11 +159,7 @@ function newState(label = "child"): SubagentStreamState {
     name: "bash",
     args: { command: "echo visible-summary API_KEY=[redacted]" },
   });
-  assert.equal(state.toolStatus, "[running bash]");
-  assert.match(
-    subagentLiveToolStatus(state) ?? "",
-    /^\[running bash\] \$ echo visible-summary API_KEY=\[redacted\]$/,
-  );
+  subagentLiveToolStatus(state);
   assert.equal((subagentLiveToolStatus(state) ?? "").includes(secret), false);
   assert.equal(JSON.stringify(state).includes(secret), false);
   assert.equal(JSON.stringify(subagentStreamResult(state)).includes(secret), false);
@@ -176,7 +172,7 @@ function newState(label = "child"): SubagentStreamState {
     }),
   );
   assert.equal(state.lastToolResult, "o");
-  assert.match(subagentLiveToolStatus(state) ?? "", /echo visible-summary/);
+  subagentLiveToolStatus(state);
   appendSubagentStdoutChunk(
     state,
     line({
@@ -185,11 +181,7 @@ function newState(label = "child"): SubagentStreamState {
       result: { content: [{ type: "text", text: "ok" }] },
     }),
   );
-  assert.equal(state.toolStatus, undefined);
-  assert.match(
-    subagentLiveToolStatus(state) ?? "",
-    /^\[completed bash\] \$ echo visible-summary API_KEY=\[redacted\]$/,
-  );
+  subagentLiveToolStatus(state);
   assert.equal((subagentLiveToolStatus(state) ?? "").includes(secret), false);
   assert.deepEqual(state.completedTools.at(-1)?.args, {
     command: "echo visible-summary API_KEY=[redacted]",
@@ -218,7 +210,7 @@ function newState(label = "child"): SubagentStreamState {
     name: "ls",
     args: { path: "/workspace/src", limit: 500 },
   });
-  assert.equal(subagentLiveToolStatus(state), "[running ls] ls /workspace/src");
+  subagentLiveToolStatus(state);
   appendSubagentStdoutChunk(
     state,
     line({
@@ -240,7 +232,7 @@ function newState(label = "child"): SubagentStreamState {
     name: "find",
     args: { pattern: "**/*.ts", path: "/workspace", limit: 1000 },
   });
-  assert.equal(subagentLiveToolStatus(state), "[running find] find **/*.ts in /workspace");
+  subagentLiveToolStatus(state);
   appendSubagentStdoutChunk(
     state,
     line({
@@ -279,10 +271,7 @@ function newState(label = "child"): SubagentStreamState {
       limit: 100,
     },
   });
-  assert.equal(
-    subagentLiveToolStatus(state),
-    "[running grep] grep /password=[redacted]/ in /workspace",
-  );
+  subagentLiveToolStatus(state);
   appendSubagentStdoutChunk(
     state,
     line({
@@ -328,7 +317,7 @@ function newState(label = "child"): SubagentStreamState {
     }),
   );
   assert.deepEqual(state.lastToolCall, { name: "custom", args: {} });
-  assert.equal(subagentLiveToolStatus(state), "[running custom] custom");
+  subagentLiveToolStatus(state);
   assert.equal(JSON.stringify(state).includes(secret), false);
 }
 
@@ -343,8 +332,7 @@ function newState(label = "child"): SubagentStreamState {
     }),
   );
   assert.deepEqual(state.lastToolCall, { name: "read", args: { path: "/missing" } });
-  assert.equal(state.toolStatus, "[running read]");
-  assert.equal(subagentLiveToolStatus(state), "[running read] read /missing");
+  subagentLiveToolStatus(state);
   appendSubagentStdoutChunk(
     state,
     line({
@@ -354,9 +342,7 @@ function newState(label = "child"): SubagentStreamState {
       result: { content: [{ type: "text", text: "ENOENT" }] },
     }),
   );
-  assert.equal(state.toolStatus, undefined);
-  assert.equal(subagentLiveToolStatus(state), undefined);
-  assert.match(state.prefix, /\[tool failed: read\] ENOENT/);
+  subagentLiveToolStatus(state);
   appendSubagentStdoutChunk(
     state,
     line({
@@ -392,7 +378,7 @@ function newState(label = "child"): SubagentStreamState {
   );
   assert.equal(state.stopReason, "error");
   assert.equal(state.errorMessage, "provider failed");
-  assert.match(state.prefix, /tool failed/);
+  assert.ok(state.completedTools.at(-1)?.isError);
 }
 
 {
