@@ -1,146 +1,97 @@
-import { promises as fs } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
+import { constants, promises as fs } from "node:fs";
 import { join } from "node:path";
-import { processOwnerIdentity, processOwnerIsLive } from "./process-owner.ts";
-import { step } from "./worktree-lock-machine.ts";
+import { processOwnerIsLive } from "./process-owner.ts";
 
-function privateDirectory(stat: Awaited<ReturnType<typeof fs.lstat>>) {
-  return (
-    stat.isDirectory() &&
-    !stat.isSymbolicLink() &&
-    stat.uid === process.getuid?.() &&
-    (stat.mode & 0o777) === 0o700
-  );
-}
+const BUSY = 75;
 
-async function removeVacantLock(lock: string) {
-  try {
-    await fs.rmdir(lock);
-  } catch (error: any) {
-    // Another contender may already have published a nonempty replacement after release.
-    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) throw error;
-  }
-}
-
-/** Publish a complete owner before exposing the lock. Never infer death from lock age. */
-export async function tryWorktreeLock(lock: string): Promise<(() => Promise<void>) | undefined> {
-  for (let retry = 0; retry < 4; retry++) {
-    const candidateState = step("free", { type: "acquire" });
-    if (!candidateState.ok) return undefined;
-    const nonce = randomBytes(16).toString("hex");
-    const name = `owner-${nonce}`;
-    const candidate = `${lock}.candidate-${nonce}`;
-    const contents = JSON.stringify({ ...processOwnerIdentity(), nonce });
-    await fs.mkdir(candidate, { mode: 0o700 });
+/**
+ * Take an exclusive flock on `path`. The kernel drops it when the returned release runs or this
+ * process dies, so a crashed holder never leaves a stale lock. A lock still held after `waitMs`
+ * returns undefined. The file is never unlinked while in use.
+ */
+export async function worktreeLock(
+  path: string,
+  options: { waitMs?: number; signal?: AbortSignal } = {},
+): Promise<(() => Promise<void>) | undefined> {
+  const deadline = Date.now() + (options.waitMs ?? 0);
+  for (;;) {
+    options.signal?.throwIfAborted();
+    let handle;
     try {
-      await fs.writeFile(join(candidate, name), contents, { flag: "wx", mode: 0o600 });
-      try {
-        const existing = await fs.lstat(lock).catch((error) => {
-          if (error.code !== "ENOENT") throw error;
-          return undefined;
-        });
-        if (existing) {
-          if (!privateDirectory(existing)) throw new Error(`Unsafe worktree lock. Inspect ${lock}`);
-          const entries = await fs.readdir(lock).catch((error) => {
-            if (error.code !== "ENOENT") throw error;
-            return [];
-          });
-          if (!entries.length) return undefined;
-          const occupied = new Error("Lock exists") as NodeJS.ErrnoException;
-          occupied.code = "EEXIST";
-          throw occupied;
-        }
-        await fs.rename(candidate, lock);
-        const identity = await fs.lstat(lock);
-        const published = step(candidateState.state, { type: "publish" });
-        if (!published.ok) throw new Error("Invalid lock publication");
-        return async () => {
-          const current = await fs.lstat(lock);
-          if (
-            !step(published.state, {
-              type: "release",
-              privateDirectory: privateDirectory(current),
-              expected: identity,
-              current,
-              contentsMatch:
-                privateDirectory(current) &&
-                current.dev === identity.dev &&
-                current.ino === identity.ino &&
-                current.birthtimeMs === identity.birthtimeMs &&
-                (await fs.readFile(join(lock, name), "utf8")) === contents,
-            }).ok
-          )
-            throw new Error(`Worktree lock identity changed. Inspect ${lock}`);
-          await fs.unlink(join(lock, name));
-          await removeVacantLock(lock);
-        };
-      } catch (error: any) {
-        if (!["EEXIST", "ENOTEMPTY"].includes(error.code)) throw error;
+      handle = await fs.open(
+        path,
+        constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW,
+        0o600,
+      );
+    } catch (error: any) {
+      if (error.code !== "EISDIR") throw error;
+      if (await legacyLockHeld(path)) {
+        if (Date.now() >= deadline) return undefined;
+        await new Promise((resolve) => setTimeout(resolve, 50));
       }
-    } finally {
-      await fs.rm(candidate, { recursive: true, force: true });
+      continue;
     }
-    let stat;
     try {
-      stat = await fs.lstat(lock);
-    } catch (error: any) {
-      if (error.code === "ENOENT") continue;
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.uid !== process.getuid?.() || (opened.mode & 0o777) !== 0o600)
+        throw new Error(`Unsafe worktree lock. Inspect ${path}`);
+      if (!(await flock(handle.fd, deadline - Date.now(), options.signal))) {
+        await handle.close();
+        return undefined;
+      }
+      // A holder that pruned the record may have unlinked this file after we opened it.
+      const current = await fs.lstat(path).catch(() => undefined);
+      if (current?.ino === opened.ino && current.dev === opened.dev) return () => handle.close();
+      await handle.close();
+    } catch (error) {
+      await handle.close();
       throw error;
     }
-    if (!privateDirectory(stat)) throw new Error(`Unsafe worktree lock. Inspect ${lock}`);
-    const names = await fs.readdir(lock).catch((error) => {
-      if (error.code !== "ENOENT") throw error;
-      return [];
-    });
-    if (!names.length) return undefined;
-    if (names.length !== 1 || !/^owner-[a-f0-9]{32}$/.test(names[0]))
-      throw new Error(`Worktree lock owner is unknown. Inspect ${lock}`);
-    const path = join(lock, names[0]);
-    let priorContents: string;
-    let record;
-    try {
-      const file = await fs.lstat(path);
-      if (
-        !file.isFile() ||
-        file.isSymbolicLink() ||
-        file.uid !== process.getuid?.() ||
-        (file.mode & 0o777) !== 0o600 ||
-        file.size > 4096
-      )
-        throw new Error("Unsafe owner file");
-      priorContents = await fs.readFile(path, "utf8");
-      record = JSON.parse(priorContents);
-    } catch (error: any) {
-      if (error.code === "ENOENT") continue;
-      throw new Error(`Worktree lock owner is unreadable. Inspect ${lock}`);
-    }
-    if (names[0] !== `owner-${record.nonce}`)
-      throw new Error(`Worktree lock owner changed. Inspect ${lock}`);
-    const proof = step(candidateState.state, {
-      type: "proof",
-      proof: processOwnerIsLive(record) ? "unknown" : "dead",
-    });
-    if (!proof.ok) return undefined;
-    // Move the unique owner file, not the directory. A losing contender must never move
-    // a replacement lock belonging to a new live holder.
-    const retired = `${lock}.retired-${nonce}`;
-    const retirement = step(proof.state, {
-      type: "retire",
-      contentsMatch: (await fs.readFile(path, "utf8").catch(() => undefined)) === priorContents,
-    });
-    if (!retirement.ok) continue;
-    try {
-      await fs.rename(path, retired);
-    } catch (error: any) {
-      if (error.code === "ENOENT") continue;
-      throw error;
-    }
-    try {
-      await removeVacantLock(lock);
-    } finally {
-      await fs.unlink(retired);
-    }
-    step(retirement.state, { type: "removed" });
   }
-  return undefined;
+}
+
+/** Lock the open file description `fd` that this process shares with the flock(1) child. */
+function flock(fd: number, waitMs: number, signal?: AbortSignal): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const wait = waitMs > 0 ? ["--wait", `${waitMs / 1000}`] : ["--nonblock"];
+    const child = spawn("flock", [...wait, "-E", `${BUSY}`, "3"], {
+      stdio: ["ignore", "ignore", "pipe", fd],
+    });
+    let errors = "";
+    child.stderr.on("data", (data) => (errors += data));
+    const abort = () => child.kill();
+    signal?.addEventListener("abort", abort, { once: true });
+    child.on("error", reject);
+    child.on("exit", (code) => {
+      signal?.removeEventListener("abort", abort);
+      if (signal?.aborted) reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      else if (code === 0) resolve(true);
+      else if (code === BUSY) resolve(false);
+      else reject(new Error(`flock failed: ${errors.trim() || code}`));
+    });
+  });
+}
+
+/**
+ * Pi versions before flock published a directory holding one owner file. Anything but a single
+ * owner proven dead still holds the lock, as it did for those versions.
+ */
+async function legacyLockHeld(lock: string): Promise<boolean> {
+  const names = await fs.readdir(lock).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (!names) return false;
+  if (names.length !== 1) return true;
+  const owner = join(lock, names[0]);
+  const record = JSON.parse(await fs.readFile(owner, "utf8").catch(() => "null"));
+  if (!record || processOwnerIsLive(record)) return true;
+  await fs.unlink(owner).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  await fs.rmdir(lock).catch((error) => {
+    if (!["ENOENT", "ENOTEMPTY"].includes(error.code)) throw error;
+  });
+  return false;
 }

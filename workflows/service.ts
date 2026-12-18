@@ -212,6 +212,14 @@ function validateWorktreeCompletionRequest(r: any) {
   }
 }
 
+/** The Paseo view of saved Goals. A verified stop proof is private runtime state. */
+function bridgeGoals<T extends { entries: { stopProof?: unknown }[] }>(snapshot: T): T {
+  return {
+    ...snapshot,
+    entries: snapshot.entries.map(({ stopProof: _private, ...entry }) => entry),
+  };
+}
+
 export function createWorkflowService(
   pi: ExtensionAPI,
   initialContext: ExtensionContext,
@@ -942,10 +950,7 @@ export function createWorkflowService(
         delegatedGoals: true,
         delegatedGoalExecution: executionUnavailableReason() === null,
       },
-      delegatedGoals: {
-        ...catalog,
-        entries: catalog.entries.map(({ stopProof: _proof, ...entry }) => entry),
-      },
+      delegatedGoals: bridgeGoals(catalog),
       sessionId,
       serviceEpoch,
       cwd: ctx.cwd,

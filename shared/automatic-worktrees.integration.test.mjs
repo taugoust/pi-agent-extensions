@@ -1,7 +1,7 @@
 import { registerHooks } from "node:module";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { promises as fs, readFileSync } from "node:fs";
+import { promises as fs, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 registerHooks({
@@ -500,6 +500,22 @@ test(
     }),
 );
 
+/** True while this process has a flock(1) child blocked waiting for a lock. */
+function waitingOnLock() {
+  return readdirSync(`/proc/${process.pid}/task`).some((task) =>
+    readFileSync(`/proc/${process.pid}/task/${task}/children`, "utf8")
+      .split(" ")
+      .filter(Boolean)
+      .some((pid) => {
+        try {
+          return readFileSync(`/proc/${pid}/cmdline`, "utf8").startsWith("flock\0--wait");
+        } catch {
+          return false;
+        }
+      }),
+  );
+}
+
 test("queued allocation uses the settings root captured by its target reservation", async () =>
   fixture(async ({ root, repo, agent }) => {
     const oldRoot = join(root, "old-trees"),
@@ -526,19 +542,13 @@ test("queued allocation uses the settings root captured by its target reservatio
     await holderEntered;
     const queuedChild = makeChild(30, repo);
     queuedChild.spec.displayName = "Queued Settings Snapshot";
-    const allocations = globalThis.__piWorktreeAllocationsV1;
-    const before = allocations.get(commonDir);
     let launch;
     try {
       launch = provision([queuedChild]);
       const deadline = Date.now() + 1000;
-      while (allocations.get(commonDir) === before && Date.now() < deadline)
-        await new Promise((resolve) => setImmediate(resolve));
-      assert.notEqual(
-        allocations.get(commonDir),
-        before,
-        "launch must be queued behind the held repository lock",
-      );
+      while (!waitingOnLock() && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      assert.ok(waitingOnLock(), "launch must be queued behind the held repository lock");
       await fs.writeFile(settingsFile, JSON.stringify({ worktreeRoot: newRoot }));
       leaveHolder();
       await Promise.all([holder, launch]);

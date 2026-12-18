@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import {
+  ownedWorktree,
   ownedWorktrees,
   saveOwnedWorktree,
   serialized,
@@ -168,9 +169,7 @@ export async function reapOwnedWorktrees(
     const inspection = await host.inspectForReap(record.taskId, root, record.ownerSessionId);
     inspections.set(record, inspection);
     if (isMissingTargetCandidate(record)) {
-      const latest = (await ownedWorktrees(record.ownerSessionId)).find(
-        (row) => row.taskId === record.taskId,
-      );
+      const latest = await ownedWorktree(record.ownerSessionId, record.taskId);
       dispatch({ type: "missing-target-inspection", record, latest, inspection });
     }
     return inspection;
@@ -195,9 +194,7 @@ export async function reapOwnedWorktrees(
     const staleRoot = plan.staleRootCandidate;
     try {
       await serialized(staleRoot.ownerSessionId, staleRoot.taskId, async () => {
-        const latestBefore = (await ownedWorktrees(staleRoot.ownerSessionId)).find(
-          (row) => row.taskId === staleRoot.taskId,
-        );
+        const latestBefore = await ownedWorktree(staleRoot.ownerSessionId, staleRoot.taskId);
         const observer = maybeRequest
           ? host
           : ownedWorktreeReapHost(
@@ -218,9 +215,7 @@ export async function reapOwnedWorktrees(
           true,
           staleRoot.ownerSessionId,
         );
-        const latest = (await ownedWorktrees(staleRoot.ownerSessionId)).find(
-          (row) => row.taskId === staleRoot.taskId,
-        );
+        const latest = await ownedWorktree(staleRoot.ownerSessionId, staleRoot.taskId);
         if (!latestBefore || !sameReapIdentity(staleRoot, latestBefore))
           throw new Error("Stale-root registry identity changed before absence inspection");
         dispatch({ type: "stale-root-inspection", record: staleRoot, latest, inspection });
@@ -239,9 +234,7 @@ export async function reapOwnedWorktrees(
     for (const record of selected) {
       try {
         await serialized(record.ownerSessionId, record.taskId, async () => {
-          const latest = (await ownedWorktrees(record.ownerSessionId)).find(
-            (row) => row.taskId === record.taskId,
-          );
+          const latest = await ownedWorktree(record.ownerSessionId, record.taskId);
           const root = dispatch({ type: "validate-record", record, latest, auditOnly: true }).root!;
           // Observe only. The reducer classifies provenance and decides whether to persist.
           const observation: Extract<PlanEvent, { type: "audit" }> = {
@@ -323,9 +316,7 @@ export async function reapOwnedWorktrees(
   if (request.mergedRootPolicy && rootRecord) {
     let preflight: MergedReapDecision | undefined;
     await serialized(rootRecord.ownerSessionId, rootRecord.taskId, async () => {
-      const latest = (await ownedWorktrees(rootRecord.ownerSessionId)).find(
-        (row) => row.taskId === rootRecord.taskId,
-      );
+      const latest = await ownedWorktree(rootRecord.ownerSessionId, rootRecord.taskId);
       const root = dispatch({
         type: "validate-record",
         record: rootRecord,
@@ -358,9 +349,7 @@ export async function reapOwnedWorktrees(
     const record = selected[index];
     try {
       await serialized(record.ownerSessionId, record.taskId, async () => {
-        const latest = (await ownedWorktrees(record.ownerSessionId)).find(
-          (row) => row.taskId === record.taskId,
-        );
+        const latest = await ownedWorktree(record.ownerSessionId, record.taskId);
         const root = dispatch({ type: "validate-record", record, latest, auditOnly: false }).root!;
         const inspection = await inspectRecord(record, root);
         const mergedDecision =
@@ -413,9 +402,7 @@ export async function reapOwnedWorktrees(
               requestedAt: new Date().toISOString(),
             };
           } else if (result.effect === "save") {
-            const current = (await ownedWorktrees(record.ownerSessionId)).find(
-              (row) => row.taskId === record.taskId,
-            )!;
+            const current = (await ownedWorktree(record.ownerSessionId, record.taskId))!;
             await saveOwnedWorktree({ ...current, reap: machine.marker });
             event = { type: "saved" };
           } else {
@@ -463,9 +450,7 @@ export async function reapOwnedWorktrees(
     } catch (error) {
       try {
         await serialized(record.ownerSessionId, record.taskId, async () => {
-          const latest = (await ownedWorktrees(record.ownerSessionId)).find(
-            (row) => row.taskId === record.taskId,
-          );
+          const latest = await ownedWorktree(record.ownerSessionId, record.taskId);
           const root = dispatch({
             type: "validate-record",
             record,

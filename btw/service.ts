@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { buildConversationContext } from "./conversation-context";
 import { bindSessionModelRequest, prepareSessionRoutingRequest } from "../shared/session-routing";
+import { redactCommandLine } from "../shared/redact-command";
 import { resolveSessionTierSelector as resolveSessionModelSelector } from "../shared/model-tiers";
 import {
   completeSideThreadTurn,
@@ -47,10 +48,7 @@ const MAX_ERROR_DETAIL = 1000;
 /** Keep the generic line, and say which model failed and why on the lines below it. */
 export function sideModelFailure(model: string, cause: unknown): string {
   const raw = cause instanceof Error ? cause.message : String(cause ?? "");
-  const detail = raw
-    .trim()
-    .replace(/^Error:\s*/, "")
-    .slice(0, MAX_ERROR_DETAIL);
+  const detail = redactCommandLine(raw.trim().replace(/^Error:\s*/, "")).slice(0, MAX_ERROR_DETAIL);
   const lines = ["Side-model request failed.", `Model: ${model}`];
   if (detail) lines.push(detail);
   return lines.join("\n");

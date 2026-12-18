@@ -34,7 +34,7 @@
 // notification rule masks the job's notified flag and its deliveries, a watch rule masks the
 // watch, and any other rule masks the job and its watch. The rest of the trace skips the moves
 // of a masked job and keeps comparing everything else.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
@@ -53,8 +53,6 @@ export const witnesses = [
   "w_workerCancelEndsJob",
   "w_cancelledWatchDone",
 ].map((invariant) => ({ invariant, traces: 1 }));
-// Jobs run in real tmux panes.
-export const sandbox = false;
 // Traces go on past known mismatches now, so fewer of them reach as deep as before.
 export const traces = 25;
 
@@ -266,6 +264,20 @@ export async function setup() {
   const root = fs.mkdtempSync(join(tmpdir(), "lj-"));
   const tmux = spawnSync("tmux", ["-V"], { encoding: "utf8" });
   if (tmux.error || tmux.status !== 0) throw new Error("tmux is required on PATH");
+  // If this process is killed, teardown never runs. A detached watcher then stops every trace's
+  // tmux server and removes the root, so nothing outlives the run.
+  spawn(
+    "sh",
+    [
+      "-c",
+      'tail --pid="$1" -f /dev/null; ' +
+        'find "$2" -type s -name "*.sock" -exec tmux -S {} kill-server \\; ; rm -rf "$2"',
+      "watcher",
+      String(process.pid),
+      root,
+    ],
+    { detached: true, stdio: "ignore" },
+  ).unref();
   const savedEnv = { ...process.env };
   // Native mode only: no AgentSH, no worker manifest, no real agent dir or tmux server.
   for (const key of Object.keys(process.env))
@@ -392,24 +404,29 @@ async function startInstance(t, key) {
         ? target[prop]
         : () => undefined,
   });
-  const ui = new Proxy(
-    {
-      setStatus(statusKey) {
-        if (statusKey === "background-jobs") inst.statusCount++;
+  // Every access returns a new UI object, so the extension's "send only changes" cache never
+  // holds back the status a poll reports when it ends. That report is how a poll is awaited.
+  const ui = () =>
+    new Proxy(
+      {
+        setStatus(statusKey) {
+          if (statusKey === "background-jobs") inst.statusCount++;
+        },
+        theme: { fg: (_color, text) => text, bg: (_color, text) => text, bold: (text) => text },
       },
-      theme: { fg: (_color, text) => text, bg: (_color, text) => text, bold: (text) => text },
-    },
-    {
-      get: (target, prop) =>
-        prop in target || prop === "then" || typeof prop === "symbol"
-          ? target[prop]
-          : () => undefined,
-    },
-  );
+      {
+        get: (target, prop) =>
+          prop in target || prop === "then" || typeof prop === "symbol"
+            ? target[prop]
+            : () => undefined,
+      },
+    );
   inst.ctx = {
     cwd: t.work,
     hasUI: true,
-    ui,
+    get ui() {
+      return ui();
+    },
     isIdle: () => true,
     hasPendingMessages: () => false,
     sessionManager: {
