@@ -43,6 +43,7 @@ function setup({
   const ctx = {
     model: model(provider),
     sessionManager,
+    getSystemPrompt: () => "",
     modelRegistry: {
       getAvailable: () => models,
       find: (p, id) => models.find((m) => m.provider === p && m.id === id),
