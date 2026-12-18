@@ -119,6 +119,7 @@ async function sessionRole(root, index, until) {
 async function waiterRole(root) {
   const store = new JobStore(root);
   await store.initialize();
+  process.stdout.write("waiting\n");
   await store.withRetentionLock(async () => {});
 }
 
@@ -138,11 +139,12 @@ function child(roleName, argument) {
     stdio: ["ignore", "pipe", "inherit"],
   });
   let output = "";
+  const ready = new Promise((resolve) => processHandle.stdout.once("data", resolve));
   processHandle.stdout.on("data", (chunk) => (output += chunk));
   const done = new Promise((finish) =>
     processHandle.once("exit", (code, signal) => finish({ code, signal, output })),
   );
-  return { processHandle, done };
+  return { processHandle, done, ready };
 }
 
 async function candidates(root) {
@@ -162,15 +164,11 @@ const workers = Array.from({ length: sessions }, (_, index) =>
 let killed = 0;
 let driverLockTimeouts = 0;
 while (Date.now() < until) {
-  const before = new Set(await candidates(root));
   await store
     .withRetentionLock(async () => {
       const waiter = child("waiter", root);
-      const deadline = Date.now() + 2_000;
-      while (Date.now() < deadline) {
-        if ((await candidates(root)).some((name) => !before.has(name))) break;
-        await sleep(10);
-      }
+      await waiter.ready;
+      await sleep(50);
       waiter.processHandle.kill("SIGKILL");
       const { signal } = await waiter.done;
       if (signal === "SIGKILL") killed++;
@@ -191,7 +189,7 @@ for (const { output } of results) {
   for (const [key, value] of Object.entries(counts)) totals[key] = (totals[key] ?? 0) + value;
 }
 const leftBefore = (await candidates(root)).length;
-// A fresh process takes a lock once, which sweeps abandoned candidates.
+// A fresh process also cleans any residual candidates from old versions.
 await child("waiter", root).done;
 const leftAfter = await candidates(root);
 const sum = (suffix) =>

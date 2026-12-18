@@ -8,6 +8,7 @@ pkgs.runCommand "sandbox-check"
       # Real `git worktree add` fixture for auto-approval worktree detection.
       pkgs.git
       pkgs.nodejs
+      pkgs.util-linux
       pkgs.typescript
     ];
     recoverySuccess = pkgs.writeShellScript "pi-agentsh-recovery-success" ''

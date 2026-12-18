@@ -675,6 +675,7 @@ in
       ++ lib.optionals needsBackgroundJobTools [
         pkgs.nodejs
         pkgs.tmux
+        pkgs.util-linux
       ]
       ++ lib.optional cfg.extensions.session-search.enable pkgs.nodejs
       ++ lib.optionals cfg.extensions.pdf.enable [

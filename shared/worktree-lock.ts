@@ -12,8 +12,12 @@ const BUSY = 75;
  */
 export async function worktreeLock(
   path: string,
-  options: { waitMs?: number; signal?: AbortSignal } = {},
-): Promise<(() => Promise<void>) | undefined> {
+  options: {
+    waitMs?: number;
+    signal?: AbortSignal;
+    legacyLockHeld?: (path: string) => Promise<boolean>;
+  } = {},
+): Promise<((() => Promise<void>) & { assertOwned: () => Promise<void> }) | undefined> {
   const deadline = Date.now() + (options.waitMs ?? 0);
   for (;;) {
     options.signal?.throwIfAborted();
@@ -26,7 +30,7 @@ export async function worktreeLock(
       );
     } catch (error: any) {
       if (error.code !== "EISDIR") throw error;
-      if (await legacyLockHeld(path)) {
+      if (await (options.legacyLockHeld ?? legacyLockHeld)(path)) {
         if (Date.now() >= deadline) return undefined;
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
@@ -42,7 +46,17 @@ export async function worktreeLock(
       }
       // A holder that pruned the record may have unlinked this file after we opened it.
       const current = await fs.lstat(path).catch(() => undefined);
-      if (current?.ino === opened.ino && current.dev === opened.dev) return () => handle.close();
+      if (current?.ino === opened.ino && current.dev === opened.dev) {
+        options.signal?.throwIfAborted();
+        return Object.assign(() => handle.close(), {
+          async assertOwned() {
+            await handle.stat();
+            const current = await fs.lstat(path).catch(() => undefined);
+            if (current?.ino !== opened.ino || current.dev !== opened.dev)
+              throw new Error(`Lock ownership lost at ${path}`);
+          },
+        });
+      }
       await handle.close();
     } catch (error) {
       await handle.close();
@@ -53,6 +67,7 @@ export async function worktreeLock(
 
 /** Lock the open file description `fd` that this process shares with the flock(1) child. */
 function flock(fd: number, waitMs: number, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const wait = waitMs > 0 ? ["--wait", `${waitMs / 1000}`] : ["--nonblock"];
     const child = spawn("flock", [...wait, "-E", `${BUSY}`, "3"], {

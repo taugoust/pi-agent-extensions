@@ -8,17 +8,17 @@
   },
   {
     "id": "live-lock-stolen",
-    "file": "background-job/store.ts",
-    "find": "!== owner.startToken;",
-    "replace": "!== owner.token;",
-    "why": "Every lock holder looks dead, so two Pi processes change one job at once."
+    "file": "shared/worktree-lock.ts",
+    "find": "if (!(await flock(handle.fd, deadline - Date.now(), options.signal))) {",
+    "replace": "if (!(await Promise.resolve(true))) {",
+    "why": "A live holder's flock is bypassed, so two Pi processes change one job at once."
   },
   {
     "id": "dead-lock-kept",
-    "file": "background-job/store.ts",
-    "find": ".catch(() => \"\")) !== contents) return;",
-    "replace": ".catch(() => \"\")) === contents) return;",
-    "why": "A lock left by a crashed Pi is never taken over, so later operations time out."
+    "file": "shared/worktree-lock.ts",
+    "find": "        return Object.assign(() => handle.close(), {",
+    "replace": "        spawn(\"sleep\", [\"60\"], { stdio: [\"ignore\", \"ignore\", \"ignore\", handle.fd] }).unref();\n        return Object.assign(() => handle.close(), {",
+    "why": "An inherited flock survives the Pi holder's crash, so later operations time out."
   },
   {
     "id": "receipt-dropped",
@@ -58,8 +58,8 @@
   {
     "id": "lock-leaked-on-error",
     "file": "background-job/store.ts",
-    "find": "        await assertOwned();\n        throw error;",
-    "replace": "        await assertOwned();\n        acquired = false;\n        throw error;",
+    "find": "        await release.assertOwned();\n        throw error;\n      }\n    } finally {\n      try {\n        await release.assertOwned();\n      } finally {\n        await release();",
+    "replace": "        await release.assertOwned();\n        release.leaked = true;\n        throw error;\n      }\n    } finally {\n      try {\n        await release.assertOwned();\n      } finally {\n        if (!release.leaked) await release();",
     "why": "A failed operation keeps its lock, so every later operation on it times out."
   },
   {

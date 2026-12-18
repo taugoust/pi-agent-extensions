@@ -18,6 +18,7 @@ pkgs.runCommand "background-job-extension-check"
     MODULE_SHARED = moduleFiles.".pi/agent/extensions/shared".source;
     HAS_TMUX = toString (builtins.elem pkgs.tmux modulePackages);
     HAS_NODE = toString (builtins.elem pkgs.nodejs modulePackages);
+    HAS_FLOCK = toString (builtins.elem pkgs.util-linux modulePackages);
     TEST_TMUX = "${pkgs.tmux}/bin/tmux";
     nativeBuildInputs = [
       pkgs.coreutils
@@ -26,6 +27,7 @@ pkgs.runCommand "background-job-extension-check"
       pkgs.jq
       pkgs.nodejs
       pkgs.tmux
+      pkgs.util-linux
       pkgs.procps
       pkgs.python3
       pkgs.typescript
