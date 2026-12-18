@@ -175,6 +175,9 @@ const fakeBackend = {
       throw new Error(`Background job ${id} pane is still running; cancel it first`);
     fs.rmSync(panePath(id), { force: true });
   },
+  async reapUnpublished(id) {
+    fs.rmSync(panePath(id), { force: true });
+  },
   attachCommand() {
     return "";
   },
