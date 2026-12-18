@@ -592,18 +592,15 @@ test(
     }),
 );
 
-test(
-  "same-name launches racing in one repository select distinct branches",
-  async () =>
-    fixture(async ({ repo }) => {
-      const first = makeChild(21, repo),
-        second = makeChild(22, repo);
-      first.spec.displayName = second.spec.displayName = "Shared Parser Review";
-      await Promise.all([provision([first]), provision([second])]);
-      assert.notEqual(first.spec.worktreeInfo.branch, second.spec.worktreeInfo.branch);
-      assert.equal(new Set((await ownedWorktrees("owner")).map((row) => row.branch)).size, 2);
-    }),
-);
+test("same-name launches racing in one repository select distinct branches", async () =>
+  fixture(async ({ repo }) => {
+    const first = makeChild(21, repo),
+      second = makeChild(22, repo);
+    first.spec.displayName = second.spec.displayName = "Shared Parser Review";
+    await Promise.all([provision([first]), provision([second])]);
+    assert.notEqual(first.spec.worktreeInfo.branch, second.spec.worktreeInfo.branch);
+    assert.equal(new Set((await ownedWorktrees("owner")).map((row) => row.branch)).size, 2);
+  }));
 
 test("worktree context injection preserves user-authored prompt text exactly", async () =>
   fixture(async ({ repo }) => {
