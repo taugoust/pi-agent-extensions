@@ -20,8 +20,12 @@ let
           pkgs.git
           pkgs.nodejs
           pkgs.quint
+          pkgs.python3
+          pkgs.tmux
+          pkgs.typescript
           pkgs.util-linux
         ];
+        LIFECYCLE_DIFF_PI = lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.pi;
       }
       ''
         source ${./spec-check.sh} ${self} ${name} ${mode}
