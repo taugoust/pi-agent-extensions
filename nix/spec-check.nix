@@ -20,6 +20,7 @@ let
           pkgs.git
           pkgs.nodejs
           pkgs.quint
+          pkgs.util-linux
         ];
       }
       ''

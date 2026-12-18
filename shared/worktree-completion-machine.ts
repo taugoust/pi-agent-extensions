@@ -1,4 +1,4 @@
-import type { Result } from "./worktree-lock-machine.ts";
+import type { Result } from "./worktree-provision-machine.ts";
 import type { CompletionInspection, WorktreeCompletion } from "./worktree-completion.ts";
 import {
   sameWorktreeBranchIdentity,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,6 +23,11 @@ import { createDelegatedGoalExecutor } from "./goal-executor.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
 import { openRetainedSession } from "./retained-session.ts";
+
+/** True while some process holds the flock on `path`. */
+function lockHeld(path: string) {
+  return existsSync(path) && spawnSync("flock", ["-n", "-E", "75", path, "true"]).status === 75;
+}
 
 async function waitForBarrier(entered: Promise<void>, flight: Promise<unknown>) {
   let timer: ReturnType<typeof setTimeout>;
@@ -1347,7 +1352,7 @@ test(
       if (group.owner === "session-2") {
         assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
         assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
-        assert.equal(existsSync(worktreeLock), false);
+        assert.equal(lockHeld(worktreeLock), false);
         entered.resolve();
         await resume.promise;
       }
@@ -1364,7 +1369,7 @@ test(
         otherOperationCompleted = true;
       });
       assert.equal(otherOperationCompleted, true);
-      assert.equal(existsSync(worktreeLock), false);
+      assert.equal(lockHeld(worktreeLock), false);
       resume.resolve();
       const report = await cleanup;
       assert.equal(report.activity, true);
@@ -1434,7 +1439,7 @@ test(
       if (request.operation === "status") {
         assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
         assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
-        assert.equal(existsSync(worktreeLock), false);
+        assert.equal(lockHeld(worktreeLock), false);
         entered.resolve();
         await resume.promise;
       }
@@ -1443,7 +1448,7 @@ test(
     let cleanupUnderLock = false;
     const worktreeHead = f.manager.worktreeHead.bind(f.manager);
     f.manager.worktreeHead = (path: string) => {
-      if (cleanupUnderLock) assert.equal(existsSync(worktreeLock), true);
+      if (cleanupUnderLock) assert.equal(lockHeld(worktreeLock), true);
       return worktreeHead(path);
     };
     f.manager.runWorktreeReap = async (request: any) =>
@@ -1463,7 +1468,7 @@ test(
         otherOperationCompleted = true;
       });
       assert.equal(otherOperationCompleted, true);
-      assert.equal(existsSync(worktreeLock), false);
+      assert.equal(lockHeld(worktreeLock), false);
       await writeFile(join(checkout, "file"), "second head\n");
       git("add", "file");
       git("commit", "-m", "second head");

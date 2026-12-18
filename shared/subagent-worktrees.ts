@@ -6,8 +6,7 @@ import {
   sameWorktreeIdentity,
 } from "./worktree-provision-machine.ts";
 export { sameWorktreeIdentity } from "./worktree-provision-machine.ts";
-import { tryWorktreeLock } from "./worktree-lock.ts";
-import { allocationStep, type AllocationState } from "./worktree-lock-machine.ts";
+import { worktreeLock } from "./worktree-lock.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, promises as fs } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -319,15 +318,7 @@ export async function saveOwnedWorktree(record: OwnedWorktree) {
       "Worktree ownership record exceeds the 16 KiB durable inventory limit. Audit history was " +
         "not dropped, so operator archival/review is required before retrying",
     );
-  await fs.mkdir(registry(), { recursive: true, mode: 0o700 });
-  const stat = await fs.lstat(registry());
-  if (
-    !stat.isDirectory() ||
-    stat.isSymbolicLink() ||
-    (stat.mode & 0o777) !== 0o700 ||
-    stat.uid !== process.getuid?.()
-  )
-    throw new Error("Worktree ownership registry unavailable");
+  await privateRegistry();
   const file = recordFile(record.ownerSessionId, record.taskId),
     temporary = `${file}.${randomUUID()}.tmp`;
   const handle = await fs.open(temporary, "wx", 0o600);
@@ -470,6 +461,7 @@ export async function pruneOwnedWorktrees(
       )
         return;
       await fs.unlink(file);
+      await fs.unlink(`${file}.lock`);
       const directory = await fs.open(registry(), "r");
       try {
         await directory.sync();
@@ -507,106 +499,37 @@ export function recordedWorktreeOwner(record: OwnedWorktree) {
 const save = saveOwnedWorktree;
 const queues: Map<string, Promise<unknown>> = ((globalThis as any).__piWorktreeRegistryWritesV1 ??=
   new Map());
-const repositoryAllocations: Map<string, Promise<void>> = ((
-  globalThis as any
-).__piWorktreeAllocationsV1 ??= new Map());
-async function acquireRepositoryAllocation(repository: string, signal?: AbortSignal) {
+async function privateRegistry() {
   await fs.mkdir(registry(), { recursive: true, mode: 0o700 });
-  const state = await fs.lstat(registry());
+  const stat = await fs.lstat(registry());
   if (
-    !state.isDirectory() ||
-    state.isSymbolicLink() ||
-    (state.mode & 0o777) !== 0o700 ||
-    state.uid !== process.getuid?.()
+    !stat.isDirectory() ||
+    stat.isSymbolicLink() ||
+    (stat.mode & 0o777) !== 0o700 ||
+    stat.uid !== process.getuid?.()
   )
     throw new Error("Worktree ownership registry unavailable");
-  const lock = join(
-    registry(),
-    `allocation-${createHash("sha256").update(repository).digest("hex")}.lock`,
-  );
-  const deadline = Date.now() + 60_000;
-  while (true) {
-    signal?.throwIfAborted();
-    const release = await tryWorktreeLock(lock);
-    if (release) return release;
-    if (Date.now() >= deadline) throw new Error(`Repository allocation is locked. Inspect ${lock}`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
 }
-async function waitForAllocation(previous: Promise<void>, signal?: AbortSignal): Promise<void> {
-  if (!signal) return previous;
-  signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const abort = () => {
-      signal.removeEventListener("abort", abort);
-      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
-    };
-    signal.addEventListener("abort", abort, { once: true });
-    previous.then(
-      () => {
-        signal.removeEventListener("abort", abort);
-        resolve();
-      },
-      (error) => {
-        signal.removeEventListener("abort", abort);
-        reject(error);
-      },
-    );
-  });
-}
-async function acquireMemoryAllocation(
-  repository: string,
-  signal?: AbortSignal,
-): Promise<() => void> {
-  signal?.throwIfAborted();
-  const previous = repositoryAllocations.get(repository) ?? Promise.resolve();
-  let unlock!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    unlock = resolve;
-  });
-  const tail = previous.catch(() => undefined).then(() => gate);
-  repositoryAllocations.set(repository, tail);
-  let allocation: AllocationState = "waiting";
-  const release = () => {
-    const result = allocationStep(allocation, { type: "release" });
-    if (!result.ok) return;
-    allocation = result.state;
-    unlock();
-    if (repositoryAllocations.get(repository) === tail) repositoryAllocations.delete(repository);
-  };
-  try {
-    await waitForAllocation(previous, signal);
-    signal?.throwIfAborted();
-    allocation = allocationStep(allocation, { type: "grant" }).state;
-    return release;
-  } catch (error) {
-    allocation = allocationStep(allocation, { type: "cancel" }).state;
-    // Keep this placeholder chained until its predecessor settles; later waiters cannot pass it.
-    void previous.then(release, release);
-    throw error;
-  }
-}
+/** Hold every repository's allocation lock, taken in sorted order, while `action` runs. */
 export async function withRepositoryAllocations<T>(
   repositories: string[],
   signal: AbortSignal | undefined,
   action: () => Promise<T>,
 ): Promise<T> {
-  const keys = [...new Set(repositories)].sort();
-  const releases: (() => void)[] = [];
-  const diskReleases: (() => Promise<void>)[] = [];
+  await privateRegistry();
+  const releases: (() => Promise<void>)[] = [];
   try {
-    for (const repository of keys) releases.push(await acquireMemoryAllocation(repository, signal));
-    for (const repository of keys)
-      diskReleases.push(await acquireRepositoryAllocation(repository, signal));
+    for (const repository of [...new Set(repositories)].sort()) {
+      const digest = createHash("sha256").update(repository).digest("hex");
+      const lock = join(registry(), `allocation-${digest}.lock`);
+      releases.push((await worktreeLock(lock, { wait: true, signal }))!);
+    }
     return await action();
   } finally {
-    try {
-      for (const release of diskReleases.reverse()) await release();
-    } finally {
-      for (const release of releases.reverse()) release();
-    }
+    for (const release of releases.reverse()) await release();
   }
 }
+/** Queue record mutations within this process. Another process holding the record fails fast. */
 export async function serialized<T>(
   owner: string,
   taskId: string,
@@ -617,17 +540,9 @@ export async function serialized<T>(
   const next = previous
     .catch(() => undefined)
     .then(async () => {
-      await fs.mkdir(registry(), { recursive: true, mode: 0o700 });
-      const stat = await fs.lstat(registry());
-      if (
-        !stat.isDirectory() ||
-        stat.isSymbolicLink() ||
-        (stat.mode & 0o777) !== 0o700 ||
-        stat.uid !== process.getuid?.()
-      )
-        throw new Error("Worktree ownership registry unavailable");
+      await privateRegistry();
       const lock = `${key}.lock`;
-      const release = await tryWorktreeLock(lock);
+      const release = await worktreeLock(lock);
       if (!release) throw new Error(`Worktree ownership mutation is locked. Inspect ${lock}`);
       try {
         return await action();
