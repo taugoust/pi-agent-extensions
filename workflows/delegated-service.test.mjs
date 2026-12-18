@@ -2056,3 +2056,95 @@ if (process.env.TASK_BINARY)
       noProgressTurns: 2,
     });
   });
+
+if (process.env.TASK_BINARY)
+  test("Taskwarrior bridge metadata is negotiated independently on every request", async (t) => {
+    const taskData = mkdtempSync(join(tmpdir(), "workflow-bridge-management-"));
+    configureGoalBackend({
+      backend: "taskwarrior",
+      taskData,
+      taskBinary: process.env.TASK_BINARY,
+      flockBinary: process.env.FLOCK_BINARY ?? "flock",
+    });
+    t.after(() => {
+      configureGoalBackend(undefined);
+      rmSync(taskData, { recursive: true, force: true });
+    });
+    const f = discoveryFixture(t, false);
+    const created = await f.service.manageSavedGoal(
+      { scope: "saved", action: "create", objective: "Ship the bridge", request_id: randomUUID() },
+      f.ctx,
+    );
+    const request = {
+      operation: "snapshot",
+      sessionId: f.ctx.sessionManager.getSessionId(),
+      serviceEpoch: f.service.serviceEpoch,
+    };
+    const aware = await f.service.handle({
+      ...request,
+      clientCapabilities: { goalManagementV1: true },
+    });
+    assert.equal(aware.goalBackend, "taskwarrior");
+    assert.equal(aware.capabilities.goalManagementV1, true);
+    assert.equal(aware.delegatedGoals.entries[0].startState.state, "idle");
+    const legacy = await f.service.handle(request);
+    assert.equal(Object.hasOwn(legacy, "goalBackend"), false);
+    assert.equal(Object.hasOwn(legacy.capabilities, "goalManagementV1"), false);
+    assert.equal(Object.hasOwn(legacy.delegatedGoals.entries[0], "management"), false);
+    const edited = await f.service.handle(
+      {
+        ...request,
+        operation: "start",
+        action: "goals.edit",
+        requestId: randomUUID(),
+        expectedGoalId: created.goal.id,
+        expectedEntryRevision: created.goal.revision,
+        objective: "Ship the bridge",
+        brief: "Detailed scope",
+        management: { repos: ["/repo"], priority: "H", scheduled: null },
+      },
+      { goalManagementV1: true },
+    );
+    assert.equal(edited.delegatedGoals.entries[0].brief, "Detailed scope");
+    assert.deepEqual(edited.delegatedGoals.entries[0].management.repos, ["/repo"]);
+    assert.equal(edited.delegatedGoals.entries[0].management.priority, "H");
+    const after = await f.service.handle(request);
+    assert.equal(Object.hasOwn(after.delegatedGoals.entries[0], "management"), false);
+  });
+
+test("workflow views omit private stop proofs but keep registry evidence", async (t) => {
+  const f = discoveryFixture(t, false);
+  const created = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Verify stopped evidence",
+      request_id: randomUUID(),
+    },
+    f.ctx,
+  );
+  const started = await f.service.manageSavedGoal(
+    { scope: "saved", action: "start", goal_id: created.goal.id, request_id: randomUUID() },
+    f.ctx,
+  );
+  const proof = {
+    sessionId: f.ctx.sessionManager.getSessionId(),
+    entryId: started.goal.id,
+    ...started.goal.child,
+    workerEpoch: "worker-epoch",
+    paneId: "%21",
+    panePid: 2100,
+    processToken: "2100:98765",
+    processBootId: "boot-21",
+    processPidNamespace: "pid:[4026531836]",
+    stoppedAt: new Date().toISOString(),
+  };
+  const registry = await f.service.reconcileVerifiedStoppedGoal(
+    { entryId: started.goal.id, ...started.goal.child },
+    proof,
+  );
+  assert.deepEqual(registry.entries[0].stopProof, proof);
+  const view = await f.snapshot();
+  assert.equal(view.delegatedGoals.entries[0].status, "paused");
+  assert.equal(Object.hasOwn(view.delegatedGoals.entries[0], "stopProof"), false);
+});

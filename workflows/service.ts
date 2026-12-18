@@ -18,7 +18,11 @@ import { registerGoalReview, previewGoalReview } from "./goal-review.ts";
 import { resolveGoalLimits } from "../shared/delegated-goal-policy.ts";
 import { createGoalBackend, type GoalManagement } from "./goal-backend.ts";
 import { goalSessionBranch } from "../shared/goal-session-state.ts";
-import { validateSavedGoalControl, type SavedGoalControl } from "./saved-goal-control.ts";
+import {
+  validateGoalManagement,
+  validateSavedGoalControl,
+  type SavedGoalControl,
+} from "./saved-goal-control.ts";
 import {
   checkPr,
   gateResult,
@@ -253,7 +257,16 @@ export function createWorkflowService(
     return { ...entry, continuationLimits: limits };
   }
   const delegatedStore = createGoalBackend(sessionId);
-  let managementEdit: { id?: string; change: GoalManagement } | undefined;
+  const managementEdits = new Map<string, { id?: string; change: GoalManagement }>();
+  const managementFingerprints = new Map<string, string>();
+  function stageManagement(requestId: string, edit: { id?: string; change: GoalManagement }) {
+    const fingerprint = JSON.stringify([edit.id, Object.entries(edit.change).sort()]);
+    const previous = managementFingerprints.get(requestId);
+    if (previous !== undefined && previous !== fingerprint)
+      throw new Error("Goal request ID was reused");
+    managementFingerprints.set(requestId, fingerprint);
+    managementEdits.set(requestId, edit);
+  }
   const delegated = new DelegatedGoalRegistry(
     sessionId,
     {
@@ -301,9 +314,9 @@ export function createWorkflowService(
         }
       },
     },
-    (state) => {
+    (state, request) => {
       current();
-      delegatedStore.save(state, managementEdit);
+      delegatedStore.save(state, request ? managementEdits.get(request.requestId) : undefined);
     },
     delegatedStore.load(),
     {
@@ -917,6 +930,7 @@ export function createWorkflowService(
     current();
     const goal = runtime.activeGoal,
       terminal = runtime.snapshotSettingsApplicationState().terminalDetails;
+    const catalog = delegated.snapshot();
     return {
       protocol: 1,
       capabilities: {
@@ -928,7 +942,10 @@ export function createWorkflowService(
         delegatedGoals: true,
         delegatedGoalExecution: executionUnavailableReason() === null,
       },
-      delegatedGoals: delegated.snapshot(),
+      delegatedGoals: {
+        ...catalog,
+        entries: catalog.entries.map(({ stopProof: _proof, ...entry }) => entry),
+      },
       sessionId,
       serviceEpoch,
       cwd: ctx.cwd,
@@ -1049,7 +1066,13 @@ export function createWorkflowService(
   /** Dedicated-goal actions. Start and Resume ask the user to confirm first. */
   async function runDelegatedGoalAction(op: Operation, r: any, commandCtx: CommandContext) {
     const entry = delegated.snapshot().entries.find((e) => e.id === r.expectedGoalId);
-    if (r.action === "goals.pause") childExecutor();
+    if (r.action === "goals.pause") {
+      if (entry && delegatedStore.details?.()[entry.id]?.startState.state === "queued") {
+        await mutateGoal(r);
+        return;
+      }
+      childExecutor();
+    }
     if (["goals.start", "goals.resume"].includes(r.action)) {
       const unavailable = executionUnavailableReason(entry);
       if (unavailable) throw new Error(unavailable);
@@ -1356,6 +1379,7 @@ export function createWorkflowService(
             "expectedGoalRevision",
             "expectedRegistryRevision",
             "objective",
+            "brief",
             "text",
             "tokenBudget",
             "continuationLimits",
@@ -1736,14 +1760,14 @@ export function createWorkflowService(
       // durable intent, exact child identity and stop proofs are shared.
       if (params.management) {
         if (!delegatedStore.edit) throw new Error("This backend does not support scheduling");
-        managementEdit = { id: entry?.id, change: params.management };
+        stageManagement(params.request_id!, { id: entry?.id, change: params.management });
       }
       const result = await mutateGoal(savedGoalRequest(params, entry, checkedPrs));
       current();
       const id = create ? result.entries.at(-1)!.id : params.goal_id!;
       return { scope: "saved", goal: seenSaved(savedGoalView(findDelegatedEntry(id)!)) };
     } finally {
-      managementEdit = undefined;
+      managementEdits.delete(params.request_id!);
       if (toolMutation === fence) toolMutation = undefined;
     }
   }
@@ -1862,7 +1886,43 @@ export function createWorkflowService(
       return delegated.reconcileVerifiedStoppedChild(sessionId, identity, proof);
     },
     serviceEpoch,
-    handle,
+    async handle(input: any, negotiated?: { goalManagementV1?: boolean }) {
+      const { clientCapabilities, management, ...request } = input ?? {};
+      const understands =
+        negotiated?.goalManagementV1 === true || clientCapabilities?.goalManagementV1 === true;
+      if (management !== undefined) {
+        if (
+          !understands ||
+          !["goals.create", "goals.edit"].includes(request.action) ||
+          !delegatedStore.edit
+        )
+          throw new Error("Goal management editing is unavailable");
+        validateGoalManagement(management);
+        stageManagement(request.requestId, {
+          id: request.expectedGoalId ?? undefined,
+          change: management,
+        });
+      }
+      try {
+        const result = await handle(request);
+        if (!understands || result?.protocol !== 1) return result;
+        const details = delegatedStore.details?.() ?? {};
+        return {
+          ...result,
+          goalBackend: delegatedStore.kind,
+          capabilities: { ...result.capabilities, goalManagementV1: true },
+          delegatedGoals: {
+            ...result.delegatedGoals,
+            entries: result.delegatedGoals.entries.map((entry: DelegatedGoalEntry) => ({
+              ...entry,
+              ...details[entry.id],
+            })),
+          },
+        };
+      } finally {
+        if (management !== undefined) managementEdits.delete(request.requestId);
+      }
+    },
     manageSavedGoal,
     startReadyGoals,
     hasOperation: () => !!operation || !!toolMutation || startingReady,

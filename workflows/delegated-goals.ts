@@ -234,7 +234,7 @@ export class DelegatedGoalRegistry {
   constructor(
     readonly sessionId: string,
     private executor: DelegatedGoalExecutor,
-    private persist: (state: DelegatedGoals) => void,
+    private persist: (state: DelegatedGoals, request?: DelegatedGoalRequest) => void,
     initial: DelegatedGoals = { version: 1, revision: 0, entries: [] },
     private journal: IntentJournal = { save() {} },
     private reload?: () => DelegatedGoals,
@@ -404,9 +404,9 @@ export class DelegatedGoalRegistry {
     return promise.then(copy);
   }
 
-  private commit(next: DelegatedGoals): void {
+  private commit(next: DelegatedGoals, request?: DelegatedGoalRequest): void {
     this.decide({ type: "validate-registry", registry: next });
-    this.persist(copy(next));
+    this.persist(copy(next), request);
     this.state = next;
   }
 
@@ -630,7 +630,7 @@ export class DelegatedGoalRegistry {
         ),
       }).registry!,
     );
-    this.commit(next);
+    this.commit(next, r);
     if (performedEffect) {
       const committed = step(this.machine, {
         type: "effect",

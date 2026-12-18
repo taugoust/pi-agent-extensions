@@ -116,9 +116,11 @@ no unresolved launch intents. Import preserves IDs, checklist and structured his
 idempotent and never rewrites or removes the native files. New Goals go only to Taskwarrior after
 switching. Existing native Goals are not automatically imported or silently started.
 
-The Paseo snapshot keeps its existing strict schema. A future bridge update needs optional
-repository, priority, inter-Goal dependency, wait, scheduled, linked-issue and pi-auto fields,
-management editing and queued-start presentation. No bridge files are changed here.
+Paseo management fields are negotiated independently for each request with
+`clientCapabilities.goalManagementV1`. Without that capability, snapshots keep the legacy strict
+schema. Updated bridge clients can show and edit repository, priority, inter-Goal dependency, wait,
+scheduled, linked-issue and pi-auto fields, and distinguish queued starts from claimed runs. Saved
+Goal briefs remain editable with either backend. The bridge management section starts collapsed.
 
 ## Delegated registry protocol
 

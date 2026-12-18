@@ -71,8 +71,12 @@ function entry(item) {
 }
 function serialize(value, previous, registryRevision, index) {
   const { id, text, brief, tokenBudget, status, prs, story, ...execution } = value;
+  const launching = parse(previous?.piintent, []).some((intent) =>
+    ["goals.start", "goals.resume"].includes(intent.action),
+  );
   return {
     ...previous,
+    ...(status !== "active" && !launching ? { pirunid: "", pirunowner: "" } : {}),
     uuid: id,
     description: text,
     status: status === "complete" ? "completed" : status === "cleared" ? "deleted" : "pending",
@@ -226,6 +230,19 @@ function run() {
       write(writes);
       return;
     }
+    case "details":
+      return Object.fromEntries(
+        items.map((item) => [
+          item.uuid,
+          {
+            management: management(item),
+            startState: {
+              state: item.pirunid ? "claimed" : item.piauthorized ? "queued" : "idle",
+              runId: item.pirunid ?? null,
+            },
+          },
+        ]),
+      );
     case "management":
       return management(owned(items, input.id));
     case "edit": {

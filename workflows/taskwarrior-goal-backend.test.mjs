@@ -178,6 +178,24 @@ test("the journal claims a run before launching and refuses another owner", asyn
   assert.throws(() => restarted.saveIntent([{ ...intent, requestId: randomUUID() }]));
 });
 
+test("a run status event releases a stopped run's claim without changing management", async () => {
+  const f = fixture();
+  const item = await f.create();
+  await f.registry.mutate(f.sessionId, startRequest(item));
+  assert.equal(f.backend.details()[item.id].startState.state, "claimed");
+  const state = f.backend.load();
+  state.revision++;
+  state.entries[0].revision++;
+  state.entries[0].status = "paused";
+  f.backend.save(state);
+  assert.equal(f.backend.details()[item.id].startState.state, "idle");
+  assert.equal(
+    f.backend.authorize({ ...startRequest(state.entries[0]), action: "goals.resume" }, f.root),
+    true,
+  );
+  assert.equal(f.backend.load().entries[0].text, item.text);
+});
+
 test("native import is one-way, idempotent and preserves IDs and history", async () => {
   const f = fixture();
   const item = await f.create();

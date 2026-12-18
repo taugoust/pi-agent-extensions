@@ -25,6 +25,13 @@ export interface GoalBackend {
   loadIntent(): DelegatedGoalIntent[];
   saveIntent(intents: DelegatedGoalIntent[] | null): void;
   management?(id: string): GoalManagement;
+  details?(): Record<
+    string,
+    {
+      management: GoalManagement;
+      startState: { state: "idle" | "queued" | "claimed"; runId: string | null };
+    }
+  >;
   edit?(id: string, change: GoalManagement): void;
   authorize?(request: DelegatedGoalRequest, cwd: string, limits?: unknown): boolean;
   ready?(): Array<{ request: DelegatedGoalRequest; cwd: string; limits?: unknown }>;

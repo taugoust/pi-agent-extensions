@@ -78,6 +78,9 @@ export class TaskwarriorGoalBackend implements GoalBackend {
     this.transaction("journal", { intents: intents ?? [], expected: this.intents });
     this.intents = structuredClone(intents ?? []);
   }
+  details(): ReturnType<NonNullable<GoalBackend["details"]>> {
+    return this.transaction("details");
+  }
   management(id: string): GoalManagement {
     return this.transaction("management", { id });
   }
