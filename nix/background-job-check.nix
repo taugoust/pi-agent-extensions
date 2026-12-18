@@ -7,6 +7,7 @@ let
     assert valid moduleConfig;
     moduleConfig.home.file;
   modulePackages = moduleConfig.home.packages;
+  flockPackage = if pkgs.stdenv.hostPlatform.isDarwin then pkgs.flock else pkgs.util-linux;
   package = self.packages.${pkgs.stdenv.hostPlatform.system}.extensions;
 in
 pkgs.runCommand "background-job-extension-check"
@@ -18,6 +19,7 @@ pkgs.runCommand "background-job-extension-check"
     MODULE_SHARED = moduleFiles.".pi/agent/extensions/shared".source;
     HAS_TMUX = toString (builtins.elem pkgs.tmux modulePackages);
     HAS_NODE = toString (builtins.elem pkgs.nodejs modulePackages);
+    HAS_FLOCK = toString (builtins.elem flockPackage modulePackages);
     TEST_TMUX = "${pkgs.tmux}/bin/tmux";
     nativeBuildInputs = [
       pkgs.coreutils
@@ -26,6 +28,7 @@ pkgs.runCommand "background-job-extension-check"
       pkgs.jq
       pkgs.nodejs
       pkgs.tmux
+      flockPackage
       pkgs.procps
       pkgs.python3
       pkgs.typescript

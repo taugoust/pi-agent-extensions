@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
 import { processStartToken } from "./tmux.js";
+import { processIdentityEnvironment } from "../shared/process-identity.mjs";
 
 const storeModule = fileURLToPath(new URL("./store.js", import.meta.url));
 const work = await mkdtemp(join(tmpdir(), "background-job-lock-scope-"));
@@ -83,24 +84,14 @@ const machineIdStub =
   `syncBuiltinESMExports();\n`;
 
 /** Runs one store lock operation in a fresh process (its own sweep schedule). */
-function lockProcess(root, body, publicationDelayMs = 0) {
-  const publicationDelayStub =
-    `const mkdir = nativeFs.mkdir;\n` +
-    `nativeFs.mkdir = async (path, ...args) => {\n` +
-    `  const result = await mkdir(path, ...args);\n` +
-    `  if (String(path).includes("-candidate-"))\n` +
-    `    await new Promise(resolve => setTimeout(resolve, ${publicationDelayMs}));\n` +
-    `  return result;\n` +
-    `};\n` +
-    `syncBuiltinESMExports();\n`;
+function lockProcess(root, body) {
   const script =
     machineIdStub +
-    (publicationDelayMs ? publicationDelayStub : "") +
     `const { JobStore } = await import(${JSON.stringify(storeModule)});\n` +
     `const store = new JobStore(${JSON.stringify(root)});\n` +
     `await store.initialize();\n${body}\n`;
   return spawn(process.execPath, ["--input-type=module", "-e", script], {
-    stdio: ["ignore", "inherit", "inherit"],
+    stdio: ["ignore", "pipe", "inherit"],
   });
 }
 
@@ -110,19 +101,6 @@ function exited(child) {
 
 async function candidates(root) {
   return (await readdir(root)).filter((name) => name.includes("-candidate-"));
-}
-
-async function hasPublishedCandidate(root, pid) {
-  for (const name of await candidates(root)) {
-    const token = name.slice(name.lastIndexOf("-candidate-") + "-candidate-".length);
-    try {
-      const owner = JSON.parse(await readFile(join(root, name, `owner-${token}`), "utf8"));
-      if (owner.pid === pid && owner.token === token) return true;
-    } catch {
-      // The directory can be visible before the owner file is written completely.
-    }
-  }
-  return false;
 }
 
 async function liveCandidate(root, ageMs) {
@@ -174,30 +152,37 @@ try {
     assert.deepEqual(await store.listIds(), []);
     console.log("PASS reap and expiry do not wait behind another session's slow cleanup");
   }
-  for (const publicationDelayMs of [0, 500]) {
-    // A waiter killed while waiting leaves a candidate; the next locker removes it.
-    // Delay owner publication to exercise directory visibility before the owner exists.
-    const root = join(work, `candidates-${publicationDelayMs}`);
+  {
+    // A killed flock waiter leaves nothing. Legacy residual candidates still get swept.
+    const root = join(work, "candidates");
     const store = new JobStore(root);
     await store.initialize();
     let waiter;
     await store.withRetentionLock(async () => {
       waiter = lockProcess(
         root,
-        "await store.withRetentionLock(async () => {});",
-        publicationDelayMs,
+        'process.stdout.write("waiting"); await store.withRetentionLock(async () => {});',
       );
-      const deadline = Date.now() + 10_000;
-      while (!(await hasPublishedCandidate(root, waiter.pid))) {
-        assert.ok(Date.now() < deadline, "the waiter never published a candidate");
-        await sleep(20);
-      }
+      await new Promise((resolve) => waiter.stdout.once("data", resolve));
+      await sleep(50);
       waiter.kill("SIGKILL");
       await exited(waiter);
     });
-    assert.equal((await candidates(root)).length, 1, "the killed waiter left its candidate");
+    assert.equal((await candidates(root)).length, 0);
     const stale = await liveCandidate(root, 20 * 60_000);
     const fresh = await liveCandidate(root, 0);
+    const dead = await liveCandidate(root, 0);
+    const [deadOwnerName] = await readdir(dead);
+    const deadOwner = JSON.parse(await readFile(join(dead, deadOwnerName), "utf8"));
+    await writeFile(
+      join(dead, deadOwnerName),
+      JSON.stringify({
+        ...deadOwner,
+        ...processIdentityEnvironment(),
+        pid: 2_147_483_647,
+        startToken: "linux-proc:0",
+      }),
+    );
     const sweeper = lockProcess(root, "await store.withRetentionLock(async () => {});");
     assert.deepEqual(await exited(sweeper), { code: 0, signal: null });
     assert.deepEqual(

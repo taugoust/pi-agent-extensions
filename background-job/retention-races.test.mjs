@@ -137,6 +137,7 @@ try {
   // Concurrent dead-owner cleaners cannot remove a successor's lock. Model PID
   // reuse with an impossible start token and exercise eight competing stores.
   const lock = join(root, ".retention-lock");
+  await rm(lock);
   await mkdir(lock);
   await writeRetentionOwner(
     lock,
@@ -156,7 +157,7 @@ try {
   );
   assert.equal(acquisitions, 8);
   assert.equal(
-    (await readdir(root)).some((name) => name.startsWith(".retention-lock")),
+    (await readdir(root)).some((name) => /^\.retention-lock-(?:candidate|retired)-/.test(name)),
     false,
   );
 
@@ -205,6 +206,7 @@ try {
   // PID reuse is dead only when a valid local owner's start token differs.
   {
     const reusedLock = join(root, ".retention-lock");
+    await rm(reusedLock);
     await mkdir(reusedLock);
     await writeRetentionOwner(
       reusedLock,
@@ -255,7 +257,7 @@ try {
       try {
         await new JobStore(readerRoot).withRetentionLock(async () => {});
         assert.equal(await reader.readFile("utf8"), `${JSON.stringify(owner)}\n`);
-        assert.equal(await new JobStore(readerRoot).exists(lock), false);
+        assert.equal((await stat(lock)).isFile(), true);
         assert.equal(
           (await readdir(readerRoot)).some((name) => name.startsWith(".retention-lock-retired-")),
           false,

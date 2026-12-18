@@ -1,6 +1,6 @@
 # Inputs: SOURCE_ROOT (source tree), FIXTURES (JavaScript fixtures).
 # EXTENSION_PACKAGE, MODULE_EXTENSION, MODULE_SHARED: installed trees.
-# HAS_TMUX, HAS_NODE: module package membership; TEST_TMUX: tmux executable.
+# HAS_TMUX, HAS_NODE, HAS_FLOCK: module package membership; TEST_TMUX: tmux executable.
 set -euo pipefail
 
 workdir="$TMPDIR/background-job-check"
@@ -36,7 +36,7 @@ shared_sources=(
   quiet-state-dispatch-machine.ts quiet-state-dispatch-machine.test.ts
   quiet-state-policy-machine.ts quiet-state-policy-machine.test.ts
   quiet-state-ack-machine.ts quiet-state-ack-machine.test.ts
-  status-line.ts
+  status-line.ts worktree-lock.ts process-owner.ts process-owner-evidence.ts
 )
 background_sources=(
   index.ts manager.ts cleanup-owner.ts cleanup-owner.test.ts publication.ts publication.test.ts
@@ -61,7 +61,8 @@ background_sources=(
   completion.test.mjs failed-start.test.mjs
   completion-process.mjs completion-race.mjs completion-delivery.test.mjs
   readonly-descendants.test.mjs yield.test.mjs output-hints.ts
-  output-hints.test.mjs lock-races.test.mjs supervised-client.mjs supervised-read.mjs
+  output-hints.test.mjs lock-races.test.mjs flock-store.test.mjs supervised-client.mjs
+  supervised-read.mjs
   supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
   lock-scope.test.mjs
   pane-read-race.test.ts read-races.test.ts reaped-watch.test.ts
@@ -127,7 +128,8 @@ background_tests=(
   watch.test.mjs watch-job.test.mjs external-pane-reap.test.mjs
   completion.test.mjs failed-start.test.mjs
   completion-process.mjs completion-race.mjs completion-delivery.test.mjs
-  readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs supervised-client.mjs
+  readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs flock-store.test.mjs
+  supervised-client.mjs
   supervised-read.mjs supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
   lock-scope.test.mjs
   watch-output.mjs watch-machine.mjs watch-machine.test.mjs
@@ -155,6 +157,7 @@ node "$outdir/background-job/owned-lock-machine.test.mjs"
 cp "$srcdir/background-job/reader-gate-machine.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/reader-gate-machine.test.mjs"
 node "$outdir/background-job/lock-races.test.mjs"
+node --test "$outdir/background-job/flock-store.test.mjs"
 cp "$srcdir/background-job/output-hints.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/output-hints.test.mjs"
 cp "$srcdir/shared/extension-config-manifest.json" "$outdir/shared/"
@@ -252,6 +255,7 @@ test -f "$MODULE_EXTENSION/index.ts"
 test -f "$MODULE_SHARED/agentsh-mode.ts"
 test "$HAS_TMUX" = 1
 test "$HAS_NODE" = 1
+test "$HAS_FLOCK" = 1
 
 test -f "$EXTENSION_PACKAGE/background-job/index.ts"
 test -f "$EXTENSION_PACKAGE/shared/process-identity.mjs"

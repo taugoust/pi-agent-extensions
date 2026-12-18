@@ -165,7 +165,7 @@ try {
     const retired = join(root, `.lock-retired-${"5".repeat(32)}`);
     await writeFile(retired, "leftover retired owner", { mode: 0o600 });
     await store.withLock(async () => {
-      assert.equal(await store.exists(retired), false, "retired owner was not swept");
+      assert.equal(await store.exists(retired), false);
     });
     assert.equal(
       (await readdir(root)).some((name) => /^\.lock-retired-[a-f0-9]{32}$/.test(name)),
@@ -255,8 +255,8 @@ try {
       syncBuiltinESMExports();
       try {
         await new JobStore(root).withLock(async () => {});
-        assert.equal(busyOnce, false);
-        assert.equal(await new JobStore(root).exists(lock), false);
+        assert.equal(busyOnce, !reclaim);
+        assert.equal((await nativeFs.lstat(lock)).isFile(), true);
       } finally {
         nativeFs.rmdir = originalRmdir;
         syncBuiltinESMExports();
