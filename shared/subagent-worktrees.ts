@@ -8,7 +8,7 @@ import {
 export { sameWorktreeIdentity } from "./worktree-provision-machine.ts";
 import { worktreeLock } from "./worktree-lock.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { constants, promises as fs } from "node:fs";
+import { constants, promises as fs, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
@@ -329,12 +329,24 @@ export async function saveOwnedWorktree(record: OwnedWorktree) {
     await handle.close();
   }
   await fs.rename(temporary, file);
+  await syncRegistry();
+}
+async function syncRegistry() {
   const directory = await fs.open(registry(), "r");
   try {
     await directory.sync();
   } finally {
     await directory.close();
   }
+}
+function privateRecord(stat: Awaited<ReturnType<typeof fs.lstat>>) {
+  return (
+    stat.isFile() &&
+    !stat.isSymbolicLink() &&
+    stat.uid === process.getuid?.() &&
+    (stat.mode & 0o777) === 0o600 &&
+    stat.size <= 16384
+  );
 }
 export async function ownedWorktrees(
   owner?: string,
@@ -361,16 +373,8 @@ export async function ownedWorktrees(
   }
   for (const file of names) {
     signal?.throwIfAborted();
-    const path = join(registry(), file),
-      stat = await fs.lstat(path);
-    if (
-      !stat.isFile() ||
-      stat.isSymbolicLink() ||
-      stat.uid !== process.getuid?.() ||
-      (stat.mode & 0o777) !== 0o600 ||
-      stat.size > 16384
-    )
-      throw new Error("Invalid worktree ownership record");
+    const path = join(registry(), file);
+    if (!privateRecord(await fs.lstat(path))) throw new Error("Invalid worktree ownership record");
     const record = JSON.parse(
       await fs.readFile(path, { encoding: "utf8", signal }),
     ) as OwnedWorktree;
@@ -399,6 +403,48 @@ export async function ownedWorktrees(
   return records;
 }
 
+/** One task's record, read from a freshly validated full inventory. */
+export async function ownedWorktree(owner: string, taskId: string) {
+  return (await ownedWorktrees(owner)).find((row) => row.taskId === taskId);
+}
+
+/** A checkout's administrative directory and the physical identities of both, in this order. */
+export async function observeWorktreeIdentity(
+  path: string,
+  signal?: AbortSignal,
+  statCheckout: (path: string) => Promise<Stats> = fs.stat,
+) {
+  const gitDir = (
+    await worktreeGit(["rev-parse", "--path-format=absolute", "--git-dir"], path, signal)
+  ).trim();
+  const realGitDir = await fs.realpath(gitDir),
+    admin = await fs.stat(realGitDir),
+    adminFs = await fs.statfs(realGitDir),
+    checkout = await statCheckout(path),
+    checkoutFs = await fs.statfs(path);
+  const identity = (stat: Stats, fsType: number) => ({
+    dev: String(stat.dev),
+    ino: String(stat.ino),
+    birthtimeMs: String(stat.birthtimeMs),
+    fsType: String(fsType),
+  });
+  return {
+    gitDir,
+    physical: { ...identity(admin, adminFs.type), gitDir: realGitDir },
+    checkout: identity(checkout, checkoutFs.type),
+  };
+}
+
+/** Retention policy alone, assuming the checkout and branch are gone. */
+function prunable(record: OwnedWorktree) {
+  return provisionStep(retained(record), {
+    type: "prune",
+    canForget: true,
+    pathAbsent: true,
+    branchAbsent: true,
+  }).ok;
+}
+
 /** Forget only finished metadata. The caller must prove that no attempt still needs it. */
 export async function pruneOwnedWorktrees(
   canForget: (record: OwnedWorktree) => Promise<boolean>,
@@ -408,15 +454,7 @@ export async function pruneOwnedWorktrees(
   let removed = 0;
   for (const record of candidates) {
     // Probe retention policy before expensive observations. No deletion is authorized yet.
-    if (
-      !provisionStep(retained(record), {
-        type: "prune",
-        canForget: true,
-        pathAbsent: true,
-        branchAbsent: true,
-      }).ok
-    )
-      continue;
+    if (!prunable(record)) continue;
     await serialized(record.ownerSessionId, record.taskId, async () => {
       const file = recordFile(record.ownerSessionId, record.taskId);
       let stat;
@@ -426,14 +464,7 @@ export async function pruneOwnedWorktrees(
         if (error.code === "ENOENT") return;
         throw error;
       }
-      if (
-        !stat.isFile() ||
-        stat.isSymbolicLink() ||
-        stat.uid !== process.getuid?.() ||
-        (stat.mode & 0o777) !== 0o600 ||
-        stat.size > 16384
-      )
-        throw new Error("Invalid worktree ownership record");
+      if (!privateRecord(stat)) throw new Error("Invalid worktree ownership record");
       const current = JSON.parse(await fs.readFile(file, "utf8"));
       if (JSON.stringify(current) !== JSON.stringify(record)) return;
       if (!(await canForget(record))) return;
@@ -451,23 +482,10 @@ export async function pruneOwnedWorktrees(
         );
         if (refs.split("\n").includes(`refs/heads/${record.branch}`)) return;
       }
-      if (
-        !provisionStep(retained(record), {
-          type: "prune",
-          canForget: true,
-          pathAbsent: true,
-          branchAbsent: true,
-        }).ok
-      )
-        return;
+      if (!prunable(record)) return;
       await fs.unlink(file);
       await fs.unlink(`${file}.lock`);
-      const directory = await fs.open(registry(), "r");
-      try {
-        await directory.sync();
-      } finally {
-        await directory.close();
-      }
+      await syncRegistry();
       removed++;
     });
   }
@@ -585,9 +603,7 @@ export async function releaseWorktree(owner: string, taskId: string, childId: st
   );
   for (const match of matches)
     await serialized(match.ownerSessionId, match.taskId, async () => {
-      const record = (await ownedWorktrees(match.ownerSessionId)).find(
-        (row) => row.taskId === match.taskId,
-      );
+      const record = await ownedWorktree(match.ownerSessionId, match.taskId);
       if (!record) throw new Error("Worktree attachment ownership disappeared during release");
       await save(transition(retained(record), { type: "release", identity }).record!);
     });
@@ -830,31 +846,13 @@ async function validateReusableWorktree(record: OwnedWorktree, cwd: string, sign
       signal,
     )
   ).trim();
-  const admin = (
-      await worktreeGit(["rev-parse", "--path-format=absolute", "--git-dir"], record.path, signal)
-    ).trim(),
-    realAdmin = await fs.realpath(admin),
-    stat = await fs.stat(realAdmin);
-  const adminFs = await fs.statfs(realAdmin),
-    checkoutStat = await fs.stat(record.path),
-    checkoutFs = await fs.statfs(record.path);
+  const observed = await observeWorktreeIdentity(record.path, signal);
   if (
     common !== record.commonDir ||
-    admin !== realAdmin ||
-    !sameWorktreePhysicalIdentity(record.physicalIdentity, {
-      dev: String(stat.dev),
-      ino: String(stat.ino),
-      birthtimeMs: String(stat.birthtimeMs),
-      fsType: String(adminFs.type),
-      gitDir: realAdmin,
-    }) ||
+    observed.gitDir !== observed.physical.gitDir ||
+    !sameWorktreePhysicalIdentity(record.physicalIdentity, observed.physical) ||
     (record.checkoutIdentity !== undefined &&
-      !sameWorktreeDirectoryIdentity(record.checkoutIdentity, {
-        dev: String(checkoutStat.dev),
-        ino: String(checkoutStat.ino),
-        birthtimeMs: String(checkoutStat.birthtimeMs),
-        fsType: String(checkoutFs.type),
-      }))
+      !sameWorktreeDirectoryIdentity(record.checkoutIdentity, observed.checkout))
   )
     throw new Error("Retained worktree physical identity changed");
   const trees = await listWorktrees(gitClient(), record.commonDir, signal);
@@ -883,9 +881,7 @@ export async function verifyOwnedIntegrationWorktree(
     expected.ownerSessionId !== owner
   )
     throw new Error("Retained Goal checkout is not owned by its coordinator");
-  const record = (await ownedWorktrees(owner)).find(
-    (candidate) => candidate.taskId === expected.taskId,
-  );
+  const record = await ownedWorktree(owner, expected.taskId);
   if (
     !record ||
     record.ownerSessionId !== owner ||
@@ -939,9 +935,7 @@ async function borrowWorktree(
   onEffect?: () => void,
 ) {
   await serialized(identity.ownerSessionId, identity.taskId, async () => {
-    const record = (await ownedWorktrees(identity.ownerSessionId)).find(
-      (row) => row.taskId === identity.taskId,
-    );
+    const record = await ownedWorktree(identity.ownerSessionId, identity.taskId);
     if (!record || !sameWorktreeTask(record, identity))
       throw new Error("Retained worktree ownership identity changed");
     const supervisors = supervisingAttachments(record, owner, supervision);
@@ -1160,7 +1154,7 @@ async function provisionUnlocked(
         continue;
       }
       await serialized(owner, child.taskId, async () => {
-        const record = (await ownedWorktrees(owner)).find((row) => row.taskId === child.taskId);
+        const record = await ownedWorktree(owner, child.taskId);
         if (record?.completion)
           throw new Error(
             "Completed worktree cannot be resumed. Retained completion must be reviewed by its " +
@@ -1438,31 +1432,9 @@ async function provisionUnlocked(
           )
         )
           throw new Error("Created worktree identity changed");
-        const admin = (
-          await worktreeGit(
-            ["rev-parse", "--path-format=absolute", "--git-dir"],
-            record.path,
-            signal,
-          )
-        ).trim();
-        const realAdmin = await fs.realpath(admin),
-          adminStat = await fs.stat(realAdmin);
-        const adminFs = await fs.statfs(realAdmin),
-          checkoutStat = await fs.stat(record.path),
-          checkoutFs = await fs.statfs(record.path);
-        record.physicalIdentity = {
-          dev: String(adminStat.dev),
-          ino: String(adminStat.ino),
-          birthtimeMs: String(adminStat.birthtimeMs),
-          fsType: String(adminFs.type),
-          gitDir: realAdmin,
-        };
-        record.checkoutIdentity = {
-          dev: String(checkoutStat.dev),
-          ino: String(checkoutStat.ino),
-          birthtimeMs: String(checkoutStat.birthtimeMs),
-          fsType: String(checkoutFs.type),
-        };
+        const observed = await observeWorktreeIdentity(record.path, signal);
+        record.physicalIdentity = observed.physical;
+        record.checkoutIdentity = observed.checkout;
         plan.machine = transition(plan.machine, {
           type: "added",
           valid: true,
@@ -1545,7 +1517,7 @@ async function provisionUnlocked(
   } catch (error) {
     for (const record of created)
       await serialized(owner, record.taskId, async () => {
-        const latest = (await ownedWorktrees(owner)).find((row) => row.taskId === record.taskId);
+        const latest = await ownedWorktree(owner, record.taskId);
         await save(
           transition(retained({ ...record, ...latest }), {
             type: "failed",

@@ -2,7 +2,8 @@ import { promises as fs } from "node:fs";
 import { createHash } from "node:crypto";
 import { isAbsolute, relative, sep, join } from "node:path";
 import {
-  ownedWorktrees,
+  observeWorktreeIdentity,
+  ownedWorktree,
   saveOwnedWorktree,
   serialized,
   worktreeGit,
@@ -206,7 +207,7 @@ export function ownedWorktreeCompletionHost(
   const record = async (task: string, subjectOwner = owner, allowManifestRoot = false) => {
     current();
     decide({ type: "admit-owner", subjectOwner, task, manifest: allowManifestRoot });
-    const value = (await ownedWorktrees(subjectOwner)).find((r) => r.taskId === task);
+    const value = await ownedWorktree(subjectOwner, task);
     decide({
       type: "admit-record",
       subjectOwner,
@@ -294,32 +295,14 @@ export function ownedWorktreeCompletionHost(
     const remainingPaths = new Set<string>();
     if (exists && !processActive) {
       const realPath = await fs.realpath(r.path);
-      const gitDir = (
-          await worktreeGit(["rev-parse", "--path-format=absolute", "--git-dir"], r.path, signal)
-        ).trim(),
-        realGitDir = await fs.realpath(gitDir),
-        stat = await fs.stat(realGitDir),
-        gitFs = await fs.statfs(realGitDir),
-        checkoutStat = await fs.lstat(r.path),
-        checkoutFs = await fs.statfs(r.path);
+      const observed = await observeWorktreeIdentity(r.path, signal, fs.lstat);
       const physicalChanged = decide({
         type: "physical",
         record: r,
         path: realPath,
-        gitDir,
-        physical: {
-          dev: String(stat.dev),
-          ino: String(stat.ino),
-          birthtimeMs: String(stat.birthtimeMs),
-          fsType: String(gitFs.type),
-          gitDir: realGitDir,
-        },
-        checkout: {
-          dev: String(checkoutStat.dev),
-          ino: String(checkoutStat.ino),
-          birthtimeMs: String(checkoutStat.birthtimeMs),
-          fsType: String(checkoutFs.type),
-        },
+        gitDir: observed.gitDir,
+        physical: observed.physical,
+        checkout: observed.checkout,
         common: (
           await worktreeGit(
             ["rev-parse", "--path-format=absolute", "--git-common-dir"],
