@@ -508,7 +508,7 @@ function waitingOnLock() {
       .filter(Boolean)
       .some((pid) => {
         try {
-          return readFileSync(`/proc/${pid}/cmdline`, "utf8").startsWith("flock\0--exclusive");
+          return readFileSync(`/proc/${pid}/cmdline`, "utf8").startsWith("flock\0--wait");
         } catch {
           return false;
         }

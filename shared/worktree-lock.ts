@@ -7,13 +7,14 @@ const BUSY = 75;
 
 /**
  * Take an exclusive flock on `path`. The kernel drops it when the returned release runs or this
- * process dies, so a crashed holder never leaves a stale lock. `wait` blocks until the lock is
- * free; otherwise a held lock returns undefined. The file is never unlinked while in use.
+ * process dies, so a crashed holder never leaves a stale lock. A lock still held after `waitMs`
+ * returns undefined. The file is never unlinked while in use.
  */
 export async function worktreeLock(
   path: string,
-  options: { wait?: boolean; signal?: AbortSignal } = {},
+  options: { waitMs?: number; signal?: AbortSignal } = {},
 ): Promise<(() => Promise<void>) | undefined> {
+  const deadline = Date.now() + (options.waitMs ?? 0);
   for (;;) {
     options.signal?.throwIfAborted();
     let handle;
@@ -26,7 +27,7 @@ export async function worktreeLock(
     } catch (error: any) {
       if (error.code !== "EISDIR") throw error;
       if (await legacyLockHeld(path)) {
-        if (!options.wait) return undefined;
+        if (Date.now() >= deadline) return undefined;
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       continue;
@@ -35,7 +36,7 @@ export async function worktreeLock(
       const opened = await handle.stat();
       if (!opened.isFile() || opened.uid !== process.getuid?.() || (opened.mode & 0o777) !== 0o600)
         throw new Error(`Unsafe worktree lock. Inspect ${path}`);
-      if (!(await flock(handle.fd, !!options.wait, options.signal))) {
+      if (!(await flock(handle.fd, deadline - Date.now(), options.signal))) {
         await handle.close();
         return undefined;
       }
@@ -51,9 +52,10 @@ export async function worktreeLock(
 }
 
 /** Lock the open file description `fd` that this process shares with the flock(1) child. */
-function flock(fd: number, wait: boolean, signal?: AbortSignal): Promise<boolean> {
+function flock(fd: number, waitMs: number, signal?: AbortSignal): Promise<boolean> {
   return new Promise((resolve, reject) => {
-    const child = spawn("flock", [wait ? "--exclusive" : "--nonblock", "-E", `${BUSY}`, "3"], {
+    const wait = waitMs > 0 ? ["--wait", `${waitMs / 1000}`] : ["--nonblock"];
+    const child = spawn("flock", [...wait, "-E", `${BUSY}`, "3"], {
       stdio: ["ignore", "ignore", "pipe", fd],
     });
     let errors = "";

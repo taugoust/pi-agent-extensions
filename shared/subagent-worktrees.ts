@@ -540,7 +540,9 @@ export async function withRepositoryAllocations<T>(
     for (const repository of [...new Set(repositories)].sort()) {
       const digest = createHash("sha256").update(repository).digest("hex");
       const lock = join(registry(), `allocation-${digest}.lock`);
-      releases.push((await worktreeLock(lock, { wait: true, signal }))!);
+      const release = await worktreeLock(lock, { waitMs: 60_000, signal });
+      if (!release) throw new Error(`Repository allocation is locked. Inspect ${lock}`);
+      releases.push(release);
     }
     return await action();
   } finally {

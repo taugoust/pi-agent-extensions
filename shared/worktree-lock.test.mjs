@@ -182,6 +182,17 @@ test("allocation waits for another process and can be cancelled while waiting", 
     assert.equal(called, true);
   });
 });
+test("a lock still held after the wait returns nothing", async () => {
+  await fixture(async (registry) => {
+    const lock = join(registry, "held.lock");
+    const holder = await holdInChild(lock);
+    try {
+      assert.equal(await worktreeLock(lock, { waitMs: 200 }), undefined);
+    } finally {
+      holder.kill("SIGKILL");
+    }
+  });
+});
 test("record mutation recovers a dead legacy holder", async () => {
   await fixture(async (registry) => {
     const lock = join(
@@ -263,7 +274,7 @@ test("a waiter whose lock file was unlinked locks the current file instead", asy
   await fixture(async (registry) => {
     const lock = join(registry, "pruned.lock");
     const first = await worktreeLock(lock);
-    const waiter = worktreeLock(lock, { wait: true });
+    const waiter = worktreeLock(lock, { waitMs: 5000 });
     await new Promise((resolve) => setTimeout(resolve, 100));
     await fs.unlink(lock);
     await first();
