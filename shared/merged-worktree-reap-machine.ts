@@ -1,4 +1,34 @@
 import { formatRemainingPaths } from "./worktree-completion-machine.ts";
+import type { OwnedWorktree } from "./subagent-worktrees.ts";
+
+/** The PR the root's completion recorded, as the reducer compares it. */
+export function recordedPrFact(record: OwnedWorktree) {
+  const completion = record.completion,
+    intent = completion?.mergedPr;
+  return intent
+    ? {
+        recordedPr: {
+          ownerSessionId: completion!.ownerSessionId,
+          taskId: completion!.taskId,
+          branch: intent.branch,
+          head: intent.head,
+          phase: completion!.phase,
+        },
+      }
+    : {};
+}
+
+/** Whether the branch tip is in the recorded PR head, when both are known. */
+export async function prAncestryFact(
+  record: OwnedWorktree,
+  oid: string | undefined,
+  isAncestor: (oid: string, head: string) => Promise<boolean>,
+) {
+  const head = record.completion?.mergedPr?.head;
+  return oid && head
+    ? { ancestorOid: oid, headOid: head, ancestor: await isAncestor(oid, head) }
+    : undefined;
+}
 
 export type Decision =
   | "start"

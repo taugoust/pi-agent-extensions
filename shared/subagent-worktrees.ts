@@ -1027,6 +1027,35 @@ export async function provisionWorktrees(
     throw error;
   }
 }
+/** The checkout containing the child's cwd. */
+async function sourceRepository(child: Child, signal?: AbortSignal) {
+  const sourceCwd = await fs.realpath(child.spec.cwd!);
+  try {
+    return { sourceCwd, repo: await currentWorktreePath(gitClient(), sourceCwd, signal) };
+  } catch (error) {
+    throw new Error(
+      `Automatic worktree requires a Git repository cwd. Discover/select its repository first, ` +
+        `or set worktree:false for intentional non-Git work. ${String(error)}`,
+    );
+  }
+}
+/**
+ * The allocation locks a new worktree for the child needs. Ref names are repository-local, while
+ * target paths are shared by repository basename under the physical configured root.
+ */
+async function allocationScope(
+  child: Child,
+  settings: { effectiveRoot: string },
+  signal?: AbortSignal,
+) {
+  const { repo } = await sourceRepository(child, signal);
+  const commonDir = (
+    await worktreeGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo, signal)
+  ).trim();
+  const mainPath = (await listWorktrees(gitClient(), repo, signal))[0]?.path ?? repo;
+  const namespace = await canonicalFuturePath(resolve(settings.effectiveRoot, basename(mainPath)));
+  return [commonDir, `target-namespace:${namespace}`];
+}
 async function provision(
   children: Child[],
   owner: string,
@@ -1058,50 +1087,13 @@ async function provision(
   if (settings.kind === "invalid") throw new Error("Worktree settings are invalid");
   for (const child of requested) {
     worktreeOption(child.spec.worktree);
-    const sourceCwd = await fs.realpath(child.spec.cwd!);
-    let repo: string;
-    try {
-      repo = await currentWorktreePath(gitClient(), sourceCwd, signal);
-    } catch (error) {
-      throw new Error(
-        `Automatic worktree requires a Git repository cwd. Discover/select its repository first, ` +
-          `or set worktree:false for intentional non-Git work. ${String(error)}`,
-      );
-    }
-    const commonDir = (
-      await worktreeGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo, signal)
-    ).trim();
-    const records = await listWorktrees(gitClient(), repo, signal);
-    const mainPath = records[0]?.path ?? repo;
-    const namespace = await canonicalFuturePath(
-      resolve(settings.effectiveRoot, basename(mainPath)),
-    );
-    // Ref names are repository-local; target paths are shared by repo basename under the physical
-    // configured root.
-    allocationKeys.push(commonDir, `target-namespace:${namespace}`);
+    allocationKeys.push(...(await allocationScope(child, settings, signal)));
   }
   const reserved = new Set(allocationKeys);
   return withRepositoryAllocations(allocationKeys, signal, async () => {
     for (const child of requested) {
-      const sourceCwd = await fs.realpath(child.spec.cwd!);
-      let repo: string;
-      try {
-        repo = await currentWorktreePath(gitClient(), sourceCwd, signal);
-      } catch (error) {
-        throw new Error(
-          `Automatic worktree requires a Git repository cwd. Discover/select its repository ` +
-            `first, or set worktree:false for intentional non-Git work. ${String(error)}`,
-        );
-      }
-      const commonDir = (
-        await worktreeGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo, signal)
-      ).trim();
-      const records = await listWorktrees(gitClient(), repo, signal);
-      const mainPath = records[0]?.path ?? repo;
-      const namespace = await canonicalFuturePath(
-        resolve(settings.effectiveRoot, basename(mainPath)),
-      );
-      if (!reserved.has(commonDir) || !reserved.has(`target-namespace:${namespace}`))
+      const scope = await allocationScope(child, settings, signal);
+      if (!scope.every((key) => reserved.has(key)))
         throw new Error(
           "Repository or worktree target namespace changed during allocation. Retry after owner " +
             "review",
@@ -1216,16 +1208,7 @@ async function provisionUnlocked(
   const reservedPaths = new Set<string>();
   for (const child of requested) {
     const option = worktreeOption(child.spec.worktree)!;
-    const sourceCwd = await fs.realpath(child.spec.cwd!);
-    let repo: string;
-    try {
-      repo = await currentWorktreePath(gitClient(), sourceCwd, signal);
-    } catch (error) {
-      throw new Error(
-        `Automatic worktree requires a Git repository cwd. Discover/select its repository first, ` +
-          `or set worktree:false for intentional non-Git work. ${String(error)}`,
-      );
-    }
+    const { sourceCwd, repo } = await sourceRepository(child, signal);
     if (option === true) {
       const matches = (await ownedWorktrees()).filter((row) => row.path === repo);
       if (matches.length > 1)
