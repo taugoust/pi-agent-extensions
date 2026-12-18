@@ -40,7 +40,8 @@ shared_sources=(
 )
 background_sources=(
   index.ts manager.ts cleanup-owner.ts cleanup-owner.test.ts publication.ts publication.test.ts
-  systemd.ts systemd.test.mjs manager-publication-race.test.ts dead-session-cleanup.test.ts
+  systemd.ts systemd.test.mjs systemd-unpublished-reap.test.mjs
+  manager-publication-race.test.ts dead-session-cleanup.test.ts
   retention.ts
   retention-races.test.mjs platform.test.ts legacy-overlap.test.mjs store.ts tmux.ts
   owned-lock-machine.ts owned-lock-machine.test.mjs
@@ -120,7 +121,8 @@ background_tests=(
   execution-start.mjs execution-start.test.mjs
   verification-launch-machine.mjs verification-launch-machine.test.mjs
   execution-adoption.mjs execution-adoption.test.mjs
-  systemd.test.mjs streams.test.mjs retention-races.test.mjs legacy-overlap.test.mjs
+  systemd.test.mjs systemd-unpublished-reap.test.mjs
+  streams.test.mjs retention-races.test.mjs legacy-overlap.test.mjs
   runner.mjs watch-runner.mjs
   watch.test.mjs watch-job.test.mjs external-pane-reap.test.mjs
   completion.test.mjs failed-start.test.mjs
@@ -187,6 +189,11 @@ env -i PATH="$PATH" HOME="$workdir/home" TMPDIR="$workdir/tmp" \
   XDG_DATA_HOME="$workdir/reap-data" XDG_STATE_HOME="$workdir/reap-state" \
   FAKE_TMUX_MODE=default FAKE_TMUX_CALL_LOG="$workdir/reap-calls.log" \
   node "$outdir/background-job/external-pane-reap.test.mjs"
+env -i PATH="$PATH" HOME="$workdir/home" TMPDIR="$workdir/tmp" TEST_TMUX="$TEST_TMUX" \
+  PI_CODING_AGENT_DIR="$workdir/reap-agent" \
+  PI_BACKGROUND_JOB_STORE_ROOT="$workdir/reap-agent/state/background-jobs-v1" \
+  XDG_DATA_HOME="$workdir/reap-data" XDG_STATE_HOME="$workdir/reap-state" \
+  node "$outdir/background-job/systemd-unpublished-reap.test.mjs"
 
 earendil="$outdir/node_modules/@earendil-works/pi-coding-agent"
 mkdir -p "$earendil"

@@ -39,6 +39,8 @@ export interface JobProcessBackend {
   /** Ask the runner to kill its command, leaving escalation to the caller. */
   requestKill?(id: string, launch: JobLaunch): Promise<void>;
   reap?(id: string, launch: JobLaunch): Promise<void>;
+  /** Close an owned viewer created before launch.json was published. */
+  reapUnpublished?(id: string): Promise<void>;
   attachCommand(launch?: JobLaunch): string;
 }
 

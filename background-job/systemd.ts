@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import type { JobPlacement } from "../shared/background-job.ts";
 import type { JobStore } from "./store.ts";
@@ -257,6 +257,145 @@ export class SystemdBackend implements JobProcessBackend {
         ["-S", launch.viewerSocketPath ?? this.store.socketPath, "kill-pane", "-t", launch.paneId],
         { timeout: 5000 },
       );
+    }
+  }
+
+  async reapUnpublished(id: string): Promise<void> {
+    const intentPath = `${this.store.jobDir(id)}/launch-intent.json`;
+    let intent;
+    try {
+      intent = JSON.parse(await readFile(intentPath, "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    const marker = `PASEO_BACKGROUND_JOB_LAUNCH=${Buffer.from(intentPath).toString("base64url")}.`;
+    if (
+      !intent ||
+      intent.schemaVersion !== 1 ||
+      intent.jobId !== id ||
+      typeof intent.nonce !== "string" ||
+      !/^[a-f0-9]{64}$/.test(intent.nonce) ||
+      typeof intent.command !== "string" ||
+      !intent.command.startsWith(`${marker}${intent.nonce} sh -c `) ||
+      typeof intent.socketPath !== "string" ||
+      !intent.socketPath.startsWith("/") ||
+      intent.socketPath.includes("\0") ||
+      typeof intent.serverEpoch !== "string" ||
+      !/^[1-9][0-9]*:[0-9]+$/.test(intent.serverEpoch)
+    )
+      throw new Error("Cannot verify unpublished viewer launch evidence");
+    let socket: string;
+    try {
+      socket = await realpath(intent.socketPath);
+      const info = await lstat(socket);
+      if (socket !== intent.socketPath || !info.isSocket() || info.uid !== process.getuid?.())
+        throw new Error("Cannot verify unpublished viewer socket");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    const [pid, birth] = intent.serverEpoch.split(":");
+    const serverPid = Number(pid);
+    if (!Number.isSafeInteger(serverPid)) throw new Error("Invalid viewer server identity");
+    const sameServer = async () => {
+      if ((await processStartToken(serverPid)) !== `linux-proc:${birth}`)
+        throw new Error("Unpublished viewer server identity changed");
+    };
+    const tmux = async (args: string[]) => {
+      const result = await this.run(this.tmuxPath, ["-S", socket, ...args], { timeout: 5000 });
+      if (result.code !== 0) throw new Error("Cannot verify unpublished viewer pane");
+      return result.stdout;
+    };
+    // Expand unsafe format delimiters as characters, not format syntax. In particular a job
+    // path containing #{...} or #(shell) must remain literal in both comparisons.
+    const literal = (value: string) =>
+      value.replace(/[#},]/g, (char) => `#{a:${char.charCodeAt(0)}}`);
+    const eq = (name: string, value: string) => `#{==:#{${name}},${literal(value)}}`;
+    const listing = await this.run(
+      this.tmuxPath,
+      [
+        "-S",
+        socket,
+        "list-panes",
+        "-a",
+        "-F",
+        "#{pid}|#{pane_id}|#{window_id}|#{pane_pid}|#{pane_start_command}",
+      ],
+      { timeout: 5000 },
+    );
+    if (listing.code !== 0) {
+      // kill-server can leave its socket briefly. Require both a dead original server and
+      // an exact no-server response. Permission errors or a replacement never prove absence.
+      const absent = [
+        `no server running on ${socket}`,
+        `error connecting to ${socket} (No such file or directory)`,
+      ];
+      if (!listing.stdout && absent.includes(listing.stderr.trim())) {
+        try {
+          await processStartToken(serverPid);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+          throw error;
+        }
+      }
+      throw new Error("Cannot verify unpublished viewer server absence");
+    }
+    await sameServer();
+    const panes = listing.stdout
+      .trimEnd()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const fields = line.split("|");
+        const [server, pane, window, panePid, ...commandFields] = fields;
+        const rendered = commandFields.join("|");
+        if (
+          fields.length < 5 ||
+          server !== pid ||
+          !/^%[0-9]+$/.test(pane) ||
+          !/^@[0-9]+$/.test(window) ||
+          !/^(?:[1-9][0-9]*)?$/.test(panePid)
+        )
+          throw new Error("Cannot verify unpublished viewer pane identity");
+        // tmux quotes the single command argument. Decode its vis escapes before comparing
+        // with the raw intent. Preserve that exact rendered value for the atomic guard.
+        let command;
+        if (rendered.startsWith(`"${marker}${intent.nonce} sh -c `))
+          command = JSON.parse(
+            rendered.replace(/\\(\\|[$`]|a|v|[0-7]{1,3})/g, (escape, code) => {
+              if (code === "\\") return escape;
+              if (code === "$" || code === "`") return code;
+              const value = code === "a" ? 7 : code === "v" ? 11 : parseInt(code, 8);
+              return `\\u${value.toString(16).padStart(4, "0")}`;
+            }),
+          );
+        return { pane, window, panePid, rendered, command };
+      });
+    for (const { pane, window, panePid, rendered, command } of panes) {
+      if (command !== intent.command) continue;
+      const commandMatches = eq("pane_start_command", rendered);
+      await sameServer();
+      const guard = [
+        eq("pid", pid),
+        eq("pane_id", pane),
+        eq("window_id", window),
+        eq("pane_pid", panePid),
+        commandMatches,
+      ].reduce((left, right) => `#{&&:${left},${right}}`);
+      // The command is checked again inside the server. A respawn between listing and reap
+      // must not turn ownership of the old follower into permission to kill replacement work.
+      const result = await tmux([
+        "if-shell",
+        "-F",
+        "-t",
+        pane,
+        guard,
+        `kill-pane -t ${pane}`,
+        "display-message -p pi-job-identity-mismatch",
+      ]);
+      if (result.includes("pi-job-identity-mismatch"))
+        throw new Error("Unpublished viewer pane identity changed");
     }
   }
 
