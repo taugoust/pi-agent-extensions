@@ -158,6 +158,8 @@ import {
 } from "./launch-record.ts";
 import { JobStore } from "../background-job/store.ts";
 import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
+import { createGoalBackend } from "../workflows/goal-backend.ts";
+import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
 import {
   managedGoalBinding,
   validateManagedGoalAssignment,
@@ -2586,40 +2588,51 @@ export class TuiNativeManager {
       if (!assignment) continue;
       if (!["complete", "cleared"].includes(child.assignedGoalStatus ?? "")) return true;
       if (typeof assignment.entryId !== "string" || !assignment.entryId) return true;
-      let store: ReturnType<typeof delegatedGoalStore>;
-      try {
-        store = delegatedGoalStore(group.owner);
-        privateDirectory(dirname(store.path));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        return true;
-      }
-      let registry: any;
-      try {
-        registry = readPrivateJson(store.path, MAX_DELEGATED_GOALS_BYTES);
-        if (registry.sessionId !== group.owner) return true;
-        validateDelegatedGoals(registry.registry);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
-      }
-      let intents: any[] = [];
-      try {
-        const savedIntent = readPrivateJson(store.intentPath, MAX_DELEGATED_GOALS_BYTES) as any;
-        intents = savedIntent.intents ?? (savedIntent.intent ? [savedIntent.intent] : []);
-        if (
-          savedIntent.sessionId !== group.owner ||
-          !Array.isArray(intents) ||
-          intents.some(
-            (pending: any) =>
-              typeof pending?.requestId !== "string" ||
-              typeof pending.action !== "string" ||
-              typeof pending.entryId !== "string" ||
-              !Number.isSafeInteger(pending.expectedEntryRevision),
-          )
-        )
+      let registry: any,
+        intents: any[] = [];
+      if (goalBackendSettings().backend === "taskwarrior") {
+        try {
+          const backend = createGoalBackend(group.owner);
+          registry = { sessionId: group.owner, registry: backend.load() };
+          validateDelegatedGoals(registry.registry);
+          intents = backend.loadIntent();
+        } catch {
           return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
+        }
+      } else {
+        let store: ReturnType<typeof delegatedGoalStore>;
+        try {
+          store = delegatedGoalStore(group.owner);
+          privateDirectory(dirname(store.path));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          return true;
+        }
+        try {
+          registry = readPrivateJson(store.path, MAX_DELEGATED_GOALS_BYTES);
+          if (registry.sessionId !== group.owner) return true;
+          validateDelegatedGoals(registry.registry);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
+        }
+        try {
+          const savedIntent = readPrivateJson(store.intentPath, MAX_DELEGATED_GOALS_BYTES) as any;
+          intents = savedIntent.intents ?? (savedIntent.intent ? [savedIntent.intent] : []);
+          if (
+            savedIntent.sessionId !== group.owner ||
+            !Array.isArray(intents) ||
+            intents.some(
+              (pending: any) =>
+                typeof pending?.requestId !== "string" ||
+                typeof pending.action !== "string" ||
+                typeof pending.entryId !== "string" ||
+                !Number.isSafeInteger(pending.expectedEntryRevision),
+            )
+          )
+            return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
+        }
       }
       if (intents.some((pending) => pending.entryId === assignment.entryId)) return true;
       const entry = registry?.registry.entries.find(
@@ -3707,6 +3720,23 @@ export class TuiNativeManager {
       workerEpoch: null,
     };
     try {
+      if (goalBackendSettings().backend === "taskwarrior") {
+        const backend = createGoalBackend(group.owner);
+        const saved = backend.load();
+        validateDelegatedGoals(saved);
+        if (checkPendingIntent && backend.loadIntent().some((intent) => intent.entryId === entryId))
+          return { kind: "pending", expected };
+        return {
+          kind: "registry",
+          expected,
+          sessionId: group.owner,
+          entries: saved.entries.map((entry) => ({
+            id: entry.id,
+            status: entry.status,
+            child: entry.child,
+          })),
+        };
+      }
       const store = delegatedGoalStore(group.owner);
       const saved = readPrivateJson(store.path, MAX_DELEGATED_GOALS_BYTES) as any;
       if (saved.sessionId !== group.owner)
