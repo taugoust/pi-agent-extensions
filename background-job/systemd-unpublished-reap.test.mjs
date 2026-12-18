@@ -1,0 +1,241 @@
+import assert from "node:assert/strict";
+import { execFile, fork } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { BackgroundJobManager } from "./manager.js";
+import { JobStore } from "./store.js";
+import { SystemdBackend } from "./systemd.js";
+
+const exec = promisify(execFile);
+const tmux = process.env.TEST_TMUX;
+assert.ok(tmux);
+assert.equal(process.env.TMUX, undefined);
+assert.equal(process.env.TMUX_PANE, undefined);
+const success = { stdout: "", stderr: "", code: 0 };
+async function run(file, args) {
+  // Only service control is simulated. Viewer creation, ownership checks and deletion use tmux.
+  if (file === "systemd-run" || file === "systemctl") return success;
+  try {
+    return { ...(await exec(file, args, { timeout: 5000 })), code: 0 };
+  } catch (error) {
+    return { stdout: error.stdout ?? "", stderr: error.stderr ?? "", code: error.code ?? 1 };
+  }
+}
+const makeStore = (root) => new JobStore(join(root, "state-#,}"), join(root, "runtime"));
+const makeBackend = (store, runner = run) =>
+  new SystemdBackend(store, tmux, process.execPath, "/unused-runner.mjs", runner);
+
+if (process.argv[2] === "starter") {
+  process.on("message", () => {});
+  const root = process.argv[3];
+  const store = makeStore(root);
+  await store.initialize();
+  const backend = makeBackend(store);
+  const launch = backend.launch.bind(backend);
+  backend.launch = async (...args) => {
+    const viewer = await launch(...args);
+    process.send({ id: args[0], launch: viewer });
+    // Stop at the same boundary as startSpawn. The viewer exists but launch.json does not.
+    return await new Promise(() => {});
+  };
+  await new BackgroundJobManager(store, backend).start({
+    command: "true",
+    cwd: root,
+    infrastructure: true,
+  });
+} else {
+  async function fixture(t) {
+    const root = await mkdtemp(join(tmpdir(), "pi-viewer-"));
+    const store = makeStore(root);
+    const call = async (...args) =>
+      (await exec(tmux, ["-S", store.socketPath, ...args], { timeout: 5000 })).stdout.trim();
+    let child;
+    t.after(async () => {
+      if (child?.exitCode === null && child.signalCode === null) {
+        const exited = once(child, "exit");
+        child.kill("SIGKILL");
+        await exited;
+      }
+      await call("kill-server").catch(() => {});
+      await rm(root, { recursive: true, force: true });
+    });
+    const bin = join(root, "bin");
+    await mkdir(bin);
+    await writeFile(
+      join(bin, "systemctl"),
+      `#!${process.execPath}\nprocess.stdout.write("active\\n");\n`,
+      { mode: 0o700 },
+    );
+    child = fork(fileURLToPath(import.meta.url), ["starter", root], {
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    });
+    const message = await new Promise((resolve, reject) => {
+      child.once("message", resolve);
+      child.once("error", reject);
+      child.once("exit", () => reject(new Error("Starter exited before viewer creation")));
+    });
+    const exited = once(child, "exit");
+    child.kill("SIGKILL");
+    await exited;
+    const { id, launch } = message;
+    assert.equal(await store.readLaunch(id), undefined);
+    assert.equal(await call("display-message", "-p", "-t", launch.paneId, "#{pane_dead}"), "0");
+    await store.publishResult(id, {
+      schemaVersion: 1,
+      status: "lost",
+      exitCode: null,
+      finishedAt: new Date().toISOString(),
+    });
+    const intentPath = join(store.jobDir(id), "launch-intent.json");
+    const intent = JSON.parse(await readFile(intentPath, "utf8"));
+    const backend = makeBackend(store);
+    const manager = new BackgroundJobManager(store, backend);
+    const panes = async () => (await call("list-panes", "-a", "-F", "#{pane_id}")).split("\n");
+    const unrelated = async () =>
+      await call("new-window", "-d", "-P", "-F", "#{pane_id}", "sh", "-c", "sleep 120");
+    return { root, store, manager, id, launch, intentPath, intent, call, panes, unrelated };
+  }
+
+  test("reap closes a live viewer after its starter crashes before publication", async (t) => {
+    const f = await fixture(t);
+    const other = await f.unrelated();
+    await f.manager.reap(f.id);
+    assert.deepEqual(await f.panes(), [other]);
+    assert.equal(await f.store.exists(f.store.jobDir(f.id)), false);
+  });
+
+  test("reap closes the unpublished viewer after its follower has died", async (t) => {
+    const f = await fixture(t);
+    const other = await f.unrelated();
+    await f.call("set-hook", "-g", "pane-died", "wait-for -S viewer-died");
+    const pid = Number(await f.call("display-message", "-p", "-t", f.launch.paneId, "#{pane_pid}"));
+    process.kill(pid, "SIGKILL");
+    await f.call("wait-for", "viewer-died");
+    assert.equal(await f.call("display-message", "-p", "-t", f.launch.paneId, "#{pane_dead}"), "1");
+    await f.manager.reap(f.id);
+    assert.deepEqual(await f.panes(), [other]);
+  });
+
+  test("command ownership comparisons preserve hostile tmux format literals", async (t) => {
+    const f = await fixture(t);
+    const other = await f.unrelated();
+    const injected = join(f.root, "format-executed");
+    f.intent.command += ` # #{pid},} #(touch ${injected}) | #{?pane_dead,yes,no}`;
+    f.intent.command += ' "$literal" "`literal`" \\ $ \t \u0007 \u001b\n# second line';
+    await writeFile(f.intentPath, JSON.stringify(f.intent));
+    await f.call("respawn-pane", "-k", "-t", f.launch.paneId, f.intent.command);
+    await f.manager.reap(f.id);
+    assert.deepEqual(await f.panes(), [other]);
+    assert.equal(await f.store.exists(injected), false);
+  });
+
+  for (const [field, value] of [
+    ["schemaVersion", 2],
+    ["jobId", "job-000000000000000000000000"],
+    ["nonce", "b".repeat(64)],
+    ["command", "sleep 120"],
+    ["socketPath", "relative.sock"],
+    ["serverEpoch", null],
+  ]) {
+    test(`uncertain ${field} evidence refuses reap before record removal`, async (t) => {
+      const f = await fixture(t);
+      const changed = field === "serverEpoch" ? `${f.intent.serverEpoch.split(":")[0]}:0` : value;
+      await writeFile(f.intentPath, JSON.stringify({ ...f.intent, [field]: changed }));
+      await assert.rejects(f.manager.reap(f.id));
+      assert.deepEqual(await f.panes(), [f.launch.paneId]);
+      assert.equal(await f.store.exists(f.store.jobDir(f.id)), true);
+    });
+  }
+
+  test("same nonce with a different exact command does not own replacement work", async (t) => {
+    const f = await fixture(t);
+    await f.call("respawn-pane", "-k", "-t", f.launch.paneId, `${f.intent.command} # replaced`);
+    await f.manager.reap(f.id);
+    assert.deepEqual(await f.panes(), [f.launch.paneId]);
+  });
+
+  test("atomic reap refuses a pane respawned after ownership observation", async (t) => {
+    const f = await fixture(t);
+    let replaced = false;
+    const backend = makeBackend(f.store, async (file, args) => {
+      if (args.includes("if-shell")) {
+        replaced = true;
+        await f.call("respawn-pane", "-k", "-t", f.launch.paneId, "sleep 120");
+      }
+      return await run(file, args);
+    });
+    await assert.rejects(new BackgroundJobManager(f.store, backend).reap(f.id));
+    assert.equal(replaced, true);
+    assert.deepEqual(await f.panes(), [f.launch.paneId]);
+    assert.equal(await f.store.exists(f.store.jobDir(f.id)), true);
+  });
+
+  test("a replacement server at the saved socket is not owned", async (t) => {
+    const f = await fixture(t);
+    await f.call("kill-server");
+    const replacement = await f.call(
+      "-f",
+      "/dev/null",
+      "new-session",
+      "-d",
+      "-P",
+      "-F",
+      "#{pane_id}",
+      "sleep 120",
+    );
+    await assert.rejects(f.manager.reap(f.id));
+    assert.deepEqual(await f.panes(), [replacement]);
+    assert.equal(await f.store.exists(f.store.jobDir(f.id)), true);
+  });
+
+  for (const diagnostic of ["absent", "uncertain"]) {
+    test(`${diagnostic} socket response with a live server refuses record removal`, async (t) => {
+      const f = await fixture(t);
+      const backend = makeBackend(f.store, async (file, args) => {
+        if (args.includes("list-panes"))
+          return {
+            stdout: "",
+            stderr:
+              diagnostic === "absent"
+                ? `no server running on ${f.store.socketPath}`
+                : "permission denied",
+            code: 1,
+          };
+        return await run(file, args);
+      });
+      await assert.rejects(new BackgroundJobManager(f.store, backend).reap(f.id));
+      assert.deepEqual(await f.panes(), [f.launch.paneId]);
+      assert.equal(await f.store.exists(f.store.jobDir(f.id)), true);
+    });
+  }
+
+  for (const missing of ["intent", "socket", "viewer"]) {
+    test(`missing unpublished ${missing} is a safe no-op`, async (t) => {
+      const f = await fixture(t);
+      if (missing === "intent") await rm(f.intentPath);
+      if (missing === "socket") await f.call("kill-server");
+      if (missing === "viewer") {
+        await f.unrelated();
+        await f.call("kill-pane", "-t", f.launch.paneId);
+      }
+      await f.manager.reap(f.id);
+      assert.equal(await f.store.exists(f.store.jobDir(f.id)), false);
+      if (missing === "intent") assert.deepEqual(await f.panes(), [f.launch.paneId]);
+    });
+  }
+
+  test("recorded launch reap does not inspect unpublished launch evidence", async (t) => {
+    const f = await fixture(t);
+    const other = await f.unrelated();
+    await f.store.writeLaunch(f.id, f.launch);
+    await writeFile(f.intentPath, "invalid JSON");
+    await f.manager.reap(f.id);
+    assert.deepEqual(await f.panes(), [other]);
+  });
+}

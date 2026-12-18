@@ -2476,16 +2476,22 @@ export class BackgroundJobManager {
     }
   }
 
-  /** A native job's pane is closed through launch.json, or by its tag before that landed. */
+  /** Close a native viewer through launch.json or its backend's unpublished launch evidence. */
   private async closeJobPane(record: JobRecord): Promise<void> {
     const id = record.metadata.id;
     const decision = completionStep(
       { kind: "manager", phase: "closing" },
-      { type: "close-pane", record, canReap: !!this.backend.reap },
+      {
+        type: "close-pane",
+        record,
+        canReap: !!this.backend.reap,
+        canReapUnpublished: !!this.backend.reapUnpublished,
+      },
     );
     if (!decision.accepted) throw new Error("Backend does not support explicit pane reap");
     for (const effect of decision.effects) {
       if (effect === "reap-launch") await this.backend.reap!(id, record.launch!);
+      if (effect === "reap-unpublished") await this.backend.reapUnpublished!(id);
     }
   }
 

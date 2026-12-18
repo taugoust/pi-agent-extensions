@@ -88,6 +88,44 @@ export function analyze({ nodes, edges, initial }) {
   };
 }
 
+// Check all action-matching branches, not the insertion-order-dependent BFS parent tree.
+// Seed traces are part of the witness length and must match in full.
+export function frozenWitness(graph, targets, trace) {
+  const { nodes, edges, initial } = graph;
+  const forward = new Map([...nodes.keys()].map((id) => [id, []]));
+  for (const [from, to] of edges) forward.get(from).push(to);
+  const distance = new Map();
+  const queue = [];
+  const seeds = initial.map((id) => [id, nodes.get(id).seedTrace ?? [nodes.get(id).last]]);
+  for (const [id, seed] of seeds) {
+    distance.set(id, seed.length);
+    queue.push(id);
+  }
+  for (let i = 0; i < queue.length; i++) {
+    const from = queue[i];
+    const length = distance.get(from) + 1;
+    for (const to of forward.get(from)) {
+      if (length < (distance.get(to) ?? Infinity)) {
+        distance.set(to, length);
+        queue.push(to);
+      }
+    }
+  }
+  let shortest = Infinity;
+  for (const id of targets) shortest = Math.min(shortest, distance.get(id) ?? Infinity);
+  let matching = new Set();
+  for (let length = 1; length <= trace.length; length++) {
+    const next = new Set();
+    for (const from of matching)
+      for (const to of forward.get(from))
+        if (nodes.get(to).last === trace[length - 1]) next.add(to);
+    for (const [id, seed] of seeds)
+      if (seed.length === length && seed.every((action, i) => action === trace[i])) next.add(id);
+    matching = next;
+  }
+  return { shortest, reproducible: [...matching].some((id) => targets.has(id)) };
+}
+
 // Keep the entire raw state, whether emitted as a record or by legacy ToString(m).
 // Skip quoted tokens when locating the field; brackets inside strings are not delimiters.
 function rawView(label) {

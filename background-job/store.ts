@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import { worktreeLock } from "../shared/worktree-lock.ts";
 import { step as completionStep } from "./completion-removal-machine.mjs";
 import {
   initialState as initialReaderGate,
@@ -6,12 +7,7 @@ import {
   type State as ReaderGateState,
   type Event as ReaderGateEvent,
 } from "./reader-gate-machine.ts";
-import {
-  step as lockStep,
-  ownerIsDead,
-  type State as LockState,
-  type OwnerProof,
-} from "./owned-lock-machine.ts";
+import { ownerIsDead, type OwnerProof } from "./owned-lock-machine.ts";
 import { sweepWatchedOutput } from "./watch-output.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { processStartToken } from "./tmux.ts";
@@ -50,15 +46,15 @@ const CANDIDATE_SWEEP_INTERVAL_MS = 60_000;
 // Waiters give up after LOCK_WAIT_MS; anything this old has no live waiter.
 const CANDIDATE_STALE_MS = 10 * 60_000;
 const LOCK_CANDIDATE_PATTERN = /^\.[A-Za-z0-9._-]*lock[A-Za-z0-9._-]*-candidate-([a-f0-9]{32})$/;
-const LOCK_OWNER_PATTERN = /^owner-[a-f0-9]{32}$/;
 const LOCK_RETIRED_PATTERN =
   /^\.(?:lock|retention-lock|runtime-lock|job-lock|session-lock|pane-lock)-retired-[a-f0-9]{32}$/;
+const LOCK_OWNER_PATTERN = /^owner-[a-f0-9]{32}$/;
 
 function isLockContention(error: unknown): boolean {
   const failure = error as NodeJS.ErrnoException;
   const staleErrno = osConstants.errno.ESTALE;
   return (
-    ["EEXIST", "ENOTEMPTY", "ENOENT", "ESTALE"].includes(failure.code ?? "") ||
+    ["EEXIST", "ENOTEMPTY", "ENOENT", "ENOTDIR", "ESTALE"].includes(failure.code ?? "") ||
     (typeof staleErrno === "number" &&
       (failure.errno === -staleErrno || failure.errno === staleErrno))
   );
@@ -1256,75 +1252,32 @@ export class JobStore {
           : `${lockName}-retired-`;
     await this.sweepRetiredLockOwners(retiredPrefix, parent);
     await this.sweepAbandonedCandidates(parent);
-    const owner = await this.createLockOwner();
-    const ownerName = `owner-${owner.token}`;
-    const ownerPath = join(lock, ownerName);
-    const candidate = join(parent, `${lockName}-candidate-${owner.token}`);
-    const deadline = Date.now() + LOCK_WAIT_MS;
-    let lockState: LockState = "free";
-    let acquired = false;
+    const release = await worktreeLock(lock, {
+      waitMs: LOCK_WAIT_MS,
+      legacyLockHeld: (path) => this.legacyLockHeld(path, retiredPrefix),
+    });
+    if (!release) {
+      if (label === "state") throw await this.lockTimeoutError(lock);
+      throw new Error(
+        `Timed out acquiring the background-job ${label} lock at ${lock}.\n` +
+          `Blocking owner ${await this.retentionOwnerDetails(lock)}`,
+      );
+    }
     try {
-      await mkdir(candidate, { mode: 0o700 });
-      await writeFile(join(candidate, ownerName), `${JSON.stringify(owner)}\n`, {
-        mode: 0o600,
-        flag: "wx",
-      });
-      lockState = lockStep(lockState, { type: "prepare" }).state;
-      while (!acquired) {
-        try {
-          acquired = await this.publishLockCandidate(lock, candidate);
-          lockState = lockStep(lockState, {
-            type: "publish",
-            published: acquired,
-            exactOwner: !acquired && (await this.hasLockOwner(ownerPath, owner)),
-          }).state;
-          acquired = lockState === "held";
-        } catch (error) {
-          if (!isLockContention(error)) throw error;
-        }
-        if (acquired) continue;
-        await this.releaseDeadLockOwner(lock, retiredPrefix);
-        if (Date.now() >= deadline) {
-          const details =
-            label === "state"
-              ? (await this.lockTimeoutError(lock)).message
-              : `Timed out acquiring the background-job ${label} lock at ${lock}.\n` +
-                `Blocking owner ${await this.retentionOwnerDetails(lock)}`;
-          throw new Error(details);
-        }
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
-      const assertOwned = async () => {
-        if (
-          !lockStep(lockState, {
-            type: "assert",
-            exactOwner: await this.hasLockOwner(ownerPath, owner),
-          }).accepted
-        )
-          throw new Error(`Background-job ${label} lock ownership lost`);
-      };
-      await assertOwned();
+      await release.assertOwned();
       try {
-        const result = await operation(assertOwned);
-        await assertOwned();
+        const result = await operation(release.assertOwned);
+        await release.assertOwned();
         return result;
       } catch (error) {
-        await assertOwned();
+        await release.assertOwned();
         throw error;
       }
     } finally {
       try {
-        if (acquired) {
-          if (
-            !(await this.hasLockOwner(ownerPath, owner)) ||
-            !(await this.retireLockOwner(lock, ownerName, retiredPrefix))
-          )
-            throw new Error(`Background-job ${label} lock ownership lost`);
-          lockState = lockStep(lockState, { type: "retire", renamed: true }).state;
-        }
+        await release.assertOwned();
       } finally {
-        await rm(candidate, { recursive: true, force: true });
-        lockState = lockStep(lockState, { type: "release" }).state;
+        await release();
       }
     }
   }
@@ -1399,48 +1352,28 @@ export class JobStore {
     );
   }
 
-  private async publishLockCandidate(lock: string, candidate: string): Promise<boolean> {
-    let before;
+  /** Only the old directory protocol needs owner proofs and empty-release recovery. */
+  private async legacyLockHeld(lock: string, retiredPrefix: string): Promise<boolean> {
     try {
-      before = await lstat(lock);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        if (isLockContention(error)) return false;
-        throw error;
-      }
-      try {
-        await rename(candidate, lock);
+      await this.releaseDeadLockOwner(lock, retiredPrefix);
+      const before = await lstat(lock);
+      if (!before.isDirectory()) return false;
+      if (Date.now() - before.mtimeMs < LOCK_EMPTY_STALE_MS || (await readdir(lock)).length)
         return true;
-      } catch (publishError) {
-        if (["EEXIST", "ENOTEMPTY"].includes((publishError as NodeJS.ErrnoException).code ?? ""))
-          return false;
-        throw publishError;
-      }
-    }
-    if (!before.isDirectory() || (await readdir(lock)).length !== 0) return false;
-    if (Date.now() - before.mtimeMs < LOCK_EMPTY_STALE_MS) return false;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    let after;
-    try {
-      after = await lstat(lock);
-    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const after = await lstat(lock);
+      if (
+        after.isDirectory() &&
+        before.dev === after.dev &&
+        before.ino === after.ino &&
+        before.mtimeMs === after.mtimeMs &&
+        (await readdir(lock)).length === 0
+      )
+        await rmdir(lock);
       return false;
-    }
-    if (
-      !after.isDirectory() ||
-      before.dev !== after.dev ||
-      before.ino !== after.ino ||
-      before.mtimeMs !== after.mtimeMs ||
-      Date.now() - after.mtimeMs < LOCK_EMPTY_STALE_MS ||
-      (await readdir(lock)).length !== 0
-    )
-      return false;
-    try {
-      await rename(candidate, lock);
-      return true;
     } catch (error) {
-      if (["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? ""))
-        return false;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      if (isLockContention(error)) return true;
       throw error;
     }
   }
@@ -1524,14 +1457,6 @@ export class JobStore {
     }
   }
 
-  private async hasLockOwner(path: string, owner: LockOwner): Promise<boolean> {
-    try {
-      return (await readFile(path, "utf8")) === `${JSON.stringify(owner)}\n`;
-    } catch {
-      return false;
-    }
-  }
-
   private async releaseDeadLockOwner(
     lock: string,
     retiredPrefix = ".lock-retired-",
@@ -1554,12 +1479,7 @@ export class JobStore {
     const dead = await this.lockOwnerIsDead(contents, token);
     if (!dead) return;
     if ((await readFile(ownerPath, "utf8").catch(() => "")) !== contents) return;
-    const proof = lockStep("held", { type: "prove-dead", dead, unchanged: true });
-    if (!proof.accepted) return;
-    lockStep(proof.state, {
-      type: "retire",
-      renamed: await this.retireLockOwner(lock, names[0], retiredPrefix),
-    });
+    await this.retireLockOwner(lock, names[0], retiredPrefix);
   }
 
   /** True only when the recorded owner provably ran on this host and has exited. */

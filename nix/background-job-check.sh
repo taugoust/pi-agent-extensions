@@ -1,6 +1,6 @@
 # Inputs: SOURCE_ROOT (source tree), FIXTURES (JavaScript fixtures).
 # EXTENSION_PACKAGE, MODULE_EXTENSION, MODULE_SHARED: installed trees.
-# HAS_TMUX, HAS_NODE: module package membership; TEST_TMUX: tmux executable.
+# HAS_TMUX, HAS_NODE, HAS_FLOCK: module package membership; TEST_TMUX: tmux executable.
 set -euo pipefail
 
 workdir="$TMPDIR/background-job-check"
@@ -36,11 +36,12 @@ shared_sources=(
   quiet-state-dispatch-machine.ts quiet-state-dispatch-machine.test.ts
   quiet-state-policy-machine.ts quiet-state-policy-machine.test.ts
   quiet-state-ack-machine.ts quiet-state-ack-machine.test.ts
-  status-line.ts
+  status-line.ts worktree-lock.ts process-owner.ts process-owner-evidence.ts
 )
 background_sources=(
   index.ts manager.ts cleanup-owner.ts cleanup-owner.test.ts publication.ts publication.test.ts
-  systemd.ts systemd.test.mjs manager-publication-race.test.ts dead-session-cleanup.test.ts
+  systemd.ts systemd.test.mjs systemd-unpublished-reap.test.mjs
+  manager-publication-race.test.ts dead-session-cleanup.test.ts
   retention.ts
   retention-races.test.mjs platform.test.ts legacy-overlap.test.mjs store.ts tmux.ts
   owned-lock-machine.ts owned-lock-machine.test.mjs
@@ -60,7 +61,8 @@ background_sources=(
   completion.test.mjs failed-start.test.mjs
   completion-process.mjs completion-race.mjs completion-delivery.test.mjs
   readonly-descendants.test.mjs yield.test.mjs output-hints.ts
-  output-hints.test.mjs lock-races.test.mjs supervised-client.mjs supervised-read.mjs
+  output-hints.test.mjs lock-races.test.mjs flock-store.test.mjs supervised-client.mjs
+  supervised-read.mjs
   supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
   lock-scope.test.mjs
   pane-read-race.test.ts read-races.test.ts reaped-watch.test.ts
@@ -120,12 +122,14 @@ background_tests=(
   execution-start.mjs execution-start.test.mjs
   verification-launch-machine.mjs verification-launch-machine.test.mjs
   execution-adoption.mjs execution-adoption.test.mjs
-  systemd.test.mjs streams.test.mjs retention-races.test.mjs legacy-overlap.test.mjs
+  systemd.test.mjs systemd-unpublished-reap.test.mjs
+  streams.test.mjs retention-races.test.mjs legacy-overlap.test.mjs
   runner.mjs watch-runner.mjs
   watch.test.mjs watch-job.test.mjs external-pane-reap.test.mjs
   completion.test.mjs failed-start.test.mjs
   completion-process.mjs completion-race.mjs completion-delivery.test.mjs
-  readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs supervised-client.mjs
+  readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs flock-store.test.mjs
+  supervised-client.mjs
   supervised-read.mjs supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
   lock-scope.test.mjs
   watch-output.mjs watch-machine.mjs watch-machine.test.mjs
@@ -153,6 +157,7 @@ node "$outdir/background-job/owned-lock-machine.test.mjs"
 cp "$srcdir/background-job/reader-gate-machine.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/reader-gate-machine.test.mjs"
 node "$outdir/background-job/lock-races.test.mjs"
+node --test "$outdir/background-job/flock-store.test.mjs"
 cp "$srcdir/background-job/output-hints.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/output-hints.test.mjs"
 cp "$srcdir/shared/extension-config-manifest.json" "$outdir/shared/"
@@ -187,6 +192,11 @@ env -i PATH="$PATH" HOME="$workdir/home" TMPDIR="$workdir/tmp" \
   XDG_DATA_HOME="$workdir/reap-data" XDG_STATE_HOME="$workdir/reap-state" \
   FAKE_TMUX_MODE=default FAKE_TMUX_CALL_LOG="$workdir/reap-calls.log" \
   node "$outdir/background-job/external-pane-reap.test.mjs"
+env -i PATH="$PATH" HOME="$workdir/home" TMPDIR="$workdir/tmp" TEST_TMUX="$TEST_TMUX" \
+  PI_CODING_AGENT_DIR="$workdir/reap-agent" \
+  PI_BACKGROUND_JOB_STORE_ROOT="$workdir/reap-agent/state/background-jobs-v1" \
+  XDG_DATA_HOME="$workdir/reap-data" XDG_STATE_HOME="$workdir/reap-state" \
+  node "$outdir/background-job/systemd-unpublished-reap.test.mjs"
 
 earendil="$outdir/node_modules/@earendil-works/pi-coding-agent"
 mkdir -p "$earendil"
@@ -245,6 +255,7 @@ test -f "$MODULE_EXTENSION/index.ts"
 test -f "$MODULE_SHARED/agentsh-mode.ts"
 test "$HAS_TMUX" = 1
 test "$HAS_NODE" = 1
+test "$HAS_FLOCK" = 1
 
 test -f "$EXTENSION_PACKAGE/background-job/index.ts"
 test -f "$EXTENSION_PACKAGE/shared/process-identity.mjs"

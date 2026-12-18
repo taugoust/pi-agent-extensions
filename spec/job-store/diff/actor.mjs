@@ -13,7 +13,7 @@
 //   { type: "done", ok, value, error }
 //
 // `until` is { event, nth } or null. Events (each right after the operation succeeded):
-//   locked:state|session|job|retention   a lock directory was published as ours
+//   locked:state|session|job|retention   a flock was acquired
 //   intent        rename to .<id>.removal.json        tombstone  rename to <id>.removing-*
 //   delete        rm of a tombstone                   readMeta   open of metadata.json
 //   launchWritten rename to launch.json               launching  backend.launch entered
@@ -54,11 +54,7 @@ fsp.rename = async (from, to) => {
   await realRename(from, to);
   const name = basename(String(to));
   if (name.includes("-candidate-") || name.includes("-retired-")) return;
-  if (name === ".lock") await event("locked:state");
-  else if (name.startsWith(".session-lock-")) await event("locked:session");
-  else if (name.startsWith(".job-lock-")) await event("locked:job");
-  else if (name === ".retention-lock") await event("locked:retention");
-  else if (name.endsWith(".removal.json")) await event("intent");
+  if (name.endsWith(".removal.json")) await event("intent");
   else if (/^job-[0-9a-f]{24}\.removing-/.test(name)) await event("tombstone");
   else if (name === "launch.json") await event("launchWritten");
 };
@@ -79,6 +75,21 @@ syncBuiltinESMExports();
 
 const moduleUrl = (name) => pathToFileURL(join(repo, "background-job", name)).href;
 const { JobStore } = await import(moduleUrl("store.ts"));
+const { worktreeLock } = await import(pathToFileURL(join(repo, "shared/worktree-lock.ts")));
+// Observational holder records project kernel crash release onto the model's stale owner state.
+// Live-holder observations also probe flock, so this cannot hide a missing kernel lock.
+const withOwnedLockAt = JobStore.prototype.withOwnedLockAt;
+JobStore.prototype.withOwnedLockAt = async function (path, label, operation) {
+  return await withOwnedLockAt.call(this, path, label, async (assertOwned) => {
+    fs.writeFileSync(`${path}.observed`, JSON.stringify({ pid: process.pid }));
+    await event(`locked:${label}`);
+    try {
+      return await operation(assertOwned);
+    } finally {
+      fs.rmSync(`${path}.observed`, { force: true });
+    }
+  });
+};
 const { BackgroundJobManager } = await import(moduleUrl("manager.ts"));
 const { processStartToken } = await import(moduleUrl("tmux.ts"));
 const runnerPath = join(repo, "background-job", "runner.mjs");
@@ -175,6 +186,9 @@ const fakeBackend = {
       throw new Error(`Background job ${id} pane is still running; cancel it first`);
     fs.rmSync(panePath(id), { force: true });
   },
+  async reapUnpublished(id) {
+    fs.rmSync(panePath(id), { force: true });
+  },
   attachCommand() {
     return "";
   },
@@ -184,13 +198,6 @@ const store = new JobStore(join(root, "state"), join(root, "runtime"));
 const manager = new BackgroundJobManager(store, fakeBackend);
 
 const view = (record) => ({ status: record.status, result: record.result?.status });
-
-// Like store.ts withOwnedLockAt.
-function retiredPrefix(lockName) {
-  for (const kind of [".session-lock-", ".job-lock-", ".pane-lock-"])
-    if (lockName.startsWith(kind)) return `${kind}retired-`;
-  return `${lockName}-retired-`;
-}
 
 async function run(op, args) {
   switch (op) {
@@ -213,9 +220,15 @@ async function run(op, args) {
         : await manager.reap(args.id);
     case "cleanup":
       return await store.initialize();
-    case "probeLock":
-      // What every lock waiter does each round: take the lock over if its holder is dead.
-      return await store.releaseDeadLockOwner(args.path, retiredPrefix(basename(args.path)));
+    case "probeLock": {
+      // A nonblocking probe must refuse a live holder, even when acquisition is mutated.
+      const release = await worktreeLock(args.path);
+      if (release) {
+        fs.writeFileSync(`${args.path}.observed`, JSON.stringify({ pid: process.pid }));
+        await release();
+      }
+      return;
+    }
     default:
       throw new Error(`unknown op ${op}`);
   }

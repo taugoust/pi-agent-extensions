@@ -483,14 +483,13 @@ class Run {
   }
 
   realHolder(path) {
-    let names;
-    try {
-      names = fs.readdirSync(path).filter((name) => /^owner-[0-9a-f]{32}$/.test(name));
-    } catch {
-      return "free";
-    }
-    if (names.length === 0) return "free";
-    const pid = readJson(join(path, names[0]))?.pid;
+    const pid = readJson(`${path}.observed`)?.pid;
+    const locked =
+      fs.existsSync(path) && spawnSync("flock", ["-n", "-E", "75", path, "true"]).status === 75;
+    if (!pid) return locked ? "unknown holder" : "free";
+    // The model retains a dead owner's identity until takeover. The kernel releases at exit.
+    const actor = Object.values(this.actors).find((actor) => actor.pid === pid);
+    if (!locked && actor && !actor.exited) return "free";
     return this.names.get(pid) ?? `pid ${pid}`;
   }
 
@@ -616,8 +615,7 @@ class Run {
     return diffs;
   }
 
-  // A lock a live process holds must stay its own when another process checks it for a dead
-  // holder, as every waiter does each round (store.ts releaseDeadLockOwner). The model never
+  // A live process must keep its lock when another process probes the flock. The model never
   // moves into a refused acquire, so without this a stolen live lock would go unnoticed.
   async probeLocks(after) {
     const idle = PROCS.filter(
