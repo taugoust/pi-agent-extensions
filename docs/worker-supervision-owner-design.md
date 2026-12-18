@@ -8,9 +8,9 @@ explicit human approval. Keep Quint, differential suites and their exception fil
 Prefer **pae as the single worker lifecycle owner**, with Paseo and its bridge reading projections
 and forwarding authenticated human controls. Extract a small process backend within pae, not a
 second scheduler. A systemd user manager owns process containment, not task policy or permissions.
-Do not require Paseo to use Pi locally. Single ownership means one serialized mutation authority,
-not three observers independently deciding a worker is stopped. Read-only projections may still
-forward authenticated controls to that authority.
+Local Pi use must not require Paseo. Single ownership means one serialized mutation authority, not
+three observers independently deciding a worker is stopped. Read-only projections may still forward
+authenticated controls to that authority.
 
 Route every managed-worker close/archive path through the owner, including P's
 `packages/server/src/server/tmux-topology.ts:1625,1664,1694,1708,1780` agent, workspace, project and
@@ -62,7 +62,7 @@ never something silently enabled. No promise of persistence across reboot or use
 ## Systemd proposal
 
 Use one transient **user service per attempt**, not a scope around a short-lived launcher client.
-Use `Restart=no`, `RemainAfterExit=no`, `ExitType=cgroup` where supported (systemd 250 or later),
+Use `Restart=no`, `RemainAfterExit=yes`, `ExitType=cgroup` where supported (systemd 250 or later),
 `KillMode=control-group` and a bounded stop deadline. Services must not be `PartOf=` or `BindsTo=`
 the observing Paseo/pae service. Do not copy secrets into unit properties or argv. The immutable
 trusted launcher reads the private environment and retains all child-local authorization. The
@@ -87,12 +87,9 @@ classification is not a suitable worker oracle. Fixing #780 is a prerequisite fo
    empty matching cgroup plus terminal invocation evidence can prove stopped. Recheck under the
    existing operation reservation immediately before destructive action.
 5. Retain invocation-bound terminal result and cgroup-empty evidence durably before allowing
-   collect/reset/GC. Do not use unconditional early `--collect`. Omitting collect alone does not pin
-   a terminal unit. Phase 2 needs a held manager reference and trusted exit-evidence publisher, with
-   a tested crash-gap protocol. Missing evidence after lost references still means unknown, never
-   safe deletion. Recovery after abrupt host death needs boot-fenced evidence and explicit
-   reconciliation, not inference from unit absence. A reused unit name, stale invocation or
-   unavailable manager blocks deletion and successor launch.
+   collect/reset/GC. Prefer the retained-service protocol below, not a permanent observer reference
+   or early `--collect`. A reused unit name, stale invocation or unavailable manager blocks deletion
+   and successor launch until reconciled.
 6. Normal cancel is authenticated turn abort. **Never translate cancel to `systemctl stop`.** Reap
    first reserves idle activity, recursively cleans descendants/jobs, preserves output, runs
    policy/worktree/verification checks and seals. Only then request graceful Pi exit and prove the
@@ -103,13 +100,66 @@ classification is not a suitable worker oracle. Fixing #780 is a prerequisite fo
    owner rechecks, watch draining, saved job-output artifacts and cleanup receipt. No cgroup
    shortcut replaces those checks, including under force.
 
-A TUI PTY must genuinely host Pi **inside** the attempt service cgroup. Merely running `systemd-run`
-in a tmux pane can leave the actual Pi owned by the tmux server. Phase 2 must choose and prove a PTY
-handoff/relay that keeps interactive input, resize, true child-local job placement, retained dead
-panes and whole-window promotion without restarting Pi. Viewer loss must not kill background work.
-Keep tmux epoch/pane nonce checks even when cgroups prove process death. This unproven PTY boundary
-is a release blocker, not an assumed implementation detail. Headless workers keep their FIFO and
-authenticated socket, with no promotion or pane fallback.
+### Preferred PTY architecture
+
+Package a small trusted PTY broker in pae. The attempt service starts the broker, which allocates an
+`openpty` pair and spawns the immutable permission-gated Pi launcher on the slave. Broker and Pi are
+therefore inside the attempt cgroup, not children launched by the tmux server. The broker owns the
+master, persists a bounded output spool and accepts an authenticated, attempt-fenced local
+attachment. The owned tmux pane runs only a byte/resize relay. Disconnecting or killing that relay
+does not close the master or send Pi a hangup. Reattachment redraws from retained output. Broker
+failure is a lost runtime, never an automatic broker/Pi restart or task replay.
+
+Resolve and tag the actual owned tmux placement before gate release. Pass Pi the real server's
+`TMUX` and the relay pane's `TMUX_PANE`, not synthetic PTY identifiers. Existing child-local job
+placement resolves that live pane on the original server and remains independent of the broker's
+PTY. Whole-window promotion moves relay and child-job panes together without restarting Pi or
+changing its cgroup. Retain server epoch, pane nonce and placement revalidation at every destructive
+boundary. After Pi exits the relay remains as a retained terminal viewer until verified reap.
+Headless workers retain their FIFO/socket and have no relay, pane or promotion. Resize, terminal
+modes, foreground process groups, signal handling, broker crashes and actual local job placement
+need targeted proof. A mere `systemd-run` client in a pane does not implement this architecture.
+
+### Preferred terminal evidence and recovery protocol
+
+Choose `RemainAfterExit=yes` to retain successful terminal services as active-exited. Failed
+services remain failed under `CollectMode=inactive`, with no reset until durable reconciliation.
+`active` no longer means alive. Inspect the fenced cgroup and service substate. The broker writes an
+fsynced birth record before releasing any payload gate, including boot ID, invocation, nonce, actual
+cgroup path and physical cgroup identity. On stop/failure a trusted `ExecStopPost` publisher records
+invocation-bound exit status when it can. Successful active-exited services need no stop hook to
+retain their manager result. A publisher record alone does not prove emptiness because the publisher
+itself executes in the unit. The manager's retained terminal execution state plus a fresh
+empty-cgroup check allows the owner to fsync final stopped evidence. Only that durable record
+authorizes releasing the terminal unit. Persist failures as lost, not successful delivery. This uses
+retained manager state, not an observer's continuously held D-Bus reference.
+
+Every launch also takes a private attempt gate lock. Reconciliation can durably revoke an unreleased
+intent under that same lock. All broker starts, including a delayed original manager request, must
+acquire the lock and check revocation before writing birth or executing Pi. Intent revocation is
+permanent for that attempt. It fences delayed starts without repeating a prompt. The proposed
+crash-cut recovery is as follows, assuming an intact private journal and responsive user manager and
+cgroup filesystem.
+
+| Crash cut                                                   | Recovery action and evidence                                                                                                                                                                                                                                                                                          |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Before submission or before binding, with no birth          | Serialize against the launch gate, revoke the unreleased intent, drain/reconcile the named manager start job and stop only the matching gated service. A delayed request can start no payload after revocation. Record no-effect only after those fences and empty-cgroup proof. Unit absence alone is not the proof. |
+| After birth, before parent binding or gate commit           | Recover invocation and physical cgroup identity from the broker's birth record. Bind exactly that invocation, then preserve existing launch-commit/no-effect rules. Never allocate a replacement invocation.                                                                                                          |
+| After commit or uncertain prompt dispatch                   | Reattach to the same broker/child and durable request receipt. An ambiguous dispatch remains ambiguous and is not replayed. Process reconciliation must still finish independently of delivery ambiguity.                                                                                                             |
+| After process exit, before exit publication                 | Query the retained active-exited or failed service and confirm its fenced cgroup empty. Persist a lost/terminal execution record even if the publisher crashed. Do not infer the missing task outcome or invent cleanup evidence.                                                                                     |
+| After stopped evidence, before unit release or pane cleanup | Replay only idempotent release and existing receipt-bound cleanup. The stopped record survives unit collection and cannot authorize deletion of a replaced pane.                                                                                                                                                      |
+| User-manager restart on the same boot                       | Reconcile the recorded physical cgroup directly, not just the missing unit object. A surviving populated cgroup stays live. A fenced empty cgroup permits a lost record. Missing birth follows gate revocation above. Lost manager objects never restart Pi.                                                          |
+| Host reboot                                                 | A different kernel boot ID proves old-boot processes cannot survive. Revoke stale unreleased intents, record loss, invalidate process-local verification and reconcile separate jobs/cleanup from their retained inventories. No unit absence inference or automatic restart.                                         |
+
+A missing/replaced physical cgroup after same-boot manager restart remains a protocol proof gap, not
+license to declare death. Phase 2 must establish a journalled manager-generation teardown receipt or
+equivalent cgroup lifetime fence that closes this cut before enabling the backend. Likewise it must
+prove delayed start-job draining and revocation work through manager replacement. With those fences,
+ordinary observer crashes do not require a permanent observer reference or an unbounded unknown
+state. Without them, the existing route remains the default. **Acceptance of the new backend is
+conditional on successful refinement of `recoverable`, `AG EF_user strictClean` and all safety
+obligations across every listed crash cut.** Fail-closed unknown preserves safety but is not proof
+of recovery. This design does not claim that proof has already been completed.
 
 Use cgroups for new worker process evidence only. Existing parent watchdog, scheduler locks, tmux
 server incarnation, runtime claims and retained-directory leases still need their own identities. A
@@ -132,10 +182,12 @@ PTY containment, exit-evidence persistence and logout policy need validation bef
 
 ## Guarantee ledger
 
-These are preservation obligations, not claims that this design ran or strengthened the models.
-Retain the source guards and adapters. Change only the process-evidence input after proving the
-backend refinement. In the tables, process means the fenced backend above, policy means existing pae
-manager/reducers, and child means the authenticated child server/store and local controllers.
+No existing guarantee is relaxed. Implementation admission requires the full ledger and unchanged
+model/differential baselines. These are preservation obligations, not claims that this unproven
+design already satisfies recovery or strengthens the models. Retain the source guards and adapters.
+Change only the process-evidence input after proving the backend refinement. In the tables, process
+means the fenced backend above, policy means existing pae manager/reducers, and child means the
+authenticated child server/store and local controllers.
 
 ### All lifecycle obligations
 
@@ -246,6 +298,16 @@ with reload flags and locks reconciled, not competing new owners. The system REA
 where refinement records differences. This proposal does not change background lifetime or introduce
 Goal restart policy merely to match that abstraction.
 
+Shared job storage stays unchanged. Preserve `spec/job-store/README.md:34–45,95–123` lock
+ownership/rank order, first-writer immutable results, natural-exit precedence over cancel,
+result-bound notification/retrieval, limits, honest durable reads and no orphan runners/panes.
+Removal still requires authorized intent, tombstone/receipt recovery and no in-place live deletion.
+Neither a worker cgroup nor an exit publisher bypasses those locks or removal transactions.
+
+The attach-versus-resume disagreement in #84, fixed by #85, remains relevant. Attaching a view to an
+existing worker must not be interpreted as permission to resume its session in a second Pi. Keep the
+worker guard and bridge's runtime claims/tombstones, even with a shared unit descriptor.
+
 ### Runtime behavioural contract beyond the formal models
 
 Every section of `subagent/TUI-WORKER-CONTRACT.md` remains authoritative.
@@ -297,7 +359,7 @@ validation cannot disappear.
 
 The following ranges are **unmeasured engineering budgets**, not measured future additions or net
 savings. Removed means actual deleted source after migration, excluding code merely moved. Fallback
-support limits possible removal. New service code would need its own repository decision.
+support limits possible removal. Service code is budgeted here without authorizing a new repository.
 
 | Candidate  | pae removed / added | P removed / added  | B removed / added | New supervisor added |
 | ---------- | ------------------- | ------------------ | ----------------- | -------------------- |
@@ -305,9 +367,10 @@ support limits possible removal. New service code would need its own repository 
 | P owner    | 30–250 / 300–800    | 0–60 / 1,000–2,500 | 0–80 / 100–300    | 0                    |
 | Standalone | 30–250 / 300–800    | 0–60 / 100–350     | 0–80 / 100–300    | 1,200–3,000          |
 
-Additional orchestration moves under the latter two choices are not claimed as removal. The
-14,000-plus manager lines are not transport-only and need a separate decomposition before any larger
-savings claim. No estimate includes deletion of tests or Quint.
+A standalone service should initially live in pae. A fourth repository requires separate scope
+approval. Additional orchestration moves under the latter two choices are not claimed as removal.
+The 14,000-plus manager lines are not transport-only and need a separate decomposition before any
+larger savings claim. No estimate includes deletion of tests or Quint.
 
 Reproduce without running tmux or loading shell/session configuration. Supply the immutable SHAs
 from the baseline table. `rg` locates boundaries, `wc` measures entire files and Python counts
@@ -361,5 +424,6 @@ prove no duplicate attempts or prompts, retain all existing exception baselines 
 validate unknown/deactivating/cgroup-empty, parent-death, reload, permission, jobs, cleanup and
 platform behaviour. After approval, include targeted isolated real-user-systemd behavioural cases
 with explicit private tmux sockets where needed. A green sandbox differential run alone cannot prove
-real cgroup containment. Tests and models are unchanged by this design. Do not publish, migrate
-owners, change nix-config or launch a new implementation phase without explicit human approval.
+real cgroup containment. Tests and models are unchanged by this design. Do not publish
+implementation changes, migrate owners, change nix-config or launch a new implementation phase
+without explicit human approval.
