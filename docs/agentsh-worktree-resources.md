@@ -9,9 +9,13 @@ Design only. Nothing here implements or authorizes a migration. Related experime
 Move worktree resource mechanics into one Linux, per-user, per-host AgentSH Go service. Require
 AgentSH for worker worktree operations. Keep records host-local and assign each worktree to one
 host. Detached session supervisors are clients of this service, never independent registry writers.
-The service outlives sessions. Session stop, worker exit, daemon restart and clean status never
-imply completion, release, deletion or expiry. No macOS implementation, nix-config change, merge,
-publication or deployment is part of this design.
+The service outlives sessions. Session stop, worker exit, daemon restart and clean status alone
+never authorize completion, resource release, deletion or expiry. Keep current Pi-driven automatic
+attachment release on authenticated reap and provisioning rollback, including
+`subagent/headless-foreground.ts:3562` and `shared/subagent-worktrees.ts:1116`. Release still
+retains the checkout and branch. No macOS implementation, nix-config change, merge, implementation
+publication or deployment is part of this design. Publishing this design draft after coordinator
+review is separate from publishing an implementation.
 
 All existing guarantees and trigger-specific behavior remain unchanged. Keep the Quint files under
 `spec/lifecycle` unchanged. The existing traces from `spec/lifecycle/diff/worktrees.mjs` must drive
@@ -241,7 +245,11 @@ plan digest is not a capability and cannot authorize changed state.
   or changed approved loss does. Keep command/service confirmation and inventory revalidation.
 - Branch-delete is a separate effect binding prior verified checkout removal, exact ref name/OID,
   history fingerprint, trigger and fresh Pi merge/PR permission. Recheck absence, registration, no
-  reused path and ref history, then `git update-ref -d <exact-ref> <expected-oid>`.
+  reused path and ref history, then `git update-ref -d <exact-ref> <expected-oid>`. Preserve
+  `worktree-completion-host.ts:365–420` exactly. It builds a fingerprint and reads the reflog only
+  when the exact branch ref exists. A present branch with missing/unreadable history refuses. A
+  branch already absent does not acquire a new reflog requirement. Its absence follows the existing
+  intent, registration and reconciliation guards.
 - Admin-prune binds the one exact administrative candidate and approved index/HEAD/reflog/pseudoref
   recovery losses. Re-read them at effect time. Never use bulk prune or integrated-branch cleanup.
 
@@ -257,13 +265,31 @@ Proposed layout under `<local-state-root>/agentsh/worktree-resources/v1` has mod
 private 0600 records, fsynced temporary-file publication, atomic rename and directory fsync,
 including forget. Validate parents, files and sizes without following symlinks.
 
-- `records/<sha256(ownerSessionId NUL taskId)>.json` preserves the full v1 `OwnedWorktree` payload.
-  Completion, reap, borrowers, retain, audits, failed/preparing and optional legacy identity fields
-  remain distinct. Preserve unknown additive payload fields across updates.
-- `heads/<record-id>.json` binds payload digest, revision, host assignment and import provenance.
-  `requests/<request-id>.json` binds principal, request digest, intended revision/effect,
-  observations, terminal receipts and acknowledged state. Use an atomic committed head referencing
-  immutable payload/journal generations so a crash cannot expose mismatched sidecars as authority.
+- The record ID is `sha256(ownerSessionId NUL taskId)`. Immutable
+  `resources/<record-id>/generations/<generation-id>/payload.json` preserves the full v1
+  `OwnedWorktree` payload. Completion, reap, borrowers, retain, audits, failed/preparing and
+  optional legacy identity fields remain distinct. Preserve unknown additive payload fields across
+  updates.
+- The same immutable generation has `journal.json`. It binds request IDs to principal, payload
+  digest, intended effect/revision, observations, verified receipts and reducer acknowledgements. It
+  references exact earlier immutable generations for retained request history. Never overwrite an
+  existing generation or infer authority from the numerically newest directory.
+- One mutable `resources/<record-id>/head.json` is the sole per-resource commit point. It names the
+  exact payload and journal generation paths and their digests, revision, prior head digest, host
+  assignment and import provenance. A journal-only update still commits a generation whose head
+  references the exact unchanged payload and new journal. A typed forget commits a tombstone head
+  before any eligible history collection.
+- Publication order is generation files written privately and fsynced, generation directory and
+  newly created ancestors fsynced, then temporary head written and fsynced, atomic head rename and
+  resource-directory fsync. No effect dispatch or acknowledgement precedes the required durable
+  head. Under resource locks, recovery validates the committed head and every referenced digest.
+  Unreferenced generations are incomplete publication, not authority to execute or report success. A
+  committed intent whose receipt was not committed requires fresh effect reconciliation.
+- `request-index/<request-id>.json` is only a rebuildable lookup from authenticated request to
+  resource IDs. Request status and idempotency always resolve through each resource's committed
+  head/journal. The index is not a second authority. A batch has per-resource commits, not a
+  fabricated atomic cross-resource transaction. Pi's existing preflight and partial-failure rules
+  remain in charge.
 - `locks/` has stable host-local flock files and legacy owner-lock evidence. `activity/` holds
   managed start/terminal evidence and unresolved recovery facts. These do not infer completion.
 
@@ -317,7 +343,7 @@ are Pi baseline paths under `shared/` unless another directory is named.
 | G10 | P keeps completion and retention triggers. A never equates exit/release/clean/reap with completion. Failed/preparing/retain evidence blocks cleanup and reusable trees survive                                                              |
 | G11 | A compares checkout/admin incarnations, common-dir, branch registration and overlaps. Refuse moved, linked, symlinked or replaced resources, not just changed SHA                                                                           |
 | G12 | A ports `worktree-physical-identity.ts` NFS device exceptions with inode/birth/fs-type evidence. Missing legacy branch history still refuses. No distributed transaction claim                                                              |
-| G13 | A preserves OID plus ref-history/incarnation fingerprints, including advance/reset and same-OID replacement detection. Missing reflog/history refuses                                                                                       |
+| G13 | A preserves OID plus ref-history/incarnation fingerprints, including advance/reset and same-OID replacement detection. An existing exact branch requires readable reflog/history. Absent branches use existing absence reconciliation       |
 | G14 | A ports the exact general same-UID cwd/fd scanner and its skips/caps. Coordinator reap uses authenticated managed evidence only. P retains exact owner/idle exemptions. Unknown managed evidence refuses                                    |
 | G15 | P selects only attributable non-user cleanup. A freshly validates inventory and refuses main/bare/current, locked/stale, foreign or ambiguous resources. Naming conventions never prove ownership                                           |
 | G16 | A reinspects staged/unstaged, non-ignored untracked and special artifacts at effect time and uses non-forced removal. P preserves bounded escaped blocker reporting and ordering                                                            |
@@ -376,6 +402,18 @@ every move/probe, not just final state. A Go-only mismatch blocks migration. Do 
 mismatches to accommodate a bug. The prototype's reported 77 traces/17 moves is historical evidence,
 not a validation run for this design.
 
+Explicitly strengthen the transport fixtures for existing `parentCrash`, `parentRestart` and
+`takeOver` moves without changing their model inputs or projections. The current TS adapter writes a
+synthetic dead PID lock. The Go-backed fixture must launch a real old holder/effect helper, publish
+its exact identity and acquire the actual locks, then hard-kill the holder where the trace crashes
+it. Preserve an independently running Git child/helper case. Restart with empty service memory and
+drive takeover through the real positive-death path. Assert live-holder and unknown/foreign-owner
+refusal, death-proven takeover, exact-incarnation release and unchanged record/path/ref/attachment
+projection after each move. Never implement takeover by deleting a lock file, discarding a
+reservation or returning simulated success. Paired TS runs retain their current projection and
+expected-abstraction behavior. Separate real-process parity fixtures cover their synthetic-lock
+limitation rather than weakening the Go checks.
+
 Add transport vectors for forged controller/child scope, wrong peer/start identity, stale
 generation, replayed challenge, changed request under same ID, malformed/oversized records and
 unavailable full mode. Add parity cases for manual consent, ignored bytes versus inventory, sparse
@@ -410,6 +448,82 @@ claimed satisfied.
 | Existing AgentSH seams         | Pi mode 210, sandbox API 404, operator auth 8, sandbox index 5,918. No wholesale deletion credit                                                                                 |
 | AgentSH exemplars              | Develop session manager 2,074, execution 941, checkpoint 281, shadow Linux 1,431. Shutdown module absent. Reference material, not measured reusable savings                      |
 | Formal/differential            | Worktrees 175, guards 27, differential adapter 1,107. Models unchanged, test adapter additions excluded from production budgets                                                  |
+
+### Reproducing the measurements
+
+Run in the owned Pi checkout. Set `agentsh` to the read-only AgentSH checkout. Fixed SHAs avoid
+branch movement. `wc` counts full files. `rg` locates semantic boundaries. The region helper counts
+inclusive physical slices without treating them as wholly removable.
+
+```sh
+pi=8c85f94970109e5b6113be184e53530d23cb2388
+ag=b2902a9e9264440f6072bd2fd8831263fe34fbe5
+agentsh=/home/theo/Workspace/agentsh
+for p in shared/subagent-worktrees.ts shared/worktree-lock.ts \
+  shared/worktree-physical-identity.ts shared/worktree-completion-host.ts \
+  shared/worktree-completion.ts shared/worktree-reap.ts shared/merged-worktree-reap.ts \
+  workflows/worktree/git.ts workflows/worktree/removal-preview.ts; do
+  printf '%s ' "$p"
+  git show "$pi:$p" | wc -l
+done
+for p in internal/session/manager.go internal/session/execution.go \
+  internal/session/checkpoint.go internal/workspace/shadow/shadow_linux.go; do
+  printf '%s ' "$p"
+  git -C "$agentsh" show "$ag:$p" | wc -l
+done
+git show "$pi:shared/subagent-worktrees.ts" | rg -n '^(export |async function|function )'
+git show "$pi:shared/worktree-completion-host.ts" | rg -n 'inspect|remove|delete|digest'
+git -C "$agentsh" show "$ag:internal/session/execution.go" | rg -n 'Lease|Admission|Active'
+region() {
+  git show "$pi:$1" | awk -v lo="$2" -v hi="$3" 'NR >= lo && NR <= hi' | wc -l
+}
+region shared/subagent-worktrees.ts 306 484
+# Repeat region with each inclusive slice below and sum within its area.
+```
+
+The candidate table is an accounting partition, not a proposed patch. It deliberately includes mixed
+decision/host regions so the retention discount is visible. No slice is credited in two areas. Other
+source outside these slices has zero removal credit. Each size was recomputed from fixed-SHA
+`git show` output, not inferred from desired savings.
+
+| Area       | Exact candidate slices                                                                                      | Measured size | Retained discount estimate | Removal estimate |
+| ---------- | ----------------------------------------------------------------------------------------------------------- | ------------- | -------------------------- | ---------------- |
+| Registry   | `subagent-worktrees.ts` 35–172, 306–484, 645–679                                                            | 352           | 2–102                      | 250–350          |
+| Locks      | `subagent-worktrees.ts` 508–644 and `worktree-lock.ts` 1–146                                                | 283           | 53–123                     | 160–230          |
+| Provision  | `subagent-worktrees.ts` 196–305, 680–786, 846–874, 898–987, 1015–1084, 1121–1649 and physical identity 1–73 | 1,008         | 258–458                    | 550–750          |
+| Completion | Host 44–98, 173–245, 246–418, 419–458, 459–665, 668–725 and driver 93–142                                   | 656           | 116–256                    | 400–540          |
+| Reap       | Driver 171–244, 326–435, 497–519 and merged host 1–123                                                      | 330           | 150–230                    | 100–180          |
+| Manual     | Git 53–164, 193–305, 327–563, 652–722, 807–897 and preview 1–144                                            | 768           | 168–368                    | 400–600          |
+
+Unqualified paths here are the matching files in the inventory above. Retention discounts are
+judgments, not measured deletions. Registry retains release/prune/validation decisions. Locks retain
+shared owner evidence and policy-facing coordination. Provision retains naming, preflight and
+attachment admission. Completion retains safety/permission and reducer dispatch. Reap retains
+planner/merge decision assembly. Manual retains policy and presentation. Some validation types may
+remain as transport types. Compiled parity work must replace these discounts with actual diffs.
+
+### Addition assumptions
+
+The Go budgets below are calculated from measured candidate size C times a speculative port factor,
+plus an explicit unmeasured integration allowance. Factors reflect different language/type/error
+handling costs and retained Pi decisions, not a measured Go port. Round endpoints to the published
+budgets. The new infrastructure row has no existing deletion candidate.
+
+| Area               | Go port factor times C | New integration allowance                           | Pi adapter budget derivation                  |
+| ------------------ | ---------------------- | --------------------------------------------------- | --------------------------------------------- |
+| Registry           | 1.1–1.6 × 352          | 110–240 for generations/import                      | 5 call shapes × 12–20 plus 40–80 shared types |
+| Locks              | 1.2–1.6 × 283          | 310–600 for shared reservations/helper fencing      | 2 call shapes × 10–20 plus 20–40 types        |
+| Provision          | 0.7–1.0 × 1,008        | 94–192 for typed effect/receipt wiring              | 6 call shapes × 15–25 plus 60–90 types        |
+| Completion         | 0.7–1.0 × 656          | 90–194 for live challenge/effect wiring             | 5 call shapes × 16–24 plus 60–100 types       |
+| Reap               | 0.4–0.7 × 330          | 48–89 for scoped effects                            | 3 call shapes × 10–20 plus 40–70 types        |
+| Manual             | 0.7–1.0 × 768          | 112–232 for preview/consent transport               | 5 call shapes × 14–24 plus 60–100 types       |
+| New infrastructure | No port credit         | 700–1,200 for host auth/activity/transport/recovery | 4 call shapes × 20–35 plus 80–120 types       |
+
+Call-shape counts are proposed adapter groupings, not measured endpoint counts. They separate
+registry transitions, lock admission, provisioning phases, completion effects, reap scopes and
+manual preview/effects. The new infrastructure allowance includes service bootstrap/authentication,
+restart activity reconstruction and request protocol recovery. These unimplemented allowances are
+uncertain engineering budgets. Source measurement cannot establish their eventual size.
 
 Non-overlapping area budgets follow. Pi additions include replacement adapters/types. Go additions
 include handlers, types, error paths and integration glue. Tests/docs are excluded from both columns
