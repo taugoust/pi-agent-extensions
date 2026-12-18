@@ -22,7 +22,7 @@ pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-rec
       pkgs.coreutils
       pkgs.git
       pkgs.tmux
-      pkgs.util-linux
+      (if pkgs.stdenv.hostPlatform.isDarwin then pkgs.flock else pkgs.util-linux)
       pkgs.nodejs
       pkgs.quint
       pkgs.jre

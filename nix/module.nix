@@ -675,7 +675,7 @@ in
       ++ lib.optionals needsBackgroundJobTools [
         pkgs.nodejs
         pkgs.tmux
-        pkgs.util-linux
+        (if pkgs.stdenv.hostPlatform.isDarwin then pkgs.flock else pkgs.util-linux)
       ]
       ++ lib.optional cfg.extensions.session-search.enable pkgs.nodejs
       ++ lib.optionals cfg.extensions.pdf.enable [
