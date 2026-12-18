@@ -53,8 +53,6 @@ export const witnesses = [
   "w_workerCancelEndsJob",
   "w_cancelledWatchDone",
 ].map((invariant) => ({ invariant, traces: 1 }));
-// Jobs run in real tmux panes.
-export const sandbox = false;
 // Traces go on past known mismatches now, so fewer of them reach as deep as before.
 export const traces = 25;
 
@@ -392,24 +390,29 @@ async function startInstance(t, key) {
         ? target[prop]
         : () => undefined,
   });
-  const ui = new Proxy(
-    {
-      setStatus(statusKey) {
-        if (statusKey === "background-jobs") inst.statusCount++;
+  // Every access returns a new UI object, so the extension's "send only changes" cache never
+  // holds back the status a poll reports when it ends. That report is how a poll is awaited.
+  const ui = () =>
+    new Proxy(
+      {
+        setStatus(statusKey) {
+          if (statusKey === "background-jobs") inst.statusCount++;
+        },
+        theme: { fg: (_color, text) => text, bg: (_color, text) => text, bold: (text) => text },
       },
-      theme: { fg: (_color, text) => text, bg: (_color, text) => text, bold: (text) => text },
-    },
-    {
-      get: (target, prop) =>
-        prop in target || prop === "then" || typeof prop === "symbol"
-          ? target[prop]
-          : () => undefined,
-    },
-  );
+      {
+        get: (target, prop) =>
+          prop in target || prop === "then" || typeof prop === "symbol"
+            ? target[prop]
+            : () => undefined,
+      },
+    );
   inst.ctx = {
     cwd: t.work,
     hasUI: true,
-    ui,
+    get ui() {
+      return ui();
+    },
     isIdle: () => true,
     hasPendingMessages: () => false,
     sessionManager: {

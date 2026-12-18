@@ -65,7 +65,6 @@ export const witnesses = [
 // A run where a cancel ends an open request.
 export const focused = [{ step: "attemptStepCancel", traces: 1, maxSteps: 20 }];
 // It needs a Pi binary: LIFECYCLE_DIFF_PI, PI_TUI_TEST_PI or `nix build .#pi`.
-export const sandbox = false;
 
 const VERBOSE = process.env.LIFECYCLE_DIFF_VERBOSE === "1";
 const log = (...args) => {
