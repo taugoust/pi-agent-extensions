@@ -194,9 +194,13 @@ const leftBefore = (await candidates(root)).length;
 // A fresh process takes a lock once, which sweeps abandoned candidates.
 await child("waiter", root).done;
 const leftAfter = await candidates(root);
-const lockTimeouts = Object.entries(totals)
-  .filter(([key]) => key.endsWith(":lock-timeout"))
-  .reduce((sum, [, value]) => sum + value, 0);
+const sum = (suffix) =>
+  Object.entries(totals)
+    .filter(([key]) => key.endsWith(suffix))
+    .reduce((total, [, value]) => total + value, 0);
+const lockTimeouts = sum(":lock-timeout");
+const operationErrors = sum(":error");
+const failedSessions = results.filter(({ code, signal }) => code !== 0 || signal).length;
 const summary = {
   seconds,
   sessions,
@@ -204,10 +208,16 @@ const summary = {
   driverLockTimeouts,
   totals,
   lockTimeouts,
+  operationErrors,
+  failedSessions,
   candidatesAfterRun: leftBefore,
   candidatesAfterSweep: leftAfter.length,
   ...(lastError ? { lastError } : {}),
 };
 console.log(JSON.stringify(summary, null, 2));
 await rm(root, { recursive: true, force: true });
-process.exit(lockTimeouts === 0 && leftAfter.length === 0 ? 0 : 1);
+process.exit(
+  lockTimeouts === 0 && operationErrors === 0 && failedSessions === 0 && leftAfter.length === 0
+    ? 0
+    : 1,
+);

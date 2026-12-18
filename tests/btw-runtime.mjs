@@ -52,7 +52,7 @@ function fixture() {
             resolve({
               ...response,
               stopReason: "error",
-              errorMessage: "SECRET_TOKEN",
+              errorMessage: "401 Unauthorized: Authorization: Bearer s3cr3tT0kenValue9876",
             }),
         };
         calls.push(call);
@@ -194,7 +194,8 @@ test("errors are sanitized, no context mode imports no main text, independent ow
   a.calls[0].fail();
   await turn();
   const output = JSON.stringify(a.snapshot(r.threadId));
-  assert.doesNotMatch(output, /SECRET_TOKEN/);
+  assert.doesNotMatch(output, /s3cr3tT0kenValue9876/);
+  assert.match(output, /401 Unauthorized/);
   assert.equal(b.snapshot().threads.length, 0);
   a.replace();
   assert.throws(() => a.snapshot());
