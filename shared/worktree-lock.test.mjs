@@ -33,7 +33,7 @@ registerHooks({
   },
 });
 const { serialized, withRepositoryAllocations } = await import("./subagent-worktrees.ts");
-const { tryWorktreeLock } = await import("./worktree-lock.ts");
+const { worktreeLock } = await import("./worktree-lock.ts");
 const { processOwnerEnvironment } = await import("./process-owner.ts");
 const owner = {
   ...processOwnerEnvironment(),
@@ -116,7 +116,84 @@ await withRepositoryAllocations([common], undefined, async () => {
   });
 });
 
-test("record mutation recovers a dead holder and rereads protected state", async () => {
+/** Run `body` in a separate Node process that holds the lock at `lock` until killed. */
+async function holdInChild(lock) {
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const { worktreeLock } = await import(${JSON.stringify(
+        new URL("./worktree-lock.ts", import.meta.url).href,
+      )});
+      if (!(await worktreeLock(process.argv[1]))) process.exit(3);
+      process.stdout.write("held\\n");
+      setInterval(() => {}, 1000);`,
+      lock,
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  await new Promise((resolve, reject) => {
+    child.stdout.once("data", resolve);
+    child.once("exit", (code) => reject(new Error(`holder exited ${code}`)));
+  });
+  return child;
+}
+test("another process holding a record fails fast, and its crash frees the lock", async () => {
+  await fixture(async (registry) => {
+    const lock = join(
+      registry,
+      `${createHash("sha256").update("parent\0task").digest("hex")}.json.lock`,
+    );
+    const holder = await holdInChild(lock);
+    await assert.rejects(serialized("parent", "task", async () => assert.fail()));
+    const exited = new Promise((resolve) => holder.once("exit", resolve));
+    holder.kill("SIGKILL");
+    await exited;
+    let called = false;
+    await serialized("parent", "task", async () => {
+      called = true;
+    });
+    assert.equal(called, true);
+  });
+});
+test("allocation waits for another process and can be cancelled while waiting", async () => {
+  await fixture(async (registry) => {
+    const lock = join(
+      registry,
+      `allocation-${createHash("sha256").update("repo").digest("hex")}.lock`,
+    );
+    const holder = await holdInChild(lock);
+    let called = false;
+    await assert.rejects(
+      withRepositoryAllocations(["repo"], AbortSignal.timeout(200), async () => {
+        called = true;
+      }),
+      { name: "TimeoutError" },
+    );
+    assert.equal(called, false);
+    const waiting = withRepositoryAllocations(["repo"], undefined, async () => {
+      called = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(called, false);
+    holder.kill("SIGKILL");
+    await waiting;
+    assert.equal(called, true);
+  });
+});
+test("a lock still held after the wait returns nothing", async () => {
+  await fixture(async (registry) => {
+    const lock = join(registry, "held.lock");
+    const holder = await holdInChild(lock);
+    try {
+      assert.equal(await worktreeLock(lock, { waitMs: 200 }), undefined);
+    } finally {
+      holder.kill("SIGKILL");
+    }
+  });
+});
+test("record mutation recovers a dead legacy holder", async () => {
   await fixture(async (registry) => {
     const lock = join(
       registry,
@@ -128,10 +205,10 @@ test("record mutation recovers a dead holder and rereads protected state", async
       called = true;
     });
     assert.equal(called, true);
-    await assert.rejects(fs.lstat(lock), { code: "ENOENT" });
+    assert.equal((await fs.lstat(lock)).isFile(), true);
   });
 });
-test("allocation recovers a dead holder", async () => {
+test("allocation recovers a dead legacy holder", async () => {
   await fixture(async (registry) => {
     const lock = join(
       registry,
@@ -146,7 +223,7 @@ test("allocation recovers a dead holder", async () => {
     assert.equal(called, true);
   });
 });
-test("foreign and unknown holders are never stolen", async () => {
+test("foreign and unknown legacy holders are never stolen", async () => {
   const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
   const live = {
     ...owner,
@@ -170,7 +247,7 @@ test("foreign and unknown holders are never stolen", async () => {
     });
   }
 });
-test("concurrent lock publication and release never replace an active holder", async () => {
+test("concurrent holders in one process never overlap", async () => {
   await fixture(async (registry) => {
     const lock = join(registry, "contended.lock");
     let active = 0;
@@ -178,7 +255,7 @@ test("concurrent lock publication and release never replace an active holder", a
     await Promise.all(
       Array.from({ length: 8 }, async () => {
         for (let attempt = 0; attempt < 30; attempt++) {
-          const release = await tryWorktreeLock(lock);
+          const release = await worktreeLock(lock);
           if (!release) continue;
           acquired++;
           active++;
@@ -191,6 +268,18 @@ test("concurrent lock publication and release never replace an active holder", a
     );
     assert.ok(acquired > 0);
     assert.equal(active, 0);
-    await assert.rejects(fs.lstat(lock), { code: "ENOENT" });
+  });
+});
+test("a waiter whose lock file was unlinked locks the current file instead", async () => {
+  await fixture(async (registry) => {
+    const lock = join(registry, "pruned.lock");
+    const first = await worktreeLock(lock);
+    const waiter = worktreeLock(lock, { waitMs: 5000 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await fs.unlink(lock);
+    await first();
+    const second = await waiter;
+    assert.equal(await worktreeLock(lock), undefined);
+    await second();
   });
 });

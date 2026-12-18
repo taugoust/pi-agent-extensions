@@ -36,9 +36,9 @@
 // known mismatch masks its tree: the rest of the trace skips the moves, comparisons and probes
 // of that tree and keeps checking the other one.
 import { registerHooks } from "node:module";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { promises as fs, readFileSync } from "node:fs";
+import { promises as fs, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -160,7 +160,6 @@ export async function setup() {
     host: await load("shared/worktree-completion-host.ts"),
     completion: await load("shared/worktree-completion.ts"),
     prMachine: await load("workflows/goal/pr-record-machine.ts"),
-    processOwner: await load("shared/process-owner.ts"),
     base: await fs.mkdtemp(join(tmpdir(), "lifecycle-diff-worktrees-")),
   };
   context.coordinatorIntegrationFailure = await coordinatorIntegrationProbe(context);
@@ -240,6 +239,11 @@ function git(args, cwd, allowFailure = false) {
     throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${result.stderr}`);
   }
   return result.stdout.trim();
+}
+
+// True while some process holds the flock on `path`.
+function lockHeld(path) {
+  return existsSync(path) && spawnSync("flock", ["-n", "-E", "75", path, "true"]).status === 75;
 }
 
 async function exists(path) {
@@ -354,7 +358,7 @@ class World {
     return join(this.agent, "state", "subagent-worktrees-v1");
   }
 
-  // The lock directory serialized() takes for one record (shared/subagent-worktrees.ts:583).
+  // The lock file serialized() takes for one record.
   lockPath(owner, task) {
     const digest = createHash("sha256").update(`${owner}\0${task}`).digest("hex");
     return join(this.registry(), `${digest}.json.lock`);
@@ -763,28 +767,33 @@ const MOVES = {
       );
   },
 
-  // A crashed holder leaves its published identity behind.
+  // A crashed holder: another process takes the record lock and is killed while holding it.
   async parentCrash(world, st) {
     for (const w of TREES) {
       if (lockEpoch(st.before.trees[w]) === undefined) continue;
       await fs.mkdir(world.registry(), { recursive: true, mode: 0o700 });
-      await fs
-        .mkdir(world.lockPath(ROOT, taskId(creatorTask(w))), { mode: 0o700 })
-        .catch((error) => {
-          if (error.code !== "EEXIST") throw error;
-        });
-      const nonce = "a".repeat(32);
-      const holder = {
-        ...world.m.processOwner.processOwnerIdentity(),
-        pid: 2147483000,
-        processToken: "2147483000:1",
-        nonce,
-      };
-      await fs.writeFile(
-        join(world.lockPath(ROOT, taskId(creatorTask(w))), `owner-${nonce}`),
-        JSON.stringify(holder),
-        { mode: 0o600 },
+      const child = spawn(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `const { worktreeLock } = await import(${JSON.stringify(
+            pathToFileURL(join(repoRoot, "shared/worktree-lock.ts")).href,
+          )});
+          if (!(await worktreeLock(process.argv[1]))) process.exit(3);
+          process.stdout.write("held\\n");
+          setInterval(() => {}, 1000);`,
+          world.lockPath(ROOT, taskId(creatorTask(w))),
+        ],
+        { stdio: ["ignore", "pipe", "inherit"] },
       );
+      const exited = new Promise((resolve) => child.once("exit", resolve));
+      await Promise.race([
+        new Promise((resolve) => child.stdout.once("data", resolve)),
+        exited.then((code) => Promise.reject(new Error(`lock holder exited ${code}`))),
+      ]);
+      child.kill("SIGKILL");
+      await exited;
     }
   },
 
@@ -987,9 +996,9 @@ async function runStep(world, st, masked) {
 async function leakedLock(world, s, masked) {
   for (const w of TREES) {
     if (masked.has(w) || !lockFree(s.trees[w])) continue;
-    if (await exists(world.lockPath(ROOT, taskId(creatorTask(w)))))
+    if (lockHeld(world.lockPath(ROOT, taskId(creatorTask(w)))))
       return {
-        ...fail("lock-leaked", `${w}: the record lock exists while nothing holds it`),
+        ...fail("lock-leaked", `${w}: the record lock is held while the model holds none`),
         tree: w,
       };
   }

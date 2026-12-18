@@ -6,10 +6,9 @@ import {
   sameWorktreeIdentity,
 } from "./worktree-provision-machine.ts";
 export { sameWorktreeIdentity } from "./worktree-provision-machine.ts";
-import { tryWorktreeLock } from "./worktree-lock.ts";
-import { allocationStep, type AllocationState } from "./worktree-lock-machine.ts";
+import { worktreeLock } from "./worktree-lock.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { constants, promises as fs } from "node:fs";
+import { constants, promises as fs, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
@@ -319,15 +318,7 @@ export async function saveOwnedWorktree(record: OwnedWorktree) {
       "Worktree ownership record exceeds the 16 KiB durable inventory limit. Audit history was " +
         "not dropped, so operator archival/review is required before retrying",
     );
-  await fs.mkdir(registry(), { recursive: true, mode: 0o700 });
-  const stat = await fs.lstat(registry());
-  if (
-    !stat.isDirectory() ||
-    stat.isSymbolicLink() ||
-    (stat.mode & 0o777) !== 0o700 ||
-    stat.uid !== process.getuid?.()
-  )
-    throw new Error("Worktree ownership registry unavailable");
+  await privateRegistry();
   const file = recordFile(record.ownerSessionId, record.taskId),
     temporary = `${file}.${randomUUID()}.tmp`;
   const handle = await fs.open(temporary, "wx", 0o600);
@@ -338,12 +329,24 @@ export async function saveOwnedWorktree(record: OwnedWorktree) {
     await handle.close();
   }
   await fs.rename(temporary, file);
+  await syncRegistry();
+}
+async function syncRegistry() {
   const directory = await fs.open(registry(), "r");
   try {
     await directory.sync();
   } finally {
     await directory.close();
   }
+}
+function privateRecord(stat: Awaited<ReturnType<typeof fs.lstat>>) {
+  return (
+    stat.isFile() &&
+    !stat.isSymbolicLink() &&
+    stat.uid === process.getuid?.() &&
+    (stat.mode & 0o777) === 0o600 &&
+    stat.size <= 16384
+  );
 }
 export async function ownedWorktrees(
   owner?: string,
@@ -370,16 +373,8 @@ export async function ownedWorktrees(
   }
   for (const file of names) {
     signal?.throwIfAborted();
-    const path = join(registry(), file),
-      stat = await fs.lstat(path);
-    if (
-      !stat.isFile() ||
-      stat.isSymbolicLink() ||
-      stat.uid !== process.getuid?.() ||
-      (stat.mode & 0o777) !== 0o600 ||
-      stat.size > 16384
-    )
-      throw new Error("Invalid worktree ownership record");
+    const path = join(registry(), file);
+    if (!privateRecord(await fs.lstat(path))) throw new Error("Invalid worktree ownership record");
     const record = JSON.parse(
       await fs.readFile(path, { encoding: "utf8", signal }),
     ) as OwnedWorktree;
@@ -408,6 +403,48 @@ export async function ownedWorktrees(
   return records;
 }
 
+/** One task's record, read from a freshly validated full inventory. */
+export async function ownedWorktree(owner: string, taskId: string) {
+  return (await ownedWorktrees(owner)).find((row) => row.taskId === taskId);
+}
+
+/** A checkout's administrative directory and the physical identities of both, in this order. */
+export async function observeWorktreeIdentity(
+  path: string,
+  signal?: AbortSignal,
+  statCheckout: (path: string) => Promise<Stats> = fs.stat,
+) {
+  const gitDir = (
+    await worktreeGit(["rev-parse", "--path-format=absolute", "--git-dir"], path, signal)
+  ).trim();
+  const realGitDir = await fs.realpath(gitDir),
+    admin = await fs.stat(realGitDir),
+    adminFs = await fs.statfs(realGitDir),
+    checkout = await statCheckout(path),
+    checkoutFs = await fs.statfs(path);
+  const identity = (stat: Stats, fsType: number) => ({
+    dev: String(stat.dev),
+    ino: String(stat.ino),
+    birthtimeMs: String(stat.birthtimeMs),
+    fsType: String(fsType),
+  });
+  return {
+    gitDir,
+    physical: { ...identity(admin, adminFs.type), gitDir: realGitDir },
+    checkout: identity(checkout, checkoutFs.type),
+  };
+}
+
+/** Retention policy alone, assuming the checkout and branch are gone. */
+function prunable(record: OwnedWorktree) {
+  return provisionStep(retained(record), {
+    type: "prune",
+    canForget: true,
+    pathAbsent: true,
+    branchAbsent: true,
+  }).ok;
+}
+
 /** Forget only finished metadata. The caller must prove that no attempt still needs it. */
 export async function pruneOwnedWorktrees(
   canForget: (record: OwnedWorktree) => Promise<boolean>,
@@ -417,15 +454,7 @@ export async function pruneOwnedWorktrees(
   let removed = 0;
   for (const record of candidates) {
     // Probe retention policy before expensive observations. No deletion is authorized yet.
-    if (
-      !provisionStep(retained(record), {
-        type: "prune",
-        canForget: true,
-        pathAbsent: true,
-        branchAbsent: true,
-      }).ok
-    )
-      continue;
+    if (!prunable(record)) continue;
     await serialized(record.ownerSessionId, record.taskId, async () => {
       const file = recordFile(record.ownerSessionId, record.taskId);
       let stat;
@@ -435,14 +464,7 @@ export async function pruneOwnedWorktrees(
         if (error.code === "ENOENT") return;
         throw error;
       }
-      if (
-        !stat.isFile() ||
-        stat.isSymbolicLink() ||
-        stat.uid !== process.getuid?.() ||
-        (stat.mode & 0o777) !== 0o600 ||
-        stat.size > 16384
-      )
-        throw new Error("Invalid worktree ownership record");
+      if (!privateRecord(stat)) throw new Error("Invalid worktree ownership record");
       const current = JSON.parse(await fs.readFile(file, "utf8"));
       if (JSON.stringify(current) !== JSON.stringify(record)) return;
       if (!(await canForget(record))) return;
@@ -460,22 +482,10 @@ export async function pruneOwnedWorktrees(
         );
         if (refs.split("\n").includes(`refs/heads/${record.branch}`)) return;
       }
-      if (
-        !provisionStep(retained(record), {
-          type: "prune",
-          canForget: true,
-          pathAbsent: true,
-          branchAbsent: true,
-        }).ok
-      )
-        return;
+      if (!prunable(record)) return;
       await fs.unlink(file);
-      const directory = await fs.open(registry(), "r");
-      try {
-        await directory.sync();
-      } finally {
-        await directory.close();
-      }
+      await fs.unlink(`${file}.lock`);
+      await syncRegistry();
       removed++;
     });
   }
@@ -507,106 +517,39 @@ export function recordedWorktreeOwner(record: OwnedWorktree) {
 const save = saveOwnedWorktree;
 const queues: Map<string, Promise<unknown>> = ((globalThis as any).__piWorktreeRegistryWritesV1 ??=
   new Map());
-const repositoryAllocations: Map<string, Promise<void>> = ((
-  globalThis as any
-).__piWorktreeAllocationsV1 ??= new Map());
-async function acquireRepositoryAllocation(repository: string, signal?: AbortSignal) {
+async function privateRegistry() {
   await fs.mkdir(registry(), { recursive: true, mode: 0o700 });
-  const state = await fs.lstat(registry());
+  const stat = await fs.lstat(registry());
   if (
-    !state.isDirectory() ||
-    state.isSymbolicLink() ||
-    (state.mode & 0o777) !== 0o700 ||
-    state.uid !== process.getuid?.()
+    !stat.isDirectory() ||
+    stat.isSymbolicLink() ||
+    (stat.mode & 0o777) !== 0o700 ||
+    stat.uid !== process.getuid?.()
   )
     throw new Error("Worktree ownership registry unavailable");
-  const lock = join(
-    registry(),
-    `allocation-${createHash("sha256").update(repository).digest("hex")}.lock`,
-  );
-  const deadline = Date.now() + 60_000;
-  while (true) {
-    signal?.throwIfAborted();
-    const release = await tryWorktreeLock(lock);
-    if (release) return release;
-    if (Date.now() >= deadline) throw new Error(`Repository allocation is locked. Inspect ${lock}`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
 }
-async function waitForAllocation(previous: Promise<void>, signal?: AbortSignal): Promise<void> {
-  if (!signal) return previous;
-  signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const abort = () => {
-      signal.removeEventListener("abort", abort);
-      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
-    };
-    signal.addEventListener("abort", abort, { once: true });
-    previous.then(
-      () => {
-        signal.removeEventListener("abort", abort);
-        resolve();
-      },
-      (error) => {
-        signal.removeEventListener("abort", abort);
-        reject(error);
-      },
-    );
-  });
-}
-async function acquireMemoryAllocation(
-  repository: string,
-  signal?: AbortSignal,
-): Promise<() => void> {
-  signal?.throwIfAborted();
-  const previous = repositoryAllocations.get(repository) ?? Promise.resolve();
-  let unlock!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    unlock = resolve;
-  });
-  const tail = previous.catch(() => undefined).then(() => gate);
-  repositoryAllocations.set(repository, tail);
-  let allocation: AllocationState = "waiting";
-  const release = () => {
-    const result = allocationStep(allocation, { type: "release" });
-    if (!result.ok) return;
-    allocation = result.state;
-    unlock();
-    if (repositoryAllocations.get(repository) === tail) repositoryAllocations.delete(repository);
-  };
-  try {
-    await waitForAllocation(previous, signal);
-    signal?.throwIfAborted();
-    allocation = allocationStep(allocation, { type: "grant" }).state;
-    return release;
-  } catch (error) {
-    allocation = allocationStep(allocation, { type: "cancel" }).state;
-    // Keep this placeholder chained until its predecessor settles; later waiters cannot pass it.
-    void previous.then(release, release);
-    throw error;
-  }
-}
+/** Hold every repository's allocation lock, taken in sorted order, while `action` runs. */
 export async function withRepositoryAllocations<T>(
   repositories: string[],
   signal: AbortSignal | undefined,
   action: () => Promise<T>,
 ): Promise<T> {
-  const keys = [...new Set(repositories)].sort();
-  const releases: (() => void)[] = [];
-  const diskReleases: (() => Promise<void>)[] = [];
+  await privateRegistry();
+  const releases: (() => Promise<void>)[] = [];
   try {
-    for (const repository of keys) releases.push(await acquireMemoryAllocation(repository, signal));
-    for (const repository of keys)
-      diskReleases.push(await acquireRepositoryAllocation(repository, signal));
+    for (const repository of [...new Set(repositories)].sort()) {
+      const digest = createHash("sha256").update(repository).digest("hex");
+      const lock = join(registry(), `allocation-${digest}.lock`);
+      const release = await worktreeLock(lock, { waitMs: 60_000, signal });
+      if (!release) throw new Error(`Repository allocation is locked. Inspect ${lock}`);
+      releases.push(release);
+    }
     return await action();
   } finally {
-    try {
-      for (const release of diskReleases.reverse()) await release();
-    } finally {
-      for (const release of releases.reverse()) release();
-    }
+    for (const release of releases.reverse()) await release();
   }
 }
+/** Queue record mutations within this process. Another process holding the record fails fast. */
 export async function serialized<T>(
   owner: string,
   taskId: string,
@@ -617,17 +560,9 @@ export async function serialized<T>(
   const next = previous
     .catch(() => undefined)
     .then(async () => {
-      await fs.mkdir(registry(), { recursive: true, mode: 0o700 });
-      const stat = await fs.lstat(registry());
-      if (
-        !stat.isDirectory() ||
-        stat.isSymbolicLink() ||
-        (stat.mode & 0o777) !== 0o700 ||
-        stat.uid !== process.getuid?.()
-      )
-        throw new Error("Worktree ownership registry unavailable");
+      await privateRegistry();
       const lock = `${key}.lock`;
-      const release = await tryWorktreeLock(lock);
+      const release = await worktreeLock(lock);
       if (!release) throw new Error(`Worktree ownership mutation is locked. Inspect ${lock}`);
       try {
         return await action();
@@ -670,9 +605,7 @@ export async function releaseWorktree(owner: string, taskId: string, childId: st
   );
   for (const match of matches)
     await serialized(match.ownerSessionId, match.taskId, async () => {
-      const record = (await ownedWorktrees(match.ownerSessionId)).find(
-        (row) => row.taskId === match.taskId,
-      );
+      const record = await ownedWorktree(match.ownerSessionId, match.taskId);
       if (!record) throw new Error("Worktree attachment ownership disappeared during release");
       await save(transition(retained(record), { type: "release", identity }).record!);
     });
@@ -915,31 +848,13 @@ async function validateReusableWorktree(record: OwnedWorktree, cwd: string, sign
       signal,
     )
   ).trim();
-  const admin = (
-      await worktreeGit(["rev-parse", "--path-format=absolute", "--git-dir"], record.path, signal)
-    ).trim(),
-    realAdmin = await fs.realpath(admin),
-    stat = await fs.stat(realAdmin);
-  const adminFs = await fs.statfs(realAdmin),
-    checkoutStat = await fs.stat(record.path),
-    checkoutFs = await fs.statfs(record.path);
+  const observed = await observeWorktreeIdentity(record.path, signal);
   if (
     common !== record.commonDir ||
-    admin !== realAdmin ||
-    !sameWorktreePhysicalIdentity(record.physicalIdentity, {
-      dev: String(stat.dev),
-      ino: String(stat.ino),
-      birthtimeMs: String(stat.birthtimeMs),
-      fsType: String(adminFs.type),
-      gitDir: realAdmin,
-    }) ||
+    observed.gitDir !== observed.physical.gitDir ||
+    !sameWorktreePhysicalIdentity(record.physicalIdentity, observed.physical) ||
     (record.checkoutIdentity !== undefined &&
-      !sameWorktreeDirectoryIdentity(record.checkoutIdentity, {
-        dev: String(checkoutStat.dev),
-        ino: String(checkoutStat.ino),
-        birthtimeMs: String(checkoutStat.birthtimeMs),
-        fsType: String(checkoutFs.type),
-      }))
+      !sameWorktreeDirectoryIdentity(record.checkoutIdentity, observed.checkout))
   )
     throw new Error("Retained worktree physical identity changed");
   const trees = await listWorktrees(gitClient(), record.commonDir, signal);
@@ -968,9 +883,7 @@ export async function verifyOwnedIntegrationWorktree(
     expected.ownerSessionId !== owner
   )
     throw new Error("Retained Goal checkout is not owned by its coordinator");
-  const record = (await ownedWorktrees(owner)).find(
-    (candidate) => candidate.taskId === expected.taskId,
-  );
+  const record = await ownedWorktree(owner, expected.taskId);
   if (
     !record ||
     record.ownerSessionId !== owner ||
@@ -1024,9 +937,7 @@ async function borrowWorktree(
   onEffect?: () => void,
 ) {
   await serialized(identity.ownerSessionId, identity.taskId, async () => {
-    const record = (await ownedWorktrees(identity.ownerSessionId)).find(
-      (row) => row.taskId === identity.taskId,
-    );
+    const record = await ownedWorktree(identity.ownerSessionId, identity.taskId);
     if (!record || !sameWorktreeTask(record, identity))
       throw new Error("Retained worktree ownership identity changed");
     const supervisors = supervisingAttachments(record, owner, supervision);
@@ -1118,6 +1029,35 @@ export async function provisionWorktrees(
     throw error;
   }
 }
+/** The checkout containing the child's cwd. */
+async function sourceRepository(child: Child, signal?: AbortSignal) {
+  const sourceCwd = await fs.realpath(child.spec.cwd!);
+  try {
+    return { sourceCwd, repo: await currentWorktreePath(gitClient(), sourceCwd, signal) };
+  } catch (error) {
+    throw new Error(
+      `Automatic worktree requires a Git repository cwd. Discover/select its repository first, ` +
+        `or set worktree:false for intentional non-Git work. ${String(error)}`,
+    );
+  }
+}
+/**
+ * The allocation locks a new worktree for the child needs. Ref names are repository-local, while
+ * target paths are shared by repository basename under the physical configured root.
+ */
+async function allocationScope(
+  child: Child,
+  settings: { effectiveRoot: string },
+  signal?: AbortSignal,
+) {
+  const { repo } = await sourceRepository(child, signal);
+  const commonDir = (
+    await worktreeGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo, signal)
+  ).trim();
+  const mainPath = (await listWorktrees(gitClient(), repo, signal))[0]?.path ?? repo;
+  const namespace = await canonicalFuturePath(resolve(settings.effectiveRoot, basename(mainPath)));
+  return [commonDir, `target-namespace:${namespace}`];
+}
 async function provision(
   children: Child[],
   owner: string,
@@ -1149,50 +1089,13 @@ async function provision(
   if (settings.kind === "invalid") throw new Error("Worktree settings are invalid");
   for (const child of requested) {
     worktreeOption(child.spec.worktree);
-    const sourceCwd = await fs.realpath(child.spec.cwd!);
-    let repo: string;
-    try {
-      repo = await currentWorktreePath(gitClient(), sourceCwd, signal);
-    } catch (error) {
-      throw new Error(
-        `Automatic worktree requires a Git repository cwd. Discover/select its repository first, ` +
-          `or set worktree:false for intentional non-Git work. ${String(error)}`,
-      );
-    }
-    const commonDir = (
-      await worktreeGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo, signal)
-    ).trim();
-    const records = await listWorktrees(gitClient(), repo, signal);
-    const mainPath = records[0]?.path ?? repo;
-    const namespace = await canonicalFuturePath(
-      resolve(settings.effectiveRoot, basename(mainPath)),
-    );
-    // Ref names are repository-local; target paths are shared by repo basename under the physical
-    // configured root.
-    allocationKeys.push(commonDir, `target-namespace:${namespace}`);
+    allocationKeys.push(...(await allocationScope(child, settings, signal)));
   }
   const reserved = new Set(allocationKeys);
   return withRepositoryAllocations(allocationKeys, signal, async () => {
     for (const child of requested) {
-      const sourceCwd = await fs.realpath(child.spec.cwd!);
-      let repo: string;
-      try {
-        repo = await currentWorktreePath(gitClient(), sourceCwd, signal);
-      } catch (error) {
-        throw new Error(
-          `Automatic worktree requires a Git repository cwd. Discover/select its repository ` +
-            `first, or set worktree:false for intentional non-Git work. ${String(error)}`,
-        );
-      }
-      const commonDir = (
-        await worktreeGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo, signal)
-      ).trim();
-      const records = await listWorktrees(gitClient(), repo, signal);
-      const mainPath = records[0]?.path ?? repo;
-      const namespace = await canonicalFuturePath(
-        resolve(settings.effectiveRoot, basename(mainPath)),
-      );
-      if (!reserved.has(commonDir) || !reserved.has(`target-namespace:${namespace}`))
+      const scope = await allocationScope(child, settings, signal);
+      if (!scope.every((key) => reserved.has(key)))
         throw new Error(
           "Repository or worktree target namespace changed during allocation. Retry after owner " +
             "review",
@@ -1245,7 +1148,7 @@ async function provisionUnlocked(
         continue;
       }
       await serialized(owner, child.taskId, async () => {
-        const record = (await ownedWorktrees(owner)).find((row) => row.taskId === child.taskId);
+        const record = await ownedWorktree(owner, child.taskId);
         if (record?.completion)
           throw new Error(
             "Completed worktree cannot be resumed. Retained completion must be reviewed by its " +
@@ -1307,16 +1210,7 @@ async function provisionUnlocked(
   const reservedPaths = new Set<string>();
   for (const child of requested) {
     const option = worktreeOption(child.spec.worktree)!;
-    const sourceCwd = await fs.realpath(child.spec.cwd!);
-    let repo: string;
-    try {
-      repo = await currentWorktreePath(gitClient(), sourceCwd, signal);
-    } catch (error) {
-      throw new Error(
-        `Automatic worktree requires a Git repository cwd. Discover/select its repository first, ` +
-          `or set worktree:false for intentional non-Git work. ${String(error)}`,
-      );
-    }
+    const { sourceCwd, repo } = await sourceRepository(child, signal);
     if (option === true) {
       const matches = (await ownedWorktrees()).filter((row) => row.path === repo);
       if (matches.length > 1)
@@ -1523,31 +1417,9 @@ async function provisionUnlocked(
           )
         )
           throw new Error("Created worktree identity changed");
-        const admin = (
-          await worktreeGit(
-            ["rev-parse", "--path-format=absolute", "--git-dir"],
-            record.path,
-            signal,
-          )
-        ).trim();
-        const realAdmin = await fs.realpath(admin),
-          adminStat = await fs.stat(realAdmin);
-        const adminFs = await fs.statfs(realAdmin),
-          checkoutStat = await fs.stat(record.path),
-          checkoutFs = await fs.statfs(record.path);
-        record.physicalIdentity = {
-          dev: String(adminStat.dev),
-          ino: String(adminStat.ino),
-          birthtimeMs: String(adminStat.birthtimeMs),
-          fsType: String(adminFs.type),
-          gitDir: realAdmin,
-        };
-        record.checkoutIdentity = {
-          dev: String(checkoutStat.dev),
-          ino: String(checkoutStat.ino),
-          birthtimeMs: String(checkoutStat.birthtimeMs),
-          fsType: String(checkoutFs.type),
-        };
+        const observed = await observeWorktreeIdentity(record.path, signal);
+        record.physicalIdentity = observed.physical;
+        record.checkoutIdentity = observed.checkout;
         plan.machine = transition(plan.machine, {
           type: "added",
           valid: true,
@@ -1630,7 +1502,7 @@ async function provisionUnlocked(
   } catch (error) {
     for (const record of created)
       await serialized(owner, record.taskId, async () => {
-        const latest = (await ownedWorktrees(owner)).find((row) => row.taskId === record.taskId);
+        const latest = await ownedWorktree(owner, record.taskId);
         await save(
           transition(retained({ ...record, ...latest }), {
             type: "failed",

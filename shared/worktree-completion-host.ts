@@ -2,7 +2,8 @@ import { promises as fs } from "node:fs";
 import { createHash } from "node:crypto";
 import { isAbsolute, relative, sep, join } from "node:path";
 import {
-  ownedWorktrees,
+  observeWorktreeIdentity,
+  ownedWorktree,
   saveOwnedWorktree,
   serialized,
   worktreeGit,
@@ -30,6 +31,8 @@ function classify(event: HostEvent, state = observationState) {
 import { initial as initialReapPlan, step as reapPlanStep } from "./worktree-reap-plan-machine.ts";
 import {
   initial as initialMergedReap,
+  prAncestryFact,
+  recordedPrFact,
   step as mergedReapStep,
 } from "./merged-worktree-reap-machine.ts";
 import {
@@ -206,7 +209,7 @@ export function ownedWorktreeCompletionHost(
   const record = async (task: string, subjectOwner = owner, allowManifestRoot = false) => {
     current();
     decide({ type: "admit-owner", subjectOwner, task, manifest: allowManifestRoot });
-    const value = (await ownedWorktrees(subjectOwner)).find((r) => r.taskId === task);
+    const value = await ownedWorktree(subjectOwner, task);
     decide({
       type: "admit-record",
       subjectOwner,
@@ -294,32 +297,14 @@ export function ownedWorktreeCompletionHost(
     const remainingPaths = new Set<string>();
     if (exists && !processActive) {
       const realPath = await fs.realpath(r.path);
-      const gitDir = (
-          await worktreeGit(["rev-parse", "--path-format=absolute", "--git-dir"], r.path, signal)
-        ).trim(),
-        realGitDir = await fs.realpath(gitDir),
-        stat = await fs.stat(realGitDir),
-        gitFs = await fs.statfs(realGitDir),
-        checkoutStat = await fs.lstat(r.path),
-        checkoutFs = await fs.statfs(r.path);
+      const observed = await observeWorktreeIdentity(r.path, signal, fs.lstat);
       const physicalChanged = decide({
         type: "physical",
         record: r,
         path: realPath,
-        gitDir,
-        physical: {
-          dev: String(stat.dev),
-          ino: String(stat.ino),
-          birthtimeMs: String(stat.birthtimeMs),
-          fsType: String(gitFs.type),
-          gitDir: realGitDir,
-        },
-        checkout: {
-          dev: String(checkoutStat.dev),
-          ino: String(checkoutStat.ino),
-          birthtimeMs: String(checkoutStat.birthtimeMs),
-          fsType: String(checkoutFs.type),
-        },
+        gitDir: observed.gitDir,
+        physical: observed.physical,
+        checkout: observed.checkout,
         common: (
           await worktreeGit(
             ["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -505,15 +490,9 @@ export function ownedWorktreeCompletionHost(
     },
   };
   async function requireMergedRemoval(r: OwnedWorktree, inspection: CompletionInspection) {
-    const intent = r.completion?.mergedPr;
-    const prAncestry =
-      inspection.branchOid && intent?.head
-        ? {
-            ancestorOid: inspection.branchOid,
-            headOid: intent.head,
-            ancestor: await isAncestor(inspection.branchOid, intent.head, r.commonDir, signal),
-          }
-        : undefined;
+    const prAncestry = await prAncestryFact(r, inspection.branchOid, (oid, head) =>
+      isAncestor(oid, head, r.commonDir, signal),
+    );
     let decision = mergedReapStep(initialMergedReap(), {
       type: "start",
       force: false,
@@ -532,17 +511,7 @@ export function ownedWorktreeCompletionHost(
         childId: r.childId,
         branch: r.branch,
       },
-      ...(intent
-        ? {
-            recordedPr: {
-              ownerSessionId: r.completion!.ownerSessionId,
-              taskId: r.completion!.taskId,
-              branch: intent.branch,
-              head: intent.head,
-              phase: r.completion!.phase,
-            },
-          }
-        : {}),
+      ...recordedPrFact(r),
       branchOid: inspection.branchOid,
       branchIdentity: inspection.branchIdentity,
       prAncestry,
@@ -611,15 +580,9 @@ export function ownedWorktreeCompletionHost(
       current();
       const r = await record(task, subjectOwner, true);
       const inspection = await inspect(task, false, subjectOwner);
-      const intent = r.completion?.mergedPr;
-      const prAncestry =
-        inspection.branchOid && intent?.head
-          ? {
-              ancestorOid: inspection.branchOid,
-              headOid: intent.head,
-              ancestor: await isAncestor(inspection.branchOid, intent.head, r.commonDir, signal),
-            }
-          : undefined;
+      const prAncestry = await prAncestryFact(r, inspection.branchOid, (oid, head) =>
+        isAncestor(oid, head, r.commonDir, signal),
+      );
       let decision = mergedReapStep(initialMergedReap(), { type: "begin-branch-check" });
       if (!decision.ok) throw new Error(decision.error);
       decision = mergedReapStep(decision.state, {
@@ -639,17 +602,7 @@ export function ownedWorktreeCompletionHost(
           taskId: r.taskId,
           branch: r.branch,
         },
-        ...(intent
-          ? {
-              recordedPr: {
-                ownerSessionId: r.completion!.ownerSessionId,
-                taskId: r.completion!.taskId,
-                branch: intent.branch,
-                head: intent.head,
-                phase: r.completion!.phase,
-              },
-            }
-          : {}),
+        ...recordedPrFact(r),
         prAncestry,
         baseMerged:
           inspection.branchOid !== undefined &&
