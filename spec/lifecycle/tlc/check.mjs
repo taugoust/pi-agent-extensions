@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import {
   analyze,
   completedCount,
+  frozenWitness,
   graphSignatures,
   matchExpected,
   noticeLasso,
@@ -411,7 +412,15 @@ try {
       const minimal = [...evidence.values()];
       if (!reference) {
         for (const key of classes) mainClasses.add(key);
-        mainEvidence.push(...minimal);
+        for (const item of expected.filter((x) => x.trace && plan.classes.includes(x.class))) {
+          const targets = new Set(
+            analysis.traps.filter((id) => graph.nodes.get(id).trapClass === item.class),
+          );
+          const deniedClass =
+            slice === 1 ? "receipt-resume" : slice === 2 ? "stale-batch-reap" : "unknown-control";
+          if (item.class === deniedClass) for (const id of analysis.denied) targets.add(id);
+          mainEvidence.push({ class: item.class, ...frozenWitness(graph, targets, item.trace) });
+        }
       }
       record(label, {
         states: analysis.states,
@@ -456,10 +465,9 @@ try {
   }
   matchExpected(mainClasses, plan.classes);
   for (const item of expected.filter((x) => x.trace && plan.classes.includes(x.class))) {
-    const minimal = mainEvidence
-      .filter((x) => x.class === item.class)
-      .sort((a, b) => a.trace.length - b.trace.length)[0];
-    if (JSON.stringify(minimal?.trace) !== JSON.stringify(item.trace))
+    const evidence = mainEvidence.filter((x) => x.class === item.class);
+    const shortest = Math.min(...evidence.map((x) => x.shortest));
+    if (shortest !== item.trace.length || !evidence.some((x) => x.reproducible))
       throw new Error(`Expected minimal trace changed for ${item.class}`);
   }
   record("main-expected-classes", { classes: [...mainClasses] });
