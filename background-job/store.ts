@@ -41,7 +41,10 @@ const MAX_JSON_BYTES = 128 * 1024;
 const MAX_START_RESERVATIONS = 128;
 const LOCK_WAIT_MS = 5_000;
 const LOCK_EMPTY_STALE_MS = 30_000;
-const legacySweeps = new Map<string, number>();
+const RETIRED_LOCK_SWEEP_INTERVAL_MS = 60_000;
+const CANDIDATE_SWEEP_INTERVAL_MS = 60_000;
+// Waiters give up after LOCK_WAIT_MS; anything this old has no live waiter.
+const CANDIDATE_STALE_MS = 10 * 60_000;
 const LOCK_CANDIDATE_PATTERN = /^\.[A-Za-z0-9._-]*lock[A-Za-z0-9._-]*-candidate-([a-f0-9]{32})$/;
 const LOCK_RETIRED_PATTERN =
   /^\.(?:lock|retention-lock|runtime-lock|job-lock|session-lock|pane-lock)-retired-[a-f0-9]{32}$/;
@@ -95,6 +98,14 @@ function validLockOwner(value: unknown, token: string): value is LockOwner {
   );
 }
 
+function parseJson(contents: string): unknown {
+  try {
+    return JSON.parse(contents);
+  } catch {
+    return undefined;
+  }
+}
+
 const REMOVE_RETRIES = 5;
 const REMOVE_RETRY_MS = 20;
 const REMOVAL_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -109,6 +120,8 @@ type ReaderGate = {
 };
 
 const activeReaders = new Map<string, ReaderGate>();
+const retiredLockSweeps = new Map<string, number>();
+const candidateSweeps = new Map<string, number>();
 
 type RemovalVerification = {
   metadata: JobMetadata;
@@ -1237,7 +1250,8 @@ export class JobStore {
         : lockName.startsWith(".pane-lock-")
           ? ".pane-lock-retired-"
           : `${lockName}-retired-`;
-    await this.sweepLegacyLocks(parent, retiredPrefix);
+    await this.sweepRetiredLockOwners(retiredPrefix, parent);
+    await this.sweepAbandonedCandidates(parent);
     const release = await worktreeLock(lock, {
       waitMs: LOCK_WAIT_MS,
       legacyLockHeld: (path) => this.legacyLockHeld(path, retiredPrefix),
@@ -1338,55 +1352,6 @@ export class JobStore {
     );
   }
 
-  /** Clean old-version leftovers without creating any in the flock protocol. */
-  private async sweepLegacyLocks(directory: string, retiredPrefix: string): Promise<void> {
-    const key = `${directory}\0${retiredPrefix}`;
-    const scoped = /^\.(?:job|session|pane)-lock-retired-$/.test(retiredPrefix);
-    const now = Date.now();
-    const sweep = now - (legacySweeps.get(key) ?? 0) >= 60_000;
-    if (sweep) legacySweeps.set(key, now);
-    const deadline = now + 1_000;
-    let retired = 0;
-    for (const name of await readdir(directory).catch(() => [] as string[])) {
-      if (Date.now() >= deadline) return;
-      const path = join(directory, name);
-      if (
-        (!scoped || sweep) &&
-        name.startsWith(retiredPrefix) &&
-        LOCK_RETIRED_PATTERN.test(name) &&
-        retired++ < 32
-      ) {
-        await this.removeRetiredLockOwner(path, deadline);
-      }
-      const match = sweep && LOCK_CANDIDATE_PATTERN.exec(name);
-      if (!match) continue;
-      try {
-        const info = await lstat(path);
-        if (!info.isDirectory()) continue;
-        const entries = await readdir(path);
-        const stale = now - info.mtimeMs > 10 * 60_000;
-        if (entries.length === 0) {
-          if (stale) await rm(path, { recursive: true, force: true });
-        } else if (entries.length === 1 && entries[0] === `owner-${match[1]}`) {
-          const contents = await readFile(join(path, entries[0]), "utf8");
-          let owner;
-          try {
-            owner = JSON.parse(contents);
-          } catch {
-            continue;
-          }
-          if (
-            (await this.lockOwnerIsDead(contents, match[1])) ||
-            (stale && validLockOwner(owner, match[1]))
-          )
-            await rm(path, { recursive: true, force: true });
-        }
-      } catch {
-        // Another sweeper or the old waiter removed its candidate.
-      }
-    }
-  }
-
   /** Only the old directory protocol needs owner proofs and empty-release recovery. */
   private async legacyLockHeld(lock: string, retiredPrefix: string): Promise<boolean> {
     try {
@@ -1443,6 +1408,29 @@ export class JobStore {
         if (Date.now() >= deadline) return;
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
+    }
+  }
+
+  private async sweepRetiredLockOwners(
+    prefix = ".lock-retired-",
+    directory = this.root,
+  ): Promise<void> {
+    const scoped =
+      prefix === ".job-lock-retired-" ||
+      prefix === ".session-lock-retired-" ||
+      prefix === ".pane-lock-retired-";
+    const key = `${directory}\0${prefix}`;
+    const now = Date.now();
+    if (scoped && now - (retiredLockSweeps.get(key) ?? 0) < RETIRED_LOCK_SWEEP_INTERVAL_MS) return;
+    if (scoped) retiredLockSweeps.set(key, now);
+    const deadline = now + 1_000;
+    const names = await readdir(directory).catch(() => []);
+    const retired = names
+      .filter((name) => name.startsWith(prefix) && LOCK_RETIRED_PATTERN.test(name))
+      .slice(0, 32);
+    for (const name of retired) {
+      if (Date.now() >= deadline) return;
+      await this.removeRetiredLockOwner(join(directory, name), deadline);
     }
   }
 
@@ -1539,6 +1527,52 @@ export class JobStore {
           (probeError as NodeJS.ErrnoException).code === "ESRCH" ? "absent" : "unknown";
         return ownerIsDead(proof);
       }
+    }
+  }
+
+  /**
+   * Remove lock candidates left by waiters that were killed while waiting.
+   * A live waiter gives up after LOCK_WAIT_MS, so only dead or very old ones go.
+   */
+  private async sweepAbandonedCandidates(directory: string): Promise<void> {
+    const now = Date.now();
+    if (now - (candidateSweeps.get(directory) ?? 0) < CANDIDATE_SWEEP_INTERVAL_MS) return;
+    candidateSweeps.set(directory, now);
+    const deadline = now + 1_000;
+    const names = await readdir(directory).catch(() => [] as string[]);
+    for (const name of names) {
+      if (Date.now() >= deadline) return;
+      const match = LOCK_CANDIDATE_PATTERN.exec(name);
+      if (!match) continue;
+      const path = join(directory, name);
+      if (await this.candidateAbandoned(path, match[1])) await this.removeCandidate(path);
+    }
+  }
+
+  private async candidateAbandoned(path: string, token: string): Promise<boolean> {
+    let info;
+    let entries: string[];
+    try {
+      info = await lstat(path);
+      if (!info.isDirectory()) return false;
+      entries = await readdir(path);
+    } catch {
+      return false;
+    }
+    const stale = Date.now() - info.mtimeMs > CANDIDATE_STALE_MS;
+    if (entries.length === 0) return stale;
+    if (entries.length !== 1 || entries[0] !== `owner-${token}`) return false;
+    const contents = await readFile(join(path, entries[0]), "utf8").catch(() => undefined);
+    if (contents === undefined) return false;
+    if (await this.lockOwnerIsDead(contents, token)) return true;
+    return stale && validLockOwner(parseJson(contents), token);
+  }
+
+  private async removeCandidate(path: string): Promise<void> {
+    try {
+      await rm(path, { recursive: true, force: true });
+    } catch {
+      /* Another sweeper or the waiter itself removed it first. */
     }
   }
 

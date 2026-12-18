@@ -16,8 +16,8 @@
   {
     "id": "dead-lock-kept",
     "file": "shared/worktree-lock.ts",
-    "find": "        return Object.assign(() => handle.close(), {",
-    "replace": "        spawn(\"sleep\", [\"60\"], { stdio: [\"ignore\", \"ignore\", \"ignore\", handle.fd] }).unref();\n        return Object.assign(() => handle.close(), {",
+    "find": "return Object.assign",
+    "replace": "spawn('sleep',['60'],{stdio:[0,1,2,handle.fd]}); return Object.assign",
     "why": "An inherited flock survives the Pi holder's crash, so later operations time out."
   },
   {
@@ -56,11 +56,11 @@
     "why": "The intent goes before the tombstone, so a crash between them loses the result."
   },
   {
-    "id": "lock-leaked-on-error",
+    "id": "lock-leaked",
     "file": "background-job/store.ts",
-    "find": "        await release.assertOwned();\n        throw error;\n      }\n    } finally {\n      try {\n        await release.assertOwned();\n      } finally {\n        await release();",
-    "replace": "        await release.assertOwned();\n        release.leaked = true;\n        throw error;\n      }\n    } finally {\n      try {\n        await release.assertOwned();\n      } finally {\n        if (!release.leaked) await release();",
-    "why": "A failed operation keeps its lock, so every later operation on it times out."
+    "find": "await release();",
+    "replace": "void release;",
+    "why": "An operation keeps its flock open, so every later operation on it times out."
   },
   {
     "id": "limit-off-by-one",
