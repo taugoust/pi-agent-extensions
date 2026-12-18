@@ -186,11 +186,24 @@ never acquire marking, consent or recursive cleanup rights. Scrub all tokens fro
 environments and logs. Existing socket permissions alone are insufficient delegation.
 
 All mutating envelopes carry `version`, `requestId`, service incarnation, controller epoch,
-operation kind, exact subject owner/task/child, resource ID, expected record revision/digest and an
-operation-specific payload. Reject unknown fields, duplicate JSON keys, trailing data, invalid
-identities and excessive lengths. Use typed conflict, denied, busy, unknown-evidence and
-ambiguous-effect errors. An ambiguous timeout never means not-started. `requestId` is idempotent
-only with the identical payload digest and authenticated principal.
+operation kind, a discriminated subject and an operation-specific payload.
+
+- A `managed` subject names the exact owner/task/child and resource ID. It requires the prior
+  committed record revision/digest, or an explicit expected-absent condition for creation.
+- A `manual-workflow` subject names the authenticated controller/session, workflow/request ID and
+  exact physical or administrative plan snapshot/digest. Manual add binds source/common-dir, fixed
+  base, destination and expected absence. Manual removal/prune binds the exact existing
+  checkout/admin candidate and current approved losses. No worker identity or `OwnedWorktree` record
+  is fabricated for user worktrees or administrative candidates. Worker capabilities cannot invoke
+  this subject. Pi retains current explicit confirmation and effect-time authorization on both
+  command and service surfaces. Activity, dirty/loss, ownership and inventory policies remain
+  operation-specific. This subject does not bypass a guard or turn manual authority into automatic
+  cleanup authority.
+
+Reject unknown fields, duplicate JSON keys, trailing data, invalid identities and excessive lengths.
+Use typed conflict, denied, busy, unknown-evidence and ambiguous-effect errors. An ambiguous timeout
+never means not-started. `requestId` is idempotent only with the identical payload digest and
+authenticated principal.
 
 | Request                                               | Result and permitted scope                                                                                |
 | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -277,19 +290,34 @@ including forget. Validate parents, files and sizes without following symlinks.
 - One mutable `resources/<record-id>/head.json` is the sole per-resource commit point. It names the
   exact payload and journal generation paths and their digests, revision, prior head digest, host
   assignment and import provenance. A journal-only update still commits a generation whose head
-  references the exact unchanged payload and new journal. A typed forget commits a tombstone head
-  before any eligible history collection.
+  references the exact unchanged payload and new journal. A typed forget first satisfies existing
+  attempt/borrower, retention/audit and pending branch-duty guards, then commits a tombstone head
+  before any eligible history collection. After durable commit, normal ownership inventory and
+  counts exclude that logically forgotten record. Recovery still validates the tombstone as the
+  latest authority and never resurrects an older payload by scanning generation directories. Reusing
+  a logical ID requires an explicitly admitted expected-tombstone/new-incarnation transition, not
+  treating retained old generations as a new record.
 - Publication order is generation files written privately and fsynced, generation directory and
   newly created ancestors fsynced, then temporary head written and fsynced, atomic head rename and
   resource-directory fsync. No effect dispatch or acknowledgement precedes the required durable
   head. Under resource locks, recovery validates the committed head and every referenced digest.
   Unreferenced generations are incomplete publication, not authority to execute or report success. A
   committed intent whose receipt was not committed requires fresh effect reconciliation.
+- Manual operations use a separate namespace, not managed ownership records.
+  `manual/<sha256(controller-session NUL workflow-id)>/generations/<generation-id>/plan.json` stores
+  the immutable exact physical/admin plan and confirmation binding. Its `journal.json` records
+  authenticated request digest, intent, verified receipts and acknowledgements.
+  `manual/<workflow-key>/head.json` is the sole commit point referencing the exact plan/journal
+  paths and digests, revision and prior head digest. Apply the same generation-file, directory,
+  temporary-head, rename and directory-fsync ordering above. Durable intent precedes each effect. On
+  restart, resolve the head, reconcile ambiguous effects and require fresh Pi confirmation or
+  permission wherever the existing workflow requires it. This journal neither adopts a user tree
+  into managed inventory nor makes manual add/removal/prune a worker lifecycle operation.
 - `request-index/<request-id>.json` is only a rebuildable lookup from authenticated request to
-  resource IDs. Request status and idempotency always resolve through each resource's committed
-  head/journal. The index is not a second authority. A batch has per-resource commits, not a
-  fabricated atomic cross-resource transaction. Pi's existing preflight and partial-failure rules
-  remain in charge.
+  discriminated managed-resource or manual-workflow heads. Request status and idempotency always
+  resolve through the respective committed head/journal. The index is not a second authority. A
+  batch has per-resource commits, not a fabricated atomic cross-resource transaction. Pi's existing
+  preflight and partial-failure rules remain in charge.
 - `locks/` has stable host-local flock files and legacy owner-lock evidence. `activity/` holds
   managed start/terminal evidence and unresolved recovery facts. These do not infer completion.
 
