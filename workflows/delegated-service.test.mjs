@@ -57,6 +57,8 @@ registerHooks({
   },
 });
 const { createWorkflowService } = await import("./service.ts");
+const { configureGoalBackend } = await import("../shared/goal-backend-settings.ts");
+const { TaskwarriorGoalBackend } = await import("./taskwarrior-goal-backend.ts");
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 function deferred() {
@@ -1950,3 +1952,107 @@ test("a restarted parent settles a Goal start that never launched a child (#707)
   assert.equal(f.starts(), 1);
   assert.ok(!readdirSync(f.root).some((name) => name.endsWith(".intent")));
 });
+
+if (process.env.TASK_BINARY)
+  test("Taskwarrior tools queue and claim once before calling the run interface", async (t) => {
+    const taskData = mkdtempSync(join(tmpdir(), "workflow-taskwarrior-"));
+    const settings = {
+      backend: "taskwarrior",
+      taskData,
+      taskBinary: process.env.TASK_BINARY,
+      flockBinary: process.env.FLOCK_BINARY ?? "flock",
+    };
+    configureGoalBackend(settings);
+    t.after(() => {
+      configureGoalBackend(undefined);
+      rmSync(taskData, { recursive: true, force: true });
+    });
+    const f = discoveryFixture(t, false);
+    const manage = (params) =>
+      f.service.manageSavedGoal({ scope: "saved", request_id: randomUUID(), ...params }, f.ctx);
+    const first = (await manage({ action: "create", objective: "Prepare the source" })).goal;
+    const second = (
+      await manage({
+        action: "create",
+        objective: "Build the delivery",
+        management: { repos: ["repo/a"], depends: [first.id], priority: "H" },
+      })
+    ).goal;
+    assert.deepEqual(second.management.depends, [first.id]);
+    assert.equal(second.status, "paused");
+    assert.equal(f.starts(), 0);
+    await f.service.startReadyGoals();
+    assert.equal(f.starts(), 0);
+    const queued = await manage({ action: "start", goal_id: second.id });
+    assert.equal(queued.goal.status, "paused");
+    const backend = new TaskwarriorGoalBackend(f.ctx.sessionManager.getSessionId(), settings);
+    assert.deepEqual(backend.ready(), []);
+    await manage({
+      action: "complete",
+      goal_id: first.id,
+      summary: "Prepared source and verified its contents.",
+    });
+    let claim;
+    const original = globalThis.__paeDelegatedGoalExecutorV1.start;
+    globalThis.__paeDelegatedGoalExecutorV1.start = async (entry) => {
+      claim = backend.loadIntent();
+      return original(entry);
+    };
+    await f.service.startReadyGoals();
+    assert.equal(f.starts(), 1);
+    assert.equal(claim.length, 1);
+    assert.equal(claim[0].entryId, second.id);
+    assert.equal(claim[0].action, "goals.start");
+    await f.service.startReadyGoals();
+    assert.equal(f.starts(), 1);
+    const current = (await manage({ action: "status", goal_id: second.id })).goal;
+    assert.equal(current.status, "active");
+    const snapshot = await f.snapshot();
+    const bridgeEntry = snapshot.delegatedGoals.entries.find((entry) => entry.id === second.id);
+    assert.equal(Object.hasOwn(bridgeEntry, "management"), false);
+    assert.equal(Object.hasOwn(bridgeEntry, "depends"), false);
+  });
+
+if (process.env.TASK_BINARY)
+  test("Taskwarrior queued starts retain the explicitly authorized run policy", async (t) => {
+    const taskData = mkdtempSync(join(tmpdir(), "workflow-taskwarrior-policy-"));
+    const settings = {
+      backend: "taskwarrior",
+      taskData,
+      taskBinary: process.env.TASK_BINARY,
+      flockBinary: process.env.FLOCK_BINARY ?? "flock",
+    };
+    configureGoalBackend(settings);
+    t.after(() => {
+      configureGoalBackend(undefined);
+      rmSync(taskData, { recursive: true, force: true });
+    });
+    const f = discoveryFixture(t, false);
+    const manage = (params) =>
+      f.service.manageSavedGoal({ scope: "saved", request_id: randomUUID(), ...params }, f.ctx);
+    const first = (await manage({ action: "create", objective: "Prepare the source" })).goal;
+    const second = (
+      await manage({
+        action: "create",
+        objective: "Build the delivery",
+        management: { depends: [first.id] },
+      })
+    ).goal;
+    await manage({ action: "start", goal_id: second.id });
+    f.runtime.settings.continuationLimits = { automaticTurns: 3, noProgressTurns: 2 };
+    await manage({
+      action: "complete",
+      goal_id: first.id,
+      summary: "Prepared source and verified its contents.",
+    });
+    await f.service.startReadyGoals();
+    assert.equal(f.starts(), 0);
+    const backend = new TaskwarriorGoalBackend(f.ctx.sessionManager.getSessionId(), settings);
+    assert.deepEqual(backend.ready(), []);
+    await manage({ action: "start", goal_id: second.id });
+    assert.equal(f.starts(), 1);
+    assert.deepEqual(f.startedEntries[0].continuationLimits, {
+      automaticTurns: 3,
+      noProgressTurns: 2,
+    });
+  });

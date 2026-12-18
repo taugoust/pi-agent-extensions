@@ -5,6 +5,8 @@ import {
   MAX_SAVED_GOAL_BRIEF_LENGTH,
 } from "../shared/goal-text-limits.ts";
 
+import type { GoalManagement } from "./goal-backend.ts";
+
 export const SAVED_GOAL_ACTIONS = [
   "list",
   "status",
@@ -25,6 +27,7 @@ export type SavedGoalControl = {
   request_id?: string;
   objective?: string;
   brief?: string;
+  management?: GoalManagement;
   steps?: { id?: string; text: string; status: string }[];
   prs?: string[];
   token_budget?: number;
@@ -54,7 +57,7 @@ export async function manageSavedGoal(
   return service.manageSavedGoal(params, ctx, signal);
 }
 
-const CREATE_FIELDS = ["objective", "brief", "steps", "prs", "token_budget"];
+const CREATE_FIELDS = ["objective", "brief", "steps", "prs", "token_budget", "management"];
 const EXISTING_GOAL_FIELDS = [
   "goal_id",
   "summary",
@@ -63,6 +66,7 @@ const EXISTING_GOAL_FIELDS = [
   "task_edits",
   "remove_task_ids",
   "brief",
+  "management",
 ];
 const MAX_NEW_STEPS = 50;
 const MAX_STEP_LENGTH = 503;
@@ -126,6 +130,10 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
     if (typeof params.brief !== "string" || params.brief.length > MAX_SAVED_GOAL_BRIEF_LENGTH)
       throw new Error(`Saved-Goal brief must be at most ${MAX_SAVED_GOAL_BRIEF_LENGTH} characters`);
   }
+  if (params.management !== undefined) {
+    if (!create && action !== "update") throw new Error("Management fields are create/update-only");
+    validateGoalManagement(params.management);
+  }
   const editsTasks = params.task_edits !== undefined || params.remove_task_ids !== undefined;
   if (action !== "update" && editsTasks) {
     throw new Error("task_edits and remove_task_ids are saved-Goal update-only");
@@ -147,6 +155,49 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
   if (action !== "complete" && completes) {
     throw new Error("Summary and task_evidence are saved-Goal complete-only");
   }
+}
+
+export function validateGoalManagement(value: GoalManagement): void {
+  const fields = ["repos", "priority", "depends", "wait", "scheduled", "piAuto", "linkedIssue"];
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.keys(value).some((field) => !fields.includes(field))
+  )
+    throw new Error("Invalid Goal management fields");
+  for (const field of ["repos", "depends"] as const) {
+    const values = value[field];
+    if (
+      values !== undefined &&
+      (!Array.isArray(values) ||
+        values.length > 50 ||
+        values.some((item) => typeof item !== "string" || !item.trim() || item.length > 4096) ||
+        new Set(values).size !== values.length)
+    )
+      throw new Error("Invalid Goal management list");
+  }
+  if (value.priority !== undefined && ![null, "H", "M", "L"].includes(value.priority))
+    throw new Error("Invalid Goal priority");
+  for (const field of ["wait", "scheduled"] as const) {
+    const date = value[field];
+    if (
+      date !== undefined &&
+      date !== null &&
+      (typeof date !== "string" || !Number.isFinite(Date.parse(date)))
+    )
+      throw new Error("Goal dates must use ISO 8601");
+  }
+  if (value.piAuto !== undefined && typeof value.piAuto !== "boolean")
+    throw new Error("Invalid Goal pi-auto setting");
+  if (
+    value.linkedIssue !== undefined &&
+    value.linkedIssue !== null &&
+    (typeof value.linkedIssue !== "string" ||
+      !value.linkedIssue.trim() ||
+      value.linkedIssue.length > 4096)
+  )
+    throw new Error("Invalid linked issue");
 }
 
 function validateCreate(params: SavedGoalControl): void {

@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from "node:crypto";
+import { goalSessionBranch } from "../../shared/goal-session-state.ts";
 import { mergeGoalChecklist } from "../../shared/goal-model.ts";
 import { step } from "../../shared/goal-lifecycle-machine.ts";
 import type { GoalAdmissionDecision } from "../../shared/goal-admission-policy.ts";
@@ -123,7 +124,7 @@ export function bindGoalMutations(
       .digest("hex");
     // Receipts live in the same atomic goal-state entry as the mutation. Scan
     // branch history too: a retry after clear/completion must not create anew.
-    for (const entry of [...ctx.sessionManager.getBranch()].reverse()) {
+    for (const entry of [...goalSessionBranch(ctx.sessionManager)].reverse()) {
       if (entry.type !== "custom" || entry.customType !== "goal-state") continue;
       const receipts = (entry.data as any)?.goal?.requests;
       if (!receipts || !Object.hasOwn(receipts, mutation.request_id)) continue;

@@ -1,5 +1,6 @@
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { goalSessionBranch } from "../../shared/goal-session-state.ts";
 import {
   checkPr,
   gateResult,
@@ -245,10 +246,10 @@ async function mergedPrCleanupStillAuthorized(
   ref: string,
 ): Promise<boolean> {
   const session = ctx.sessionManager as
-    | { getBranch?: () => any[]; getEntries?: () => any[] }
+    | { getSessionId?: () => string; getBranch?: () => any[]; getEntries?: () => any[] }
     | undefined;
   if (!session) return false;
-  const entries = session.getBranch?.() ?? session.getEntries?.() ?? [];
+  const entries = goalSessionBranch(session);
   const states = entries.filter(
     (entry) => entry?.type === "custom" && entry.customType === "goal-state",
   );

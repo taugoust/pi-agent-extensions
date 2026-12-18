@@ -10,6 +10,8 @@ import { createWorkflowService } from "./service.js";
 import { createDelegatedChildGoalService } from "./delegated-child.ts";
 import { bindGoalMutations } from "./goal/mutations.ts";
 import { registerGoalReferenceTool } from "./goal-reference-tool.ts";
+import { readExtensionDefaults } from "../shared/extension-defaults.ts";
+import { configureGoalBackend, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
 
 export default function workflows(
   pi: ExtensionAPI,
@@ -20,6 +22,7 @@ export default function workflows(
     worktreeSettings?: WorktreeSettingsRuntime;
   } = {},
 ) {
+  configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   // An assigned Goal installs this same engine once through its trusted worker
   // bootstrap. Do not also create a second default registry/runtime in it.
   if (process.env.PI_DEDICATED_GOAL_CHILD === "1" && !options.delegatedChild) return;
@@ -164,4 +167,18 @@ export default function workflows(
     childService?.refreshContext(ctx);
   });
   pi.on("session_shutdown", async () => dispose());
+  if (!options.delegatedChild)
+    pi.registerCommand("goal-import-native", {
+      description: "Import this session's paused native Goals into Taskwarrior",
+      handler: async (_args, ctx) => {
+        try {
+          const ids = await service!.importNativeGoals();
+          if (ctx.hasUI)
+            ctx.ui.notify(`Imported ${ids.length} ${ids.length === 1 ? "Goal" : "Goals"}.`, "info");
+        } catch (error) {
+          if (ctx.hasUI)
+            ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+        }
+      },
+    });
 }

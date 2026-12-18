@@ -86,7 +86,17 @@ let
       classifierAllowExceptionsFile = classifierFile "allow-exceptions" classifierAllowExceptions;
     };
     subagent = modelDefaults;
-    workflows.goal.continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
+    workflows = {
+      goal.continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
+      goals = {
+        inherit (cfg.extensions.workflows.goals) backend taskData;
+      }
+      // lib.optionalAttrs (cfg.extensions.workflows.goals.backend == "taskwarrior") {
+        taskBinary = "${pkgs.taskwarrior3}/bin/task";
+        flockBinary = "${pkgs.util-linux}/bin/flock";
+        nodeBinary = "${pkgs.nodejs_24}/bin/node";
+      };
+    };
     session-search = {
       inherit (cfg.extensions.session-search) primer embedding;
       nodeBinary = "${pkgs.nodejs}/bin/node";
@@ -394,6 +404,23 @@ in
           }) extensionNames
         ))
         {
+          workflows.goals = {
+            backend = lib.mkOption {
+              type = lib.types.enum [
+                "native"
+                "taskwarrior"
+              ];
+              default = "native";
+              description = "Goal management backend. Execution uses the shared Pi run layer.";
+            };
+            taskData = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              description =
+                "Dedicated local Taskwarrior database. "
+                + "Null uses /var/tmp/pi-goals-UID/taskwarrior. NFS is refused.";
+            };
+          };
           workflows.goal.continuationLimits = lib.genAttrs [ "automaticTurns" "noProgressTurns" ] (
             name:
             lib.mkOption {

@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { GoalRuntime } from "./goal/runtime.js";
+import { goalSessionBranch } from "../shared/goal-session-state.ts";
 import type { GoalCommandController } from "./goal/commands.js";
 import type { DelegatedGoalEntry } from "./delegated-goals.ts";
 import { readGoalTasks, writeProgress } from "../shared/goal-progress.ts";
@@ -29,7 +30,7 @@ export function createDelegatedChildGoalService(
   const observation = (): Observation => ({
     sessionId: ctx.sessionManager.getSessionId(),
     activeGoal: runtime.activeGoal,
-    branch: ctx.sessionManager.getBranch() as any[],
+    branch: goalSessionBranch(ctx.sessionManager),
     policyRevision: runtime.policyRevision,
   });
   function send(event: Event) {
@@ -42,7 +43,7 @@ export function createDelegatedChildGoalService(
         case "recorder":
           recorder = createGoalStoryRecorder(
             effect.goalId,
-            ctx.sessionManager.getBranch() as unknown[],
+            goalSessionBranch(ctx.sessionManager),
             (data) => pi.appendEntry(GOAL_STORY_ENTRY, data),
           );
           break;
