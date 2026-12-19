@@ -2269,7 +2269,8 @@ try {
     ) {
       assert.ok(await this.store.readResult(id), "watch runner had no terminal result before reap");
       const launch = await this.store.readLaunch(id);
-      assert.equal((await this.backend.paneState(id, launch)).dead, true);
+      // An inactive/collected unit alone is unavailable, not descendant death proof (#780).
+      assert.equal((await this.backend.paneState(id, launch)).exists, undefined);
       assert.equal(readWatch(shutdownWatchFile).status, "stopped");
       quiescedWatchReaps++;
     }

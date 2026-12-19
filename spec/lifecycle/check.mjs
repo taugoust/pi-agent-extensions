@@ -60,6 +60,7 @@ const SAFETY = [
   "locksFromPast",
   "jobsHaveOwners",
   "watchesDrained",
+  "progressObservationsBounded",
 ];
 
 // Witnesses that random runs reach, each with the focused step for its area. Deeper states are

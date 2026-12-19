@@ -63,10 +63,16 @@ const LOCAL_JOB_CONTROLLER_KEY = "__paeLocalJobControllerV1";
 const QUIET_STATE_KEY = "__paeQuietHarnessStateV2";
 const POLL_MS = 2000;
 let ownerSettlementStep;
+let progressProjection;
+let progressTrace;
 // Moves that drive or check real job code.
 const RELEVANT = new Set([
   "jobStart",
   "jobOutput",
+  "jobQuiet",
+  "jobCpu",
+  "jobUnknown",
+  "jobStallNotify",
   "jobFinish",
   "jobCancel",
   "jobNotify",
@@ -190,6 +196,7 @@ async function build(root) {
     out,
     runner: join(out, "background-job", "runner.mjs"),
     index: await load("index.js"),
+    progress: await load("progress.js"),
     manager: await load("manager.js"),
     store: await load("store.js"),
     tmux: await load("tmux.js"),
@@ -285,6 +292,24 @@ export async function setup() {
   process.env.PI_CODING_AGENT_DIR = join(root, "agent-unused");
   const modules = await build(root);
   ownerSettlementStep = modules.watchMachine.step;
+  progressProjection = modules.progress.waitingOnlyOnStalledJobs;
+  // Double only observation IO and time. The manager, persisted observations and owner
+  // notification path are production code. Command execution and log positions stay real.
+  const observeProgress = modules.manager.BackgroundJobManager.prototype.observeProgress;
+  modules.manager.BackgroundJobManager.prototype.observeProgress = async function (record) {
+    const job = [...(progressTrace?.jobs.values() ?? [])].find((j) => j.id === record.metadata.id);
+    if (job) {
+      this.progressClock = () => job.clock;
+      this.stallMs = 2;
+      this.treeProgress = async () =>
+        job.cpuKnown ? { identity: job.id, cpuUsec: job.cpu } : undefined;
+    }
+    return await observeProgress.call(this, record);
+  };
+  modules.systemd.SystemdBackend.prototype.progress = async (id) => ({
+    identity: id,
+    cpuUsec: 0,
+  });
   standInInfrastructure(modules);
   return { root, modules, savedEnv, traceNo: 0 };
 }
@@ -634,6 +659,14 @@ function realState(t) {
       log: outputLines(t, job.id),
       text: outputText(t, job.id),
       notified: fs.existsSync(jobPath(t, job.id, "notified")),
+      stalled: !result && !!readJson(jobPath(t, job.id, "progress.json"))?.stall,
+      stallReported: !result && !!readJson(jobPath(t, job.id, "progress.json"))?.reported,
+      duplicateStall: (() => {
+        const alerts = t.messages
+          .flatMap(({ message }) => message.details?.updates ?? [])
+          .filter((u) => u.job_id === job.id && u.state === "stalled");
+        return new Set(alerts.map((u) => u.id)).size !== alerts.length;
+      })(),
     };
   }
   const watches = {};
@@ -732,6 +765,10 @@ function compare(step, real, masks = NO_MASKS) {
     if (REAL_PHASE[m.phase] !== r.phase) return { rule: jobRule(step.move, m, r), detail };
     if (m.log !== r.log)
       return { rule: "job-output-diverged", detail: { ...detail, text: r.text } };
+    if (r.duplicateStall) return { rule: "job-stall-delivered-twice", detail };
+    if (m.phase === "JobRunning" && r.stalled !== (m.progressKnown && m.quiet === 2))
+      return { rule: "job-progress-diverged", detail };
+    if (m.stallNotified && !r.stallReported) return { rule: "job-stall-not-reported", detail };
     if (masks.notified.has(j)) continue;
     if (m.notified && !r.notified)
       return {
@@ -741,6 +778,33 @@ function compare(step, real, masks = NO_MASKS) {
     // The cancel tool reports the cancelled job to its caller and marks it notified. That
     // counts as the notification, so only a running job must not be marked.
     if (r.notified && m.phase === "JobRunning") return { rule: "notified-before-terminal", detail };
+  }
+  for (const [attempt, a] of Object.entries(s.attempts)) {
+    const owned = JOBS.filter(
+      (j) =>
+        !masks.jobs.has(j) &&
+        s.jobs[j].owner !== "Root" &&
+        attemptKey(s.jobs[j].owner.value) === attempt &&
+        s.jobs[j].phase === "JobRunning",
+    );
+    const idle =
+      a.phase === "Idle" && a.proc && !s.requests.some((request) => request.attempt === attempt);
+    const expected =
+      idle &&
+      owned.length > 0 &&
+      owned.every((j) => s.jobs[j].progressKnown && s.jobs[j].quiet === 2);
+    const actual =
+      progressProjection(
+        !idle,
+        owned.length > 0,
+        owned.map((j) => ({
+          job_id: j,
+          status: real.jobs[j].phase,
+          ...(real.jobs[j].stalled ? { stall: { since: 0 } } : {}),
+        })),
+      ).length > 0;
+    if (actual !== expected)
+      return { rule: "worker-stalled-wait-hidden", detail: { attempt, expected, actual } };
   }
   for (const j of JOBS) {
     if (masks.jobs.has(j) || masks.watches.has(j)) continue;
@@ -897,7 +961,17 @@ const moves = {
     const details = await refuse("real-refused-job-start", () =>
       tool(inst, { action: "start", command: `cat ${quote(fifo)}`, name: `model ${j}` }),
     );
-    t.jobs.set(j, { id: details.job_id, owner: key, fifo, lines: 0 });
+    t.jobs.set(j, {
+      id: details.job_id,
+      owner: key,
+      fifo,
+      lines: 0,
+      clock: 0,
+      cpu: 0,
+      cpuKnown: true,
+    });
+    await waitFor(() => readJson(jobPath(t, details.job_id, "process.json")), 10_000);
+    await t.manager.observeProgress(await t.manager.get(details.job_id));
     if (details.status !== "running" && details.status !== "starting")
       throw new Refused("job-start-not-running", { job: j, status: details.status });
   },
@@ -917,6 +991,43 @@ const moves = {
         written: job.lines,
         logged: outputLines(t, job.id),
       });
+    job.cpuKnown = true;
+    await t.manager.observeProgress(await t.manager.get(job.id));
+  },
+
+  async jobQuiet(t, step) {
+    const job = t.jobs.get(step.picks.j);
+    job.clock++;
+    job.cpuKnown = true;
+    await t.manager.observeProgress(await t.manager.get(job.id));
+  },
+
+  async jobCpu(t, step) {
+    const job = t.jobs.get(step.picks.j);
+    job.cpu++;
+    job.clock++;
+    job.cpuKnown = true;
+    await t.manager.observeProgress(await t.manager.get(job.id));
+  },
+
+  async jobUnknown(t, step) {
+    const job = t.jobs.get(step.picks.j);
+    job.cpuKnown = false;
+    await t.manager.observeProgress(await t.manager.get(job.id));
+  },
+
+  async jobStallNotify(t, step) {
+    const job = t.jobs.get(step.picks.j);
+    await pollOnce(t.instances.get(job.owner));
+    const since = readJson(jobPath(t, job.id, "progress.json"))?.stall?.since;
+    const delivered = await waitFor(
+      () =>
+        t.messages.some(({ message }) =>
+          message.details?.updates?.some((u) => u.id === `${job.id}:stall:${since}`),
+        ),
+      12_000,
+    );
+    if (!delivered) throw new Refused("job-stall-not-reported", { job: step.picks.j });
   },
 
   async jobFinish(t, step) {
@@ -1168,6 +1279,7 @@ export async function replay(steps, context, options = {}) {
   const known = options.known ?? new Set();
   const masks = { jobs: new Set(), notified: new Set(), watches: new Set() };
   const t = newTrace(context);
+  progressTrace = t;
   // Known mismatches a move noted and resynced on its own.
   t.known = known;
   t.noted = [];

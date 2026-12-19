@@ -276,6 +276,7 @@ export function parseLaunch(value: unknown): JobLaunch {
       "serverStartToken",
       "ownershipToken",
       "unit",
+      "invocationId",
       "outputPath",
       "viewerSocketPath",
     ],
@@ -295,6 +296,11 @@ export function parseLaunch(value: unknown): JobLaunch {
     return {
       schemaVersion: JOB_SCHEMA_VERSION,
       unit,
+      ...(data.invocationId === undefined
+        ? {}
+        : {
+            invocationId: string(data.invocationId, "systemd invocation", 32),
+          }),
       outputPath,
       viewerSocketPath,
       paneId,
@@ -491,6 +497,7 @@ export class JobStore {
       | "stderr.log"
       | "notified"
       | "delivery-claim.json"
+      | "progress.json"
       | "retrieved-at"
       | "read-lease.json"
       | "terminal.json",
@@ -675,6 +682,21 @@ export class JobStore {
     )
       throw new Error("Background-job start reservations exceed their capacity");
     await writeAtomic(join(this.root, ".start-reservations.json"), unique);
+  }
+
+  async readProgress(id: string): Promise<import("./progress.ts").ProgressState | undefined> {
+    try {
+      return (await readJson(
+        this.path(id, "progress.json"),
+      )) as import("./progress.ts").ProgressState;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  }
+
+  async writeProgress(id: string, state: import("./progress.ts").ProgressState): Promise<void> {
+    await writeAtomic(this.path(id, "progress.json"), state);
   }
 
   async readRetrieved(id: string): Promise<number | undefined> {

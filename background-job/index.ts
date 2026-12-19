@@ -1,4 +1,5 @@
 import { setStatusIfChanged } from "../shared/status-line.ts";
+import { deliverJobStall } from "./progress-notification.ts";
 import { createHash } from "node:crypto";
 import {
   initial as cleanupInitial,
@@ -693,6 +694,7 @@ function publicDetails(
       : {}),
     job_id: record.metadata.id,
     status: record.status,
+    ...(record.stall ? { stall: record.stall } : {}),
     exit_code: record.result?.exitCode,
     ...(record.metadata.verification ? { verification: true } : {}),
     signal: record.result?.signal,
@@ -1025,6 +1027,18 @@ export default function backgroundJob(pi: ExtensionAPI) {
       for (const record of records) {
         if (!current()) return;
         await deliverTerminal(ctx, service, record);
+      }
+      for (const record of records) {
+        if (!current()) return;
+        try {
+          await deliverJobStall(
+            service,
+            record,
+            (update) => current() && quietState.enqueue(ctx, update),
+          );
+        } catch {
+          // Advisory progress IO cannot suppress independent completion or stall notices.
+        }
       }
       if (current()) await updateStatus(ctx);
     } catch {
@@ -1465,6 +1479,15 @@ export default function backgroundJob(pi: ExtensionAPI) {
           );
           assertSession();
         });
+      },
+      async jobProgress() {
+        const service = await manager();
+        const records = await service.listReadOnlyOwners([{ sessionId: owner }], undefined, true);
+        return records.map((record) => ({
+          job_id: record.metadata.id,
+          status: record.status,
+          stall: record.stall,
+        }));
       },
       async activeJobs() {
         if (sessionContext !== ctx || ctx.sessionManager.getSessionId() !== owner)

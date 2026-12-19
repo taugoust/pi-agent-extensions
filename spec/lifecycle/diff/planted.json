@@ -367,5 +367,29 @@
     "replace": "if (event.openDispatch)",
     "adapters": ["verification"],
     "why": "Forced reap stays blocked despite its authenticated cleanup path."
+  },
+  {
+    "id": "stall-ignores-command-cpu-progress",
+    "file": "background-job/progress.ts",
+    "find": "previous.cpuUsec !== sample.cpuUsec",
+    "replace": "false",
+    "adapters": ["jobs"],
+    "why": "CPU-only progress leaves a running job falsely stalled."
+  },
+  {
+    "id": "stall-unknown-counted-as-silence",
+    "file": "background-job/progress.ts",
+    "find": "if (!sample || sample.cpuUsec === undefined)",
+    "replace": "if (!sample)",
+    "adapters": ["jobs"],
+    "why": "Unavailable CPU evidence is treated as observed silence."
+  },
+  {
+    "id": "stalled-worker-wait-hidden",
+    "file": "background-job/progress.ts",
+    "find": "!active && waiting && live.length > 0",
+    "replace": "false",
+    "adapters": ["jobs"],
+    "why": "The parent never sees a worker waiting only on stalled jobs."
   }
 ]

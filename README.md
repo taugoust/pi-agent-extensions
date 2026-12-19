@@ -43,6 +43,8 @@ Extensions are **opt-in**, except `/issue`, which is enabled by default in the N
 
 Background jobs run in transient systemd user units on Linux and open a tmux output viewer. Paseo
 imports those viewer panes while the owning Pi process is alive.
+[Stall observation](docs/background-job-progress.md) reports five minutes without output or command
+CPU progress to the owner and surfaces workers waiting only on stalled jobs to their parent.
 
 [Progress](OBSERVABILITY.md) keeps multi-step work visible. [Auto](auto) enables automatic
 continuation with `/auto`.

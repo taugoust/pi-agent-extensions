@@ -138,6 +138,10 @@ module lifecycle {
     any {
       move("jobStart", canJobStart(s, j, o), doJobStart(s, j, o)),
       move("jobOutput", canJobOutput(s, j), doJobOutput(s, j)),
+      move("jobQuiet", canJobQuiet(s, j), doJobQuiet(s, j)),
+      move("jobCpu", canJobCpu(s, j), doJobCpu(s, j)),
+      move("jobUnknown", canJobUnknown(s, j), doJobUnknown(s, j)),
+      move("jobStallNotify", canJobStallNotify(s, j), doJobStallNotify(s, j)),
       move("jobFinish", canJobFinish(s, j), doJobFinish(s, j)),
       move("jobCancel", canJobCancel(s, j), doJobCancel(s, j)),
       move("jobNotify", canJobNotify(s, j), doJobNotify(s, j)),
@@ -409,7 +413,11 @@ module lifecycle {
     else true
   })
 
+  val progressObservationsBounded = JOBS.forall(j =>
+    job(s, j).quiet >= 0 and job(s, j).quiet <= 2)
+
   val safety = and {
+    progressObservationsBounded,
     noFalseDeath, processHasPhase, oneLiveAttemptPerTask, liveIsLatest, noOrphans,
     childrenHaveOwners, requestsNeedRun, perRunMarks, noEffectMeansNoGate,
     noUntrackedCoordinator, runningMeansActive, activeHasAttempt, completeHasGates,
@@ -455,6 +463,8 @@ module lifecycle {
   })
   val w_watchDrained = not(JOBS.exists(j =>
     s.watches.get(j).phase == WatchDone and s.watches.get(j).scanned >= 2))
+  val w_jobStall = not(JOBS.exists(j => jobStalled(s, j) and job(s, j).stallNotified))
+  val w_waitingOnStalledJobs = not(ATTEMPT_IDS.exists(a => waitingOnStalledJobs(s, a)))
   val w_jobNotified = not(JOBS.exists(j => job(s, j).notified))
   val w_workerJobReaped =
     not(JOBS.exists(j => job(s, j).phase == JobReaped and job(s, j).owner != Root))

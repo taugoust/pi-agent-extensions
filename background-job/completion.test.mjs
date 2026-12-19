@@ -38,6 +38,15 @@ BackgroundJobManager.prototype.list = async () => records;
 BackgroundJobManager.prototype.listSession = async (sessionId) =>
   records.filter((r) => r.metadata.sessionId === sessionId && !r.metadata.infrastructure);
 BackgroundJobManager.prototype.get = async (id) => records.find((r) => r.metadata.id === id);
+// Unknown progress IO on a running job must not suppress independent completion delivery.
+let failedProgressQueries = 0;
+BackgroundJobManager.prototype.observeProgress = async (record) => {
+  if (record.status === "running") {
+    failedProgressQueries++;
+    throw new Error("Progress observation unavailable");
+  }
+  return false;
+};
 BackgroundJobManager.prototype.output = async () => ({
   text: "verified output",
   source: "log",
@@ -183,6 +192,7 @@ try {
   idle = true;
   await pause(3300);
   assert.deepEqual(h.messages[1].options, { deliverAs: "followUp", triggerTurn: true });
+  assert.ok(failedProgressQueries > 0);
   // Each existing consuming tool must remove a queued completion before it wakes.
   for (const action of ["status", "output", "cancel", "list", "reap"]) {
     const r = record();

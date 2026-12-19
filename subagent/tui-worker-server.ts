@@ -1,3 +1,4 @@
+import { waitingOnlyOnStalledJobs, type JobProgress } from "../background-job/progress.ts";
 import {
   extractToolPresentation,
   extractToolPresentationArguments,
@@ -93,6 +94,7 @@ export type TuiWorkerAdapter = {
     requestId: string,
   ): Promise<unknown>;
   activeJobs?(): Promise<number>;
+  jobProgress?(): Promise<JobProgress[]>;
   cancelOwnedJobs?(): Promise<number>;
   applyOperatorMode?(enabled: boolean): unknown | Promise<unknown>;
 };
@@ -848,6 +850,18 @@ export class TuiWorkerServer {
     const activeJobs = await this.adapter.activeJobs?.();
     const verification = this.verificationSnapshot();
     const queuedPrompts = this.queuedPromptInFlight.size > 0;
+    const active =
+      this.state.active ||
+      queuedPrompts ||
+      !this.adapter.isIdle() ||
+      this.idleDecisions.size > 0 ||
+      !!this.verificationFlight ||
+      (this.state.interactions ?? []).some((item) => !item.answer && !item.cancelledAt);
+    const stalledJobs = waitingOnlyOnStalledJobs(
+      active,
+      !!this.state.waitingReport || !!this.state.waitingJobIds?.length,
+      (await this.adapter.jobProgress?.()) ?? [],
+    );
     return {
       ownerSessionId: this.manifest.ownerSessionId,
       taskId: this.manifest.taskId,
@@ -867,6 +881,7 @@ export class TuiWorkerServer {
       parentCancelledIdle: this.state.parentCancelledIdle === true,
       activeJobs: activeJobs ?? null,
       waitingOnJobs: !!this.state.waitingReport || !!this.state.waitingJobIds?.length,
+      stalledJobs,
       lastReport: this.state.lastReport,
       lastOutcome: this.state.lastOutcome,
       reportOutcome: this.state.reportOutcome,

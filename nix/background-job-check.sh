@@ -41,6 +41,8 @@ shared_sources=(
 background_sources=(
   index.ts manager.ts cleanup-owner.ts cleanup-owner.test.ts publication.ts publication.test.ts
   systemd.ts systemd.test.mjs systemd-unpublished-reap.test.mjs
+  progress.ts progress-notification.ts progress.test.ts progress-manager.test.ts
+  progress-systemd.test.ts process-progress.ts process-progress.test.ts
   manager-publication-race.test.ts dead-session-cleanup.test.ts
   retention.ts
   retention-races.test.mjs platform.test.ts legacy-overlap.test.mjs store.ts tmux.ts
@@ -85,6 +87,10 @@ tsc \
   "$srcdir/background-job/index.ts" \
   "$srcdir/background-job/manager.ts" \
   "$srcdir/background-job/cleanup-owner.test.ts" \
+  "$srcdir/background-job/progress.test.ts" \
+  "$srcdir/background-job/progress-manager.test.ts" \
+  "$srcdir/background-job/progress-systemd.test.ts" \
+  "$srcdir/background-job/process-progress.test.ts" \
   "$srcdir/background-job/publication.test.ts" \
   "$srcdir/background-job/manager-publication-race.test.ts" \
   "$srcdir/background-job/dead-session-cleanup.test.ts" \
@@ -137,6 +143,10 @@ background_tests=(
 for file in "${background_tests[@]}"; do
   cp "$srcdir/background-job/$file" "$outdir/background-job/"
 done
+node --test "$outdir/background-job/progress.test.js"
+node --test "$outdir/background-job/progress-manager.test.js"
+node --test "$outdir/background-job/progress-systemd.test.js"
+node --test "$outdir/background-job/process-progress.test.js"
 node --test "$outdir/background-job/manager-publication-race.test.js"
 node --test "$outdir/background-job/dead-session-cleanup.test.js"
 node --test "$outdir/background-job/execution-machine.test.mjs"
