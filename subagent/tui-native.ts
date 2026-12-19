@@ -7323,8 +7323,8 @@ export class TuiNativeManager {
       }
     }
   }
-  /** A finished worker has nothing left to run once its report is saved and its completion is
-   * delivered, so after a grace period for follow-ups its process ends. A Goal coordinator does
+  /** A finished worker needs a saved report unless cancelled. Once its completion is published,
+   * after a grace period for follow-ups its process ends. A Goal coordinator does
    * the same once its Goal is complete, paused or taken over by a newer attempt. Its records stay:
    * result still reads the saved report, prompt or resume starts a new attempt from its
    * session, and reap cleans up as usual. */
@@ -7385,6 +7385,7 @@ export class TuiNativeManager {
         hasVerification: !!c.spec.verification?.length,
         needsAttention: !!c.needsAttention || !!c.observationError,
         hasPendingPrompts: !!c.promptsAfterStart?.length,
+        cancelled: c.state === "cancelled",
         hasReport: c.report !== undefined,
         notificationCurrent: c.terminalNotification === terminalToken(c),
         exitAttemptCurrent: c.exitAttempt === terminalToken(c),

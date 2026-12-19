@@ -80,6 +80,7 @@ export type Event =
       hasVerification: boolean;
       needsAttention: boolean;
       hasPendingPrompts: boolean;
+      cancelled: boolean;
       hasReport: boolean;
       notificationCurrent: boolean;
       exitAttemptCurrent: boolean;
@@ -342,7 +343,7 @@ export function step(state: State, event: Event): Result {
           !event.hasVerification &&
           !event.needsAttention &&
           !event.hasPendingPrompts &&
-          event.hasReport &&
+          (event.cancelled || event.hasReport) &&
           event.notificationCurrent &&
           !event.exitAttemptCurrent
           ? "exitEligible"

@@ -1,5 +1,13 @@
 [
   {
+    "id": "cancelled-worker-exit-requires-report",
+    "file": "subagent/native-lifecycle-control-machine.ts",
+    "find": "(event.cancelled || event.hasReport)",
+    "replace": "event.hasReport",
+    "adapters": ["auto-reap"],
+    "why": "A cancelled worker without a report never exits or auto-reaps."
+  },
+  {
     "id": "force-stop-publishes-without-process-death",
     "file": "subagent/native-lifecycle-control-machine.ts",
     "find": "event.identityVerified && event.processDead",
