@@ -72,6 +72,8 @@ function flock(fd: number, waitMs: number, signal?: AbortSignal): Promise<boolea
     const wait = waitMs > 0 ? ["--wait", `${waitMs / 1000}`] : ["--nonblock"];
     const child = spawn("flock", [...wait, "-E", `${BUSY}`, "3"], {
       stdio: ["ignore", "ignore", "pipe", fd],
+      // flock parses the fractional wait with the locale's decimal separator.
+      env: { ...process.env, LC_ALL: "C" },
     });
     let errors = "";
     child.stderr.on("data", (data) => (errors += data));
