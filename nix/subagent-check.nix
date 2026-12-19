@@ -35,6 +35,7 @@ pkgs.runCommand "subagent-check"
       pkgs.util-linux
     ];
     srcRoot = self;
+    LOCALE_ARCHIVE = "${pkgs.glibcLocales}/lib/locale/locale-archive";
     fixtureRoot = ./subagent-check;
     inherit sandboxOnlyBundle subagentOnlyBundle;
     mkfifoBin = "${pkgs.coreutils}/bin/mkfifo";

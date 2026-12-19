@@ -193,6 +193,21 @@ test("a lock still held after the wait returns nothing", async () => {
     }
   });
 });
+test("a fractional wait works under a decimal-comma locale", async () => {
+  await fixture(async (registry) => {
+    const previous = process.env.LC_ALL;
+    process.env.LC_ALL = "de_DE.UTF-8";
+    try {
+      const release = await worktreeLock(join(registry, "locale.lock"), { waitMs: 1500 });
+      assert.ok(release);
+      await release();
+    } finally {
+      if (previous === undefined) delete process.env.LC_ALL;
+      else process.env.LC_ALL = previous;
+    }
+  });
+});
+
 test("record mutation recovers a dead legacy holder", async () => {
   await fixture(async (registry) => {
     const lock = join(
