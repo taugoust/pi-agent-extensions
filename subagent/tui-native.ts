@@ -157,8 +157,7 @@ import {
   type LaunchRecord,
 } from "./launch-record.ts";
 import { JobStore } from "../background-job/store.ts";
-import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
-import { createGoalBackend } from "../workflows/goal-backend.ts";
+import { TaskwarriorGoalBackend } from "../workflows/taskwarrior-goal-backend.ts";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
 import {
   managedGoalBinding,
@@ -728,7 +727,6 @@ type Disposition = "native" | "guard-only" | "full" | "unavailable";
 const REAPED_GROUP_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 // The sweep runs every 6 hours, so 64 groups a sweep is 256 a day, above the busiest intake.
 const MAX_RETENTION_SWEEP_GROUPS = 64;
-const MAX_DELEGATED_GOALS_BYTES = 4 * 1024 * 1024;
 const active = (child: Child) =>
   ["pending", "launching", "running", "waiting"].includes(child.state);
 const safelyRetainedGroup = (group: Group) =>
@@ -779,19 +777,6 @@ const sameGoalChild = (linked: any, group: Group, child: Child) =>
   linked.taskId === child.taskId &&
   linked.childId === child.childId &&
   linked.attempt === (child.attempt ?? 1);
-/** A Goal action still in flight for this entry, which must finish first. */
-function pendingGoalIntent(path: string, entryId: string): boolean {
-  try {
-    const saved = readPrivateJson(path, MAX_DELEGATED_GOALS_BYTES) as any;
-    return (
-      saved.intent?.entryId === entryId ||
-      saved.intents?.some((intent: any) => intent.entryId === entryId) === true
-    );
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    return true;
-  }
-}
 const MAX_HELD_PROMPTS = 8;
 /** Prompts the parent sent before the worker started, as part of its first message. */
 export function heldPromptText(c: { heldPrompts?: string[] }): string {
@@ -2590,49 +2575,13 @@ export class TuiNativeManager {
       if (typeof assignment.entryId !== "string" || !assignment.entryId) return true;
       let registry: any,
         intents: any[] = [];
-      if (goalBackendSettings().backend === "taskwarrior") {
-        try {
-          const backend = createGoalBackend(group.owner);
-          registry = { sessionId: group.owner, registry: backend.load() };
-          validateDelegatedGoals(registry.registry);
-          intents = backend.loadIntent();
-        } catch {
-          return true;
-        }
-      } else {
-        let store: ReturnType<typeof delegatedGoalStore>;
-        try {
-          store = delegatedGoalStore(group.owner);
-          privateDirectory(dirname(store.path));
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-          return true;
-        }
-        try {
-          registry = readPrivateJson(store.path, MAX_DELEGATED_GOALS_BYTES);
-          if (registry.sessionId !== group.owner) return true;
-          validateDelegatedGoals(registry.registry);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
-        }
-        try {
-          const savedIntent = readPrivateJson(store.intentPath, MAX_DELEGATED_GOALS_BYTES) as any;
-          intents = savedIntent.intents ?? (savedIntent.intent ? [savedIntent.intent] : []);
-          if (
-            savedIntent.sessionId !== group.owner ||
-            !Array.isArray(intents) ||
-            intents.some(
-              (pending: any) =>
-                typeof pending?.requestId !== "string" ||
-                typeof pending.action !== "string" ||
-                typeof pending.entryId !== "string" ||
-                !Number.isSafeInteger(pending.expectedEntryRevision),
-            )
-          )
-            return true;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
-        }
+      try {
+        const backend = new TaskwarriorGoalBackend(group.owner, goalBackendSettings());
+        registry = { sessionId: group.owner, registry: backend.load() };
+        validateDelegatedGoals(registry.registry);
+        intents = backend.loadIntent();
+      } catch {
+        return true;
       }
       if (intents.some((pending) => pending.entryId === assignment.entryId)) return true;
       const entry = registry?.registry.entries.find(
@@ -3720,45 +3669,19 @@ export class TuiNativeManager {
       workerEpoch: null,
     };
     try {
-      if (goalBackendSettings().backend === "taskwarrior") {
-        const backend = createGoalBackend(group.owner);
-        const saved = backend.load();
-        validateDelegatedGoals(saved);
-        if (checkPendingIntent && backend.loadIntent().some((intent) => intent.entryId === entryId))
-          return { kind: "pending", expected };
-        return {
-          kind: "registry",
-          expected,
-          sessionId: group.owner,
-          entries: saved.entries.map((entry) => ({
-            id: entry.id,
-            status: entry.status,
-            child: entry.child,
-          })),
-        };
-      }
-      const store = delegatedGoalStore(group.owner);
-      const saved = readPrivateJson(store.path, MAX_DELEGATED_GOALS_BYTES) as any;
-      if (saved.sessionId !== group.owner)
-        return { kind: "registry", expected, sessionId: saved.sessionId, entries: [] };
-      validateDelegatedGoals(saved.registry);
-      if (checkPendingIntent && pendingGoalIntent(store.intentPath, entryId))
+      const backend = new TaskwarriorGoalBackend(group.owner, goalBackendSettings());
+      const saved = backend.load();
+      validateDelegatedGoals(saved);
+      if (checkPendingIntent && backend.loadIntent().some((intent) => intent.entryId === entryId))
         return { kind: "pending", expected };
       return {
         kind: "registry",
         expected,
-        sessionId: saved.sessionId,
-        entries: saved.registry.entries.map((entry: any) => ({
+        sessionId: group.owner,
+        entries: saved.entries.map((entry) => ({
           id: entry.id,
           status: entry.status,
-          child: entry.child
-            ? {
-                taskId: entry.child.taskId,
-                jobId: entry.child.jobId,
-                childId: entry.child.childId,
-                attempt: entry.child.attempt,
-              }
-            : null,
+          child: entry.child,
         })),
       };
     } catch {

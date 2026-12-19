@@ -40,7 +40,6 @@ const { TuiNativeManager } = await import("../subagent/tui-native.ts");
 test("Taskwarrior run cleanup reads the same backend as Goal tools", () => {
   const root = mkdtempSync(join(tmpdir(), "pi-taskwarrior-evidence-"));
   const settings: GoalBackendSettings = {
-    backend: "taskwarrior",
     taskData: join(root, "tasks"),
     taskBinary: process.env.TASK_BINARY!,
     flockBinary: process.env.FLOCK_BINARY!,

@@ -3,19 +3,33 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import type { GoalBackendSettings } from "../shared/goal-backend-settings.ts";
 import { localGoalDirectory } from "../shared/goal-backend-settings.ts";
-import type { GoalBackend, GoalManagement } from "./goal-backend.ts";
 import type {
   DelegatedGoalIntent,
   DelegatedGoalRequest,
   DelegatedGoals,
 } from "./delegated-goals.ts";
-import { delegatedGoalStore } from "./delegated-goal-store.ts";
-import { validateDelegatedGoals } from "./delegated-goals.ts";
 import { processOwnerIdentity } from "../shared/process-owner.ts";
 
+export type GoalManagement = {
+  repos?: string[];
+  priority?: "H" | "M" | "L" | null;
+  depends?: string[];
+  wait?: string | null;
+  scheduled?: string | null;
+  piAuto?: boolean;
+  linkedIssue?: string | null;
+};
+
+type GoalDetails = Record<
+  string,
+  {
+    management: GoalManagement;
+    startState: { state: "idle" | "queued" | "claimed"; runId: string | null };
+  }
+>;
+
 /** A dedicated database shared by this host. Every operation is session-scoped. */
-export class TaskwarriorGoalBackend implements GoalBackend {
-  readonly kind = "taskwarrior";
+export class TaskwarriorGoalBackend {
   private revision = 0;
   private intents: DelegatedGoalIntent[] = [];
   private owner = processOwnerIdentity();
@@ -78,7 +92,7 @@ export class TaskwarriorGoalBackend implements GoalBackend {
     this.transaction("journal", { intents: intents ?? [], expected: this.intents });
     this.intents = structuredClone(intents ?? []);
   }
-  details(): ReturnType<NonNullable<GoalBackend["details"]>> {
+  details(): GoalDetails {
     return this.transaction("details");
   }
   management(id: string): GoalManagement {
@@ -95,16 +109,5 @@ export class TaskwarriorGoalBackend implements GoalBackend {
   }
   cancel(id: string) {
     this.transaction("cancel", { id });
-  }
-  /** One-way and idempotent. Never rewrites or removes the native catalog. */
-  importNative(root?: string): string[] {
-    const native = delegatedGoalStore(this.sessionId, root);
-    if (native.loadIntent().length)
-      throw new Error("Reconcile native Goal execution before import");
-    const state = native.load();
-    validateDelegatedGoals(state);
-    if (state.entries.some((entry) => entry.status === "active"))
-      throw new Error("Pause native Goals before import");
-    return this.transaction("import", { state });
   }
 }

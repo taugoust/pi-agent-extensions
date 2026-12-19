@@ -21,6 +21,8 @@ const jiti = createJiti(import.meta.url, {
     "@earendil-works/pi-tui": join(sdkRoot, "node_modules/@earendil-works/pi-tui/dist/index.js"),
   },
 });
+const { goalStateFixture } = await import("./goal-state-fixture.mjs");
+await goalStateFixture(jiti, sourceRoot);
 const { registerGoalManagement } = await jiti.import(
   join(sourceRoot, "workflows/goal/model-control.ts"),
 );

@@ -1,13 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, existsSync } from "node:fs";
+import { mkdtempSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 const { TaskwarriorGoalBackend } = await import("./taskwarrior-goal-backend.ts");
-const { delegatedGoalStore } = await import("./delegated-goal-store.ts");
 const { DelegatedGoalRegistry } = await import("./delegated-goals.ts");
 const { appendGoalCheckpoint, goalSessionBranch } = await import("../shared/goal-session-state.ts");
 const { localGoalDirectory, configureGoalBackend } =
@@ -16,7 +15,6 @@ const { localGoalDirectory, configureGoalBackend } =
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "pi-taskwarrior-goals-"));
   const settings = {
-    backend: "taskwarrior",
     taskData: join(root, "tasks"),
     taskBinary: process.env.TASK_BINARY,
     flockBinary: process.env.FLOCK_BINARY ?? "flock",
@@ -196,23 +194,6 @@ test("a run status event releases a stopped run's claim without changing managem
   assert.equal(f.backend.load().entries[0].text, item.text);
 });
 
-test("native import is one-way, idempotent and preserves IDs and history", async () => {
-  const f = fixture();
-  const item = await f.create();
-  const nativeRoot = join(f.root, "native");
-  const native = delegatedGoalStore(f.sessionId, nativeRoot);
-  native.save(f.backend.load());
-  const before = readFileSync(native.path, "utf8");
-  const destination = new TaskwarriorGoalBackend(f.sessionId, {
-    ...f.settings,
-    taskData: join(f.root, "imported"),
-  });
-  assert.deepEqual(destination.importNative(nativeRoot), [item.id]);
-  assert.deepEqual(destination.load().entries, [item]);
-  assert.deepEqual(destination.importNative(nativeRoot), []);
-  assert.equal(readFileSync(native.path, "utf8"), before);
-});
-
 test("Taskwarrior run checkpoints never append goal-state and follow session branches", () => {
   const f = fixture();
   configureGoalBackend(f.settings);
@@ -239,10 +220,12 @@ test("Taskwarrior run checkpoints never append goal-state and follow session bra
     assert.equal(goalSessionBranch(fork).at(-1).data.goal.status, "active");
     branch = pausedBranch;
     assert.equal(goalSessionBranch(session).at(-1).data.goal.status, "paused");
-    configureGoalBackend({ backend: "native" });
     appendGoalCheckpoint(pi, "goal-state", { goal: null });
-    assert.deepEqual(appended.at(-1), ["goal-state", { goal: null }]);
-    assert.equal(appended.filter(([type]) => type === "goal-state").length, 1);
+    assert.equal(goalSessionBranch(session).at(-1).data.goal, null);
+    assert.equal(
+      appended.every(([type]) => type === "goal-run-checkpoint"),
+      true,
+    );
   } finally {
     configureGoalBackend(undefined);
   }

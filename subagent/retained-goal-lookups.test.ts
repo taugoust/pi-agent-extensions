@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
-import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
+import { goalStoreFixture, savedGoalStore } from "../tests/taskwarrior-store-fixture.ts";
 
 const owner = "retained-goal-owner";
 const entryId = "11111111-1111-4111-8111-111111111111";
@@ -113,6 +113,7 @@ function fixture() {
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
   process.env.XDG_DATA_HOME = join(root, "data");
   process.env.XDG_STATE_HOME = join(root, "state");
+  const restoreGoals = goalStoreFixture(root);
   const manager = () =>
     new TuiNativeManager(
       root,
@@ -124,6 +125,7 @@ function fixture() {
     root,
     manager,
     close() {
+      restoreGoals();
       for (const [key, value] of Object.entries({
         PI_CODING_AGENT_DIR: previous.agent,
         XDG_DATA_HOME: previous.data,
@@ -208,9 +210,7 @@ test("a reaped recorded Goal attempt stays current past a later stopped attempt"
       waiting: null,
     };
     const registry = { version: 1, revision: 1, entries: [entry] };
-    const path = delegatedGoalStore(owner).path;
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    writeFileSync(path, JSON.stringify({ sessionId: owner, registry }), { mode: 0o600 });
+    savedGoalStore(owner).save(registry as any);
     const restored = f.manager() as any;
     restored.owner = owner;
     const details = restored.goalDetails(owner, recorded.child, entryId);

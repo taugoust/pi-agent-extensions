@@ -89,9 +89,7 @@ let
     workflows = {
       goal.continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
       goals = {
-        inherit (cfg.extensions.workflows.goals) backend taskData;
-      }
-      // lib.optionalAttrs (cfg.extensions.workflows.goals.backend == "taskwarrior") {
+        inherit (cfg.extensions.workflows.goals) taskData;
         taskBinary = "${pkgs.taskwarrior3}/bin/task";
         flockBinary = "${pkgs.util-linux}/bin/flock";
         nodeBinary = "${pkgs.nodejs_24}/bin/node";
@@ -405,14 +403,6 @@ in
         ))
         {
           workflows.goals = {
-            backend = lib.mkOption {
-              type = lib.types.enum [
-                "native"
-                "taskwarrior"
-              ];
-              default = "native";
-              description = "Goal management backend. Execution uses the shared Pi run layer.";
-            };
             taskData = lib.mkOption {
               type = lib.types.nullOr lib.types.str;
               default = null;

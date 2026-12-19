@@ -56,9 +56,7 @@ const { step: goalRestoreStep } = await import(new URL("shared/goal-restore-poli
 const { stepWorkerTurn, initialWorkerState, initialWorkerTurnControl } = await import(
   new URL("subagent/worker-turn-machine.ts", root).href
 );
-const { delegatedGoalStore } = await import(
-  new URL("workflows/delegated-goal-store.ts", root).href
-);
+const { goalRegistryFixture } = await import(new URL("tests/goal-registry-fixture.ts", root).href);
 const { DelegatedGoalLaunchFailure, DelegatedGoalNoEffectError } = await import(
   new URL("shared/delegated-goal-errors.ts", root).href
 );
@@ -143,7 +141,7 @@ function deferred() {
 class Replay {
   constructor() {
     this.dir = mkdtempSync(join(tmpdir(), "lifecycle-diff-goals-"));
-    this.store = delegatedGoalStore(SESSION, this.dir);
+    this.store = goalRegistryFixture();
     this.world = undefined;
     this.after = undefined;
     this.requestNo = 0;

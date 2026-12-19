@@ -10,6 +10,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { savedGoalState } from "./state.mjs";
 
 const [root, action, ...rest] = process.argv.slice(2);
 if (!root || !action) throw new Error("usage: ctl.mjs ROOT ACTION ...");
@@ -127,25 +128,20 @@ function readJson(path) {
 }
 
 function goals() {
-  const dir = join(root, "goals");
-  for (const name of existsSync(dir) ? readdirSync(dir) : []) {
-    if (!name.endsWith(".json")) continue;
-    const data = readJson(join(dir, name));
-    for (const entry of data?.registry?.entries ?? data?.entries ?? [])
-      console.log(
-        JSON.stringify({
-          id: entry.id,
-          status: entry.status,
-          revision: entry.revision,
-          child: entry.child
-            ? `${entry.child.childId.slice(15, 23)} attempt ${entry.child.attempt}`
-            : null,
-          tasks: (entry.tasks ?? []).map((task) => task.status).join(","),
-        }),
-      );
-    const intent = join(dir, name + ".intent");
-    if (existsSync(intent)) console.log("INTENTS", readFileSync(intent, "utf8"));
-  }
+  const state = savedGoalState(root);
+  for (const entry of state.entries)
+    console.log(
+      JSON.stringify({
+        id: entry.id,
+        status: entry.status,
+        revision: entry.revision,
+        child: entry.child
+          ? `${entry.child.childId.slice(15, 23)} attempt ${entry.child.attempt}`
+          : null,
+        tasks: (entry.tasks ?? []).map((task) => task.status).join(","),
+      }),
+    );
+  if (state.intents.length) console.log("INTENTS", JSON.stringify(state.intents));
 }
 
 function groups() {

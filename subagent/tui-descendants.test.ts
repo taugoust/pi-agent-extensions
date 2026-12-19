@@ -21,7 +21,7 @@ import {
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { createDelegatedGoalExecutor } from "./goal-executor.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
-import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
+import { goalStoreFixture, savedGoalStore } from "../tests/taskwarrior-store-fixture.ts";
 import { openRetainedSession } from "./retained-session.ts";
 
 /** True while some process holds the flock on `path`. */
@@ -2151,9 +2151,7 @@ test(
 
 test("a parent-completed Goal lets its stopped coordinator's workers be cleaned up", async () => {
   const root = await mkdtemp(join(tmpdir(), "parent-goal-"));
-  const previousRoot = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-  process.env.PI_DELEGATED_GOALS_STATE_ROOT = join(root, "goals");
-  await mkdir(join(root, "goals"), { mode: 0o700 });
+  const restoreGoals = goalStoreFixture(root);
   const manager: any = new TuiNativeManager(
     root,
     () => "native",
@@ -2175,7 +2173,7 @@ test("a parent-completed Goal lets its stopped coordinator's workers be cleaned 
     const group: any = { id: `subagent-job-${"c".repeat(24)}`, owner: "parent", children: [child] };
     manager.groups.set(group.id, group);
     manager.observe = async () => {};
-    const store = delegatedGoalStore("parent");
+    const store = savedGoalStore("parent");
     const saveGoal = (status: string, childId = child.childId) => {
       const linked = { taskId: child.taskId, childId, jobId: group.id, attempt: 1 };
       const entry = {
@@ -2193,9 +2191,7 @@ test("a parent-completed Goal lets its stopped coordinator's workers be cleaned 
         waiting: null,
       };
       const registry = { version: 1, revision: 1, entries: [entry] };
-      writeFileSync(store.path, JSON.stringify({ sessionId: "parent", registry }), {
-        mode: 0o600,
-      });
+      store.save(registry as any);
     };
 
     assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
@@ -2218,17 +2214,14 @@ test("a parent-completed Goal lets its stopped coordinator's workers be cleaned 
     assert.equal(reapOptions.allowFinishedWaiters, true);
 
     const intent = { requestId: "r", action: "goals.pause", entryId, expectedEntryRevision: 1 };
-    writeFileSync(store.intentPath, JSON.stringify({ sessionId: "parent", intent }), {
-      mode: 0o600,
-    });
+    store.saveIntent([intent] as any);
     assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
-    rmSync(store.intentPath);
+    store.saveIntent(null);
 
     child.state = "running";
     assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
   } finally {
-    if (previousRoot === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousRoot;
+    restoreGoals();
     await manager.shutdown?.(false);
     await rm(root, { recursive: true, force: true });
   }
@@ -2236,9 +2229,7 @@ test("a parent-completed Goal lets its stopped coordinator's workers be cleaned 
 
 test("parent cancels a running worker of a coordinator whose Goal stopped", async () => {
   const f = await fixture();
-  const previousGoals = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-  process.env.PI_DELEGATED_GOALS_STATE_ROOT = join(f.root, "goals");
-  await mkdir(join(f.root, "goals"), { mode: 0o700 });
+  const restoreGoals = goalStoreFixture(f.root);
   let childServer: TuiWorkerServer | undefined;
   let coordinatorServer: TuiWorkerServer | undefined;
   try {
@@ -2318,8 +2309,7 @@ test("parent cancels a running worker of a coordinator whose Goal stopped", asyn
     assert.equal(childServer.state.active, false);
     assert.equal(childServer.state.parentCancelledIdle, true);
   } finally {
-    if (previousGoals === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousGoals;
+    restoreGoals();
     await childServer?.close();
     await coordinatorServer?.close();
     await f.close();
@@ -2328,9 +2318,7 @@ test("parent cancels a running worker of a coordinator whose Goal stopped", asyn
 
 test("parent cancels a worker of a coordinator that died", async () => {
   const f = await fixture();
-  const previousGoals = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-  process.env.PI_DELEGATED_GOALS_STATE_ROOT = join(f.root, "goals");
-  await mkdir(join(f.root, "goals"), { mode: 0o700 });
+  const restoreGoals = goalStoreFixture(f.root);
   let childServer: TuiWorkerServer | undefined;
   try {
     const assignment = {
@@ -2382,8 +2370,7 @@ test("parent cancels a worker of a coordinator that died", async () => {
     assert.equal(childServer.state.active, true, "hung child cannot answer cancellation");
     assert.equal(f.manager.groups.get(f.groups[0].id).children[0].state, "lost");
   } finally {
-    if (previousGoals === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousGoals;
+    restoreGoals();
     await childServer?.close();
     await f.close();
   }

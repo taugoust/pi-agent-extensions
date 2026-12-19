@@ -5,7 +5,7 @@ import {
   MAX_SAVED_GOAL_BRIEF_LENGTH,
 } from "../shared/goal-text-limits.ts";
 
-import type { GoalManagement } from "./goal-backend.ts";
+import type { GoalManagement } from "./taskwarrior-goal-backend.ts";
 
 export const SAVED_GOAL_ACTIONS = [
   "list",

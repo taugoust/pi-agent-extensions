@@ -1,23 +1,16 @@
 { pkgs, self }:
 let
   harness = import ./module-test-harness.nix { inherit self pkgs; };
-  native = harness.evaluate { extensions.workflows.enable = true; };
   configured = harness.evaluate {
     extensions.workflows = {
       enable = true;
-      goals = {
-        backend = "taskwarrior";
-        taskData = "/scratch/fixture/pi-goals";
-      };
+      goals.taskData = "/scratch/fixture/pi-goals";
     };
   };
   defaults = configured.home.file.".pi/agent/defaults/workflows.json".text;
   settings = builtins.fromJSON (builtins.unsafeDiscardStringContext defaults);
 in
-assert harness.valid native;
 assert harness.valid configured;
-assert native.programs.pi.extensions.workflows.goals.backend == "native";
-assert settings.goals.backend == "taskwarrior";
 assert settings.goals.taskData == "/scratch/fixture/pi-goals";
 assert settings.goals.taskBinary == "${pkgs.taskwarrior3}/bin/task";
 pkgs.runCommand "pi-goals-taskwarrior-check"

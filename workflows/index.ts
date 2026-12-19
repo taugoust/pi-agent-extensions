@@ -167,18 +167,4 @@ export default function workflows(
     childService?.refreshContext(ctx);
   });
   pi.on("session_shutdown", async () => dispose());
-  if (!options.delegatedChild)
-    pi.registerCommand("goal-import-native", {
-      description: "Import this session's paused native Goals into Taskwarrior",
-      handler: async (_args, ctx) => {
-        try {
-          const ids = await service!.importNativeGoals();
-          if (ctx.hasUI)
-            ctx.ui.notify(`Imported ${ids.length} ${ids.length === 1 ? "Goal" : "Goals"}.`, "info");
-        } catch (error) {
-          if (ctx.hasUI)
-            ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
-        }
-      },
-    });
 }

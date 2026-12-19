@@ -30,6 +30,7 @@ const jiti = createJiti(import.meta.url, {
   },
 });
 const { default: workflows } = await jiti.import("../workflows/index.ts");
+const { configureGoalBackend } = await jiti.import("../shared/goal-backend-settings.ts");
 const text = (message) =>
   typeof message.content === "string"
     ? message.content
@@ -44,12 +45,10 @@ test(
   { timeout: 20000 },
   async () => {
     const directory = await mkdtemp(join(tmpdir(), "pi-saved-checklist-"));
-    const oldRoot = process.env.PI_DELEGATED_GOALS_STATE_ROOT,
-      originalFetch = globalThis.fetch;
+    const originalFetch = globalThis.fetch;
     const oldDedicatedChild = process.env.PI_DEDICATED_GOAL_CHILD;
     delete process.env.PI_DEDICATED_GOAL_CHILD; // this disposable SDK fixture is a parent, even
     // when the test runner is a worker
-    process.env.PI_DELEGATED_GOALS_STATE_ROOT = join(directory, "registry");
     globalThis.fetch = () => {
       throw Error("Network forbidden in saved checklist fixture");
     };
@@ -75,6 +74,7 @@ test(
       });
       const fixture = (pi) => {
         workflows(pi, { goalSettingsPath: join(directory, "goal-settings.json") });
+        configureGoalBackend({ taskData: join(directory, "taskwarrior") });
         pi.on("session_start", async () => {
           const service = globalThis.__paeWorkflowsV1;
           const identity = {
@@ -287,8 +287,7 @@ test(
       await session?.abort();
       await owner?.dispose();
       globalThis.fetch = originalFetch;
-      if (oldRoot === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-      else process.env.PI_DELEGATED_GOALS_STATE_ROOT = oldRoot;
+      configureGoalBackend(undefined);
       if (oldDedicatedChild === undefined) delete process.env.PI_DEDICATED_GOAL_CHILD;
       else process.env.PI_DEDICATED_GOAL_CHILD = oldDedicatedChild;
       await rm(directory, { recursive: true, force: true });

@@ -234,6 +234,7 @@ TEST_MKFIFO="$mkfifoBin" node "$workdir/out/subagent/native-rpc.test.js"
 # The real Pi, when supplied, uses a local provider: no model/API requests.
 mkdir -p "$workdir/tui-runtime"
 runtimeSources=(
+  tests
   subagent
   shared
   workflows

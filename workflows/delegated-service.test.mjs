@@ -1,10 +1,10 @@
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 
 // Real service and registry; narrow dependency seams isolate filesystem inventories,
 // legacy goal commands and SDK types. No Pi process, provider or child is launched.
@@ -57,7 +57,11 @@ registerHooks({
   },
 });
 const { createWorkflowService } = await import("./service.ts");
-const { configureGoalBackend } = await import("../shared/goal-backend-settings.ts");
+const { configureGoalBackend, goalBackendSettings } =
+  await import("../shared/goal-backend-settings.ts");
+const taskData = mkdtempSync(join(tmpdir(), "workflow-service-tasks-"));
+configureGoalBackend({ taskData });
+after(() => rmSync(taskData, { recursive: true, force: true }));
 const { TaskwarriorGoalBackend } = await import("./taskwarrior-goal-backend.ts");
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
@@ -82,9 +86,7 @@ async function bounded(promise) {
   }
 }
 function discoveryFixture(t, busy = true) {
-  const root = mkdtempSync(join(tmpdir(), "workflow-discovery-")),
-    prior = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-  process.env.PI_DELEGATED_GOALS_STATE_ROOT = root;
+  const root = mkdtempSync(join(tmpdir(), "workflow-discovery-"));
   const sessionId = randomUUID();
   let starts = 0;
   const startedEntries = [];
@@ -140,8 +142,6 @@ function discoveryFixture(t, busy = true) {
     delete globalThis.__testRepositoryDiscovery;
     delete globalThis.__testChildObservation;
     delete globalThis.__paeDelegatedGoalExecutorV1;
-    if (prior === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = prior;
     rmSync(root, { recursive: true, force: true });
   });
   return {
@@ -1192,9 +1192,7 @@ test(
   "Work tab Mark complete is the user override: open tasks need no evidence, and clients " +
     "cannot forge it",
   async () => {
-    const root = mkdtempSync(join(tmpdir(), "delegated-user-complete-")),
-      previous = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-    process.env.PI_DELEGATED_GOALS_STATE_ROOT = root;
+    const root = mkdtempSync(join(tmpdir(), "delegated-user-complete-"));
     let service;
     try {
       const sessionId = randomUUID(),
@@ -1279,8 +1277,6 @@ test(
     } finally {
       service?.dispose();
       delete globalThis.__paeDelegatedGoalExecutorV1;
-      if (previous === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-      else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previous;
       rmSync(root, { recursive: true, force: true });
     }
   },
@@ -1290,9 +1286,7 @@ test(
   "authenticated parent completion is a metadata-only service action while parent work " +
     "remains untouched",
   async () => {
-    const root = mkdtempSync(join(tmpdir(), "delegated-parent-complete-")),
-      previous = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-    process.env.PI_DELEGATED_GOALS_STATE_ROOT = root;
+    const root = mkdtempSync(join(tmpdir(), "delegated-parent-complete-"));
     let service;
     try {
       const sessionId = randomUUID(),
@@ -1386,8 +1380,6 @@ test(
     } finally {
       service?.dispose();
       delete globalThis.__paeDelegatedGoalExecutorV1;
-      if (previous === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-      else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previous;
       rmSync(root, { recursive: true, force: true });
     }
   },
@@ -1398,8 +1390,6 @@ test(
     "actions",
   async () => {
     const root = mkdtempSync(join(tmpdir(), "delegated-service-"));
-    const previous = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-    process.env.PI_DELEGATED_GOALS_STATE_ROOT = root;
     let service;
     try {
       const calls = [],
@@ -1558,7 +1548,10 @@ test(
       assert.equal(snapshot.operationId, null);
       assert.equal(snapshot.notice, null);
       assert.deepEqual(calls, []);
-      assert.ok(!readdirSync(root).some((name) => name.endsWith(".intent")));
+      assert.deepEqual(
+        new TaskwarriorGoalBackend(sessionId, goalBackendSettings()).loadIntent(),
+        [],
+      );
       const executor = globalThis.__paeDelegatedGoalExecutorV1;
       const realExecutionUnavailableReason = executor.executionUnavailableReason;
       executor.executionAvailable = (entry) => !entry || entry.id !== first.id;
@@ -1759,7 +1752,10 @@ test(
       });
       assert.equal(snapshot.delegatedGoals.entries[1].status, "cleared");
       assert.equal(snapshot.operationId, null);
-      assert.ok(!readdirSync(root).some((name) => name.endsWith(".intent")));
+      assert.deepEqual(
+        new TaskwarriorGoalBackend(sessionId, goalBackendSettings()).loadIntent(),
+        [],
+      );
       service.dispose();
       service = createWorkflowService(pi, ctx, runtime, {}, { get: () => ({}) }, () => true);
       const restored = await service.handle({
@@ -1772,8 +1768,6 @@ test(
     } finally {
       service?.dispose();
       delete globalThis.__paeDelegatedGoalExecutorV1;
-      if (previous === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-      else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previous;
       rmSync(root, { recursive: true, force: true });
     }
   },
@@ -1783,9 +1777,7 @@ test(
   "assigned limits API is available while busy and fences identity, revision, extra fields " +
     "and replays",
   async () => {
-    const root = mkdtempSync(join(tmpdir(), "assigned-limit-service-")),
-      previous = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-    process.env.PI_DELEGATED_GOALS_STATE_ROOT = root;
+    const root = mkdtempSync(join(tmpdir(), "assigned-limit-service-"));
     let service;
     try {
       const sessionId = randomUUID(),
@@ -1864,8 +1856,6 @@ test(
       await assert.rejects(service.handle({ ...request, tokenBudget: 100 }));
     } finally {
       service?.dispose();
-      if (previous === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-      else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previous;
       rmSync(root, { recursive: true, force: true });
     }
   },
@@ -1887,21 +1877,18 @@ test("a restarted parent settles a Goal start that never launched a child (#707)
   const sessionId = f.ctx.sessionManager.getSessionId();
   f.service.dispose();
   // Pi died inside goals.start: the intent was journaled, but no child was launched.
-  const hash = createHash("sha256").update(sessionId).digest("hex");
-  writeFileSync(
-    join(f.root, `${hash}.json.intent`),
-    JSON.stringify({
-      sessionId,
-      intent: {
-        requestId: "interrupted-start",
-        action: "goals.start",
-        entryId: entry.id,
-        expectedEntryRevision: entry.revision,
-        previousChild: null,
-        writerEpoch: "previous-parent-epoch",
-      },
-    }),
-  );
+  const store = new TaskwarriorGoalBackend(sessionId, goalBackendSettings());
+  store.loadIntent();
+  store.saveIntent([
+    {
+      requestId: "interrupted-start",
+      action: "goals.start",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+      previousChild: null,
+      writerEpoch: "previous-parent-epoch",
+    },
+  ]);
   const verified = [];
   globalThis.__paeDelegatedGoalExecutorV1.verifyLaunchAbsent = async (candidate) => {
     verified.push(candidate.id);
@@ -1950,14 +1937,13 @@ test("a restarted parent settles a Goal start that never launched a child (#707)
   const started = snapshot.delegatedGoals.entries.find((candidate) => candidate.id === entry.id);
   assert.equal(started.status, "active", snapshot.notice ?? "start did not activate");
   assert.equal(f.starts(), 1);
-  assert.ok(!readdirSync(f.root).some((name) => name.endsWith(".intent")));
+  assert.deepEqual(store.loadIntent(), []);
 });
 
 if (process.env.TASK_BINARY)
   test("Taskwarrior tools queue and claim once before calling the run interface", async (t) => {
     const taskData = mkdtempSync(join(tmpdir(), "workflow-taskwarrior-"));
     const settings = {
-      backend: "taskwarrior",
       taskData,
       taskBinary: process.env.TASK_BINARY,
       flockBinary: process.env.FLOCK_BINARY ?? "flock",
@@ -2017,7 +2003,6 @@ if (process.env.TASK_BINARY)
   test("Taskwarrior queued starts retain the explicitly authorized run policy", async (t) => {
     const taskData = mkdtempSync(join(tmpdir(), "workflow-taskwarrior-policy-"));
     const settings = {
-      backend: "taskwarrior",
       taskData,
       taskBinary: process.env.TASK_BINARY,
       flockBinary: process.env.FLOCK_BINARY ?? "flock",
@@ -2061,7 +2046,6 @@ if (process.env.TASK_BINARY)
   test("Taskwarrior bridge metadata is negotiated independently on every request", async (t) => {
     const taskData = mkdtempSync(join(tmpdir(), "workflow-bridge-management-"));
     configureGoalBackend({
-      backend: "taskwarrior",
       taskData,
       taskBinary: process.env.TASK_BINARY,
       flockBinary: process.env.FLOCK_BINARY ?? "flock",

@@ -23,6 +23,8 @@ const jiti = createJiti(import.meta.url, {
     typebox: join(sdk, "node_modules/typebox/build/index.mjs"),
   },
 });
+const { goalStateFixture } = await import("./goal-state-fixture.mjs");
+const projectGoalState = await goalStateFixture(jiti);
 const { GoalRuntime, createGoal, nextGoalInstance, transitionGoal } = await jiti.import(
   "../workflows/goal/runtime.ts",
 );
@@ -37,9 +39,14 @@ const { bindGoalMutations } = await jiti.import("../workflows/goal/mutations.ts"
 const { mutateProgress, readGoalTasks } = await jiti.import("../shared/goal-progress.ts");
 const { loadGoalStateFromSession } = await jiti.import("../workflows/goal/persistence.ts");
 const { readGoalHistory } = await jiti.import("../workflows/goal/history.ts");
-const { validateProgressMutation, reconstructProgress, readScopedProgress } = await jiti.import(
-  "../progress/progress-state.ts",
-);
+const {
+  validateProgressMutation,
+  reconstructProgress: reconstructProgressEntries,
+  readScopedProgress: readScopedProgressEntries,
+} = await jiti.import("../progress/progress-state.ts");
+const reconstructProgress = (entries) => reconstructProgressEntries(projectGoalState(entries));
+const readScopedProgress = (entries, id) =>
+  readScopedProgressEntries(projectGoalState(entries), id);
 const { registerGoalTools } = await jiti.import("../workflows/goal/tools.ts");
 const { registerGoalLifecycle } = await jiti.import("../workflows/goal/lifecycle.ts");
 const { createDelegatedChildGoalService } = await jiti.import("../workflows/delegated-child.ts");
@@ -278,8 +285,8 @@ test(
     assert.ok(result.activationId);
     assert.ok(result.steps[0].id);
     assert.equal(f.entries.length, 1);
-    assert.equal(f.entries[0].customType, "goal-state");
-    assert.deepEqual(f.entries[0].data.goal.tasks, result.steps);
+    assert.equal(projectGoalState(f.entries)[0].customType, "goal-state");
+    assert.deepEqual(projectGoalState(f.entries)[0].data.goal.tasks, result.steps);
     assert.deepEqual(f.runtime.continuationLimits, { automaticTurns: 8, noProgressTurns: 4 });
     assert.equal(f.runtime.ownsWorkflow(), true);
     f.runtime.requestContinuation(f.runtime.activeGoal);
@@ -374,7 +381,7 @@ test(
     assert.equal(started.goal.tasks[0].id, "parent-task");
     assert.equal(started.goal.tasks[0].status, "completed");
     assert.equal(
-      f.entries.filter((e) => e.customType === "goal-state").length,
+      projectGoalState(f.entries).filter((e) => e.customType === "goal-state").length,
       1,
       "native bootstrap persists goal plus tasks atomically",
     );
@@ -667,7 +674,7 @@ for (const draft of [true, false])
         assert.equal(f.runtime.goalWaitTimer.timer, undefined);
         assert.equal(f.runtime.goalRecovery, undefined);
         assert.equal(f.runtime.budgetWrapUp, undefined);
-        const completed = f.entries
+        const completed = projectGoalState(f.entries)
           .filter((e) => e.customType === "goal-state" && e.data.goal?.status === "complete")
           .at(-1).data.goal;
         assert.equal(completed.activationId, previous.activationId);
@@ -960,7 +967,7 @@ test("no-op task mutations commit their receipt revision once and retry durably"
   assert.equal(result.revision, f.runtime.activeGoal.revision);
   assert.equal(
     result.revision,
-    f.entries.at(-1).data.goal.requests[request.request_id].result.revision,
+    projectGoalState(f.entries).at(-1).data.goal.requests[request.request_id].result.revision,
   );
   f.runtime.activeGoal.tokensUsed++;
   f.runtime.persistGoal(f.runtime.activeGoal);

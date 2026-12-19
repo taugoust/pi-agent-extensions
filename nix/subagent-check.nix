@@ -31,6 +31,7 @@ pkgs.runCommand "subagent-check"
       pkgs.python3
       pkgs.typescript
       pkgs.tmux
+      pkgs.taskwarrior3
       pkgs.util-linux
     ];
     srcRoot = self;

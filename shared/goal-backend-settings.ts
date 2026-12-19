@@ -2,7 +2,6 @@ import { dirname, join, resolve } from "node:path";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, statfsSync } from "node:fs";
 
 export type GoalBackendSettings = {
-  backend: "native" | "taskwarrior";
   taskData: string;
   taskBinary: string;
   flockBinary: string;
@@ -18,11 +17,7 @@ export function configureGoalBackend(settings: Partial<GoalBackendSettings> | un
 
 export function goalBackendSettings(): GoalBackendSettings {
   const goals = configured;
-  const backend = goals?.backend ?? "native";
-  if (backend !== "native" && backend !== "taskwarrior")
-    throw new Error("Unknown Goal management backend");
   return {
-    backend,
     taskData: goals?.taskData ?? join("/var/tmp", `pi-goals-${process.getuid!()}`, "taskwarrior"),
     taskBinary: goals?.taskBinary ?? "task",
     flockBinary: goals?.flockBinary ?? "flock",

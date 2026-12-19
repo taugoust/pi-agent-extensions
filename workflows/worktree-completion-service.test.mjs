@@ -52,12 +52,13 @@ registerHooks({
   },
 });
 const { createWorkflowService } = await import("./service.ts");
+const { configureGoalBackend } = await import("../shared/goal-backend-settings.ts");
 test(
   "owner-session service exposes task completion and cleanup, rejects forged " +
     "owner/path/profile fields",
   async () => {
     const root = mkdtempSync(join(tmpdir(), "completion-service-fixture-"));
-    process.env.PI_DELEGATED_GOALS_STATE_ROOT = root;
+    configureGoalBackend({ taskData: join(root, "tasks") });
     const owner = randomUUID(),
       task = "subagent-task-" + "a".repeat(24);
     const ctx = {
@@ -139,7 +140,7 @@ test(
       assert.deepEqual(calls.at(-1), { confirmedLoss: "fingerprint" });
     } finally {
       service.dispose();
-      delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
+      configureGoalBackend(undefined);
       delete globalThis.__worktreeCompletionFixtureCalls;
       rmSync(root, { recursive: true, force: true });
     }

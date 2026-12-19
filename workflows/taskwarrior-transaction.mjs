@@ -274,22 +274,6 @@ function run() {
       write([item]);
       return;
     }
-    case "import": {
-      const missing = input.state.entries.filter(
-        (value) => !items.some((item) => item.uuid === value.id),
-      );
-      write(
-        missing.map((value, index) =>
-          serialize(
-            value,
-            undefined,
-            Math.max(revision(items), input.state.revision),
-            items.length + index,
-          ),
-        ),
-      );
-      return missing.map((value) => value.id);
-    }
     default:
       throw new Error("Unknown Goal backend operation");
   }

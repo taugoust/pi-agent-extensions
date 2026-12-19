@@ -354,8 +354,9 @@ export class DelegatedGoalRegistry {
   }
 
   validateLaunch(request: DelegatedGoalRequest): Promise<void> {
-    const result = this.lane.then(() => {
+    const result = this.lane.then(async () => {
       this.reloadCatalog();
+      await this.reconcileLaunchIntent(request.expectedGoalId!);
       const entry = this.state.entries.find((candidate) => candidate.id === request.expectedGoalId);
       if (!entry) throw new Error("Saved Goal not found");
       this.decide({ type: "validate-request", request });

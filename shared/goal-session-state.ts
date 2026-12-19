@@ -8,9 +8,8 @@ type Session = {
   getEntries?(): any[];
 };
 const REFERENCE = "goal-run-checkpoint";
-function root(): string | undefined {
+function root(): string {
   const settings = goalBackendSettings();
-  if (settings.backend !== "taskwarrior") return;
   const taskData = localGoalDirectory(settings.taskData);
   // Forked sessions inherit references, so immutable checkpoints share the host-wide root.
   return localGoalDirectory(join(taskData, "runs"));
@@ -25,7 +24,6 @@ export function appendGoalCheckpoint(
   data: unknown,
 ) {
   const directory = root();
-  if (!directory) return pi.appendEntry(customType, data);
   const id = randomUUID();
   const descriptor = openSync(join(directory, `${id}.json`), "wx", 0o600);
   try {
@@ -47,7 +45,6 @@ export function appendGoalCheckpoint(
 export function goalSessionBranch(session: Session): any[] {
   const branch = session.getBranch?.() ?? session.getEntries?.() ?? [];
   const directory = root();
-  if (!directory) return branch;
   return branch.map((entry) => {
     if (entry.type !== "custom" || entry.customType !== REFERENCE) return entry;
     const checkpoint = JSON.parse(
