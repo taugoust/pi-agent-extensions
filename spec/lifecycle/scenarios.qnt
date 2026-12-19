@@ -113,6 +113,23 @@ module scenarios {
       .then(move("forget", canForget(s, "w1"), doForget(s, "w1")))
       .expect(tree(s, "w1").phase == Forgotten and not(tree(s, "w1").branch) and safety)
 
+  // #789: cancellation has no report, but still exits and auto-reaps after notification.
+  run cancelledWorkerExitsAndAutoReapsTest =
+    init
+      .then(move("launch", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)))
+      .then(move("prepareDone", canPrepareDone(s, "w2"), doPrepareDone(s, "w2")))
+      .then(move("commit", canCommit(s, p1), doCommit(s, p1)))
+      .then(move("releaseGate", canReleaseGate(s, p1), doReleaseGate(s, p1)))
+      .then(move("firstPrompt", canFirstPrompt(s, p1), doFirstPrompt(s, p1)))
+      .then(move("cancel", canCancel(s, p1), doCancel(s, p1)))
+      .expect(phaseOf(s, p1) == Idle and att(s, p1).outcome == Cancelled and att(s, p1).proc)
+      .then(move("notify", canNotify(s, p1), doNotify(s, p1)))
+      .then(move("requestExit", canRequestExit(s, p1), doRequestExit(s, p1)))
+      .then(move("seal", canSeal(s, p1), doSeal(s, p1)))
+      .then(move("observeDeath", canObserveDeath(s, p1), doObserveDeath(s, p1)))
+      .then(move("autoReap", canAutoReap(s, p1), doAutoReap(s, p1)))
+      .expect(phaseOf(s, p1) == Reaped and not(att(s, p1).proc) and safety)
+
   // ---------------------------------------------------------------- Nested workers
   // The coordinator's worker borrows its tree. The Goal can't complete while it exists,
   // and the tree can't be removed under it (#369). The coordinator stops and reaps it.

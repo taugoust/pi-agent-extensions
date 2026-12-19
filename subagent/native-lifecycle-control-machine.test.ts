@@ -415,6 +415,7 @@ test("finished-worker exit checks every independent blocker", () => {
     hasVerification: false,
     needsAttention: false,
     hasPendingPrompts: false,
+    cancelled: false,
     hasReport: true,
     notificationCurrent: true,
     exitAttemptCurrent: false,
@@ -448,6 +449,18 @@ test("finished-worker exit checks every independent blocker", () => {
     accepted: true,
     decision: "exitEligible",
   });
+  const cancelled = { ...base, cancelled: true, hasReport: false };
+  assert.deepEqual(decide(cancelled), { accepted: true, decision: "exitEligible" });
+  for (const patch of [
+    ...blockers.map((key) => ({ [key]: true })),
+    { isGoal: true, goalLeftAttempt: false },
+    { notificationCurrent: false },
+    { exitAttemptCurrent: true },
+  ])
+    assert.deepEqual(decide({ ...cancelled, ...patch }), {
+      accepted: true,
+      decision: "skipExit",
+    });
 });
 
 test("prompt target distinguishes initial holds, startup holds, running and dead workers", () => {

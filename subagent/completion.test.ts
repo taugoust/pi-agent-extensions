@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -734,6 +736,128 @@ test("finished failed and cancelled workers may exit without retaining their gro
     await rm(f.root, { recursive: true, force: true });
   }
 });
+
+test(
+  "#789 a cancelled started worker without a report exits and auto-reaps",
+  {
+    timeout: 60_000,
+  },
+  async (t) => {
+    const f = await settledGroupFixture();
+    const child: any = f.children[0];
+    f.group.children = [child];
+    child.state = "running";
+    child.started = true;
+    child.exited = false;
+    const store = new TuiWorkerStore(child.directory, true);
+    const manifest: any = {
+      protocol: 1,
+      ownerSessionId: f.group.owner,
+      taskId: child.taskId,
+      runtimeId: "runtime",
+      groupId: f.group.id,
+      childId: child.childId,
+      attempt: 1,
+      workerEpoch: "c".repeat(32),
+      controlToken: "d".repeat(64),
+      controlSocket: join(child.directory, "control.sock"),
+      sessionFile: join(child.directory, "session.jsonl"),
+      launchMode: "none",
+      presentation: "background",
+      placement: {
+        socketPath: "/tmp/not-real",
+        serverEpoch: "1:2",
+        sessionId: "$1",
+        windowId: "@1",
+        paneId: "%1",
+        ownershipNonce: "e".repeat(64),
+      },
+    };
+    store.writeManifest(manifest);
+    let reaps = 0;
+    let delivered = false;
+    const notices: any[] = [];
+    const storeUrl = new URL("./tui-worker-store.ts", import.meta.url).href;
+    const serverUrl = new URL("./tui-worker-server.ts", import.meta.url).href;
+    const worker = spawn(
+      process.execPath,
+      [
+        "--experimental-transform-types",
+        "--input-type=module",
+        "-e",
+        `
+      import { TuiWorkerStore } from ${JSON.stringify(storeUrl)};
+      import { TuiWorkerServer } from ${JSON.stringify(serverUrl)};
+      let idle = false;
+      const worker = new TuiWorkerServer(new TuiWorkerStore(process.argv[1]), {
+        isIdle: () => idle,
+        send() {},
+        abort() { idle = true; },
+        shutdown() { process.exit(0); },
+        cancelOwnedJobs: async () => 0,
+      });
+      await worker.start();
+      worker.running(true);
+      process.send("ready");
+    `,
+        child.directory,
+      ],
+      {
+        env: { HOME: f.root, PATH: process.env.PATH },
+        stdio: ["ignore", "inherit", "inherit", "ipc"],
+      },
+    );
+    const exited = once(worker, "exit");
+    for (const method of ["observe", "exitFinishedWorker", "reapChild"]) delete f.manager[method];
+    f.manager.tmux.inspect = async () => ({ dead: worker.exitCode !== null });
+    f.manager.tmux.reap = async () => {
+      assert.equal(worker.exitCode, 0);
+      reaps++;
+    };
+    f.manager.notify = (notice: any) => {
+      notices.push(notice);
+      return true;
+    };
+    f.manager.completionDelivered = () => delivered;
+    const previousGrace = process.env.PI_SUBAGENT_FINISHED_EXIT_MS;
+    process.env.PI_SUBAGENT_FINISHED_EXIT_MS = "1000";
+    t.mock.timers.enable({ apis: ["Date"] });
+    try {
+      assert.deepEqual(await once(worker, "message"), ["ready", undefined]);
+      await f.manager.cancelGroup(f.group);
+      assert.equal(child.state, "cancelled");
+      assert.equal(child.report, undefined);
+      await f.manager.refresh("parent");
+      assert.equal(notices.at(-1).auto_reap, true);
+      await f.manager.refresh("parent");
+      assert.ok(child.finishedSince);
+      t.mock.timers.tick(999);
+      await f.manager.refresh("parent");
+      assert.equal(worker.exitCode, null);
+      assert.equal(child.exited, false);
+      assert.equal(child.reaped, false);
+      t.mock.timers.tick(1);
+      await f.manager.refresh("parent");
+      assert.equal(worker.exitCode, 0);
+      assert.equal(child.exited, true);
+      assert.equal(child.reaped, false, "exit alone cannot replace completion delivery proof");
+      delivered = true;
+      await f.manager.refresh("parent");
+      assert.equal(child.reaped, true);
+      assert.equal(reaps, 1);
+      const saved: any = readPrivateJson(join(f.root, "groups", `${f.group.id}.json`));
+      assert.equal(saved.children[0].exited, true);
+      assert.equal(saved.children[0].reaped, true);
+    } finally {
+      if (previousGrace === undefined) delete process.env.PI_SUBAGENT_FINISHED_EXIT_MS;
+      else process.env.PI_SUBAGENT_FINISHED_EXIT_MS = previousGrace;
+      worker.kill("SIGKILL");
+      await exited;
+      await f.manager.shutdown(false);
+      await rm(f.root, { recursive: true, force: true });
+    }
+  },
+);
 
 test("#437 enqueue alone cannot reap a child before its saved delivery receipt", async () => {
   const f = await settledGroupFixture();
