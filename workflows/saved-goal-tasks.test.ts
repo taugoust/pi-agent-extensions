@@ -5,7 +5,7 @@ import {
   type DelegatedGoalEntry,
   type DelegatedGoalExecutor,
 } from "./delegated-goals.ts";
-import { delegatedGoalStore } from "./delegated-goal-store.ts";
+import { goalRegistryFixture } from "../tests/goal-registry-fixture.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -211,7 +211,7 @@ test(
   async () => {
     const root = mkdtempSync(join(tmpdir(), "saved-goal-tasks-"));
     try {
-      const store = delegatedGoalStore("session", root),
+      const store = goalRegistryFixture(),
         f = fixture();
       await f.create("Linked checklist");
       let e = f.registry.snapshot().entries[0];

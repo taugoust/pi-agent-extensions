@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { goalSessionBranch } from "../../shared/goal-session-state.ts";
 import { readScopedProgress } from "../../progress/progress-state.js";
 import { step as lifecycleStep } from "../../shared/goal-lifecycle-machine.ts";
 import type {
@@ -30,6 +31,7 @@ export type GoalAccountingCheckpoint = Pick<
 
 interface SessionContext {
   sessionManager?: {
+    getSessionId?: () => string;
     getBranch?: () => RestoreSessionEntry[];
     getEntries?: () => RestoreSessionEntry[];
   };
@@ -128,7 +130,7 @@ function normalizeAccountingCheckpoint(value: unknown): GoalAccountingCheckpoint
 }
 
 export function loadGoalStateFromSession(ctx: SessionContext): LoadedGoalState {
-  const branch = ctx.sessionManager?.getBranch?.() ?? ctx.sessionManager?.getEntries?.() ?? [];
+  const branch = ctx.sessionManager ? goalSessionBranch(ctx.sessionManager) : [];
   const entries = goalEntriesWithAccounting(branch);
   const now = Date.now();
   const loaded = lifecycleStep(undefined, {

@@ -24,6 +24,8 @@ pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-rec
       pkgs.tmux
       (if pkgs.stdenv.hostPlatform.isDarwin then pkgs.flock else pkgs.util-linux)
       pkgs.nodejs
+      pkgs.taskwarrior3
+      pkgs.util-linux
       pkgs.quint
       pkgs.jre
       tlx

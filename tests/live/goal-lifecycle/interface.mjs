@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { savedGoalState, projectGoalEntries } from "./state.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
 const [source, label] = process.argv.slice(2);
@@ -112,7 +113,7 @@ function toolErrors(since) {
   return messages(since).filter((message) => message.role === "toolResult" && message.isError);
 }
 function goalStates(since = 0) {
-  return sessionEntries()
+  return projectGoalEntries(root, sessionEntries())
     .slice(since)
     .filter((item) => item.type === "custom" && item.customType === "goal-state")
     .map((item) => item.data?.goal ?? null);
@@ -122,23 +123,16 @@ function completedSince(mark) {
   return goalStates(mark).find((goal) => goal?.status === "complete");
 }
 function currentGoal() {
-  const entry = sessionEntries()
+  const entry = projectGoalEntries(root, sessionEntries())
     .filter((item) => item.type === "custom" && item.customType === "goal-state")
     .pop();
   return entry?.data?.goal ?? null;
 }
 function savedGoals() {
-  const dir = join(root, "goals");
-  return (existsSync(dir) ? readdirSync(dir) : [])
-    .filter((name) => name.endsWith(".json"))
-    .flatMap((name) => {
-      const data = json(readFileSync(join(dir, name), "utf8"));
-      return data?.registry?.entries ?? data?.entries ?? [];
-    });
+  return savedGoalState(root).entries;
 }
 function intents() {
-  const dir = join(root, "goals");
-  return (existsSync(dir) ? readdirSync(dir) : []).filter((name) => name.endsWith(".intent"));
+  return savedGoalState(root).intents;
 }
 function groups() {
   const rows = [];

@@ -89,7 +89,8 @@ tests=(
 for i in "${!tests[@]}"; do
   tests[$i]="$source_root/${tests[$i]}"
 done
-node --experimental-transform-types --test "${tests[@]}"
+node --experimental-transform-types \
+  --import "$source_root/tests/taskwarrior-store-fixture.ts" --test "${tests[@]}"
 probe="$source_root/tests/package-load.mjs"
 timeout 150s node "$probe" "$pi_package/bin/pi" \
   "$bundle/workflows" "$bundle/subagent" --expect goal worktree background

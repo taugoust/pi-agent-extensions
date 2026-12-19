@@ -16,7 +16,11 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { JobStore } from "../background-job/store.ts";
-import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
+import {
+  goalStoreFixture,
+  savedGoalStore,
+  seedGoalIntents,
+} from "../tests/taskwarrior-store-fixture.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { saveOwnedWorktree, ownedWorktrees } from "../shared/subagent-worktrees.ts";
@@ -1153,10 +1157,7 @@ test("postvalidation child-path replacement preserves the symlink victim", async
 
 test("Goal references pin records and unreferenced finals expire", async () => {
   const { root } = fixture();
-  const previousRoot = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-  const goalsRoot = join(root, "delegated-goals");
-  mkdirSync(goalsRoot, { mode: 0o700 });
-  process.env.PI_DELEGATED_GOALS_STATE_ROOT = goalsRoot;
+  const restoreGoals = goalStoreFixture(root);
   try {
     const makeAssigned = (n: number, status: string) => {
       const record = group(root, n, {
@@ -1213,42 +1214,18 @@ test("Goal references pin records and unreferenced finals expire", async () => {
       [referenced, registryFor(referenced, "complete", true)],
       [incomplete, registryFor(incomplete, "active", true)],
     ] as const) {
-      const store = delegatedGoalStore(record.owner);
-      writeFileSync(store.path, JSON.stringify({ sessionId: record.owner, registry }), {
-        mode: 0o600,
-      });
+      savedGoalStore(record.owner).save(registry as any);
     }
-    const unreferencedStore = delegatedGoalStore(unreferenced.owner);
-    writeFileSync(
-      unreferencedStore.path,
-      JSON.stringify({
-        sessionId: unreferenced.owner,
-        registry: registryFor(unreferenced, "complete", false),
-      }),
-      { mode: 0o600 },
-    );
-    const pendingStore = delegatedGoalStore(pendingIntent.owner);
-    writeFileSync(
-      pendingStore.path,
-      JSON.stringify({
-        sessionId: pendingIntent.owner,
-        registry: { version: 1, revision: 0, entries: [] },
-      }),
-      { mode: 0o600 },
-    );
-    writeFileSync(
-      pendingStore.intentPath,
-      JSON.stringify({
-        sessionId: pendingIntent.owner,
-        intent: {
-          requestId: "goal-finalize",
-          action: "goals.complete",
-          entryId: pendingIntent.children[0].spec.assignedGoal.entryId,
-          expectedEntryRevision: 1,
-        },
-      }),
-      { mode: 0o600 },
-    );
+    savedGoalStore(unreferenced.owner).save(registryFor(unreferenced, "complete", false) as any);
+    const pendingStore = savedGoalStore(pendingIntent.owner);
+    seedGoalIntents(pendingStore, [
+      {
+        requestId: "goal-finalize",
+        action: "goals.complete",
+        entryId: pendingIntent.children[0].spec.assignedGoal.entryId,
+        expectedEntryRevision: 1,
+      },
+    ]);
     const manager: any = new TuiNativeManager(
       root,
       () => "native",
@@ -1262,8 +1239,7 @@ test("Goal references pin records and unreferenced finals expire", async () => {
     assert.ok(existsSync(join(root, "groups", `${incomplete.id}.json`)));
     assert.ok(existsSync(join(root, "groups", `${pendingIntent.id}.json`)));
   } finally {
-    if (previousRoot === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousRoot;
+    restoreGoals();
     rmSync(root, { recursive: true, force: true });
   }
 });

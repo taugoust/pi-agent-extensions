@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { readGoalTasks } from "../../shared/goal-progress.ts";
 import type { ActiveGoal } from "./persistence.js";
 import type { ProgressStep } from "../../progress/progress-state.js";
+import { goalSessionBranch } from "../../shared/goal-session-state.ts";
 
 export const GOAL_HISTORY_ENTRY_TYPE = "goal-history";
 const MAX_GOAL_HISTORY = 50;
@@ -36,7 +37,7 @@ export function archiveGoal(
 
 /** Reads explicit archive entries and infers older clears from goal-state transitions. */
 export function readGoalHistory(ctx: GoalHistoryContext): GoalHistoryRecord[] {
-  const entries = ctx.sessionManager.getBranch() as unknown as unknown[];
+  const entries = goalSessionBranch(ctx.sessionManager) as unknown[];
   const records = new Map<string, Omit<GoalHistoryRecord, "tasks"> & { progressId: string }>();
   for (const entry of entries) {
     if (!isRecord(entry) || entry.type !== "custom" || entry.customType !== GOAL_HISTORY_ENTRY_TYPE)

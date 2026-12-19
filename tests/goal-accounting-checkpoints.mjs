@@ -14,6 +14,8 @@ const jiti = createJiti(import.meta.url, {
     typebox: join(sdk, "node_modules/typebox/build/index.mjs"),
   },
 });
+const { goalStateFixture } = await import("./goal-state-fixture.mjs");
+const projectGoalState = await goalStateFixture(jiti);
 const { GoalRuntime } = await jiti.import("../workflows/goal/runtime.ts");
 const { loadGoalStateFromSession } = await jiti.import("../workflows/goal/persistence.ts");
 
@@ -63,7 +65,7 @@ test("accounting checkpoints stay within the session size and branch scan budget
   }
 
   const bytes = Buffer.byteLength(JSON.stringify(entries));
-  const fullSnapshots = entries.filter(
+  const fullSnapshots = projectGoalState(entries).filter(
     (entry) => entry.customType === "goal-state" && entry.data.goal !== null,
   ).length;
   assert.ok(bytes < 40_000, `expected under 40 KB, got ${bytes} bytes`);
@@ -78,7 +80,9 @@ test("accounting checkpoints stay within the session size and branch scan budget
   runtime.persistGoal(goal);
   assert.equal(goal.revision, 2, "a semantic task change advances revision");
   assert.equal(
-    entries.filter((entry) => entry.customType === "goal-state" && entry.data.goal !== null).length,
+    projectGoalState(entries).filter(
+      (entry) => entry.customType === "goal-state" && entry.data.goal !== null,
+    ).length,
     2,
     "a semantic task change writes a full Goal snapshot",
   );

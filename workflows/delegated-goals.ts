@@ -234,9 +234,10 @@ export class DelegatedGoalRegistry {
   constructor(
     readonly sessionId: string,
     private executor: DelegatedGoalExecutor,
-    private persist: (state: DelegatedGoals) => void,
+    private persist: (state: DelegatedGoals, request?: DelegatedGoalRequest) => void,
     initial: DelegatedGoals = { version: 1, revision: 0, entries: [] },
     private journal: IntentJournal = { save() {} },
+    private reload?: () => DelegatedGoals,
   ) {
     validateDelegatedGoals(initial);
     const now = Date.now();
@@ -345,8 +346,36 @@ export class DelegatedGoalRegistry {
     return result;
   }
 
+  private reloadCatalog(): void {
+    if (!this.reload) return;
+    const state = this.reload();
+    validateDelegatedGoals(state);
+    this.state = state;
+  }
+
+  validateLaunch(request: DelegatedGoalRequest): Promise<void> {
+    const result = this.lane.then(async () => {
+      this.reloadCatalog();
+      await this.reconcileLaunchIntent(request.expectedGoalId!);
+      const entry = this.state.entries.find((candidate) => candidate.id === request.expectedGoalId);
+      if (!entry) throw new Error("Saved Goal not found");
+      this.decide({ type: "validate-request", request });
+      this.decide({ type: "revision", request, entry });
+      this.decide({
+        type: "launch",
+        action: request.action as "goals.start" | "goals.resume",
+        entry,
+      });
+    });
+    this.lane = result.catch(() => {});
+    return result;
+  }
+
   refresh(): Promise<void> {
-    const result = this.lane.then(() => this.observeActiveChildren());
+    const result = this.lane.then(() => {
+      this.reloadCatalog();
+      return this.observeActiveChildren();
+    });
     this.lane = result.catch(() => {});
     return result;
   }
@@ -376,9 +405,9 @@ export class DelegatedGoalRegistry {
     return promise.then(copy);
   }
 
-  private commit(next: DelegatedGoals): void {
+  private commit(next: DelegatedGoals, request?: DelegatedGoalRequest): void {
     this.decide({ type: "validate-registry", registry: next });
-    this.persist(copy(next));
+    this.persist(copy(next), request);
     this.state = next;
   }
 
@@ -544,6 +573,7 @@ export class DelegatedGoalRegistry {
   }
 
   private async apply(r: DelegatedGoalRequest): Promise<DelegatedGoals> {
+    this.reloadCatalog();
     const plan = this.transition({ type: "request-reconcile-plan", request: r }).requestPlan!;
     if (plan.type === "reconcile-launch") await this.reconcileLaunchIntent(plan.entryId!);
     if (plan.type === "observe-pause") {
@@ -601,7 +631,7 @@ export class DelegatedGoalRegistry {
         ),
       }).registry!,
     );
-    this.commit(next);
+    this.commit(next, r);
     if (performedEffect) {
       const committed = step(this.machine, {
         type: "effect",

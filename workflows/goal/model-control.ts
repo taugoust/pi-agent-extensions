@@ -97,6 +97,31 @@ const Parameters = Type.Object(
         description: "PR references to verify and record on this saved goal.",
       }),
     ),
+    management: Type.Optional(
+      Type.Object(
+        {
+          repos: Type.Optional(
+            Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), { maxItems: 50 }),
+          ),
+          priority: Type.Optional(
+            Type.Union([Type.Literal("H"), Type.Literal("M"), Type.Literal("L"), Type.Null()]),
+          ),
+          depends: Type.Optional(Type.Array(TaskId, { maxItems: 50 })),
+          wait: Type.Optional(Type.Union([Type.String({ format: "date-time" }), Type.Null()])),
+          scheduled: Type.Optional(Type.Union([Type.String({ format: "date-time" }), Type.Null()])),
+          piAuto: Type.Optional(Type.Boolean()),
+          linkedIssue: Type.Optional(
+            Type.Union([Type.String({ minLength: 1, maxLength: 4096 }), Type.Null()]),
+          ),
+        },
+        {
+          additionalProperties: false,
+          description:
+            "Taskwarrior saved create/update only. Dependencies are Goal IDs. " +
+            "Dates use ISO 8601. Creation stays paused.",
+        },
+      ),
+    ),
     token_budget: Type.Optional(Type.Integer({ minimum: 1, maximum: 1_000_000 })),
     summary: Type.Optional(
       Type.String({
@@ -185,7 +210,8 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       params.task_evidence !== undefined ||
       params.task_edits !== undefined ||
       params.prs !== undefined ||
-      params.brief !== undefined;
+      params.brief !== undefined ||
+      params.management !== undefined;
     if (savedOnly)
       throw new Error(
         "list/start, goal_id, offset, task_evidence, task_edits, prs and brief require scope:saved",

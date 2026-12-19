@@ -25,6 +25,11 @@ let child,
   passed = false;
 try {
   for (const path of ["home", "agent", "sessions", "state", "repo"]) await mkdir(join(root, path));
+  await mkdir(join(root, "agent/defaults"));
+  await writeFile(
+    join(root, "agent/defaults/workflows.json"),
+    JSON.stringify({ goals: { taskData: join(root, "state/taskwarrior") } }),
+  );
   const fixture = join(root, "fixture.ts"),
     result = join(root, "evidence.json");
   await writeFile(
@@ -102,7 +107,6 @@ export default function(pi) {
     TMPDIR: root,
     PI_CODING_AGENT_DIR: join(root, "agent"),
     PI_CODING_AGENT_SESSION_DIR: join(root, "sessions"),
-    PI_DELEGATED_GOALS_STATE_ROOT: join(root, "state"),
     XDG_STATE_HOME: join(root, "state"),
   };
   child = spawn(

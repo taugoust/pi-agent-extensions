@@ -295,6 +295,7 @@
           };
         }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          goals-taskwarrior = import ./nix/goals-taskwarrior-check.nix { inherit self pkgs; };
           subagent-profiles = import ./nix/subagent-profiles-check.nix {
             inherit self pkgs;
             piPackage = self.packages.${system}.pi;

@@ -40,6 +40,7 @@ import {
   serializeGoalState,
 } from "./persistence.js";
 import { archiveGoal } from "./history.js";
+import { appendGoalCheckpoint, goalSessionBranch } from "../../shared/goal-session-state.ts";
 import { buildContinuePrompt, type GoalStatus } from "./prompts.js";
 import { resetGoalSafetyEpoch } from "./safety.js";
 import { step as stepGoalPolicy } from "./goal-policy-machine.ts";
@@ -357,14 +358,14 @@ export class GoalRuntime {
   bindWorkflowSession(session: object) {
     this.pendingGoalContract = undefined;
     this.workflowSession = session;
-    this.persistedGoal = latestPersistedGoal((session as GoalStateBranch).getBranch?.() ?? []);
+    this.persistedGoal = latestPersistedGoal(goalSessionBranch(session as GoalStateBranch));
     this.workflowOwner = undefined;
     this.workflowMutex.bindSession(session);
   }
 
   resetGoalPersistence(session: object) {
     if (this.workflowSession !== session) return;
-    this.persistedGoal = latestPersistedGoal((session as GoalStateBranch).getBranch?.() ?? []);
+    this.persistedGoal = latestPersistedGoal(goalSessionBranch(session as GoalStateBranch));
   }
 
   unbindWorkflowSession(session: object) {
@@ -1546,9 +1547,9 @@ export class GoalRuntime {
     const semanticChanged =
       !previous || goalSemanticSignature(previous) !== goalSemanticSignature(goal);
     if (semanticChanged) {
-      this.pi.appendEntry(GOAL_STATE_ENTRY_TYPE, serializeGoalState(goal));
+      appendGoalCheckpoint(this.pi, GOAL_STATE_ENTRY_TYPE, serializeGoalState(goal));
     } else if (goalAccountingSignature(previous) !== goalAccountingSignature(goal)) {
-      this.pi.appendEntry(GOAL_ACCOUNTING_ENTRY_TYPE, {
+      appendGoalCheckpoint(this.pi, GOAL_ACCOUNTING_ENTRY_TYPE, {
         accounting: {
           id: goal.id,
           tokensUsed: goal.tokensUsed,
@@ -1569,7 +1570,7 @@ export class GoalRuntime {
   }
 
   clearPersistedGoal(cwd: string, clearedGoal?: ActiveGoal, reason = "goal cleared") {
-    this.pi.appendEntry(GOAL_STATE_ENTRY_TYPE, serializeGoalState(undefined));
+    appendGoalCheckpoint(this.pi, GOAL_STATE_ENTRY_TYPE, serializeGoalState(undefined));
     this.persistedGoal = undefined;
     this.pi.events.emit("pi:goal-progress", {});
     if (clearedGoal) {

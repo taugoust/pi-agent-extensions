@@ -12,6 +12,7 @@ piPackage.overrideAttrs (old: {
   '';
   nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [
     pkgs.gitMinimal
+    pkgs.taskwarrior3
     pkgs.util-linux
   ];
   # This is a Goal lifecycle/SDK behavioral check. The separate core check builds

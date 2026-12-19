@@ -14,7 +14,11 @@ import {
   DelegatedGoalLaunchFailure,
   DelegatedGoalNoEffectError,
 } from "../shared/delegated-goal-errors.ts";
-import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
+import {
+  goalStoreFixture,
+  savedGoalStore,
+  seedGoalIntents,
+} from "../tests/taskwarrior-store-fixture.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 
 async function stopFixture(stopAfter: number, timeoutMs = 1000, hangCancel = false) {
@@ -1361,8 +1365,7 @@ test("a committed launch gate does not certify a failed resume as no effect", as
 
 test("unrelated pending intent does not revoke an active Goal prompt authority", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-unrelated-goal-prompt-"));
-  const previousRoot = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-  process.env.PI_DELEGATED_GOALS_STATE_ROOT = join(root, "delegated-goals");
+  const restoreGoals = goalStoreFixture(root);
   const owner = "prompt-parent";
   const goalId = "22222222-2222-2222-2222-222222222222";
   const assignment = {
@@ -1446,8 +1449,8 @@ test("unrelated pending intent does not revoke an active Goal prompt authority",
   manager.save = () => {};
   manager.tmux.inspect = async () => ({ dead: false, panePid: 1, placement: manifest.placement });
   manager.goalRequest = async () => ({ status: "active" });
-  const pendingStore = delegatedGoalStore(owner, process.env.PI_DELEGATED_GOALS_STATE_ROOT);
-  pendingStore.saveIntent([
+  const pendingStore = savedGoalStore(owner);
+  seedGoalIntents(pendingStore, [
     {
       requestId: "unrelated-pending-pause",
       action: "goals.pause",
@@ -1472,8 +1475,7 @@ test("unrelated pending intent does not revoke an active Goal prompt authority",
     assert.equal(result.details.job_id, groupId);
     assert.equal(child.state, "running");
   } finally {
-    if (previousRoot === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousRoot;
+    restoreGoals();
     await worker.close();
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
@@ -1482,8 +1484,7 @@ test("unrelated pending intent does not revoke an active Goal prompt authority",
 
 test("an unrelated pending intent preserves exact completed-goal observation", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-goal-intent-observation-"));
-  const previousRoot = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-  process.env.PI_DELEGATED_GOALS_STATE_ROOT = root;
+  const restoreGoals = goalStoreFixture(root);
   const owner = "parent-session";
   const linked = {
     taskId: "task-b",
@@ -1505,7 +1506,7 @@ test("an unrelated pending intent preserves exact completed-goal observation", a
     summary: "verified",
     waiting: null,
   };
-  const store = delegatedGoalStore(owner, root);
+  const store = savedGoalStore(owner);
   store.save({ version: 1, revision: 1, entries: [entry] });
   const manager: any = new TuiNativeManager(
     root,
@@ -1532,7 +1533,7 @@ test("an unrelated pending intent preserves exact completed-goal observation", a
       entryId: "33333333-3333-3333-3333-333333333333",
       expectedEntryRevision: 2,
     };
-    store.saveIntent([pendingOther, pendingThird]);
+    seedGoalIntents(store, [pendingOther, pendingThird]);
     assert.deepEqual(store.loadIntent(), [pendingOther, pendingThird]);
     assert.equal(manager.parentCompletedGoal(group, child), true);
     store.saveIntent([
@@ -1546,8 +1547,7 @@ test("an unrelated pending intent preserves exact completed-goal observation", a
     ]);
     assert.equal(manager.parentCompletedGoal(group, child), false);
   } finally {
-    if (previousRoot === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousRoot;
+    restoreGoals();
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
   }
@@ -3244,9 +3244,7 @@ test("resume restarts an attempt that failed before writing its manifest", async
 
 test("a stopped Goal's dead coordinator attempt is reaped on its own", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-goal-attempt-reap-"));
-  const previousGoals = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-  process.env.PI_DELEGATED_GOALS_STATE_ROOT = join(root, "goals");
-  await mkdir(join(root, "goals"), { mode: 0o700 });
+  const restoreGoals = goalStoreFixture(root);
   const manager: any = new TuiNativeManager(
     root,
     () => "native",
@@ -3322,7 +3320,7 @@ test("a stopped Goal's dead coordinator attempt is reaped on its own", async () 
     return { group, child, manifest };
   };
   const saveGoal = (status: string, linked: any, intent = false) => {
-    const store = delegatedGoalStore(owner);
+    const store = savedGoalStore(owner);
     const entry = {
       id: entryId,
       revision: 1,
@@ -3338,13 +3336,9 @@ test("a stopped Goal's dead coordinator attempt is reaped on its own", async () 
       waiting: null,
     };
     const registry = { version: 1, revision: 1, entries: [entry] };
-    writeFileSync(store.path, JSON.stringify({ sessionId: owner, registry }), { mode: 0o600 });
-    if (intent) {
-      const pending = { requestId: "r", action: "goals.pause", entryId, expectedEntryRevision: 1 };
-      writeFileSync(store.intentPath, JSON.stringify({ sessionId: owner, intent: pending }), {
-        mode: 0o600,
-      });
-    } else rmSync(store.intentPath, { force: true });
+    store.save(registry as any);
+    const pending = { requestId: "r", action: "goals.pause", entryId, expectedEntryRevision: 1 };
+    store.saveIntent(intent ? ([pending] as any) : null);
   };
   const first = attempt("1", 1);
   const dead = new Set<string>();
@@ -3390,8 +3384,7 @@ test("a stopped Goal's dead coordinator attempt is reaped on its own", async () 
     assert.equal(second.child.reaped, true);
     assert.equal(third.child.reaped, false, "the running attempt of an active Goal stays");
   } finally {
-    if (previousGoals === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousGoals;
+    restoreGoals();
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
   }

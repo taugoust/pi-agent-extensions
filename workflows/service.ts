@@ -12,11 +12,18 @@ import {
   type DelegatedGoalEntry,
   type DelegatedGoalExecutor,
   type DelegatedGoalStopProof,
+  type DelegatedGoalRequest,
 } from "./delegated-goals.ts";
 import { registerGoalReview, previewGoalReview } from "./goal-review.ts";
 import { resolveGoalLimits } from "../shared/delegated-goal-policy.ts";
-import { delegatedGoalStore } from "./delegated-goal-store.ts";
-import { validateSavedGoalControl, type SavedGoalControl } from "./saved-goal-control.ts";
+import { TaskwarriorGoalBackend, type GoalManagement } from "./taskwarrior-goal-backend.ts";
+import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
+import { goalSessionBranch } from "../shared/goal-session-state.ts";
+import {
+  validateGoalManagement,
+  validateSavedGoalControl,
+  type SavedGoalControl,
+} from "./saved-goal-control.ts";
 import {
   checkPr,
   gateResult,
@@ -258,7 +265,17 @@ export function createWorkflowService(
     const limits = resolveGoalLimits(entry.continuationLimits, runtime.settings.continuationLimits);
     return { ...entry, continuationLimits: limits };
   }
-  const delegatedStore = delegatedGoalStore(sessionId);
+  const delegatedStore = new TaskwarriorGoalBackend(sessionId, goalBackendSettings());
+  const managementEdits = new Map<string, { id?: string; change: GoalManagement }>();
+  const managementFingerprints = new Map<string, string>();
+  function stageManagement(requestId: string, edit: { id?: string; change: GoalManagement }) {
+    const fingerprint = JSON.stringify([edit.id, Object.entries(edit.change).sort()]);
+    const previous = managementFingerprints.get(requestId);
+    if (previous !== undefined && previous !== fingerprint)
+      throw new Error("Goal request ID was reused");
+    managementFingerprints.set(requestId, fingerprint);
+    managementEdits.set(requestId, edit);
+  }
   const delegated = new DelegatedGoalRegistry(
     sessionId,
     {
@@ -306,9 +323,9 @@ export function createWorkflowService(
         }
       },
     },
-    (state) => {
+    (state, request) => {
       current();
-      delegatedStore.save(state);
+      delegatedStore.save(state, request ? managementEdits.get(request.requestId) : undefined);
     },
     delegatedStore.load(),
     {
@@ -318,8 +335,84 @@ export function createWorkflowService(
         delegatedStore.saveIntent(intent);
       },
     },
+    () => delegatedStore.load(),
   );
+  const launches = new Map<
+    string,
+    { fingerprint: string; result: ReturnType<typeof delegated.mutate> }
+  >();
+  async function mutateGoal(request: DelegatedGoalRequest) {
+    current();
+    if (["goals.start", "goals.resume"].includes(request.action)) {
+      const fingerprint = JSON.stringify(Object.entries(request).sort());
+      const previous = launches.get(request.requestId);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint) throw new Error("Goal request ID was reused");
+        return previous.result;
+      }
+      const result = Promise.resolve().then(async () => {
+        await delegated.validateLaunch(request);
+        const entry = delegated
+          .snapshot()
+          .entries.find((entry) => entry.id === request.expectedGoalId)!;
+        const limits = withResolvedLimits(entry).continuationLimits;
+        if (!delegatedStore.authorize(request, ctx.cwd, limits)) {
+          await delegated.refresh();
+          return delegated.snapshot();
+        }
+        return delegated.mutate(sessionId, request);
+      });
+      launches.set(request.requestId, { fingerprint, result });
+      return result;
+    }
+    if (["goals.pause", "goals.clear", "goals.complete"].includes(request.action))
+      delegatedStore.cancel(request.expectedGoalId!);
+    return delegated.mutate(sessionId, request);
+  }
   const lifetime = new AbortController();
+  let startingReady = false;
+  async function startReadyGoals() {
+    if (closed || startingReady || operation || toolMutation || externalBusy()) return;
+    startingReady = true;
+    try {
+      for (const queued of delegatedStore.ready()) {
+        current();
+        if (queued.cwd !== ctx.cwd || executionUnavailableReason()) continue;
+        await delegated.refresh();
+        const entry = delegated
+          .snapshot()
+          .entries.find((entry) => entry.id === queued.request.expectedGoalId)!;
+        const fence = {
+          check() {
+            if (
+              ctx.cwd !== queued.cwd ||
+              JSON.stringify(queued.limits) !==
+                JSON.stringify(withResolvedLimits(entry).continuationLimits)
+            )
+              throw new Error("Goal launch context or limits changed. Start it again.");
+          },
+        };
+        toolMutation = fence;
+        try {
+          fence.check();
+          await delegated.mutate(sessionId, queued.request);
+        } catch (error) {
+          delegatedStore.cancel(entry.id);
+          if (!closed) notice = error instanceof Error ? error.message : String(error);
+        } finally {
+          if (toolMutation === fence) toolMutation = undefined;
+        }
+      }
+    } catch (error) {
+      if (!closed) notice = error instanceof Error ? error.message : String(error);
+    } finally {
+      startingReady = false;
+    }
+  }
+  const readyTimer = setInterval(() => {
+    void startReadyGoals();
+  }, 5000);
+  readyTimer.unref();
   let worktreeCache:
     | {
         rows: any[];
@@ -368,7 +461,7 @@ export function createWorkflowService(
     if (leaf === completionLeaf) return lastCompletion;
     completionLeaf = leaf;
     lastCompletion = null;
-    const entries = ctx.sessionManager.getBranch();
+    const entries = goalSessionBranch(ctx.sessionManager);
     for (let i = entries.length - 1; i >= 0; i--) {
       const entry = entries[i] as any;
       const goal =
@@ -836,6 +929,7 @@ export function createWorkflowService(
     current();
     const goal = runtime.activeGoal,
       terminal = runtime.snapshotSettingsApplicationState().terminalDetails;
+    const catalog = delegated.snapshot();
     return {
       protocol: 1,
       capabilities: {
@@ -847,12 +941,12 @@ export function createWorkflowService(
         delegatedGoals: true,
         delegatedGoalExecution: executionUnavailableReason() === null,
       },
-      delegatedGoals: bridgeGoals(delegated.snapshot()),
+      delegatedGoals: bridgeGoals(catalog),
       sessionId,
       serviceEpoch,
       cwd: ctx.cwd,
       model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
-      busy: !!operation || !!toolMutation || externalBusy(),
+      busy: !!operation || !!toolMutation || startingReady || externalBusy(),
       idle: ctx.isIdle() && !ctx.hasPendingMessages(),
       notice: notice ?? delegated.blockedReason() ?? executionUnavailableReason(),
       operationId: operation?.id ?? null,
@@ -968,7 +1062,13 @@ export function createWorkflowService(
   /** Dedicated-goal actions. Start and Resume ask the user to confirm first. */
   async function runDelegatedGoalAction(op: Operation, r: any, commandCtx: CommandContext) {
     const entry = delegated.snapshot().entries.find((e) => e.id === r.expectedGoalId);
-    if (r.action === "goals.pause") childExecutor();
+    if (r.action === "goals.pause") {
+      if (entry && delegatedStore.details()[entry.id]?.startState.state === "queued") {
+        await mutateGoal(r);
+        return;
+      }
+      childExecutor();
+    }
     if (["goals.start", "goals.resume"].includes(r.action)) {
       const unavailable = executionUnavailableReason(entry);
       if (unavailable) throw new Error(unavailable);
@@ -988,7 +1088,7 @@ export function createWorkflowService(
       const changedAvailability = executionUnavailableReason(entry);
       if (changedAvailability) throw new Error(changedAvailability);
     }
-    await delegated.mutate(sessionId, r);
+    await mutateGoal(r);
   }
   async function runWorktreeCompletion(op: Operation, r: any, commandCtx: CommandContext) {
     current(op);
@@ -1275,6 +1375,7 @@ export function createWorkflowService(
             "expectedGoalRevision",
             "expectedRegistryRevision",
             "objective",
+            "brief",
             "text",
             "tokenBudget",
             "continuationLimits",
@@ -1353,7 +1454,13 @@ export function createWorkflowService(
     // Delegated-goal actions and limit edits stay available while other work is busy.
     const blockedByOutsideWork =
       !r.action?.startsWith("goals.") && r.action !== "goal.limits" && externalBusy();
-    if (operation || toolMutation || blockedByOutsideWork || !actions.includes(r.action))
+    if (
+      operation ||
+      toolMutation ||
+      startingReady ||
+      blockedByOutsideWork ||
+      !actions.includes(r.action)
+    )
       throw new Error("Workflow busy or invalid action");
     // This chat's goal can be paused, resumed, edited or cleared from the UI. Pi
     // asks for confirmation in the chat. New goals start as delegated goals.
@@ -1420,7 +1527,7 @@ export function createWorkflowService(
     }
     if (r.action.startsWith("goals.")) {
       if (r.action === "goals.create") {
-        await delegated.mutate(sessionId, r);
+        await mutateGoal(r);
         requests.set(r.requestId, fingerprint);
         notice = null;
         return snapshot();
@@ -1448,7 +1555,7 @@ export function createWorkflowService(
         // Definitive metadata result: rejected edits retain the caller's draft.
         // Cache at service level only AFTER success; failed retries must reach
         // the registry's retained rejection instead of looking applied.
-        await delegated.mutate(sessionId, r);
+        await mutateGoal(r);
         requests.set(r.requestId, fingerprint);
         notice = null;
         return snapshot();
@@ -1527,6 +1634,7 @@ export function createWorkflowService(
     return {
       ...brief,
       tasks: entry.tasks,
+      management: delegatedStore.management(entry.id),
       ...(entry.brief === undefined ? {} : { brief: entry.brief }),
       waiting: entry.waiting,
       summary: entry.summary,
@@ -1596,7 +1704,7 @@ export function createWorkflowService(
         "Saved-Goal controls require a new user instruction, " + "not automatic continuation",
       );
     }
-    if (operation || toolMutation || externalBusy()) {
+    if (operation || toolMutation || startingReady || externalBusy()) {
       throw new Error("Finish pending workflow/permission operations before saved-Goal mutations");
     }
     const create = params.action === "create";
@@ -1646,11 +1754,15 @@ export function createWorkflowService(
       // Fresh authorization was supplied through the registered model tool,
       // not a fabricated UI-dialog response. All registry/executor fences,
       // durable intent, exact child identity and stop proofs are shared.
-      const result = await delegated.mutate(sessionId, savedGoalRequest(params, entry, checkedPrs));
+      if (params.management) {
+        stageManagement(params.request_id!, { id: entry?.id, change: params.management });
+      }
+      const result = await mutateGoal(savedGoalRequest(params, entry, checkedPrs));
       current();
       const id = create ? result.entries.at(-1)!.id : params.goal_id!;
       return { scope: "saved", goal: seenSaved(savedGoalView(findDelegatedEntry(id)!)) };
     } finally {
+      managementEdits.delete(params.request_id!);
       if (toolMutation === fence) toolMutation = undefined;
     }
   }
@@ -1710,7 +1822,17 @@ export function createWorkflowService(
     entry: SavedEntry | undefined,
     checkedPrs?: { prs: GoalPr[]; checks: GoalCheck[] },
   ) {
-    const action = params.action === "update" ? "goals.tasks" : `goals.${params.action}`;
+    const managementOnly =
+      params.action === "update" &&
+      params.management &&
+      params.brief === undefined &&
+      !params.task_edits?.length &&
+      !params.remove_task_ids?.length;
+    const action = managementOnly
+      ? "goals.edit"
+      : params.action === "update"
+        ? "goals.tasks"
+        : `goals.${params.action}`;
     const target =
       params.action === "create"
         ? {
@@ -1738,7 +1860,7 @@ export function createWorkflowService(
       action: action as any,
       requestId: params.request_id!,
       ...target,
-      ...taskChanges,
+      ...(managementOnly ? { objective: entry!.text } : taskChanges),
       ...completion,
     };
   }
@@ -1759,9 +1881,42 @@ export function createWorkflowService(
       return delegated.reconcileVerifiedStoppedChild(sessionId, identity, proof);
     },
     serviceEpoch,
-    handle,
+    async handle(input: any, negotiated?: { goalManagementV1?: boolean }) {
+      const { clientCapabilities, management, ...request } = input ?? {};
+      const understands =
+        negotiated?.goalManagementV1 === true || clientCapabilities?.goalManagementV1 === true;
+      if (management !== undefined) {
+        if (!understands || !["goals.create", "goals.edit"].includes(request.action))
+          throw new Error("Goal management editing is unavailable");
+        validateGoalManagement(management);
+        stageManagement(request.requestId, {
+          id: request.expectedGoalId ?? undefined,
+          change: management,
+        });
+      }
+      try {
+        const result = await handle(request);
+        if (!understands || result?.protocol !== 1) return result;
+        const details = delegatedStore.details();
+        return {
+          ...result,
+          goalBackend: "taskwarrior",
+          capabilities: { ...result.capabilities, goalManagementV1: true },
+          delegatedGoals: {
+            ...result.delegatedGoals,
+            entries: result.delegatedGoals.entries.map((entry: DelegatedGoalEntry) => ({
+              ...entry,
+              ...details[entry.id],
+            })),
+          },
+        };
+      } finally {
+        if (management !== undefined) managementEdits.delete(request.requestId);
+      }
+    },
     manageSavedGoal,
-    hasOperation: () => !!operation || !!toolMutation,
+    startReadyGoals,
+    hasOperation: () => !!operation || !!toolMutation || startingReady,
     refreshContext(next: ExtensionContext) {
       if (!closed && next.sessionManager.getSessionId() === sessionId) {
         if (next.cwd !== ctx.cwd) {
@@ -1780,6 +1935,7 @@ export function createWorkflowService(
       if (closed) return;
       closed = true;
       lifetime.abort();
+      clearInterval(readyTimer);
       inventoryController?.abort();
       if (scheduled) clearImmediate(scheduled);
       scheduled = undefined;

@@ -126,6 +126,7 @@ async function productModules() {
       reap,
       goalRpc,
       goalStore,
+      goalSettings,
       backgroundExtension,
       watch,
       jobs,
@@ -147,7 +148,8 @@ async function productModules() {
         "shared/subagent-worktrees.ts",
         "shared/worktree-reap.ts",
         "subagent/goal-rpc.ts",
-        "workflows/delegated-goal-store.ts",
+        "workflows/taskwarrior-goal-backend.ts",
+        "shared/goal-backend-settings.ts",
         "background-job/index.ts",
         "background-job/watch.ts",
         "background-job/manager.ts",
@@ -171,6 +173,7 @@ async function productModules() {
       ...reap,
       ...goalRpc,
       ...goalStore,
+      ...goalSettings,
       backgroundExtension: backgroundExtension.default,
       ...watch,
       ...jobs,
@@ -733,7 +736,7 @@ async function pendingDescendantProbe(m, root) {
     JSON.stringify({ type: "session", id: owner }) + "\n",
     { mode: 0o600 },
   );
-  const goalStore = m.delegatedGoalStore(parent);
+  const goalStore = new m.TaskwarriorGoalBackend(parent, m.goalBackendSettings());
   const ref = {
     taskId: coordinator.taskId,
     childId: coordinator.childId,
@@ -1400,7 +1403,7 @@ async function hungWatchProbe(m, root) {
       if (id === runner) ownerCancelResult = await this.readResult(id);
       return published;
     };
-    const goals = m.delegatedGoalStore(group.owner),
+    const goals = new m.TaskwarriorGoalBackend(group.owner, m.goalBackendSettings()),
       ref = { taskId: child.taskId, childId: child.childId, jobId: group.id, attempt: 1 };
     let goalResumeDispatches = 0;
     const registry = new m.DelegatedGoalRegistry(
@@ -1958,12 +1961,12 @@ export async function probeProductConformance() {
   // Each probe owns and removes this unique directory, also inside Nix's /tmp sandbox.
   const root = await fs.mkdtemp("/tmp/pae-rpc-");
   const previous = process.env.PI_CODING_AGENT_DIR;
-  const previousGoals = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-  process.env.PI_DELEGATED_GOALS_STATE_ROOT = join(root, "goals");
+  const m = await productModules();
+  const previousGoals = m.goalBackendSettings();
+  m.configureGoalBackend({ ...previousGoals, taskData: join(root, "taskwarrior") });
   try {
     await fs.mkdir(process.env.PI_CODING_AGENT_DIR, { recursive: true });
-    const m = await productModules();
     const pending = await pendingDescendantProbe(m, join(root, "pending"));
     const watch = await hungWatchProbe(m, join(root, "watch"));
     const facts = {
@@ -1983,8 +1986,7 @@ export async function probeProductConformance() {
   } finally {
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previous;
-    if (previousGoals === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousGoals;
+    m.configureGoalBackend(previousGoals);
     await fs.rm(root, { recursive: true, force: true });
   }
 }

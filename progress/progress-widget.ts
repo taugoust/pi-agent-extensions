@@ -1,4 +1,5 @@
 import { Text } from "@earendil-works/pi-tui";
+import { goalSessionBranch } from "../shared/goal-session-state.ts";
 import { setWidgetIfChanged } from "../shared/status-line.ts";
 import type {
   ContextEvent,
@@ -250,7 +251,7 @@ export default function progressWidgetExtension(
         validated.action === "create" ? validated.token_budget : undefined,
       );
       // A durable retry returns its original receipt, not a rollback of the live UI.
-      const nextSteps = reconstructProgress(ctx.sessionManager.getBranch());
+      const nextSteps = reconstructProgress(goalSessionBranch(ctx.sessionManager));
       cancelCompletionSummary();
       widgetHidden = false;
       steps = cloneProgressSteps(nextSteps);
@@ -406,7 +407,7 @@ export default function progressWidgetExtension(
   });
 
   const restoreBranchState = (ctx: ExtensionContext): void => {
-    const branch = ctx.sessionManager.getBranch();
+    const branch = goalSessionBranch(ctx.sessionManager);
     steps = reconstructProgress(branch);
     restoredBoundary = reconstructRestoredProgressBoundary(branch);
   };

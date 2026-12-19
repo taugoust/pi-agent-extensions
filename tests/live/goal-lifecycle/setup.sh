@@ -26,6 +26,15 @@ if [ -f "$real_agent/claude-bridge.json" ]; then
 fi
 cp -rL "$real_agent/extensions/." "$agent/extensions/"
 chmod -R u+w "$agent"
+# Never inherit the deployed Goal database through copied defaults.
+mkdir -p "$agent/defaults"
+node -e '
+const fs = require("fs");
+const file = process.argv[1];
+const settings = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+settings.goals = { ...settings.goals, taskData: process.argv[2] };
+fs.writeFileSync(file, JSON.stringify(settings));
+' "$agent/defaults/workflows.json" "$root/goals"
 # Extensions under test come from the source checkout.
 tested="workflows shared subagent subagent-finalizer progress questionnaire"
 tested="$tested background-job permission-gate"
@@ -107,7 +116,6 @@ env -i \
   PI_CODING_AGENT_DIR="$agent" \
   PI_CODING_AGENT_SESSION_DIR="$root/sessions" \
   PI_TUI_WORKER_STATE_ROOT="$root/tui" \
-  PI_DELEGATED_GOALS_STATE_ROOT="$root/goals" \
   PI_TUI_WORKER_LAUNCHER="$raw_pi" \
   PI_TUI_WORKER_LAUNCH_MODE=none \
   ${PI_SUBAGENT_FINISHED_EXIT_MS:+PI_SUBAGENT_FINISHED_EXIT_MS="$PI_SUBAGENT_FINISHED_EXIT_MS"} \

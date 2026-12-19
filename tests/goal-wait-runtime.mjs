@@ -31,6 +31,8 @@ const jiti = createJiti(import.meta.url, {
 });
 // Optional immutable installed bundle for post-deployment verification.
 const source = process.env.PI_GOAL_TEST_SOURCE ?? fileURLToPath(new URL("../", import.meta.url));
+const { goalStateFixture } = await import("./goal-state-fixture.mjs");
+const projectGoalState = await goalStateFixture(jiti, source);
 const { default: goal } = await jiti.import(join(source, "workflows/goal/goal.ts"));
 const { default: progress } = await jiti.import(join(source, "progress/progress-widget.ts"));
 const { DEFAULT_PROGRESS_SETTINGS } = await jiti.import(join(source, "progress/settings.ts"));
@@ -849,7 +851,7 @@ test(
         await f.session.prompt("Create and wait.");
         await f.session.waitForIdle();
         const branch = f.session.sessionManager.getBranch();
-        const target = branch.findLast(
+        const target = projectGoalState(branch).findLast(
           (entry) =>
             entry.type === "custom" &&
             entry.customType === "goal-state" &&

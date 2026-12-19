@@ -29,6 +29,8 @@ const jiti = createJiti(import.meta.url, {
     typebox: join(sdk, "node_modules/typebox/build/index.mjs"),
   },
 });
+const { goalStateFixture } = await import("./goal-state-fixture.mjs");
+await goalStateFixture(jiti);
 const { GoalRuntime } = await jiti.import("../workflows/goal/runtime.ts");
 const { bindGoalMutations } = await jiti.import("../workflows/goal/mutations.ts");
 const { mutateProgress } = await jiti.import("../shared/goal-progress.ts");

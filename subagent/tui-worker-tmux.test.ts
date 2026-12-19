@@ -669,7 +669,6 @@ test("worker launch commands override stale roots and retain nested inheritance"
     PI_CODING_AGENT_SESSION_DIR: "/private/sessions",
     PI_SUPERVISED_SESSION_DIR: "/private/supervised-sessions",
     PI_TUI_WORKER_STATE_ROOT: "/private/workers",
-    PI_DELEGATED_GOALS_STATE_ROOT: "/private/goals",
     USER: "private-user",
     LOGNAME: "private-user",
     OPENAI_API_KEY: "parent-secret-must-not-be-forwarded",
@@ -691,7 +690,6 @@ test("worker launch commands override stale roots and retain nested inheritance"
     "PI_CODING_AGENT_SESSION_DIR",
     "PI_SUPERVISED_SESSION_DIR",
     "PI_TUI_WORKER_STATE_ROOT",
-    "PI_DELEGATED_GOALS_STATE_ROOT",
     "PI_BACKGROUND_JOB_STORE_ROOT",
   ];
   const quoteShell = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
@@ -753,7 +751,7 @@ test("worker launch commands override stale roots and retain nested inheritance"
       `${quoteShell(process.execPath)} '-e' ` +
       quoteShell("process.stdout.write(JSON.stringify(process.env))");
     const result = spawnSync("/bin/sh", ["-c", probe], { env: tmuxEnv, encoding: "utf8" });
-    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.status, 0, JSON.stringify({ stderr: result.stderr, error: result.error }));
     return JSON.parse(result.stdout) as NodeJS.ProcessEnv;
   };
   const stale = {
@@ -770,7 +768,6 @@ test("worker launch commands override stale roots and retain nested inheritance"
     PI_CODING_AGENT_SESSION_DIR: "/tmux/sessions",
     PI_SUPERVISED_SESSION_DIR: "/tmux/supervised-sessions",
     PI_TUI_WORKER_STATE_ROOT: "/tmux/workers",
-    PI_DELEGATED_GOALS_STATE_ROOT: "/tmux/goals",
     PI_BACKGROUND_JOB_STORE_ROOT: "/tmux/jobs",
     PI_SUBAGENT_ID: "stale-parent-identity",
     USER: "tmux-user",
@@ -795,7 +792,6 @@ test("worker launch commands override stale roots and retain nested inheritance"
     assert.equal(worker.PI_CODING_AGENT_SESSION_DIR, parent.PI_CODING_AGENT_SESSION_DIR);
     assert.equal(worker.PI_SUPERVISED_SESSION_DIR, parent.PI_SUPERVISED_SESSION_DIR);
     assert.equal(worker.PI_TUI_WORKER_STATE_ROOT, parent.PI_TUI_WORKER_STATE_ROOT);
-    assert.equal(worker.PI_DELEGATED_GOALS_STATE_ROOT, parent.PI_DELEGATED_GOALS_STATE_ROOT);
     assert.equal(worker.PI_BACKGROUND_JOB_STORE_ROOT, undefined);
     assert.notEqual(worker.PI_SUBAGENT_ID, stale.PI_SUBAGENT_ID);
     assert.equal(worker.USER, stale.USER);

@@ -8,7 +8,7 @@ import {
   type DelegatedGoalEntry,
   type DelegatedGoalExecutor,
 } from "./delegated-goals.ts";
-import { delegatedGoalStore } from "./delegated-goal-store.ts";
+import { goalRegistryFixture } from "../tests/goal-registry-fixture.ts";
 import { resolveGoalLimits, DEDICATED_GOAL_LIMITS } from "../shared/delegated-goal-policy.ts";
 import {
   DelegatedGoalLaunchFailure,
@@ -753,28 +753,6 @@ test("session, stale revision, idempotency, and in-flight serialization guards",
 });
 
 test(
-  "metadata round-trip is session-bound, retains cleared history and never emits session " +
-    "messages",
-  async () => {
-    const root = mkdtempSync(join(tmpdir(), "delegated-test-"));
-    try {
-      const store = delegatedGoalStore("session", root);
-      const f = fixture();
-      await f.create("kept");
-      store.save(f.registry.snapshot());
-      assert.deepEqual(store.load(), f.registry.snapshot());
-      assert.deepEqual(delegatedGoalStore("other", root).load(), {
-        version: 1,
-        revision: 0,
-        entries: [],
-      });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  },
-);
-
-test(
   "explicit delegated edit null removes budget; omission preserves; create null " + "rejects",
   async () => {
     const f = fixture();
@@ -861,7 +839,7 @@ test(
   async () => {
     const root = mkdtempSync(join(tmpdir(), "delegated-intent-"));
     try {
-      const store = delegatedGoalStore("parent", root),
+      const store = goalRegistryFixture(),
         f = fixture();
       let failPersistence = false;
       const make = () =>
@@ -932,7 +910,7 @@ test(
   async () => {
     const root = mkdtempSync(join(tmpdir(), "delegated-no-effect-"));
     try {
-      const store = delegatedGoalStore("parent", root),
+      const store = goalRegistryFixture(),
         f = fixture();
       const make = () =>
         new DelegatedGoalRegistry(
@@ -1155,7 +1133,7 @@ test("an uncertain launch fences only its own goal execution", async () => {
 test("multiple durable intents survive unrelated starts and restore independently", async () => {
   const root = mkdtempSync(join(tmpdir(), "delegated-multiple-intents-"));
   try {
-    const store = delegatedGoalStore("parent", root);
+    const store = goalRegistryFixture();
     const f = fixture();
     await f.create("uncertain first goal");
     await f.create("independent second goal");
@@ -1428,7 +1406,7 @@ test("pending pause observation does not suspend unrelated child refresh", async
 test("generic launch failure retains durable fence across registry restore", async () => {
   const root = mkdtempSync(join(tmpdir(), "delegated-ambiguous-"));
   try {
-    const store = delegatedGoalStore("parent", root),
+    const store = goalRegistryFixture(),
       f = fixture();
     const make = () =>
       new DelegatedGoalRegistry("parent", f.executor, (state) => store.save(state), store.load(), {

@@ -72,6 +72,47 @@ evidence, explicit retention, remaining files (including ignored files), changed
 paths. Missing active-user evidence fails closed. See
 [completion protocol, safety details and offline tests](../docs/worktree-completion.md).
 
+## Goal management storage
+
+Taskwarrior 3 is the only saved-Goal store. It is a CLI, not a daemon. Configure its dedicated local
+database with the Home Manager option below.
+
+```nix
+programs.pi.extensions.workflows.goals.taskData = "/scratch/theo/pi-goals";
+```
+
+The dedicated database is separate from personal tasks. The default is
+`/var/tmp/pi-goals-UID/taskwarrior`. Use durable local storage and back it up. NFS paths, including
+symlink targets, are refused before database creation. Never share SQLite over NFS. Sharing across
+hosts would require Taskwarrior sync and is not configured here.
+
+Each task records its owner session. The existing Goal tools only show that session's saved Goals.
+The shared registry and child run lifecycle are used for saved and current-session Goals.
+Taskwarrior owns objective, brief, repository projects, priority, Goal dependencies, wait and
+scheduled dates. UDAs retain budget, pi-auto preference, linked issue, PRs, bounded structured
+GoalStory and run status. The first repository becomes the Taskwarrior project. Additional
+repositories remain in the repos UDA. Checklist dependencies within one Goal remain separate from
+dependencies between Goals.
+
+`goal_manage` saved create/update accepts an optional `management` object with `repos`, `priority`,
+`depends` (Goal IDs), `wait`, `scheduled`, `piAuto` and `linkedIssue`. Dates use ISO 8601. These new
+management fields require Taskwarrior. Creation remains paused. Only a separate explicitly
+authorized Start or Resume can queue execution. If its dependencies or dates are not ready, the Goal
+stays paused with a waiting reason. The owner session's Pi checks every five seconds while it is
+open. It writes the run ID under the database lock before launching the shared run interface. There
+is no daemon or main-Pi election. Closing Pi leaves queued items waiting until that session is
+reopened. Editing scheduling cancels pending start authorization.
+
+Run checkpoints stay in local harness files under `TASKDATA/runs`. New session entries contain only
+small immutable `goal-run-checkpoint` references, not `goal-state` or accounting snapshots. The read
+projection preserves branch navigation and session forks and restores the shared run lifecycle.
+
+Paseo management fields are negotiated independently for each request with
+`clientCapabilities.goalManagementV1`. Without that capability, snapshots keep the legacy strict
+schema. Updated bridge clients can show and edit repository, priority, inter-Goal dependency, wait,
+scheduled, linked-issue and pi-auto fields, and distinguish queued starts from claimed runs. Saved
+Goal briefs remain editable. The bridge management section starts collapsed.
+
 ## Delegated registry protocol
 
 `capabilities.delegatedGoals` advertises the version-1 `delegatedGoals` snapshot (`revision`,
@@ -134,13 +175,13 @@ changes and disposal cancel the old scan and reject late publication. Actual wor
 completion/removal still performs its existing fresh ownership, activity, file and branch checks;
 presentation caches never authorize mutations.
 
-Metadata is separate from parent messages and singular `goal-state`, keyed to the parent session
-under `$PI_DELEGATED_GOALS_STATE_ROOT` or the XDG state directory. Completed and cleared entries are
-retained. Cross-process mutations first persist a pending-intent journal; it can retain intents for
-multiple goals, and each uncertain delivery blocks mutations and new child execution only for its
-own goal across reload. Deterministic execution preflight failures do not create an intent. A native
-launch failure before the committed launch gate is certified as having no child execution effect;
-its intent is cleared only after successful journal cleanup. Generic failures, failed cleanup and
+Saved metadata is separate from parent messages and singular `goal-state`, keyed to the parent
+session in the dedicated Taskwarrior database. Completed and cleared entries are retained.
+Cross-process mutations first persist a pending-intent journal; it can retain intents for multiple
+goals, and each uncertain delivery blocks mutations and new child execution only for its own goal
+across reload. Deterministic execution preflight failures do not create an intent. A native launch
+failure before the committed launch gate is certified as having no child execution effect; its
+intent is cleared only after successful journal cleanup. Generic failures, failed cleanup and
 uncertain delivery remain fenced to their affected goals. Unrelated goals can continue lifecycle
 operations and observation without replacing another goal's intent. An interrupted Pause is
 reconciled by authoritative observation: a proven stopped child updates the saved entry before its

@@ -7,6 +7,8 @@ import {
   type ProgressStep,
 } from "../progress/progress-state.js";
 
+import { goalSessionBranch } from "./goal-session-state.ts";
+
 export const GOAL_PROGRESS_EVENT = "pi:goal-progress";
 export const GOAL_MUTATION_EVENT = "pi:goal-mutation";
 type Context = Pick<ExtensionContext, "sessionManager">;
@@ -36,7 +38,7 @@ export interface GoalMutationRequest {
 export function readGoalTasks(ctx: Context, goal: Goal): ProgressStep[] {
   return goal.tasks !== undefined
     ? cloneProgressSteps(goal.tasks)
-    : readScopedProgress(ctx.sessionManager.getBranch(), goal.progressId ?? goal.id);
+    : readScopedProgress(goalSessionBranch(ctx.sessionManager), goal.progressId ?? goal.id);
 }
 
 /** Synchronous request to the session-owned workflow service; never a second store. */

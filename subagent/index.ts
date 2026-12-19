@@ -28,7 +28,8 @@ import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import type { Message } from "@mariozechner/pi-ai";
 import type { AgentToolResult, ExtensionAPI } from "@mariozechner/pi-coding-agent";
-import { copyExtensionDefaults } from "../shared/extension-defaults.js";
+import { copyExtensionDefaults, readExtensionDefaults } from "../shared/extension-defaults.js";
+import { configureGoalBackend, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
 import { getAgentDir, getMarkdownTheme, SessionManager } from "@mariozechner/pi-coding-agent";
 import { readSubagentModelSettings, resolveSubagentModel } from "./config.ts";
 import {
@@ -2940,6 +2941,7 @@ function dropHeadlessTools(spec: any): void {
 }
 
 export default function (pi: ExtensionAPI) {
+  configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   registerSubagentRoutingControls(pi);
   const quietState = installQuietState(pi);
   const guidanceUpdate = (

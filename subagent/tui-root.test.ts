@@ -69,7 +69,6 @@ test(
       PI_TUI_WORKER_LAUNCHER: launcher!,
       PI_TUI_WORKER_LAUNCH_MODE: mode,
       PI_TUI_ROOT_PERMISSION_FILE: permissionFile,
-      PI_DELEGATED_GOALS_STATE_ROOT: join(root, "goals"),
       PI_PASEO_EXISTING_AGENT_ID: "malicious-parent-agent",
       PI_PASEO_BRIDGE_FORCE: "1",
       PI_PASEO_TMUX_TARGET: "malicious-session:9",

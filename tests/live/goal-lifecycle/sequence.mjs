@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { savedGoalState } from "./state.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
 const [source, label] = process.argv.slice(2);
@@ -246,7 +247,7 @@ check(
   stray.length === 0,
   `no stray processes (${stray.map((row) => row.pid + " " + row.name).join(", ") || "none"})`,
 );
-const intents = readdirSync(join(root, "goals")).filter((name) => name.endsWith(".intent"));
+const intents = savedGoalState(root).intents;
 check(intents.length === 0, "no leftover goal intents");
 snapshot("08-end");
 log("PASS");
