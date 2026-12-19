@@ -638,6 +638,8 @@ type Child = {
   notifiedSequence: number;
   needsAttention?: boolean;
   idleDecisionNotified?: string;
+  stalledJobs?: import("../background-job/progress.ts").JobProgress[];
+  stalledJobsNotified?: string;
   runSequence?: number;
   pendingActivitySequence?: number;
   terminalNotification?: string;
@@ -4110,6 +4112,7 @@ export class TuiNativeManager {
           task: c.spec.task.slice(0, 500),
           error: c.error,
           observation_error: c.observationError,
+          stalled_jobs: c.stalledJobs ?? [],
           terminal_notification_retry: c.terminalNotificationRetry,
           terminal_notification_failure: c.terminalNotificationFailure,
           cwd: c.spec.cwd,
@@ -4335,6 +4338,7 @@ export class TuiNativeManager {
     const observationEpoch = this.observationEpochs?.get(c.childId) ?? 0;
     const cancellationSuperseded = () => this.cancellationSuperseded(c, observationEpoch);
     if (cancellationSuperseded()) return;
+    c.stalledJobs = [];
     // Revoke cached acceptance BEFORE awaiting any observation. A disconnect,
     // non-ok response or missing manifest must never leave a prior pass current.
     this.invalidateVerification(
@@ -4528,7 +4532,31 @@ export class TuiNativeManager {
       // Use this authenticated snapshot's current verdict before deciding
       // whether a delivered claim failed; a prior cached status may be stale.
       this.observeVerification(g, c, m, state, observationTurn);
+      c.stalledJobs = state.stalledJobs ?? [];
+      const stallIdentity = c
+        .stalledJobs!.map((job) => `${job.job_id}:${job.stall?.identity}:${job.stall?.since}`)
+        .sort()
+        .join(",");
+      if (!observationOnly && stallIdentity && c.stalledJobsNotified !== stallIdentity) {
+        if (
+          this.notify?.({
+            kind: "notification",
+            id: `${g.id}:${c.childId}:stalled-jobs:${stallIdentity}`,
+            child_id: c.childId,
+            job_id: g.id,
+            displayName: this.canonicalTitle(c),
+            state: "waiting-on-stalled-jobs",
+            wake_parent: true,
+            stalled_jobs: c.stalledJobs,
+            message:
+              "Worker is waiting only on stalled background jobs. " +
+              "No work has been stopped. Inspect the jobs and steer the worker if needed.",
+          })
+        )
+          c.stalledJobsNotified = stallIdentity;
+      }
       c.needsAttention = !!(
+        c.stalledJobs.length ||
         state.idleDecision?.workerEpoch === m.workerEpoch ||
         state.interactions?.some((interaction: any) => interaction.workerEpoch === m.workerEpoch)
       );
@@ -4802,6 +4830,7 @@ export class TuiNativeManager {
         processDead: true,
       });
     if (admission() !== "observeProcessDeath" || this.cancellationPending(c)) return;
+    c.stalledJobs = [];
     let cleanupError: string | undefined;
     if (!observationOnly || this.ownsObserverLease(g.owner)) {
       try {

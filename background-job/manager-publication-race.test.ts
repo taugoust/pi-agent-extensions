@@ -41,6 +41,38 @@ async function fixture(observed: boolean) {
   return { root, store, manager };
 }
 
+test("unknown runner queries retain terminal publications racing the observation", async () => {
+  for (const status of [...terminalStatuses, undefined]) {
+    const { root, store, manager } = await fixture(false);
+    try {
+      await store.writeLaunch(id, {
+        schemaVersion: 1,
+        unit: `pi-job-${id}.service`,
+        viewerSocketPath: join(root, "private.sock"),
+        outputPath: join(root, "output.log"),
+        paneId: "%1",
+        launchedAt: new Date().toISOString(),
+      });
+      const winner: JobResult | undefined = status && {
+        schemaVersion: 1,
+        status,
+        exitCode: status === "completed" ? 0 : null,
+        finishedAt: new Date().toISOString(),
+      };
+      (manager.backend as any).paneState = async () => {
+        if (winner) await store.publishResult(id, winner);
+        return { exists: undefined };
+      };
+      const record = await manager.get(id);
+      assert.equal(record.status, status ?? "unavailable");
+      assert.deepEqual(record.result, winner);
+      assert.deepEqual(await store.readResult(id), winner);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+});
+
 for (const observed of [false, true]) {
   const branch = observed ? "observed-process" : "startup-owner";
   test(`${branch} reconciliation returns each competing terminal publisher winner`, async () => {

@@ -3512,3 +3512,86 @@ test("a launch stays tracked when its worker cannot be stopped", async () => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("stalled-only job waits surface nonterminal evidence to the parent", async () => {
+  const fixture = await stopFixture(3);
+  const child = fixture.group.children[0];
+  child.notifiedSequence = 0;
+  const notices: any[] = [];
+  fixture.manager.notify = (notice: any) => {
+    notices.push(notice);
+    return true;
+  };
+  const jobId = `job-${"1".repeat(24)}`;
+  let jobs: any[] = [
+    {
+      job_id: jobId,
+      status: "running",
+      stall: {
+        since: 0,
+        observedAt: 300000,
+        durationMs: 300000,
+        identity: "unit:invocation",
+        outputBytes: 10,
+        cpuUsec: 42,
+      },
+    },
+  ];
+  (fixture.worker as any).adapter.jobProgress = async () => jobs;
+  (fixture.worker as any).adapter.activeJobs = async () => jobs.length;
+  fixture.worker.awaitJobIds([jobId]);
+  fixture.worker.settled({ assistant: { stopReason: "toolUse", content: [] }, activeJobs: 1 });
+  try {
+    if (fixture.manager.timer) clearInterval(fixture.manager.timer);
+    await fixture.manager.observe(fixture.group, child);
+    assert.equal(child.state, "waiting");
+    assert.equal(child.needsAttention, true);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].state, "waiting-on-stalled-jobs");
+    assert.equal(notices[0].completion, undefined);
+    assert.deepEqual(notices[0].stalled_jobs, jobs);
+    assert.deepEqual(
+      fixture.manager.publicGroup(fixture.group).children[0].stalled_jobs,
+      jobs,
+      child.observationError,
+    );
+    await fixture.manager.observe(fixture.group, child);
+    assert.equal(notices.length, 1);
+    jobs = [{ job_id: jobId, status: "running" }];
+    await fixture.manager.observe(fixture.group, child);
+    assert.equal(child.needsAttention, false);
+    assert.deepEqual(child.stalledJobs, []);
+    jobs = [
+      {
+        job_id: jobId,
+        status: "running",
+        stall: {
+          since: 400000,
+          observedAt: 700000,
+          durationMs: 300000,
+          identity: "unit:invocation",
+          outputBytes: 20,
+          cpuUsec: 42,
+        },
+      },
+    ];
+    await fixture.manager.observe(fixture.group, child);
+    assert.equal(notices.length, 2);
+    assert.notEqual(notices[0].id, notices[1].id);
+    (fixture.worker as any).adapter.jobProgress = async () => {
+      throw new Error("unknown");
+    };
+    await fixture.manager.observe(fixture.group, child);
+    assert.deepEqual(child.stalledJobs, []);
+    assert.equal(child.state, "waiting");
+    (fixture.worker as any).adapter.jobProgress = async () => jobs;
+    jobs.push({ job_id: `job-${"2".repeat(24)}`, status: "unavailable" });
+    await fixture.manager.observe(fixture.group, child);
+    assert.equal(child.needsAttention, false);
+    assert.equal(notices.length, 2);
+  } finally {
+    await fixture.worker.close();
+    await fixture.manager.shutdown(false);
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});

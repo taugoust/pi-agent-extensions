@@ -498,6 +498,35 @@ module scenarios {
       .then(move("goalWake", canWake(s), doWake(s)))
       .expect(not(s.goal.waiting) and coordinatorRunning(s))
 
+  // #797 observations never finish work. Output and CPU each rearm, unknown breaks continuity.
+  run stalledWorkerJobsTest =
+    init
+      .then(move("launch", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)))
+      .then(move("prepareDone", canPrepareDone(s, "w2"), doPrepareDone(s, "w2")))
+      .then(move("commit", canCommit(s, p1), doCommit(s, p1)))
+      .then(move("releaseGate", canReleaseGate(s, p1), doReleaseGate(s, p1)))
+      .then(move("firstPrompt", canFirstPrompt(s, p1), doFirstPrompt(s, p1)))
+      .then(move("jobStart", canJobStart(s, "j1", ByAttempt(p1)),
+        doJobStart(s, "j1", ByAttempt(p1))))
+      .then(move("jobQuiet", canJobQuiet(s, "j1"), doJobQuiet(s, "j1")))
+      .then(move("jobQuiet", canJobQuiet(s, "j1"), doJobQuiet(s, "j1")))
+      .then(move("settle", canSettleWith(s, p1), doSettle(s, p1, Partial)))
+      .expect(waitingOnStalledJobs(s, p1) and job(s, "j1").phase == JobRunning)
+      .then(move("jobStallNotify", canJobStallNotify(s, "j1"), doJobStallNotify(s, "j1")))
+      .expect(not(canJobStallNotify(s, "j1")))
+      .then(move("jobUnknown", canJobUnknown(s, "j1"), doJobUnknown(s, "j1")))
+      .expect(not(waitingOnStalledJobs(s, p1)))
+      .then(move("jobCpu", canJobCpu(s, "j1"), doJobCpu(s, "j1")))
+      .expect(not(waitingOnStalledJobs(s, p1)))
+      .then(move("jobUnknown", canJobUnknown(s, "j1"), doJobUnknown(s, "j1")))
+      .then(move("jobQuiet", canJobQuiet(s, "j1"), doJobQuiet(s, "j1")))
+      .expect(not(jobStalled(s, "j1")))
+      .then(move("jobQuiet", canJobQuiet(s, "j1"), doJobQuiet(s, "j1")))
+      .then(move("jobQuiet", canJobQuiet(s, "j1"), doJobQuiet(s, "j1")))
+      .then(move("jobStallNotify", canJobStallNotify(s, "j1"), doJobStallNotify(s, "j1")))
+      .then(move("jobOutput", canJobOutput(s, "j1"), doJobOutput(s, "j1")))
+      .expect(not(waitingOnStalledJobs(s, p1)) and not(job(s, "j1").stallNotified) and safety)
+
   // Recovery from a messy state: the parent died with a running Goal, a worker and a job.
   run recoveryCleansUpTest =
     goalRunningTest

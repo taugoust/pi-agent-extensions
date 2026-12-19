@@ -43,6 +43,8 @@ export class SystemdBackend implements JobProcessBackend {
     private readonly nodePath: string,
     private readonly runnerPath: string,
     private readonly run: CommandRunner = defaultRunner,
+    private readonly readCpu: (group: string) => Promise<string> = (group) =>
+      readFile(`/sys/fs/cgroup${group}/cpu.stat`, "utf8"),
   ) {}
 
   private async systemctl(args: string[]): Promise<CommandResult> {
@@ -194,8 +196,19 @@ export class SystemdBackend implements JobProcessBackend {
       await this.systemctl(["stop", `${unit}.service`]);
       throw error;
     }
+    const invocation = await this.systemctl([
+      "show",
+      `${unit}.service`,
+      "--property=InvocationID",
+      "--value",
+    ]);
+    const invocationId =
+      invocation.code === 0 && /^[a-f0-9]{32}$/.test(invocation.stdout.trim())
+        ? invocation.stdout.trim()
+        : undefined;
     return {
       schemaVersion: 1,
+      ...(invocationId ? { invocationId } : {}),
       viewerSocketPath: placement?.socketPath ?? this.store.socketPath,
       unit: `${unit}.service`,
       outputPath: `${jobDir}/output.log`,
@@ -207,11 +220,49 @@ export class SystemdBackend implements JobProcessBackend {
   async paneState(_id: string, launch: JobLaunch): Promise<PaneState> {
     if (!launch.unit) throw new Error("Systemd unit identity is missing");
     const result = await this.systemctl(["show", launch.unit, "--property=ActiveState", "--value"]);
-    if (result.code !== 0) return { exists: false };
+    if (result.code !== 0) return { exists: undefined };
     const state = result.stdout.trim();
+    // Neither a failed query nor deactivation proves the recorded invocation is dead (#780).
     return state === "active" || state === "activating"
       ? { exists: true, dead: false }
-      : { exists: true, dead: true };
+      : { exists: undefined };
+  }
+
+  async progress(
+    _id: string,
+    launch: JobLaunch,
+  ): Promise<{ identity: string; cpuUsec: number } | undefined> {
+    if (!launch.unit || !launch.invocationId) return undefined;
+    const query = () =>
+      this.systemctl(["show", launch.unit!, "--property=InvocationID,ActiveState,ControlGroup"]);
+    const before = await query();
+    if (before.code !== 0) return undefined;
+    const fields = Object.fromEntries(
+      before.stdout
+        .trim()
+        .split("\n")
+        .map((line) => {
+          const at = line.indexOf("=");
+          return [line.slice(0, at), line.slice(at + 1)];
+        }),
+    );
+    if (
+      fields.InvocationID !== launch.invocationId ||
+      fields.ActiveState !== "active" ||
+      !fields.ControlGroup?.startsWith("/")
+    )
+      return undefined;
+    try {
+      // cgroup v2 accounts for descendants too, including children that have already exited.
+      const cpu = await this.readCpu(fields.ControlGroup);
+      const usage = /^usage_usec ([0-9]+)$/m.exec(cpu);
+      if (!usage) return undefined;
+      const after = await query();
+      if (after.code !== 0 || after.stdout !== before.stdout) return undefined;
+      return { identity: `${launch.unit}:${launch.invocationId}`, cpuUsec: Number(usage[1]) };
+    } catch {
+      return undefined;
+    }
   }
 
   async capture(_id: string, launch: JobLaunch): Promise<string> {

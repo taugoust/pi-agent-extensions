@@ -70,6 +70,7 @@ export type LocalJobController = {
   sessionId: string;
   execute(callId: string, params: TuiWorkerJobParams, signal?: AbortSignal): Promise<any>;
   activeJobs?(): Promise<number>;
+  jobProgress?(): Promise<import("../background-job/progress.ts").JobProgress[]>;
   cancelOwnedActiveJobs?(): Promise<number>;
   /** Trusted runtime-only entry: live tools + Permission Gate, always actual session cwd. */
   startVerification?(callId: string, command: string, signal?: AbortSignal): Promise<any>;

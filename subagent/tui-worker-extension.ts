@@ -30,7 +30,7 @@ import {
   validateTaskOutcome,
 } from "./outcome.ts";
 import { ModelInactivityWatch } from "./model-inactivity.ts";
-import type { LocalJobController } from "../shared/background-job.ts";
+import { localJobController, type LocalJobController } from "../shared/background-job.ts";
 
 /** Whether a tool result is an accepted goal completion. A refused completion
  * (for example, PRs not merged yet) is an ordinary result, not an error, and must
@@ -508,6 +508,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
                 ? controller.attestVerification(run, identity)
                 : Promise.resolve(false),
           };
+        },
+        jobProgress: async () => {
+          const controller = context && localJobController(context.sessionManager.getSessionId());
+          return (await controller?.jobProgress?.()) ?? [];
         },
         activeJobs: async () => {
           const session = context;

@@ -21,7 +21,10 @@ module attempts {
   pure def cancelJobsOf(s: S, o: Owner): S =
     s.with("jobs", s.jobs.keys().mapBy(j => {
       val x = s.jobs.get(j)
-      if (x.phase == JobRunning and x.owner == o) x.with("phase", JobCancelled) else x
+      if (x.phase == JobRunning and x.owner == o)
+        x.with("phase", JobCancelled).with("quiet", 0).with("progressKnown", true)
+          .with("stallNotified", false)
+      else x
     }))
 
   // An owner with a running job or a watch still going. The worker's prepare_reap refuses
@@ -31,6 +34,15 @@ module attempts {
       s.jobs.get(j).owner == o,
       s.jobs.get(j).phase == JobRunning or s.watches.get(j).phase == Watching,
     })
+
+  // Status attention only. Stalled jobs do not stop the attempt or become delivered work.
+  pure def waitingOnStalledJobs(s: S, a: AttemptId): bool = {
+    val owned = runningJobsOf(s, ByAttempt(a))
+    and {
+      phaseOf(s, a) == Idle, att(s, a).proc, requestsOf(s, a) == Set(),
+      owned != Set(), owned.forall(j => job(s, j).quiet == 2 and job(s, j).progressKnown),
+    }
+  }
 
   pure def dropRequestsOf(s: S, a: AttemptId): S =
     s.with("requests", s.requests.filter(r => r._1 != a))

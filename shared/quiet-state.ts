@@ -47,6 +47,8 @@ export type QuietUpdate = {
   requires_guidance?: boolean;
   /** Producer-authored meaningful progress notice; wakes without entering guidance. */
   wake_parent?: boolean;
+  stall?: import("../background-job/progress.ts").JobStall;
+  stalled_jobs?: import("../background-job/progress.ts").JobProgress[];
   /** Authenticated broker identity; supplied only by the owning launch adapter. */
   guidance?: {
     ownerSessionId: string;

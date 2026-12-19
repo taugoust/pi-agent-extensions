@@ -18,7 +18,7 @@ export function stripTmuxExitFooter(output: string): string {
 }
 
 export type PaneState = {
-  exists: boolean;
+  exists: boolean | undefined;
   dead?: boolean;
   panePid?: number;
   panePidAvailable?: boolean;
@@ -33,6 +33,10 @@ export interface JobProcessBackend {
     options?: { placement?: JobPlacement; infrastructure?: boolean; name?: string },
   ): Promise<JobLaunch>;
   paneState(id: string, launch: JobLaunch): Promise<PaneState>;
+  progress?(
+    id: string,
+    launch: JobLaunch,
+  ): Promise<{ identity: string; cpuUsec: number } | undefined>;
   capture(id: string, launch: JobLaunch): Promise<string>;
   signal(id: string, launch: JobLaunch, signal: NodeJS.Signals): Promise<void>;
   kill(id: string, launch: JobLaunch): Promise<void>;
