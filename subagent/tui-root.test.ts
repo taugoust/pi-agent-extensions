@@ -31,6 +31,13 @@ test(
     const tmux = async (...args: string[]) =>
       (await execute("tmux", ["-S", socket, ...args], { timeout: 5000 })).stdout.trim();
     await mkdir(config, { mode: 0o700 });
+    // Goals use workflows defaults, not ambient TASKDATA. Keep the database private
+    // and writable in the Nix sandbox, including across reloads and child launches.
+    await mkdir(join(config, "defaults"), { mode: 0o700 });
+    await writeFile(
+      join(config, "defaults", "workflows.json"),
+      JSON.stringify({ goals: { taskData: join(root, "taskwarrior") } }),
+    );
     const extensions = [
       fileURLToPath(new URL("../background-job/index.ts", import.meta.url)),
       fileURLToPath(new URL("../questionnaire/index.ts", import.meta.url)),
