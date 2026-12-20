@@ -1,5 +1,5 @@
 # Usage: source spec-check.sh SOURCE MODEL MODE
-# MODE is "model" (model checks) or "diff" (differential tests against the real code).
+# MODE is "model", "diff", or "reap-sensitivity" (focused retained-control plants).
 set -euo pipefail
 
 source_root=$1
@@ -20,4 +20,20 @@ patchShebangs "$TMPDIR/systemd-bin/systemd-run"
 ln -s systemd-run "$TMPDIR/systemd-bin/systemctl"
 export TEST_SYSTEMD_STATE="$TMPDIR/systemd-state"
 export PATH="$TMPDIR/systemd-bin:$PATH"
-node "$TMPDIR/src/spec/run.mjs" "$model" "--$mode" --sandbox --out "$out"
+if [ "$mode" = reap-sensitivity ]; then
+  export NODE_OPTIONS="${NODE_OPTIONS:-} --experimental-transform-types"
+  cd "$TMPDIR/src"
+  git init -q
+  git add .
+  plants=$(node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    const plants = JSON.parse(readFileSync("spec/lifecycle/diff/planted.json", "utf8"));
+    console.log(plants.filter((plant) =>
+      plant.adapters?.length === 1 && plant.adapters[0] === "retained-control"
+    ).map((plant) => plant.id).join(","));
+  ')
+  node spec/lib/sensitivity.mjs lifecycle --only "$plants" --sandbox --out "$out" \
+    -- --adapters retained-control
+else
+  node "$TMPDIR/src/spec/run.mjs" "$model" "--$mode" --sandbox --out "$out"
+fi

@@ -988,6 +988,7 @@ export class TuiNativeManager {
   private groups = new Map<string, Group>();
   private groupDiskSnapshots = new WeakMap<Group, string>();
   private cancellingChildren = new Set<string>();
+  private reapingChildren = new Set<string>();
   private observationEpochs = new Map<string, number>();
   private cancelTimeoutMs = TUI_WORKER_CANCEL_TIMEOUT_MS;
   private retainedGroups = new Map<string, RetainedGroupIndex>();
@@ -1388,6 +1389,7 @@ export class TuiNativeManager {
   private canEvictRetainedGroup(group: Group): boolean {
     if (!evictableRetainedGroup(group)) return false;
     for (const child of group.children) {
+      if (this.reapingChildren.has(child.childId)) return false;
       if (
         child.started &&
         !child.report &&
@@ -4886,7 +4888,7 @@ export class TuiNativeManager {
           type: "authorize",
           action: "successor",
           facts: {
-            resuming: this.resuming.has(c.taskId),
+            resuming: this.resuming.has(c.taskId) || this.reapingChildren.has(c.childId),
             currentAttempt: this.isCurrentTaskAttempt(owner, g, c),
           },
         },
@@ -5794,7 +5796,8 @@ export class TuiNativeManager {
         type: "settledReapCandidate",
         background: g.background,
         groupReaping: g.reaping === true,
-        reapReserved: this.reapReserved,
+        reapReserved:
+          this.reapReserved || this.reapingChildren.has(c.childId) || this.resuming.has(c.taskId),
         childReaped: c.reaped === true,
         status: c.state,
         goalAssigned: !!c.spec?.assignedGoal,
@@ -5961,17 +5964,7 @@ export class TuiNativeManager {
         !this.reapsOnItsOwn(owner, g, c)
       )
         return;
-      const admitted = lifecycleTransition(
-        { kind: "group", reaping: g.reaping === true },
-        {
-          type: "admitReap",
-          children: [],
-          allowFinishedWaiters: false,
-          descendantBlockers: [],
-        },
-      );
-      if (admitted.kind !== "group") throw new Error("Invalid group reap admission");
-      g.reaping = admitted.reaping;
+      this.reapingChildren.add(c.childId);
       reserved = true;
       this.save(g);
     });
@@ -6007,8 +6000,8 @@ export class TuiNativeManager {
       }
     } finally {
       await this.serial(async () => {
-        const finalized = this.finishGroupReap(g);
-        if (finalized.allChildrenReaped) g.retainedAt ??= new Date().toISOString();
+        this.reapingChildren.delete(c.childId);
+        if (g.children.every((child) => child.reaped)) g.retainedAt ??= new Date().toISOString();
         this.save(g);
         this.evictRetainedGroups(owner);
       });
@@ -7382,6 +7375,8 @@ export class TuiNativeManager {
   }
   private cancelGroup(g: Group, onlyChild?: Child): Promise<number> {
     const targets = onlyChild ? [onlyChild] : g.children;
+    if (targets.some((child) => this.reapingChildren.has(child.childId)))
+      return Promise.reject(new Error("Worker cleanup is already in progress"));
     if (targets.some((child) => this.cancellingChildren.has(child.childId)))
       return Promise.reject(new Error("Worker cancellation is already in progress"));
     for (const child of targets) {
@@ -8593,7 +8588,12 @@ export class TuiNativeManager {
     try {
       let allowFinishedWaiters = false;
       await this.serial(async () => {
-        const admissionState = { kind: "group" as const, reaping: g.reaping === true };
+        const admissionState = {
+          kind: "group" as const,
+          reaping:
+            g.reaping === true ||
+            g.children.some((child) => this.reapingChildren.has(child.childId)),
+        };
         const initialAdmission = lifecycleStep(admissionState, {
           type: "admitReap",
           children: [],
@@ -9229,9 +9229,18 @@ export class TuiNativeManager {
       );
     }
     const g = selected!;
+    const controlTargets =
+      !child || ["promote", "reap"].includes(op) || (op === "cancel" && !params.child_id)
+        ? g.children
+        : [child];
     if (
-      !lifecycleControlStep({ groupReaping: g.reaping }, { type: "operation", operation: op })
-        .accepted
+      !lifecycleControlStep(
+        {
+          groupReaping: g.reaping,
+          childReaping: controlTargets.some((target) => this.reapingChildren.has(target.childId)),
+        },
+        { type: "operation", operation: op },
+      ).accepted
     )
       throw new Error(
         op === "reap"
@@ -9327,8 +9336,10 @@ export class TuiNativeManager {
         if (!this.lifecycleContext(owner, signal))
           throw new Error("Initial dispatch recovery authority changed during inspection");
         if (
-          !lifecycleControlStep({ groupReaping: g.reaping }, { type: "operation", operation: op })
-            .accepted
+          !lifecycleControlStep(
+            { groupReaping: g.reaping, childReaping: this.reapingChildren.has(target.childId) },
+            { type: "operation", operation: op },
+          ).accepted
         )
           throw new Error(
             "Initial dispatch recovery is unavailable while group reap is in progress",
@@ -9535,7 +9546,10 @@ export class TuiNativeManager {
         if (
           !this.lifecycleContext(owner, signal) ||
           !lifecycleControlStep(
-            { groupReaping: g.reaping === true },
+            {
+              groupReaping: g.reaping === true,
+              childReaping: this.reapingChildren.has(target.childId),
+            },
             { type: "operation", operation: op },
           ).accepted ||
           target.reaped === true ||

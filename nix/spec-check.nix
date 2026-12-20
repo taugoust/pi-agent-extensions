@@ -31,7 +31,10 @@ let
         source ${./spec-check.sh} ${self} ${name} ${mode}
       '';
 in
-lib.listToAttrs (
+{
+  spec-lifecycle-reap-sensitivity = suite "lifecycle" "reap-sensitivity";
+}
+// lib.listToAttrs (
   lib.concatMap (
     name:
     [

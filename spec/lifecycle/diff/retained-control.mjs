@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { step as controlStep } from "../../../subagent/native-lifecycle-control-machine.ts";
+import { step as lifecycleStep } from "../../../subagent/native-lifecycle-machine.ts";
 import { step as publicationStep } from "../../../subagent/native-lifecycle-publication-machine.ts";
 import {
   initial as initialReapPlan,
@@ -520,6 +521,38 @@ export async function replay(steps) {
           mismatch("cleanup-generation-model-diverged", index, move, JSON.stringify(actual)),
         );
       covered.add("bounded-receipt-replay-fence");
+    }
+
+    if (move === "beginGroupReap" || move === "refuseOverlappingGroupReap") {
+      const actual = lifecycleStep(
+        { kind: "group", reaping: before.groupReaping || before.reapingChild !== 0 },
+        {
+          type: "admitReap",
+          children: [],
+          allowFinishedWaiters: false,
+          descendantBlockers: [],
+        },
+      );
+      if (actual.accepted !== (move === "beginGroupReap"))
+        mismatches.push(
+          mismatch("child-reap-group-admission-diverged", index, move, JSON.stringify(actual)),
+        );
+      covered.add("child-reap-group-admission");
+    }
+
+    if (move === "reapControl") {
+      const actual = controlStep(
+        {
+          groupReaping: before.groupReaping,
+          childReaping: before.reapingChild === state.controlChild,
+        },
+        { type: "operation", operation: state.controlOperation },
+      );
+      if (actual.accepted !== state.controlAccepted)
+        mismatches.push(
+          mismatch("child-reap-control-model-diverged", index, move, JSON.stringify(actual)),
+        );
+      covered.add("child-reap-control-isolation");
     }
 
     if (move === "retryUnresolvedStop" || move === "stopAfterNewPrompt") {

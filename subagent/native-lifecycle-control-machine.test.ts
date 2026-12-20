@@ -29,6 +29,27 @@ test("an in-flight reap rejects mutation operations but permits reads and cancel
     }
 });
 
+test("automatic child reap refuses its target controls including cancellation", () => {
+  for (const childReaping of [undefined, false, true])
+    for (const operation of [
+      "status",
+      "output",
+      "result",
+      "cancel",
+      "reap",
+      "resume",
+      "prompt",
+      "promote",
+      "verify",
+    ]) {
+      const state = Object.freeze({ childReaping });
+      const result = step(state, { type: "operation", operation });
+      if (childReaping && !["status", "output", "result"].includes(operation))
+        assert.deepEqual(result, { accepted: false, reason: "childReaping" });
+      else assert.deepEqual(result, { accepted: true, state, decision: "operationAllowed" });
+    }
+});
+
 test("foreground abort publication and post-await continuation preserve rejection order", () => {
   for (const background of [false, true])
     for (const closed of [false, true]) {

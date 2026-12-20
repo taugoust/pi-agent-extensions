@@ -1652,6 +1652,48 @@ test("cancelling a coordinator also stops the workers it launched (#665)", async
   }
 });
 
+test("automatic child reap keeps its group loaded through final lease cleanup", async () => {
+  const { root, manager } = fixture();
+  const record = group(root, 88, { child: { reaped: false } });
+  const child = record.children[0];
+  let release!: () => void;
+  let entered!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const cleanupEntered = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  manager.owner = record.owner;
+  manager.groups.set(record.id, record);
+  manager.reapsOnItsOwn = () => true;
+  manager.descendantsReaped = () => true;
+  manager.completionDelivered = () => true;
+  manager.reapChild = async () => {
+    child.reaped = true;
+    manager.save(record);
+    entered();
+    await blocked;
+  };
+  const reap = manager.reapSettledChild(record.owner, record, child);
+  try {
+    await Promise.race([cleanupEntered, reap.then(() => assert.fail("Cleanup did not block"))]);
+    manager.evictRetainedGroups(record.owner);
+    assert.equal(manager.groups.get(record.id), record);
+    await assert.rejects(manager.reapGroup(record, record.owner, [], {}));
+    assert.equal(manager.reapingChildren.has(child.childId), true);
+    release();
+    await reap;
+    assert.equal(manager.reapingChildren.has(child.childId), false);
+    assert.equal(manager.groups.has(record.id), false);
+    assert.equal(manager.retainedGroups.has(record.id), true);
+  } finally {
+    release();
+    await reap;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("an automatic reap refusal stops the same manager from retrying", async () => {
   const { root, manager } = fixture();
   try {
@@ -1670,6 +1712,8 @@ test("an automatic reap refusal stops the same manager from retrying", async () 
     manager.save = () => {};
     manager.notify = () => true;
     await manager.reapSettledChild(record.owner, record, child);
+    assert.equal(manager.reapingChildren.has(child.childId), false);
+    assert.notEqual((record as any).reaping, true);
     await manager.reapSettledChild(record.owner, record, child);
     assert.equal(attempts, 1, "unchanged automatic refusal is not retried");
     child.attempt++;

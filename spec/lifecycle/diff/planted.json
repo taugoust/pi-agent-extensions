@@ -281,6 +281,22 @@
     "why": "Root cancellation can bypass the allocation fence and cancel an ambiguous worker."
   },
   {
+    "id": "automatic-child-reap-allows-target-control",
+    "file": "subagent/native-lifecycle-control-machine.ts",
+    "find": "state.childReaping &&",
+    "replace": "false &&",
+    "adapters": ["retained-control"],
+    "why": "A worker accepts controls while its automatic cleanup is still running."
+  },
+  {
+    "id": "group-reap-allows-sibling-prompt",
+    "file": "subagent/native-lifecycle-control-machine.ts",
+    "find": "state.groupReaping &&",
+    "replace": "false &&",
+    "adapters": ["retained-control"],
+    "why": "Actual group reap no longer fences unsafe sibling mutations."
+  },
+  {
     "id": "waiting-notice-follows-artifact-path",
     "file": "subagent/native-lifecycle-publication-machine.ts",
     "find": "event.waitingSummary ?? \"\"",

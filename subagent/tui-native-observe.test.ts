@@ -136,6 +136,142 @@ async function stopFixture(stopAfter: number, timeoutMs = 1000, hangCancel = fal
   };
 }
 
+test(
+  "automatic child reap leaves its running sibling controllable (#803)",
+  { timeout: 10000 },
+  async () => {
+    const f = await stopFixture(1);
+    const sibling = f.group.children[0];
+    const directory = join(f.root, "workers", "1".repeat(24));
+    const store = new TuiWorkerStore(directory, true);
+    const manifest = {
+      ...new TuiWorkerStore(sibling.directory).readManifest(),
+      childId: `subagent-child-${"2".repeat(24)}`,
+      taskId: `subagent-task-${"3".repeat(24)}`,
+      controlSocket: join(directory, "control.sock"),
+      sessionFile: join(directory, "session.jsonl"),
+    };
+    store.writeManifest(manifest);
+    const completed = {
+      ...sibling,
+      childId: manifest.childId,
+      taskId: manifest.taskId,
+      directory,
+      state: "completed",
+      exited: true,
+    };
+    f.group.children.unshift(completed);
+    f.group.mode = "parallel";
+    f.manager.refresh = async () => {};
+    f.manager.completionDelivered = () => true;
+    f.manager.notify = () => true;
+    f.manager.notifyTerminal(f.group, completed);
+    f.manager.save(f.group);
+    const sent: string[] = [];
+    let cancellations = 0;
+    (f.worker as any).adapter.send = (message: string) => {
+      sent.push(message);
+    };
+    (f.worker as any).adapter.abort = () => {
+      cancellations++;
+    };
+    f.worker.running(true);
+    let release!: () => void;
+    let entered!: () => void;
+    let blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let cleanupEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const reaps: string[] = [];
+    f.manager.tmux.reap = async (target: any) => {
+      reaps.push(target.childId);
+      entered();
+      await blocked;
+    };
+    const operation = (operation: string, child_id?: string, extra = {}) =>
+      f.manager.operation({ operation, job_id: f.group.id, child_id, ...extra }, f.owner);
+    let autoReap: Promise<void> | undefined;
+    let groupReap: Promise<any> | undefined;
+    try {
+      f.manager.resuming.add(completed.taskId);
+      assert.equal(f.manager.reapsOnItsOwn(f.owner, f.group, completed), false);
+      f.manager.resuming.delete(completed.taskId);
+      assert.equal(f.manager.reapsOnItsOwn(f.owner, f.group, completed), true);
+      autoReap = f.manager.reapSettledChild(f.owner, f.group, completed);
+      await Promise.race([
+        cleanupEntered,
+        autoReap.then(() => assert.fail("Cleanup did not block")),
+      ]);
+      assert.equal(f.manager.reapsOnItsOwn(f.owner, f.group, completed), false);
+      await assert.rejects(f.manager.launchSuccessor(f.owner, f.group, completed, undefined, {}));
+      const status = await operation("status");
+      assert.notEqual(status.details.group.reaping, true);
+      assert.equal(sibling.state, "running");
+      for (const control of ["prompt", "resume", "verify", "cancel", "reap"])
+        await assert.rejects(operation(control, completed.childId, { message: "not sent" }));
+      await assert.rejects(operation("reap"));
+      await assert.rejects(operation("reap", sibling.childId));
+      await assert.rejects(operation("promote", sibling.childId));
+      await assert.rejects(operation("cancel"));
+      await assert.rejects(operation("cancel", undefined, { task_id: sibling.taskId }));
+      const prompted = await operation("prompt", sibling.childId, {
+        message: "steer the live sibling",
+        wait_for_response: false,
+      });
+      assert.equal(prompted.details.child_id, sibling.childId);
+      // Observe the authenticated enqueue acknowledgement before cancelling the worker.
+      await callTuiWorker(new TuiWorkerStore(sibling.directory).readManifest(), {
+        operation: "status",
+      });
+      assert.deepEqual(sent, ["steer the live sibling"]);
+      const cancelled = await operation("cancel", sibling.childId);
+      assert.equal(cancelled.details.operation, "cancel");
+      assert.equal(cancellations, 1);
+      assert.equal(sibling.state, "cancelled");
+      assert.equal(completed.reaped, false);
+      await assert.rejects(operation("reap"));
+      await assert.rejects(f.manager.reapGroup(f.group, f.owner, [], {}));
+      release();
+      await autoReap;
+      assert.equal(completed.reaped, true);
+      assert.equal(sibling.reaped, false);
+      assert.deepEqual(reaps, [completed.childId]);
+
+      blocked = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      cleanupEntered = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      groupReap = operation("reap");
+      await Promise.race([
+        cleanupEntered,
+        groupReap.then(() => assert.fail("Group cleanup did not block")),
+      ]);
+      assert.equal((await operation("status")).details.group.reaping, true);
+      for (const target of [completed, sibling])
+        for (const control of ["prompt", "resume", "verify", "promote", "reap"])
+          await assert.rejects(operation(control, target.childId, { message: "not sent" }));
+      // Actual group reap keeps its existing cancellation lane for interrupting verification.
+      await operation("cancel", sibling.childId);
+      assert.equal(cancellations, 2);
+      release();
+      await groupReap;
+      assert.equal(sibling.reaped, true);
+      assert.notEqual(f.group.reaping, true);
+      assert.deepEqual(sent, ["steer the live sibling"]);
+    } finally {
+      release();
+      await Promise.allSettled([autoReap, groupReap]);
+      await f.worker.close();
+      await f.manager.shutdown(false);
+      await rm(f.root, { recursive: true, force: true });
+    }
+  },
+);
+
 test("a pre-cancel running status cannot resurrect a verified force stop", async () => {
   const fixture = await stopFixture(3, 100, true);
   fixture.manager.cancelTimeoutMs = 100;
