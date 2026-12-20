@@ -1,15 +1,29 @@
 import type { MemoryStore } from "./store.ts";
 
+export type TriageAction =
+  | { action: "reject"; item: string }
+  | { action: "merge"; source: string; target: string; mergedText: string };
+
 export type CandidateMemory = {
   semantic: Array<{ key: string; value: string; confidence: number }>;
   lessons: Array<{ rule: string; category: string; negative: boolean }>;
 };
 
+const TRIAGE_PROMPT = [
+  "You are a duplicate and quality reviewer for pending memory candidates.",
+  "Propose rejects for non-durable, unsupported, or duplicate items, and merges for duplicates.",
+  "Never accept, approve, or invent an item. Do not change project scope or lesson polarity.",
+  "Use only exact item IDs from the supplied snapshot. Merge text must preserve supported meaning.",
+  "Return JSON actions with reject item IDs or merge source, target, and mergedText fields.",
+  "Return an empty actions array when no changes are justified.",
+].join("\n");
+
 const EXTRACTION_PROMPT = [
   "You are a memory extraction system. Analyze the supplied human inputs.",
-  "Extract only concrete, durable user preferences, corrections, and validated approaches.",
-  "Do not summarize the session or store project state derivable from files.",
-  "Do not extract temporary task details, activity summaries, or current code structure.",
+  "Extract only durable, repeatedly confirmed preferences, corrections, and validated approaches.",
+  "Candidates must remain useful across future tasks and be explicitly supported by human input.",
+  "Do not infer preferences from one-off requests, temporary tasks, activity, or current code.",
+  "Do not store project state derivable from files, versions, paths, or repository structure.",
   "Fact key prefixes: pref., project.<name>., tool. Keys must be lowercase dotted names.",
   "Keep fact values concise and confidence at least 0.8.",
   "For lessons include category and negative=true only for an approach to avoid.",
@@ -38,6 +52,76 @@ export function buildConsolidationPrompt(
     .join("\n\n");
   const boundedInputs = inputs.slice(-20).map((text) => text.slice(0, 2000));
   return `${EXTRACTION_PROMPT}\n\n${existing}\n\nHuman inputs:\n${boundedInputs.join("\n\n")}`;
+}
+
+export function buildTriagePrompt(snapshot: {
+  facts: Array<{ key: string; value: string; status: string }>;
+  lessons: Array<{
+    id: string;
+    rule: string;
+    category: string;
+    project: string | null;
+    negative: boolean;
+    status: string;
+  }>;
+}): string {
+  const facts = snapshot.facts.map((fact) => ({
+    id: `fact:${fact.key}`,
+    value: fact.value,
+    status: fact.status,
+  }));
+  const lessons = snapshot.lessons.map((lesson) => ({
+    id: `lesson:${lesson.id}`,
+    value: lesson.rule,
+    category: lesson.category,
+    project: lesson.project,
+    negative: lesson.negative,
+    status: lesson.status,
+  }));
+  const rows = [...facts, ...lessons].slice(0, 250);
+  const total = facts.length + lessons.length;
+  return [
+    TRIAGE_PROMPT,
+    `Pending snapshot (${rows.length} of ${total}):`,
+    JSON.stringify(rows),
+  ].join("\n");
+}
+
+export function parseTriageResponse(response: string): TriageAction[] {
+  const match = response.match(/```(?:json)?\s*([\s\S]*?)```/) ?? response.match(/(\{[\s\S]*\})/);
+  if (!match) return [];
+  try {
+    const parsed = JSON.parse(match[1] ?? match[0]) as { actions?: unknown };
+    if (!Array.isArray(parsed.actions)) return [];
+    return parsed.actions.flatMap((entry): TriageAction[] => {
+      if (!entry || typeof entry !== "object") return [];
+      const item = entry as Record<string, unknown>;
+      if (item.action === "reject" && typeof item.item === "string") {
+        return [{ action: "reject", item: item.item }];
+      }
+      if (
+        item.action === "merge" &&
+        typeof item.source === "string" &&
+        typeof item.target === "string" &&
+        typeof item.mergedText === "string" &&
+        item.source !== item.target &&
+        item.mergedText.trim().length > 0 &&
+        item.mergedText.length <= 500
+      ) {
+        return [
+          {
+            action: "merge",
+            source: item.source,
+            target: item.target,
+            mergedText: item.mergedText.trim(),
+          },
+        ];
+      }
+      return [];
+    });
+  } catch {
+    return [];
+  }
 }
 
 export function parseConsolidationResponse(response: string): CandidateMemory {

@@ -76,7 +76,7 @@ test("preflight accepts old/current versions and leaves missing databases absent
   const currentPath = join(fixture.local, "current.db");
   const store = new MemoryStore(currentPath);
   store.close();
-  assert.equal(CURRENT_SCHEMA_VERSION, 1);
+  assert.equal(CURRENT_SCHEMA_VERSION, 2);
   assert.doesNotThrow(() => preflightSchemaCompatibility(currentPath));
 
   const missingPath = join(fixture.local, "missing", "memory.db");

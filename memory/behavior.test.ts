@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { applyExtracted, parseConsolidationResponse } from "./consolidator.ts";
+import { applyExtracted, parseConsolidationResponse, parseTriageResponse } from "./consolidator.ts";
 import { buildContextBlock, projectSlug, semanticRecallId } from "./injector.ts";
 import { readMemorySettings } from "./index.ts";
 import { MemoryStore } from "./store.ts";
@@ -290,6 +290,159 @@ test("old facts carry age warning rather than silently appearing current", async
   assert.deepEqual(recalled.included.semantic, [
     semanticRecallId(store.getSemantic("pref.editor")!),
   ]);
+});
+
+test("triage parser rejects model acceptance and malformed actions", () => {
+  assert.deepEqual(
+    parseTriageResponse(
+      JSON.stringify({
+        actions: [
+          { action: "accept", item: "fact:pref.editor" },
+          { action: "reject", item: "fact:pref.editor" },
+          { action: "merge", source: "a", target: "a", mergedText: "same" },
+          { action: "merge", source: "a", target: "b", mergedText: "merged" },
+        ],
+      }),
+    ),
+    [
+      { action: "reject", item: "fact:pref.editor" },
+      { action: "merge", source: "a", target: "b", mergedText: "merged" },
+    ],
+  );
+});
+
+test("batch merge stays pending and rejects stale or accepted targets", async (t) => {
+  const { store } = await databaseFixture(t);
+  store.addSemantic("pref.one", "one preference");
+  store.addSemantic("pref.two", "another preference");
+  const snapshot = store.pendingSnapshot();
+  const changed = store.applyTriageBatch(snapshot, [
+    {
+      action: "merge",
+      source: "fact:pref.one",
+      target: "fact:pref.two",
+      mergedText: "combined preference",
+    },
+  ]);
+  assert.equal(changed, 1);
+  assert.equal(store.getSemantic("pref.two")?.value, "combined preference");
+  assert.equal(store.getSemantic("pref.two")?.status, "pending");
+  assert.equal(store.getSemantic("pref.one")?.status, "pending");
+  store.setSemanticStatus("pref.two", "accepted");
+  const stale = store.pendingSnapshot();
+  assert.equal(
+    store.applyTriageBatch(stale, [
+      {
+        action: "merge",
+        source: "fact:pref.one",
+        target: "fact:pref.two",
+        mergedText: "must not overwrite",
+      },
+    ]),
+    0,
+  );
+  assert.equal(store.getSemantic("pref.two")?.value, "combined preference");
+});
+
+test("lesson merges cannot cross project scope or polarity", async (t) => {
+  const { store } = await databaseFixture(t);
+  const source = store.addLesson("Source rule one", "workflow", false, "alpha").id!;
+  const target = store.addLesson("Target rule two", "workflow", false, "beta").id!;
+  const snapshot = store.pendingSnapshot();
+  assert.equal(
+    store.applyTriageBatch(snapshot, [
+      {
+        action: "merge",
+        source: `lesson:${source}`,
+        target: `lesson:${target}`,
+        mergedText: "broadened project rule",
+      },
+    ]),
+    0,
+  );
+  assert.equal(
+    store.listLessons("pending").find((lesson) => lesson.id === target)?.rule,
+    "Target rule two",
+  );
+});
+
+test("expiry preserves accepted, deleted, recent, and just-edited old lessons", async (t) => {
+  const { store, path } = await databaseFixture(t);
+  store.addSemantic("pref.old", "old pending fact");
+  store.addSemantic("pref.recent", "recent pending fact");
+  store.addSemantic("pref.accepted", "accepted fact");
+  store.setSemanticStatus("pref.accepted", "accepted");
+  const oldLesson = store.addLesson("Old pending lesson").id!;
+  const editedLesson = store.addLesson("Edited old lesson").id!;
+  const deletedLesson = store.addLesson("Deleted old lesson").id!;
+  store.deleteLesson(deletedLesson);
+  const db = new DatabaseSync(path);
+  db.prepare("UPDATE memory_meta SET value = ? WHERE key = 'triage_rollout_at'").run(
+    "2000-01-01 00:00:00",
+  );
+  db.prepare("UPDATE semantic SET created_at = ?, updated_at = ? WHERE key = ?").run(
+    "2000-01-01 00:00:00",
+    "2000-01-01 00:00:00",
+    "pref.old",
+  );
+  db.prepare(
+    "UPDATE semantic SET created_at = datetime('now'), updated_at = datetime('now') WHERE key = ?",
+  ).run("pref.recent");
+  db.prepare("UPDATE lessons SET created_at = ?, updated_at = ? WHERE id IN (?, ?)").run(
+    "2000-01-01 00:00:00",
+    "2000-01-01 00:00:00",
+    oldLesson,
+    editedLesson,
+  );
+  db.prepare("UPDATE lessons SET updated_at = datetime('now') WHERE id = ?").run(editedLesson);
+  const now = new Date().toISOString();
+  assert.equal(store.expirePending(now), 2);
+  assert.equal(store.getSemantic("pref.old")?.status, "rejected");
+  assert.equal(store.getSemantic("pref.recent")?.status, "pending");
+  assert.equal(store.getSemantic("pref.accepted")?.status, undefined);
+  assert.equal(
+    store.listLessons("pending").some((lesson) => lesson.id === editedLesson),
+    true,
+  );
+  assert.equal(
+    store.listLessons("pending").some((lesson) => lesson.id === deletedLesson),
+    false,
+  );
+  assert.equal(
+    store.listLessons("rejected").some((lesson) => lesson.id === oldLesson),
+    true,
+  );
+  db.close();
+});
+
+test("rollout backlog receives one persisted fourteen-day grace window", async (t) => {
+  const { store, path } = await databaseFixture(t);
+  store.addSemantic("pref.backlog", "pre-rollout pending fact");
+  const rollout = "2020-01-01T00:00:00.000Z";
+  const database = new DatabaseSync(path);
+  database.prepare("UPDATE memory_meta SET value = ? WHERE key = 'triage_rollout_at'").run(rollout);
+  database
+    .prepare("UPDATE semantic SET created_at = ?, updated_at = ? WHERE key = ?")
+    .run("2019-12-01 00:00:00", "2019-12-01 00:00:00", "pref.backlog");
+  database.close();
+  assert.equal(store.expirePending("2020-01-14T23:59:59.000Z"), 0);
+  assert.equal(store.expirePending("2020-01-15T00:00:00.000Z"), 1);
+  assert.equal(store.getSemantic("pref.backlog")?.status, "rejected");
+});
+
+test("expiry uses a strict fourteen-day boundary for post-rollout candidates", async (t) => {
+  const { store, path } = await databaseFixture(t);
+  store.addSemantic("pref.boundary", "boundary fact");
+  const now = new Date();
+  const exactBoundary = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000).toISOString();
+  const database = new DatabaseSync(path);
+  database
+    .prepare("UPDATE semantic SET updated_at = ?, created_at = ? WHERE key = ?")
+    .run(exactBoundary, exactBoundary, "pref.boundary");
+  database.close();
+  assert.equal(store.expirePending(now.toISOString()), 0);
+  assert.equal(store.expirePending(new Date(now.getTime() + 2000).toISOString()), 1);
+  assert.equal(store.getSemantic("pref.boundary")?.status, "rejected");
 });
 
 test("candidate parsing filters derivable state; applying candidates never accepts", async (t) => {

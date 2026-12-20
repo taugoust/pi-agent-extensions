@@ -4,7 +4,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   applyExtracted,
   buildConsolidationPrompt,
+  buildTriagePrompt,
   parseConsolidationResponse,
+  parseTriageResponse,
+  type TriageAction,
 } from "./consolidator.ts";
 import { buildContextBlock, projectSlug, recalledInContext } from "./injector.ts";
 import { MemoryStore } from "./store.ts";
@@ -15,7 +18,10 @@ const DEFAULT_MODEL = "cheap";
 const MAX_INPUT_COUNT = 20;
 const MAX_INPUT_CHARS = 2000;
 const MODEL_TIMEOUT_MS = 45_000;
-export const AUTO_LEARN_MIN_INPUTS = 3;
+export const AUTO_LEARN_MIN_INPUTS = 10;
+export const TRIAGE_THRESHOLD = 40;
+export const TRIAGE_TIMEOUT_MS = 45_000;
+export const MEMORY_EXPIRY_DAYS = 14;
 export const AUTO_LEARN_IDLE_MS = 30_000;
 export const MEMORY_STATUS_KEY = "memory";
 
@@ -215,13 +221,133 @@ async function learnFromInputs(
   return applyExtracted(store, parseConsolidationResponse(response), project);
 }
 
+async function requestTriage(
+  store: MemoryStore,
+  ctx: any,
+  signal: AbortSignal,
+  isCurrent: () => boolean,
+  configuredModel: string,
+): Promise<{ actions: TriageAction[]; snapshot: ReturnType<MemoryStore["pendingSnapshot"]> }> {
+  const snapshot = store.pendingSnapshot();
+  const selector = await consolidationSelector(ctx, configuredModel);
+  const modelRef = parseModel(selector);
+  if (!modelRef) throw new Error("consolidationModel must be a tier or provider/model-id");
+  const model = ctx.modelRegistry.find(modelRef.provider, modelRef.id);
+  if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) {
+    throw new Error(`Consolidation model ${selector} is unavailable or unauthenticated`);
+  }
+  const entries = [
+    ...snapshot.facts.map((fact) => ({ id: `fact:${fact.key}`, fact })),
+    ...snapshot.lessons.map((lesson) => ({ id: `lesson:${lesson.id}`, lesson })),
+  ];
+  const proposals: TriageAction[] = [];
+  for (let offset = 0; offset < entries.length; offset += 250) {
+    signal.throwIfAborted();
+    const page = entries.slice(offset, offset + 250);
+    const pageFacts = page.flatMap((entry) => ("fact" in entry ? [entry.fact] : []));
+    const pageLessons = page.flatMap((entry) => ("lesson" in entry ? [entry.lesson] : []));
+    const result = await raceWithAbort(
+      ctx.modelRegistry.complete(
+        model,
+        {
+          messages: [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: buildTriagePrompt({ facts: pageFacts, lessons: pageLessons }),
+                },
+              ],
+              timestamp: Date.now(),
+            },
+          ],
+        },
+        { signal, maxTokens: 1600, reasoningEffort: "low", cacheRetention: "none" },
+      ),
+      signal,
+    );
+    signal.throwIfAborted();
+    if (result.stopReason === "error" || result.stopReason === "aborted" || result.errorMessage) {
+      throw new Error("Memory triage model request failed.");
+    }
+    if (!isCurrent()) return { actions: [], snapshot };
+    const response = result.content
+      .map((part: any) => (part.type === "text" ? part.text : ""))
+      .join("\n");
+    const pageIds = new Set(page.map((entry) => entry.id));
+    proposals.push(
+      ...parseTriageResponse(response).filter((proposal) =>
+        proposal.action === "reject"
+          ? pageIds.has(proposal.item)
+          : pageIds.has(proposal.source) && pageIds.has(proposal.target),
+      ),
+    );
+  }
+  const available = new Set(entries.map((entry) => entry.id));
+  return {
+    snapshot,
+    actions: proposals.filter((proposal) =>
+      proposal.action === "reject"
+        ? available.has(proposal.item)
+        : available.has(proposal.source) && available.has(proposal.target),
+    ),
+  };
+}
+
+async function reviewTriageBatch(
+  store: MemoryStore,
+  ctx: any,
+  isCurrent: () => boolean,
+  configuredModel: string,
+  controller: AbortController,
+): Promise<boolean> {
+  const snapshot = store.pendingSnapshot();
+  if (snapshot.facts.length + snapshot.lessons.length < TRIAGE_THRESHOLD) return false;
+  const timeout = setTimeout(() => controller.abort(), TRIAGE_TIMEOUT_MS);
+  timeout.unref?.();
+  try {
+    const batch = await requestTriage(store, ctx, controller.signal, isCurrent, configuredModel);
+    clearTimeout(timeout);
+    if (!isCurrent()) return true;
+    if (batch.actions.length === 0) return true;
+    const edited = await ctx.ui.editor(
+      "Review or edit the triage batch. Submit to apply its rejects and merges.",
+      JSON.stringify({ actions: batch.actions }, null, 2),
+    );
+    if (edited === undefined || !isCurrent()) return true;
+    const actions = parseTriageResponse(edited);
+    const changed = store.applyTriageBatch(batch.snapshot, actions);
+    notify(ctx, `Memory triage updated ${changed} pending items.`);
+    return true;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function reviewPending(
   store: MemoryStore,
   ctx: any,
   isCurrent: () => boolean,
+  configuredModel: string,
+  controller: AbortController,
 ): Promise<void> {
-  const lessons = store.listLessons("pending");
-  const facts = store.listSemantic("pending");
+  const pendingAtStart = store.countPending();
+  if (pendingAtStart >= TRIAGE_THRESHOLD) {
+    try {
+      await reviewTriageBatch(store, ctx, isCurrent, configuredModel, controller);
+    } catch (error) {
+      if (!isCurrent()) return;
+      notify(
+        ctx,
+        `Memory triage failed. ${error instanceof Error ? error.message : String(error)}`,
+        "warning",
+      );
+    }
+    if (!isCurrent()) return;
+  }
+  store.expirePending(new Date().toISOString());
+  const { facts, lessons } = store.pendingSnapshot();
   const options = [
     ...lessons.map((lesson) => ({
       label: `lesson:${lesson.id}`,
@@ -294,6 +420,7 @@ export default function memoryExtension(
   let closed = false;
   let learning: Promise<number> | undefined;
   let learnController: AbortController | undefined;
+  let reviewController: AbortController | undefined;
   let observedInputs: string[] = [];
   let confirmedInputs: ConfirmedInput[] = [];
   let nextInputId = 0;
@@ -302,6 +429,7 @@ export default function memoryExtension(
   let currentContext: any;
   let settled = false;
   let uiPromptActive = false;
+  let reviewActive = false;
   let unsubscribePaseoInput: (() => void) | undefined;
 
   const readSettings = dependencies?.readSettings ?? readMemorySettings;
@@ -471,6 +599,9 @@ export default function memoryExtension(
     generation += 1;
     learnController?.abort();
     learnController = undefined;
+    reviewController?.abort();
+    reviewController = undefined;
+    reviewActive = false;
     learning = undefined;
     store?.close();
     store = undefined;
@@ -566,10 +697,28 @@ export default function memoryExtension(
         return;
       }
       if (action === "review") {
+        if (reviewActive) {
+          notify(ctx, "Memory review is already running.", "warning");
+          return;
+        }
+        reviewActive = true;
+        reviewController = new AbortController();
+        const activeReviewController = reviewController;
         const reviewGeneration = generation;
-        await reviewPending(activeStore, ctx, () =>
-          isCurrentSession(ctx, activeStore, reviewGeneration),
-        );
+        try {
+          await reviewPending(
+            activeStore,
+            ctx,
+            () => isCurrentSession(ctx, activeStore, reviewGeneration),
+            settings.consolidationModel,
+            activeReviewController,
+          );
+        } finally {
+          if (reviewController === activeReviewController) {
+            reviewController = undefined;
+            reviewActive = false;
+          }
+        }
         if (isCurrentSession(ctx, activeStore, reviewGeneration)) {
           updatePendingHint(ctx);
           scheduleAutoLearning(ctx);
@@ -627,6 +776,9 @@ export default function memoryExtension(
     generation += 1;
     learnController?.abort();
     learnController = undefined;
+    reviewController?.abort();
+    reviewController = undefined;
+    reviewActive = false;
     learning = undefined;
     const oldStore = store;
     store = undefined;

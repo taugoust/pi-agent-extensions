@@ -170,11 +170,14 @@ empty/default settings file; raw JSON does not create new runtime features or re
 validation.
 
 `extensions.memory.consolidationModel` defaults to `"openai-codex/gpt-6-luna"` and
-`extensions.memory.autoLearn` defaults to `true`. Automatic learning waits for three genuine human
+`extensions.memory.autoLearn` defaults to `true`. Automatic learning waits for ten genuine human
 turns and 30 seconds of settled idle; busy work or queued activity postpones it. Setting
-`autoLearn = false` disables only automatic learning, not `/memory learn`. A pending-candidate count
-appears as a status hint, but candidates always require human review. Memory is main-session only.
-SQLite state is stored at `$XDG_STATE_HOME/pi-memory/memory.db` (or
+`autoLearn = false` disables only automatic learning, not `/memory learn`. At 40 pending items,
+`/memory review` uses bounded model reject/merge proposals followed by one editable human batch
+review. Models cannot accept items, and merged items remain pending. Pending unreviewed items expire
+after 14 days. The rollout anchor gives the existing backlog 14 days after upgrade before expiry.
+Accepted and deleted items are preserved. A pending-candidate count appears as a status hint. Memory
+is main-session only. SQLite state is stored at `$XDG_STATE_HOME/pi-memory/memory.db` (or
 `~/.local/state/pi-memory/memory.db` when unset); shutdown is nonblocking and does not trigger
 consolidation. These typed options generate `defaults/memory.json`; direct
 `extensions.memory.settings` recursively overrides them, and the shared settings loader merges the

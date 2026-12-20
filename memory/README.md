@@ -5,7 +5,7 @@ Adapted from [`samfoy/pi-memory`](https://github.com/samfoy/pi-memory), upstream
 [`LICENSE`](./LICENSE) for provenance and attribution.
 
 The extension only opens memory in a main interactive TUI session. It records no transcript history.
-Automatic learning is enabled by default. After at least **3 new confirmed human turns**, it waits
+Automatic learning is enabled by default. After at least **10 new confirmed human turns**, it waits
 for **30 seconds of continuous idle after `agent_settled`** before extracting candidates. Activity,
 new input, agent starts, and human dialogs cancel the idle timer; busy sessions and queued messages
 prevent automatic requests. Typed inputs observed from Pi's `input` event with
@@ -22,21 +22,30 @@ requires 3 fresh human turns, so idle alone cannot cause a retry cost loop. Shut
 session switches cancel timers and in-flight learning without starting or waiting for extraction.
 
 New facts and lessons are pending and are not searchable or recalled until accepted with
-`/memory review`; no model can approve them. A small `Memory: N pending` status hint counts all
-pending facts and undeleted lessons, restores on startup, and updates after learning and review.
-While extraction is running, the same hint also shows `learning …`; completion restores the pending
-count or clears the hint. Review offers accept, edit, reject, and forget. Acceptance atomically
-checks the displayed content is still pending and unchanged; otherwise it asks you to review again
-rather than approving an unseen replacement. `/memory search <query>` and `/memory forget [query]`
-operate on approved memory. Accepted memory is injected only into later user runs when relevant,
-with a short verification caveat.
+`/memory review`; no model can approve them. At 40 pending facts and undeleted lessons,
+`/memory review` asks the model for bounded reject/merge proposals, then presents the complete
+proposal batch in one editable dialog. Only human-submitted rejects and merges apply. Merged records
+remain pending, and stale, unknown, duplicate, or acceptance proposals are ignored. The model runs
+only in the main interactive TUI with a timeout and session cancellation guards. The complete
+pending snapshot is paged to bounded model requests, without the normal list-page limits. A
+`Memory: N pending` status hint counts all pending facts and undeleted lessons, restores on startup,
+and updates after learning and review. While extraction is running, the same hint also shows
+`learning …`; completion restores the pending count or clears the hint. Review offers accept, edit,
+reject, and forget. Acceptance atomically checks the displayed content is still pending and
+unchanged; otherwise it asks you to review again rather than approving an unseen replacement.
+`/memory search <query>` and `/memory forget [query]` operate on approved memory. Accepted memory is
+injected only into later user runs when relevant, with a short verification caveat.
+
+Pending unreviewed facts and lessons expire to rejected after 14 days. The persisted rollout anchor
+gives candidates already pending at upgrade one final 14-day window from rollout. A human edit or
+merge refreshes the item's review age. Accepted, deleted, and recent candidates are preserved.
 
 The SQLite database is `$XDG_STATE_HOME/pi-memory/memory.db` (or `$HOME/.local/state` when
 `XDG_STATE_HOME` is unset). The database and SQLite sidecars are owner-only, including existing
 files, and existing parent directory permissions are unchanged. The runtime resolves symlinked
 directories before checking the filesystem and refuses NFS before opening SQLite. Symlinks for the
 database, WAL, shared-memory, and rollback-journal files are rejected, including dangling links.
-Schema version 0 is treated as the legacy schema and current schema version is 1. Future schema
+Schema version 0 is treated as the legacy schema and current schema version is 2. Future schema
 migrations must increment the shared version constant; newer databases require matching or newer Pi
 code. The readonly compatibility preflight uses SQLite WAL semantics, which may update the `-shm`
 coordination file without changing the database or WAL contents.
