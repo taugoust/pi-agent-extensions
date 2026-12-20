@@ -26,8 +26,9 @@ const seams = {
   "./worktree/command.js":
     "export function addFlow(){};export function removeFlow(){};export function pruneFlow(){}",
   "./worktree/git.js":
-    "export function currentWorktreePath(){};export async function listWorktrees(){return " +
-    "[]};export function runGit(){};export const pathsEqual=(a,b)=>a===b;export const " +
+    "export function currentWorktreePath(){};export async function listWorktrees(...args){return " +
+    "globalThis.__testWorktreeRows ? globalThis.__testWorktreeRows(...args) : []};" +
+    "export function runGit(){};export const pathsEqual=(a,b)=>a===b;export const " +
     "pathIdentity=x=>x;export const stripTerminalControls=x=>x",
   "./goal/runtime.js":
     "export function createGoal(){throw Error('parent execution forbidden')};export function " +
@@ -149,6 +150,7 @@ function discoveryFixture(t, busy = true) {
     ctx,
     runtime,
     root,
+    sessionId,
     starts: () => starts,
     startedEntries,
     snapshot: () => bounded(service.handle({ ...identity, operation: "snapshot" })),
@@ -158,6 +160,79 @@ function discoveryFixture(t, busy = true) {
       bounded(service.handle({ ...identity, operation: "send", requestId: randomUUID(), ...r })),
   };
 }
+
+test("timed-out discovery preserves the last inventory without extending ownership", async (t) => {
+  const f = discoveryFixture(t, false);
+  let phase = "complete";
+  globalThis.__testRepositoryDiscovery = async () => ({
+    roots: ["/repo-one", "/repo-two"],
+    active: null,
+    container: true,
+    warnings: [],
+    limited: false,
+  });
+  globalThis.__testWorktreeRows = async (_pi, root) => {
+    if (phase === "timeout" && root === "/repo-two")
+      await new Promise((resolve) => setTimeout(resolve, 2300));
+    const path = root === "/repo-one" ? "/repo/one" : "/repo/two";
+    return [
+      {
+        path,
+        branch: phase === "timeout" && root === "/repo-one" ? "fresh-branch" : path,
+        head: "head",
+        isMain: false,
+      },
+    ];
+  };
+  const waitFor = async (predicate) => {
+    const deadline = Date.now() + 10000;
+    let last;
+    while (Date.now() < deadline) {
+      last = await f.snapshot();
+      if (predicate(last)) return last;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw Error(`worktree inventory did not settle: ${JSON.stringify(last)}`);
+  };
+  try {
+    await f.snapshot();
+    let snapshot = await waitFor((value) => value.worktrees.length === 2);
+    assert.deepEqual(snapshot.worktrees.map((row) => row.path).sort(), ["/repo/one", "/repo/two"]);
+
+    phase = "timeout";
+    await new Promise((resolve) => setTimeout(resolve, 5100));
+    await f.snapshot();
+    snapshot = await waitFor((value) =>
+      /^Still loading some worktrees/.test(value.worktreeError ?? ""),
+    );
+    assert.match(snapshot.worktreeError, /^Still loading some worktrees/);
+    assert.deepEqual(snapshot.worktrees.map((row) => row.path).sort(), ["/repo/one", "/repo/two"]);
+    assert.equal(
+      snapshot.worktrees.find((row) => row.path === "/repo/one").branch,
+      "fresh-branch",
+      "fresh partial rows replace cached rows at the same path",
+    );
+    assert.deepEqual(snapshot.worktreeCompletions, []);
+
+    phase = "removed";
+    globalThis.__testWorktreeRows = async () => [
+      { path: "/repo/two", branch: "/repo/two", head: "head", isMain: false },
+    ];
+    await new Promise((resolve) => setTimeout(resolve, 5100));
+    await f.snapshot();
+    snapshot = await waitFor(
+      (value) => value.worktrees.length === 1 && value.worktrees[0].path === "/repo/two",
+    );
+    assert.deepEqual(
+      snapshot.worktrees.map((row) => row.path),
+      ["/repo/two"],
+    );
+    assert.deepEqual(snapshot.worktreeCompletions, []);
+  } finally {
+    delete globalThis.__testWorktreeRows;
+    delete globalThis.__testRepositoryDiscovery;
+  }
+});
 
 test("Taskwarrior question history is read-only in status and bridge snapshots", async (t) => {
   const f = discoveryFixture(t, false);

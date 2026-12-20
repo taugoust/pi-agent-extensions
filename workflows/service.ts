@@ -167,9 +167,7 @@ const WORKTREE_STATE_READ_MS = 30_000;
 // Subagent ancestry reads every retained worker. Reuse it across the frequent
 // worktree refreshes; it only affects which goal a worktree is shown under.
 const ANCESTRY_CACHE_MS = 30_000;
-const WORKTREE_TIMEOUT_MESSAGE =
-  "Still loading some worktrees. Showing what was found so far. " +
-  "Open a repository directly for a narrower view.";
+const WORKTREE_TIMEOUT_MESSAGE = "Still loading some worktrees. Showing what was found so far.";
 const EXECUTION_UNAVAILABLE =
   "Dedicated goal execution is unavailable: " +
   "required child goal/progress tools or execution policy are not enabled. " +
@@ -690,12 +688,18 @@ export function createWorkflowService(
     const valid = () => !closed && generation === inventoryGeneration && ctx.cwd === cwd;
     const read = <T>(fn: () => Promise<T>) => withinDiscoveryBudget(inventorySignal, fn);
     const rows: any[] = [];
+    const mergePartialRows = () => {
+      const merged = new Map(
+        (worktreeCache?.rows ?? []).map((row) => [pathIdentity(row.path), row]),
+      );
+      for (const row of rows) merged.set(pathIdentity(row.path), row);
+      return [...merged.values()].slice(0, 100);
+    };
     const timedOut = () => {
       if (!valid()) return;
       const message = WORKTREE_TIMEOUT_MESSAGE;
       completionInventory = { records: completionInventory?.records ?? [], error: message };
-      const partialRows = rows.length ? [...rows] : (worktreeCache?.rows ?? []);
-      worktreeCache = { at: Date.now(), rows: partialRows, error: message };
+      worktreeCache = { at: Date.now(), rows: mergePartialRows(), error: message };
     };
     inventorySignal.addEventListener("abort", timedOut, { once: true });
     reading = (async () => {
