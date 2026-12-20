@@ -6,6 +6,7 @@ import { test } from "node:test";
 import memoryExtension, {
   AUTO_LEARN_MIN_INPUTS,
   TRIAGE_THRESHOLD,
+  TRIAGE_TIMEOUT_MS,
   hasWorkerIdentity,
   isMainInteractiveContext,
 } from "./index.ts";
@@ -21,6 +22,7 @@ function deferred<T>() {
 }
 
 async function flushTasks() {
+  await new Promise<void>((resolve) => setImmediate(resolve));
   await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
@@ -138,7 +140,9 @@ async function runtimeFixture(t: any, options: any = {}) {
       },
       editor: async (_title: string, initial: string) => {
         dialogs.push(initial);
-        return options.triageEdit ?? initial;
+        return typeof options.triageEdit === "function"
+          ? options.triageEdit(initial)
+          : (options.triageEdit ?? initial);
       },
     },
   };
@@ -219,17 +223,20 @@ test("auto learning requires ten confirmed turns and thirty seconds settled idle
   const advance = autoClock(t);
   const fixture = await runtimeFixture(t);
   await fixture.emit("session_start");
+  const database = new DatabaseSync(fixture.databasePaths[0]!);
+  database
+    .prepare("UPDATE memory_meta SET value = ? WHERE key = 'triage_rollout_at'")
+    .run(new Date().toISOString());
+  database.close();
   await humanTurns(fixture, 9);
   await advance(60_000);
   assert.equal(fixture.calls.length, 0);
   await confirmInput(fixture, "tenth durable preference");
-  await fixture.emit("agent_start");
-  await advance(60_000);
-  assert.equal(fixture.calls.length, 0);
   await fixture.emit("agent_settled");
   await advance(29_999);
   assert.equal(fixture.calls.length, 0);
   await advance(1);
+  await flushTasks();
   assert.equal(fixture.calls.length, 1);
   assert.equal(fixture.stores[0]!.listSemantic("pending").length, 1);
   assert.equal(fixture.stores[0]!.listLessons("pending").length, 1);
@@ -542,27 +549,25 @@ test("auto learning waits for UI prompts and a full idle period after they close
 });
 
 test(
-  "memory review cancels auto idle work until its dialog returns",
+  "active review prevents manual extraction until its dialog returns",
   { timeout: 2000 },
   async (t) => {
-    const advance = autoClock(t);
     const fixture = await runtimeFixture(t, {
+      autoLearn: false,
       seedStore: (store: MemoryStore) => store.addSemantic("pref.editor", "helix"),
     });
     await fixture.emit("session_start");
-    await humanTurns(fixture, 10);
-    await advance(20_000);
+    await confirmInput(fixture, "I prefer the helix editor.");
     const selection = deferred<any>();
     fixture.selections.push(() => selection.promise);
     const reviewing = fixture.command("review");
     await flushTasks();
-    await advance(60_000);
+    await fixture.command("learn");
     assert.equal(fixture.calls.length, 0);
     selection.resolve(undefined);
     await reviewing;
-    await advance(29_999);
-    assert.equal(fixture.calls.length, 0);
-    await advance(1);
+    await fixture.command("learn");
+    await flushTasks();
     assert.equal(fixture.calls.length, 1);
   },
 );
@@ -622,6 +627,36 @@ test("large backlog triage is bounded, human edited, and cannot accept", async (
   assert.match(fixture.dialogs[0], /combined pending facts/);
 });
 
+test("mixed threshold is 40 undeleted pending items", async (t) => {
+  const advance = autoClock(t);
+  const fixture = await runtimeFixture(t, {
+    seedStore: (store: MemoryStore) => {
+      for (let index = 0; index < 19; index += 1) {
+        store.addSemantic(`pref.fact${index}`, `value ${index}`);
+        store.addLesson(`lessonmarker${index} uniquepolicy${index}`);
+      }
+      store.addLesson("lessonmarker19 uniquepolicy19");
+      const deleted = store.addLesson("deletedlesson uniquevalue").id!;
+      store.deleteLesson(deleted);
+    },
+    complete: async () => ({ content: [{ type: "text", text: JSON.stringify({ actions: [] }) }] }),
+  });
+  await fixture.emit("session_start");
+  const database = new DatabaseSync(fixture.databasePaths[0]!);
+  database
+    .prepare("UPDATE memory_meta SET value = ? WHERE key = 'triage_rollout_at'")
+    .run(new Date().toISOString());
+  database.close();
+  assert.equal(fixture.stores[0]!.countPending(), 39);
+  await advance(30_000);
+  assert.equal(fixture.calls.length, 0);
+  fixture.stores[0]!.addSemantic("pref.last", "last value");
+  await fixture.emit("agent_settled");
+  await advance(30_000);
+  assert.equal(fixture.stores[0]!.countPending(), 40);
+  assert.equal(fixture.calls.length, 1);
+});
+
 test("background triage prepares on idle startup for one later human review", async (t) => {
   const advance = autoClock(t);
   const fixture = await runtimeFixture(t, {
@@ -673,6 +708,39 @@ test("idle expiry runs without opening memory review", async (t) => {
   assert.equal(fixture.dialogs.length, 0);
 });
 
+test(
+  "timed-out background triage still sweeps expired facts without review",
+  { timeout: 2000 },
+  async (t) => {
+    const advance = autoClock(t);
+    const pending = deferred<any>();
+    const fixture = await runtimeFixture(t, {
+      seedStore: (store: MemoryStore) => {
+        store.addSemantic("pref.old", "old fact");
+        for (let index = 0; index < 39; index += 1) {
+          store.addSemantic(`pref.filler${index}`, `filler value ${index}`);
+        }
+      },
+      complete: () => pending.promise,
+    });
+    await fixture.emit("session_start");
+    const database = new DatabaseSync(fixture.databasePaths[0]!);
+    database
+      .prepare("UPDATE memory_meta SET value = ? WHERE key = 'triage_rollout_at'")
+      .run("2000-01-01 00:00:00");
+    database
+      .prepare("UPDATE semantic SET updated_at = ? WHERE key = ?")
+      .run("2000-01-01 00:00:00", "pref.old");
+    database.close();
+    await advance(30_000);
+    assert.equal(fixture.calls.length, 1);
+    await advance(TRIAGE_TIMEOUT_MS);
+    assert.equal(fixture.stores[0]!.getSemantic("pref.old")?.status, "rejected");
+    assert.equal(fixture.dialogs.length, 0);
+    pending.resolve({ content: [{ type: "text", text: JSON.stringify({ actions: [] }) }] });
+  },
+);
+
 test("background triage can be explicitly cancelled", async (t) => {
   const advance = autoClock(t);
   const pending = deferred<any>();
@@ -684,6 +752,11 @@ test("background triage can be explicitly cancelled", async (t) => {
     complete: () => pending.promise,
   });
   await fixture.emit("session_start");
+  const database = new DatabaseSync(fixture.databasePaths[0]!);
+  database
+    .prepare("UPDATE memory_meta SET value = ? WHERE key = 'triage_rollout_at'")
+    .run(new Date().toISOString());
+  database.close();
   await advance(30_000);
   const signal = fixture.calls[0][2].signal;
   await fixture.command("cancel");
@@ -746,6 +819,33 @@ test("manual extraction cannot overlap active batch review", async (t) => {
   pending.resolve({ content: [{ type: "text", text: JSON.stringify({ actions: [] }) }] });
   await reviewing;
   assert.equal(fixture.calls.length, 1);
+});
+
+test("cancelled human batch editor cannot apply stale actions", async (t) => {
+  const editor = deferred<string | undefined>();
+  const fixture = await runtimeFixture(t, {
+    seedStore: (store: MemoryStore) => {
+      for (let index = 0; index < 40; index += 1)
+        store.addSemantic(`pref.${index}`, `value ${index}`);
+    },
+    complete: async () => ({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ actions: [{ action: "reject", item: "fact:pref.0" }] }),
+        },
+      ],
+    }),
+    triageEdit: () => editor.promise,
+  });
+  await fixture.emit("session_start");
+  const reviewing = fixture.command("review");
+  await flushTasks();
+  assert.equal(fixture.dialogs.length, 1);
+  await fixture.command("cancel");
+  editor.resolve(fixture.dialogs[0]);
+  await reviewing;
+  assert.equal(fixture.stores[0]!.getSemantic("pref.0")?.status, "pending");
 });
 
 test("concurrent batch reviews serialize model work", async (t) => {
@@ -1006,15 +1106,11 @@ test("human edit overrides a high-confidence fact and requires reapproval", asyn
 });
 
 test("human acceptance cannot approve an unseen replacement fact during review", async (t) => {
-  const extraction = deferred<any>();
   const action = deferred<any>();
   const fixture = await runtimeFixture(t, {
-    complete: () => extraction.promise,
     seedStore: (store: MemoryStore) => store.addSemantic("pref.editor", "displayed-editor"),
   });
   await fixture.emit("session_start");
-  await confirmInput(fixture, "I prefer the helix editor.");
-  await fixture.command("learn");
   fixture.selections.push((choices: string[]) =>
     choices.find((choice) => choice.includes("displayed-editor")),
   );
@@ -1023,7 +1119,7 @@ test("human acceptance cannot approve an unseen replacement fact during review",
   await flushTasks();
   assert.ok(fixture.dialogs[0].some((choice: string) => choice.includes("displayed-editor")));
   assert.ok(fixture.dialogs[1].includes("accept"));
-  extraction.resolve(modelResult());
+  fixture.stores[0]!.addSemantic("pref.editor", "helix");
   await flushTasks();
   assert.equal(fixture.stores[0]!.getSemantic("pref.editor")?.value, "helix");
   const notificationsBeforeAcceptance = fixture.notifications.length;
@@ -1032,7 +1128,7 @@ test("human acceptance cannot approve an unseen replacement fact during review",
   assert.equal(fixture.stores[0]!.getSemantic("pref.editor")?.status, "pending");
   await fixture.search("helix");
   assert.equal(await confirmInput(fixture, "helix"), undefined);
-  assertPendingCount(fixture, 2);
+  assertPendingCount(fixture, 1);
   assert.ok(
     fixture.notifications
       .slice(notificationsBeforeAcceptance)

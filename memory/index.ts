@@ -98,6 +98,7 @@ function parseModel(model: string): { provider: string; id: string } | undefined
 
 /** A tier such as `cheap` names that tier's model on the session's provider. */
 async function consolidationSelector(ctx: any, configured: string): Promise<string> {
+  if (parseModel(configured)) return configured;
   const tiers = await import("../shared/model-tiers.ts");
   const parsed = tiers.parseModelSelector(configured);
   if (!parsed.tier) return configured;
@@ -639,11 +640,13 @@ export default function memoryExtension(
   }
 
   function canMaintain(ctx: any): boolean {
+    const freshInputs = confirmedInputs.filter((input) => input.id > lastAutoAttemptInputId);
     return (
       !closed &&
       !reviewActive &&
       !maintenanceWork &&
       !learning &&
+      !(settings.autoLearn !== false && freshInputs.length >= AUTO_LEARN_MIN_INPUTS) &&
       !uiPromptActive &&
       getStore(ctx) !== undefined &&
       ctx.isIdle?.() === true &&
@@ -670,8 +673,8 @@ export default function memoryExtension(
       const timeout = setTimeout(() => controller.abort(), TRIAGE_TIMEOUT_MS);
       timeout.unref?.();
       maintenanceController = controller;
-      const isCurrent = () =>
-        !controller.signal.aborted && isCurrentSession(ctx, activeStore!, sessionGeneration);
+      const sessionIsCurrent = () => isCurrentSession(ctx, activeStore!, sessionGeneration);
+      const isCurrent = () => !controller.signal.aborted && sessionIsCurrent();
       const work = (async () => {
         try {
           if (activeStore!.countPending() >= TRIAGE_THRESHOLD) {
@@ -696,7 +699,7 @@ export default function memoryExtension(
               }
             }
           }
-          if (isCurrent()) activeStore!.expirePending(new Date().toISOString());
+          if (sessionIsCurrent()) activeStore!.expirePending(new Date().toISOString());
         } finally {
           clearTimeout(timeout);
         }
@@ -711,10 +714,12 @@ export default function memoryExtension(
         .finally(() => {
           if (maintenanceWork === work) maintenanceWork = undefined;
           if (maintenanceController === controller) maintenanceController = undefined;
-          if (controller.signal.aborted || !isCurrentSession(ctx, activeStore!, sessionGeneration))
-            return;
+          if (!sessionIsCurrent()) return;
           updatePendingHint(ctx);
-          if (settled) scheduleAutoLearning(ctx);
+          if (settled) {
+            if (canAutoLearn(ctx)) startLearning(ctx, true);
+            else scheduleAutoLearning(ctx);
+          }
           scheduleMaintenance(ctx, MAINTENANCE_INTERVAL_MS);
         });
     }, delay);
@@ -880,6 +885,10 @@ export default function memoryExtension(
         return;
       }
       if (action === "review") {
+        if (learning) {
+          notify(ctx, "Memory learning is running. Review it after learning completes.", "warning");
+          return;
+        }
         if (reviewActive) {
           notify(ctx, "Memory review is already running.", "warning");
           return;
@@ -896,7 +905,9 @@ export default function memoryExtension(
           await reviewPending(
             activeStore,
             ctx,
-            () => isCurrentSession(ctx, activeStore, reviewGeneration),
+            () =>
+              !activeReviewController.signal.aborted &&
+              isCurrentSession(ctx, activeStore, reviewGeneration),
             settings.consolidationModel,
             activeReviewController,
             prepared,

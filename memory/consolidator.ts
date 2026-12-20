@@ -14,7 +14,8 @@ const TRIAGE_PROMPT = [
   "Propose rejects for non-durable, unsupported, or duplicate items, and merges for duplicates.",
   "Never accept, approve, or invent an item. Do not change project scope or lesson polarity.",
   "Use only exact item IDs from the supplied snapshot. Merge text must preserve supported meaning.",
-  "Return JSON actions with reject item IDs or merge source, target, and mergedText fields.",
+  "Return JSON only with an actions array. Reject actions use {action:'reject',item:'id'}.",
+  "Merge actions use {action:'merge',source:'id',target:'id',mergedText:'...'}.",
   "Return an empty actions array when no changes are justified.",
 ].join("\n");
 

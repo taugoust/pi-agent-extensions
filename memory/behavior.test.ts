@@ -388,7 +388,7 @@ test("lesson merges cannot cross project scope or polarity", async (t) => {
   const source = store.addLesson("Source rule one", "workflow", false, "alpha").id!;
   const target = store.addLesson("Target rule two", "workflow", false, "beta").id!;
   const snapshot = store.pendingSnapshot();
-  assert.equal(
+  assert.throws(() =>
     store.applyTriageBatch(snapshot, [
       {
         action: "merge",
@@ -397,7 +397,6 @@ test("lesson merges cannot cross project scope or polarity", async (t) => {
         mergedText: "broadened project rule",
       },
     ]),
-    0,
   );
   assert.equal(
     store.listLessons("pending").find((lesson) => lesson.id === target)?.rule,
@@ -490,6 +489,9 @@ test("expiry uses a strict fourteen-day boundary for post-rollout candidates", a
   const now = new Date();
   const exactBoundary = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000).toISOString();
   const database = new DatabaseSync(path);
+  database
+    .prepare("UPDATE memory_meta SET value = ? WHERE key = 'triage_rollout_at'")
+    .run("2000-01-01 00:00:00");
   database
     .prepare("UPDATE semantic SET updated_at = ?, created_at = ? WHERE key = ?")
     .run(exactBoundary, exactBoundary, "pref.boundary");
