@@ -602,6 +602,7 @@ async function apply(world, step) {
         replyId: `reply-${arg.id}`,
         fingerprint: record.receipt?.fingerprint ?? "driver-first-reply",
         answer: { kind: "guidance", guidance: `answer-${arg.id}` },
+        answeredBy: { kind: "agent", sessionId: world.C.ownerSessionId },
         at: "driver-time",
       });
       let result;
@@ -754,6 +755,8 @@ function journalsAgree(world) {
         r.revision,
         r.forwarded?.requestId ?? null,
         r.receipt?.replyId ?? null,
+        // Provenance is not a routing decision, but it shares the receipt durability seam.
+        r.receipt?.answeredBy ?? null,
       ]),
     );
   const c = !world.C || brief(world.C.list()) === brief(journal(world, "c"));

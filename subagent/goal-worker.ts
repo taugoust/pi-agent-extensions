@@ -12,6 +12,7 @@ import {
   GOAL_QUESTION_RECORDER_KEY,
 } from "../workflows/goal-questions.ts";
 import type { GoalQuestionReply } from "../workflows/goal-story.ts";
+import { recordQuestionnaireQuestion } from "../shared/goal-question-journal.ts";
 import { dedicatedGoalPolicy, sameGoalLimits, type DedicatedGoalPolicy } from "./goal-policy.ts";
 import type { createDelegatedChildGoalService } from "../workflows/delegated-child.ts";
 import {
@@ -160,7 +161,22 @@ export default async function goalWorker(pi: ExtensionAPI) {
       workerEpoch,
       ctx.sessionManager.getBranch() as unknown[],
       (data) => pi.appendEntry(GOAL_QUESTIONS_ENTRY, data),
-      { bindAttachments },
+      {
+        bindAttachments,
+        observe(question, kind) {
+          recordQuestionnaireQuestion(
+            binding.entryId,
+            {
+              kind: "agent",
+              sessionId: ctx.sessionManager.getSessionId(),
+              childId: binding.identity.childId,
+              workerEpoch,
+            },
+            question,
+            kind,
+          );
+        },
+      },
     );
     if (binding.questionnaireEnabled) {
       globals[WORKER_INTERACTIONS_KEY] = {

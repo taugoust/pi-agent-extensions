@@ -159,6 +159,65 @@ function discoveryFixture(t, busy = true) {
   };
 }
 
+test("Taskwarrior question history is read-only in status and bridge snapshots", async (t) => {
+  const f = discoveryFixture(t, false);
+  const created = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Retain Goal questions",
+      request_id: "create-history",
+    },
+    f.ctx,
+  );
+  const id = created.goal.id;
+  const backend = new TaskwarriorGoalBackend(
+    f.ctx.sessionManager.getSessionId(),
+    goalBackendSettings(),
+  );
+  const event = {
+    id: "asked",
+    questionId: "question",
+    kind: "asked",
+    path: "legacy",
+    at: 1,
+    actor: { kind: "agent", childId: "worker" },
+    route: "parent",
+    text: "A question",
+  };
+  const seed = backend.load();
+  seed.entries.find((entry) => entry.id === id).story.questionHistory = [
+    { ...event, id: "old-ask", questionId: "old" },
+    { ...event, id: "old-answer", questionId: "old", kind: "answered" },
+    ...Array.from({ length: 298 }, (_, i) => ({
+      ...event,
+      id: `open-${i}`,
+      questionId: `open-${i}`,
+    })),
+  ];
+  seed.revision++;
+  backend.save(seed);
+  backend.appendQuestionEvent(id, event);
+  const state = backend.load();
+  const goal = state.entries.find((entry) => entry.id === id);
+  assert.equal(goal.story.coverage.questionHistoryTruncated, true);
+  // The canonical saved journal survives an observed child story with no journal.
+  const { mergeGoalStory, emptyGoalStory } = await import("./goal-story.ts");
+  goal.story = mergeGoalStory(goal.story, emptyGoalStory());
+  assert.equal(goal.story.coverage.questionHistoryTruncated, true);
+  const status = await f.service.manageSavedGoal(
+    { scope: "saved", action: "status", goal_id: id },
+    f.ctx,
+  );
+  assert.deepEqual(status.goal.story.questionHistory, goal.story.questionHistory);
+  const snapshot = await f.snapshot();
+  assert.deepEqual(
+    snapshot.delegatedGoals.entries.find((entry) => entry.id === id).story.questionHistory,
+    goal.story.questionHistory,
+  );
+  assert.deepEqual(backend.load(), state);
+});
+
 test(
   "direct saved create atomically allocates paused Goal/checklist IDs without a model turn or " +
     "parent activation",

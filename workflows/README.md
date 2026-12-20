@@ -280,6 +280,19 @@ cancel outstanding forwarding; late replies cannot overwrite a settled answer. O
 existing human questionnaire supplies preference answers; model guidance replies cannot approve them
 or permissions.
 
+Every saved Goal also retains a read-only `story.questionHistory` journal in Taskwarrior.
+Questionnaire, structured guidance and legacy guidance notifications append asks and actual answers.
+Events retain the authenticated asking worker, answering agent or user, route and timestamps.
+Escalations link their upstream request and preserve the ultimate answering actor across forwarding.
+Legacy prompt replies attach only when exactly one question is open for that child and worker epoch.
+Ambiguous replies remain unattributed. Recording never changes routing or grants reply authority.
+Saved Goal status and bridge snapshots expose the journal. Dedicated current Goal status exposes the
+same events as `questionHistory`. Existing `story.questions` remains the inline questionnaire
+surface. The target limits are 300 events and 256 KiB. Retention removes whole oldest answered
+conversations and standalone unattributed replies only. Open questions can temporarily exceed those
+limits. `coverage.questionHistoryTruncated` reports eviction. Child observations and later catalog
+saves cannot resurrect evicted events or erase newer questions.
+
 Offline deterministic checks (registry, real service with narrowly mocked legacy/inventory
 dependencies, and child seam with an injected engine):
 

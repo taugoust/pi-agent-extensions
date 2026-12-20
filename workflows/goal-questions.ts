@@ -13,6 +13,7 @@ export function createGoalQuestions(
   branch: unknown[],
   persist: (data: unknown) => void,
   options: {
+    observe?(question: GoalQuestion, kind: "asked" | "answered"): void;
     bindAttachments?(
       questionId: string,
       input: Extract<TaskInteractionInput, { kind: "questionnaire" }>,
@@ -40,6 +41,17 @@ export function createGoalQuestions(
         receipts: structuredClone(result.state.receipts),
       });
     state = result.state;
+    if (result.persist && (event.type === "ask" || event.type === "answer")) {
+      const id = event.type === "ask" ? event.id : event.reply.questionId;
+      try {
+        options.observe?.(
+          structuredClone(state.questions.find((question) => question.id === id)!),
+          event.type === "ask" ? "asked" : "answered",
+        );
+      } catch (error) {
+        console.error("Goal questionnaire history could not be saved", error);
+      }
+    }
     return result.persist;
   }
   for (const raw of branch) {

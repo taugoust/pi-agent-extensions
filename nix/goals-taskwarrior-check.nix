@@ -36,5 +36,6 @@ pkgs.runCommand "pi-goals-taskwarrior-check"
     run_tests ${self}/workflows/taskwarrior-goal-backend.test.mjs
     run_tests --test-name-pattern '^Taskwarrior' ${self}/workflows/delegated-service.test.mjs
     run_tests ${self}/workflows/taskwarrior-run-evidence.test.ts
+    run_tests ${self}/workflows/goal-question-history.test.ts
     touch "$out"
   ''

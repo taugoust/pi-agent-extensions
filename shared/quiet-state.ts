@@ -2089,8 +2089,19 @@ function notificationId(childId: string, toolCallId: string): string {
     .slice(0, 24);
 }
 /** Persist a new notification and its receipt; guidance requests are also queued. */
-function retainNotification(hub: Hub, data: QuietUpdate, childId: string, entries: any[]): void {
+function retainNotification(
+  hub: Hub,
+  data: QuietUpdate,
+  childId: string,
+  entries: any[],
+  onRecorded?: (id: string, message: string) => void,
+): void {
   hub.pi!.appendEntry(NOTIFICATION_CUSTOM, { at: Date.now(), update: data });
+  try {
+    onRecorded?.(data.id, data.message!);
+  } catch (error) {
+    console.error("Notification observer failed", error);
+  }
   const item = toItem(data);
   const state = transition(hub, { type: "notification-receipt", data }).receiptState!;
   const success = appendReceipt(hub, item, state);
@@ -2104,6 +2115,7 @@ export function notifyParent(
   childId: string,
   toolCallId: string,
   params: any,
+  onRecorded?: (id: string, message: string) => void,
 ) {
   if (!validNotificationParams(params))
     throw new Error(
@@ -2162,7 +2174,7 @@ export function notifyParent(
     throw new Error("Parent notification queue is full. Retain the finding and retry later");
   if (planned.rejected === "rate-limit")
     throw new Error("Notification rate limit. At most five per minute per child. Batch findings");
-  if (planned.retain) retainNotification(hub, data, childId, entries);
+  if (planned.retain) retainNotification(hub, data, childId, entries, onRecorded);
   schedule(hub, 1000);
   return {
     content: [{ type: "text", text: "Queued for the parent. No reply yet." }],

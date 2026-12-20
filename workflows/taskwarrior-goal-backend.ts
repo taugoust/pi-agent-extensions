@@ -9,6 +9,7 @@ import type {
   DelegatedGoals,
 } from "./delegated-goals.ts";
 import { processOwnerIdentity } from "../shared/process-owner.ts";
+import type { GoalQuestionHistoryEvent } from "../shared/goal-question-history.ts";
 
 export type GoalManagement = {
   repos?: string[];
@@ -70,6 +71,16 @@ export class TaskwarriorGoalBackend {
     return result.value;
   }
 
+  questionHistory(goalId: string): GoalQuestionHistoryEvent[] {
+    return this.transaction("question-history", { goalId });
+  }
+  appendQuestionEvent(
+    goalId: string,
+    event: GoalQuestionHistoryEvent,
+    legacyTarget?: { childId: string; workerEpoch: string },
+  ) {
+    this.transaction("question-event", { goalId, event, legacyTarget });
+  }
   load(): DelegatedGoals {
     const state = this.transaction<DelegatedGoals>("load");
     this.revision = state.revision;
