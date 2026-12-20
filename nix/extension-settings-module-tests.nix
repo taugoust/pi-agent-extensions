@@ -160,8 +160,9 @@ let
   };
   goalJSON =
     config:
-    (builtins.fromJSON config.home.file.".pi/agent/defaults/workflows.json".text)
-    .goal.continuationLimits;
+    (builtins.fromJSON (
+      builtins.unsafeDiscardStringContext config.home.file.".pi/agent/defaults/workflows.json".text
+    )).goal.continuationLimits;
   registry = import ./extension-registry.nix { inherit self; };
   removedPager = evaluate { extensions.pager.enable = true; };
   allLocal = evaluate {
