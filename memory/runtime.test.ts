@@ -613,11 +613,85 @@ test("large backlog triage is bounded, human edited, and cannot accept", async (
   assert.equal(store.getSemantic("pref.000")?.status, "rejected");
   assert.equal(store.getSemantic("pref.001")?.value, "combined pending facts");
   assert.equal(store.getSemantic("pref.001")?.status, "pending");
-  assert.equal(store.getSemantic("pref.002")?.status, "pending");
+  assert.equal(store.getSemantic("pref.002")?.status, "rejected");
   assert.equal(store.getSemantic("pref.003")?.status, "pending");
-  assert.equal(store.countPending(), 204);
+  assert.equal(store.countPending(), 203);
   assert.equal(fixture.calls.length, 1);
   assert.equal(fixture.dialogs.length, 2);
+  assert.match(fixture.dialogs[0], /fact marker 0/);
+  assert.match(fixture.dialogs[0], /combined pending facts/);
+});
+
+test("background triage prepares on idle startup for one later human review", async (t) => {
+  const advance = autoClock(t);
+  const fixture = await runtimeFixture(t, {
+    seedStore: (store: MemoryStore) => {
+      for (let index = 0; index < 40; index += 1)
+        store.addSemantic(`pref.${index}`, `value ${index}`);
+    },
+    complete: async () => ({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ actions: [{ action: "reject", item: "fact:pref.0" }] }),
+        },
+      ],
+    }),
+  });
+  await fixture.emit("session_start");
+  const database = new DatabaseSync(fixture.databasePaths[0]!);
+  database
+    .prepare("UPDATE memory_meta SET value = ? WHERE key = 'triage_rollout_at'")
+    .run(new Date().toISOString());
+  database.close();
+  await advance(30_000);
+  assert.equal(fixture.calls.length, 1);
+  assert.equal(fixture.dialogs.length, 0);
+  fixture.selections.push(undefined);
+  await fixture.command("review");
+  assert.equal(fixture.calls.length, 1);
+  assert.match(fixture.dialogs[0], /value 0/);
+  assert.equal(fixture.stores[0]!.getSemantic("pref.0")?.status, "rejected");
+});
+
+test("idle expiry runs without opening memory review", async (t) => {
+  const advance = autoClock(t);
+  const fixture = await runtimeFixture(t, {
+    seedStore: (store: MemoryStore) => store.addSemantic("pref.old", "old fact"),
+  });
+  await fixture.emit("session_start");
+  const database = new DatabaseSync(fixture.databasePaths[0]!);
+  database
+    .prepare("UPDATE memory_meta SET value = ? WHERE key = 'triage_rollout_at'")
+    .run("2000-01-01 00:00:00");
+  database
+    .prepare("UPDATE semantic SET updated_at = ? WHERE key = ?")
+    .run("2000-01-01 00:00:00", "pref.old");
+  database.close();
+  await advance(30_000);
+  assert.equal(fixture.stores[0]!.getSemantic("pref.old")?.status, "rejected");
+  assert.equal(fixture.dialogs.length, 0);
+});
+
+test("background triage can be explicitly cancelled", async (t) => {
+  const advance = autoClock(t);
+  const pending = deferred<any>();
+  const fixture = await runtimeFixture(t, {
+    seedStore: (store: MemoryStore) => {
+      for (let index = 0; index < 40; index += 1)
+        store.addSemantic(`pref.${index}`, `value ${index}`);
+    },
+    complete: () => pending.promise,
+  });
+  await fixture.emit("session_start");
+  await advance(30_000);
+  const signal = fixture.calls[0][2].signal;
+  await fixture.command("cancel");
+  assert.equal(signal.aborted, true);
+  pending.resolve({ content: [{ type: "text", text: JSON.stringify({ actions: [] }) }] });
+  await flushTasks();
+  assert.equal(fixture.dialogs.length, 0);
+  assert.equal(fixture.stores[0]!.countPending(), 40);
 });
 
 test("shutdown cancels triage and ignores late model output", async (t) => {
@@ -646,7 +720,32 @@ test("shutdown cancels triage and ignores late model output", async (t) => {
   });
   await reviewing;
   assert.equal(fixture.dialogs.length, editorCount);
-  assert.equal(fixture.stores[0]!.getSemantic("pref.0")?.status, "pending");
+  const persisted = new MemoryStore(fixture.databasePaths[0]!);
+  try {
+    assert.equal(persisted.getSemantic("pref.0")?.status, "pending");
+  } finally {
+    persisted.close();
+  }
+});
+
+test("manual extraction cannot overlap active batch review", async (t) => {
+  const pending = deferred<any>();
+  const fixture = await runtimeFixture(t, {
+    seedStore: (store: MemoryStore) => {
+      for (let index = 0; index < 40; index += 1)
+        store.addSemantic(`pref.${index}`, `value ${index}`);
+    },
+    complete: () => pending.promise,
+  });
+  await fixture.emit("session_start");
+  await confirmInput(fixture, "A confirmed human input.");
+  const reviewing = fixture.command("review");
+  await flushTasks();
+  await fixture.command("learn");
+  assert.equal(fixture.calls.length, 1);
+  pending.resolve({ content: [{ type: "text", text: JSON.stringify({ actions: [] }) }] });
+  await reviewing;
+  assert.equal(fixture.calls.length, 1);
 });
 
 test("concurrent batch reviews serialize model work", async (t) => {

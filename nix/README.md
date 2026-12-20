@@ -171,13 +171,16 @@ validation.
 
 `extensions.memory.consolidationModel` defaults to `"openai-codex/gpt-6-luna"` and
 `extensions.memory.autoLearn` defaults to `true`. Automatic learning waits for ten genuine human
-turns and 30 seconds of settled idle; busy work or queued activity postpones it. Setting
-`autoLearn = false` disables only automatic learning, not `/memory learn`. At 40 pending items,
-`/memory review` uses bounded model reject/merge proposals followed by one editable human batch
-review. Models cannot accept items, and merged items remain pending. Pending unreviewed items expire
-after 14 days. The rollout anchor gives the existing backlog 14 days after upgrade before expiry.
-Accepted and deleted items are preserved. A pending-candidate count appears as a status hint. Memory
-is main-session only. SQLite state is stored at `$XDG_STATE_HOME/pi-memory/memory.db` (or
+turns and 30 seconds of settled idle; the higher threshold reduces extraction from one-off requests
+and favors durable preferences supported across more conversation. Busy work or queued activity
+postpones it. Setting `autoLearn = false` disables only automatic learning, not `/memory learn`. At
+40 pending items, idle main-TUI maintenance prepares bounded model reject/merge proposals.
+`/memory review` presents source details and the complete batch in one editable human review. Merges
+reject their source and keep the target pending. Models cannot accept items. `/memory cancel`
+cancels background triage. Pending unreviewed items expire during idle maintenance on startup and
+daily. The rollout anchor gives the existing backlog 14 days after upgrade before expiry. Accepted
+and deleted items are preserved. A pending-candidate count appears as a status hint. Memory is
+main-session only. SQLite state is stored at `$XDG_STATE_HOME/pi-memory/memory.db` (or
 `~/.local/state/pi-memory/memory.db` when unset); shutdown is nonblocking and does not trigger
 consolidation. These typed options generate `defaults/memory.json`; direct
 `extensions.memory.settings` recursively overrides them, and the shared settings loader merges the

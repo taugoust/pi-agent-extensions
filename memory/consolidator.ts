@@ -124,6 +124,19 @@ export function parseTriageResponse(response: string): TriageAction[] {
   }
 }
 
+export function parseHumanTriageResponse(response: string): TriageAction[] | undefined {
+  const match = response.match(/```(?:json)?\s*([\s\S]*?)```/) ?? response.match(/(\{[\s\S]*\})/);
+  if (!match) return undefined;
+  try {
+    const parsed = JSON.parse(match[1] ?? match[0]) as { actions?: unknown };
+    if (!Array.isArray(parsed.actions)) return undefined;
+    const actions = parseTriageResponse(response);
+    return actions.length === parsed.actions.length ? actions : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function parseConsolidationResponse(response: string): CandidateMemory {
   const match = response.match(/```(?:json)?\s*([\s\S]*?)```/) ?? response.match(/(\{[\s\S]*\})/);
   if (!match) return { semantic: [], lessons: [] };

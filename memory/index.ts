@@ -6,6 +6,7 @@ import {
   buildConsolidationPrompt,
   buildTriagePrompt,
   parseConsolidationResponse,
+  parseHumanTriageResponse,
   parseTriageResponse,
   type TriageAction,
 } from "./consolidator.ts";
@@ -23,6 +24,8 @@ export const TRIAGE_THRESHOLD = 40;
 export const TRIAGE_TIMEOUT_MS = 45_000;
 export const MEMORY_EXPIRY_DAYS = 14;
 export const AUTO_LEARN_IDLE_MS = 30_000;
+export const MAINTENANCE_IDLE_MS = 30_000;
+export const MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const MEMORY_STATUS_KEY = "memory";
 
 type MemorySettings = {
@@ -295,30 +298,85 @@ async function requestTriage(
   };
 }
 
+type TriageBatch = Awaited<ReturnType<typeof requestTriage>>;
+
+function sameTriageSnapshot(
+  left: ReturnType<MemoryStore["pendingSnapshot"]>,
+  right: ReturnType<MemoryStore["pendingSnapshot"]>,
+): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
 async function reviewTriageBatch(
   store: MemoryStore,
   ctx: any,
   isCurrent: () => boolean,
   configuredModel: string,
   controller: AbortController,
+  prepared?: TriageBatch,
 ): Promise<boolean> {
   const snapshot = store.pendingSnapshot();
   if (snapshot.facts.length + snapshot.lessons.length < TRIAGE_THRESHOLD) return false;
   const timeout = setTimeout(() => controller.abort(), TRIAGE_TIMEOUT_MS);
   timeout.unref?.();
   try {
-    const batch = await requestTriage(store, ctx, controller.signal, isCurrent, configuredModel);
+    const batch =
+      prepared && sameTriageSnapshot(snapshot, prepared.snapshot)
+        ? prepared
+        : await requestTriage(store, ctx, controller.signal, isCurrent, configuredModel);
     clearTimeout(timeout);
     if (!isCurrent()) return true;
     if (batch.actions.length === 0) return true;
+    const facts = new Map(batch.snapshot.facts.map((fact) => [`fact:${fact.key}`, fact]));
+    const lessons = new Map(
+      batch.snapshot.lessons.map((lesson) => [`lesson:${lesson.id}`, lesson]),
+    );
+    const referenced = new Set(
+      batch.actions.flatMap((action) =>
+        action.action === "reject" ? [action.item] : [action.source, action.target],
+      ),
+    );
+    const items = [...referenced].map((id) => {
+      const fact = facts.get(id);
+      if (fact) {
+        return {
+          id,
+          kind: "fact",
+          key: fact.key,
+          value: fact.value,
+          scope: fact.key.startsWith("project.")
+            ? fact.key.split(".").slice(0, 2).join(".")
+            : "global",
+          updated_at: fact.updated_at,
+        };
+      }
+      const lesson = lessons.get(id)!;
+      return {
+        id,
+        kind: "lesson",
+        rule: lesson.rule,
+        category: lesson.category,
+        project: lesson.project,
+        negative: lesson.negative,
+        updated_at: lesson.updated_at,
+      };
+    });
     const edited = await ctx.ui.editor(
-      "Review or edit the triage batch. Submit to apply its rejects and merges.",
-      JSON.stringify({ actions: batch.actions }, null, 2),
+      "Review source details and proposed actions. Edit or remove actions, then submit the batch.",
+      JSON.stringify({ items, actions: batch.actions }, null, 2),
     );
     if (edited === undefined || !isCurrent()) return true;
-    const actions = parseTriageResponse(edited);
-    const changed = store.applyTriageBatch(batch.snapshot, actions);
-    notify(ctx, `Memory triage updated ${changed} pending items.`);
+    const actions = parseHumanTriageResponse(edited);
+    if (!actions) {
+      notify(ctx, "The triage batch has unsupported actions. Review it again.", "warning");
+      return true;
+    }
+    try {
+      const changed = store.applyTriageBatch(batch.snapshot, actions);
+      notify(ctx, `Memory triage updated ${changed} pending items.`);
+    } catch (error) {
+      notify(ctx, error instanceof Error ? error.message : String(error), "warning");
+    }
     return true;
   } finally {
     clearTimeout(timeout);
@@ -331,20 +389,21 @@ async function reviewPending(
   isCurrent: () => boolean,
   configuredModel: string,
   controller: AbortController,
+  prepared?: TriageBatch,
 ): Promise<void> {
   const pendingAtStart = store.countPending();
   if (pendingAtStart >= TRIAGE_THRESHOLD) {
     try {
-      await reviewTriageBatch(store, ctx, isCurrent, configuredModel, controller);
+      await reviewTriageBatch(store, ctx, isCurrent, configuredModel, controller, prepared);
     } catch (error) {
-      if (!isCurrent()) return;
+      if (controller.signal.aborted || !isCurrent()) return;
       notify(
         ctx,
         `Memory triage failed. ${error instanceof Error ? error.message : String(error)}`,
         "warning",
       );
     }
-    if (!isCurrent()) return;
+    if (controller.signal.aborted || !isCurrent()) return;
   }
   store.expirePending(new Date().toISOString());
   const { facts, lessons } = store.pendingSnapshot();
@@ -426,6 +485,10 @@ export default function memoryExtension(
   let nextInputId = 0;
   let lastAutoAttemptInputId = 0;
   let autoTimer: ReturnType<typeof setTimeout> | undefined;
+  let maintenanceTimer: ReturnType<typeof setTimeout> | undefined;
+  let maintenanceController: AbortController | undefined;
+  let maintenanceWork: Promise<void> | undefined;
+  let preparedTriage: { store: MemoryStore; batch: TriageBatch } | undefined;
   let currentContext: any;
   let settled = false;
   let uiPromptActive = false;
@@ -443,9 +506,16 @@ export default function memoryExtension(
     autoTimer = undefined;
   }
 
+  function clearMaintenanceTimer(): void {
+    if (maintenanceTimer !== undefined) clearTimeout(maintenanceTimer);
+    maintenanceTimer = undefined;
+  }
+
   function recordActivity(): void {
     settled = false;
     clearAutoTimer();
+    clearMaintenanceTimer();
+    maintenanceController?.abort();
   }
 
   function updatePendingHint(ctx: any): void {
@@ -464,8 +534,8 @@ export default function memoryExtension(
   function startLearning(ctx: any, automatic = false): void {
     const activeStore = getStore(ctx);
     if (!activeStore || closed) return;
-    if (learning) {
-      if (!automatic) notify(ctx, "Memory learning is already running.", "warning");
+    if (learning || reviewActive || maintenanceWork) {
+      if (!automatic) notify(ctx, "Another memory operation is already running.", "warning");
       return;
     }
     if (confirmedInputs.length === 0) {
@@ -522,7 +592,10 @@ export default function memoryExtension(
         if (learning === work) learning = undefined;
         if (!isCurrent()) return;
         updatePendingHint(ctx);
-        if (settled) scheduleAutoLearning(currentContext);
+        if (settled) {
+          scheduleAutoLearning(currentContext);
+          scheduleMaintenance(currentContext);
+        }
       });
     if (!automatic) notify(ctx, "Memory learning started. New candidates will require review.");
   }
@@ -534,6 +607,8 @@ export default function memoryExtension(
       settings.autoLearn !== false &&
       settled &&
       !uiPromptActive &&
+      !reviewActive &&
+      !maintenanceWork &&
       !learning &&
       getStore(ctx) !== undefined &&
       freshInputs.length >= AUTO_LEARN_MIN_INPUTS &&
@@ -563,6 +638,89 @@ export default function memoryExtension(
     autoTimer.unref?.();
   }
 
+  function canMaintain(ctx: any): boolean {
+    return (
+      !closed &&
+      !reviewActive &&
+      !maintenanceWork &&
+      !learning &&
+      !uiPromptActive &&
+      getStore(ctx) !== undefined &&
+      ctx.isIdle?.() === true &&
+      ctx.hasPendingMessages?.() === false
+    );
+  }
+
+  function scheduleMaintenance(ctx: any, delay = MAINTENANCE_IDLE_MS): void {
+    clearMaintenanceTimer();
+    currentContext = ctx;
+    if (!canMaintain(ctx)) return;
+    const sessionGeneration = generation;
+    const activeStore = store;
+    maintenanceTimer = setTimeout(() => {
+      maintenanceTimer = undefined;
+      if (
+        generation !== sessionGeneration ||
+        store !== activeStore ||
+        currentContext !== ctx ||
+        !canMaintain(ctx)
+      )
+        return;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), TRIAGE_TIMEOUT_MS);
+      timeout.unref?.();
+      maintenanceController = controller;
+      const isCurrent = () =>
+        !controller.signal.aborted && isCurrentSession(ctx, activeStore!, sessionGeneration);
+      const work = (async () => {
+        try {
+          if (activeStore!.countPending() >= TRIAGE_THRESHOLD) {
+            const existing =
+              preparedTriage?.store === activeStore ? preparedTriage.batch : undefined;
+            const currentSnapshot = activeStore!.pendingSnapshot();
+            if (!existing || !sameTriageSnapshot(currentSnapshot, existing.snapshot)) {
+              try {
+                const batch = await requestTriage(
+                  activeStore!,
+                  ctx,
+                  controller.signal,
+                  isCurrent,
+                  settings.consolidationModel,
+                );
+                if (isCurrent()) preparedTriage = { store: activeStore!, batch };
+              } catch (error) {
+                if (isCurrent()) {
+                  const detail = error instanceof Error ? error.message : String(error);
+                  notify(ctx, `Memory triage preparation failed. ${detail}`, "warning");
+                }
+              }
+            }
+          }
+          if (isCurrent()) activeStore!.expirePending(new Date().toISOString());
+        } finally {
+          clearTimeout(timeout);
+        }
+      })();
+      maintenanceWork = work;
+      void work
+        .catch((error) => {
+          if (isCurrent()) {
+            notify(ctx, `Memory maintenance failed. ${String(error)}`, "warning");
+          }
+        })
+        .finally(() => {
+          if (maintenanceWork === work) maintenanceWork = undefined;
+          if (maintenanceController === controller) maintenanceController = undefined;
+          if (controller.signal.aborted || !isCurrentSession(ctx, activeStore!, sessionGeneration))
+            return;
+          updatePendingHint(ctx);
+          if (settled) scheduleAutoLearning(ctx);
+          scheduleMaintenance(ctx, MAINTENANCE_INTERVAL_MS);
+        });
+    }, delay);
+    maintenanceTimer.unref?.();
+  }
+
   function handlePaseoInput(event: unknown): void {
     const ctx = currentContext;
     if (closed || settings.enabled === false || !isMainInteractiveContext(ctx)) return;
@@ -574,7 +732,12 @@ export default function memoryExtension(
     confirmedInputs.push({ id: ++nextInputId, text: input });
     if (confirmedInputs.length > MAX_INPUT_COUNT) confirmedInputs.shift();
     clearAutoTimer();
-    if (settled) scheduleAutoLearning(ctx);
+    clearMaintenanceTimer();
+    maintenanceController?.abort();
+    if (settled) {
+      scheduleAutoLearning(ctx);
+      scheduleMaintenance(ctx);
+    }
   }
 
   registerSearchTool(pi, getStore);
@@ -601,6 +764,10 @@ export default function memoryExtension(
     learnController = undefined;
     reviewController?.abort();
     reviewController = undefined;
+    maintenanceController?.abort();
+    maintenanceController = undefined;
+    maintenanceWork = undefined;
+    preparedTriage = undefined;
     reviewActive = false;
     learning = undefined;
     store?.close();
@@ -623,6 +790,7 @@ export default function memoryExtension(
       }
       store = openedStore;
       updatePendingHint(ctx);
+      scheduleMaintenance(ctx);
     } catch (error) {
       if (closed || generation !== sessionGeneration) return;
       closed = true;
@@ -638,13 +806,16 @@ export default function memoryExtension(
   });
   pi.on("ui_prompt_end", (_event, ctx) => {
     uiPromptActive = false;
-    if (settled) scheduleAutoLearning(ctx);
+    if (settled) {
+      scheduleAutoLearning(ctx);
+      scheduleMaintenance(ctx);
+    }
   });
   pi.on("agent_settled", (_event, ctx) => {
     settled = true;
     scheduleAutoLearning(ctx);
+    scheduleMaintenance(ctx);
   });
-
   pi.on("before_agent_start", (event: StartEvent, ctx) => {
     recordActivity();
     const currentStore = getStore(ctx);
@@ -692,7 +863,19 @@ export default function memoryExtension(
         return;
       }
       const action = args.trim().split(/\s+/, 1)[0] || "review";
+      if (action === "cancel") {
+        clearMaintenanceTimer();
+        const wasRunning = Boolean(maintenanceController || reviewController);
+        maintenanceController?.abort();
+        reviewController?.abort();
+        if (wasRunning) notify(ctx, "Memory triage cancellation requested.");
+        else notify(ctx, "No memory triage is running.");
+        return;
+      }
       if (action === "learn") {
+        clearMaintenanceTimer();
+        maintenanceController?.abort();
+        if (maintenanceWork) await maintenanceWork.catch(() => undefined);
         startLearning(ctx);
         return;
       }
@@ -706,13 +889,19 @@ export default function memoryExtension(
         const activeReviewController = reviewController;
         const reviewGeneration = generation;
         try {
+          clearMaintenanceTimer();
+          maintenanceController?.abort();
+          if (maintenanceWork) await maintenanceWork.catch(() => undefined);
+          const prepared = preparedTriage?.store === activeStore ? preparedTriage.batch : undefined;
           await reviewPending(
             activeStore,
             ctx,
             () => isCurrentSession(ctx, activeStore, reviewGeneration),
             settings.consolidationModel,
             activeReviewController,
+            prepared,
           );
+          if (preparedTriage?.batch === prepared) preparedTriage = undefined;
         } finally {
           if (reviewController === activeReviewController) {
             reviewController = undefined;
@@ -722,6 +911,7 @@ export default function memoryExtension(
         if (isCurrentSession(ctx, activeStore, reviewGeneration)) {
           updatePendingHint(ctx);
           scheduleAutoLearning(ctx);
+          scheduleMaintenance(ctx, MAINTENANCE_INTERVAL_MS);
         }
         return;
       }
@@ -778,6 +968,10 @@ export default function memoryExtension(
     learnController = undefined;
     reviewController?.abort();
     reviewController = undefined;
+    maintenanceController?.abort();
+    maintenanceController = undefined;
+    maintenanceWork = undefined;
+    preparedTriage = undefined;
     reviewActive = false;
     learning = undefined;
     const oldStore = store;

@@ -18,23 +18,27 @@ registry.
 `/memory learn` is the manual fallback, including when `autoLearn` is false. Both triggers use the
 same bounded, cancellable extraction. Successful extraction consumes only its input snapshot,
 preserving concurrent new inputs. Provider errors retain inputs for manual retry; automatic retry
-requires 3 fresh human turns, so idle alone cannot cause a retry cost loop. Shutdown, reload, and
-session switches cancel timers and in-flight learning without starting or waiting for extraction.
+requires 10 fresh human turns, so idle alone cannot cause a retry cost loop. The threshold rose from
+3 to 10 to reduce extraction from one-off requests and favor durable preferences confirmed across
+more conversation. Shutdown, reload, and session switches cancel timers and in-flight learning
+without starting or waiting for extraction.
 
 New facts and lessons are pending and are not searchable or recalled until accepted with
-`/memory review`; no model can approve them. At 40 pending facts and undeleted lessons,
-`/memory review` asks the model for bounded reject/merge proposals, then presents the complete
-proposal batch in one editable dialog. Only human-submitted rejects and merges apply. Merged records
-remain pending, and stale, unknown, duplicate, or acceptance proposals are ignored. The model runs
-only in the main interactive TUI with a timeout and session cancellation guards. The complete
-pending snapshot is paged to bounded model requests, without the normal list-page limits. A
-`Memory: N pending` status hint counts all pending facts and undeleted lessons, restores on startup,
-and updates after learning and review. While extraction is running, the same hint also shows
-`learning …`; completion restores the pending count or clears the hint. Review offers accept, edit,
-reject, and forget. Acceptance atomically checks the displayed content is still pending and
-unchanged; otherwise it asks you to review again rather than approving an unseen replacement.
-`/memory search <query>` and `/memory forget [query]` operate on approved memory. Accepted memory is
-injected only into later user runs when relevant, with a short verification caveat.
+`/memory review`; no model can approve them. At 40 pending items, idle main-TUI maintenance prepares
+bounded reject/merge proposals, including on startup for an existing backlog. `/memory review`
+displays source content and metadata with the complete prepared batch in one editable dialog. Only
+human-submitted rejects and merges apply. A merge rejects its source and keeps the merged target
+pending. Stale or conflicting batches are rejected atomically. Models and edits cannot accept items.
+`/memory cancel` cancels background preparation. The model runs only in the main interactive TUI
+with timeout and lifecycle guards. The full pending snapshot is paged into bounded requests without
+normal list-page limits. Expiry runs during idle maintenance on startup and daily, independent of
+opening review. A `Memory: N pending` hint counts all pending items and updates after work. While
+extraction is running, the same hint also shows `learning …`; completion restores the pending count
+or clears the hint. Review offers accept, edit, reject, and forget. Acceptance atomically checks the
+displayed content is still pending and unchanged; otherwise it asks you to review again rather than
+approving an unseen replacement. `/memory search <query>` and `/memory forget [query]` operate on
+approved memory. Accepted memory is injected only into later user runs when relevant, with a short
+verification caveat.
 
 Pending unreviewed facts and lessons expire to rejected after 14 days. The persisted rollout anchor
 gives candidates already pending at upgrade one final 14-day window from rollout. A human edit or
