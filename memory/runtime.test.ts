@@ -596,14 +596,25 @@ test("large backlog triage is bounded, human edited, and cannot accept", async (
                   action: "merge",
                   source: "fact:pref.002",
                   target: "fact:pref.001",
-                  mergedText: "combined pending facts",
+                  mergedText: "model merged facts",
                 },
-                { action: "accept", item: "fact:pref.003" },
               ],
             }),
           },
         ],
       };
+    },
+    triageEdit: (initial: string) => {
+      const batch = JSON.parse(initial);
+      batch.actions = [
+        {
+          action: "merge",
+          source: "fact:pref.002",
+          target: "fact:pref.001",
+          mergedText: "human edited merged facts",
+        },
+      ];
+      return JSON.stringify(batch);
     },
   });
   await fixture.emit("session_start");
@@ -615,16 +626,16 @@ test("large backlog triage is bounded, human edited, and cannot accept", async (
   );
   await fixture.command("review");
   const store = fixture.stores[0]!;
-  assert.equal(store.getSemantic("pref.000")?.status, "rejected");
-  assert.equal(store.getSemantic("pref.001")?.value, "combined pending facts");
+  assert.equal(store.getSemantic("pref.000")?.status, "pending");
+  assert.equal(store.getSemantic("pref.001")?.value, "human edited merged facts");
   assert.equal(store.getSemantic("pref.001")?.status, "pending");
   assert.equal(store.getSemantic("pref.002")?.status, "rejected");
   assert.equal(store.getSemantic("pref.003")?.status, "pending");
-  assert.equal(store.countPending(), 203);
+  assert.equal(store.countPending(), 204);
   assert.equal(fixture.calls.length, 1);
   assert.equal(fixture.dialogs.length, 2);
   assert.match(fixture.dialogs[0], /fact marker 0/);
-  assert.match(fixture.dialogs[0], /combined pending facts/);
+  assert.match(fixture.dialogs[0], /model merged facts/);
 });
 
 test("mixed threshold is 40 undeleted pending items", async (t) => {
