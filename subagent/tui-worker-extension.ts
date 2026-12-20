@@ -17,6 +17,8 @@ import { reapOwnedWorktrees } from "../shared/worktree-reap.ts";
 import { currentSubagentPermissionAuthority } from "../shared/subagent-permission.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import guidanceWorker from "./guidance-worker.ts";
+import { currentGuidanceScope } from "./guidance-binding.ts";
+import { recordLegacyQuestion } from "../shared/goal-question-journal.ts";
 import { managedGoalBinding, MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
@@ -31,6 +33,8 @@ import {
 } from "./outcome.ts";
 import { ModelInactivityWatch } from "./model-inactivity.ts";
 import { localJobController, type LocalJobController } from "../shared/background-job.ts";
+import { readExtensionDefaults } from "../shared/extension-defaults.ts";
+import { configureGoalBackend, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
 
 /** Whether a tool result is an accepted goal completion. A refused completion
  * (for example, PRs not merged yet) is an ordinary result, not an error, and must
@@ -96,6 +100,7 @@ function coordinatorCompactTokens(): number {
 }
 
 export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void> {
+  configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   const manifestPath = process.env[TUI_WORKER_MANIFEST_ENV];
   if (!manifestPath) return;
   const launchManifest =
@@ -1218,6 +1223,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         requires_guidance,
         ...(params.wake_parent === true ? { wake_parent: true } : {}),
       });
+      if (requires_guidance)
+        recordLegacyQuestion(
+          currentGuidanceScope(),
+          notification_id,
+          params.message,
+          context?.sessionManager.getSessionId(),
+        );
       // Same receipt as the RPC path. Accepted means recorded, not delivered to or answered by the
       // parent.
       return {

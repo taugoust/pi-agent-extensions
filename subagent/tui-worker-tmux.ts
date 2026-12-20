@@ -911,6 +911,7 @@ export class TuiWorkerTmux {
           childId: input.childId,
           attempt: input.attempt,
           workerEpoch,
+          ...(input.assignedGoal ? { goalId: input.assignedGoal.entryId } : {}),
         }),
         // Use caller state roots, not values retained by the tmux server.
         ...stateEnvironment.forward,

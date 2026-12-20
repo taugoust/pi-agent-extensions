@@ -19,6 +19,7 @@ import { installGuidance } from "./guidance-extension.ts";
 import {
   forwardGuidance,
   guidanceHandle,
+  guidanceChildScope,
   guidanceLaunchEnvironment,
   guidanceTarget,
   handleForwardedSubagent,
@@ -148,6 +149,7 @@ import {
   type HarnessReadOnlySubagents,
 } from "../shared/harness-readonly.ts";
 import { installQuietState, notifyParent } from "../shared/quiet-state.ts";
+import { recordLegacyQuestion, recordLegacyAnswer } from "../shared/goal-question-journal.ts";
 const INTERNAL_TASK_RESUME = Symbol("subagent-task-resume");
 const INTERNAL_RESUME_MESSAGE = Symbol("subagent-resume-message");
 const INTERNAL_RESUME_COMPACT = Symbol("subagent-resume-compact");
@@ -1248,10 +1250,27 @@ async function runSingleSubagent(
     });
     rpcSession = new NativeSubagentRpcSession({
       process: proc,
+      onPromptAccepted(requestId, message) {
+        recordLegacyAnswer(
+          guidanceChildScope(ownerSessionId, subagentId),
+          `${subagentId}:${requestId}`,
+          message,
+          ownerSessionId,
+        );
+      },
       onEvent: processEvent,
       onParentNotification: async (request, requestSignal) => {
         if (requestSignal.aborted) throw new Error("Parent notification cancelled");
-        return notifyParent(ownerSessionId, subagentId, request.toolCallId, request.params);
+        return notifyParent(
+          ownerSessionId,
+          subagentId,
+          request.toolCallId,
+          request.params,
+          (id, message) => {
+            if (request.params.requires_guidance === true)
+              recordLegacyQuestion(guidanceChildScope(ownerSessionId, subagentId), id, message);
+          },
+        );
       },
       onJobRequest: jobEnabled
         ? async (request, requestSignal) => {

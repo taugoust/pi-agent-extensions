@@ -1645,6 +1645,7 @@ export function createWorkflowService(
       planning: entry.planning,
       prs: entry.prs ?? [],
       checks: entry.checks ?? [],
+      story: entry.story,
     };
   }
   // The saved-goal revisions the model last saw. A mutation is rejected when

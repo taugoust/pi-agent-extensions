@@ -12,6 +12,7 @@ import {
   type GuidanceTarget,
 } from "./guidance.ts";
 import { upstreamGuidance } from "./guidance-worker.ts";
+import { recordGuidanceQuestion } from "../shared/goal-question-journal.ts";
 
 const targetSchema = Type.Object(
   {
@@ -48,6 +49,7 @@ export function installGuidance(
         (record) => notify(ctx, record),
         upstreamGuidance(),
         {
+          observe: recordGuidanceQuestion,
           archive(record) {
             pi.appendEntry(GUIDANCE_HISTORY_CUSTOM, {
               ownerSessionId: ctx.sessionManager.getSessionId(),

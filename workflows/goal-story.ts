@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { GoalQuestionHistoryEvent } from "../shared/goal-question-history.ts";
 import { initialState, step, type Event } from "./goal-story-machine.ts";
 export { emptyGoalStory, GOAL_STORY_LIMIT } from "./goal-story-machine.ts";
 import { GOAL_STORY_LIMIT } from "./goal-story-machine.ts";
@@ -46,12 +47,14 @@ export type GoalCoverage = {
   timelineTruncated?: boolean;
   activityTruncated?: boolean;
   questionsTruncated?: boolean;
+  questionHistoryTruncated?: boolean;
 };
 export type GoalStory = {
   version: 1;
   timeline: GoalTimelineEvent[];
   activity: GoalActivityEvent[];
   questions?: GoalQuestion[];
+  questionHistory?: GoalQuestionHistoryEvent[];
   coverage?: GoalCoverage;
 };
 /** Compatibility adapters retain the existing mutable helper API. */
@@ -114,8 +117,12 @@ export function validateGoalStory(value: unknown): asserts value is GoalStory | 
       Array.isArray(story.coverage) ||
       Object.entries(story.coverage).some(
         ([key, value]) =>
-          !["timelineTruncated", "activityTruncated", "questionsTruncated"].includes(key) ||
-          typeof value !== "boolean",
+          ![
+            "timelineTruncated",
+            "activityTruncated",
+            "questionsTruncated",
+            "questionHistoryTruncated",
+          ].includes(key) || typeof value !== "boolean",
       ))
   )
     throw new Error("Invalid goal history coverage");

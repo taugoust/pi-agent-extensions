@@ -180,7 +180,8 @@ import {
   type ReapIdentity,
   type ReapReport,
 } from "../shared/worktree-reap.ts";
-import { guidanceRebinding, pendingGuidance } from "./guidance.ts";
+import { guidanceRebinding, pendingGuidance, guidanceChildScope } from "./guidance.ts";
+import { recordLegacyAnswer } from "../shared/goal-question-journal.ts";
 import { nativeResultReport } from "./result-report.ts";
 import {
   validateToolPresentation,
@@ -9949,6 +9950,13 @@ export class TuiNativeManager {
       if (this.cancellationSuperseded(c))
         throw new Error("Worker cancellation or stop superseded the prompt");
       if (!result.ok) throw new Error(`Worker prompt failed: ${result.code}: ${result.message}`);
+      if (op === "prompt")
+        recordLegacyAnswer(
+          guidanceChildScope(owner, c.childId),
+          result.requestId,
+          params.message,
+          owner,
+        );
       this.notifyActivity(g, c, result.sequence);
       publishLifecycleControl(c, g, { type: "publishPrompt", running: true });
       this.save(g);

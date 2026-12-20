@@ -1,3 +1,4 @@
+import type { GoalQuestionActor } from "../shared/goal-question-history.ts";
 import type {
   GuidanceAnswer,
   GuidanceBinding,
@@ -26,6 +27,7 @@ export type Event =
       replyId: string;
       fingerprint: string;
       answer: GuidanceAnswer;
+      answeredBy?: GoalQuestionActor;
       at: string;
     }
   | { type: "durability-failed"; reason: string };
@@ -107,6 +109,7 @@ export function step(state: State, event: Event): Result {
         replyId: event.replyId,
         fingerprint: event.fingerprint,
         answer: structuredClone(event.answer),
+        ...(event.answeredBy ? { answeredBy: structuredClone(event.answeredBy) } : {}),
         revision: event.target.expectedRevision,
         at: event.at,
       };

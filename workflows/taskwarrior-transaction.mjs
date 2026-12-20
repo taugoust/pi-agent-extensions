@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { processOwnerIsLive } from "../shared/process-owner.ts";
+import { appendQuestionHistory } from "../shared/goal-question-history.ts";
 
 const input = JSON.parse(readFileSync(0, "utf8"));
 const udas = {
@@ -47,8 +48,9 @@ function task(args, stdin) {
   );
 }
 const parse = (value, fallback) => (value ? JSON.parse(value) : fallback);
+const allTasks = () => JSON.parse(task(["export"]));
 const tasks = () =>
-  JSON.parse(task(["export"]))
+  allTasks()
     .filter((item) => item.pisession === input.session)
     .sort((a, b) => a.piorder - b.piorder);
 const revision = (items) => Math.max(0, ...items.map((item) => item.piregistry ?? 0));
@@ -70,10 +72,20 @@ function entry(item) {
   };
 }
 function serialize(value, previous, registryRevision, index) {
-  const { id, text, brief, tokenBudget, status, prs, story, ...execution } = value;
+  const { id, text, brief, tokenBudget, status, prs, story: incomingStory, ...execution } = value;
+  let story = incomingStory;
   const launching = parse(previous?.piintent, []).some((intent) =>
     ["goals.start", "goals.resume"].includes(intent.action),
   );
+  const retainedStory = parse(previous?.pistory, {});
+  if (retainedStory.questionHistory) {
+    story ??= { version: 1, timeline: [], activity: [] };
+    story.questionHistory = retainedStory.questionHistory;
+    story.coverage = {
+      ...story.coverage,
+      questionHistoryTruncated: retainedStory.coverage?.questionHistoryTruncated ?? false,
+    };
+  }
   return {
     ...previous,
     ...(status !== "active" && !launching ? { pirunid: "", pirunowner: "" } : {}),
@@ -166,6 +178,35 @@ function editManagement(item, change, items) {
 function run() {
   const items = tasks();
   switch (input.action) {
+    case "question-history":
+    case "question-event": {
+      const item = allTasks().find((item) => item.uuid === input.goalId && item.pisession);
+      if (!item) throw new Error("Question Goal is not in the saved catalog");
+      const story = parse(item.pistory, { version: 1, timeline: [], activity: [] });
+      if (input.action === "question-history") return story.questionHistory ?? [];
+      const event = input.event;
+      if (input.legacyTarget) {
+        const events = story.questionHistory ?? [];
+        const answered = new Set(
+          events.filter((e) => e.kind === "answered").map((e) => e.questionId),
+        );
+        const pending = events.filter(
+          (e) =>
+            e.path === "legacy" &&
+            e.kind === "asked" &&
+            e.actor.childId === input.legacyTarget.childId &&
+            e.actor.workerEpoch === input.legacyTarget.workerEpoch &&
+            !answered.has(e.questionId),
+        );
+        if (!pending.length) return;
+        if (pending.length === 1) event.questionId = pending[0].questionId;
+        else event.route = "unattributed";
+      }
+      appendQuestionHistory(story, event);
+      item.pistory = JSON.stringify(story);
+      write([item]);
+      return;
+    }
     case "load":
       return { version: 1, revision: revision(items), entries: items.map(entry) };
     case "save": {

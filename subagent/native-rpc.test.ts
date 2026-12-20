@@ -391,8 +391,17 @@ function createSession(mode: string, controlTimeoutMs?: number, onJobRequest?: a
   const startedPromise = new Promise<void>((resolve) => {
     started = resolve;
   });
+  const acceptedPrompts: { requestId: string; message: string }[] = [];
+  let accepted!: () => void;
+  const acceptedPromise = new Promise<void>((resolve) => {
+    accepted = resolve;
+  });
   const rpc = new NativeSubagentRpcSession({
     process: proc,
+    onPromptAccepted(requestId, message) {
+      acceptedPrompts.push({ requestId, message });
+      accepted();
+    },
     onJobRequest,
     onEvent(event) {
       events.push(event);
@@ -402,7 +411,16 @@ function createSession(mode: string, controlTimeoutMs?: number, onJobRequest?: a
     terminateProcess: () => proc.kill("SIGTERM"),
     controlTimeoutMs,
   });
-  return { proc, rpc, events, readyPromise, startedPromise, stderr: () => stderr };
+  return {
+    proc,
+    rpc,
+    events,
+    acceptedPrompts,
+    acceptedPromise,
+    readyPromise,
+    startedPromise,
+    stderr: () => stderr,
+  };
 }
 
 async function exercise(mode: "steer" | "follow_up" | "interrupt") {
@@ -670,6 +688,32 @@ async function exerciseExitDiagnostics() {
   assert(session.rpc.diagnostics.trace.length > 0, "diagnostics leaked mutable state");
 }
 
+async function exerciseAcceptedPromptObservation() {
+  const session = createSession("logical-timeout");
+  const exited = session.rpc.start("initial task");
+  await session.startedPromise;
+  let finished = false;
+  const blocking = session.rpc.control("steer", "accepted answer");
+  const rejected = assert.rejects(
+    blocking.finally(() => {
+      finished = true;
+    }),
+  );
+  try {
+    await withTimeout(session.acceptedPromise, "prompt acceptance was not observed");
+    assert.equal(finished, false);
+    assert.equal(session.acceptedPrompts.length, 1);
+    assert.equal(session.acceptedPrompts[0].message, "accepted answer");
+    assert.equal(typeof session.acceptedPrompts[0].requestId, "string");
+    await assert.rejects(session.rpc.acceptPrompt("steer", "not accepted"));
+    assert.equal(session.acceptedPrompts.length, 1);
+  } finally {
+    session.rpc.terminate();
+    await rejected;
+    await exited;
+  }
+}
+
 async function exerciseNonBlockingPrompts() {
   const session = createSession("logical-timeout");
   const exited = session.rpc.start("long-running supervisor");
@@ -910,6 +954,7 @@ try {
   await exerciseHandledControlPrompt();
   await exerciseTransformedPrompt();
   await exerciseCancellationKeepsReservation();
+  await exerciseAcceptedPromptObservation();
   await exerciseNonBlockingPrompts();
   await exerciseLogicalControlTimeout();
   await exerciseProtocolFailure("invalid-utf8");

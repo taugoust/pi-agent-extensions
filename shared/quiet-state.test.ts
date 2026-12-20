@@ -271,7 +271,45 @@ await notesFixture.emit("session_start");
 const child = "subagent-child-" + "a".repeat(24);
 const owner = ctx.sessionManager.getSessionId();
 const modelSizedMessage = "line one\n" + "🧪é\t\n".repeat(700) + "complete";
-const rpcReceipt = notifyParent(owner, child, "finding", { message: modelSizedMessage });
+const observedNotifications: string[] = [];
+const observeNotification = (id: string) => {
+  observedNotifications.push(id);
+};
+const rpcReceipt = notifyParent(
+  owner,
+  child,
+  "finding",
+  { message: modelSizedMessage },
+  observeNotification,
+);
+assert.deepEqual(observedNotifications, [rpcReceipt.details.notification_id]);
+// Evict the retrospective entry, not the durable notification receipt. Replay is not a new ask.
+observedNotifications.length = 0;
+assert.deepEqual(
+  notifyParent(owner, child, "finding", { message: modelSizedMessage }, observeNotification),
+  rpcReceipt,
+);
+assert.deepEqual(observedNotifications, []);
+const originalConsoleError = console.error;
+let observationFailures = 0;
+console.error = () => {
+  observationFailures++;
+};
+try {
+  const receipt = notifyParent(
+    owner,
+    child,
+    "observer-failure",
+    { message: "Another finding" },
+    () => {
+      throw Error("Observer unavailable");
+    },
+  );
+  assert.equal(receipt.details.accepted, true);
+  assert.equal(observationFailures, 1);
+} finally {
+  console.error = originalConsoleError;
+}
 assert.deepEqual(
   Object.keys(rpcReceipt.details).sort(),
   ["accepted", "notification_id", "requires_guidance"],

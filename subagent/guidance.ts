@@ -19,9 +19,14 @@ import {
   sameProcessStartTokenFamily,
 } from "../shared/process-identity.mjs";
 import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
+import type { GoalQuestionActor } from "../shared/goal-question-history.ts";
+
+// Internal authenticated transport provenance. JSON/model answer fields remain unchanged.
+const ANSWERING_ACTOR = Symbol.for("pae.guidance-answering-actor.v1");
 
 export const GUIDANCE_HISTORY_CUSTOM = "coordinator-guidance-history-v1";
 export type GuidanceHistory = {
+  observe?(record: GuidanceRecord): void;
   archive(record: GuidanceRecord): void;
   hasRequest(requestId: string): boolean;
 };
@@ -53,6 +58,7 @@ export type GuidanceRecord = GuidanceScope & {
     replyId: string;
     fingerprint: string;
     answer: GuidanceAnswer;
+    answeredBy?: GoalQuestionActor;
     revision?: number;
     at: string;
   };
@@ -228,6 +234,9 @@ export function handleForwardedSubagent(
     if (subagentHandlers.get(ownerSessionId) === handler) subagentHandlers.delete(ownerSessionId);
   };
 }
+export function guidanceChildScope(owner: string, childId: string): GuidanceScope | undefined {
+  return owners.get(owner)?.childScope(childId);
+}
 export function pendingGuidance(owner: string, childIds: string[]): boolean {
   return (
     owners
@@ -258,7 +267,7 @@ export function guidanceRebinding(scope: GuidanceScope): GuidanceBinding | undef
   const owner = owners.get(scope.ownerSessionId);
   if (!owner || scope.ownerRuntimeEpoch === owner.epoch) return undefined;
   const { ownerRuntimeEpoch: _stale, ...rest } = scope;
-  return owner.bind(rest);
+  return owner.bind(rest, false);
 }
 
 /** Owner-hosted lane. A connection is the actual worker waiter, not a prompt queue.
@@ -501,13 +510,24 @@ export class GuidanceBroker {
     chmodSync(join(this.socketDirectory, "owner.sock"), 0o600);
     owners.set(this.ownerSessionId, this);
   }
-  bind(input: Omit<GuidanceScope, "ownerRuntimeEpoch">): GuidanceBinding {
+  childScope(childId: string): GuidanceScope | undefined {
+    return [...this.bindings.values()].find((binding) => binding.scope.childId === childId)?.scope;
+  }
+  private observeHistory(record: GuidanceRecord) {
+    try {
+      this.history?.observe?.(structuredClone(record));
+    } catch (error) {
+      console.error("Goal guidance history could not be saved", error);
+    }
+  }
+  bind(input: Omit<GuidanceScope, "ownerRuntimeEpoch">, inheritGoal = true): GuidanceBinding {
     if (!this.server?.listening || this.closed || input.ownerSessionId !== this.ownerSessionId)
       throw new Error("Guidance owner unavailable");
     for (const key of ["taskId", "childId", "workerEpoch"] as const) text(input[key], 256);
     if (!Number.isSafeInteger(input.attempt) || input.attempt < 1)
       throw new Error("Invalid guidance attempt");
-    const scope = { ...input, ownerRuntimeEpoch: this.epoch };
+    const goalId = input.goalId ?? (inheritGoal ? this.upstream?.scope?.goalId : undefined);
+    const scope = { ...input, ...(goalId ? { goalId } : {}), ownerRuntimeEpoch: this.epoch };
     for (const [token, binding] of this.bindings)
       if (canonical(binding.scope) === canonical(scope))
         return { socket: join(this.socketDirectory!, "owner.sock"), token, scope };
@@ -634,6 +654,7 @@ export class GuidanceBroker {
       this.transition(record, { type: "durability-failed", reason: "Request persistence failed" });
       throw error;
     }
+    this.observeHistory(record);
     const abort = new AbortController();
     this.waiters.set(record.requestId, { socket, abort });
     // Human-only requests go up automatically; no intermediary model can answer.
@@ -721,6 +742,13 @@ export class GuidanceBroker {
       replyId,
       fingerprint: digest,
       answer,
+      answeredBy:
+        answer.kind === "human"
+          ? { kind: "user" }
+          : ((answer as any)[ANSWERING_ACTOR] ??
+            (record.forwarded
+              ? { kind: "unattributed" }
+              : { kind: "agent", sessionId: this.ownerSessionId })),
       epoch: this.epoch,
       live: this.waiters.has(record.requestId),
       at: new Date().toISOString(),
@@ -741,9 +769,10 @@ export class GuidanceBroker {
       waiter?.socket.destroy();
       throw error;
     }
+    this.observeHistory(record);
     const waiter = this.waiters.get(record.requestId)!;
     this.waiters.delete(record.requestId);
-    waiter.socket.end(JSON.stringify({ answer }) + "\n");
+    waiter.socket.end(JSON.stringify({ answer, answeredBy: record.receipt!.answeredBy }) + "\n");
     waiter.abort.abort();
     return structuredClone(record);
   }
@@ -774,6 +803,7 @@ export class GuidanceBroker {
         },
       });
       this.persist();
+      this.observeHistory(record);
       const waiterSignal = this.waiters.get(record.requestId)!.abort.signal;
       const answer = await this.upstream(
         structuredClone(record.input),
@@ -1027,6 +1057,7 @@ export function requestGuidance(
           !validInteractionAnswer(input.questionnaire, answer.answer)
         )
           throw new Error("Invalid human answer");
+        Object.defineProperty(answer, ANSWERING_ACTOR, { value: result.answeredBy });
         finish(undefined, answer);
       } catch (error) {
         finish(error as Error);

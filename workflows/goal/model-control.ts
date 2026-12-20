@@ -43,6 +43,7 @@ import { GOAL_WAIT_WAKE_SEMANTICS } from "./wait.js";
 import { readGoalSessionActivity } from "./activity.js";
 import { manageSavedGoal } from "../saved-goal-control.ts";
 import type { ActiveGoal } from "./persistence.js";
+import { currentGoalQuestionHistory } from "../../shared/goal-question-journal.ts";
 
 const DESCRIPTION = [
   "Manage the current goal, or with scope saved, the saved goals of this session.",
@@ -373,6 +374,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       lastWake: goal.lastWake ?? null,
       lastBlocker: goal.lastBlocker ?? null,
       wakeSemantics: GOAL_WAIT_WAKE_SEMANTICS,
+      questionHistory: currentGoalQuestionHistory(ctx.sessionManager.getSessionId()),
       ...(sessionActivity ? { sessionActivity } : {}),
       tokenBudget: goal.tokenBudget,
       continuationLimits: goal.continuationLimits,
