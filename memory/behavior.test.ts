@@ -3,7 +3,12 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { applyExtracted, parseConsolidationResponse } from "./consolidator.ts";
+import {
+  applyExtracted,
+  parseConsolidationResponse,
+  parseHumanTriageResponse,
+  parseTriageResponse,
+} from "./consolidator.ts";
 import { buildContextBlock, projectSlug, semanticRecallId } from "./injector.ts";
 import { readMemorySettings } from "./index.ts";
 import { MemoryStore } from "./store.ts";
@@ -290,6 +295,274 @@ test("old facts carry age warning rather than silently appearing current", async
   assert.deepEqual(recalled.included.semantic, [
     semanticRecallId(store.getSemantic("pref.editor")!),
   ]);
+});
+
+test("triage parser rejects model acceptance and malformed actions", () => {
+  assert.deepEqual(
+    parseTriageResponse(
+      JSON.stringify({
+        actions: [
+          { action: "accept", item: "fact:pref.editor" },
+          { action: "reject", item: "fact:pref.editor" },
+          { action: "merge", source: "a", target: "a", mergedText: "same" },
+          { action: "merge", source: "a", target: "b", mergedText: "merged" },
+        ],
+      }),
+    ),
+    [
+      { action: "reject", item: "fact:pref.editor" },
+      { action: "merge", source: "a", target: "b", mergedText: "merged" },
+    ],
+  );
+});
+
+test("human-edited triage batches reject unsupported acceptance actions", () => {
+  assert.equal(
+    parseHumanTriageResponse(
+      JSON.stringify({ actions: [{ action: "accept", item: "fact:pref.editor" }] }),
+    ),
+    undefined,
+  );
+  assert.deepEqual(parseHumanTriageResponse(JSON.stringify({ actions: [] })), []);
+});
+
+test("batch merge stays pending and rejects stale or accepted targets", async (t) => {
+  const { store } = await databaseFixture(t);
+  store.addSemantic("pref.one", "one preference");
+  store.addSemantic("pref.two", "another preference");
+  const snapshot = store.pendingSnapshot();
+  const changed = store.applyTriageBatch(snapshot, [
+    {
+      action: "merge",
+      source: "fact:pref.one",
+      target: "fact:pref.two",
+      mergedText: "combined preference",
+    },
+  ]);
+  assert.equal(changed, 1);
+  assert.equal(store.getSemantic("pref.two")?.value, "combined preference");
+  assert.equal(store.getSemantic("pref.two")?.status, "pending");
+  assert.equal(store.getSemantic("pref.one")?.status, "rejected");
+  assert.equal(store.countPending(), 1);
+  store.addSemantic("pref.three", "third preference");
+  store.addSemantic("pref.four", "fourth preference");
+  store.addSemantic("pref.five", "fifth preference");
+  const stale = store.pendingSnapshot();
+  store.setSemanticStatus("pref.four", "accepted");
+  assert.throws(() =>
+    store.applyTriageBatch(stale, [
+      { action: "reject", item: "fact:pref.five" },
+      {
+        action: "merge",
+        source: "fact:pref.three",
+        target: "fact:pref.four",
+        mergedText: "must not overwrite",
+      },
+    ]),
+  );
+  assert.equal(store.getSemantic("pref.five")?.status, "pending");
+  assert.equal(store.getSemantic("pref.four")?.value, "fourth preference");
+  assert.equal(store.getSemantic("pref.four")?.status, "accepted");
+});
+
+test("fact merges cannot cross project scope", async (t) => {
+  const { store } = await databaseFixture(t);
+  store.addSemantic("project.alpha.editor", "alpha editor");
+  store.addSemantic("project.beta.editor", "beta editor");
+  const snapshot = store.pendingSnapshot();
+  assert.throws(() =>
+    store.applyTriageBatch(snapshot, [
+      {
+        action: "merge",
+        source: "fact:project.alpha.editor",
+        target: "fact:project.beta.editor",
+        mergedText: "shared editor",
+      },
+    ]),
+  );
+  assert.equal(store.getSemantic("project.beta.editor")?.value, "beta editor");
+});
+
+test("lesson merge rejects source and preserves target metadata while pending", async (t) => {
+  const { store } = await databaseFixture(t);
+  const source = store.addLesson("Source rule one", "workflow", false, "alpha").id!;
+  const target = store.addLesson("Target rule two", "workflow", false, "alpha").id!;
+  const snapshot = store.pendingSnapshot();
+  assert.equal(
+    store.applyTriageBatch(snapshot, [
+      {
+        action: "merge",
+        source: `lesson:${source}`,
+        target: `lesson:${target}`,
+        mergedText: "Merged target rule",
+      },
+    ]),
+    1,
+  );
+  const sourceAfter = store.listLessons("rejected").find((lesson) => lesson.id === source);
+  const targetAfter = store.listLessons("pending").find((lesson) => lesson.id === target);
+  assert.equal(sourceAfter?.status, "rejected");
+  assert.equal(targetAfter?.rule, "Merged target rule");
+  assert.equal(targetAfter?.status, "pending");
+  assert.equal(targetAfter?.category, "workflow");
+  assert.equal(targetAfter?.project, "alpha");
+  assert.equal(targetAfter?.negative, false);
+});
+
+test("lesson merges cannot cross project scope or polarity", async (t) => {
+  const { store } = await databaseFixture(t);
+  const source = store.addLesson("Source rule one", "workflow", false, "alpha").id!;
+  const target = store.addLesson("Target rule two", "workflow", false, "beta").id!;
+  const snapshot = store.pendingSnapshot();
+  assert.throws(() =>
+    store.applyTriageBatch(snapshot, [
+      {
+        action: "merge",
+        source: `lesson:${source}`,
+        target: `lesson:${target}`,
+        mergedText: "broadened project rule",
+      },
+    ]),
+  );
+  assert.equal(
+    store.listLessons("pending").find((lesson) => lesson.id === target)?.rule,
+    "Target rule two",
+  );
+  const negative = store.addLesson("Avoid source rule", "workflow", true, "alpha").id!;
+  const polaritySnapshot = store.pendingSnapshot();
+  assert.throws(() =>
+    store.applyTriageBatch(polaritySnapshot, [
+      {
+        action: "merge",
+        source: `lesson:${source}`,
+        target: `lesson:${negative}`,
+        mergedText: "polarity changed",
+      },
+    ]),
+  );
+});
+
+test("expiry preserves old accepted, rejected, deleted, recent, and edited rows", async (t) => {
+  const { store, path } = await databaseFixture(t);
+  store.addSemantic("pref.old", "old pending fact");
+  store.addSemantic("pref.recent", "recent pending fact");
+  store.addSemantic("pref.accepted", "old accepted fact");
+  store.setSemanticStatus("pref.accepted", "accepted");
+  store.addSemantic("pref.rejected", "old rejected fact");
+  store.setSemanticStatus("pref.rejected", "rejected");
+  const oldLesson = store.addLesson("Old pending lesson").id!;
+  const editedLesson = store.addLesson("Edited old lesson").id!;
+  const deletedLesson = store.addLesson("Deleted old lesson").id!;
+  const acceptedLesson = store.addLesson("Old accepted lesson").id!;
+  store.setLessonStatus(acceptedLesson, "accepted");
+  const rejectedLesson = store.addLesson("Old rejected lesson").id!;
+  store.setLessonStatus(rejectedLesson, "rejected");
+  store.deleteLesson(deletedLesson);
+  const db = new DatabaseSync(path);
+  db.prepare("UPDATE memory_meta SET value = ? WHERE key = 'triage_rollout_at'").run(
+    "2000-01-01 00:00:00",
+  );
+  db.prepare("UPDATE semantic SET created_at = ?, updated_at = ? WHERE key IN (?, ?, ?)").run(
+    "2000-01-01 00:00:00",
+    "2000-01-01 00:00:00",
+    "pref.old",
+    "pref.accepted",
+    "pref.rejected",
+  );
+  db.prepare(
+    "UPDATE semantic SET created_at = datetime('now'), updated_at = datetime('now') WHERE key = ?",
+  ).run("pref.recent");
+  db.prepare("UPDATE lessons SET created_at = ?, updated_at = ? WHERE id IN (?, ?, ?, ?, ?)").run(
+    "2000-01-01 00:00:00",
+    "2000-01-01 00:00:00",
+    oldLesson,
+    editedLesson,
+    deletedLesson,
+    acceptedLesson,
+    rejectedLesson,
+  );
+  db.prepare("UPDATE lessons SET updated_at = datetime('now') WHERE id = ?").run(editedLesson);
+  db.close();
+  const now = new Date().toISOString();
+  assert.equal(store.expirePending(now), 2);
+  assert.equal(store.getSemantic("pref.old")?.status, "rejected");
+  assert.equal(store.getSemantic("pref.recent")?.status, "pending");
+  assert.equal(store.getSemantic("pref.accepted")?.status, "accepted");
+  assert.equal(store.getSemantic("pref.rejected")?.status, "rejected");
+  assert.equal(
+    store.listLessons("pending").some((lesson) => lesson.id === editedLesson),
+    true,
+  );
+  assert.equal(
+    store.listLessons("pending").some((lesson) => lesson.id === deletedLesson),
+    false,
+  );
+  assert.equal(
+    store.listLessons("rejected").some((lesson) => lesson.id === oldLesson),
+    true,
+  );
+  assert.equal(
+    store.listLessons("accepted").some((lesson) => lesson.id === acceptedLesson),
+    true,
+  );
+  assert.equal(
+    store.listLessons("rejected").some((lesson) => lesson.id === rejectedLesson),
+    true,
+  );
+  const expiryEvents = store
+    .listEvents(100)
+    .filter((event) => event.event_type === "rejected_expired")
+    .map((event) => `${event.memory_type}:${event.memory_key}`)
+    .sort();
+  assert.deepEqual(expiryEvents, [`lesson:${oldLesson}`, "semantic:pref.old"]);
+  assert.equal(
+    store.expirePending(new Date(Date.parse(now) + 24 * 60 * 60 * 1000).toISOString()),
+    0,
+  );
+  assert.deepEqual(
+    store
+      .listEvents(100)
+      .filter((event) => event.event_type === "rejected_expired")
+      .map((event) => `${event.memory_type}:${event.memory_key}`)
+      .sort(),
+    expiryEvents,
+  );
+});
+
+test("rollout backlog receives one persisted fourteen-day grace window", async (t) => {
+  const { store, path } = await databaseFixture(t);
+  store.addSemantic("pref.backlog", "pre-rollout pending fact");
+  const rollout = "2020-01-01T00:00:00.000Z";
+  const database = new DatabaseSync(path);
+  database.prepare("UPDATE memory_meta SET value = ? WHERE key = 'triage_rollout_at'").run(rollout);
+  database
+    .prepare("UPDATE semantic SET created_at = ?, updated_at = ? WHERE key = ?")
+    .run("2019-12-01 00:00:00", "2019-12-01 00:00:00", "pref.backlog");
+  database.close();
+  store.close();
+  const restarted = new MemoryStore(path);
+  t.after(() => restarted.close());
+  assert.equal(restarted.expirePending("2020-01-14T23:59:59.000Z"), 0);
+  assert.equal(restarted.expirePending("2020-01-15T00:00:00.000Z"), 1);
+  assert.equal(restarted.getSemantic("pref.backlog")?.status, "rejected");
+});
+
+test("expiry uses a strict fourteen-day boundary for post-rollout candidates", async (t) => {
+  const { store, path } = await databaseFixture(t);
+  store.addSemantic("pref.boundary", "boundary fact");
+  const now = new Date();
+  const exactBoundary = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000).toISOString();
+  const database = new DatabaseSync(path);
+  database
+    .prepare("UPDATE memory_meta SET value = ? WHERE key = 'triage_rollout_at'")
+    .run("2000-01-01 00:00:00");
+  database
+    .prepare("UPDATE semantic SET updated_at = ?, created_at = ? WHERE key = ?")
+    .run(exactBoundary, exactBoundary, "pref.boundary");
+  database.close();
+  assert.equal(store.expirePending(now.toISOString()), 0);
+  assert.equal(store.expirePending(new Date(now.getTime() + 2000).toISOString()), 1);
+  assert.equal(store.getSemantic("pref.boundary")?.status, "rejected");
 });
 
 test("candidate parsing filters derivable state; applying candidates never accepts", async (t) => {

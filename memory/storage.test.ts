@@ -76,7 +76,7 @@ test("preflight accepts old/current versions and leaves missing databases absent
   const currentPath = join(fixture.local, "current.db");
   const store = new MemoryStore(currentPath);
   store.close();
-  assert.equal(CURRENT_SCHEMA_VERSION, 1);
+  assert.equal(CURRENT_SCHEMA_VERSION, 2);
   assert.doesNotThrow(() => preflightSchemaCompatibility(currentPath));
 
   const missingPath = join(fixture.local, "missing", "memory.db");
@@ -92,7 +92,7 @@ test("newer WAL schema is refused without modifying database or WAL", async (t) 
   writer.exec("PRAGMA journal_mode = WAL");
   writer.exec("CREATE TABLE retained (value TEXT)");
   writer.exec("INSERT INTO retained VALUES ('preserve me')");
-  writer.exec("PRAGMA user_version = 2");
+  writer.exec("PRAGMA user_version = 3");
   const beforeDatabase = await fileSnapshot(path);
   const beforeWal = await fileSnapshot(`${path}-wal`);
 
@@ -104,7 +104,7 @@ test("newer WAL schema is refused without modifying database or WAL", async (t) 
   assert.deepEqual(afterDatabase, beforeDatabase);
   assert.deepEqual(afterWal, beforeWal);
   // SQLite updates coordination state in -shm while reading an active WAL database.
-  assert.equal(writer.prepare("PRAGMA user_version").get()?.user_version, 2);
+  assert.equal(writer.prepare("PRAGMA user_version").get()?.user_version, 3);
   assert.equal(writer.prepare("SELECT value FROM retained").get()?.value, "preserve me");
   writer.close();
 });

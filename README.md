@@ -67,7 +67,7 @@ continuation with `/auto`.
 
 ### Accounts, visibility and control
 
-[Memory](memory/README.md) — main-session background learning after a pause; review before recall.
+[Memory](memory/README.md) — main-session learning with human-reviewed batch triage before recall.
 
 | Extension                                       | Use it for                                                                                                                      |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
