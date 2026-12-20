@@ -918,7 +918,8 @@ test("#699 direct reap reloads a target evicted during descendant observation", 
 test("#699 refresh and list return while automatic worktree cleanup is still running", async () => {
   const f = await settledGroupFixture();
   (f.children[0].spec as any).cleanupWorktreesOnReap = true;
-  f.manager.reapsOnItsOwn = () => true;
+  f.manager.reapsOnItsOwn = (_owner: string, _group: any, child: any) =>
+    !child.reaped && !f.manager.reapingChildren.has(child.childId);
   f.manager.descendantsReaped = () => true;
   f.manager.completionDelivered = () => true;
   let releaseCleanup!: () => void;
@@ -926,8 +927,10 @@ test("#699 refresh and list return while automatic worktree cleanup is still run
   const started = new Promise<void>((resolve) => (cleanupStarted = resolve));
   const blocked = new Promise<void>((resolve) => (releaseCleanup = resolve));
   f.manager.reapChild = async (_group: any, child: any) => {
-    cleanupStarted();
-    await blocked;
+    if (child === f.children[0]) {
+      cleanupStarted();
+      await blocked;
+    }
     child.reaped = true;
   };
   try {

@@ -7,6 +7,34 @@ module retainedControlScenarios {
     s' = s.with("lastMove", move),
   }
 
+  run automaticReapReservesOnlyItsChildTest =
+    init
+      .then(beginChildReap)
+      .expect(not(s.groupReaping) and s.reapingChild == 1)
+      .then(refused(canBeginGroupReap(s), "refuseOverlappingGroupReap"))
+      .then(reapControl(1, "prompt"))
+      .expect(not(s.controlAccepted))
+      .then(reapControl(1, "cancel"))
+      .expect(not(s.controlAccepted))
+      .then(reapControl(1, "status"))
+      .expect(s.controlAccepted)
+      .then(reapControl(2, "prompt"))
+      .expect(s.controlAccepted)
+      .then(reapControl(2, "cancel"))
+      .expect(s.controlAccepted)
+      .then(finishChildReap)
+      .then(beginGroupReap)
+      .then(reapControl(2, "prompt"))
+      .expect(not(s.controlAccepted))
+      .then(reapControl(2, "verify"))
+      .expect(not(s.controlAccepted))
+      .then(reapControl(2, "reap"))
+      .expect(not(s.controlAccepted))
+      .then(reapControl(2, "status"))
+      .expect(s.controlAccepted)
+      .then(reapControl(2, "cancel"))
+      .expect(s.controlAccepted)
+
   run waitingSelfWakeDoesNotRepublishTest =
     init
       .then(selfWake)

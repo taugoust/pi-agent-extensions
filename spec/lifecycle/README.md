@@ -161,7 +161,10 @@ regardless of whether their completions were delivered. The lifecycle differenti
 pure reducer cascade decision with per-descendant owner-death, settlement, and lease facts. The
 focused `TuiNativeManager` integration test covers the wiring through `reapsOnItsOwn` and
 `reapSettledChild`. This intentionally keeps the driver headless while testing the native shell path
-separately.
+separately. Automatic cleanup reserves only its child. A running sibling still accepts prompts and
+cancellation. The retained-control scenario and differential adapter observe only group reap,
+target-child reap and control admission. Actual group reap still fences unsafe mutations while
+keeping its existing cancellation lane open for interrupting verification.
 
 `nix run .#spec -- lifecycle` runs everything below, then the differential tests. The flake checks
 `spec-lifecycle` and `spec-lifecycle-diff` run the same in the nix sandbox.
@@ -281,7 +284,9 @@ up, so a stale rule is only a warning there.
 
 `diff/planted.json` lists realistic bugs to plant in the real code, one at a time.
 `nix run .#spec -- lifecycle --sensitivity` counts how many of them the differential tests catch. A
-bug they can't catch says why in `missed`.
+bug they can't catch says why in `missed`. The focused `spec-lifecycle-reap-sensitivity` flake check
+runs only retained-control plants and their adapter baseline, including the child cleanup and actual
+group reap fences.
 
 The `--long` run found two more differences. A worker refuses to seal while one of its jobs or
 watches is still going (`background-job/manager.ts` `reapSessionLocked` and

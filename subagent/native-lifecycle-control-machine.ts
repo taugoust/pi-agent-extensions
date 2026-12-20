@@ -8,6 +8,7 @@ export type State = {
   verifiedProcessStopped?: boolean;
   cancelledRunSequence?: number;
   groupReaping?: boolean;
+  childReaping?: boolean;
   finishedSince?: { token: string; at: number };
   exitAttempt?: string;
 };
@@ -156,7 +157,7 @@ export type Result =
   | { accepted: true; decision: Decision; state: State }
   | {
       accepted: false;
-      reason: "groupReaping" | "controllerClosed" | "pendingDescendantUnavailable";
+      reason: "groupReaping" | "childReaping" | "controllerClosed" | "pendingDescendantUnavailable";
     };
 
 const accepted = (state: State, decision: Decision, nextState: State = state): Result => ({
@@ -188,6 +189,8 @@ export function step(state: State, event: Event): Result {
       if (event.closed) return { accepted: false, reason: "controllerClosed" };
       return accepted(state, event.aborted ? "cancelForeground" : "continueForeground");
     case "operation":
+      if (state.childReaping && !["status", "output", "result"].includes(event.operation))
+        return { accepted: false, reason: "childReaping" };
       if (state.groupReaping && !["status", "output", "result", "cancel"].includes(event.operation))
         return { accepted: false, reason: "groupReaping" };
       return accepted(state, "operationAllowed");

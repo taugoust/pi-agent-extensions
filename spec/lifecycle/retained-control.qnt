@@ -3,6 +3,11 @@
 module retainedControl {
   type State = {
     lastMove: str,
+    groupReaping: bool,
+    reapingChild: int,
+    controlChild: int,
+    controlOperation: str,
+    controlAccepted: bool,
     attempt: int,
     waiting: bool,
     runSequence: int,
@@ -67,6 +72,11 @@ module retainedControl {
 
   pure val initialState: State = {
     lastMove: "init",
+    groupReaping: false,
+    reapingChild: 0,
+    controlChild: 0,
+    controlOperation: "status",
+    controlAccepted: false,
     attempt: 2,
     waiting: true,
     runSequence: 4,
@@ -129,6 +139,33 @@ module retainedControl {
   }
 
   action init = all { s' = initialState }
+
+  action beginChildReap = all {
+    not(s.groupReaping) and s.reapingChild == 0,
+    s' = s.with("reapingChild", 1).with("lastMove", "beginChildReap"),
+  }
+  action finishChildReap = all {
+    s.reapingChild == 1,
+    s' = s.with("reapingChild", 0).with("lastMove", "finishChildReap"),
+  }
+  pure def canBeginGroupReap(x: State): bool = not(x.groupReaping) and x.reapingChild == 0
+
+  action beginGroupReap = all {
+    canBeginGroupReap(s),
+    s' = s.with("groupReaping", true).with("lastMove", "beginGroupReap"),
+  }
+  pure def canReapControl(x: State, child: int, operation: str): bool =
+    Set("status", "output", "result").contains(operation) or
+    (x.reapingChild != child and
+      (not(x.groupReaping) or operation == "cancel"))
+
+  action reapControl(child: int, operation: str): bool = all {
+    s' = s
+      .with("controlChild", child)
+      .with("controlOperation", operation)
+      .with("controlAccepted", canReapControl(s, child, operation))
+      .with("lastMove", "reapControl"),
+  }
 
   action setCurrentRoot = all {
     s' = s
