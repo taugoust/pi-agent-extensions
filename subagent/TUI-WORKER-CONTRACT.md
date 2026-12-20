@@ -381,12 +381,25 @@ pane removal. Reaped group payloads leave each manager's hot memory after their 
 confirmed on disk. Sparse owner and task identities support lazy result, status, reap, resume,
 task-history and ancestry lookup. Refresh does not reload those retained payloads. A low-frequency
 cleanup pass retains fully reaped groups and worker directories for seven days after the last
-retained result or reap access. Legacy groups begin that period when first classified by cleanup.
-Cleanup only runs under the robust retention lock and an exact inactive-owner generation lease. Live
-owners, pending notifications, unresolved verification, worktree cleanup evidence, referenced
-records and malformed state pin the complete group. Reservations are local to the worker process,
-not coordination authority for arbitrary separate processes deliberately reusing its session ID.
+retained result or reap access. A legacy group without a recorded start needs validated reap
+tombstones for all started workers. The last recorded reap time starts its clock. A tombstone
+without a recorded time may supply its own file timestamp only after its identity validates. No
+other file age supplies a retention clock. Missing or invalid tombstones keep the group. Cleanup
+only runs under the robust retention lock and an exact inactive-owner generation lease. Live owners,
+pending notifications, unresolved verification, worktree cleanup evidence, referenced records and
+malformed state pin the complete group. Reservations are local to the worker process, not
+coordination authority for arbitrary separate processes deliberately reusing its session ID.
 Unreadable/corrupt inventory fails closed rather than guessing ownership.
+
+A missing worktree cleanup receipt can be satisfied by a read-only audit of its recorded checkout
+and branch. The checkout must be absent without ambiguous symlink ancestors. The exact branch must
+be absent from the owning Git repository. The repository must match an unambiguous validated
+worktree registry record. An earlier successful audit may preserve that repository identity after
+ordinary registry pruning, but both absence checks run again before deletion. Existing unresolved
+cleanup receipts still pin the group. The private `.group-retention-worktree-audit.json` journal
+records worker identity, paths, branch, repository identity, time and result. It keeps at most 512
+entries and a durable write is required for success. Missing, replaced or unavailable repositories
+fail closed. These audits never remove or modify repositories, checkouts or branches.
 
 Retained Goal ownership, details and stop proofs hydrate the target and its attempt history before
 checking identity. Completed read views release those payloads again. Worker deletion first renames

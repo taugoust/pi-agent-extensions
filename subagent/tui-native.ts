@@ -189,6 +189,7 @@ import {
 } from "../shared/tool-presentation.ts";
 import { randomBytes, createHash, createHmac } from "node:crypto";
 import { workerWorktreeContext, type WorktreeIdentity } from "../shared/worker-worktree-context.ts";
+import { auditMissingWorktreeCleanup } from "./retained-worktree-audit.ts";
 import {
   provisionWorktrees,
   releaseWorktree,
@@ -2694,6 +2695,63 @@ export class TuiNativeManager {
       return undefined;
     }
   }
+  private async retainedWorktreeCleanupResolved(group: Group): Promise<boolean> {
+    for (const child of group.children) {
+      if (worktreeCleanupResolved(child)) continue;
+      if (
+        child.worktreeCleanup !== undefined ||
+        !(await auditMissingWorktreeCleanup(this.root, group, child))
+      )
+        return false;
+    }
+    return true;
+  }
+  /** Only a validated reap tombstone can supply a missing retention clock. */
+  private retainedTombstoneStart(group: Group, now: number): number | undefined {
+    const times: number[] = [];
+    try {
+      for (const child of group.children) {
+        if (!child.started) continue;
+        privateDirectory(child.directory);
+        const store = new TuiWorkerStore(child.directory);
+        const manifest = store.readManifest();
+        if (
+          manifest.ownerSessionId !== group.owner ||
+          manifest.groupId !== group.id ||
+          manifest.childId !== child.childId ||
+          manifest.taskId !== child.taskId ||
+          manifest.attempt !== (child.attempt ?? 1) ||
+          manifest.sessionFile !== store.path("session.jsonl")
+        )
+          return undefined;
+        const path = store.path("reaped.json");
+        const before = lstatSync(path);
+        const tombstone = readPrivateJson(path) as any;
+        const after = lstatSync(path);
+        if (
+          !tombstone ||
+          tombstone.workerEpoch !== manifest.workerEpoch ||
+          tombstone.paneId !== manifest.placement?.paneId ||
+          before.dev !== after.dev ||
+          before.ino !== after.ino ||
+          before.mtimeMs !== after.mtimeMs
+        )
+          return undefined;
+        const time =
+          tombstone.reapedAt === undefined
+            ? after.mtimeMs
+            : typeof tombstone.reapedAt === "string"
+              ? Date.parse(tombstone.reapedAt)
+              : NaN;
+        if (!Number.isFinite(time) || time < 0 || time > now) return undefined;
+        times.push(time);
+      }
+      // All started workers must prove reaping. The last reap starts the group clock.
+      return times.length ? Math.max(...times) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
   private retentionKey(): string {
     const path = join(this.root, ".group-retention-key.json");
     try {
@@ -2962,7 +3020,10 @@ export class TuiNativeManager {
             keep(name, "owner-running");
             continue;
           }
-          const retainedSince = Date.parse(group.retainedAt ?? "");
+          const recordedStart = Date.parse(group.retainedAt ?? "");
+          const retainedSince = Number.isFinite(recordedStart)
+            ? recordedStart
+            : (this.retainedTombstoneStart(group, now) ?? NaN);
           const expired =
             Number.isFinite(retainedSince) && now - retainedSince >= REAPED_GROUP_RETENTION_MS;
           // A root Pi session owner has no worker record, so its liveness stays unknown. Only a
@@ -2991,16 +3052,16 @@ export class TuiNativeManager {
               keep(name, "changed-during-cleanup");
               continue;
             }
-            const retainedAt = Date.parse(group.retainedAt ?? "");
+            let retainedAt = Date.parse(group.retainedAt ?? "");
             if (!Number.isFinite(retainedAt)) {
-              if (ownerGone !== true) {
+              const derivedStart = this.retainedTombstoneStart(group, now);
+              if (derivedStart === undefined || group.cleanupPending) {
                 keep(name, "retention-start-unknown");
                 continue;
               }
-              group.retainedAt = new Date(now).toISOString();
+              retainedAt = derivedStart;
+              group.retainedAt = new Date(retainedAt).toISOString();
               atomicPrivateJson(join(groupsDirectory, name), group);
-              keep(name, "retention-started");
-              continue;
             }
             if (now - retainedAt < REAPED_GROUP_RETENTION_MS) {
               keep(name, "within-retention");
@@ -3012,9 +3073,9 @@ export class TuiNativeManager {
                 (child) =>
                   child.pendingActivitySequence !== undefined ||
                   child.terminalNotificationRetry !== undefined ||
-                  child.terminalNotificationFailure !== undefined ||
-                  !worktreeCleanupResolved(child),
-              )
+                  child.terminalNotificationFailure !== undefined,
+              ) ||
+              !(await this.retainedWorktreeCleanupResolved(group))
             ) {
               keep(name, "activity-or-worktree-cleanup-pending");
               continue;
@@ -3107,6 +3168,7 @@ export class TuiNativeManager {
             if (
               JSON.stringify(finalGroup) !== snapshot ||
               !this.cleanupCandidateEligible(finalGroup) ||
+              !(await this.retainedWorktreeCleanupResolved(group)) ||
               this.hasGoalDependency(group) ||
               (await this.removalReferences(
                 group,
