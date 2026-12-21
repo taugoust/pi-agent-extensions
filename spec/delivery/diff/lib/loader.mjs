@@ -3,7 +3,7 @@
 // - TypeScript is transformed, since the broker uses parameter properties.
 // - A relative `./x.js` import resolves to `./x.ts` when only the TypeScript file exists.
 // - JSON imports get their import attribute.
-// - Pi's packages are replaced by a stub. The code under test only needs getAgentDir from them.
+// - Pi's packages are stubbed. Owner conformance imports but never launches native sessions.
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ const STUB =
       '  return process.env.PI_CODING_AGENT_DIR ?? "/nonexistent-agent-dir";',
       "}",
       "export const Type = new Proxy({}, { get: () => () => ({}) });",
+      "export class SessionManager {}", // #805. Native launch is outside owner conformance.
     ].join("\n"),
   );
 

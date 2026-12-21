@@ -4,7 +4,11 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   applyExtracted,
   buildConsolidationPrompt,
+  buildTriagePrompt,
   parseConsolidationResponse,
+  parseHumanTriageResponse,
+  parseTriageResponse,
+  type TriageAction,
 } from "./consolidator.ts";
 import { buildContextBlock, projectSlug, recalledInContext } from "./injector.ts";
 import { MemoryStore } from "./store.ts";
@@ -15,8 +19,13 @@ const DEFAULT_MODEL = "cheap";
 const MAX_INPUT_COUNT = 20;
 const MAX_INPUT_CHARS = 2000;
 const MODEL_TIMEOUT_MS = 45_000;
-export const AUTO_LEARN_MIN_INPUTS = 3;
+export const AUTO_LEARN_MIN_INPUTS = 10;
+export const TRIAGE_THRESHOLD = 40;
+export const TRIAGE_TIMEOUT_MS = 45_000;
+export const MEMORY_EXPIRY_DAYS = 14;
 export const AUTO_LEARN_IDLE_MS = 30_000;
+export const MAINTENANCE_IDLE_MS = 30_000;
+export const MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const MEMORY_STATUS_KEY = "memory";
 
 type MemorySettings = {
@@ -89,6 +98,7 @@ function parseModel(model: string): { provider: string; id: string } | undefined
 
 /** A tier such as `cheap` names that tier's model on the session's provider. */
 async function consolidationSelector(ctx: any, configured: string): Promise<string> {
+  if (parseModel(configured)) return configured;
   const tiers = await import("../shared/model-tiers.ts");
   const parsed = tiers.parseModelSelector(configured);
   if (!parsed.tier) return configured;
@@ -215,13 +225,189 @@ async function learnFromInputs(
   return applyExtracted(store, parseConsolidationResponse(response), project);
 }
 
+async function requestTriage(
+  store: MemoryStore,
+  ctx: any,
+  signal: AbortSignal,
+  isCurrent: () => boolean,
+  configuredModel: string,
+): Promise<{ actions: TriageAction[]; snapshot: ReturnType<MemoryStore["pendingSnapshot"]> }> {
+  const snapshot = store.pendingSnapshot();
+  const selector = await consolidationSelector(ctx, configuredModel);
+  const modelRef = parseModel(selector);
+  if (!modelRef) throw new Error("consolidationModel must be a tier or provider/model-id");
+  const model = ctx.modelRegistry.find(modelRef.provider, modelRef.id);
+  if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) {
+    throw new Error(`Consolidation model ${selector} is unavailable or unauthenticated`);
+  }
+  const entries = [
+    ...snapshot.facts.map((fact) => ({ id: `fact:${fact.key}`, fact })),
+    ...snapshot.lessons.map((lesson) => ({ id: `lesson:${lesson.id}`, lesson })),
+  ];
+  const proposals: TriageAction[] = [];
+  for (let offset = 0; offset < entries.length; offset += 250) {
+    signal.throwIfAborted();
+    const page = entries.slice(offset, offset + 250);
+    const pageFacts = page.flatMap((entry) => ("fact" in entry ? [entry.fact] : []));
+    const pageLessons = page.flatMap((entry) => ("lesson" in entry ? [entry.lesson] : []));
+    const result = await raceWithAbort(
+      ctx.modelRegistry.complete(
+        model,
+        {
+          messages: [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: buildTriagePrompt({ facts: pageFacts, lessons: pageLessons }),
+                },
+              ],
+              timestamp: Date.now(),
+            },
+          ],
+        },
+        { signal, maxTokens: 1600, reasoningEffort: "low", cacheRetention: "none" },
+      ),
+      signal,
+    );
+    signal.throwIfAborted();
+    if (result.stopReason === "error" || result.stopReason === "aborted" || result.errorMessage) {
+      throw new Error("Memory triage model request failed.");
+    }
+    if (!isCurrent()) return { actions: [], snapshot };
+    const response = result.content
+      .map((part: any) => (part.type === "text" ? part.text : ""))
+      .join("\n");
+    const pageIds = new Set(page.map((entry) => entry.id));
+    proposals.push(
+      ...parseTriageResponse(response).filter((proposal) =>
+        proposal.action === "reject"
+          ? pageIds.has(proposal.item)
+          : pageIds.has(proposal.source) && pageIds.has(proposal.target),
+      ),
+    );
+  }
+  const available = new Set(entries.map((entry) => entry.id));
+  return {
+    snapshot,
+    actions: proposals.filter((proposal) =>
+      proposal.action === "reject"
+        ? available.has(proposal.item)
+        : available.has(proposal.source) && available.has(proposal.target),
+    ),
+  };
+}
+
+type TriageBatch = Awaited<ReturnType<typeof requestTriage>>;
+
+function sameTriageSnapshot(
+  left: ReturnType<MemoryStore["pendingSnapshot"]>,
+  right: ReturnType<MemoryStore["pendingSnapshot"]>,
+): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+async function reviewTriageBatch(
+  store: MemoryStore,
+  ctx: any,
+  isCurrent: () => boolean,
+  configuredModel: string,
+  controller: AbortController,
+  prepared?: TriageBatch,
+): Promise<boolean> {
+  const snapshot = store.pendingSnapshot();
+  if (snapshot.facts.length + snapshot.lessons.length < TRIAGE_THRESHOLD) return false;
+  const timeout = setTimeout(() => controller.abort(), TRIAGE_TIMEOUT_MS);
+  timeout.unref?.();
+  try {
+    const batch =
+      prepared && sameTriageSnapshot(snapshot, prepared.snapshot)
+        ? prepared
+        : await requestTriage(store, ctx, controller.signal, isCurrent, configuredModel);
+    clearTimeout(timeout);
+    if (!isCurrent()) return true;
+    if (batch.actions.length === 0) return true;
+    const facts = new Map(batch.snapshot.facts.map((fact) => [`fact:${fact.key}`, fact]));
+    const lessons = new Map(
+      batch.snapshot.lessons.map((lesson) => [`lesson:${lesson.id}`, lesson]),
+    );
+    const referenced = new Set(
+      batch.actions.flatMap((action) =>
+        action.action === "reject" ? [action.item] : [action.source, action.target],
+      ),
+    );
+    const items = [...referenced].map((id) => {
+      const fact = facts.get(id);
+      if (fact) {
+        return {
+          id,
+          kind: "fact",
+          key: fact.key,
+          value: fact.value,
+          scope: fact.key.startsWith("project.")
+            ? fact.key.split(".").slice(0, 2).join(".")
+            : "global",
+          updated_at: fact.updated_at,
+        };
+      }
+      const lesson = lessons.get(id)!;
+      return {
+        id,
+        kind: "lesson",
+        rule: lesson.rule,
+        category: lesson.category,
+        project: lesson.project,
+        negative: lesson.negative,
+        updated_at: lesson.updated_at,
+      };
+    });
+    const edited = await ctx.ui.editor(
+      "Review source details and proposed actions. Edit or remove actions, then submit the batch.",
+      JSON.stringify({ items, actions: batch.actions }, null, 2),
+    );
+    if (edited === undefined || !isCurrent()) return true;
+    const actions = parseHumanTriageResponse(edited);
+    if (!actions) {
+      notify(ctx, "The triage batch has unsupported actions. Review it again.", "warning");
+      return true;
+    }
+    try {
+      const changed = store.applyTriageBatch(batch.snapshot, actions);
+      notify(ctx, `Memory triage updated ${changed} pending items.`);
+    } catch (error) {
+      notify(ctx, error instanceof Error ? error.message : String(error), "warning");
+    }
+    return true;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function reviewPending(
   store: MemoryStore,
   ctx: any,
   isCurrent: () => boolean,
+  configuredModel: string,
+  controller: AbortController,
+  prepared?: TriageBatch,
 ): Promise<void> {
-  const lessons = store.listLessons("pending");
-  const facts = store.listSemantic("pending");
+  const pendingAtStart = store.countPending();
+  if (pendingAtStart >= TRIAGE_THRESHOLD) {
+    try {
+      await reviewTriageBatch(store, ctx, isCurrent, configuredModel, controller, prepared);
+    } catch (error) {
+      if (controller.signal.aborted || !isCurrent()) return;
+      notify(
+        ctx,
+        `Memory triage failed. ${error instanceof Error ? error.message : String(error)}`,
+        "warning",
+      );
+    }
+    if (controller.signal.aborted || !isCurrent()) return;
+  }
+  store.expirePending(new Date().toISOString());
+  const { facts, lessons } = store.pendingSnapshot();
   const options = [
     ...lessons.map((lesson) => ({
       label: `lesson:${lesson.id}`,
@@ -294,14 +480,20 @@ export default function memoryExtension(
   let closed = false;
   let learning: Promise<number> | undefined;
   let learnController: AbortController | undefined;
+  let reviewController: AbortController | undefined;
   let observedInputs: string[] = [];
   let confirmedInputs: ConfirmedInput[] = [];
   let nextInputId = 0;
   let lastAutoAttemptInputId = 0;
   let autoTimer: ReturnType<typeof setTimeout> | undefined;
+  let maintenanceTimer: ReturnType<typeof setTimeout> | undefined;
+  let maintenanceController: AbortController | undefined;
+  let maintenanceWork: Promise<void> | undefined;
+  let preparedTriage: { store: MemoryStore; batch: TriageBatch } | undefined;
   let currentContext: any;
   let settled = false;
   let uiPromptActive = false;
+  let reviewActive = false;
   let unsubscribePaseoInput: (() => void) | undefined;
 
   const readSettings = dependencies?.readSettings ?? readMemorySettings;
@@ -315,15 +507,22 @@ export default function memoryExtension(
     autoTimer = undefined;
   }
 
+  function clearMaintenanceTimer(): void {
+    if (maintenanceTimer !== undefined) clearTimeout(maintenanceTimer);
+    maintenanceTimer = undefined;
+  }
+
   function recordActivity(): void {
     settled = false;
     clearAutoTimer();
+    clearMaintenanceTimer();
+    maintenanceController?.abort();
   }
 
   function updatePendingHint(ctx: any): void {
     if (!ctx?.hasUI) return;
     const count = getStore(ctx)?.countPending() ?? 0;
-    const pending = count > 0 ? `${count} pending · /memory review` : "";
+    const pending = count > 0 ? `${count} pending` : "";
     const activity = learning ? "learning …" : "";
     const hint = [activity, pending].filter(Boolean).join(" · ");
     ctx.ui.setStatus(MEMORY_STATUS_KEY, hint ? `Memory: ${hint}` : undefined);
@@ -336,8 +535,8 @@ export default function memoryExtension(
   function startLearning(ctx: any, automatic = false): void {
     const activeStore = getStore(ctx);
     if (!activeStore || closed) return;
-    if (learning) {
-      if (!automatic) notify(ctx, "Memory learning is already running.", "warning");
+    if (learning || reviewActive || maintenanceWork) {
+      if (!automatic) notify(ctx, "Another memory operation is already running.", "warning");
       return;
     }
     if (confirmedInputs.length === 0) {
@@ -378,8 +577,8 @@ export default function memoryExtension(
         if (!isCurrent()) return;
         const consumed = new Set(inputBatch.map((input) => input.id));
         confirmedInputs = confirmedInputs.filter((input) => !consumed.has(input.id));
+        // The status bar's pending count already reports new candidates.
         updatePendingHint(ctx);
-        notify(ctx, `${count} candidate memories added for review.`);
       })
       .catch((error) => {
         if (!isCurrent()) return;
@@ -394,7 +593,10 @@ export default function memoryExtension(
         if (learning === work) learning = undefined;
         if (!isCurrent()) return;
         updatePendingHint(ctx);
-        if (settled) scheduleAutoLearning(currentContext);
+        if (settled) {
+          scheduleAutoLearning(currentContext);
+          scheduleMaintenance(currentContext);
+        }
       });
     if (!automatic) notify(ctx, "Memory learning started. New candidates will require review.");
   }
@@ -406,6 +608,8 @@ export default function memoryExtension(
       settings.autoLearn !== false &&
       settled &&
       !uiPromptActive &&
+      !reviewActive &&
+      !maintenanceWork &&
       !learning &&
       getStore(ctx) !== undefined &&
       freshInputs.length >= AUTO_LEARN_MIN_INPUTS &&
@@ -435,6 +639,93 @@ export default function memoryExtension(
     autoTimer.unref?.();
   }
 
+  function canMaintain(ctx: any): boolean {
+    const freshInputs = confirmedInputs.filter((input) => input.id > lastAutoAttemptInputId);
+    return (
+      !closed &&
+      !reviewActive &&
+      !maintenanceWork &&
+      !learning &&
+      !(settings.autoLearn !== false && freshInputs.length >= AUTO_LEARN_MIN_INPUTS) &&
+      !uiPromptActive &&
+      getStore(ctx) !== undefined &&
+      ctx.isIdle?.() === true &&
+      ctx.hasPendingMessages?.() === false
+    );
+  }
+
+  function scheduleMaintenance(ctx: any, delay = MAINTENANCE_IDLE_MS): void {
+    clearMaintenanceTimer();
+    currentContext = ctx;
+    if (!canMaintain(ctx)) return;
+    const sessionGeneration = generation;
+    const activeStore = store;
+    maintenanceTimer = setTimeout(() => {
+      maintenanceTimer = undefined;
+      if (
+        generation !== sessionGeneration ||
+        store !== activeStore ||
+        currentContext !== ctx ||
+        !canMaintain(ctx)
+      )
+        return;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), TRIAGE_TIMEOUT_MS);
+      timeout.unref?.();
+      maintenanceController = controller;
+      const sessionIsCurrent = () => isCurrentSession(ctx, activeStore!, sessionGeneration);
+      const isCurrent = () => !controller.signal.aborted && sessionIsCurrent();
+      const work = (async () => {
+        try {
+          if (activeStore!.countPending() >= TRIAGE_THRESHOLD) {
+            const existing =
+              preparedTriage?.store === activeStore ? preparedTriage.batch : undefined;
+            const currentSnapshot = activeStore!.pendingSnapshot();
+            if (!existing || !sameTriageSnapshot(currentSnapshot, existing.snapshot)) {
+              try {
+                const batch = await requestTriage(
+                  activeStore!,
+                  ctx,
+                  controller.signal,
+                  isCurrent,
+                  settings.consolidationModel,
+                );
+                if (isCurrent()) preparedTriage = { store: activeStore!, batch };
+              } catch (error) {
+                if (isCurrent()) {
+                  const detail = error instanceof Error ? error.message : String(error);
+                  notify(ctx, `Memory triage preparation failed. ${detail}`, "warning");
+                }
+              }
+            }
+          }
+          if (sessionIsCurrent()) activeStore!.expirePending(new Date().toISOString());
+        } finally {
+          clearTimeout(timeout);
+        }
+      })();
+      maintenanceWork = work;
+      void work
+        .catch((error) => {
+          if (isCurrent()) {
+            notify(ctx, `Memory maintenance failed. ${String(error)}`, "warning");
+          }
+        })
+        .finally(() => {
+          if (maintenanceWork === work) maintenanceWork = undefined;
+          if (maintenanceController === controller) maintenanceController = undefined;
+          if (!sessionIsCurrent()) return;
+          updatePendingHint(ctx);
+          if (settled) {
+            if (canAutoLearn(ctx)) startLearning(ctx, true);
+            else scheduleAutoLearning(ctx);
+          }
+          scheduleMaintenance(ctx, MAINTENANCE_INTERVAL_MS);
+        });
+    }, delay);
+    maintenanceTimer.unref?.();
+  }
+
   function handlePaseoInput(event: unknown): void {
     const ctx = currentContext;
     if (closed || settings.enabled === false || !isMainInteractiveContext(ctx)) return;
@@ -446,7 +737,12 @@ export default function memoryExtension(
     confirmedInputs.push({ id: ++nextInputId, text: input });
     if (confirmedInputs.length > MAX_INPUT_COUNT) confirmedInputs.shift();
     clearAutoTimer();
-    if (settled) scheduleAutoLearning(ctx);
+    clearMaintenanceTimer();
+    maintenanceController?.abort();
+    if (settled) {
+      scheduleAutoLearning(ctx);
+      scheduleMaintenance(ctx);
+    }
   }
 
   registerSearchTool(pi, getStore);
@@ -471,6 +767,13 @@ export default function memoryExtension(
     generation += 1;
     learnController?.abort();
     learnController = undefined;
+    reviewController?.abort();
+    reviewController = undefined;
+    maintenanceController?.abort();
+    maintenanceController = undefined;
+    maintenanceWork = undefined;
+    preparedTriage = undefined;
+    reviewActive = false;
     learning = undefined;
     store?.close();
     store = undefined;
@@ -492,6 +795,7 @@ export default function memoryExtension(
       }
       store = openedStore;
       updatePendingHint(ctx);
+      scheduleMaintenance(ctx);
     } catch (error) {
       if (closed || generation !== sessionGeneration) return;
       closed = true;
@@ -507,13 +811,16 @@ export default function memoryExtension(
   });
   pi.on("ui_prompt_end", (_event, ctx) => {
     uiPromptActive = false;
-    if (settled) scheduleAutoLearning(ctx);
+    if (settled) {
+      scheduleAutoLearning(ctx);
+      scheduleMaintenance(ctx);
+    }
   });
   pi.on("agent_settled", (_event, ctx) => {
     settled = true;
     scheduleAutoLearning(ctx);
+    scheduleMaintenance(ctx);
   });
-
   pi.on("before_agent_start", (event: StartEvent, ctx) => {
     recordActivity();
     const currentStore = getStore(ctx);
@@ -561,18 +868,61 @@ export default function memoryExtension(
         return;
       }
       const action = args.trim().split(/\s+/, 1)[0] || "review";
+      if (action === "cancel") {
+        clearMaintenanceTimer();
+        const wasRunning = Boolean(maintenanceController || reviewController);
+        maintenanceController?.abort();
+        reviewController?.abort();
+        if (wasRunning) notify(ctx, "Memory triage cancellation requested.");
+        else notify(ctx, "No memory triage is running.");
+        return;
+      }
       if (action === "learn") {
+        clearMaintenanceTimer();
+        maintenanceController?.abort();
+        if (maintenanceWork) await maintenanceWork.catch(() => undefined);
         startLearning(ctx);
         return;
       }
       if (action === "review") {
+        if (learning) {
+          notify(ctx, "Memory learning is running. Review it after learning completes.", "warning");
+          return;
+        }
+        if (reviewActive) {
+          notify(ctx, "Memory review is already running.", "warning");
+          return;
+        }
+        reviewActive = true;
+        reviewController = new AbortController();
+        const activeReviewController = reviewController;
         const reviewGeneration = generation;
-        await reviewPending(activeStore, ctx, () =>
-          isCurrentSession(ctx, activeStore, reviewGeneration),
-        );
+        try {
+          clearMaintenanceTimer();
+          maintenanceController?.abort();
+          if (maintenanceWork) await maintenanceWork.catch(() => undefined);
+          const prepared = preparedTriage?.store === activeStore ? preparedTriage.batch : undefined;
+          await reviewPending(
+            activeStore,
+            ctx,
+            () =>
+              !activeReviewController.signal.aborted &&
+              isCurrentSession(ctx, activeStore, reviewGeneration),
+            settings.consolidationModel,
+            activeReviewController,
+            prepared,
+          );
+          if (preparedTriage?.batch === prepared) preparedTriage = undefined;
+        } finally {
+          if (reviewController === activeReviewController) {
+            reviewController = undefined;
+            reviewActive = false;
+          }
+        }
         if (isCurrentSession(ctx, activeStore, reviewGeneration)) {
           updatePendingHint(ctx);
           scheduleAutoLearning(ctx);
+          scheduleMaintenance(ctx, MAINTENANCE_INTERVAL_MS);
         }
         return;
       }
@@ -627,6 +977,13 @@ export default function memoryExtension(
     generation += 1;
     learnController?.abort();
     learnController = undefined;
+    reviewController?.abort();
+    reviewController = undefined;
+    maintenanceController?.abort();
+    maintenanceController = undefined;
+    maintenanceWork = undefined;
+    preparedTriage = undefined;
+    reviewActive = false;
     learning = undefined;
     const oldStore = store;
     store = undefined;

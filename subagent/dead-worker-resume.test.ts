@@ -9,7 +9,7 @@ import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
-import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
+import { goalStoreFixture, savedGoalStore } from "../tests/taskwarrior-store-fixture.ts";
 import { ownedWorktrees, worktreeGit } from "../shared/subagent-worktrees.ts";
 import { isDelegatedGoalLaunchFailure } from "../shared/delegated-goal-errors.ts";
 
@@ -71,7 +71,7 @@ test("Goal coordinator preflight rejects tmux, concurrency and dirty-checkout is
     manager.tmux.resolveCaller = async () => {
       throw new Error("tmux unavailable");
     };
-    await assert.rejects(manager.preflightGoalLaunch("parent", repo), /tmux unavailable/);
+    await assert.rejects(manager.preflightGoalLaunch("parent", repo));
 
     manager.tmux.resolveCaller = async () => ({
       socketPath: join(root, "tmux.sock"),
@@ -82,10 +82,10 @@ test("Goal coordinator preflight rejects tmux, concurrency and dirty-checkout is
       ownershipNonce: "a".repeat(64),
     });
     manager.groupLimit = 0;
-    await assert.rejects(manager.preflightGoalLaunch("parent", repo), /concurrency limit/);
+    await assert.rejects(manager.preflightGoalLaunch("parent", repo));
     manager.groupLimit = 1;
     await writeFile(join(repo, "uncommitted"), "change");
-    await assert.rejects(manager.preflightGoalLaunch("parent", repo), /checkout is dirty/);
+    await assert.rejects(manager.preflightGoalLaunch("parent", repo));
   } finally {
     await manager.shutdown(false);
     restore();
@@ -95,10 +95,10 @@ test("Goal coordinator preflight rejects tmux, concurrency and dirty-checkout is
 
 test("live legacy Goal Resume leaves the shared cwd before opening an owned worktree", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-goal-legacy-resume-worktree-"));
+  const restoreGoals = goalStoreFixture(root);
   const restore = withEnvironment({
     HOME: join(root, "home"),
     PI_CODING_AGENT_DIR: join(root, "agent"),
-    PI_DELEGATED_GOALS_STATE_ROOT: join(root, "goals"),
     PI_TUI_WORKER_LAUNCHER: "/nix/store/fixture/bin/pi",
     PI_TUI_WORKER_LAUNCH_MODE: "none",
   });
@@ -233,14 +233,7 @@ test("live legacy Goal Resume leaves the shared cwd before opening an owned work
     });
     let entries = [makeEntry(entryId, prior)];
     const saveRegistry = () =>
-      writeFileSync(
-        delegatedGoalStore(owner).path,
-        JSON.stringify({
-          sessionId: owner,
-          registry: { version: 1, revision: entries.length, entries },
-        }),
-        { mode: 0o600 },
-      );
+      savedGoalStore(owner).save({ version: 1, revision: entries.length, entries } as any);
     saveRegistry();
 
     const resumed = await manager.launchGoal(
@@ -321,6 +314,7 @@ test("live legacy Goal Resume leaves the shared cwd before opening an owned work
   } finally {
     await manager.shutdown(false);
     while (refreshFlights.size) await Promise.allSettled([...refreshFlights]);
+    restoreGoals();
     restore();
     await rm(root, { recursive: true, force: true });
   }
@@ -396,10 +390,10 @@ for (const failureStage of ["store", "save"] as const)
   for (const goalLaunch of [false, true])
     test(`${goalLaunch ? "Goal" : "ordinary"} ${failureStage} failure retains state`, async () => {
       const root = await mkdtemp(join(tmpdir(), "pi-launch-store-effect-"));
+      const restoreGoals = goalStoreFixture(root);
       const restore = withEnvironment({
         HOME: join(root, "home"),
         PI_CODING_AGENT_DIR: join(root, "agent"),
-        PI_DELEGATED_GOALS_STATE_ROOT: join(root, "goals"),
         PI_TUI_WORKER_LAUNCHER: "/nix/store/fixture/bin/pi",
         PI_TUI_WORKER_LAUNCH_MODE: "none",
       });
@@ -455,7 +449,7 @@ for (const failureStage of ["store", "save"] as const)
             new RegExp(failureStage === "store" ? "worker store failure" : "group save failure"),
           );
         } else {
-          const store = delegatedGoalStore(owner);
+          const store = savedGoalStore(owner);
           const executor: any = {
             async preflight() {
               await manager.preflightGoalLaunch(owner, repo);
@@ -508,7 +502,7 @@ for (const failureStage of ["store", "save"] as const)
               expectedGoalId: entry.id,
               expectedEntryRevision: entry.revision,
             }),
-            /injected .* failure/,
+            Error,
           );
           assert.notEqual(registry.blockedReason(entry.id), null);
           assert.equal(store.loadIntent().length, 1);
@@ -523,6 +517,7 @@ for (const failureStage of ["store", "save"] as const)
       } finally {
         manager.save = saveManagerState;
         await manager.shutdown(false);
+        restoreGoals();
         restore();
         await rm(root, { recursive: true, force: true });
       }

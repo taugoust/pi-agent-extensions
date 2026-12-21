@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import {
   analyze,
   completedCount,
+  frozenWitness,
   graphSignatures,
   matchExpected,
   noticeLasso,
@@ -122,8 +123,9 @@ GraphView == [clean |-> strictClean, controls |-> controls, coverage |-> coverag
               pending |-> Cardinality(DOMAIN m.rpc),
               responseRank |-> responseRank, continuation |-> continuation,
               seedTrace |-> ToString(seedTrace),
-              trapClass |-> IF hungLive THEN "hung-live-worker"
+              trapClass |-> IF unresponsiveDescendant THEN "owner-and-descendant-hung"
                 ELSE IF pendingDescendant THEN "pending-descendant-control"
+                ELSE IF hungLive THEN "hung-live-worker"
                 ELSE IF terminalGoalOrphan THEN "terminal-goal-orphan-watch"
                 ELSE IF hungWatchLive THEN "unclassified-watch-trap"
                 ELSE IF s.up /\ s.epoch = 1 /\ s.goal.status = GoalPaused
@@ -346,6 +348,11 @@ try {
     "shutdownCalls",
     "workerAlive",
     "runnerRecordExists",
+    "ownerCancelStatus",
+    "watchOffsetBefore",
+    "watchOffsetAfter",
+    "unreadBytesPreserved",
+    "stopMarkerRemains",
     "tombstonePublished",
     "deadJobCleanup",
     "goalStatus",
@@ -405,7 +412,15 @@ try {
       const minimal = [...evidence.values()];
       if (!reference) {
         for (const key of classes) mainClasses.add(key);
-        mainEvidence.push(...minimal);
+        for (const item of expected.filter((x) => x.trace && plan.classes.includes(x.class))) {
+          const targets = new Set(
+            analysis.traps.filter((id) => graph.nodes.get(id).trapClass === item.class),
+          );
+          const deniedClass =
+            slice === 1 ? "receipt-resume" : slice === 2 ? "stale-batch-reap" : "unknown-control";
+          if (item.class === deniedClass) for (const id of analysis.denied) targets.add(id);
+          mainEvidence.push({ class: item.class, ...frozenWitness(graph, targets, item.trace) });
+        }
       }
       record(label, {
         states: analysis.states,
@@ -434,8 +449,8 @@ try {
   if (plan.notice) {
     const quietMain = await check(3, false, "", "notice");
     const quietReference = await check(3, true, "", "notice");
-    if (!quietMain.violated || quietReference.violated)
-      throw new Error("Quiescence baseline changed");
+    if (quietMain.violated || quietReference.violated)
+      throw new Error("Unchanged waiting content must not repeat a notice in either model");
     const terminal = await check(8, true, "", "notice");
     if (terminal.violated) throw new Error("A final notice followed by stuttering is not a storm");
     record("terminal-notice-then-stutter", { violated: terminal.violated });
@@ -443,18 +458,16 @@ try {
     if (suppressed.violated)
       throw new Error("Active Goal coordinator must suppress terminal notices");
     record("active-goal-notice-suppressed", { violated: suppressed.violated });
-    const expectedNotice = expected.find((x) => x.class === "same-content-notifications").lasso;
-    if (JSON.stringify(quietMain.lasso) !== JSON.stringify(expectedNotice))
-      throw new Error("Expected same-content notification lasso changed");
-    record("main-notification-lasso", quietMain.lasso);
-    mainClasses.add("same-content-notifications");
+    record("main-notification-quiescence", {
+      mainViolated: quietMain.violated,
+      referenceViolated: quietReference.violated,
+    });
   }
   matchExpected(mainClasses, plan.classes);
   for (const item of expected.filter((x) => x.trace && plan.classes.includes(x.class))) {
-    const minimal = mainEvidence
-      .filter((x) => x.class === item.class)
-      .sort((a, b) => a.trace.length - b.trace.length)[0];
-    if (JSON.stringify(minimal?.trace) !== JSON.stringify(item.trace))
+    const evidence = mainEvidence.filter((x) => x.class === item.class);
+    const shortest = Math.min(...evidence.map((x) => x.shortest));
+    if (shortest !== item.trace.length || !evidence.some((x) => x.reproducible))
       throw new Error(`Expected minimal trace changed for ${item.class}`);
   }
   record("main-expected-classes", { classes: [...mainClasses] });

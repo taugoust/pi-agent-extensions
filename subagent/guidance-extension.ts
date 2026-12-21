@@ -2,14 +2,17 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "@earendil-works/pi-ai";
 import { Text } from "@mariozechner/pi-tui";
 import {
+  forwardGuidance,
   GuidanceBroker,
   GUIDANCE_HISTORY_CUSTOM,
   guidanceHandle,
+  guidanceListPage,
   handleTarget,
   type GuidanceRecord,
   type GuidanceTarget,
 } from "./guidance.ts";
 import { upstreamGuidance } from "./guidance-worker.ts";
+import { recordGuidanceQuestion } from "../shared/goal-question-journal.ts";
 
 const targetSchema = Type.Object(
   {
@@ -46,6 +49,7 @@ export function installGuidance(
         (record) => notify(ctx, record),
         upstreamGuidance(),
         {
+          observe: recordGuidanceQuestion,
           archive(record) {
             pi.appendEntry(GUIDANCE_HISTORY_CUSTOM, {
               ownerSessionId: ctx.sessionManager.getSessionId(),
@@ -178,33 +182,55 @@ export function installGuidance(
       return new Text(theme.fg("toolOutput", text || "Guidance result unavailable"), 0, 0);
     },
     async execute(_id, params, signal, _update, ctx) {
-      if (!broker || broker.ownerSessionId !== ctx.sessionManager.getSessionId())
-        throw new Error("Owning coordinator runtime unavailable");
+      const sessionId = ctx.sessionManager.getSessionId();
+      // Another runtime of this session (Paseo or the terminal) may own guidance. Forward to it
+      // instead of failing (#667).
+      const local = broker?.ownerSessionId === sessionId ? broker : undefined;
       let result: unknown;
       if (params.operation === "list") {
         if (params.handle || params.target || params.replyId || params.guidance)
           throw new Error("list accepts no reply fields");
-        const records = broker
-          .list()
-          .sort(
-            (a, b) =>
-              Number(b.status === "pending") - Number(a.status === "pending") ||
-              b.createdAt.localeCompare(a.createdAt),
-          );
         const offset = params.offset ?? 0,
           limit = params.limit ?? 2;
-        result = {
-          history:
-            "Older terminal records are retained in " +
-            "coordinator-guidance-history-v1 session entries, " +
-            "never reconstructed as waiters.",
-          records: records
-            .slice(offset, offset + limit)
-            .map((record) => ({ handle: guidanceHandle(record), ...record })),
-          total: records.length,
-          ...(offset + limit < records.length ? { nextOffset: offset + limit } : {}),
-        };
+        result = local
+          ? guidanceListPage(local.list(), offset, limit)
+          : await forwardGuidance(root, sessionId, { operation: "list", offset, limit }, signal);
+      } else if (!local) {
+        if (params.offset !== undefined || params.limit !== undefined)
+          throw new Error("Pagination fields are list-only");
+        const which = params.handle
+          ? { handle: params.handle as string }
+          : { target: params.target as GuidanceTarget };
+        if (params.operation === "reply") {
+          if (!params.replyId || !params.guidance)
+            throw new Error("Reply requires replyId and guidance");
+          result = await forwardGuidance(
+            root,
+            sessionId,
+            {
+              operation: "reply",
+              ...which,
+              replyId: params.replyId,
+              answer: { kind: "guidance", guidance: params.guidance },
+            },
+            signal,
+          );
+        } else if (params.operation === "escalate") {
+          if (params.replyId !== undefined || params.guidance !== undefined)
+            throw new Error("Escalation/human accepts no model answer fields");
+          result = await forwardGuidance(
+            root,
+            sessionId,
+            { operation: "escalate", ...which },
+            signal,
+          );
+        } else
+          throw new Error(
+            "A human question is shown by the runtime that owns this session's guidance. " +
+              "Answer it there",
+          );
       } else {
+        const broker = local;
         if (params.offset !== undefined || params.limit !== undefined)
           throw new Error("Pagination fields are list-only");
         if (!!params.handle === !!params.target)

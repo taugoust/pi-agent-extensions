@@ -34,10 +34,11 @@ export class FtsSessionIndex {
     chmodSync(options.indexDir, 0o700);
     this.dbPath = join(options.indexDir, "sessions-fts.db");
     assertIndexFilesSafe(options.indexDir);
-    if (!existsSync(this.dbPath)) {
-      const fd = openSync(this.dbPath, "wx", 0o600);
-      closeSync(fd);
-    } else {
+    try {
+      // Another session may create the file at the same moment.
+      closeSync(openSync(this.dbPath, "wx", 0o600));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       chmodSync(this.dbPath, 0o600);
     }
     chmodExisting(`${this.dbPath}-wal`);
@@ -48,7 +49,11 @@ export class FtsSessionIndex {
     this.db.exec("PRAGMA journal_mode = WAL");
     chmodExisting(`${this.dbPath}-wal`);
     chmodExisting(`${this.dbPath}-shm`);
-    this.db.exec(`
+    // Take the write lock up front. Without it the statement reads the schema
+    // and then upgrades, which fails at once when another session writes.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.exec(`
       CREATE VIRTUAL TABLE IF NOT EXISTS sessions USING fts5(
         id UNINDEXED,
         file UNINDEXED,
@@ -66,6 +71,11 @@ export class FtsSessionIndex {
         tokenize='porter unicode61'
       )
     `);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw error;
+    }
     this.dropOldDuplicatesOnce();
   }
 

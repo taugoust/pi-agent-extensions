@@ -8,6 +8,7 @@ import {
   EGRESS_EVENTS_FILE_ENV,
   EGRESS_SESSION_ID_ENV,
   initialUnattendedDenialState,
+  goalDenialStateForDraft,
   localDenialReason,
   pollHostEgressAudit,
   recordLocalDenial,
@@ -105,6 +106,46 @@ assert.throws(() =>
     recentEventIds: [],
   }),
 );
+
+// Discard removes the old Draft, not the saved Goal's counters.
+const oldDraft = initialUnattendedDenialState(sessionId, file);
+recordLocalDenial(oldDraft, "old-draft-denial");
+Object.assign(oldDraft, { device: 12, inode: 34, offset: 56 });
+const nextSid = "session-00000000-0000-0000-0000-000000000002";
+const nextAudit = join(root, "next-audit.jsonl");
+const carried = goalDenialStateForDraft(
+  nextSid,
+  nextAudit,
+  { total: 1, consecutive: 1, stopped: false },
+  oldDraft,
+);
+assert.equal(carried.totalDenials, 1);
+assert.equal(carried.consecutiveDenials, 1);
+assert.equal(carried.stopped, false);
+assert.deepEqual(
+  [carried.device, carried.inode, carried.offset, carried.recentEventIds],
+  [0, 0, 0, []],
+);
+assert.equal(recordLocalDenial(carried, "new-draft-denial"), true);
+assert.equal(carried.totalDenials, 2);
+assert.equal(carried.consecutiveDenials, 2);
+const sameDraft = goalDenialStateForDraft(
+  nextSid,
+  nextAudit,
+  { total: 2, consecutive: 2, stopped: false },
+  carried,
+);
+assert.equal(recordLocalDenial(sameDraft, "new-draft-denial"), false);
+const stoppedDraft = goalDenialStateForDraft(
+  nextSid,
+  nextAudit,
+  { total: 3, consecutive: 3, stopped: true },
+  oldDraft,
+);
+assert.equal(stoppedDraft.stopped, true);
+assert.equal(recordLocalDenial(stoppedDraft, "after-stop"), false);
+assert.equal(stoppedDraft.totalDenials, 3);
+console.log("Goal denial carry after Discard/Resume and stopped persistence passed");
 
 writeFileSync(file, "", { mode: 0o600 });
 chmodSync(file, 0o600);

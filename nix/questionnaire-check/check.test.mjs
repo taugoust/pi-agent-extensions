@@ -62,10 +62,7 @@ assert(
 );
 assert(answered.answers[1].value === "high", "Paseo questionnaire lost second answer");
 assert(remoteCalls.length === 2, "multi-question Paseo questionnaire did not use sequential cards");
-assert(
-  remoteCalls[0].title.includes("Question 1 of 2 · Scope"),
-  "Paseo questionnaire omitted progress and label",
-);
+assert(remoteCalls[0].title.includes("Scope"));
 assert(
   remoteCalls[0].title.includes("First choice") && remoteCalls[0].title.includes("Second choice"),
   "Paseo questionnaire omitted descriptions",

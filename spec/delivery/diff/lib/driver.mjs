@@ -171,7 +171,7 @@ function guidanceUpdate(record) {
     guidance: identity,
     requires_guidance: true,
     message:
-      `${record.input.kind}: ${Array.from(prompt).slice(0, 120).join("")}. Answer ` +
+      `${record.input.kind}: ${prompt}\nAnswer ` +
       `with guidance reply, escalate or human using handle ${guidanceHandle(record)}. ` +
       `A notification is not an answer or permission.`,
   };
@@ -215,7 +215,8 @@ function newWorld() {
   };
   world.ctx = {
     hasUI: false,
-    isIdle: () => world.idle,
+    // Pi starts a turn for a queued wake message at once, so it is not idle while one waits.
+    isIdle: () => world.idle && world.queue.length === 0,
     hasPendingMessages: () => world.queue.length > 0,
     sessionManager: {
       getSessionId: () => world.session,
@@ -505,22 +506,37 @@ async function apply(world, step) {
       return dispatch(world, "timer", step.state.inPi, "guidance-not-sent");
     case "persist": {
       if (!world.queue.length) return world.masks.size ? { stop: true } : { rule: "pi-empty" };
-      const { message } = world.queue.shift();
-      world.entries.push({
-        branch: world.cur,
-        entry: {
-          type: "custom_message",
-          customType: message.customType,
-          content: message.content,
-          display: message.display,
-          details: message.details,
-          timestamp: new Date(clock).toISOString(),
-        },
-      });
+      // Pi takes every queued message at the turn boundary. A guidance steer can sit next to a
+      // completion (#644). The model holds them as one message.
+      const taken = world.queue.splice(0);
       world.idle = false;
-      await emit(world, "message_end", {
-        message: { role: "custom", customType: message.customType, details: message.details },
-      });
+      for (const { message } of taken) {
+        world.entries.push({
+          branch: world.cur,
+          entry: {
+            type: "custom_message",
+            customType: message.customType,
+            content: message.content,
+            display: message.display,
+            details: message.details,
+            timestamp: new Date(clock).toISOString(),
+          },
+        });
+        await emit(world, "message_end", {
+          message: { role: "custom", customType: message.customType, details: message.details },
+        });
+      }
+      return {};
+    }
+    case "redeliver": {
+      // Pi lost the message. The acknowledgement window passes and the hub queues the wakes
+      // again (#660). Only the ack timer fires, so the resend itself is the next dispatch move.
+      world.queue = [];
+      clock += 11_000;
+      const hub = hubOf(world);
+      if (hub?.ackTimer) await fire(hub.ackTimer);
+      world.quiet.reconcile(world.ctx);
+      await flush();
       return {};
     }
     case "settle":
@@ -586,6 +602,7 @@ async function apply(world, step) {
         replyId: `reply-${arg.id}`,
         fingerprint: record.receipt?.fingerprint ?? "driver-first-reply",
         answer: { kind: "guidance", guidance: `answer-${arg.id}` },
+        answeredBy: { kind: "agent", sessionId: world.C.ownerSessionId },
         at: "driver-time",
       });
       let result;
@@ -738,6 +755,8 @@ function journalsAgree(world) {
         r.revision,
         r.forwarded?.requestId ?? null,
         r.receipt?.replyId ?? null,
+        // Provenance is not a routing decision, but it shares the receipt durability seam.
+        r.receipt?.answeredBy ?? null,
       ]),
     );
   const c = !world.C || brief(world.C.list()) === brief(journal(world, "c"));
@@ -954,7 +973,10 @@ async function compare(world, step, result) {
 // May the model send a wake now? If it may not, firing the hub's timers must send nothing.
 function modelMaySend(s) {
   const open = (k) => lastReceiptModel(s, k) === "RQueued";
-  return s.up && s.idle && s.inPi.length === 0 && !s.held && WAKES.some(open);
+  if (!s.up || s.held) return false;
+  // Guidance goes to a busy agent too (#644). Completions wait for an idle, empty Pi.
+  if (["g1", "n1"].some(open)) return true;
+  return s.idle && s.inPi.length === 0 && open("c1");
 }
 
 // Fires every hub timer while the model forbids a send. A wake that goes out anyway is a send

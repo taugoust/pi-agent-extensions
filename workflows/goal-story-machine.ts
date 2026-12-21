@@ -111,6 +111,13 @@ function merge(target: GoalStory | undefined, observed: GoalStory): GoalStory {
     if (before === true || incoming === true) merged.coverage[key] = true;
     else if ((!target || before === false) && incoming === false) merged.coverage[key] = false;
   }
+  // This journal has one canonical writer in Taskwarrior. Child observations must not
+  // resurrect evicted events or erase its retention coverage.
+  const history = target?.questionHistory !== undefined ? target : observed;
+  if (history.questionHistory !== undefined)
+    merged.questionHistory = structuredClone(history.questionHistory);
+  if (history.coverage?.questionHistoryTruncated !== undefined)
+    merged.coverage.questionHistoryTruncated = history.coverage.questionHistoryTruncated;
   merged.timeline = events(merged.timeline, observed.timeline);
   merged.activity = events(merged.activity, observed.activity);
   const questions = new Map((merged.questions ?? []).map((question) => [question.id, question]));

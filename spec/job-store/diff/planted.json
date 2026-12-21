@@ -8,17 +8,17 @@
   },
   {
     "id": "live-lock-stolen",
-    "file": "background-job/store.ts",
-    "find": "!== owner.startToken;",
-    "replace": "!== owner.token;",
-    "why": "Every lock holder looks dead, so two Pi processes change one job at once."
+    "file": "shared/worktree-lock.ts",
+    "find": "if (!(await flock(handle.fd, deadline - Date.now(), options.signal))) {",
+    "replace": "if (!(await Promise.resolve(true))) {",
+    "why": "A live holder's flock is bypassed, so two Pi processes change one job at once."
   },
   {
     "id": "dead-lock-kept",
-    "file": "background-job/store.ts",
-    "find": ".catch(() => \"\")) !== contents) return;",
-    "replace": ".catch(() => \"\")) === contents) return;",
-    "why": "A lock left by a crashed Pi is never taken over, so later operations time out."
+    "file": "shared/worktree-lock.ts",
+    "find": "return Object.assign",
+    "replace": "spawn('sleep',['60'],{stdio:[0,1,2,handle.fd]}); return Object.assign",
+    "why": "An inherited flock survives the Pi holder's crash, so later operations time out."
   },
   {
     "id": "receipt-dropped",
@@ -56,11 +56,11 @@
     "why": "The intent goes before the tombstone, so a crash between them loses the result."
   },
   {
-    "id": "lock-leaked-on-error",
+    "id": "lock-leaked",
     "file": "background-job/store.ts",
-    "find": "        await assertOwned();\n        throw error;",
-    "replace": "        await assertOwned();\n        acquired = false;\n        throw error;",
-    "why": "A failed operation keeps its lock, so every later operation on it times out."
+    "find": "await release();",
+    "replace": "void release;",
+    "why": "An operation keeps its flock open, so every later operation on it times out."
   },
   {
     "id": "limit-off-by-one",
@@ -124,14 +124,6 @@
     "find": "        : effectiveCode === 0 && signal === null",
     "replace": "        : effectiveCode === 0 || signal === null",
     "why": "A command that exits with an error is reported completed."
-  },
-  {
-    "id": "pane-kept-only-on-failure",
-    "file": "background-job/tmux.ts",
-    "find": "\"remain-on-exit\",\n        \"on\",",
-    "replace": "\"remain-on-exit\",\n        \"failed\",",
-    "adapters": ["store-tmux"],
-    "why": "The pane of a job that succeeds closes at once, so its output can't be looked at."
   },
   {
     "id": "reconciliation-keeps-lost-candidate-status",

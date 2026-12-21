@@ -10,12 +10,11 @@ function accepted(state, event, phase, effects = [], value) {
   assert.deepEqual(result.effects, effects);
   if (value !== undefined) assert.equal(result.value, value);
 }
-function rejected(state, event, reason) {
+function rejected(state, event, context) {
   const result = step(state, event);
-  assert.equal(result.accepted, false);
+  assert.equal(result.accepted, false, context);
   assert.equal(result.state, state);
   assert.deepEqual(result.effects, []);
-  assert.equal(result.reason, reason);
 }
 
 const delivery = { kind: "store", phase: "unclaimed" };

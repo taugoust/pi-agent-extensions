@@ -147,6 +147,23 @@ test("cancel, explicit verify and idle-reap reservation are distinct operations"
   });
   assert.throws(() => parseTuiWorkerRequest({ ...identity, operation: "cancel", idleOnly: false }));
   assert.equal(parseTuiWorkerRequest({ ...identity, operation: "verify" }).operation, "verify");
+  const amendment = {
+    ...identity,
+    operation: "amend_acceptance" as const,
+    expectedRevision: 1,
+    revision: 2,
+    criteria: ["criterion one"],
+    reason: "The parent narrowed the scope",
+  };
+  assert.deepEqual(parseTuiWorkerRequest(amendment), amendment);
+  for (const invalid of [
+    { ...amendment, revision: 3 },
+    { ...amendment, criteria: [] },
+    { ...amendment, criteria: [" "] },
+    { ...amendment, reason: " " },
+    { ...amendment, criteria: ["same", "same"] },
+  ])
+    assert.throws(() => parseTuiWorkerRequest(invalid));
   assert.equal(
     parseTuiWorkerRequest({ ...identity, operation: "prepare_reap" }).operation,
     "prepare_reap",
@@ -158,7 +175,12 @@ test("cancel, explicit verify and idle-reap reservation are distinct operations"
       force: true,
       reason: "retain failed worker",
     }),
-    { ...identity, operation: "prepare_reap", force: true, reason: "retain failed worker" },
+    {
+      ...identity,
+      operation: "prepare_reap",
+      force: true,
+      reason: "retain failed worker",
+    },
   );
   assert.deepEqual(
     parseTuiWorkerRequest({ ...identity, operation: "prepare_reap", force: false }),

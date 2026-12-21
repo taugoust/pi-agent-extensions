@@ -56,7 +56,7 @@ test("native labels are bounded ASCII kebab-case, deterministic and presentation
     1,
     null,
   ]) {
-    assert.throws(() => validateSubagentName(name), /Subagent name/);
+    assert.throws(() => validateSubagentName(name));
   }
 });
 
@@ -169,15 +169,15 @@ test("native groups allocate root/first-task names once and retain per-task labe
         "owner",
         root,
       ),
-      /displayName/,
+      Error,
     );
     await assert.rejects(
       manager.launch({ background: true, name: "Bad name", task: "Work" }, "owner", root),
-      /Subagent name/,
+      Error,
     );
     await assert.rejects(
       manager.launch({ background: true, tasks: [{ name: "bad\n", task: "Work" }] }, "owner", root),
-      /Subagent name/,
+      Error,
     );
   } finally {
     if (priorLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;

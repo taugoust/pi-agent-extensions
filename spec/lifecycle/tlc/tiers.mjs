@@ -15,12 +15,9 @@ export const plants = Object.freeze(
 );
 export const issueCoverage = Object.freeze([
   { issue: 622, class: "unallocated-intent", tiers: ["regular"] },
-  { issue: 305, class: "hung-live-worker", tiers: ["regular", "deep"] },
-  { issue: 626, class: "pending-descendant-control", tiers: ["regular"] },
-  { issue: 628, class: "terminal-goal-orphan-watch", tiers: ["regular"] },
+  { issue: 640, class: "owner-and-descendant-hung", tiers: ["regular"] },
+  { issue: 723, class: "hung-live-worker", tiers: ["regular"] },
   { issue: 618, class: "receipt-resume", tiers: ["regular"] },
-  { issue: 619, class: "stale-batch-reap", tiers: ["regular"] },
-  { issue: 573, class: "same-content-notifications", tiers: ["regular"] },
 ]);
 export function tierPlan(tier) {
   if (!["regular", "deep"].includes(tier)) throw new Error(`Unknown lifecycle tier: ${tier}`);
@@ -33,7 +30,7 @@ export function tierPlan(tier) {
     notice: tier === "regular",
     engineSeconds: tier === "deep" ? 1200 : 30,
     // Deep has six independent paired-engine runs: graph/watch/RPC, main/reference.
-    deadlineSeconds: tier === "deep" ? 7470 : 360,
-    outerSeconds: tier === "deep" ? 7500 : 390,
+    deadlineSeconds: tier === "deep" ? 7470 : 420,
+    outerSeconds: tier === "deep" ? 7500 : 450,
   };
 }

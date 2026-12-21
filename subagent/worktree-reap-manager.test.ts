@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, unlink, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
-import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { atomicPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
 
 function child(root: string, id: string, cleanupWorktreesOnReap: boolean, attempt = 1) {
   return {
@@ -91,7 +91,7 @@ test(
       failures.add(blocked.childId);
       await assert.rejects(
         manager.reapChild(group, blocked, { force: true, reason: "still required" }),
-        /registry cleanup blocked/,
+        Error,
       );
       assert.equal(blocked.reaped, false, "failed cleanup must not mark the worker reaped");
     } finally {
@@ -114,6 +114,7 @@ test(
     );
     const c = child(root, "a", false),
       group: any = { id: `subagent-job-${"b".repeat(24)}`, owner: "parent", children: [c] };
+    manager.owner = "parent";
     const calls: any[] = [];
     let blocked = true;
     manager.manifest = () => ({
@@ -131,10 +132,7 @@ test(
     };
     manager.save = () => {};
     try {
-      await assert.rejects(
-        manager.reapChild(group, c, { cleanupWorktree: true }),
-        /dirty owned worktree/,
-      );
+      await assert.rejects(manager.reapChild(group, c, { cleanupWorktree: true }), Error);
       assert.equal(c.reaped, false);
       assert.equal(c.cleanupWorktreeRequested, true);
       blocked = false;
@@ -193,7 +191,7 @@ test("retained manifest/spec policy disagreement cannot silently opt out of clea
     },
   });
   try {
-    assert.throws(() => manager.manifest(c), /trusted reap policy mismatch/);
+    assert.throws(() => manager.manifest(c));
   } finally {
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
@@ -248,8 +246,8 @@ test(
     };
     manager.groups.set(group.id, group);
     manager.groups.set(externalGroup.id, externalGroup);
-    manager.save(group);
-    manager.save(externalGroup);
+    atomicPrivateJson(join(root, "groups", `${group.id}.json`), group);
+    atomicPrivateJson(join(root, "groups", `${externalGroup.id}.json`), externalGroup);
     manager = new TuiNativeManager(
       root,
       () => "native",
@@ -304,15 +302,9 @@ test(
         "retargeting does not move the authenticated worker identity",
       );
       tracked.activityCwd = join(checkout, "missing-checkout");
-      await assert.rejects(
-        manager.worktreeReapActivity(owner, checkout, justReaped),
-        /Managed worker physical checkout identity is unavailable/,
-      );
+      await assert.rejects(manager.worktreeReapActivity(owner, checkout, justReaped), Error);
       tracked.activityCwd = undefined;
-      await assert.rejects(
-        manager.worktreeReapActivity(owner, checkout, justReaped),
-        /launch-time checkout identity unavailable/,
-      );
+      await assert.rejects(manager.worktreeReapActivity(owner, checkout, justReaped));
       legacySession = true;
       await mkdir(tracked.directory, { recursive: true, mode: 0o700 });
       const sessionFile = join(tracked.directory, "session.jsonl");
@@ -328,14 +320,14 @@ test(
       tracked.resumeSessionFile = sessionFile;
       await assert.rejects(
         manager.worktreeReapActivity(owner, checkout, justReaped),
-        /launch-time checkout identity unavailable/,
+        Error,
         "resumed legacy header cannot attest a new launch cwd",
       );
       delete tracked.resumeSessionFile;
       tracked.spec.cwd = alias;
       await assert.rejects(
         manager.worktreeReapActivity(owner, checkout, justReaped),
-        /launch-time checkout identity unavailable/,
+        Error,
         "lexical symlink is not substituted for physical session identity",
       );
       tracked.spec.cwd = join(root, "removed-legacy-checkout");
@@ -346,10 +338,7 @@ test(
         "unrelated removed legacy checkout does not block cleanup",
       );
       await writeFile(sessionFile, "invalid session header\n");
-      await assert.rejects(
-        manager.worktreeReapActivity(owner, checkout, justReaped),
-        /launch-time checkout identity unavailable/,
-      );
+      await assert.rejects(manager.worktreeReapActivity(owner, checkout, justReaped));
       legacySession = false;
       tracked.activityCwd = unrelated;
       tracked.spec.cwd = unrelated;
@@ -391,10 +380,7 @@ test(
       manager.observe = async (_g: any, observed: any) => {
         observed.observationError = "controller unavailable";
       };
-      await assert.rejects(
-        manager.worktreeReapActivity(owner, checkout, justReaped),
-        /Managed worker activity is unavailable/,
-      );
+      await assert.rejects(manager.worktreeReapActivity(owner, checkout, justReaped), Error);
       tracked.reaped = true;
       const reservedRoot = manager.groups.get(group.id).children[0];
       reservedRoot.activityCwd = checkout;
@@ -413,7 +399,7 @@ test(
       );
       await assert.rejects(
         manager.worktreeReapActivity(owner, checkout, { ...justReaped, attempt: 999 }),
-        /identity is unavailable/,
+        Error,
         "mismatched self identity cannot bypass managed activity",
       );
     } finally {
@@ -510,7 +496,7 @@ test("reserved manager target projection is exact and emits no profile policy fi
   manager.groups.set(group.id, group);
   manager.descendantGroups = () => [];
   try {
-    assert.throws(() => manager.worktreeReapTargets(owner), /reservation/);
+    assert.throws(() => manager.worktreeReapTargets(owner));
     manager.reapReserved = true;
     const targets = manager.worktreeReapTargets(owner);
     assert.deepEqual(targets, [

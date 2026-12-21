@@ -1,4 +1,9 @@
 import { readExtensionDefaults } from "./extension-defaults.js";
+import { setStatusIfChanged } from "./status-line.ts";
+import {
+  MAX_QUIET_STATE_BATCH_BYTES,
+  MAX_QUIET_STATE_UPDATE_BYTES,
+} from "./notification-limits.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import { admitHarnessWake } from "./idle-admission.js";
@@ -9,6 +14,7 @@ import {
   type Item,
   type HistoryEntry,
   type MachineState,
+  activityInvalidatesOpenCompletion,
   completionIdentity,
   hasSequence,
 } from "./quiet-state-machine.js";
@@ -41,6 +47,8 @@ export type QuietUpdate = {
   requires_guidance?: boolean;
   /** Producer-authored meaningful progress notice; wakes without entering guidance. */
   wake_parent?: boolean;
+  stall?: import("../background-job/progress.ts").JobStall;
+  stalled_jobs?: import("../background-job/progress.ts").JobProgress[];
   /** Authenticated broker identity; supplied only by the owning launch adapter. */
   guidance?: {
     ownerSessionId: string;
@@ -124,6 +132,8 @@ type Hub = {
   brokerPending?: number;
   lastGuidanceChild?: string;
   ackTimer?: ReturnType<typeof setTimeout>;
+  /** Automatic resends of uncertain wakes, per receipt key (#660). */
+  redeliveries?: Map<string, number>;
   guidanceSource?: (ctx: any) => QuietUpdate[] | undefined;
   diagnostic?: Diagnostic;
   retryAt?: number;
@@ -169,14 +179,16 @@ export const QUIET_STATE_RECEIPT_CUSTOM_TYPE = "harness-state-receipt";
 
 // Size limits.
 const MAX_PENDING = 512;
-const MAX_UPDATE_BYTES = 3000;
-const MAX_BATCH_BYTES = 6000;
+const MAX_UPDATE_BYTES = MAX_QUIET_STATE_UPDATE_BYTES;
+const MAX_BATCH_BYTES = MAX_QUIET_STATE_BATCH_BYTES;
 const MAX_BATCH_ITEMS = 16;
 
 // Timing.
 const MIN_GUIDANCE_INTERVAL_MS = 30_000;
 const MAX_RETRY_MS = 300_000;
 const ACK_TIMEOUT_MS = 10_000;
+/** How often an uncertain wake is resent before the operator is asked to step in. */
+const MAX_AUTO_REDELIVERIES = 3;
 
 /** Receipt states that mean an update needs no further delivery. */
 
@@ -505,6 +517,19 @@ function appendReceipt(hub: Hub, item: Item, state: QuietStateReceiptState): boo
   transition(hub, { type: "receipt-observed", receipt });
   return true;
 }
+/** Remember a receipt in memory without writing it to the session. */
+function observeReceipt(hub: Hub, item: Item, state: QuietStateReceiptState): true {
+  const receipt: QuietStateReceipt = {
+    v: 1,
+    key: item.key,
+    revision: item.revision,
+    state,
+    at: Date.now(),
+    update: clone(item.data),
+  };
+  transition(hub, { type: "receipt-observed", receipt });
+  return true;
+}
 /** Record delivery. If the receipt write fails, still remember it in memory: the
  * persisted message itself prevents a replay after restart. */
 function markDelivered(hub: Hub, item: Item, key = item.key): void {
@@ -596,13 +621,16 @@ function restore(hub: Hub, ctx: any, restarting = false) {
   const entries = sessionEntries(ctx);
   resetForRestore(hub, restarting ? "restart" : "reload");
   const history: HistoryEntry[] = [];
+  const persisted = new Map<string, QuietStateReceiptState>();
   for (const entry of entries) {
     if (isCustomEntry(entry, DIAGNOSTIC_CUSTOM)) restoreDiagnostic(hub, entry.data);
     if (isCustomEntry(entry, CONTROL_CUSTOM) && entry.data?.v === 1)
       restoreControl(hub, entry.data);
     const receipt = receiptFrom(entry);
-    if (receipt) history.push({ type: "receipt", receipt });
-    else
+    if (receipt) {
+      history.push({ type: "receipt", receipt });
+      persisted.set(receipt.key, receipt.state);
+    } else
       history.push({
         type: "message",
         at: entryTimestamp(entry),
@@ -610,6 +638,11 @@ function restore(hub: Hub, ctx: any, restarting = false) {
       });
   }
   transition(hub, { type: "restore-history", entries: history });
+  // A logged message proves a dispatched update arrived. Save that, so readers of the
+  // session (such as subagent auto-reap) see the delivery and not a stuck dispatch (#751).
+  for (const receipt of hub.receipts.values())
+    if (receipt.state === "delivered" && persisted.get(receipt.key) === "dispatching")
+      appendReceipt(hub, toItem(receipt.update, receipt.at), "delivered");
   for (const receipt of hub.receipts.values()) {
     const restored = transition(hub, {
       type: "restore-open",
@@ -635,7 +668,9 @@ function restore(hub: Hub, ctx: any, restarting = false) {
   reportUncertainDispatch(
     hub,
     "Uncertain guidance dispatch retained across restore. Inspect actual message history",
-    uncertainDispatchKeys(hub, false),
+    // Pi keeps its own queue across a reload, so a wake sent moments ago may still land.
+    // Only resend once the acknowledgement window has passed.
+    redeliverUncertain(hub, true),
   );
 }
 function resetForRestore(hub: Hub, reason: "reload" | "restart" | "branch-move"): void {
@@ -708,11 +743,15 @@ function notifyFailure(hub: Hub, diagnostic: Diagnostic, retry: boolean): void {
       "duplicate).";
   try {
     hub.ctx.ui.notify(
-      `Harness delivery: ${diagnostic.cause}. ${hub.pending.size} pending. Inspect ` +
+      `${deliveryLabel(retry)}: ${diagnostic.cause}. ${hub.pending.size} pending. Inspect ` +
         `/harness-state status. ${recovery} `,
-      "warning",
+      retry ? "warning" : "error",
     );
   } catch {}
+}
+/** One wording for the notice and the status bar (#663). */
+function deliveryLabel(retrying: boolean): string {
+  return retrying ? "Harness delivery retrying" : "Harness delivery error";
 }
 function clearFailure(hub: Hub): void {
   transition(hub, { type: "policy-clear-failure" });
@@ -733,6 +772,35 @@ function uncertainDispatchKeys(hub: Hub, expiredOnly: boolean): string[] {
     maxBatchItems: MAX_BATCH_ITEMS,
   }).decision as string[];
 }
+/**
+ * Resend wakes whose dispatch is uncertain, once the parent is idle. A duplicate wake costs
+ * one guidance list call. A lost one leaves a worker blocked for hours (#660). Returns the
+ * keys that are still uncertain: the parent is busy, or the resend limit is used up.
+ */
+function redeliverUncertain(hub: Hub, expiredOnly: boolean): string[] {
+  const keys = uncertainDispatchKeys(hub, expiredOnly);
+  if (!keys.length) return keys;
+  let idle = false;
+  try {
+    idle = !!hub.ctx?.isIdle?.();
+  } catch {}
+  if (!idle) return [];
+  hub.redeliveries ??= new Map();
+  const left: string[] = [];
+  for (const key of keys) {
+    const item = hub.pending.get(key);
+    const tries = hub.redeliveries.get(key) ?? 0;
+    if (!item || tries >= MAX_AUTO_REDELIVERIES || !appendReceipt(hub, item, "queued")) {
+      left.push(key);
+      continue;
+    }
+    hub.redeliveries.set(key, tries + 1);
+  }
+  if (left.length < keys.length) queueMicrotask(() => schedule(hub, 0));
+  if (!left.length && hub.diagnostic?.cause.startsWith("Uncertain guidance dispatch"))
+    clearFailure(hub);
+  return left;
+}
 /** Report uncertain dispatches once; repeat only when the set of keys changes. */
 function reportUncertainDispatch(hub: Hub, cause: string, keys: string[]): void {
   const result = transition(hub, { type: "policy-report-uncertain-dispatch", cause, keys });
@@ -744,7 +812,17 @@ function statusBarText(hub: Hub): string | undefined {
   const guidance = transition(hub, { type: "hub-state" }).pendingGuidance!;
   if (disabled(hub)) return "quiet off";
   if (hub.guidanceDisabled) return "quiet guidance paused";
-  if (hub.diagnostic) return `quiet delivery error (${guidance} pending): ${hub.diagnostic.cause}`;
+  if (hub.diagnostic) {
+    const retrying = (hub.retryAt ?? 0) > Date.now();
+    const text = `${deliveryLabel(retrying)} (${guidance} pending): ${hub.diagnostic.cause}`;
+    try {
+      return hub.ctx?.ui?.theme?.fg
+        ? hub.ctx.ui.theme.fg(retrying ? "warning" : "error", text)
+        : text;
+    } catch {
+      return text;
+    }
+  }
   if (guidance) return `quiet guidance ${guidance}`;
   return undefined;
 }
@@ -753,7 +831,7 @@ function refreshStatus(hub: Hub) {
   if (!ctx?.hasUI) return;
   const text = statusBarText(hub);
   try {
-    ctx.ui.setStatus("quiet-state", text);
+    setStatusIfChanged(ctx.ui, "quiet-state", text);
   } catch {}
 }
 
@@ -848,7 +926,7 @@ function acknowledge(hub: Hub): void {
     reportUncertainDispatch(
       hub,
       "Uncertain guidance dispatch: no persisted message acknowledgement",
-      planned.uncertainKeys,
+      redeliverUncertain(hub, true),
     );
 }
 /** After the backoff, retry writing 'queued' receipts that failed earlier. */
@@ -1226,11 +1304,14 @@ function startAckTimer(hub: Hub, items: Item[], delayMs: number): void {
     hub.ackTimer = undefined;
     acknowledge(hub);
     const expired = transition(hub, { type: "ack-timer-expired", items: timer.items });
-    if (expired.uncertainKeys?.length)
+    // A busy parent persists the wake at its next turn boundary, and agent_settled checks
+    // again then. An idle parent that still has no acknowledgement gets the wake resent.
+    const left = expired.uncertainKeys?.length ? redeliverUncertain(hub, true) : [];
+    if (left.length)
       reportFailure(
         hub,
         "Uncertain guidance dispatch: no persisted message acknowledgement",
-        expired.uncertainKeys,
+        left,
         false,
       );
     schedule(hub, delayMs);
@@ -1726,7 +1807,8 @@ function recordControlResolution(hub: Hub, data: QuietUpdate, delayMs: number): 
   return persisted;
 }
 /** Activity invalidation must persist even while delivery is disabled, and
- * never move backwards when an older async observation arrives late. */
+ * never move backwards when an older async observation arrives late. Routine
+ * activity stays in memory. It is written only when it makes an open completion stale. */
 function recordWorkerActivity(hub: Hub, data: QuietUpdate, delayMs: number): boolean {
   let item = toItem({
     ...data,
@@ -1737,7 +1819,9 @@ function recordWorkerActivity(hub: Hub, data: QuietUpdate, delayMs: number): boo
   const planned = transition(hub, { type: "activity", item });
   if (planned.decision === "recorded") return true;
   item = planned.effects[0].item;
-  const persisted = appendReceipt(hub, item, "recorded");
+  const persisted = activityInvalidatesOpenCompletion(machineState(hub), item)
+    ? appendReceipt(hub, item, "recorded")
+    : observeReceipt(hub, item, "recorded");
   transition(hub, { type: "activity-written", item, success: persisted });
   revokeConsumedWake(hub);
   schedule(hub, delayMs);
@@ -2005,8 +2089,19 @@ function notificationId(childId: string, toolCallId: string): string {
     .slice(0, 24);
 }
 /** Persist a new notification and its receipt; guidance requests are also queued. */
-function retainNotification(hub: Hub, data: QuietUpdate, childId: string, entries: any[]): void {
+function retainNotification(
+  hub: Hub,
+  data: QuietUpdate,
+  childId: string,
+  entries: any[],
+  onRecorded?: (id: string, message: string) => void,
+): void {
   hub.pi!.appendEntry(NOTIFICATION_CUSTOM, { at: Date.now(), update: data });
+  try {
+    onRecorded?.(data.id, data.message!);
+  } catch (error) {
+    console.error("Notification observer failed", error);
+  }
   const item = toItem(data);
   const state = transition(hub, { type: "notification-receipt", data }).receiptState!;
   const success = appendReceipt(hub, item, state);
@@ -2020,10 +2115,11 @@ export function notifyParent(
   childId: string,
   toolCallId: string,
   params: any,
+  onRecorded?: (id: string, message: string) => void,
 ) {
   if (!validNotificationParams(params))
     throw new Error(
-      "Invalid parent notification: concise message (1000 characters/2000 bytes) and optional " +
+      "Invalid parent notification: concise message (8 KiB) and optional " +
         "requires_guidance boolean only",
     );
   if (
@@ -2078,7 +2174,7 @@ export function notifyParent(
     throw new Error("Parent notification queue is full. Retain the finding and retry later");
   if (planned.rejected === "rate-limit")
     throw new Error("Notification rate limit. At most five per minute per child. Batch findings");
-  if (planned.retain) retainNotification(hub, data, childId, entries);
+  if (planned.retain) retainNotification(hub, data, childId, entries, onRecorded);
   schedule(hub, 1000);
   return {
     content: [{ type: "text", text: "Queued for the parent. No reply yet." }],

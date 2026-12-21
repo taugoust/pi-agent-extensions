@@ -352,7 +352,8 @@ export function createDelegatedGoalExecutor(options: {
         (handle.backend !== undefined && handle.backend !== backend) ||
         (backend === "pi-auto" &&
           (handle.backend !== "pi-auto" || !handle.piAutoWorkerBin || !handle.repos?.length)) ||
-        JSON.stringify(handle.repos ?? []) !== JSON.stringify(entry.repos ?? []) ||
+        ((backend === "pi-auto" || handle.repos !== undefined) &&
+          JSON.stringify(handle.repos ?? []) !== JSON.stringify(entry.repos ?? [])) ||
         handle.model.length > 512 ||
         id.sessionId !== options.sessionId ||
         (!handle.managed && id.runtimeId !== options.runtimeId) ||
@@ -518,7 +519,7 @@ export function createDelegatedGoalExecutor(options: {
         ? "An exact child launch is retained for cleanup/reconciliation; do not retry Start"
         : undefined) ??
       (options.executionAvailable?.(entry) === false
-        ? options.executionUnavailableReason?.(entry) ?? "Dedicated goal execution is unavailable"
+        ? (options.executionUnavailableReason?.(entry) ?? "Dedicated goal execution is unavailable")
         : undefined) ??
       options.executionUnavailableReason?.(entry) ??
       null,
@@ -778,9 +779,10 @@ export function createDelegatedGoalExecutor(options: {
           throw new Error(unavailable ?? "Dedicated goal execution is unavailable");
         if (unavailable) throw new Error(unavailable);
         const previous = action === "goals.resume" ? structuredClone(entry.child!) : undefined;
-        const backend = action === "goals.resume"
-          ? (previous!.backend ?? "native")
-          : (options.selectBackend?.() ?? "native");
+        const backend =
+          action === "goals.resume"
+            ? (previous!.backend ?? "native")
+            : (options.selectBackend?.() ?? "native");
         await runPreflight(preflightEntry, action, backend, previous);
       }),
     pause: (entry: Readonly<DelegatedGoalEntry>) =>

@@ -147,6 +147,10 @@ module state {
     owner: Owner,
     // Lines of output written so far.
     log: int,
+    // Two bounded quiet observations stand for the wall-clock stall interval.
+    quiet: int,
+    progressKnown: bool,
+    stallNotified: bool,
     // The completion reached the owner. Durable, so a reload or another branch can't repeat it.
     notified: bool,
   }
@@ -183,7 +187,8 @@ module state {
     notified: 0, sealed: false, owner: Root,
   }
 
-  pure val emptyJob: Job = { phase: NoJob, owner: Root, log: 0, notified: false }
+  pure val emptyJob: Job = { phase: NoJob, owner: Root, log: 0, notified: false,
+    quiet: 0, progressKnown: true, stallNotified: false }
 
   pure val initialState: S = {
     up: true,

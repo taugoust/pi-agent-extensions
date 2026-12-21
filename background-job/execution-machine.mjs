@@ -218,6 +218,10 @@ export function step(state, event) {
       );
     case "process":
       if (!state.metadata?.observed) return reject("not an adopted process");
+      if (event.alive === undefined) {
+        next.status = "unavailable";
+        return accept("return");
+      }
       if (event.alive) {
         next.status = "running";
         return accept("return");
@@ -239,6 +243,12 @@ export function step(state, event) {
       return accept("return");
     case "runner":
       if (!state.launch) return reject("missing launch");
+      if (event.exists === undefined) {
+        next.status = "unavailable";
+        next.observationError = "Execution observation is unavailable";
+        next.runnerUnavailable = true;
+        return accept("late-result");
+      }
       if (event.exists && !event.dead) {
         next.status = "running";
         return accept("return");
@@ -249,8 +259,11 @@ export function step(state, event) {
       if (event.result) {
         next.result = event.result;
         next.status = event.result.status;
+        delete next.observationError;
         return accept("return");
       }
+      // A publication can race any runner query. Unknown still never proves process death.
+      if (state.runnerUnavailable) return accept("return");
       return accept("command-process");
     case "command-process":
       if (event.alive) {

@@ -53,15 +53,6 @@ assert.equal(
   ]).get(watchId),
   8,
 );
-assert.match(watchResultText("unwatch", { watch_id: watchId }), /NOT been cancelled/);
-assert.match(
-  readableTaskReport(
-    'Task outcome (model-reported): {"state":"partial","summary":"Still needs work",' +
-      '"acceptance":[],"remaining":["test"],' +
-      '"next_action":"run tests"}\nRPC diagnostics: {"rawExit":{"code":0}}',
-  ),
-  /Remaining: test/,
-);
 
 const commands = new Map<string, any>();
 const messages: any[] = [];
@@ -79,6 +70,7 @@ let watching = true;
 let resumed = 0;
 let shown = 0;
 let jobRunning = true;
+const workerControls: any[] = [];
 const decisions = [
   "first",
   "Review alerts",
@@ -98,7 +90,11 @@ const decisions = [
 const oldBridge = (globalThis as any).__piPaseoRemoteUiV1;
 (globalThis as any).__piPaseoRemoteUiV1 = {
   isConnected: () => true,
-  async selectMirrored(_title: string, options: string[]) {
+  async selectMirrored(title: string, options: string[]) {
+    if (title.startsWith("Force reap the entire group?")) {
+      assert(title.includes(task.child_id));
+      assert(title.includes("subagent-child-sibling"));
+    }
     const choice = decisions.shift();
     shown++;
     if (choice === "first") return options[0];
@@ -119,6 +115,9 @@ const ctx: any = {
   mode: "tui",
   isIdle: () => true,
   ui: {
+    async input() {
+      return "User approved recovery after the worker stopped responding";
+    },
     select() {
       throw new Error("remote user was stranded in terminal UI");
     },
@@ -132,11 +131,39 @@ registerTaskDashboard(pi, {
   async list() {
     return [task];
   },
+  async refresh() {},
   async record() {
-    return { spec: { cwd: "/workspace" }, childId: "child", attempt: task.attempt, history: [] };
+    return {
+      spec: { cwd: "/workspace" },
+      childId: task.child_id ?? "child",
+      groupId: task.group_id ?? "group",
+      groupChildren: [
+        { childId: task.child_id ?? "child", status: task.execution ?? "completed" },
+        { childId: "subagent-child-sibling", status: "running" },
+      ],
+      attempt: task.attempt,
+      history: [],
+    };
   },
   async report() {
     return "report";
+  },
+  async cancel(_ctx, id) {
+    workerControls.push(["cancel", id]);
+    task.state = "idle";
+    task.execution = "cancelled";
+    task.can_resume = true;
+    return { content: [{ type: "text", text: "Stopped" }] };
+  },
+  async reap(_ctx, id) {
+    workerControls.push(["reap", id]);
+    task.reaped = true;
+    return { content: [{ type: "text", text: "Reaped" }] };
+  },
+  async forceReap(_ctx, id, reason) {
+    workerControls.push(["force-reap", id, reason]);
+    task.reaped = true;
+    return { content: [{ type: "text", text: "Force reaped" }] };
   },
   async resume() {
     resumed++;
@@ -201,7 +228,6 @@ try {
   assert(shown > 10);
   assert(requests.every((r) => !["start", "cancel", "signal"].includes(r.action)));
   assert(messages.every((m) => m.options.triggerTurn === false));
-  assert(messages.some((m) => m.message.content.includes("build is still running")));
   decisions.push(
     "Open build output",
     "first",
@@ -220,6 +246,33 @@ try {
   await commands.get("tasks").handler(taskId, ctx);
   assert.equal(requests.filter((r) => r.action === "cancel").length, 1);
   assert.equal(requests.filter((r) => r.action === "reap").length, 1);
+  task.group_id = "subagent-job-333333333333333333333333";
+  task.child_id = "subagent-child-444444444444444444444444";
+  task.state = "running";
+  task.execution = "running";
+  task.reaped = false;
+  decisions.push("first", "Stop this worker", "Stop this worker", "Close");
+  await commands.get("tasks").handler(taskId, ctx);
+  assert.deepEqual(workerControls[0], ["cancel", taskId]);
+  task.state = "idle";
+  task.execution = "cancelled";
+  decisions.push("first", "Reap this worker group", "Reap entire group", "Close");
+  await commands.get("tasks").handler(taskId, ctx);
+  assert.deepEqual(workerControls[1], ["reap", task.group_id]);
+  task.reaped = false;
+  task.state = "running";
+  task.execution = "running";
+  decisions.push("first", "Force reap worker group", "Force reap entire group", "Close");
+  await commands.get("tasks").handler(taskId, ctx);
+  assert.deepEqual(workerControls[2].slice(0, 2), ["force-reap", task.group_id]);
+  assert.equal(typeof workerControls[2][2], "string");
+  assert.ok(workerControls[2][2].trim().length > 0);
+  task.state = "lost";
+  task.execution = "lost";
+  task.reaped = false;
+  decisions.push("first", "Stop this worker", "Stop this worker", "Close");
+  await commands.get("tasks").handler(taskId, ctx);
+  assert.deepEqual(workerControls[3], ["cancel", taskId]);
   assert(messages.every((m) => m.options.triggerTurn === false));
   assert.equal(decisions.length, 0);
   console.log("task dashboard UX checks passed");

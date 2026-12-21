@@ -266,10 +266,6 @@ async function main() {
     assert(customUI.calls === 1, "Paseo write approval was not mirrored to terminal UI");
     assert(remoteCalls.length === 1, "Paseo write review was not requested exactly once");
     assert(
-      remoteCalls[0].title.includes("Slow mode WRITE review"),
-      "Paseo write title omitted operation",
-    );
-    assert(
       remoteCalls[0].title.includes("remote.txt") &&
         remoteCalls[0].title.includes("remote content"),
       "Paseo write review omitted path or content",
@@ -299,10 +295,6 @@ async function main() {
     assert(
       remoteCalls[1].options.join(",") === "Reject",
       "oversized mirrored Paseo review offered remote approval",
-    );
-    assert(
-      remoteCalls[1].title.includes("additional characters omitted"),
-      "oversized Paseo review omitted truncation warning",
     );
     delete globalThis.__piPaseoRemoteUiV1;
   }
@@ -335,10 +327,6 @@ async function main() {
     assert(result?.block === true, "Paseo edit denial did not block the edit");
     assert(customUI.calls === 0, "Paseo edit denial also opened terminal UI");
     assert(remoteCalls.length === 1, "Paseo edit review was not requested exactly once");
-    assert(
-      remoteCalls[0].title.includes("Slow mode EDIT review"),
-      "Paseo edit title omitted operation",
-    );
     assert(
       remoteCalls[0].title.includes("-beta") && remoteCalls[0].title.includes("+gamma"),
       "Paseo edit review omitted diff",

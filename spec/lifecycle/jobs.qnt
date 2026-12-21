@@ -18,21 +18,49 @@ module jobs {
   pure def canJobStart(s: S, j: str, o: Owner): bool = job(s, j).phase == NoJob and canAct(s, o)
 
   pure def doJobStart(s: S, j: str, o: Owner): S =
-    setJob(s, j, { phase: JobRunning, owner: o, log: 0, notified: false })
+    setJob(s, j, emptyJob.with("phase", JobRunning).with("owner", o))
 
   pure def canJobOutput(s: S, j: str): bool =
     job(s, j).phase == JobRunning and job(s, j).log < MAX_LOG
 
-  pure def doJobOutput(s: S, j: str): S = setJob(s, j, job(s, j).with("log", job(s, j).log + 1))
+  pure def progress(x: Job): Job = x.with("quiet", 0).with("progressKnown", true)
+    .with("stallNotified", false)
+
+  pure def doJobOutput(s: S, j: str): S =
+    setJob(s, j, progress(job(s, j)).with("log", job(s, j).log + 1))
+
+  pure def jobStalled(s: S, j: str): bool = and {
+    job(s, j).phase == JobRunning, job(s, j).progressKnown, job(s, j).quiet == 2,
+  }
+  pure def canJobQuiet(s: S, j: str): bool = and {
+    job(s, j).phase == JobRunning, reachable(s, job(s, j).owner),
+    job(s, j).quiet < 2 or not(job(s, j).progressKnown),
+  }
+  pure def doJobQuiet(s: S, j: str): S = setJob(s, j, job(s, j)
+    .with("quiet", if (job(s, j).progressKnown) job(s, j).quiet + 1 else 0)
+    .with("progressKnown", true))
+  pure def canJobCpu(s: S, j: str): bool =
+    job(s, j).phase == JobRunning and reachable(s, job(s, j).owner)
+  pure def doJobCpu(s: S, j: str): S = setJob(s, j, progress(job(s, j)))
+  pure def canJobUnknown(s: S, j: str): bool = canJobCpu(s, j)
+  pure def doJobUnknown(s: S, j: str): S = setJob(s, j,
+    job(s, j).with("quiet", 0).with("progressKnown", false))
+  pure def canJobStallNotify(s: S, j: str): bool = and {
+    jobStalled(s, j), not(job(s, j).stallNotified), reachable(s, job(s, j).owner),
+  }
+  pure def doJobStallNotify(s: S, j: str): S =
+    setJob(s, j, job(s, j).with("stallNotified", true))
 
   pure def canJobFinish(s: S, j: str): bool = job(s, j).phase == JobRunning
 
-  pure def doJobFinish(s: S, j: str): S = setJob(s, j, job(s, j).with("phase", JobFinished))
+  pure def doJobFinish(s: S, j: str): S =
+    setJob(s, j, progress(job(s, j)).with("phase", JobFinished))
 
   pure def canJobCancel(s: S, j: str): bool =
     job(s, j).phase == JobRunning and canAct(s, job(s, j).owner)
 
-  pure def doJobCancel(s: S, j: str): S = setJob(s, j, job(s, j).with("phase", JobCancelled))
+  pure def doJobCancel(s: S, j: str): S =
+    setJob(s, j, progress(job(s, j)).with("phase", JobCancelled))
 
   // The completion reaches the owner exactly once. The flag lives with the job, not with one
   // session branch, so a reload or a branch switch can't repeat it.

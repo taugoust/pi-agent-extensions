@@ -3,7 +3,8 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { assertLocalFilesystemSync, secureDatabasePermissionsSync } from "./storage.ts";
 
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
+export const PENDING_EXPIRY_DAYS = 14;
 
 function assertSupportedSchema(db: DatabaseSync): void {
   const row = db.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -48,7 +49,12 @@ export type LessonEntry = {
   status: ReviewStatus;
   project: string | null;
   created_at: string;
+  updated_at: string;
 };
+
+export type TriageProposal =
+  | { action: "reject"; item: string }
+  | { action: "merge"; source: string; target: string; mergedText: string };
 
 export type MemoryEvent = {
   id: number;
@@ -109,7 +115,12 @@ export class MemoryStore {
         status TEXT NOT NULL DEFAULT 'pending',
         is_deleted INTEGER NOT NULL DEFAULT 0,
         project TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'
+      );
+      CREATE TABLE IF NOT EXISTS memory_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -128,6 +139,16 @@ export class MemoryStore {
       this.addColumn("lessons", "status", "TEXT NOT NULL DEFAULT 'pending'");
       this.addColumn("lessons", "is_deleted", "INTEGER NOT NULL DEFAULT 0");
       this.addColumn("lessons", "project", "TEXT");
+      this.addColumn("lessons", "updated_at", "TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'");
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO memory_meta (key, value)
+           VALUES ('triage_rollout_at', datetime('now'))`,
+        )
+        .run();
+      this.db.exec(
+        "UPDATE lessons SET updated_at = created_at WHERE updated_at = '1970-01-01 00:00:00'",
+      );
       this.db.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION}`);
       this.db.exec("COMMIT");
     } catch (error) {
@@ -335,8 +356,8 @@ export class MemoryStore {
       const id = crypto.randomUUID();
       this.db
         .prepare(`
-        INSERT INTO lessons (id, rule, category, source, negative, status, project)
-        VALUES (?, ?, ?, ?, ?, 'pending', ?)
+        INSERT INTO lessons (id, rule, category, source, negative, status, project, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'pending', ?, datetime('now'))
       `)
         .run(
           id,
@@ -373,16 +394,7 @@ export class MemoryStore {
         project ?? null,
         limit,
       ) as Array<Record<string, unknown>>;
-    return rows.map((row) => ({
-      id: String(row.id),
-      rule: String(row.rule),
-      category: String(row.category),
-      source: String(row.source),
-      negative: Boolean(row.negative),
-      status: row.status as ReviewStatus,
-      project: typeof row.project === "string" ? row.project : null,
-      created_at: String(row.created_at),
-    }));
+    return rows.map((row) => this.mapLesson(row));
   }
 
   listAcceptedLessons(project?: string): LessonEntry[] {
@@ -459,6 +471,7 @@ export class MemoryStore {
       status: row.status as ReviewStatus,
       project: typeof row.project === "string" ? row.project : null,
       created_at: String(row.created_at),
+      updated_at: String(row.updated_at),
     };
   }
 
@@ -478,7 +491,10 @@ export class MemoryStore {
   editLesson(id: string, rule: string): boolean {
     return this.transaction(() => {
       const result = this.db
-        .prepare("UPDATE lessons SET rule = ?, status = 'pending' WHERE id = ?")
+        .prepare(
+          `UPDATE lessons SET rule = ?, status = 'pending', updated_at = datetime('now')
+           WHERE id = ?`,
+        )
         .run(rule.trim(), id);
       if (result.changes > 0) this.logEvent("edit", "lesson", id);
       return result.changes > 0;
@@ -492,7 +508,8 @@ export class MemoryStore {
     return this.transaction(() => {
       const result = this.db
         .prepare(`
-          UPDATE lessons SET rule = ?, status = 'accepted' WHERE id = ? AND rule = ?
+          UPDATE lessons SET rule = ?, status = 'accepted', updated_at = datetime('now')
+          WHERE id = ? AND rule = ?
             AND status IN ('accepted', 'pending') AND is_deleted = 0
         `)
         .run(next, id, expectedRule);
@@ -567,6 +584,192 @@ export class MemoryStore {
       .all(limit) as MemoryEvent[];
   }
 
+  expirePending(now: string): number {
+    return this.transaction(() => {
+      const rollout = (
+        this.db.prepare("SELECT value FROM memory_meta WHERE key = 'triage_rollout_at'").get() as {
+          value: string;
+        }
+      ).value;
+      const expiryMs = PENDING_EXPIRY_DAYS * 24 * 60 * 60 * 1000;
+      const cutoff = new Date(Date.parse(now) - expiryMs).toISOString();
+      const rolloutIso = rollout.includes("T") ? rollout : rollout.replace(" ", "T");
+      const rolloutTime = Date.parse(
+        /[zZ]|[+-]\d\d:\d\d$/.test(rolloutIso) ? rolloutIso : `${rolloutIso}Z`,
+      );
+      const graceElapsed = Date.parse(now) >= rolloutTime + expiryMs;
+      const facts = this.db
+        .prepare(
+          `UPDATE semantic SET status = 'rejected' WHERE status = 'pending' AND
+           (
+             (datetime(updated_at) < datetime(?) AND ? = 1) OR
+             (datetime(updated_at) >= datetime(?) AND datetime(updated_at) < datetime(?))
+           ) RETURNING key`,
+        )
+        .all(rollout, Number(graceElapsed), rollout, cutoff) as Array<{ key: string }>;
+      const lessons = this.db
+        .prepare(
+          `UPDATE lessons SET status = 'rejected' WHERE status = 'pending' AND is_deleted = 0 AND
+           (
+             (datetime(updated_at) < datetime(?) AND ? = 1) OR
+             (datetime(updated_at) >= datetime(?) AND datetime(updated_at) < datetime(?))
+           ) RETURNING id`,
+        )
+        .all(rollout, Number(graceElapsed), rollout, cutoff) as Array<{ id: string }>;
+      for (const fact of facts) this.logEvent("rejected_expired", "semantic", fact.key);
+      for (const lesson of lessons) this.logEvent("rejected_expired", "lesson", lesson.id);
+      return facts.length + lessons.length;
+    });
+  }
+
+  applyTriageBatch(
+    snapshot: { facts: SemanticEntry[]; lessons: LessonEntry[] },
+    actions: TriageProposal[],
+  ): number {
+    return this.transaction(() => {
+      const facts = new Map(snapshot.facts.map((fact) => [`fact:${fact.key}`, fact]));
+      const lessons = new Map(snapshot.lessons.map((lesson) => [`lesson:${lesson.id}`, lesson]));
+      const matchesFact = (fact: SemanticEntry) => {
+        const row = this.getSemantic(fact.key);
+        return (
+          row?.status === "pending" &&
+          row.value === fact.value &&
+          row.confidence === fact.confidence &&
+          row.source === fact.source &&
+          row.created_at === fact.created_at &&
+          row.updated_at === fact.updated_at
+        );
+      };
+      const matchesLesson = (lesson: LessonEntry) => {
+        const row = this.db.prepare("SELECT * FROM lessons WHERE id = ?").get(lesson.id) as
+          | Record<string, unknown>
+          | undefined;
+        return (
+          row?.status === "pending" &&
+          Number(row.is_deleted) === 0 &&
+          row.rule === lesson.rule &&
+          row.category === lesson.category &&
+          row.source === lesson.source &&
+          row.project === lesson.project &&
+          Boolean(row.negative) === lesson.negative &&
+          row.created_at === lesson.created_at &&
+          row.updated_at === lesson.updated_at
+        );
+      };
+      const touched = new Set<string>();
+      const validated: Array<
+        | { action: "reject"; item: string }
+        | { action: "mergeFacts"; source: SemanticEntry; target: SemanticEntry; text: string }
+        | { action: "mergeLessons"; source: LessonEntry; target: LessonEntry; text: string }
+      > = [];
+      const stale = () => new Error("Memory changed during batch review. Review it again.");
+
+      for (const action of actions) {
+        if (action.action === "merge" && action.source === action.target) {
+          throw new Error("A memory item cannot merge into itself.");
+        }
+        const keys = action.action === "reject" ? [action.item] : [action.source, action.target];
+        if (keys.some((key) => touched.has(key))) throw new Error("Conflicting triage actions.");
+        keys.forEach((key) => touched.add(key));
+        if (action.action === "reject") {
+          const fact = facts.get(action.item);
+          const lesson = lessons.get(action.item);
+          if (!fact && !lesson) throw new Error("Unknown triage item.");
+          if ((fact && !matchesFact(fact)) || (lesson && !matchesLesson(lesson))) throw stale();
+          validated.push({ action: "reject", item: action.item });
+          continue;
+        }
+        const sourceFact = facts.get(action.source);
+        const targetFact = facts.get(action.target);
+        if (sourceFact || targetFact) {
+          if (!sourceFact || !targetFact || !matchesFact(sourceFact) || !matchesFact(targetFact)) {
+            throw stale();
+          }
+          if (factProjectScope(sourceFact.key) !== factProjectScope(targetFact.key)) {
+            throw new Error("Facts from different project scopes cannot be merged.");
+          }
+          validated.push({
+            action: "mergeFacts",
+            source: sourceFact,
+            target: targetFact,
+            text: action.mergedText,
+          });
+          continue;
+        }
+        const sourceLesson = lessons.get(action.source);
+        const targetLesson = lessons.get(action.target);
+        if (
+          !sourceLesson ||
+          !targetLesson ||
+          !matchesLesson(sourceLesson) ||
+          !matchesLesson(targetLesson)
+        ) {
+          throw stale();
+        }
+        if (
+          sourceLesson.project !== targetLesson.project ||
+          sourceLesson.category !== targetLesson.category ||
+          sourceLesson.negative !== targetLesson.negative
+        ) {
+          throw new Error("Lessons with different scope or polarity cannot be merged.");
+        }
+        validated.push({
+          action: "mergeLessons",
+          source: sourceLesson,
+          target: targetLesson,
+          text: action.mergedText,
+        });
+      }
+
+      for (const action of validated) {
+        if (action.action === "reject") {
+          const fact = facts.get(action.item);
+          if (fact) {
+            this.db.prepare("UPDATE semantic SET status = 'rejected' WHERE key = ?").run(fact.key);
+            this.logEvent("rejected", "semantic", fact.key);
+          } else {
+            const lesson = lessons.get(action.item)!;
+            this.db.prepare("UPDATE lessons SET status = 'rejected' WHERE id = ?").run(lesson.id);
+            this.logEvent("rejected", "lesson", lesson.id);
+          }
+        } else if (action.action === "mergeFacts") {
+          this.db
+            .prepare("UPDATE semantic SET value = ?, updated_at = datetime('now') WHERE key = ?")
+            .run(action.text, action.target.key);
+          this.db
+            .prepare("UPDATE semantic SET status = 'rejected' WHERE key = ?")
+            .run(action.source.key);
+          this.logEvent("merge", "semantic", action.target.key);
+          this.logEvent("rejected_merged", "semantic", action.source.key);
+        } else {
+          this.db
+            .prepare("UPDATE lessons SET rule = ?, updated_at = datetime('now') WHERE id = ?")
+            .run(action.text, action.target.id);
+          this.db
+            .prepare("UPDATE lessons SET status = 'rejected' WHERE id = ?")
+            .run(action.source.id);
+          this.logEvent("merge", "lesson", action.target.id);
+          this.logEvent("rejected_merged", "lesson", action.source.id);
+        }
+      }
+      return validated.length;
+    });
+  }
+
+  pendingSnapshot(): { facts: SemanticEntry[]; lessons: LessonEntry[] } {
+    this.assertOpen();
+    const facts = this.db
+      .prepare("SELECT * FROM semantic WHERE status = 'pending' ORDER BY updated_at ASC")
+      .all() as SemanticEntry[];
+    const lessons = this.db
+      .prepare(
+        "SELECT * FROM lessons WHERE status = 'pending' AND is_deleted = 0 ORDER BY updated_at ASC",
+      )
+      .all()
+      .map((row) => this.mapLesson(row as Record<string, unknown>));
+    return { facts, lessons };
+  }
+
   countPending(): number {
     this.assertOpen();
     const row = this.db
@@ -598,6 +801,11 @@ export class MemoryStore {
     this.closed = true;
     this.db.close();
   }
+}
+
+function factProjectScope(key: string): string | undefined {
+  if (!key.startsWith("project.")) return undefined;
+  return key.split(".").slice(0, 2).join(".");
 }
 
 function jaccard(left: string, right: string): number {

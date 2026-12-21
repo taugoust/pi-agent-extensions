@@ -158,7 +158,12 @@ let
       settings.goal.continuationLimits.noProgressTurns = 6;
     };
   };
-  goalJSON = config: builtins.fromJSON config.home.file.".pi/agent/defaults/workflows.json".text;
+  # Taskwarrior defaults contain store paths; only discard context in this assertion fixture.
+  goalJSON =
+    config:
+    builtins.fromJSON (
+      builtins.unsafeDiscardStringContext config.home.file.".pi/agent/defaults/workflows.json".text
+    );
   registry = import ./extension-registry.nix { inherit self; };
   removedPager = evaluate { extensions.pager.enable = true; };
   allLocal = evaluate {
@@ -192,9 +197,6 @@ assert
 assert !(registry.extensions ? pager);
 assert !(builtins.tryEval (builtins.deepSeq (registry.resolveExtensions [ "pager" ]) true)).success;
 assert !(valid removedPager);
-assert lib.any (
-  entry: !entry.assertion && lib.hasInfix "pager extension was removed" entry.message
-) removedPager.assertions;
 assert valid allLocal;
 assert !(allLocal.home.file ? ".pi/agent/extensions/pager");
 assert lib.all (

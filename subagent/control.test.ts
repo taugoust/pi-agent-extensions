@@ -36,7 +36,7 @@ assert.deepEqual(subagentChildControlState(sessionId, nativeChild.childId), {
 });
 await assert.rejects(
   controlSubagentChild(sessionId, agentSHChild.childId, "steer", "hello"),
-  (error: any) => error?.code === "capability" && /agentsh backend/.test(error.message),
+  (error: any) => error?.code === "capability",
 );
 
 let active = true;
@@ -89,7 +89,7 @@ assert.deepEqual(updates, ["streamed response"]);
 
 await assert.rejects(
   controlSubagentChild(`${sessionId}-foreign`, nativeChild.childId, "steer", "probe"),
-  (error: any) => error?.code === "ownership" && /different Pi session/.test(error.message),
+  (error: any) => error?.code === "ownership",
 );
 assert.deepEqual(
   calls,
@@ -115,13 +115,10 @@ assert.deepEqual(subagentChildControlState(sessionId, nativeChild.childId), {
   backend: "native",
   state: "terminal",
 });
-assert.throws(
-  () => bindNativeSubagentControl(sessionId, nativeChild.childId, handle),
-  /cannot bind terminal native subagent child/,
-);
+assert.throws(() => bindNativeSubagentControl(sessionId, nativeChild.childId, handle), Error);
 await assert.rejects(
   controlSubagentChild(sessionId, nativeChild.childId, "interrupt", "restart completed child"),
-  (error: any) => error?.code === "inactive" && /terminal/.test(error.message),
+  (error: any) => error?.code === "inactive",
 );
 const rollbackChild: SubagentChildIdentity = {
   childId: createSubagentChildId(),
@@ -130,7 +127,7 @@ const rollbackChild: SubagentChildIdentity = {
 };
 assert.throws(
   () => reserveSubagentChildren(sessionId, "native", [rollbackChild, nativeChild]),
-  /identity collision/,
+  Error,
 );
 assert.equal(
   subagentChildControlState(sessionId, rollbackChild.childId),

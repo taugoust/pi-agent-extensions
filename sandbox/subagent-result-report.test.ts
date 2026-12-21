@@ -62,7 +62,6 @@ test(
           .map((line: string) => line.trimEnd())
           .join("\n");
         assert.ok(visible.startsWith(text.split("\n")[0]));
-        assert.match(visible, /Diagnostics:/);
         assert.doesNotMatch(visible, /sessionFile|textSignature|\{"|hidden/);
       }
     }

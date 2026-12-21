@@ -78,6 +78,7 @@ tests=(
   workflows/goal/prompt-machine.test.ts
   workflows/goal/goal-wait-machine.test.ts
   workflows/goal/short-text.test.ts
+  workflows/goal/task-context.test.ts
   workflows/goal/tools-cleanup.test.ts
   workflows/goal/merged-pr-worktree.test.ts
   workflows/goal/pr-record-machine.test.ts
@@ -98,7 +99,8 @@ tests=(
 for i in "${!tests[@]}"; do
   tests[$i]="$source_root/${tests[$i]}"
 done
-node --experimental-transform-types --test "${tests[@]}"
+node --experimental-transform-types \
+  --import "$source_root/tests/taskwarrior-store-fixture.ts" --test "${tests[@]}"
 probe="$source_root/tests/package-load.mjs"
 timeout 150s node "$probe" "$pi_package/bin/pi" \
   "$bundle/workflows" "$bundle/subagent" --expect goal worktree background
@@ -110,7 +112,8 @@ timeout 150s node "$probe" "$pi_package/bin/pi" \
   "$workflows_only/workflows" --expect goal worktree
 timeout 150s node "$probe" "$pi_package/bin/pi" \
   "$subagent_only/subagent" --expect background
-# A normal CLI exit is insufficient: missing registration must fail for the intended reason.
+# Positive package-load controls above succeed. This negative control verifies missing
+# registration fails.
 node "$source_root/nix/workflows-runtime-check/missing-registration.mjs" \
   "$probe" "$pi_package/bin/pi" "$bundle/workflows"
 timeout 90s node "$source_root/tests/pi-auto-goal/guarded-host-runtime.mjs" \

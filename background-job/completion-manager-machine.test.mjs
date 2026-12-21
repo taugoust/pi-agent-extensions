@@ -85,13 +85,20 @@ for (const pane of [undefined, {}, { job: true }])
       ...(observed ? ["end-read-lease"] : []),
       "remove-record",
     ]);
-    assert.deepEqual(
-      effects({ type: "close-pane", record }),
-      !pane && !observed ? ["reap-unlaunched"] : [],
-    );
+    assert.deepEqual(effects({ type: "close-pane", record }), []);
   }
 assert.equal(run({ type: "close-pane", record: job, canReap: false }).accepted, false);
 assert.deepEqual(effects({ type: "close-pane", record: job, canReap: true }), ["reap-launch"]);
+for (const canReapUnpublished of [false, true]) {
+  assert.deepEqual(
+    effects({ type: "close-pane", record: { metadata: {} }, canReapUnpublished }),
+    canReapUnpublished ? ["reap-unpublished"] : [],
+  );
+  assert.deepEqual(
+    effects({ type: "close-pane", record: job, canReap: true, canReapUnpublished }),
+    ["reap-launch"],
+  );
+}
 for (const priorLaunch of [undefined, {}])
   for (const currentLaunch of [undefined, {}])
     assert.deepEqual(

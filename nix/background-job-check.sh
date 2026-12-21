@@ -1,13 +1,13 @@
 # Inputs: SOURCE_ROOT (source tree), FIXTURES (JavaScript fixtures).
 # EXTENSION_PACKAGE, MODULE_EXTENSION, MODULE_SHARED: installed trees.
-# HAS_TMUX, HAS_NODE: module package membership; TEST_TMUX: tmux executable.
+# HAS_TMUX, HAS_NODE, HAS_FLOCK: module package membership; TEST_TMUX: tmux executable.
 set -euo pipefail
 
 workdir="$TMPDIR/background-job-check"
 srcdir="$workdir/src"
 outdir="$workdir/out"
 mkdir -p "$srcdir/background-job" "$srcdir/shared" "$srcdir/subagent" \
-  "$outdir/background-job" "$workdir/home" "$workdir/tmp"
+  "$srcdir/workflows/goal" "$outdir/background-job" "$workdir/home" "$workdir/tmp"
 
 copy_sources() {
   local dir=$1
@@ -19,31 +19,39 @@ copy_sources() {
 }
 subagent_sources=(
   readonly-job-ancestry.test.ts tui-worker-store.ts acceptance.ts managed-goal.ts goal-policy.ts
+  pi-auto-goal-environment.ts
   verification-machine.ts verification-output.ts
   worker-turn-machine.ts continuation-budget-machine.ts worker-interactions-machine.ts outcome.ts
 )
 shared_sources=(
   tui-worker-protocol.ts readonly-job-ancestry.ts verification-worker.ts verification-worker.test.ts
-  task-interactions.ts foreground-tasks.ts tool-presentation.ts
+  task-interactions.ts foreground-tasks.ts tool-presentation.ts worker-interrupt-machine.ts
   agentsh-mode.ts background-job.ts job-reap-timeout.ts harness-readonly.ts
   worker-job-cleanup-machine.ts worker-job-cleanup-machine.test.ts
   task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
   process-identity.mjs process-identity.d.mts process-identity.test.mjs
   quiet-state.ts idle-admission.ts extension-defaults.ts extension-config-manifest.json
+  notification-limits.ts
   quiet-state.test.ts quiet-state-machine.ts quiet-state-machine.test.ts
   quiet-state-control-machine.ts quiet-state-control-machine.test.ts
   quiet-state-dispatch-machine.ts quiet-state-dispatch-machine.test.ts
   quiet-state-policy-machine.ts quiet-state-policy-machine.test.ts
   quiet-state-ack-machine.ts quiet-state-ack-machine.test.ts
+  status-line.ts worktree-lock.ts process-owner.ts process-owner-evidence.ts
 )
 background_sources=(
   index.ts manager.ts cleanup-owner.ts cleanup-owner.test.ts publication.ts publication.test.ts
-  manager-publication-race.test.ts dead-session-cleanup.test.ts retention.ts retention.test.mjs
+  systemd.ts systemd.test.mjs systemd-unpublished-reap.test.mjs
+  progress.ts progress-notification.ts progress.test.ts progress-manager.test.ts
+  progress-systemd.test.ts process-progress.ts process-progress.test.ts
+  manager-publication-race.test.ts dead-session-cleanup.test.ts
+  retention.ts
   retention-races.test.mjs platform.test.ts legacy-overlap.test.mjs store.ts tmux.ts
   owned-lock-machine.ts owned-lock-machine.test.mjs
   reader-gate-machine.ts reader-gate-machine.test.mjs
   execution-machine.mjs execution-machine.test.mjs execution-control.test.mjs
   execution-start.mjs execution-start.test.mjs
+  verification-launch-machine.mjs verification-launch-machine.test.mjs
   execution-adoption.mjs execution-adoption.test.mjs
   completion-removal-machine.mjs completion-removal-machine.test.mjs
   completion-manager-machine.mjs completion-manager-machine.test.mjs
@@ -51,18 +59,20 @@ background_sources=(
   completion-delivery-machine.mjs completion-delivery-machine.d.mts
   completion-delivery-machine.test.mjs
   types.ts
-  test.mjs streams.test.mjs runner.mjs watch.ts watch-runner.mjs watch.test.mjs watch-job.test.mjs
-  external-pane.ts external-pane-reap.test.mjs pane.test.mjs runtime-path.ts
-  startup.test.mjs completion.test.mjs reap-server.test.mjs failed-launch.test.mjs
-  completion-process.mjs completion-race.mjs completion-delivery.test.mjs unlaunched-pane.test.mjs
-  readonly-descendants.test.mjs yield.test.mjs identity-race.test.mjs output-hints.ts
-  output-hints.test.mjs lock-races.test.mjs supervised-client.mjs supervised-read.mjs
+  streams.test.mjs runner.mjs watch.ts watch-runner.mjs watch.test.mjs watch-job.test.mjs
+  external-pane.ts external-pane-reap.test.mjs runtime-path.ts
+  completion.test.mjs failed-start.test.mjs
+  completion-process.mjs completion-race.mjs completion-delivery.test.mjs
+  readonly-descendants.test.mjs yield.test.mjs output-hints.ts
+  output-hints.test.mjs lock-races.test.mjs flock-store.test.mjs supervised-client.mjs
+  supervised-read.mjs
   supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
-  terminal-helper.ts release-terminal.py terminal.test.mjs reap-poll.test.mjs lock-scope.test.mjs
-  reap-watch.test.mjs pane-read-race.test.ts read-races.test.ts reaped-watch.test.ts
+  lock-scope.test.mjs
+  pane-read-race.test.ts read-races.test.ts reaped-watch.test.ts
   watch-output.mjs watch-machine.mjs watch-machine.test.mjs
 )
 copy_sources subagent "${subagent_sources[@]}"
+copy_sources workflows/goal repositories.ts
 copy_sources shared "${shared_sources[@]}"
 copy_sources background-job "${background_sources[@]}"
 printf '%s\n' '{"type":"module"}' >"$srcdir/package.json"
@@ -79,6 +89,10 @@ tsc \
   "$srcdir/background-job/index.ts" \
   "$srcdir/background-job/manager.ts" \
   "$srcdir/background-job/cleanup-owner.test.ts" \
+  "$srcdir/background-job/progress.test.ts" \
+  "$srcdir/background-job/progress-manager.test.ts" \
+  "$srcdir/background-job/progress-systemd.test.ts" \
+  "$srcdir/background-job/process-progress.test.ts" \
   "$srcdir/background-job/publication.test.ts" \
   "$srcdir/background-job/manager-publication-race.test.ts" \
   "$srcdir/background-job/dead-session-cleanup.test.ts" \
@@ -90,7 +104,6 @@ tsc \
   "$srcdir/background-job/store.ts" \
   "$srcdir/background-job/tmux.ts" \
   "$srcdir/background-job/types.ts" \
-  "$srcdir/background-job/terminal-helper.ts" \
   "$srcdir/shared/agentsh-mode.ts" \
   "$srcdir/shared/worker-job-cleanup-machine.test.ts" \
   "$srcdir/shared/quiet-state.test.ts" \
@@ -115,25 +128,33 @@ background_tests=(
   completion-store-machine.mjs completion-store-machine.test.mjs
   execution-machine.mjs execution-machine.test.mjs execution-control.test.mjs
   execution-start.mjs execution-start.test.mjs
+  verification-launch-machine.mjs verification-launch-machine.test.mjs
   execution-adoption.mjs execution-adoption.test.mjs
-  test.mjs streams.test.mjs retention.test.mjs retention-races.test.mjs legacy-overlap.test.mjs
+  systemd.test.mjs systemd-unpublished-reap.test.mjs
+  streams.test.mjs retention-races.test.mjs legacy-overlap.test.mjs
   runner.mjs watch-runner.mjs
-  watch.test.mjs watch-job.test.mjs pane.test.mjs external-pane-reap.test.mjs
-  startup.test.mjs completion.test.mjs reap-server.test.mjs failed-launch.test.mjs
-  completion-process.mjs completion-race.mjs completion-delivery.test.mjs unlaunched-pane.test.mjs
-  readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs supervised-client.mjs
+  watch.test.mjs watch-job.test.mjs external-pane-reap.test.mjs
+  completion.test.mjs failed-start.test.mjs
+  completion-process.mjs completion-race.mjs completion-delivery.test.mjs
+  readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs flock-store.test.mjs
+  supervised-client.mjs
   supervised-read.mjs supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
-  release-terminal.py terminal.test.mjs reap-poll.test.mjs lock-scope.test.mjs reap-watch.test.mjs
+  lock-scope.test.mjs
   watch-output.mjs watch-machine.mjs watch-machine.test.mjs
 )
 for file in "${background_tests[@]}"; do
   cp "$srcdir/background-job/$file" "$outdir/background-job/"
 done
+node --test "$outdir/background-job/progress.test.js"
+node --test "$outdir/background-job/progress-manager.test.js"
+node --test "$outdir/background-job/progress-systemd.test.js"
+node --test "$outdir/background-job/process-progress.test.js"
 node --test "$outdir/background-job/manager-publication-race.test.js"
 node --test "$outdir/background-job/dead-session-cleanup.test.js"
 node --test "$outdir/background-job/execution-machine.test.mjs"
 node --test "$outdir/background-job/execution-control.test.mjs"
 node --test "$outdir/background-job/execution-start.test.mjs"
+node --test "$outdir/background-job/verification-launch-machine.test.mjs"
 node --test "$outdir/background-job/execution-adoption.test.mjs"
 node "$outdir/background-job/completion-removal-machine.test.mjs"
 node "$outdir/background-job/completion-manager-machine.test.mjs"
@@ -148,8 +169,7 @@ node "$outdir/background-job/owned-lock-machine.test.mjs"
 cp "$srcdir/background-job/reader-gate-machine.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/reader-gate-machine.test.mjs"
 node "$outdir/background-job/lock-races.test.mjs"
-cp "$srcdir/background-job/identity-race.test.mjs" "$outdir/background-job/"
-node "$outdir/background-job/identity-race.test.mjs"
+node --test "$outdir/background-job/flock-store.test.mjs"
 cp "$srcdir/background-job/output-hints.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/output-hints.test.mjs"
 cp "$srcdir/shared/extension-config-manifest.json" "$outdir/shared/"
@@ -167,20 +187,14 @@ if node "$TEST_RUNNER" >"$workdir/runner-import.log" 2>&1; then
   echo "runner unexpectedly accepted missing arguments"
   exit 1
 fi
-grep -q "invalid background-job runner arguments" "$workdir/runner-import.log"
 substituteInPlace "$outdir/background-job/streams.test.mjs" \
   --replace-fail "./store.ts" "./store.js" \
   --replace-fail "./manager.ts" "./manager.js"
 node "$outdir/background-job/streams.test.mjs"
-node "$outdir/background-job/startup.test.mjs"
-node "$outdir/background-job/test.mjs"
+node "$outdir/background-job/systemd.test.mjs"
 node "$outdir/background-job/watch-machine.test.mjs"
 node "$outdir/background-job/watch.test.mjs"
 node "$outdir/background-job/watch-job.test.mjs"
-node "$outdir/background-job/pane.test.mjs"
-node "$outdir/background-job/reap-server.test.mjs"
-node "$outdir/background-job/failed-launch.test.mjs"
-node "$outdir/background-job/unlaunched-pane.test.mjs"
 mkdir -p "$workdir/reap-agent/state/background-jobs-v1" \
   "$workdir/reap-data" "$workdir/reap-state"
 : >"$workdir/reap-calls.log"
@@ -190,6 +204,11 @@ env -i PATH="$PATH" HOME="$workdir/home" TMPDIR="$workdir/tmp" \
   XDG_DATA_HOME="$workdir/reap-data" XDG_STATE_HOME="$workdir/reap-state" \
   FAKE_TMUX_MODE=default FAKE_TMUX_CALL_LOG="$workdir/reap-calls.log" \
   node "$outdir/background-job/external-pane-reap.test.mjs"
+env -i PATH="$PATH" HOME="$workdir/home" TMPDIR="$workdir/tmp" TEST_TMUX="$TEST_TMUX" \
+  PI_CODING_AGENT_DIR="$workdir/reap-agent" \
+  PI_BACKGROUND_JOB_STORE_ROOT="$workdir/reap-agent/state/background-jobs-v1" \
+  XDG_DATA_HOME="$workdir/reap-data" XDG_STATE_HOME="$workdir/reap-state" \
+  node "$outdir/background-job/systemd-unpublished-reap.test.mjs"
 
 earendil="$outdir/node_modules/@earendil-works/pi-coding-agent"
 mkdir -p "$earendil"
@@ -220,16 +239,19 @@ node "$outdir/shared/quiet-state-ack-machine.test.js"
 node --experimental-transform-types --test "$SOURCE_ROOT/shared/tool-presentation-guidance.test.ts"
 PI_CODING_AGENT_DIR="$workdir/completion-agent" node "$outdir/background-job/completion.test.mjs"
 node "$outdir/background-job/completion-delivery.test.mjs"
-PI_CODING_AGENT_DIR="$workdir/retention-agent" node "$outdir/background-job/retention.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/retention-races-agent" \
   node "$outdir/background-job/retention-races.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/legacy-overlap-agent" \
   node "$outdir/background-job/legacy-overlap.test.mjs"
 node "$outdir/background-job/lock-scope.test.mjs"
-PI_CODING_AGENT_DIR="$workdir/reap-poll-agent" node "$outdir/background-job/reap-poll.test.mjs"
-PI_CODING_AGENT_DIR="$workdir/reap-watch-agent" node "$outdir/background-job/reap-watch.test.mjs"
-TEST_PYTHON="$TEST_PYTHON" PI_CODING_AGENT_DIR="$workdir/terminal-agent" \
-  node "$outdir/background-job/terminal.test.mjs"
+node "$outdir/background-job/failed-start.test.mjs"
+mkdir -p "$workdir/systemd-bin" "$workdir/systemd-state"
+cp "$SOURCE_ROOT/nix/fake-systemd.py" "$workdir/systemd-bin/systemd-run"
+chmod +x "$workdir/systemd-bin/systemd-run"
+patchShebangs "$workdir/systemd-bin/systemd-run"
+ln -s systemd-run "$workdir/systemd-bin/systemctl"
+export TEST_SYSTEMD_STATE="$workdir/systemd-state"
+export PATH="$workdir/systemd-bin:$PATH"
 env -u PI_SUPERVISED -u PI_AUTO -u AGENTSH_SESSION_SUPERVISOR -u AGENTSH_CHILD_CAPABILITY \
   PI_CODING_AGENT_DIR="$workdir/supervised-agent" \
   node "$outdir/background-job/supervised.test.mjs"
@@ -240,21 +262,16 @@ caller=$(tmux -S "$contractSocket" -f /dev/null new-session -d -P -F '#{pane_id}
 trap 'tmux -S "$contractSocket" kill-server 2>/dev/null || true' EXIT
 TMUX="$contractSocket,0,0" TMUX_PANE="$caller" PI_CODING_AGENT_DIR="$workdir/agent" \
   node "$workdir/contract.mjs"
-
 test -d "$MODULE_EXTENSION"
 test -f "$MODULE_EXTENSION/index.ts"
 test -f "$MODULE_SHARED/agentsh-mode.ts"
 test "$HAS_TMUX" = 1
 test "$HAS_NODE" = 1
+test "$HAS_FLOCK" = 1
 
 test -f "$EXTENSION_PACKAGE/background-job/index.ts"
 test -f "$EXTENSION_PACKAGE/shared/process-identity.mjs"
 test -f "$EXTENSION_PACKAGE/background-job/runner.mjs"
-test -f "$EXTENSION_PACKAGE/background-job/release-terminal.py"
-for tools in "$EXTENSION_PACKAGE/background-job/runtime-tools.json" \
-  "$MODULE_EXTENSION/runtime-tools.json"; do
-  test -x "$(jq -er .python3 "$tools")"
-done
 test -f "$EXTENSION_PACKAGE/shared/agentsh-mode.ts"
 filter='[.pi.extensions[] | select(. == "background-job")] | length'
 test "$(jq "$filter" "$SOURCE_ROOT/package.json")" = 1

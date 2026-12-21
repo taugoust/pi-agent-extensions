@@ -18,17 +18,26 @@
   [
     true,
     false,
-    "running",
-    { "shutdownCalls": 1, "workerAlive": false, "runnerRecordExists": false }
+    "stopped",
+    {
+      "shutdownCalls": 1,
+      "workerAlive": false,
+      "runnerRecordExists": false,
+      "ownerCancelStatus": "cancelled",
+      "watchOffsetBefore": 10,
+      "watchOffsetAfter": 10,
+      "unreadBytesPreserved": true,
+      "stopMarkerRemains": false
+    }
   ],
-  [true, false, "running", { "tombstonePublished": true, "deadJobCleanup": true }],
-  [true, false, "running", {}],
-  [false, false, "running", { "goalStatus": "cleared", "resumeDispatches": 0 }],
-  [false, false, "running", {}],
+  [true, false, "stopped", { "tombstonePublished": true, "deadJobCleanup": true }],
+  [true, false, "stopped", {}],
+  [false, false, "stopped", { "goalStatus": "cleared", "resumeDispatches": 0 }],
+  [false, false, "stopped", {}],
   [
     true,
     false,
-    "running",
+    "stopped",
     {
       "successorAllocated": true,
       "sessionFilePreserved": true,

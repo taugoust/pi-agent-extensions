@@ -32,6 +32,8 @@ export type Event<T = unknown> =
       report?: string;
       attempt?: number;
       sequence?: number;
+      waiting?: boolean;
+      waitingSummary?: string;
       verificationRequired: boolean;
       verificationStatus?: string;
     }
@@ -122,7 +124,9 @@ export function step<T>(state: State<T>, event: Event<T>): Result<T> {
         : { accepted: true, state };
     case "identifyToken": {
       if (state.kind !== "publication") return { accepted: false, reason: "wrongState" };
-      const run = event.report ?? `terminal:${event.attempt ?? 1}:${event.sequence ?? 0}`;
+      const run = event.waiting
+        ? `waiting:${event.attempt ?? 1}:${event.waitingSummary ?? ""}`
+        : (event.report ?? `terminal:${event.attempt ?? 1}:${event.sequence ?? 0}`);
       const token = verificationProjectionStep(
         {
           configured: event.verificationRequired,

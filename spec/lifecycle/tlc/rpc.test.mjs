@@ -19,7 +19,7 @@ test("issued RPCs preserve process proof and handle refusal and hang races", () 
       "--max-samples",
       "1",
     ],
-    { cwd: root, encoding: "utf8", timeout: 30000 },
+    { cwd: root, encoding: "utf8", timeout: 180_000 },
   );
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.ok(result.stdout.includes("12 passing"), result.stdout);

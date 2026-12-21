@@ -27,6 +27,8 @@ module state {
   pure val REPLY_IDS = Set("a", "b")
   pure val MAX_EPOCH = 3
   pure val MAX_TOKEN = 4
+  // The hub resends a guidance wake Pi never persisted at most this often per wake (#660).
+  pure val MAX_REDELIVERIES = 3
 
   pure def isHuman(r: str): bool = r == "r2"
   pure def upOf(r: str): str = if (r == "r1") "u1" else "u2"
@@ -83,6 +85,8 @@ module state {
     inPi: Set[str],
     // Wakes the hub accepted. Each must end Delivered or Consumed.
     offered: Set[str],
+    // How often the hub resent each wake that Pi lost. A restart starts a new hub at zero.
+    redelivered: str -> int,
     noticeSent: bool,
     // Broker C's records, R's records, and the worker's view of each request.
     recs: str -> GRec,
@@ -121,6 +125,7 @@ module state {
     log: List(),
     inPi: Set(),
     offered: Set(),
+    redelivered: WAKES.mapBy(_ => 0),
     noticeSent: false,
     recs: REQUESTS.mapBy(_ => noRec),
     ups: UPSTREAM.mapBy(_ => noRec),

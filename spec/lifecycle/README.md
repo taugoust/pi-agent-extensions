@@ -161,7 +161,10 @@ regardless of whether their completions were delivered. The lifecycle differenti
 pure reducer cascade decision with per-descendant owner-death, settlement, and lease facts. The
 focused `TuiNativeManager` integration test covers the wiring through `reapsOnItsOwn` and
 `reapSettledChild`. This intentionally keeps the driver headless while testing the native shell path
-separately.
+separately. Automatic cleanup reserves only its child. A running sibling still accepts prompts and
+cancellation. The retained-control scenario and differential adapter observe only group reap,
+target-child reap and control admission. Actual group reap still fences unsafe mutations while
+keeping its existing cancellation lane open for interrupting verification.
 
 `nix run .#spec -- lifecycle` runs everything below, then the differential tests. The flake checks
 `spec-lifecycle` and `spec-lifecycle-diff` run the same in the nix sandbox.
@@ -231,14 +234,19 @@ All runs use a fixed seed, so a failure reproduces.
 which records each move and the values it picked. An adapter per area performs the same moves on the
 real code and compares the real state with the model after every step.
 
-| Adapter       | Real code it drives                                           |
-| ------------- | ------------------------------------------------------------- |
-| `worktrees`   | the worktree registry, reap and completion, on real git repos |
-| `goals`       | the saved Goal registry, with a scripted executor             |
-| `jobs`        | the background job store, manager and watch runner            |
-| `job-cleanup` | the worker job cleanup reducer's inventory and locked recheck |
-| `attempts`    | a real subagent manager with the test provider                |
-| `auto-reap`   | the native lifecycle reducer decision against model scenarios |
+| Adapter            | Real code it drives                                                          |
+| ------------------ | ---------------------------------------------------------------------------- |
+| `worktrees`        | the worktree registry, reap and completion, on real git repos                |
+| `goals`            | the saved Goal registry, with a scripted executor                            |
+| `jobs`             | the background job store, manager and watch runner                           |
+| `job-cleanup`      | the worker job cleanup reducer's inventory and locked recheck                |
+| `attempts`         | a real subagent manager with the test provider                               |
+| `auto-reap`        | the native lifecycle reducer decision against model scenarios                |
+| `retained-control` | retained lifecycle reducers plus real worker cleanup client/server scenarios |
+
+The retained-control adapter replays each recorded state from `retained-control-scenarios.qnt`. Its
+`lastMove` labels select reducer transitions or protocol scenarios. It compares real reducer and
+client/server decisions with the model's state instead of maintaining an independent oracle.
 
 A mismatch is reported as a rule name. Every rule must be listed in `diff/expected.json` with the
 issue that explains it, or with `bug` for a bug that has no issue yet, or with `design` for a
@@ -276,7 +284,9 @@ up, so a stale rule is only a warning there.
 
 `diff/planted.json` lists realistic bugs to plant in the real code, one at a time.
 `nix run .#spec -- lifecycle --sensitivity` counts how many of them the differential tests catch. A
-bug they can't catch says why in `missed`.
+bug they can't catch says why in `missed`. The focused `spec-lifecycle-reap-sensitivity` flake check
+runs only retained-control plants and their adapter baseline, including the child cleanup and actual
+group reap fences.
 
 The `--long` run found two more differences. A worker refuses to seal while one of its jobs or
 watches is still going (`background-job/manager.ts` `reapSessionLocked` and

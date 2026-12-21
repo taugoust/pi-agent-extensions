@@ -29,6 +29,27 @@ test("an in-flight reap rejects mutation operations but permits reads and cancel
     }
 });
 
+test("automatic child reap refuses its target controls including cancellation", () => {
+  for (const childReaping of [undefined, false, true])
+    for (const operation of [
+      "status",
+      "output",
+      "result",
+      "cancel",
+      "reap",
+      "resume",
+      "prompt",
+      "promote",
+      "verify",
+    ]) {
+      const state = Object.freeze({ childReaping });
+      const result = step(state, { type: "operation", operation });
+      if (childReaping && !["status", "output", "result"].includes(operation))
+        assert.deepEqual(result, { accepted: false, reason: "childReaping" });
+      else assert.deepEqual(result, { accepted: true, state, decision: "operationAllowed" });
+    }
+});
+
 test("foreground abort publication and post-await continuation preserve rejection order", () => {
   for (const background of [false, true])
     for (const closed of [false, true]) {
@@ -85,6 +106,183 @@ test("cancellation chooses exactly one child path with pending taking precedence
               : "cancelWorker";
         assert.deepEqual(decision, { accepted: true, decision: expected });
       }
+});
+
+test("root cancellation is limited to the exact stopped owner's unallocated Pending child", () => {
+  const pending = {
+    type: "cancelPendingDescendant" as const,
+    exactGroup: true,
+    exactChild: true,
+    ownerCannotSchedule: true,
+    pending: true,
+    allocated: false,
+    hasManifest: false,
+    launchAmbiguous: false,
+    reaped: false,
+  };
+  assert.deepEqual(step({ childStatus: "pending" }, pending), {
+    accepted: true,
+    decision: "cancelPending",
+    state: { childStatus: "cancelled" },
+  });
+  for (const patch of [
+    { exactGroup: false },
+    { exactChild: false },
+    { ownerCannotSchedule: false },
+    { pending: false },
+    { allocated: true },
+    { hasManifest: true },
+    { launchAmbiguous: true },
+    { reaped: true },
+  ])
+    assert.deepEqual(step({ childStatus: "pending" }, { ...pending, ...patch }), {
+      accepted: false,
+      reason: "pendingDescendantUnavailable",
+    });
+});
+test("force stop publishes cancellation only with verified identity and process death", () => {
+  for (const [identityVerified, processDead] of [
+    [false, true],
+    [true, false],
+    [false, false],
+  ] as const) {
+    assert.deepEqual(
+      step(
+        { childStatus: "running", groupCancelled: false },
+        { type: "verifiedForceStop", identityVerified, processDead, cancelGroup: true },
+      ),
+      {
+        accepted: true,
+        decision: "forceStopUnverified",
+        state: { childStatus: "running", groupCancelled: false },
+      },
+    );
+  }
+  for (const [cancelGroup, groupCancelled] of [
+    [false, false],
+    [true, true],
+  ] as const)
+    assert.deepEqual(
+      step(
+        { childStatus: "running", groupCancelled: false },
+        {
+          type: "verifiedForceStop",
+          identityVerified: true,
+          processDead: true,
+          cancelGroup,
+        },
+      ),
+      {
+        accepted: true,
+        decision: "forceStopPublished",
+        state: {
+          childStatus: "cancelled",
+          groupCancelled,
+          verifiedProcessStopped: true,
+        },
+      },
+    );
+});
+
+test("reap records a verified stop without rewriting the terminal child outcome", () => {
+  assert.deepEqual(
+    step(
+      { childStatus: "completed", groupCancelled: false },
+      {
+        type: "verifiedForceStop",
+        identityVerified: true,
+        processDead: true,
+        cancelGroup: false,
+        publishCancellation: false,
+      },
+    ),
+    {
+      accepted: true,
+      decision: "forceStopPublished",
+      state: {
+        childStatus: "completed",
+        groupCancelled: false,
+        verifiedProcessStopped: true,
+      },
+    },
+  );
+});
+
+test("force reap never admits an active child", () => {
+  for (const [force, active, expected] of [
+    [false, false, "forceReapRejected"],
+    [false, true, "forceReapRejected"],
+    [true, true, "forceReapRejected"],
+    [true, false, "forceReapAllowed"],
+  ] as const)
+    assert.deepEqual(decide({ type: "forceReapAdmission", force, active }), {
+      accepted: true,
+      decision: expected,
+    });
+});
+
+test("cancellation reducer records its observation sequence cutoff", () => {
+  const cancelled = step(
+    { childStatus: "running", groupCancelled: false },
+    { type: "publishCancellation", cancelled: true, lastSequence: 4 },
+  );
+  assert.equal(cancelled.accepted, true);
+  if (!cancelled.accepted) throw new Error("Cancellation transition was rejected");
+  assert.deepEqual(cancelled, {
+    accepted: true,
+    decision: "cancellationPublished",
+    state: {
+      childStatus: "cancelled",
+      groupCancelled: false,
+      cancelledRunSequence: 4,
+    },
+  });
+  assert.deepEqual(
+    step(cancelled.state, {
+      type: "observationAdmission",
+      childStatus: cancelled.state.childStatus,
+      groupCancelled: false,
+      cancelledRunSequence: cancelled.state.cancelledRunSequence,
+      observedSequence: 4,
+    }),
+    {
+      accepted: true,
+      decision: "ignoreStoppedObservation",
+      state: cancelled.state,
+    },
+  );
+});
+
+test("observation admission ignores snapshots after cancellation or verified process stop", () => {
+  for (const [
+    childStatus,
+    verifiedProcessStopped,
+    processDead,
+    groupCancelled,
+    cancelledRunSequence,
+    observedSequence,
+    expected,
+  ] of [
+    ["running", false, false, false, undefined, undefined, "observeSnapshot"],
+    ["completed", false, false, false, undefined, undefined, "observeSnapshot"],
+    ["cancelled", false, false, false, 4, 4, "ignoreStoppedObservation"],
+    ["cancelled", false, false, false, 4, 5, "observeSnapshot"],
+    ["cancelled", false, false, true, 4, 5, "ignoreStoppedObservation"],
+    ["cancelled", false, true, false, 4, 4, "observeProcessDeath"],
+    ["running", true, true, false, undefined, undefined, "ignoreStoppedObservation"],
+  ] as const)
+    assert.deepEqual(
+      decide({
+        type: "observationAdmission",
+        childStatus,
+        verifiedProcessStopped,
+        processDead,
+        groupCancelled,
+        cancelledRunSequence,
+        observedSequence,
+      }),
+      { accepted: true, decision: expected },
+    );
 });
 
 test("Goal stop, restart and prior-attempt choices cover all evidence", () => {
@@ -238,6 +436,7 @@ test("finished-worker exit checks every independent blocker", () => {
     hasVerification: false,
     needsAttention: false,
     hasPendingPrompts: false,
+    cancelled: false,
     hasReport: true,
     notificationCurrent: true,
     exitAttemptCurrent: false,
@@ -271,6 +470,18 @@ test("finished-worker exit checks every independent blocker", () => {
     accepted: true,
     decision: "exitEligible",
   });
+  const cancelled = { ...base, cancelled: true, hasReport: false };
+  assert.deepEqual(decide(cancelled), { accepted: true, decision: "exitEligible" });
+  for (const patch of [
+    ...blockers.map((key) => ({ [key]: true })),
+    { isGoal: true, goalLeftAttempt: false },
+    { notificationCurrent: false },
+    { exitAttemptCurrent: true },
+  ])
+    assert.deepEqual(decide({ ...cancelled, ...patch }), {
+      accepted: true,
+      decision: "skipExit",
+    });
 });
 
 test("prompt target distinguishes initial holds, startup holds, running and dead workers", () => {

@@ -60,9 +60,11 @@ sources=(
   shared/watch-menu.ts
   shared/task-interactions.ts
   shared/quiet-state.ts
+  shared/status-line.ts
   shared/quiet-state-machine.ts
   shared/quiet-state-machine.test.ts
   shared/quiet-state-control-machine.ts
+  shared/notification-limits.ts
   shared/quiet-state-control-machine.test.ts
   shared/quiet-state-dispatch-machine.ts
   shared/quiet-state-dispatch-machine.test.ts
@@ -257,6 +259,7 @@ TEST_MKFIFO="$mkfifoBin" node "$workdir/out/subagent/native-rpc.test.js"
 # The real Pi, when supplied, uses a local provider: no model/API requests.
 mkdir -p "$workdir/tui-runtime"
 runtimeSources=(
+  tests
   subagent
   shared
   workflows
@@ -288,9 +291,19 @@ if [[ -n "$piBin" ]]; then
   export PI_TUI_ROOT_LAUNCHER="$tuiRootLauncher"
   export PI_TUI_ROOT_MODE="$tuiRootMode"
 fi
+# Real-root jobs use process-backed units because the sandbox has no user manager.
+mkdir -p "$workdir/systemd-bin" "$workdir/systemd-state"
+cp "$srcRoot/nix/fake-systemd.py" "$workdir/systemd-bin/systemd-run"
+chmod +x "$workdir/systemd-bin/systemd-run"
+patchShebangs "$workdir/systemd-bin/systemd-run"
+ln -s systemd-run "$workdir/systemd-bin/systemctl"
+export TEST_SYSTEMD_STATE="$workdir/systemd-state"
+export PATH="$workdir/systemd-bin:$PATH"
 # Child processes also load TS; CLI flags alone are not inherited. Serialize to
 # avoid timer-test starvation from source transformation and native subprocesses.
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-transform-types"
+rootTracePreload="${fixtureRoot}/worker-trace-preload.mjs"
+export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$rootTracePreload"
 node --experimental-transform-types --test \
   --test-name-pattern="direct and escalated guidance" \
   "$workdir/tui-runtime/subagent/guidance-integration.test.ts"
@@ -313,6 +326,8 @@ runtimeTests=(
   subagent/state-root.test.ts
   subagent/launch-record.test.ts
   subagent/initial-dispatch-recovery.test.ts
+  subagent/acceptance-amendment-recovery.test.ts
+  subagent/acceptance-amendment-recovery-machine.test.ts
   subagent/launch-record-machine.test.ts
   subagent/launch-commit-machine.test.ts
   subagent/native-launch-machine.test.ts
@@ -340,9 +355,9 @@ runtimeTests=(
   shared/worker-leftovers.test.ts
   shared/worker-job-cleanup-machine.test.ts
   subagent/native-owner-lock.test.ts
+  subagent/native-foreign-persistence.test.ts
   subagent/native-owner-lease.test.ts
   shared/worktree-lock.test.mjs
-  shared/worktree-lock-machine.test.mjs
   shared/worktree-provision-machine.test.mjs
   shared/worktree-registry.test.mjs
   subagent/tui-descendants.test.ts
@@ -385,6 +400,7 @@ runtimeTests=(
   subagent/headless-foreground.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts
+  subagent/schema.test.ts
   subagent/session-source.test.ts
   subagent/tui-worker-seal.test.ts
   subagent/tui-worker-tmux.test.ts
@@ -400,7 +416,22 @@ runtimePaths=()
 for file in "${runtimeTests[@]}"; do
   runtimePaths+=("$workdir/tui-runtime/$file")
 done
-node --experimental-transform-types --test --test-concurrency=1 "${runtimePaths[@]}"
+# The compiled Bun Pi used here segfaults now and then (#96). Production runs the Node build.
+# Rerun only when the log shows that crash, so a real failure still fails at once. It crashed
+# twice in a row on 2026-12-13, so allow three runs.
+runtimeLog="$workdir/runtime-tests.log"
+for runtimeAttempt in 1 2 3; do
+  if node --experimental-transform-types --test --test-concurrency=1 "${runtimePaths[@]}" \
+    2>&1 | tee "$runtimeLog"; then
+    break
+  fi
+  grep -q "Bun has crashed" "$runtimeLog" || exit 1
+  if [ "$runtimeAttempt" -eq 3 ]; then
+    echo "Bun crashed in all three runtime test runs (#96)."
+    exit 1
+  fi
+  echo "Bun crashed in the runtime tests (#96). Running them again."
+done
 
 node "$fixtureRoot/assertions.mjs" \
   "$workdir/out/subagent/parallel-result.js" \

@@ -1,4 +1,6 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { processTreeProgress } from "./process-progress.ts";
+import { stepProgress, JOB_STALL_MS } from "./progress.ts";
 import { step as executionStep } from "./execution-machine.mjs";
 import { step as completionStep } from "./completion-removal-machine.mjs";
 import { retainWatchedOutput } from "./watch-output.mjs";
@@ -19,7 +21,7 @@ import {
 } from "../shared/worker-job-cleanup-machine.ts";
 import { redactCommandLine } from "../shared/redact-command.ts";
 import { constants, writeFileSync } from "node:fs";
-import { access, lstat, open, readFile, realpath, writeFile } from "node:fs/promises";
+import { access, lstat, open, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join, relative } from "node:path";
 import { processStartToken, type JobProcessBackend } from "./tmux.ts";
 import { inspectCleanupOwner } from "./cleanup-owner.ts";
@@ -394,7 +396,107 @@ export class BackgroundJobManager {
   constructor(
     readonly store: JobStore,
     readonly backend: JobProcessBackend,
+    private readonly progressClock: () => number = Date.now,
+    private readonly stallMs = JOB_STALL_MS,
+    private readonly treeProgress = processTreeProgress,
   ) {}
+
+  /** Observe native cgroup/descendant CPU. External supervised CPU stays unknown. */
+  async observeProgress(record: JobRecord): Promise<boolean> {
+    if (record.result) return false;
+    const id = record.metadata.id;
+    return await this.store.withJobLock(id, async () => {
+      let sample;
+      if (record.status === "running") {
+        try {
+          const { observed, pane } = record.metadata;
+          if (observed && (observed.supervised || this.supervisedLogs)) {
+            // Reuse authorized read evidence. Monitoring must not request a new log approval.
+            const size = this.supervisedLogSize.get(id);
+            if (size !== undefined)
+              sample = {
+                identity: `${observed.pid}:${observed.startToken}`,
+                outputBytes: size,
+                cpuUsec: undefined,
+              };
+          } else if (observed) {
+            const info = await stat(observed.logPath);
+            if (info.dev === observed.logDevice && info.ino === observed.logInode) {
+              const cpu = await this.treeProgress(observed);
+              sample = {
+                identity: `${observed.pid}:${observed.startToken}`,
+                outputBytes: info.size,
+                outputVersion: `${info.ino}:${info.mtimeMs}`,
+                cpuUsec: cpu?.cpuUsec,
+                cpuEpoch: cpu?.identity,
+                cpuWaitedTicks: cpu?.waitedTicks,
+                cpuSource: "adopted-process-tree" as const,
+              };
+            }
+          } else if (pane) {
+            const root = pane.job
+              ? { pid: pane.job.pid, startToken: pane.job.token }
+              : pane.paneToken
+                ? { pid: pane.panePid, startToken: pane.paneToken }
+                : undefined;
+            const text = await readFile(this.store.path(id, "output.log"));
+            const cpu = root ? await this.treeProgress(root) : undefined;
+            sample = {
+              identity: `${pane.socket}:${pane.paneId}:${root?.startToken}`,
+              outputBytes: text.length,
+              outputVersion: createHash("sha256").update(text).digest("hex"),
+              cpuUsec: cpu?.cpuUsec,
+              cpuEpoch: cpu?.identity,
+              cpuWaitedTicks: cpu?.waitedTicks,
+              cpuSource: "adopted-process-tree" as const,
+            };
+          } else if (record.launch) {
+            const info = await stat(this.store.path(id, "output.log"));
+            const position = JSON.parse(
+              await readFile(this.store.path(id, "output-position.json"), "utf8"),
+            );
+            if (position.inode === info.ino && position.size === info.size) {
+              const cgroup = record.metadata.supervised
+                ? undefined
+                : await this.backend.progress?.(id, record.launch);
+              const command = cgroup ? await this.store.readProcess(id) : undefined;
+              // The runner's own idle GC is not command progress. Bind the unit, then sample
+              // only the recorded command and descendants, never an arbitrary CPU tolerance.
+              const cpu = command ? await this.treeProgress(command) : undefined;
+              sample = {
+                identity: `${record.launch.unit}:${record.launch.invocationId}`,
+                outputBytes: position.start + position.size,
+                cpuUsec: cpu?.cpuUsec,
+                cpuEpoch: cpu?.identity,
+                cpuWaitedTicks: cpu?.waitedTicks,
+                cpuSource: "command-process-tree" as const,
+                cgroupCpuUsec: cgroup?.cpuUsec,
+              };
+            }
+          }
+        } catch {
+          // Missing or inconsistent evidence breaks continuity, never proves a stall.
+        }
+      }
+      const prior = await this.store.readProgress(id);
+      const next = stepProgress(prior, sample, this.progressClock(), this.stallMs);
+      // Sampling never consumes the owner's alert. Only durable enqueue does that.
+      await this.store.writeProgress(id, {
+        ...next,
+        reported: next.notify ? false : next.reported,
+      });
+      record.stall = next.stall;
+      return next.notify;
+    });
+  }
+
+  async markStallNotified(id: string, since: number): Promise<void> {
+    await this.store.withJobLock(id, async () => {
+      const state = await this.store.readProgress(id);
+      if (state?.stall?.since === since)
+        await this.store.writeProgress(id, { ...state, reported: true, notify: false });
+    });
+  }
 
   async start(request: StartRequest, signal?: AbortSignal): Promise<JobRecord> {
     if (signal?.aborted) throw abortError();
@@ -614,6 +716,9 @@ export class BackgroundJobManager {
       if (rollback === "publish-launch-failure") {
         await removeStartArtifacts();
         await publishStartCandidate(id);
+        // The caller gets this error instead of a job id, so a later completion notice for the
+        // same job would only be a stray duplicate (#673).
+        await this.store.markNotified(id).catch(() => undefined);
       }
       await this.releaseStartReservation(id);
       throw error;
@@ -1239,6 +1344,7 @@ export class BackgroundJobManager {
       }
       // An adopted log's read lease ends with its job: finished, lost or cancelled.
       if (reconcile && record.result && record.metadata.observed) await this.endReadLease(id);
+      if (record.status === "running") record.stall = (await this.store.readProgress(id))?.stall;
       return record;
     } catch (error) {
       return await this.rethrowUnlessGone(id, error);
@@ -1394,7 +1500,10 @@ export class BackgroundJobManager {
         let alive: boolean | undefined;
         try {
           alive = (await processStartToken(metadata.observed.pid)) === metadata.observed.startToken;
-        } catch {}
+        } catch (error) {
+          if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? ""))
+            alive = false;
+        }
         advance({ type: "process", alive });
         continue;
       }
@@ -1522,6 +1631,7 @@ export class BackgroundJobManager {
   async listReadOnlyOwners(
     owners: JobOwner[],
     maxBytes = MAX_READONLY_SNAPSHOT_BYTES,
+    strict = false,
   ): Promise<JobRecord[]> {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_READONLY_SNAPSHOT_BYTES)
       throw new Error("Invalid read-only jobs byte bound");
@@ -1551,6 +1661,7 @@ export class BackgroundJobManager {
           try {
             privateDirectory(this.store.jobDir(id));
             const metadata = await this.store.readMetadata(id);
+            if (strict && metadata.id !== id) throw new Error("Job progress identity changed");
             if (metadata.id !== id || !owned(metadata)) continue;
             bytes += Buffer.byteLength(JSON.stringify(metadata));
             if (bytes > maxBytes) {
@@ -1572,7 +1683,9 @@ export class BackgroundJobManager {
               JSON.stringify(current) === JSON.stringify(metadata) &&
               JSON.stringify(record.metadata) === JSON.stringify(metadata)
             ) {
-              bytes += Buffer.byteLength(JSON.stringify(record.result ?? null));
+              bytes += Buffer.byteLength(
+                JSON.stringify([record.result ?? null, record.stall ?? null]),
+              );
               if (bytes > maxBytes) {
                 capacityExceeded = true;
                 continue;
@@ -1582,9 +1695,11 @@ export class BackgroundJobManager {
                 metadata: record.metadata,
                 status: record.status,
                 ...(record.result ? { result: record.result } : {}),
+                ...(record.stall ? { stall: record.stall } : {}),
               });
-            }
-          } catch {
+            } else if (strict) throw new Error("Job progress ownership changed");
+          } catch (error) {
+            if (strict) throw error;
             /* Missing or invalid job metadata grants no observation authority. */
           }
         }
@@ -2473,18 +2588,22 @@ export class BackgroundJobManager {
     }
   }
 
-  /** A native job's pane is closed through launch.json, or by its tag before that landed. */
+  /** Close a native viewer through launch.json or its backend's unpublished launch evidence. */
   private async closeJobPane(record: JobRecord): Promise<void> {
     const id = record.metadata.id;
     const decision = completionStep(
       { kind: "manager", phase: "closing" },
-      { type: "close-pane", record, canReap: !!this.backend.reap },
+      {
+        type: "close-pane",
+        record,
+        canReap: !!this.backend.reap,
+        canReapUnpublished: !!this.backend.reapUnpublished,
+      },
     );
     if (!decision.accepted) throw new Error("Backend does not support explicit pane reap");
     for (const effect of decision.effects) {
       if (effect === "reap-launch") await this.backend.reap!(id, record.launch!);
-      if (effect === "reap-unlaunched")
-        await this.backend.reapUnlaunched?.(id, this.store.jobDir(id));
+      if (effect === "reap-unpublished") await this.backend.reapUnpublished!(id);
     }
   }
 

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { step, type State, type Event } from "./headless-delivery-machine.ts";
+import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
 
 test("gap recovery selects the durable suffix or falls back to the RPC page", () => {
   const state = { cursor: 3 };
@@ -38,8 +39,8 @@ test("invalid notification artifacts advance and valid artifacts await a deliver
     type: "artifact",
     sequence: 4,
     pathFound: true,
-    message: "message",
-    messageBytes: 1000,
+    message: "m".repeat(4741),
+    messageBytes: 4741,
     requiresGuidance: true,
   };
   for (const changes of [
@@ -47,7 +48,7 @@ test("invalid notification artifacts advance and valid artifacts await a deliver
     { message: undefined },
     { message: 1 },
     { messageBytes: undefined },
-    { messageBytes: 1001 },
+    { messageBytes: MAX_PARENT_NOTIFICATION_BYTES + 1 },
   ])
     assert.deepEqual(step(state, { ...artifact, ...changes }), {
       state: { cursor: 4 },
@@ -55,7 +56,7 @@ test("invalid notification artifacts advance and valid artifacts await a deliver
     });
   const ready = step(state, artifact);
   assert.equal(ready.decision, "notify");
-  assert.equal(ready.message, "message");
+  assert.equal(ready.message, "m".repeat(4741));
   assert.equal(ready.requiresGuidance, true);
   assert.equal(step(state, { ...artifact, requiresGuidance: "true" }).requiresGuidance, false);
   assert.deepEqual(ready.state.pending, { sequence: 4, phase: "delivery" });

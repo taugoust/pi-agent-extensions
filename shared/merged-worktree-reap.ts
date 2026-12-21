@@ -6,7 +6,14 @@ import {
   step as worktreeReapStep,
   type Event as WorktreeReapEvent,
 } from "./worktree-reap-machine.ts";
-import { initial, step, type Event, type State } from "./merged-worktree-reap-machine.ts";
+import {
+  initial,
+  prAncestryFact,
+  recordedPrFact,
+  step,
+  type Event,
+  type State,
+} from "./merged-worktree-reap-machine.ts";
 
 export type MergedReapDecision = State & { inspection?: CompletionInspection };
 
@@ -48,20 +55,9 @@ export async function decideMergedWorktreeReap(
   const baseMerged =
     oid !== undefined &&
     (await host.commitMergedForReap(record.ownerSessionId, record.taskId, oid));
-  const intent = record.completion?.mergedPr;
-  const prAncestry =
-    oid && intent?.head
-      ? {
-          ancestorOid: oid,
-          headOid: intent.head,
-          ancestor: await host.commitMergedForReap(
-            record.ownerSessionId,
-            record.taskId,
-            oid,
-            intent.head,
-          ),
-        }
-      : undefined;
+  const prAncestry = await prAncestryFact(record, oid, (ancestor, head) =>
+    host.commitMergedForReap(record.ownerSessionId, record.taskId, ancestor, head),
+  );
   const completionProbe = record.completion
     ? worktreeReapStep(initialWorktreeReap(record, true), {
         type: "inspected",
@@ -87,17 +83,7 @@ export async function decideMergedWorktreeReap(
       childId: record.childId,
       branch: record.branch,
     },
-    ...(intent
-      ? {
-          recordedPr: {
-            ownerSessionId: record.completion!.ownerSessionId,
-            taskId: record.completion!.taskId,
-            branch: intent.branch,
-            head: intent.head,
-            phase: record.completion!.phase,
-          },
-        }
-      : {}),
+    ...recordedPrFact(record),
     branchOid: oid,
     branchIdentity: inspection.branchIdentity,
     prAncestry,

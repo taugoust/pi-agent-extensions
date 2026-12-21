@@ -49,10 +49,14 @@ export type JobLaunch = {
   serverPid?: number;
   serverStartToken?: string;
   ownershipToken?: string;
-  windowId: string;
-  paneId: string;
-  panePid: number;
-  paneStartToken: string;
+  windowId?: string;
+  paneId?: string;
+  panePid?: number;
+  paneStartToken?: string;
+  unit?: string;
+  invocationId?: string;
+  outputPath?: string;
+  viewerSocketPath?: string;
   launchedAt: string;
 };
 
@@ -80,6 +84,7 @@ export type JobRecord = {
   result?: JobResult;
   status: JobStatus;
   observationError?: string;
+  stall?: import("./progress.ts").JobStall;
 };
 
 export type OutputSnapshot = {

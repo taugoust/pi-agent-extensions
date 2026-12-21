@@ -182,6 +182,23 @@ export function activityAlreadyRecorded(state: State, key: string, item: Item): 
     prior.update.through_sequence! >= item.data.through_sequence!
   );
 }
+/** Activity only needs a durable receipt while it makes an open completion stale.
+ * Otherwise only the latest sequence per worker matters, and memory is enough. */
+export function activityInvalidatesOpenCompletion(state: State, item: Item): boolean {
+  const identity = completionIdentity(item.data),
+    sequence = item.data.through_sequence!;
+  const stale = (data: QuietUpdate) =>
+    isCompletion(data) &&
+    completionIdentity(data) === identity &&
+    hasSequence(data) &&
+    data.through_sequence! < sequence;
+  for (const open of [...state.pending.values(), ...(state.unsent?.values() ?? [])])
+    if (stale(open.data)) return true;
+  for (const receipt of state.receipts.values())
+    if ((receipt.state === "queued" || receipt.state === "dispatching") && stale(receipt.update))
+      return true;
+  return false;
+}
 export function hasActivityRetry(state: State, identity: string): boolean {
   return [...(state.activityRetries?.values() ?? [])].some(
     (retry) => completionIdentity(retry.data) === identity,

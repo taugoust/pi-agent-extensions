@@ -1,6 +1,7 @@
-import type { Result } from "./worktree-lock-machine.ts";
 import type { OwnedWorktree, WorktreeBorrower } from "./subagent-worktrees.ts";
 import type { WorktreeIdentity } from "./worker-worktree-context.ts";
+
+export type Result<S> = { ok: true; state: S } | { ok: false; state: S };
 
 /** All paths and repository identities are observations, never resolved here. */
 export type State = {

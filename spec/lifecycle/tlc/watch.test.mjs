@@ -20,9 +20,11 @@ function scenarios(file, main, count) {
     child.stderr.on("data", (data) => {
       output += data;
     });
+    // Quint takes 7 to 17 s to start each run alone. Three run at once, and 30 s killed them on
+    // a busy builder. The limit only guards against a hang.
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
-    }, 30000);
+    }, 180_000);
     child.on("error", (error) => {
       clearTimeout(timer);
       reject(error);
@@ -40,7 +42,7 @@ function scenarios(file, main, count) {
   });
 }
 
-test("guarded terminal seed and distinct Root and Goal watch cleanup are checked", async () => {
+test("guarded terminal seed and Root and Goal watch settlement preserve unread data", async () => {
   await Promise.all([
     scenarios("seed-witness", "seed_witness", 1),
     scenarios("root-watch-scenarios", "root_watch_scenarios", 3),

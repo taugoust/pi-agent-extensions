@@ -113,6 +113,23 @@ module scenarios {
       .then(move("forget", canForget(s, "w1"), doForget(s, "w1")))
       .expect(tree(s, "w1").phase == Forgotten and not(tree(s, "w1").branch) and safety)
 
+  // #789: cancellation has no report, but still exits and auto-reaps after notification.
+  run cancelledWorkerExitsAndAutoReapsTest =
+    init
+      .then(move("launch", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)))
+      .then(move("prepareDone", canPrepareDone(s, "w2"), doPrepareDone(s, "w2")))
+      .then(move("commit", canCommit(s, p1), doCommit(s, p1)))
+      .then(move("releaseGate", canReleaseGate(s, p1), doReleaseGate(s, p1)))
+      .then(move("firstPrompt", canFirstPrompt(s, p1), doFirstPrompt(s, p1)))
+      .then(move("cancel", canCancel(s, p1), doCancel(s, p1)))
+      .expect(phaseOf(s, p1) == Idle and att(s, p1).outcome == Cancelled and att(s, p1).proc)
+      .then(move("notify", canNotify(s, p1), doNotify(s, p1)))
+      .then(move("requestExit", canRequestExit(s, p1), doRequestExit(s, p1)))
+      .then(move("seal", canSeal(s, p1), doSeal(s, p1)))
+      .then(move("observeDeath", canObserveDeath(s, p1), doObserveDeath(s, p1)))
+      .then(move("autoReap", canAutoReap(s, p1), doAutoReap(s, p1)))
+      .expect(phaseOf(s, p1) == Reaped and not(att(s, p1).proc) and safety)
+
   // ---------------------------------------------------------------- Nested workers
   // The coordinator's worker borrows its tree. The Goal can't complete while it exists,
   // and the tree can't be removed under it (#369). The coordinator stops and reaps it.
@@ -161,6 +178,12 @@ module scenarios {
       .then(move("autoReap", canAutoReapDescendant(s, b1), doAutoReap(s, b1)))
       .then(move("autoReap", canAutoReap(s, c1), doAutoReap(s, c1)))
       .expect(phaseOf(s, b1) == Reaped and phaseOf(s, c1) == Reaped and safety)
+
+  // A live Goal owner keeps its scheduler lease while root sends prompts or observes it.
+  run liveOwnerSchedulerLeaseRefusedTest =
+    goalRunningTest
+      .then(move("schedulerLease", phaseOf(s, c1) == Running, s))
+      .expect(phaseOf(s, c1) == Running and coordinatorRunning(s))
 
   // A coordinator dies while its worker runs. The orphan stops itself, and the root
   // session reaps both, child first.
@@ -474,6 +497,35 @@ module scenarios {
       .expect(s.goal.waiting and phaseOf(s, c1) == Idle and s.goal.status == GoalActive)
       .then(move("goalWake", canWake(s), doWake(s)))
       .expect(not(s.goal.waiting) and coordinatorRunning(s))
+
+  // #797 observations never finish work. Output and CPU each rearm, unknown breaks continuity.
+  run stalledWorkerJobsTest =
+    init
+      .then(move("launch", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)))
+      .then(move("prepareDone", canPrepareDone(s, "w2"), doPrepareDone(s, "w2")))
+      .then(move("commit", canCommit(s, p1), doCommit(s, p1)))
+      .then(move("releaseGate", canReleaseGate(s, p1), doReleaseGate(s, p1)))
+      .then(move("firstPrompt", canFirstPrompt(s, p1), doFirstPrompt(s, p1)))
+      .then(move("jobStart", canJobStart(s, "j1", ByAttempt(p1)),
+        doJobStart(s, "j1", ByAttempt(p1))))
+      .then(move("jobQuiet", canJobQuiet(s, "j1"), doJobQuiet(s, "j1")))
+      .then(move("jobQuiet", canJobQuiet(s, "j1"), doJobQuiet(s, "j1")))
+      .then(move("settle", canSettleWith(s, p1), doSettle(s, p1, Partial)))
+      .expect(waitingOnStalledJobs(s, p1) and job(s, "j1").phase == JobRunning)
+      .then(move("jobStallNotify", canJobStallNotify(s, "j1"), doJobStallNotify(s, "j1")))
+      .expect(not(canJobStallNotify(s, "j1")))
+      .then(move("jobUnknown", canJobUnknown(s, "j1"), doJobUnknown(s, "j1")))
+      .expect(not(waitingOnStalledJobs(s, p1)))
+      .then(move("jobCpu", canJobCpu(s, "j1"), doJobCpu(s, "j1")))
+      .expect(not(waitingOnStalledJobs(s, p1)))
+      .then(move("jobUnknown", canJobUnknown(s, "j1"), doJobUnknown(s, "j1")))
+      .then(move("jobQuiet", canJobQuiet(s, "j1"), doJobQuiet(s, "j1")))
+      .expect(not(jobStalled(s, "j1")))
+      .then(move("jobQuiet", canJobQuiet(s, "j1"), doJobQuiet(s, "j1")))
+      .then(move("jobQuiet", canJobQuiet(s, "j1"), doJobQuiet(s, "j1")))
+      .then(move("jobStallNotify", canJobStallNotify(s, "j1"), doJobStallNotify(s, "j1")))
+      .then(move("jobOutput", canJobOutput(s, "j1"), doJobOutput(s, "j1")))
+      .expect(not(waitingOnStalledJobs(s, p1)) and not(job(s, "j1").stallNotified) and safety)
 
   // Recovery from a messy state: the parent died with a running Goal, a worker and a job.
   run recoveryCleansUpTest =

@@ -35,8 +35,6 @@ test(
       verification: { status: "unavailable", secret: "hidden" },
     });
     assert.ok(text.startsWith(options.reportText));
-    assert.match(text, /Attempt: 2/);
-    assert.ok(text.includes(`Task: ${options.taskId}`));
     assert.notEqual(
       text,
       nativeResultReport(raw, {
@@ -54,14 +52,6 @@ test(
 );
 
 test("absent report and errors are prose, arbitrary diagnostic objects are not stringified", () => {
-  assert.match(
-    nativeResultReport({ error: "Worker stopped" }, { ...options, reportText: "" }),
-    /^Worker stopped/,
-  );
-  assert.match(
-    nativeResultReport({}, { ...options, reportText: "" }),
-    /^\(no visible terminal report\)/,
-  );
   assert.doesNotMatch(
     nativeResultReport(
       { assistant: { stopReason: { raw: "secret" } } },

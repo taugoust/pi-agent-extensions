@@ -14,8 +14,6 @@ type Safety = { active: boolean; retained: boolean; activeReason?: string };
 type Source = Awaited<ReturnType<NonNullable<HarnessReadOnlySubagents["sessionSource"]>>>;
 type Physical = NonNullable<OwnedWorktree["physicalIdentity"]>;
 type Directory = NonNullable<OwnedWorktree["checkoutIdentity"]>;
-export const pythonBytecode = (path: string) => /(^|\/)__pycache__\/[^/]+\.py[co]$/.test(path);
-
 type Identity = { ownerSessionId: string; taskId: string; childId: string };
 export type State = {
   owner: string;
@@ -62,32 +60,7 @@ export type Event =
       common: string;
     }
   | { type: "inventory"; entries: string[] }
-  | { type: "bytecode-files"; paths: string[] }
-  | {
-      type: "artifact";
-      path: string;
-      directory: boolean;
-      tracked: string[];
-      ignored: string[];
-      bytecodeOnly?: boolean;
-    }
-  | { type: "ignored-subtree-entry"; directory: boolean; file: boolean; symlink: boolean }
-  | {
-      type: "ignored-subtree-directory";
-      path: string;
-      ignoredPaths: string[];
-      entries: boolean[];
-      error?: string;
-    }
-  | {
-      type: "bytecode-entry";
-      parent: string;
-      file: boolean;
-      directory: boolean;
-      name: string;
-      nested?: boolean;
-    }
-  | { type: "bytecode-directory"; count: number; entries: boolean[] }
+  | { type: "artifact"; path: string; directory: boolean; tracked: string[]; ignored: string[] }
   | {
       type: "inspection";
       record: OwnedWorktree;
@@ -132,8 +105,7 @@ export type Result =
       registered?: boolean;
       repository?: string;
       remaining?: string[];
-      ignored?: string[];
-      effect?: "skip" | "recurse" | "bytecode" | "retain" | "ignored-container";
+      effect?: "skip" | "recurse" | "retain";
       inspection?: CompletionInspection;
     }
   | { ok: false; error: unknown };
@@ -234,66 +206,29 @@ export function step(state: State, event: Event): Result {
           event.common !== r.commonDir,
       });
     }
-    case "bytecode-files":
-      return accept({ remaining: event.paths.filter(pythonBytecode) });
     case "inventory": {
       const remaining = new Set<string>();
       let flag = false;
       for (const entry of event.entries) {
-        if (entry.startsWith("!! ") || (entry.startsWith("?? ") && pythonBytecode(entry.slice(3))))
-          continue;
+        if (entry.startsWith("!! ")) continue;
         flag = true;
         const protectedEntry = entry.match(/^(?:initialized submodule|index flag [^:]+): (.*)$/);
         const statusPath = entry.length >= 4 ? entry.slice(3) : entry;
-        for (const path of protectedEntry ? [protectedEntry[1]] : statusPath.split(" -> "))
-          if (path) remaining.add(path);
+        const path = protectedEntry?.[1] ?? statusPath;
+        if (path) remaining.add(path);
       }
-      return accept({
-        flag,
-        remaining: [...remaining],
-        ignored: event.entries
-          .filter((e) => e.startsWith("!! "))
-          .map((e) => e.slice(3).replace(/\/$/, "")),
-      });
+      return accept({ flag, remaining: [...remaining] });
     }
     case "artifact": {
       const { path, tracked, ignored } = event;
-      if (path === ".git" || ignored.some((e) => path === e || path.startsWith(`${e}/`)))
+      if (
+        path === ".git" ||
+        ignored.some((entry) => path === entry || path.startsWith(`${entry}/`))
+      )
         return accept({ effect: "skip" });
-      if (event.directory) {
-        const untracked = !tracked.includes(path) && !tracked.some((f) => f.startsWith(`${path}/`));
-        if (!untracked) return accept({ effect: "recurse" });
-        if (ignored.some((e) => e.startsWith(`${path}/`)))
-          return accept({ effect: "ignored-container" });
-        if (event.bytecodeOnly === undefined) return accept({ effect: "bytecode" });
-        return accept({ effect: event.bytecodeOnly ? "skip" : "retain" });
-      }
+      if (event.directory) return accept({ effect: "recurse" });
       return accept({ effect: tracked.includes(path) ? "skip" : "retain" });
     }
-    case "ignored-subtree-entry":
-      return event.directory && !event.symlink
-        ? accept({ effect: "recurse", flag: true })
-        : accept({ effect: "retain", flag: false });
-    case "ignored-subtree-directory": {
-      if (event.error) return reject(`Cannot inspect ignored directory: ${event.error}`);
-      const ignored = event.ignoredPaths.some(
-        (path) => event.path === path || event.path.startsWith(`${path}/`),
-      );
-      const empty = event.entries.length === 0;
-      const safe = empty ? ignored : event.entries.every(Boolean);
-      return accept({ effect: safe ? "skip" : "retain", flag: safe });
-    }
-    case "bytecode-entry": {
-      const cache = /(^|\/)__pycache__$/.test(event.parent);
-      return accept({
-        effect: !cache && event.directory && event.nested === undefined ? "recurse" : "skip",
-        flag: cache
-          ? event.file && /\.py[co]$/.test(event.name)
-          : event.directory && event.nested === true,
-      });
-    }
-    case "bytecode-directory":
-      return accept({ flag: event.count > 0 && event.entries.every(Boolean) });
     case "inspection": {
       const { record: r, reserved, idleRoot } = event;
       const extra = event.extra ?? { active: true, retained: false };

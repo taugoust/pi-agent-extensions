@@ -86,9 +86,19 @@ let
       classifierAllowExceptionsFile = classifierFile "allow-exceptions" classifierAllowExceptions;
     };
     subagent = modelDefaults;
-    workflows.goal = {
-      continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
-      experimental.piAutoCoordinator = cfg.extensions.workflows.goal.experimental.piAutoCoordinator;
+    workflows = {
+      goal = {
+        continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
+        experimental = {
+          inherit (cfg.extensions.workflows.goal.experimental) piAutoCoordinator;
+        };
+      };
+      goals = {
+        inherit (cfg.extensions.workflows.goals) taskData;
+        taskBinary = "${pkgs.taskwarrior3}/bin/task";
+        flockBinary = "${pkgs.util-linux}/bin/flock";
+        nodeBinary = "${pkgs.nodejs_24}/bin/node";
+      };
     };
     session-search = {
       inherit (cfg.extensions.session-search) primer embedding;
@@ -413,6 +423,15 @@ in
               }
             );
           };
+          workflows.goals = {
+            taskData = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              description =
+                "Dedicated local Taskwarrior database. "
+                + "Null uses /var/tmp/pi-goals-UID/taskwarrior. NFS is refused.";
+            };
+          };
           session-search = {
             primer.enabled = boolOption false (
               "Inject recent-session context at startup; disabled by default."
@@ -684,6 +703,7 @@ in
       ++ lib.optionals needsBackgroundJobTools [
         pkgs.nodejs
         pkgs.tmux
+        (if pkgs.stdenv.hostPlatform.isDarwin then pkgs.flock else pkgs.util-linux)
       ]
       ++ lib.optional cfg.extensions.session-search.enable pkgs.nodejs
       ++ lib.optionals cfg.extensions.pdf.enable [

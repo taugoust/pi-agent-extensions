@@ -72,6 +72,55 @@ evidence, explicit retention, remaining files (including ignored files), changed
 paths. Missing active-user evidence fails closed. See
 [completion protocol, safety details and offline tests](../docs/worktree-completion.md).
 
+## Goal management storage
+
+Taskwarrior 3 is the only saved-Goal store. It is a CLI, not a daemon. Configure its dedicated local
+database with the Home Manager option below.
+
+```nix
+programs.pi.extensions.workflows.goals.taskData = "/scratch/theo/pi-goals";
+```
+
+The dedicated database is separate from personal tasks. The default is
+`/var/tmp/pi-goals-UID/taskwarrior`. Use durable local storage and back it up. NFS paths, including
+symlink targets, are refused before database creation. Never share SQLite over NFS. Sharing across
+hosts would require Taskwarrior sync and is not configured here.
+
+Each task records its owner session. The existing Goal tools only show that session's saved Goals.
+The shared registry and child run lifecycle are used for saved and current-session Goals.
+Taskwarrior owns objective, brief, repository projects, priority, Goal dependencies, wait and
+scheduled dates. UDAs retain budget, pi-auto preference, linked issue, PRs, bounded structured
+GoalStory and run status. The first repository becomes the Taskwarrior project. Additional
+repositories remain in the repos UDA. Checklist dependencies within one Goal remain separate from
+dependencies between Goals.
+
+Pi-auto Clear and human Forget recovery receipts stay in a private UDA on the same task. Forget uses
+the existing cleared Goal and deleted Taskwarrior status. Its exact retained receipt removes that
+Goal from the saved projection without purging its audit task or cleaning any resources. A restart
+can retire only the matching committed intent. Missing or invalid receipts fail closed. Host PR
+worktree cleanup rereads the owning service's locked Taskwarrior provenance. It requires the same
+service and Goal revision, merged green host PR metadata and no pending launch or intent. This read
+is not physical cleanup proof. The normal guarded worktree cleanup still makes that decision.
+
+`goal_manage` saved create/update accepts an optional `management` object with `repos`, `priority`,
+`depends` (Goal IDs), `wait`, `scheduled`, `piAuto` and `linkedIssue`. Dates use ISO 8601. These new
+management fields require Taskwarrior. Creation remains paused. Only a separate explicitly
+authorized Start or Resume can queue execution. If its dependencies or dates are not ready, the Goal
+stays paused with a waiting reason. The owner session's Pi checks every five seconds while it is
+open. It writes the run ID under the database lock before launching the shared run interface. There
+is no daemon or main-Pi election. Closing Pi leaves queued items waiting until that session is
+reopened. Editing scheduling cancels pending start authorization.
+
+Run checkpoints stay in local harness files under `TASKDATA/runs`. New session entries contain only
+small immutable `goal-run-checkpoint` references, not `goal-state` or accounting snapshots. The read
+projection preserves branch navigation and session forks and restores the shared run lifecycle.
+
+Paseo management fields are negotiated independently for each request with
+`clientCapabilities.goalManagementV1`. Without that capability, snapshots keep the legacy strict
+schema. Updated bridge clients can show and edit repository, priority, inter-Goal dependency, wait,
+scheduled, linked-issue and pi-auto fields, and distinguish queued starts from claimed runs. Saved
+Goal briefs remain editable. The bridge management section starts collapsed.
+
 ## Delegated registry protocol
 
 `capabilities.delegatedGoals` advertises the version-1 `delegatedGoals` snapshot (`revision`,
@@ -134,13 +183,13 @@ changes and disposal cancel the old scan and reject late publication. Actual wor
 completion/removal still performs its existing fresh ownership, activity, file and branch checks;
 presentation caches never authorize mutations.
 
-Metadata is separate from parent messages and singular `goal-state`, keyed to the parent session
-under `$PI_DELEGATED_GOALS_STATE_ROOT` or the XDG state directory. Completed and cleared entries are
-retained. Cross-process mutations first persist a pending-intent journal; it can retain intents for
-multiple goals, and each uncertain delivery blocks mutations and new child execution only for its
-own goal across reload. Deterministic execution preflight failures do not create an intent. A native
-launch failure before the committed launch gate is certified as having no child execution effect;
-its intent is cleared only after successful journal cleanup. Generic failures, failed cleanup and
+Saved metadata is separate from parent messages and singular `goal-state`, keyed to the parent
+session in the dedicated Taskwarrior database. Completed and cleared entries are retained.
+Cross-process mutations first persist a pending-intent journal; it can retain intents for multiple
+goals, and each uncertain delivery blocks mutations and new child execution only for its own goal
+across reload. Deterministic execution preflight failures do not create an intent. A native launch
+failure before the committed launch gate is certified as having no child execution effect; its
+intent is cleared only after successful journal cleanup. Generic failures, failed cleanup and
 uncertain delivery remain fenced to their affected goals. Unrelated goals can continue lifecycle
 operations and observation without replacing another goal's intent. An interrupted Pause is
 reconciled by authoritative observation: a proven stopped child updates the saved entry before its
@@ -238,6 +287,19 @@ service, and records the real human receipt before resolving. Local answers, abo
 cancel outstanding forwarding; late replies cannot overwrite a settled answer. Only the top-level
 existing human questionnaire supplies preference answers; model guidance replies cannot approve them
 or permissions.
+
+Every saved Goal also retains a read-only `story.questionHistory` journal in Taskwarrior.
+Questionnaire, structured guidance and legacy guidance notifications append asks and actual answers.
+Events retain the authenticated asking worker, answering agent or user, route and timestamps.
+Escalations link their upstream request and preserve the ultimate answering actor across forwarding.
+Legacy prompt replies attach only when exactly one question is open for that child and worker epoch.
+Ambiguous replies remain unattributed. Recording never changes routing or grants reply authority.
+Saved Goal status and bridge snapshots expose the journal. Dedicated current Goal status exposes the
+same events as `questionHistory`. Existing `story.questions` remains the inline questionnaire
+surface. The target limits are 300 events and 256 KiB. Retention removes whole oldest answered
+conversations and standalone unattributed replies only. Open questions can temporarily exceed those
+limits. `coverage.questionHistoryTruncated` reports eviction. Child observations and later catalog
+saves cannot resurrect evicted events or erase newer questions.
 
 Offline deterministic checks (registry, real service with narrowly mocked legacy/inventory
 dependencies, and child seam with an injected engine):
@@ -632,6 +694,11 @@ Pi-auto command authority requires an authenticated live sandbox transport bound
 `pi-microvm` Draft, private Goal receipt and retained worker identity. Environment markers alone do
 not grant it. Native parent guard toggles do not change the VM's unattended policy, and native
 workers keep their existing guard authority requirements.
+
+The unattended denial budget belongs to the saved Goal, not a Draft. Each fresh pi-auto Draft starts
+with the saved total, consecutive and stopped values. Only trusted host audit changes update those
+fields. Draft-local audit cursors restart for each new audit file. A stopped Goal remains stopped
+across Resume. No Goal reset action is available.
 
 A pi-auto worker cannot use the host forge tool, register PRs or complete its Goal. At publication
 handoff it calls `notify_parent` with `requires_guidance:true`, then calls `goal_wait` alone. The

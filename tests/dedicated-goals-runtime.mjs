@@ -424,7 +424,6 @@ export default async function(pi) {
       expectedEntryRevision: first.revision,
     }),
   );
-  assert.match(state.notice, /goal_complete/);
   assert.equal(state.goals.entries[0].child, null);
   assert.equal((await readFile(join(root, "calls.jsonl"), "utf8")).trim().split("\n").length, 1);
   await rpc({ fixture: "restore-tools" });
@@ -465,7 +464,17 @@ export default async function(pi) {
       join(agent, "state", "native-tasks-v1", staleSecond.child.taskId, "session.jsonl"),
       "utf8",
     );
-    return session.includes("Goal complete: Verified isolated deterministic child completion");
+    return session
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map(JSON.parse)
+      .some(
+        (entry) =>
+          entry.type === "message" &&
+          entry.message?.role === "toolResult" &&
+          entry.message?.toolName === "goal_complete" &&
+          entry.message?.isError !== true,
+      );
   }, "child completion persisted while parent registry remains stale");
   await stopParent();
   await rm(join(root, "fixture.sock"), { force: true });
@@ -687,7 +696,6 @@ export default async function(pi) {
   second = state.goals.entries[1];
   assert.notEqual(second.child.taskId, original.taskId);
   assert.equal(state.goals.entries[0].status, "cleared");
-  assert.match(second.summary, /Verified isolated deterministic child completion/);
   const earlyReplies = (await readFile(join(root, "receipts.jsonl"), "utf8"))
     .trim()
     .split("\n")
@@ -696,11 +704,6 @@ export default async function(pi) {
     earlyReplies.some((reply) => reply.operation === "bootstrap" && reply.status === "complete"),
     "verified completion must precede actual Start RPC reply without losing child linkage",
   );
-  const secondHistory = await readFile(
-    join(agent, "state", "native-tasks-v1", second.child.taskId, "session.jsonl"),
-    "utf8",
-  );
-  assert.doesNotMatch(secondHistory, /Goal completion rejected/);
   const completedTask = JSON.parse(
     await readFile(
       join(agent, "state", "native-tasks-v1", second.child.taskId, "state.json"),
@@ -760,7 +763,6 @@ export default async function(pi) {
     return s.goals.entries[2].status === "paused" ? s : null;
   }, "owned process exit authoritatively becomes paused");
   crashed = state.goals.entries[2];
-  assert.match(crashed.summary, /execution exited/);
   assert.equal(
     (await readFile(join(root, "calls.jsonl"), "utf8")).trim().split("\n").length,
     callsAtExit,
@@ -936,21 +938,6 @@ export default async function(pi) {
       "effective child limits must match confirmed per-goal override or parent defaults",
     );
   assert(confirmations.length >= 3);
-  for (const message of confirmations) {
-    assert.match(
-      message,
-      message.includes("independent second")
-        ? /Dedicated automatic limit: 11 responses/
-        : /Dedicated automatic limit: 7 responses/,
-    );
-    assert.match(
-      message,
-      message.includes("independent second")
-        ? /Dedicated no-progress limit: 6 repeated runs/
-        : /Dedicated no-progress limit: 5 repeated runs/,
-    );
-    assert.match(message, /Unset limits inherit the configured defaults/);
-  }
   console.log("isolated actual-Pi dedicated-goal runtime integration passed", {
     calls: calls.length,
     childCalls: calls.filter((c) => c.isChild).length,

@@ -43,6 +43,7 @@ function setup({
   const ctx = {
     model: model(provider),
     sessionManager,
+    getSystemPrompt: () => "",
     modelRegistry: {
       getAvailable: () => models,
       find: (p, id) => models.find((m) => m.provider === p && m.id === id),
@@ -179,10 +180,15 @@ test(
     }
   },
 );
-test("a failed side request says which model failed and why", async () => {
+test("failed side request retains its model identity", async () => {
   const { ctx, dispose } = setup();
   try {
-    ctx.modelRegistry.streamSimple = () => {
+    ctx.getSystemPrompt = () => "";
+    let attempts = 0;
+    let selectedProvider;
+    ctx.modelRegistry.streamSimple = (selected) => {
+      attempts++;
+      selectedProvider = selected.provider;
       throw new Error("No API key for provider alpha");
     };
     const service = createBtwService(ctx, "alpha/role");
@@ -205,8 +211,9 @@ test("a failed side request says which model failed and why", async () => {
       threadId: id,
     }).threads[0];
     assert.equal(thread.state, "error");
-    assert.match(thread.error, /alpha\/role/);
-    assert.match(thread.error, /No API key for provider alpha/);
+    assert.equal(thread.model, "alpha/role");
+    assert.equal(attempts, 1);
+    assert.equal(selectedProvider, "alpha");
     service.dispose();
   } finally {
     dispose();

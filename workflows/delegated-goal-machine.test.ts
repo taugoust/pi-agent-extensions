@@ -101,6 +101,48 @@ test("start preflight no-effect clears intent while unknown outcomes stay blocke
   assert.equal(unknown.state.intents[0].phase, "unresolved");
   assert.equal(step(unknown.state, { type: "admit", request }).ok, false);
 });
+test("verified process stop pauses only the matching assigned Goal and records provenance", () => {
+  const active = {
+    ...entry,
+    status: "active" as const,
+    child: { taskId: "task", childId: "child", jobId: "job", attempt: 2 },
+    waiting: "question",
+  };
+  const proof = {
+    sessionId: "parent",
+    entryId: active.id,
+    taskId: "task",
+    childId: "child",
+    jobId: "job",
+    attempt: 2,
+    workerEpoch: "epoch",
+    paneId: "%8",
+    panePid: 808,
+    processToken: "808:12345",
+    processBootId: "boot-id",
+    processPidNamespace: "pid:[4026531836]",
+    stoppedAt: new Date(0).toISOString(),
+  };
+  const result = step(initialState(), {
+    type: "stopped-pause",
+    entry: active,
+    proof,
+    at: 1,
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) throw new Error(result.reason);
+  assert.equal(result.entry?.status, "paused");
+  assert.deepEqual(result.entry?.stopProof, proof);
+  for (const invalid of [
+    { ...proof, childId: "other" },
+    { ...proof, panePid: 809 },
+    { ...proof, processBootId: "" },
+  ])
+    assert.equal(
+      step(initialState(), { type: "stopped-pause", entry: active, proof: invalid, at: 1 }).ok,
+      false,
+    );
+});
 
 test("pause receipts preserve independently stopped outcomes", () => {
   const state = initialState();

@@ -22,14 +22,24 @@ import {
 } from "../shared/pi-auto-goal-host.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import guidanceWorker from "./guidance-worker.ts";
+import { currentGuidanceScope } from "./guidance-binding.ts";
+import { recordLegacyQuestion } from "../shared/goal-question-journal.ts";
 import { managedGoalBinding, MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { processIsAlive, TuiWorkerTmux, WorkerAliasProjection } from "./tui-worker-tmux.ts";
-import { normalizeOutcomeReport, validateTaskOutcome } from "./outcome.ts";
+import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
+import {
+  MAX_TASK_OUTCOME_ARTIFACTS,
+  MAX_TASK_OUTCOME_SUMMARY_BYTES,
+  normalizeOutcomeReport,
+  validateTaskOutcome,
+} from "./outcome.ts";
 import { ModelInactivityWatch } from "./model-inactivity.ts";
-import type { LocalJobController } from "../shared/background-job.ts";
+import { localJobController, type LocalJobController } from "../shared/background-job.ts";
+import { readExtensionDefaults } from "../shared/extension-defaults.ts";
+import { configureGoalBackend, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
 
 /** Whether a tool result is an accepted goal completion. A refused completion
  * (for example, PRs not merged yet) is an ordinary result, not an error, and must
@@ -70,12 +80,12 @@ export function createGoalParentNotificationService(
   allowed: () => boolean,
 ) {
   return Object.assign(
-    (message: string, states: { key: string; revision: string }[], wakeParent = true) => {
+    (message: string, states: { key: string; revision: string }[], wakeParent = false) => {
       const worker = getWorker();
       if (!worker || worker.sealed || !allowed()) return false;
       worker.notification(
         { message, requires_guidance: false, ...(wakeParent ? { wake_parent: true } : {}) },
-        states,
+        states.length ? states : undefined,
       );
       return true;
     },
@@ -95,6 +105,7 @@ function coordinatorCompactTokens(): number {
 }
 
 export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void> {
+  configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   const manifestPath = process.env[TUI_WORKER_MANIFEST_ENV];
   if (!manifestPath) return;
   const launchManifest =
@@ -356,7 +367,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         if (ctx.mode === "rpc" || execution === "rpc-headless") {
           const fd = openSync(
             store.path("rpc.stderr.log"),
-            constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW,
+            constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_CREAT,
+            0o600,
           );
           try {
             const stat = fstatSync(fd);
@@ -521,6 +533,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
                 ? controller.attestVerification(run, identity)
                 : Promise.resolve(false),
           };
+        },
+        jobProgress: async () => {
+          const controller = context && localJobController(context.sessionManager.getSessionId());
+          return (await controller?.jobProgress?.()) ?? [];
         },
         activeJobs: async () => {
           const session = context;
@@ -862,11 +878,20 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           if (!alive) {
             await ctx.abort();
             if (!ctx.isIdle()) return;
-            const reap = await callTuiWorker(
-              current,
-              { operation: "prepare_reap" },
-              { requestId: `owner-loss:${current.workerEpoch}`, timeoutMs: 30_000 },
-            );
+            const operation = { operation: "prepare_reap" as const };
+            const logicalRequestId = `owner-loss:${current.workerEpoch}`;
+            const requestId =
+              store.readOwnerLossRequest(current.workerEpoch, logicalRequestId) ?? logicalRequestId;
+            const reap = await callTuiWorker(current, operation, {
+              requestId,
+              timeoutMs: 30_000,
+              onRequestId: (canonicalRequestId) =>
+                store.writeOwnerLossRequest(
+                  current.workerEpoch,
+                  logicalRequestId,
+                  canonicalRequestId,
+                ),
+            });
             // Keep the child controller alive; never orphan unknown local jobs.
             if (!reap.ok) return;
           }
@@ -1187,8 +1212,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     parameters: {
       type: "object",
       properties: {
-        message: { type: "string", minLength: 1, maxLength: 1000 },
+        message: {
+          type: "string",
+          minLength: 1,
+          maxLength: MAX_PARENT_NOTIFICATION_BYTES,
+        },
         requires_guidance: { type: "boolean" },
+        wake_parent: { type: "boolean" },
       },
       required: ["message"],
       additionalProperties: false,
@@ -1198,7 +1228,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         !worker ||
         worker.sealed ||
         typeof params.message !== "string" ||
-        Buffer.byteLength(params.message) > 1000
+        Buffer.byteLength(params.message) > MAX_PARENT_NOTIFICATION_BYTES
       )
         throw new Error("Worker notification unavailable or invalid");
       notificationTimes = notificationTimes.filter((time) => time > Date.now() - 60_000);
@@ -1208,7 +1238,18 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         );
       notificationTimes.push(Date.now());
       const requires_guidance = params.requires_guidance === true;
-      const notification_id = worker.notification({ message: params.message, requires_guidance });
+      const notification_id = worker.notification({
+        message: params.message,
+        requires_guidance,
+        ...(params.wake_parent === true ? { wake_parent: true } : {}),
+      });
+      if (requires_guidance)
+        recordLegacyQuestion(
+          currentGuidanceScope(),
+          notification_id,
+          params.message,
+          context?.sessionManager.getSessionId(),
+        );
       // Same receipt as the RPC path. Accepted means recorded, not delivered to or answered by the
       // parent.
       return {
@@ -1262,7 +1303,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         state: { type: "string", enum: ["delivered", "partial", "blocked", "checkpointed"] },
         summary: {
           type: "string",
-          description: "What you did. Kept to 2000 characters. Put notes and follow-ups here.",
+          maxLength: MAX_TASK_OUTCOME_SUMMARY_BYTES,
+          description: "What you did. Put notes and follow-ups here.",
         },
         acceptance: {
           type: "array",
@@ -1282,7 +1324,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         },
         artifacts: {
           type: "array",
-          maxItems: 16,
+          maxItems: MAX_TASK_OUTCOME_ARTIFACTS,
           items: {
             anyOf: [
               { type: "string", description: "A file path." },
@@ -1317,7 +1359,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       )
         throw new Error("Assigned Goal delivery requires its verified goal_complete receipt");
       const report = normalizeOutcomeReport(params);
-      const outcome = validateTaskOutcome(report, worker.manifest.acceptance ?? []);
+      const outcome = validateTaskOutcome(report, worker.getAcceptanceCriteria());
       await worker.outcome(outcome, signal);
       const verification =
         outcome.state === "delivered" && worker.manifest.verification?.length

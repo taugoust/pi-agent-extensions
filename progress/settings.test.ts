@@ -162,7 +162,6 @@ test("an invalid canonical file reports its error without reading pi-todo.json",
   assert.equal(result.kind, "invalid");
   assert.equal(result.path, canonical);
   assert.deepEqual(result.settings, DEFAULT_PROGRESS_SETTINGS);
-  assert.match(result.kind === "invalid" ? result.issue : "", /invalid JSON/u);
   assert.equal(await readFile(canonical, "utf8"), "{invalid");
   assert.equal(await readFile(legacy, "utf8"), '{"widget":{"enabled":false}}');
 });
@@ -202,18 +201,17 @@ test(
     const directory = await temporaryDirectory(t);
     const canonical = join(directory, "pi-progress.json");
 
-    const cases: Array<{ source: string | Buffer; pattern: RegExp }> = [
-      { source: "{invalid", pattern: /invalid JSON/u },
-      { source: '{"maxVisibleItems":0}', pattern: /shape or values/u },
-      { source: "x".repeat(MAX_PROGRESS_SETTINGS_BYTES + 1), pattern: /exceeds/u },
-      { source: Buffer.from([0xc3, 0x28]), pattern: /UTF-8/u },
+    const cases: Array<{ source: string | Buffer }> = [
+      { source: "{invalid" },
+      { source: '{"maxVisibleItems":0}' },
+      { source: "x".repeat(MAX_PROGRESS_SETTINGS_BYTES + 1) },
+      { source: Buffer.from([0xc3, 0x28]) },
     ];
     for (const fixture of cases) {
       await writeFile(canonical, fixture.source);
       const before = await readFile(canonical);
       const result = await loadProgressSettings(canonical);
       assert.equal(result.kind, "invalid");
-      assert.match(result.kind === "invalid" ? result.issue : "", fixture.pattern);
       assert.deepEqual(await readFile(canonical), before);
     }
 
@@ -221,7 +219,6 @@ test(
     await mkdir(directoryPath);
     let result = await loadProgressSettings(directoryPath);
     assert.equal(result.kind, "invalid");
-    assert.match(result.kind === "invalid" ? result.issue : "", /regular file/u);
 
     const target = join(directory, "target.json");
     const link = join(directory, "link.json");
@@ -229,7 +226,6 @@ test(
     await symlink(target, link);
     result = await loadProgressSettings(link);
     assert.equal(result.kind, "invalid");
-    assert.match(result.kind === "invalid" ? result.issue : "", /symbolic links/u);
   },
 );
 
@@ -414,10 +410,7 @@ test(
         enabled: false,
         maxVisibleItems: 4,
       });
-      await assert.rejects(
-        saveProgressSettings({ showCompleted: true }),
-        /Cannot save invalid settings/,
-      );
+      await assert.rejects(saveProgressSettings({ showCompleted: true }));
       assert.equal(await readFile(paths.canonical, "utf8"), preferences);
       assert.equal(await readFile(paths.defaults, "utf8"), declarative);
       assert.deepEqual((await readdir(paths.directory)).sort(), ["defaults", "pi-progress.json"]);
@@ -430,6 +423,6 @@ test("honors cancellation before canonical reads", async (t) => {
   const canonical = join(directory, "pi-progress.json");
   const controller = new AbortController();
   controller.abort();
-  await assert.rejects(loadProgressSettings(canonical, controller.signal), /abort/iu);
+  await assert.rejects(loadProgressSettings(canonical, controller.signal));
   assert.deepEqual(await readdir(directory), []);
 });

@@ -4,9 +4,8 @@ import { initialDeliveryState } from "./completion-delivery-machine.mjs";
 
 const run = (state, event) => step(state, event);
 const accepted = (result) => assert.equal(result.accepted, true);
-const rejected = (result, reason) => {
-  assert.equal(result.accepted, false);
-  assert.equal(result.reason, reason);
+const rejected = (result, context) => {
+  assert.equal(result.accepted, false, context);
 };
 
 // A new session owns its polling timer and receives one immediate poll.

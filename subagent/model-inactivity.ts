@@ -55,9 +55,12 @@ export class ModelInactivityWatch {
           break;
         case "arm-timer": {
           const generation = this.state.generation;
-          this.timer = this.setTimer(() => {
+          let timer: ReturnType<typeof setTimeout>;
+          timer = this.setTimer(() => {
+            if (this.timer !== timer) return;
             this.dispatch({ type: "timeout", generation });
           }, this.timeoutMs);
+          this.timer = timer;
           this.timer.unref?.();
           break;
         }

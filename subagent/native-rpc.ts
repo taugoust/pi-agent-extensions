@@ -131,6 +131,7 @@ export type NativeSubagentRpcDiagnostics = {
 export type NativeSubagentRpcOptions = {
   process: ChildProcessWithoutNullStreams;
   onEvent(event: JsonObject): void;
+  onPromptAccepted?(requestId: string, message: string): void;
   onJobRequest?(request: { toolCallId: string; params: any }, signal: AbortSignal): Promise<any>;
   onParentNotification?(
     request: { toolCallId: string; params: any },
@@ -499,6 +500,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
   private readonly onEvent: (event: JsonObject) => void;
   private readonly onJobRequest?: NativeSubagentRpcOptions["onJobRequest"];
   private readonly onParentNotification?: NativeSubagentRpcOptions["onParentNotification"];
+  private readonly onPromptAccepted?: NativeSubagentRpcOptions["onPromptAccepted"];
   private readonly serviceAbort = new AbortController();
   private readonly serviceIds = new Set<string>();
   private serviceRequests = 0;
@@ -600,6 +602,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
     this.onEvent = options.onEvent;
     this.onJobRequest = options.onJobRequest;
     this.onParentNotification = options.onParentNotification;
+    this.onPromptAccepted = options.onPromptAccepted;
     this.terminateProcess = options.terminateProcess;
     this.controlTimeoutMs = options.controlTimeoutMs ?? MAX_NATIVE_SUBAGENT_CONTROL_MS;
     if (
@@ -799,12 +802,13 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
       if (signal?.aborted) throw abortError(signal);
       if (!waitForResponse) {
         if (mode === "interrupt") await this.abortCurrentRun();
-        await this.sendCommand("prompt", {
+        const receipt = await this.sendCommand("prompt", {
           message,
           ...(mode === "interrupt"
             ? {}
             : { streamingBehavior: mode === "steer" ? "steer" : "followUp" }),
         });
+        this.acceptedControlPrompt(receipt, message);
         return {
           accepted: true,
           text:
@@ -905,6 +909,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
         },
         collector,
       );
+      this.acceptedControlPrompt(receipt, message);
       return await this.finishAcceptedPrompt(collector, receipt);
     } finally {
       if (this.controlCollector === collector) this.controlCollector = undefined;
@@ -925,6 +930,14 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
     await Promise.all([abortCommand, abortBoundary]);
   }
 
+  private acceptedControlPrompt(receipt: CommandReceipt, message: string) {
+    try {
+      this.onPromptAccepted?.(receipt.response.id, message);
+    } catch (error) {
+      console.error("Accepted prompt history could not be saved", error);
+    }
+  }
+
   private async interruptAndPrompt(
     message: string,
     onUpdate?: (text: string) => void,
@@ -934,6 +947,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
     const collector = this.armCollector("interrupt", onUpdate);
     try {
       const receipt = await this.sendCommand("prompt", { message }, collector);
+      this.acceptedControlPrompt(receipt, message);
       return await this.finishAcceptedPrompt(collector, receipt);
     } finally {
       if (this.controlCollector === collector) this.controlCollector = undefined;

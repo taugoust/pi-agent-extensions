@@ -128,7 +128,7 @@ as cleaned, since its evidence was saved before the reap. A run left `checking` 
 | `checkingOnlyInFlight`     | Nothing says checking unless a flight runs                                 |
 | `flightNeedsProcess`       | A flight runs only in a live worker                                        |
 | `sealNeedsPass`            | Reap without force needs a current pass                                    |
-| `sealLeavesNoDispatch`     | Reap never drops an open dispatch                                          |
+| `sealLeavesNoDispatch`     | A normal reap never drops an open dispatch. A forced one may (#383)        |
 
 **Recovery.** `recoverable` crashes, restarts and recovers from every reached state and expects no
 open dispatch, no unreaped gate job and nothing checking. So a worker restart never leaves a

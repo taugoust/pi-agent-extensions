@@ -210,7 +210,7 @@ test("adopted process identity and runner death keep result and command probes o
       type: "process",
       alive,
     });
-    assert.equal(s.status, alive ? "running" : "lost");
+    assert.equal(s.status, alive === undefined ? "unavailable" : alive ? "running" : "lost");
   }
   for (const reconcile of [true, false])
     for (const dead of [true, false]) {

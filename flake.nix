@@ -15,8 +15,17 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    # The Pi that production runs (nix-config pins the same input). The subagent check runs its
+    # real TUI tests on it, because the compiled Bun build in packages.pi segfaults (#96).
+    nixpkgs-pi.url = "github:NixOS/nixpkgs/master";
+
     pi-mcp-adapter = {
       url = "github:nicobailon/pi-mcp-adapter";
+      flake = false;
+    };
+
+    pi-claude-bridge = {
+      url = "github:elidickinson/pi-claude-bridge";
       flake = false;
     };
 
@@ -37,7 +46,9 @@
       nixpkgs,
       home-manager,
       llm-agents-nix,
+      nixpkgs-pi,
       pi-mcp-adapter,
+      pi-claude-bridge,
       pi-openai-fast-mode,
       treefmt-nix,
       ...
@@ -128,6 +139,9 @@
                 doCheck = false;
                 doInstallCheck = false;
               });
+          pi-claude-bridge = pkgs.callPackage ./nix/pi-claude-bridge {
+            src = pi-claude-bridge;
+          };
           pi-openai-fast-mode = pkgs.callPackage ./nix/pi-openai-fast-mode {
             src = pi-openai-fast-mode;
           };
@@ -225,6 +239,7 @@
             ;
         })
         // {
+          pi-claude-bridge = self.packages.${system}.pi-claude-bridge;
           format = (treefmtFor system).config.build.check self;
           openai-fast-mode = import ./nix/openai-fast-mode-check.nix {
             inherit self pkgs pi-openai-fast-mode;
@@ -247,6 +262,12 @@
             piPackage = self.packages.${system}.pi;
             extensionBundle = self.packages.${system}.default;
           };
+          status-churn = import ./nix/status-churn-check.nix {
+            inherit pkgs;
+            # The Node-based production Pi, which loads every extension.
+            piPackage = nixpkgs-pi.legacyPackages.${system}.pi-coding-agent;
+            extensionBundle = self.packages.${system}.default;
+          };
           btw-runtime = import ./nix/btw-runtime-check.nix {
             inherit pkgs;
             piPackage = self.packages.${system}.pi;
@@ -261,10 +282,11 @@
           subagent =
             let
               isLinux = pkgs.stdenv.hostPlatform.isLinux;
+              productionPi = nixpkgs-pi.legacyPackages.${system}.pi-coding-agent;
             in
             import ./nix/subagent-check.nix {
               inherit self pkgs;
-              piPackage = if isLinux then self.packages.${system}.pi else null;
+              piPackage = if isLinux then productionPi else null;
             };
           subagent-finalizer = import ./nix/subagent-finalizer-check.nix { inherit self pkgs; };
           subagent-quint = import ./nix/subagent-quint-check.nix { inherit self pkgs; };
@@ -273,6 +295,7 @@
           };
         }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          goals-taskwarrior = import ./nix/goals-taskwarrior-check.nix { inherit self pkgs; };
           subagent-profiles = import ./nix/subagent-profiles-check.nix {
             inherit self pkgs;
             piPackage = self.packages.${system}.pi;

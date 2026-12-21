@@ -64,11 +64,12 @@ operation before clearing a lock. Completed checkouts cannot be resumed through 
 Every destructive operation rechecks ownership, source/common-directory and administrative inode
 identity, branch association/history, release status, current session/idle state, agent evidence and
 filesystem inventory. Cleanup refuses main/user worktrees, reused/replaced paths, moved/linked
-checkouts, branches checked out elsewhere, locked/stale registrations, dirty tracked files,
-untracked/ignored files, untracked empty directories, protected index flags and initialized
-submodules. In coordinator cleanup, an ignored directory with no files beneath it does not block,
-even when nested below an unignored directory. Files, symlinks and unrelated untracked empty
-directories still block. Cleanup never uses force removal or accepts an arbitrary caller path.
+checkouts, branches checked out elsewhere, locked/stale registrations, modified or staged tracked
+files, untracked non-ignored files, protected index flags and initialized submodules. Git-ignored
+files and directories at any depth do not block cleanup and are removed with the worktree. Untracked
+empty directories do not block cleanup because Git does not track directories. This matches the
+file-inventory rule used by `git worktree remove` without `--force`. Cleanup never uses force
+removal or accepts an arbitrary caller path.
 
 General `/worktree cleanup` synchronously inspects same-UID Linux processes' current directories and
 open descriptors. Unsupported platforms or inaccessible evidence fail closed, preserving an explicit

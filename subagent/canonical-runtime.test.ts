@@ -142,8 +142,15 @@ test(
       });
       await tmux("send-keys", "-t", manifest.placement!.paneId, "Enter");
       const deadline = Date.now() + 10000;
-      while (names.read()?.displayName !== "Human Parser Name" && Date.now() < deadline)
-        await pause(50);
+      // Control readiness does not mean Pi's editor accepts submissions yet. Before startup
+      // finishes, Pi keeps the text and reports "Startup is still in progress"; only then is
+      // the same submission repeated (#539).
+      while (names.read()?.displayName !== "Human Parser Name" && Date.now() < deadline) {
+        await pause(100);
+        const screen = await tmux("capture-pane", "-p", "-t", manifest.placement!.paneId);
+        if (/Startup is still in progress/.test(screen))
+          await tmux("send-keys", "-t", manifest.placement!.paneId, "Enter");
+      }
       assert.equal(names.read()?.displayName, "Human Parser Name", await capturePane());
       while (
         (await tmux("display-message", "-p", "-t", manifest.placement!.paneId, "#{pane_title}")) !==

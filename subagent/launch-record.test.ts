@@ -68,6 +68,8 @@ for (const [patch, expected] of [
       state.receipts[key] = { digest: "digest", response: response(patch) };
       store.writeState(state);
       assert.equal(readInitialDispatch(store.directory, childId), expected);
+      assert.throws(() => readInitialDispatch(store.directory, childId, "different-epoch"));
+      assert.equal(readInitialDispatch(store.directory, childId, "worker-epoch"), expected);
       // Neither a manifest nor a socket is required to recover dispatch evidence.
       assert.throws(() => store.readManifest());
     });

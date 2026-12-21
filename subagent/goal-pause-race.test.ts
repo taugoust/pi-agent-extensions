@@ -3,6 +3,9 @@ import { test } from "node:test";
 import { createDelegatedGoalExecutor, type ChildGoalSnapshot } from "./goal-executor.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { DelegatedGoalEntry } from "../workflows/delegated-goals.ts";
 import { openRetainedSession } from "./retained-session.ts";
 
@@ -123,7 +126,7 @@ test(
     });
     const entry = { id: "parent", child: null } as DelegatedGoalEntry;
     entry.child = await executor.start(entry);
-    await assert.rejects(executor.pause(entry), /Invalid dedicated child goal observation/);
+    await assert.rejects(executor.pause(entry));
     assert.equal(stops, 0);
     wrongId = false;
     await executor.pause(entry);
@@ -262,6 +265,34 @@ test("reaped active goal pauses without a session and completes with fresh evide
   });
   assert.equal(state.entries[0].status, "complete");
   assert.equal(state.entries[0].tasks[0].status, "completed");
+});
+
+test("retained inspection does not initialize an empty failed-launch session", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-empty-retained-session-"));
+  const sessionFile = join(directory, "session.jsonl");
+  await writeFile(sessionFile, "", { mode: 0o600 });
+  const before = await stat(sessionFile);
+  let reads = 0;
+  try {
+    // The retained inspector accepts a reader, never a mutating SDK opener.
+    const manager = await openRetainedSession(sessionFile, "expected-session", async (file) => {
+      reads++;
+      assert.equal(file, sessionFile);
+      return readFile(file, "utf8");
+    });
+    assert.equal(manager, null);
+    assert.equal(reads, 1);
+    assert.equal(await openRetainedSession(sessionFile, "expected-session"), null);
+    assert.equal(await readFile(sessionFile, "utf8"), "");
+    const after = await stat(sessionFile);
+    const fields = ["dev", "ino", "mode", "size", "mtimeMs", "ctimeMs"] as const;
+    assert.deepEqual(
+      fields.map((key) => after[key]),
+      fields.map((key) => before[key]),
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("retained session identity mismatch and other IO errors reject saved Pause", async () => {

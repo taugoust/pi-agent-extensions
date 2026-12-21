@@ -343,10 +343,9 @@ function reduce(previous: State, event: Event): FlatResult {
       return { ...state, decision: "wait", waitMs: Math.max(paced, event.retryAt - event.now) };
     }
     case "busy-for-guidance":
-      return result(
-        state,
-        (!event.idle && !event.controls) || event.pendingMessages ? "blocked" : "allow",
-      );
+      // Steering is queued until the next turn boundary. Existing queued messages may
+      // absorb this notice, so neither busy nor pending-message state should starve it.
+      return result(state, "allow");
     case "guidance-send-blocked": {
       const { gate } = event;
       const blocked =
@@ -354,8 +353,7 @@ function reduce(previous: State, event: Event): FlatResult {
         !gate.context ||
         gate.compacting ||
         gate.disabled ||
-        (!event.items.every((item) => isControlRequest(item.data)) &&
-          (gate.held || !event.idle || event.pendingMessages || gate.ui));
+        (!event.items.every((item) => isControlRequest(item.data)) && (gate.held || gate.ui));
       return result(state, blocked ? "blocked" : "allow");
     }
     case "guidance-run-start": {

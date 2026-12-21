@@ -17,8 +17,10 @@ module finite {
   type Model = {
     s: S, pc: int, last: str, actor: str, recovering: bool,
     fence: bool, inspected: bool, batch: int, reported: Set[str], absent: Set[str],
+    registered: Set[str],
     launching: Set[AttemptId],
-    waiting: bool, notice: bool, deliveryBit: bool, wakeBit: bool,
+    waiting: bool, waitingContent: int, notice: bool, noticeContent: int,
+    deliveryBit: bool, wakeBit: bool,
     hung: Set[AttemptId], rpc: AttemptId -> str, timedOut: Set[AttemptId],
     prepareRefused: Set[AttemptId], jobTarget: AttemptId -> str,
     rpcRunnerGeneration: Set[AttemptId],
@@ -76,9 +78,9 @@ module finite {
     s: if (SLICE == 12) terminalWatchSeed.s else initialState,
     pc: 0, last: "init", actor: "setup", recovering: false,
     fence: false, inspected: false, batch: 0, reported: Set(),
-    absent: if (SLICE == 12) Set("w2") else TREES,
-    launching: Set(), waiting: false,
-    notice: false, deliveryBit: false, wakeBit: false,
+    absent: if (SLICE == 12) Set("w2") else TREES, registered: Set(),
+    launching: Set(), waiting: false, waitingContent: 0,
+    notice: false, noticeContent: -1, deliveryBit: false, wakeBit: false,
     hung: Set(), rpc: Map(), timedOut: Set(), prepareRefused: Set(),
     jobTarget: Map(), rpcRunnerGeneration: Set(),
     watchStop: Set(), watchHung: Set(), jobReapRefused: Set(),
@@ -98,6 +100,14 @@ module finite {
     else if (Set(Ready, Removing).contains(tree(after.s, w).phase)) false
     else before.absent.contains(w))
 
+  // Path absence and Git registration are independent evidence. A worktree add registers
+  // while preparing, and removal clears registration only after Git removal completes.
+  pure def registeredAfter(before: Model, after: Model): Set[str] = TREES.filter(w =>
+    if (tree(before.s, w).phase == NoTree and tree(after.s, w).phase == Preparing) true
+    else if (tree(before.s, w).phase == Preparing and tree(after.s, w).phase == NoTree) false
+    else if (tree(before.s, w).phase == Removing and tree(after.s, w).phase == Removed) false
+    else before.registered.contains(w))
+
   // Native launch.rec stays launching until initial dispatch is confirmed. A graceful-exit
   // RPC during startup does not turn it into a confirmed launch. No prompt is redispatched.
   pure def launchingAfter(before: Model, after: Model): Set[AttemptId] =
@@ -107,7 +117,8 @@ module finite {
 
   action change(name: str, who: str, after: Model): bool =
     m' = after.with("last", name).with("actor", who)
-      .with("absent", absentAfter(m, after)).with("launching", launchingAfter(m, after))
+      .with("absent", absentAfter(m, after)).with("registered", registeredAfter(m, after))
+      .with("launching", launchingAfter(m, after))
       .with("runnerAlive", after.runnerAlive.union(JOBS.filter(j =>
         s.watches.get(j).phase == NoWatch and after.s.watches.get(j).phase == Watching)))
       .with("runnerOwned", after.runnerOwned.union(JOBS.filter(j =>
@@ -236,7 +247,18 @@ module finite {
     change("hang", "environment", m.with("hung", m.hung.union(Set(id)))),
   }
   action hang = { nondet id = ATTEMPT_IDS.oneOf() hangFor(id) }
+  // Focused scenario seam for a verified owner-process crash. The ordinary graph keeps its
+  // declared hang prefix; cleanup still requires observe-death and exact owner evidence.
+  action crashOwnerFor(id: AttemptId): bool = all {
+    known(s, id), att(s, id).proc,
+    change("ownerProcessCrash", "environment", m.with("s", doCrash(s, id))),
+  }
   val hungLive = m.hung.exists(id => att(s, id).proc)
+  val unresponsiveDescendant = m.hung.exists(child => att(s, child).proc
+    and match att(s, child).owner {
+      | Root => false
+      | ByAttempt(owner) => att(s, owner).proc and m.hung.contains(owner)
+    })
   pure def activeWatch(x: Model, j: str): bool =
     x.s.watches.get(j).phase == Watching and not(x.watchStopped.contains(j))
   val hungWatchLive = JOBS.exists(j =>
@@ -391,10 +413,9 @@ module finite {
       cancelLaunchingFor(id),
       userMove("abandon", canAbandon(s, id) and att(s, id).owner == Root,
         doAbandon(s, id)),
-      userMove("candidateCancelPendingDescendant", REFERENCE and PLANT != "pending-cancel"
-        and s.up
-        and known(s, id) and phaseOf(s, id) == Pending and parentTask(id._1) != "",
-        doAbandon(s, id)),
+      userMove("cancelPendingDescendant", PLANT != "pending-cancel"
+        and rootControls(s, id) and known(s, id) and phaseOf(s, id) == Pending
+        and not(att(s, id).proc) and parentTask(id._1) != "", doAbandon(s, id)),
       observeDeathFor(id),
       reapFor(id),
     }
@@ -563,18 +584,55 @@ module finite {
     nondet kind = Set("cancel", "prepare").oneOf()
     requestRpcFor(id, kind)
   }
+  // A responsive coordinator's own manager can issue the child RPC. Root cannot borrow this
+  // authority or write the descendant group while its owner is live.
+  action requestDirectCancelFor(id: AttemptId): bool = all {
+    known(s, id), att(s, id).proc, match att(s, id).owner {
+      | Root => false
+      | ByAttempt(owner) => known(s, owner) and att(s, owner).proc
+        and not(m.hung.contains(owner))
+    },
+    not(m.rpc.keys().contains(id)), not(m.timedOut.contains(id)),
+    phaseOf(s, id) == Running or
+      (phaseOf(s, id) == Idle and
+        (requestsOf(s, id) != Set() or jobsBusy(s, ByAttempt(id)))),
+    change("requestDirectOwnerCancel", "user",
+      m.with("recovering", true).with("rpc", m.rpc.put(id, "cancel"))),
+  }
+
+  action requestDirectCancel = {
+    nondet id = RPC_IDS.oneOf()
+    requestDirectCancelFor(id)
+  }
+  action directOwnerReapFor(id: AttemptId): bool = all {
+    match att(s, id).owner {
+      | Root => false
+      | ByAttempt(owner) => known(s, owner) and att(s, owner).proc
+        and not(m.hung.contains(owner))
+    },
+    canReap(s, id), ownedWatchesSettled(m, id),
+    change("directOwnerReap", "user", reapWorkerState(m, id).with("recovering", true)),
+  }
+  action directOwnerReap = {
+    nondet id = ATTEMPT_IDS.oneOf()
+    directOwnerReapFor(id)
+  }
 
   // These are ONLY completions of an initiated user RPC. In the graph they are the expanded
   // user-command macro. FairRPC separately checks per-worker responsiveness, not user fairness.
   pure def exitState(x: Model, id: AttemptId): Model = {
     val after = x.with("s", doCrash(x.s, id))
-    // Public Goal exit invokes actual session_shutdown cleanup. Raw watch status/cursor
-    // is NOT changed by killing/reaping its daemon. This is the #628 orphan.
-    if (isCoordinator(id._1) and x.s.goal.recorded == id._2)
-      after.with("runnerAlive", x.runnerAlive.filter(j => job(x.s, j).owner != ByAttempt(id)))
-        .with("runnerOwned", x.runnerOwned.filter(j => job(x.s, j).owner != ByAttempt(id)))
-        .with("runnerOldOwned", x.runnerOldOwned.filter(j => job(x.s, j).owner != ByAttempt(id)))
-    else after
+    // A successful exit response follows the owner's actual session_shutdown cleanup. The
+    // manager consumes the daemon cancellation result, settles the watch and reaps its daemon.
+    // Preserve the raw watch cursor and unread log. Filesystem/effect ordering stays in probes.
+    val owned = JOBS.filter(j => job(x.s, j).owner == ByAttempt(id)
+      and (activeWatch(x, j) or x.runnerOwned.contains(j) or x.runnerOldOwned.contains(j)))
+    after.with("runnerAlive", x.runnerAlive.filter(j => job(x.s, j).owner != ByAttempt(id)))
+      .with("runnerOwned", x.runnerOwned.filter(j => job(x.s, j).owner != ByAttempt(id)))
+      .with("runnerOldOwned", x.runnerOldOwned.filter(j => job(x.s, j).owner != ByAttempt(id)))
+      .with("watchStopped", x.watchStopped.union(owned.filter(j => activeWatch(x, j))))
+      .with("watchReleased", x.watchReleased.union(owned))
+      .with("watchStop", x.watchStop.exclude(owned))
   }
 
   action handleRpc(id: AttemptId): bool = all {
@@ -597,17 +655,37 @@ module finite {
   action rpcResponses = { nondet id = RPC_IDS.oneOf() handleRpc(id) }
   action rpcTimeoutFor(id: AttemptId): bool = all {
     m.rpc.keys().contains(id), m.hung.contains(id),
-    change("rpcTimeoutRefused", "user", finishRpc(m, id)
+    change("rpcTimeoutRefused", "rpc-response", finishRpc(m, id)
       .with("timedOut", m.timedOut.union(Set(id)))),
   }
   action rpcTimeout = { nondet id = RPC_IDS.oneOf() rpcTimeoutFor(id) }
-  val forceStopEnabled = REFERENCE and PLANT != "force-stop"
+  val forceStopEnabled = PLANT != "force-stop"
+  def directStopAuthorized(x: S, id: AttemptId): bool = match att(x, id).owner {
+    | Root => x.up
+    | ByAttempt(owner) => known(x, owner) and att(x, owner).proc
+      and not(m.hung.contains(owner))
+  }
   action forceStopFor(id: AttemptId): bool = all {
     forceStopEnabled, m.timedOut.contains(id), canUserStop(s, id),
-    change("candidateForceStopExactIdentity", "user", finishRpc(m.with("s", doUserStop(s, id)), id)
+    att(s, id).proc, known(s, id), directStopAuthorized(s, id),
+    change("verifiedDirectOwnerTimedOutStop", "user",
+      finishRpc(m.with("s", doUserStop(s, id)), id)
       .with("recovering", true)),
   }
   action forceStop = { nondet id = ATTEMPT_IDS.oneOf() forceStopFor(id) }
+  // Reference proposal for #640 and #723. Once a descendant's owner is proven stopped and its
+  // process is gone, root already controls the descendant. After that descendant times out an
+  // authenticated RPC, root may use the same exact-identity stop. A live owner keeps its authority.
+  action candidateStopOrphanFor(id: AttemptId): bool = all {
+    REFERENCE, forceStopEnabled, s.up, m.timedOut.contains(id), canUserStop(s, id),
+    att(s, id).proc, known(s, id), match att(s, id).owner {
+      | Root => false
+      | ByAttempt(owner) => isStopped(s, owner) and not(att(s, owner).proc)
+    },
+    change("candidateRootStopOrphanedDescendant", "user",
+      finishRpc(m.with("s", doUserStop(s, id)), id).with("recovering", true)),
+  }
+  action candidateStopOrphan = { nondet id = ATTEMPT_IDS.oneOf() candidateStopOrphanFor(id) }
 
   pure def orphanWatchOwnerGone(x: Model, j: str): bool = match job(x.s, j).owner {
     | Root => false
@@ -616,11 +694,13 @@ module finite {
         other._1 != id._1 or not(att(x.s, other).proc))
   }
   action releaseOrphanWatch(j: str): bool = all {
-    REFERENCE, PLANT != "orphan-watch", orphanWatchOwnerGone(m, j),
+    PLANT != "orphan-watch", orphanWatchOwnerGone(m, j),
     s.watches.get(j).phase != NoWatch or m.runnerOwned.contains(j)
       or m.runnerOldOwned.contains(j),
-    // Proposed exact-session, manifest and PID/token-fenced orphan cleanup. It does not
-    // claim that ordinary dead-worker reap closes a raw Running watch (#628).
+    m.runnerOwned.contains(j) or m.runnerOldOwned.contains(j)
+      or m.runnerCancelled.contains(j),
+    // Successful dead-owner cleanup represents exact session/process evidence, cancellation
+    // receipt and terminal settlement. It preserves the raw cursor and never scans to the end.
     change("candidateReleaseOrphanWatch", "user",
       m.with("runnerAlive", m.runnerAlive.exclude(Set(j)))
         .with("runnerOwned", m.runnerOwned.exclude(Set(j)))
@@ -643,8 +723,8 @@ module finite {
   val resumeAvailable = not(m.fence and att(s, ("t3", 1)).proc)
     or (REFERENCE and PLANT != "receipt")
   val reapAvailable = m.batch == 0 or tree(s, "w2").creator == m.batch
-    or (REFERENCE and PLANT != "batch"
-      and m.absent.contains("w2"))
+    or (PLANT != "batch" and m.absent.contains("w2")
+      and not(m.registered.contains("w2")))
   val controls = resumeAvailable and reapAvailable
   // exitGoalWorker is an existing authenticated Goal control. It can stop the paused owner
   // without making its manifestless pending descendants controllable by the root (#626).
@@ -675,21 +755,27 @@ module finite {
       change("reapBatch", "user", m.with("batch", 0).with("recovering", true)) },
   }
   action user = any {
-    userAttempt, userTree, userJob, requestRpc, requestJobRpc, requestGoalExit,
-    rpcResponses, rpcTimeout, forceStop, orphanWatchCleanup, envelopeUser,
+    userAttempt, userTree, userJob, requestRpc, requestJobRpc, requestDirectCancel,
+    directOwnerReap, requestGoalExit, rpcResponses, rpcTimeout, forceStop, candidateStopOrphan,
+    orphanWatchCleanup, envelopeUser,
   }
 
   val ordinaryWaiting = SLICE == 3 and m.waiting and phaseOf(s, ("t3", 1)) == Idle
   action internalWake = all {
     ordinaryWaiting, att(s, ("t3", 1)).proc, not(m.recovering),
     change("internalWakeSameContent", "internal", m.with("wakeBit", not(m.wakeBit))
-      .with("notice", if (not(REFERENCE) or PLANT == "notifications") false else m.notice)),
+      .with("notice", if (PLANT == "notifications") false else m.notice)),
+  }
+  action semanticWaitingChange = all {
+    SLICE == 3, ordinaryWaiting, m.waitingContent == 0,
+    change("semanticWaitingChange", "environment", m.with("waitingContent", 1)
+      .with("notice", false)),
   }
   action sendNotice = all {
     ordinaryWaiting or (SLICE == 8 and phaseOf(s, ("t3", 1)) == Idle),
-    not(m.notice), not(m.recovering),
+    (not(m.notice) or m.noticeContent != m.waitingContent), not(m.recovering),
     change("notify", "internal", m.with("notice", true)
-      .with("deliveryBit", not(m.deliveryBit))),
+      .with("noticeContent", m.waitingContent).with("deliveryBit", not(m.deliveryBit))),
   }
   // Every responsive command burst has a strictly decreasing nonnegative rank. Unwatch
   // first enables one stop-file response. Prepare enables one exit response. Other RPCs end.
@@ -703,7 +789,7 @@ module finite {
 
   action step = any {
     setup, hang, hangWatch, user, watchResponses, watchPoll, idleRunnerExits,
-    internalWake, sendNotice,
+    internalWake, semanticWaitingChange, sendNotice,
   }
   val strictClean = clean(ownedProjection(m)) and not(m.fence) and m.batch == 0
     and m.rpc.keys() == Set() and m.runnerAlive == Set()

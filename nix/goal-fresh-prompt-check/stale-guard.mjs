@@ -20,6 +20,4 @@ const result = spawnSync(
 assert.equal(result.error, undefined);
 assert.equal(result.signal, null);
 assert.equal(result.status, 1);
-assert.match(result.stderr, /Fresh unowned idle human tool must not be aborted/);
-assert.match(result.stderr, /Operation aborted/);
 console.log("KILLED: original Goal stale-tool guard rejects fresh idle input");

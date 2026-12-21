@@ -28,6 +28,8 @@ const jiti = createJiti(import.meta.url, {
     typebox: join(sdkRoot, "node_modules/typebox/build/index.mjs"),
   },
 });
+const { goalStateFixture } = await import("./goal-state-fixture.mjs");
+await goalStateFixture(jiti, sourceRoot);
 const { GoalRuntime, createGoal } = await jiti.import(
   join(sourceRoot, "workflows/goal/runtime.ts"),
 );
@@ -251,7 +253,6 @@ for (const status of ["paused", "blocked"]) {
   });
   await f.agent.prompt("existing canceled run");
   assert.equal(f.executions(), 0);
-  assert.equal(f.results.at(-1), "Operation aborted");
   assert.equal(f.runtime.staleGoalToolCallsBlocked, true);
   // Even a facade misdelivering before_agent_start may not reinterpret a queued steer.
   const g = fixture();

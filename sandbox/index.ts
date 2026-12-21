@@ -126,7 +126,11 @@ import {
   unattendedWorkerEnabled,
   type NetworkDecisionEvent,
   type UnattendedDenialState,
+  goalDenialStateForDraft,
 } from "./unattended-denials.js";
+import { TaskwarriorGoalBackend } from "../workflows/taskwarrior-goal-backend.ts";
+import { goalBackendSettings, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
+import { readExtensionDefaults } from "../shared/extension-defaults.ts";
 import { selectSupervisorCwd } from "./execution-cwd.js";
 import {
   initialState as denialState,
@@ -423,6 +427,8 @@ type SupervisorState = ApprovalState<ApprovalClient, AbortController> &
     /** Bounded structured child histories used for child-request classifier context. */
     subagentHistories: Map<string, SubagentStreamState>;
     autoRecent: AutoDecisionRecord[];
+    /** Stops a standalone unattended worker after an unrelayed egress denial. */
+    failUnattendedWorker?: (ctx: ExtensionContext, reason: string) => void;
   };
 
 const PROTOCOL_VERSION = 1;
@@ -490,22 +496,23 @@ function supervisorErrorCode(error: unknown) {
 }
 
 // These connect(2) failures prove that no request reached the Unix listener.
+// Bun's node:http reports a missing Unix socket as FailedToOpenSocket.
 // Do not broaden this to message matching: HTTP bodies and post-dispatch errors
 // can contain the same words without being safe to replay.
+const SAFE_CONNECT_CODES = new Set(["ECONNREFUSED", "ENOENT", "FailedToOpenSocket"]);
 function supervisorSocketUnavailable(error: unknown) {
-  const code = supervisorErrorCode(error);
-  return code === "ECONNREFUSED" || code === "ENOENT";
+  return SAFE_CONNECT_CODES.has(supervisorErrorCode(error));
 }
 
 class SafeSupervisorConnectError extends Error {
-  readonly code: "ECONNREFUSED" | "ENOENT";
+  readonly code: string;
   readonly diagnostic: string;
 
   constructor(error: unknown) {
     const cause = asError(error);
     super("AgentSH supervisor is unavailable");
     this.name = "SafeSupervisorConnectError";
-    this.code = supervisorErrorCode(error) as "ECONNREFUSED" | "ENOENT";
+    this.code = supervisorErrorCode(error);
     this.diagnostic = cause.message;
   }
 }
@@ -1364,7 +1371,7 @@ function notify(
   ctx.ui.notify(message, level);
 }
 
-class MockSupervisorClient {
+export class MockSupervisorClient {
   #nextId = 1;
   readonly mode = "mock-ndjson" as const;
   constructor(readonly socketPath: string) {}
@@ -1420,6 +1427,10 @@ class MockSupervisorClient {
             message = JSON.parse(line) as SupervisorMessage;
           } catch (error) {
             done(asError(error));
+            return;
+          }
+          if (!message || typeof message !== "object") {
+            done(new Error("Supervisor sent a frame that is not an object"));
             return;
           }
           if (message.id && message.id !== id) continue;
@@ -1675,6 +1686,10 @@ class MockApprovalWatcher {
           message = JSON.parse(line) as SupervisorMessage;
         } catch (error) {
           this.onError(asError(error));
+          continue;
+        }
+        if (!message || typeof message !== "object") {
+          this.onError(new Error("Supervisor sent a frame that is not an object"));
           continue;
         }
         if (message.id && message.id !== this.#requestId) continue;
@@ -3859,12 +3874,7 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
           `Draft egress denial could not be relayed. Request remains blocked. ` +
           `${decision.reason} (${asError(resolutionError).message})`;
         notify(ctx, failure, "error");
-        // Existing worker-stop scope is tracked separately in #569.
-        if (audited.standalone && unattendedDenialState) {
-          unattendedDenialState.stopped = true;
-          persistUnattendedDenialState();
-          stopUnattendedWorker(ctx, failure);
-        }
+        if (audited.standalone && ctx) state.failUnattendedWorker?.(ctx, failure);
         break;
       }
     }
@@ -5108,6 +5118,9 @@ export default function sandbox(pi: ExtensionAPI) {
   globalThis.__AGENTSH_PI__ = api;
   const unattended = unattendedWorkerEnabled();
   let unattendedDenialState: UnattendedDenialState | undefined;
+  let savedGoalBudget: { total: number; consecutive: number; stopped: boolean } | undefined;
+  let savedGoalBackend: TaskwarriorGoalBackend | undefined;
+  let savedGoalId: string | undefined;
   let denialMachine = denialState();
   let unattendedAuditTimer: ReturnType<typeof setInterval> | undefined;
   const stopUnattendedWorker = (
@@ -5159,6 +5172,28 @@ export default function sandbox(pi: ExtensionAPI) {
     } catch {
       // The next tool result still sees the in-memory counters; shutdown reports their reason.
     }
+    if (
+      savedGoalBackend &&
+      savedGoalId &&
+      (!savedGoalBudget ||
+        savedGoalBudget.total !== unattendedDenialState.totalDenials ||
+        savedGoalBudget.consecutive !== unattendedDenialState.consecutiveDenials ||
+        savedGoalBudget.stopped !== unattendedDenialState.stopped)
+    ) {
+      const next = {
+        total: unattendedDenialState.totalDenials,
+        consecutive: unattendedDenialState.consecutiveDenials,
+        stopped: unattendedDenialState.stopped || savedGoalBudget?.stopped === true,
+      };
+      savedGoalBackend.updateDenialBudget(savedGoalId, next);
+      savedGoalBudget = next;
+    }
+  };
+  state.failUnattendedWorker = (ctx, reason) => {
+    if (!unattendedDenialState) return;
+    unattendedDenialState.stopped = true;
+    persistUnattendedDenialState();
+    stopUnattendedWorker(ctx, reason);
   };
   const transitionDenials = (event: DenialEvent) => {
     const result = denialStep({ ...denialMachine, budget: unattendedDenialState }, event);
@@ -5222,19 +5257,44 @@ export default function sandbox(pi: ExtensionAPI) {
     if (binding.effects.some((effect) => effect.type === "missing-binding"))
       stopUnattendedWorker(ctx, "Unattended AgentSH worker is missing its Draft audit binding");
     if (!binding.effects.some((effect) => effect.type === "restore")) return;
-    const previous = ctx.sessionManager
+    const previousEntry = ctx.sessionManager
       .getBranch()
       .filter(
         (entry: any) => entry.type === "custom" && entry.customType === UNATTENDED_STATE_ENTRY,
       )
-      .map((entry: any) => entry.data)
-      .at(-1);
+      .at(-1) as { data?: Partial<UnattendedDenialState> } | undefined;
+    const previous = previousEntry?.data;
+    let goalBudget: { total: number; consecutive: number; stopped: boolean } | undefined;
+    if (env("PI_DEDICATED_GOAL_CHILD") === "1" && env("PI_DEDICATED_GOAL_BINDING")) {
+      const binding = JSON.parse(env("PI_DEDICATED_GOAL_BINDING"));
+      if (binding?.backend === "pi-auto") {
+        const goalId = binding.entryId;
+        const ownerSessionId = binding.identity?.sessionId;
+        if (typeof goalId !== "string" || typeof ownerSessionId !== "string")
+          throw new Error("Saved Goal denial budget binding is unavailable");
+        // Sandbox and the helper can be loaded from different package roots.
+        // Read this frontend's operator defaults, not another module's singleton.
+        savedGoalBackend = new TaskwarriorGoalBackend(ownerSessionId, {
+          ...goalBackendSettings(),
+          ...(readExtensionDefaults("workflows").goals as Partial<GoalBackendSettings> | undefined),
+        });
+        savedGoalId = goalId;
+        goalBudget = savedGoalBackend.denialBudget(goalId);
+        savedGoalBudget = goalBudget;
+      }
+    }
     transitionDenials({
       type: "restore",
       sessionId,
       auditFile,
-      restored: previous as Partial<UnattendedDenialState> | undefined,
+      restored: goalBudget
+        ? goalDenialStateForDraft(sessionId, auditFile, goalBudget, previous)
+        : (previous as Partial<UnattendedDenialState> | undefined),
     });
+    if (unattendedDenialState?.stopped) {
+      stopUnattendedWorker(ctx, escalationMessage(unattendedDenialState));
+      return;
+    }
     readUnattendedAudit(ctx, true);
   };
   const connectStandaloneEgressApprovals = async (ctx: ExtensionContext) => {

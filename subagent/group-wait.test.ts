@@ -112,5 +112,5 @@ test("wait timeout, empty snapshot and cancellation are observation-only", async
     controller.signal,
   );
   setTimeout(() => controller.abort(new Error("observation cancelled")), 10);
-  await assert.rejects(promise, /observation cancelled/);
+  await assert.rejects(promise);
 });

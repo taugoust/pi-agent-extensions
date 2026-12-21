@@ -26,6 +26,8 @@ pkgs.runCommand "workflows-immutable-runtime-check"
       pkgs.coreutils
       pkgs.nodejs_24
       pkgs.git
+      pkgs.taskwarrior3
+      pkgs.util-linux
     ];
   }
   ''

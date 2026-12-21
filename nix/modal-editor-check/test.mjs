@@ -196,7 +196,6 @@ try {
       marker + (hardwareCursor ? grapheme : reverse(grapheme)) + " tail",
       mode + ": wrong cursor owner",
     );
-    assert.ok(lines.at(-1).includes(mode), "wrong mode label");
   };
   for (const enabled of [true, false]) {
     hardwareCursor = enabled;

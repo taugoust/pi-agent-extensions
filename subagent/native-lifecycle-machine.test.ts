@@ -362,6 +362,42 @@ test("auto-reap gates completion delivery and descendant settlement", () => {
   assert.equal(result({ ...ready, descendantsReaped: false }), false);
 });
 
+test("scheduler owner leases require exact process-gone evidence", () => {
+  for (const ownerProcessGone of [false, "unknown", true] as const) {
+    const result = step(
+      { kind: "child", status: "completed" },
+      {
+        type: "schedulerLeaseAdmission",
+        ownerProcessGone,
+      },
+    );
+    assert.deepEqual(result, {
+      accepted: true,
+      decision: ownerProcessGone === true,
+    });
+  }
+});
+
+test("restoring a reaping fence retains live or unknown owners and clears dead or legacy", () => {
+  for (const ownerLiveness of ["alive", "unknown", "dead", "legacy", "completed"] as const) {
+    const result = step(
+      { kind: "group", reaping: true },
+      { type: "restoreReapingFence", reaping: true, ownerLiveness },
+    );
+    assert.deepEqual(result, {
+      accepted: true,
+      decision: ownerLiveness === "alive" || ownerLiveness === "unknown",
+    });
+    assert.deepEqual(
+      step(
+        { kind: "group", reaping: false },
+        { type: "restoreReapingFence", reaping: false, ownerLiveness },
+      ),
+      { accepted: true, decision: false },
+    );
+  }
+});
+
 test("auto-reap descendant cascade requires exited owners, settled trees and all leases", () => {
   const decide = (descendants: Extract<Event, { type: "autoReapDescendants" }>["descendants"]) => {
     const result = step(
@@ -401,8 +437,10 @@ test("settled and explicit reap decisions cover staged evidence and rechecks", (
     hasVerification: false,
     cleanupWorktreeRequested: false,
     cleanupWorktreesOnReap: false,
+    unfinishedWorktree: false,
   };
   assert.equal(decide(candidate), true);
+  assert.equal(decide({ ...candidate, unfinishedWorktree: true }), false);
   assert.equal(decide({ type: "settledReapNotificationProof", notificationCurrent: true }), true);
   assert.equal(decide({ type: "settledReapNotificationProof", notificationCurrent: false }), false);
   assert.equal(decide({ ...candidate, hasVerification: true }), false);
@@ -428,9 +466,23 @@ test("settled and explicit reap decisions cover staged evidence and rechecks", (
       hasVerification: false,
       cleanupWorktreeRequested: false,
       cleanupWorktreesOnReap: false,
+      unfinishedWorktree: false,
     }),
     false,
   );
+  const exitCandidate = {
+    type: "reapAfterExitCandidate" as const,
+    background: true,
+    childReaped: false,
+    status: "completed" as const,
+    goalAssigned: false,
+    hasVerification: false,
+    cleanupWorktreeRequested: false,
+    cleanupWorktreesOnReap: false,
+    unfinishedWorktree: false,
+  };
+  assert.equal(decide(exitCandidate), true);
+  assert.equal(decide({ ...exitCandidate, unfinishedWorktree: true }), false);
   assert.equal(
     decide({ type: "reapChildAdmission", status: "running", allowFinishedWaiter: true }),
     false,

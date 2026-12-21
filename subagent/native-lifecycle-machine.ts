@@ -87,6 +87,8 @@ export type Event =
       hasVerification: boolean;
       cleanupWorktreeRequested: boolean;
       cleanupWorktreesOnReap: boolean;
+      /** Owns a worktree and its last outcome asks for a next action. */
+      unfinishedWorktree: boolean;
     }
   | { type: "settledReapNotificationProof"; notificationCurrent: boolean }
   | { type: "settledReapProcessProof"; exited: boolean; neverLaunched: boolean }
@@ -99,6 +101,12 @@ export type Event =
         settled: boolean;
         leaseAvailable: boolean;
       }>;
+    }
+  | { type: "schedulerLeaseAdmission"; ownerProcessGone: boolean | "unknown" }
+  | {
+      type: "restoreReapingFence";
+      reaping: boolean;
+      ownerLiveness: "alive" | "dead" | "unknown" | "legacy" | "completed";
     }
   | {
       type: "reapChildAdmission";
@@ -114,6 +122,8 @@ export type Event =
       hasVerification: boolean;
       cleanupWorktreeRequested: boolean;
       cleanupWorktreesOnReap: boolean;
+      /** Owns a worktree and its last outcome asks for a next action. */
+      unfinishedWorktree: boolean;
     }
   | {
       type: "prepareReapAdmission";
@@ -283,7 +293,8 @@ export function step(state: State, event: Event): Result {
           !event.goalAssigned &&
           !event.hasVerification &&
           !event.cleanupWorktreeRequested &&
-          !event.cleanupWorktreesOnReap,
+          !event.cleanupWorktreesOnReap &&
+          !event.unfinishedWorktree,
       };
     case "settledReapNotificationProof":
       return { accepted: true, decision: event.notificationCurrent };
@@ -306,6 +317,14 @@ export function step(state: State, event: Event): Result {
                 descendant.ownerProcessGone && descendant.settled && descendant.leaseAvailable,
             ),
       };
+    case "schedulerLeaseAdmission":
+      return { accepted: true, decision: event.ownerProcessGone === true };
+    case "restoreReapingFence":
+      return {
+        accepted: true,
+        decision:
+          event.reaping && (event.ownerLiveness === "alive" || event.ownerLiveness === "unknown"),
+      };
     case "reapChildAdmission":
       return {
         accepted: true,
@@ -323,7 +342,8 @@ export function step(state: State, event: Event): Result {
           !event.goalAssigned &&
           !event.hasVerification &&
           !event.cleanupWorktreeRequested &&
-          !event.cleanupWorktreesOnReap,
+          !event.cleanupWorktreesOnReap &&
+          !event.unfinishedWorktree,
       };
     case "prepareReapAdmission":
       return {

@@ -8,7 +8,8 @@
 //   name        string
 //   step        the focused model step action its traces come from (default "step")
 //   traces, maxSteps  optional budget for its traces
-//   scenarios   true to also replay one trace per scenario test (deep, deterministic stories)
+//   scenarios   true or { file, state, moveField } to replay deterministic scenario traces
+//   scenarioOnly true to skip random traces when scenarios carry the focused model
 //   witnesses   optional list of { invariant, step, traces }. Each witness is an invariant that
 //               some run violates, so `quint run --invariant` writes traces that end in its rare
 //               state. They are replayed like the random traces
@@ -37,7 +38,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { generate, generateScenarios, generateWitness, steps } from "./trace.mjs";
+import { generate, generateScenarios, generateWitness, scenarioSteps, steps } from "./trace.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_SEED = "0x5eed";
@@ -88,15 +89,21 @@ function budget(adapter) {
 async function traceFiles(name, adapter) {
   const { traces, steps: steps_ } = budget(adapter);
   const tagged = (kind) => (files) => files.map((file) => ({ file, kind }));
-  const random = generate({
-    dir: join(tracesRoot, name),
-    traces,
-    maxSteps: steps_,
-    seed,
-    step: adapter.step ?? "step",
-  }).then(tagged("random"));
-  const scenarios = adapter.scenarios
-    ? generateScenarios({ dir: join(tracesRoot, `${name}-scenarios`) }).then(tagged("scenario"))
+  const random = adapter.scenarioOnly
+    ? Promise.resolve([])
+    : generate({
+        dir: join(tracesRoot, name),
+        traces,
+        maxSteps: steps_,
+        seed,
+        step: adapter.step ?? "step",
+      }).then(tagged("random"));
+  const scenarioSpec = adapter.scenarios;
+  const scenarios = scenarioSpec
+    ? generateScenarios({
+        dir: join(tracesRoot, `${name}-scenarios`),
+        file: typeof scenarioSpec === "object" ? scenarioSpec.file : undefined,
+      }).then(tagged("scenario"))
     : Promise.resolve([]);
   const focused = (adapter.focused ?? []).map((focus) =>
     generate({
@@ -150,7 +157,12 @@ for (const name of adapters) {
   let replayed = 0;
   try {
     for (const { file, kind } of files) {
-      const result = await adapter.replay(steps(file), context, { known: knownRules });
+      const scenarioSpec = adapter.scenarios;
+      const traceSteps =
+        kind === "scenario" && typeof scenarioSpec === "object" && scenarioSpec.state
+          ? scenarioSteps(file, scenarioSpec.state, scenarioSpec.moveField)
+          : steps(file);
+      const result = await adapter.replay(traceSteps, context, { known: knownRules });
       replayed++;
       kinds[kind] = (kinds[kind] ?? 0) + 1;
       for (const move of result.covered ?? []) covered.add(move);

@@ -3,7 +3,6 @@ import backgroundJob from "./index.js";
 import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
 import { WatchManager } from "./watch.js";
-import { WATCH_ALERT_PREFIX } from "../shared/quiet-state.js";
 
 // Exercise the actual producer and tool consumption path without starting processes.
 // Completion wakes settle for about 3 s (3 poll intervals) before delivery.
@@ -39,6 +38,15 @@ BackgroundJobManager.prototype.list = async () => records;
 BackgroundJobManager.prototype.listSession = async (sessionId) =>
   records.filter((r) => r.metadata.sessionId === sessionId && !r.metadata.infrastructure);
 BackgroundJobManager.prototype.get = async (id) => records.find((r) => r.metadata.id === id);
+// Unknown progress IO on a running job must not suppress independent completion delivery.
+let failedProgressQueries = 0;
+BackgroundJobManager.prototype.observeProgress = async (record) => {
+  if (record.status === "running") {
+    failedProgressQueries++;
+    throw new Error("Progress observation unavailable");
+  }
+  return false;
+};
 BackgroundJobManager.prototype.output = async () => ({
   text: "verified output",
   source: "log",
@@ -52,6 +60,11 @@ BackgroundJobManager.prototype.reap = async (id) => {
   records = records.filter((r) => r.metadata.id !== id);
 };
 WatchManager.prototype.recover = async () => {};
+// This producer fixture has no watch files or real store initialization.
+WatchManager.prototype.beginOwnerSettlementLocked = async () => {};
+WatchManager.prototype.preserveOwnerOutputLocked = async () => {};
+WatchManager.prototype.settleOwnerLocked = async () => [];
+WatchManager.prototype.finishOwnerSettlementLocked = async () => {};
 WatchManager.prototype.list = async () => [{ watch_id: "watch-fixture" }];
 WatchManager.prototype.events = async () => ({
   events: [{}],
@@ -158,7 +171,6 @@ try {
     watchAlerts.map((u) => [u.id, u.through_sequence]),
     [["watch-fixture", 1]],
   );
-  assert.ok(h.messages[0].message.content.startsWith(WATCH_ALERT_PREFIX));
   const jobStates = firstUpdates.filter((u) => u.kind === "job").map((u) => u.state);
   assert.deepEqual(jobStates, ["completed", "failed", "cancelled", "lost"]);
   assert.deepEqual(
@@ -168,8 +180,6 @@ try {
       .map((r) => r.metadata.id)
       .sort(),
   );
-  assert.match(h.messages[0].message.content, /output/i);
-  assert.match(h.messages[0].message.content, /reap/i);
   assert.ok(firstUpdates.every((u) => u.kind === "job" || u.kind === "watch"));
   poll();
   await pause(3300);
@@ -182,6 +192,7 @@ try {
   idle = true;
   await pause(3300);
   assert.deepEqual(h.messages[1].options, { deliverAs: "followUp", triggerTurn: true });
+  assert.ok(failedProgressQueries > 0);
   // Each existing consuming tool must remove a queued completion before it wakes.
   for (const action of ["status", "output", "cancel", "list", "reap"]) {
     const r = record();

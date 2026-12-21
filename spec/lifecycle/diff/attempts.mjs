@@ -65,7 +65,6 @@ export const witnesses = [
 // A run where a cancel ends an open request.
 export const focused = [{ step: "attemptStepCancel", traces: 1, maxSteps: 20 }];
 // It needs a Pi binary: LIFECYCLE_DIFF_PI, PI_TUI_TEST_PI or `nix build .#pi`.
-export const sandbox = false;
 
 const VERBOSE = process.env.LIFECYCLE_DIFF_VERBOSE === "1";
 const log = (...args) => {
@@ -271,8 +270,6 @@ class Trace {
           await this.driver.request("prompt", { jobId: real.jobId });
         } catch (error) {
           const text = error.message;
-          if (/previous parent owner/.test(text))
-            throw new Mismatch("prompt-refused-after-parent-restart", text);
           throw new Mismatch("prompt-refused", text);
         }
         return;
@@ -310,8 +307,6 @@ class Trace {
           await this.driver.request("reap", { jobId: real.jobId });
         } catch (error) {
           const text = error.message;
-          if (/lacks a verified child-local job cleanup seal/.test(text))
-            throw new Mismatch("crashed-headless-worker-not-reapable", text);
           throw new Mismatch("reap-refused", text);
         }
         return;

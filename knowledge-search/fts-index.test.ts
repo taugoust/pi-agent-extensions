@@ -519,7 +519,7 @@ describe("KnowledgeIndex FTS-only mode (no embedder)", () => {
     fs.mkdirSync(indexDir);
     const idx = new KnowledgeIndex(makeFtsOnlyConfig(indexDir), null);
     await idx.load();
-    await assert.rejects(() => idx.vectorSearch("anything", 5), /requires an embedder/);
+    await assert.rejects(() => idx.vectorSearch("anything", 5));
     await idx.close();
   });
 

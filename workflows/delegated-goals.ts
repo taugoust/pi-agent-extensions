@@ -8,6 +8,7 @@ import {
   type GoalPr,
 } from "./goal/prs.ts";
 import { assertHostPrCoverage } from "./goal/host-publication-gate.ts";
+import { humanForgetReceiptDigest, validHumanForgetReceipt } from "./goal-recovery-receipts.ts";
 import { validateGoalOriginBindings } from "./delegated-goal-transitions.ts";
 import type { GoalStatus } from "../shared/goal-model.ts";
 import type { GoalStory, GoalQuestionReply } from "./goal-story.ts";
@@ -27,6 +28,21 @@ import {
 } from "./human-goal-forget.ts";
 
 export type DelegatedGoalStatus = GoalStatus;
+export type DelegatedGoalStopProof = {
+  sessionId: string;
+  entryId: string;
+  taskId: string;
+  childId: string;
+  jobId: string;
+  attempt: number;
+  workerEpoch: string;
+  paneId: string;
+  panePid: number;
+  processToken: string;
+  processBootId: string;
+  processPidNamespace: string;
+  stoppedAt: string;
+};
 export type DelegatedGoalChild = {
   backend?: "native" | "pi-auto";
   piAutoWorkerBin?: string;
@@ -72,6 +88,8 @@ export type DelegatedGoalEntry = {
   repos?: string[];
   /** Original lifetime pins, independent of each subsequent Draft's baseline. */
   originBindings?: GoalOriginBinding[];
+  /** Host-owned denial budget carried across Pi Auto Drafts. */
+  denialBudget?: { total: number; consecutive: number; stopped: boolean };
   brief?: string;
   status: DelegatedGoalStatus;
   tasks: Array<{
@@ -111,6 +129,8 @@ export type DelegatedGoalEntry = {
   }>;
   /** Projection only: not a lifecycle transition or authority to execute. */
   observation?: { state: "current" | "unavailable"; at?: number; reason?: string };
+  /** Authenticated process-stop provenance used to pause a Goal without its dead child RPC. */
+  stopProof?: DelegatedGoalStopProof;
 };
 export type ClearRecoveryReceipt = {
   clearRequestId: string;
@@ -300,22 +320,6 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 /** Joins two failure reasons, leaving out the second when the first already says it. */
 const joinReasons = (first: string, second: string) =>
   first.includes(second) ? first : `${first}\n${second}`;
-const humanForgetReceiptDigest = (
-  receipt: Omit<HumanForgetCommitReceipt, "receiptDigest">,
-): string =>
-  createHash("sha256")
-    .update(
-      JSON.stringify([
-        receipt.owner,
-        receipt.entryId,
-        receipt.expectedRevision,
-        receipt.child,
-        receipt.pendingIntent,
-        receipt.entryDigest,
-        receipt.removedRegistryRevision,
-      ]),
-    )
-    .digest("hex");
 const fingerprint = (r: DelegatedGoalRequest) => {
   const fields = Object.keys(r)
     .sort()
@@ -358,9 +362,10 @@ export class DelegatedGoalRegistry {
   constructor(
     readonly sessionId: string,
     private executor: DelegatedGoalExecutor,
-    private persist: (state: DelegatedGoals) => void,
+    private persist: (state: DelegatedGoals, request?: DelegatedGoalRequest) => void,
     initial: DelegatedGoals = { version: 1, revision: 0, entries: [] },
     private journal: IntentJournal = { save() {} },
+    private reload?: () => DelegatedGoals,
   ) {
     validateDelegatedGoals(initial);
     const now = Date.now();
@@ -423,8 +428,100 @@ export class DelegatedGoalRegistry {
     return this.transition({ type: "snapshot", goals: this.state }).goals!;
   }
 
+  reconcileVerifiedStoppedChild(
+    sessionId: string,
+    identity: Pick<DelegatedGoalChild, "taskId" | "childId" | "jobId" | "attempt"> & {
+      entryId: string;
+    },
+    proof: DelegatedGoalStopProof,
+  ): Promise<DelegatedGoals> {
+    if (sessionId !== this.sessionId)
+      return Promise.reject(new Error("Stale delegated goal session"));
+    const result = this.lane.then(() => {
+      const entry = this.state.entries.find((candidate) => candidate.id === identity.entryId);
+      if (
+        !entry ||
+        entry.id !== proof.entryId ||
+        entry.child?.taskId !== identity.taskId ||
+        entry.child?.childId !== identity.childId ||
+        entry.child?.jobId !== identity.jobId ||
+        entry.child?.attempt !== identity.attempt ||
+        proof.sessionId !== this.sessionId ||
+        proof.entryId !== identity.entryId ||
+        proof.taskId !== identity.taskId ||
+        proof.childId !== identity.childId ||
+        proof.jobId !== identity.jobId ||
+        proof.attempt !== identity.attempt
+      )
+        throw new Error("Verified Goal stop identity does not match the saved coordinator");
+      const previousProof = entry.stopProof;
+      if (
+        entry.status === "paused" &&
+        previousProof &&
+        [
+          "sessionId",
+          "entryId",
+          "taskId",
+          "childId",
+          "jobId",
+          "attempt",
+          "workerEpoch",
+          "paneId",
+          "panePid",
+          "processToken",
+          "processBootId",
+          "processPidNamespace",
+        ].every(
+          (key) =>
+            previousProof[key as keyof DelegatedGoalStopProof] ===
+            proof[key as keyof DelegatedGoalStopProof],
+        )
+      ) {
+        this.releaseIntents([entry.id]);
+        return this.snapshot();
+      }
+      const reduced = step(this.machine, { type: "stopped-pause", entry, proof, at: Date.now() });
+      if (!reduced.ok || !reduced.entry) throw new Error(reduced.reason ?? "Goal stop refused");
+      const next = copy(this.state);
+      Object.assign(next.entries.find((candidate) => candidate.id === entry.id)!, reduced.entry);
+      Object.assign(next, this.transition({ type: "registry-revision", registry: next }).registry!);
+      this.commit(next);
+      this.machine = reduced.state;
+      this.releaseIntents([entry.id]);
+      return this.snapshot();
+    });
+    this.lane = result.catch(() => {});
+    return result;
+  }
+
+  private reloadCatalog(): void {
+    if (!this.reload) return;
+    const state = this.reload();
+    validateDelegatedGoals(state);
+    this.state = state;
+  }
+
+  validateLaunch(request: DelegatedGoalRequest): Promise<void> {
+    const result = this.lane.then(async () => {
+      this.reloadCatalog();
+      await this.reconcileLaunchIntent(request.expectedGoalId!);
+      const entry = this.state.entries.find((candidate) => candidate.id === request.expectedGoalId);
+      if (!entry) throw new Error("Saved Goal not found");
+      this.decide({ type: "validate-request", request });
+      this.decide({ type: "revision", request, entry });
+      this.decide({
+        type: "launch",
+        action: request.action as "goals.start" | "goals.resume",
+        entry,
+      });
+    });
+    this.lane = result.catch(() => {});
+    return result;
+  }
+
   refresh(): Promise<void> {
     const result = this.lane.then(() => {
+      this.reloadCatalog();
       this.finishCommittedHumanForgetReceipts();
       return this.observeActiveChildren();
     });
@@ -580,31 +677,7 @@ export class DelegatedGoalRegistry {
   }
 
   private validHumanForgetReceipt(receipt: HumanForgetCommitReceipt): boolean {
-    const intent = receipt.pendingIntent;
-    const intentValid =
-      intent === null || (intent !== undefined && intent.entryId === receipt.entryId);
-    const childValid =
-      receipt.child === null ||
-      (!!receipt.child &&
-        !!receipt.child.taskId &&
-        !!receipt.child.childId &&
-        !!receipt.child.jobId &&
-        Number.isSafeInteger(receipt.child.attempt) &&
-        receipt.child.attempt > 0);
-    const { receiptDigest: _digest, ...receiptBase } = receipt;
-    return (
-      receipt.owner === this.sessionId &&
-      /^[0-9a-f]{64}$/.test(receipt.entryDigest) &&
-      receipt.receiptDigest === humanForgetReceiptDigest(receiptBase) &&
-      !!receipt.entryId &&
-      Number.isSafeInteger(receipt.expectedRevision) &&
-      receipt.expectedRevision > 0 &&
-      Number.isSafeInteger(receipt.removedRegistryRevision) &&
-      receipt.removedRegistryRevision > 0 &&
-      receipt.removedRegistryRevision <= this.state.revision &&
-      childValid &&
-      intentValid
-    );
+    return validHumanForgetReceipt(receipt, this.sessionId, this.state.revision);
   }
 
   private finishCommittedHumanForgetReceipts(): void {
@@ -643,9 +716,9 @@ export class DelegatedGoalRegistry {
     return promise.then(copy);
   }
 
-  private commit(next: DelegatedGoals): void {
+  private commit(next: DelegatedGoals, request?: DelegatedGoalRequest): void {
     this.decide({ type: "validate-registry", registry: next });
-    this.persist(copy(next));
+    this.persist(copy(next), request);
     this.state = next;
   }
 
@@ -811,6 +884,7 @@ export class DelegatedGoalRegistry {
   }
 
   private async apply(r: DelegatedGoalRequest): Promise<DelegatedGoals> {
+    this.reloadCatalog();
     const plan = this.transition({
       type: "request-reconcile-plan",
       request: r,
@@ -886,7 +960,7 @@ export class DelegatedGoalRegistry {
         { ...clearRecovery, clearedRevision: changed.revision },
       ];
     }
-    this.commit(next);
+    this.commit(next, r);
     if (clearRecovery) this.retireClearRecovery(clearRecovery);
     if (performedEffect) {
       const committed = step(this.machine, {

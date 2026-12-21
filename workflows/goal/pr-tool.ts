@@ -1,8 +1,6 @@
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { lstat } from "node:fs/promises";
-import { delegatedGoalStore } from "../delegated-goal-store.ts";
-import { validateDelegatedGoals } from "../delegated-goals.ts";
+import { goalSessionBranch } from "../../shared/goal-session-state.ts";
 import {
   checkPr,
   gateResult,
@@ -133,8 +131,9 @@ export async function completeMergedWorktree(
     );
     if (!worktree || !goalId) return undefined;
     const parsed = parsePrRef(pr.ref);
+    const binding: SavedCleanupBinding = {};
     const permissionGuard = async () => {
-      if (!(await mergedPrCleanupStillAuthorized(ctx!, goalId, parsed.ref)))
+      if (!(await mergedPrCleanupStillAuthorized(ctx!, goalId, parsed.ref, binding)))
         throw new Error("Merged PR cleanup is no longer authorized by the recorded Goal");
     };
     await permissionGuard();
@@ -202,7 +201,8 @@ async function retryPendingMergedWorktrees(
   for (const record of records) {
     const intent = record.completion?.mergedPr;
     if (!intent || record.completion?.phase === "cleaned") continue;
-    if (!(await mergedPrCleanupStillAuthorized(ctx, intent.goalId, intent.ref))) continue;
+    const binding: SavedCleanupBinding = {};
+    if (!(await mergedPrCleanupStillAuthorized(ctx, intent.goalId, intent.ref, binding))) continue;
     guard();
     let parsed: ReturnType<typeof parsePrRef>;
     try {
@@ -223,7 +223,7 @@ async function retryPendingMergedWorktrees(
     guard();
     if (!matched) continue;
     const permissionGuard = async () => {
-      if (!(await mergedPrCleanupStillAuthorized(ctx, intent.goalId, intent.ref)))
+      if (!(await mergedPrCleanupStillAuthorized(ctx, intent.goalId, intent.ref, binding)))
         throw new Error("Merged PR cleanup is no longer authorized by the recorded Goal");
     };
     const host = ownedWorktreeCompletionHost(
@@ -242,16 +242,19 @@ async function retryPendingMergedWorktrees(
   }
 }
 
+type SavedCleanupBinding = { service?: object; revision?: number };
+
 async function mergedPrCleanupStillAuthorized(
   ctx: StatusContext,
   goalId: string,
   ref: string,
+  binding: SavedCleanupBinding,
 ): Promise<boolean> {
   const session = ctx.sessionManager as
-    | { getBranch?: () => any[]; getEntries?: () => any[] }
+    | { getSessionId?: () => string; getBranch?: () => any[]; getEntries?: () => any[] }
     | undefined;
   if (!session) return false;
-  const entries = session.getBranch?.() ?? session.getEntries?.() ?? [];
+  const entries = goalSessionBranch(session);
   const states = entries.filter(
     (entry) => entry?.type === "custom" && entry.customType === "goal-state",
   );
@@ -260,24 +263,25 @@ async function mergedPrCleanupStillAuthorized(
     // Saved pi-auto Goals never activate a main-pi Goal or write goal-state.
     // Their independently owned host checkouts still use this same guarded cleanup.
     try {
-      const store = delegatedGoalStore(ctx.sessionManager.getSessionId());
-      const stat = await lstat(store.path);
+      const service = (globalThis as any).__paeWorkflowsV1;
       if (
-        !stat.isFile() ||
-        stat.isSymbolicLink() ||
-        stat.uid !== process.getuid?.() ||
-        (stat.mode & 0o777) !== 0o600
+        service?.protocol !== 1 ||
+        service.sessionId !== session.getSessionId?.() ||
+        typeof service.savedGoalPrCleanupRevision !== "function" ||
+        (binding.service !== undefined && binding.service !== service)
       )
         return false;
-      const registry = store.load();
-      validateDelegatedGoals(registry);
-      const saved = registry.entries.find((entry) => entry.id === goalId);
-      return (
-        saved?.child?.backend === "pi-auto" &&
-        ["active", "paused", "complete"].includes(saved.status) &&
-        !store.loadIntent().some((intent) => intent.entryId === goalId) &&
-        (saved.hostPrs?.some((pr) => pr.ref === ref && pr.state === "merged") ?? false)
-      );
+      const revision = service.savedGoalPrCleanupRevision({
+        sessionId: session.getSessionId?.(),
+        serviceEpoch: service.serviceEpoch,
+        entryId: goalId,
+        ref,
+        expectedRevision: binding.revision,
+      });
+      if (!Number.isSafeInteger(revision) || revision < 1) return false;
+      binding.service = service;
+      binding.revision = revision;
+      return true;
     } catch {
       return false;
     }

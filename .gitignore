@@ -14,3 +14,6 @@ package-lock.json
 /plans/
 /plan.md
 /issues/plans/
+
+# Nix build output links
+/result*

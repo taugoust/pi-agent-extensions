@@ -34,6 +34,7 @@ export type State = {
   previousReport?: string;
   reportSequence: number;
   sentReports: ReadonlySet<string>;
+  pendingReports: ReadonlySet<string>;
   deliveredReports: ReadonlySet<string>;
   sequence: number;
   pending?:
@@ -71,6 +72,7 @@ export const initialState: State = {
   tasksBeforeCalls: new Map(),
   reportSequence: 0,
   sentReports: new Set(),
+  pendingReports: new Set(),
   deliveredReports: new Set(),
   sequence: 0,
   notices: [],
@@ -251,7 +253,7 @@ function done(state: State, effects: Effect[] = []): Result {
   return { accepted: true, state, effects };
 }
 
-/** Materialize each offer after the preceding outcome so accepted reports attach only once. */
+/** Materialize each offer after the preceding outcome so quiet reports carry forward to a wake. */
 function nextOffer(state: State): Result {
   const [notice, ...notices] = state.notices;
   if (!notice) return done({ ...state, phase: "ready", offer: undefined });
@@ -260,7 +262,9 @@ function nextOffer(state: State): Result {
     report &&
     notice.attachIfUnsent &&
     (state.sentReports.has(reportState(report).key) ||
-      state.deliveredReports.has(reportState(report).key))
+      (state.pendingReports.has(reportState(report).key) && !notice.wakeParent) ||
+      (state.deliveredReports.has(reportState(report).key) &&
+        !state.pendingReports.has(reportState(report).key)))
   ) {
     report = undefined;
   }
@@ -268,7 +272,12 @@ function nextOffer(state: State): Result {
   const offer: Offer = {
     id,
     message: reportMessage(notice.action, report?.message ?? ""),
-    states: [...notice.states, ...(report ? [reportState(report)] : [])],
+    states: [
+      ...notice.states,
+      ...(report && !state.deliveredReports.has(reportState(report).key)
+        ? [reportState(report)]
+        : []),
+    ],
     report,
     explicit: notice.explicit,
     wakeParent: notice.wakeParent,
@@ -292,6 +301,7 @@ function planResult(state: State, observation: Observation): Result {
         states: [{ key: `coordinator-pr:${fingerprint(pr)}`, revision: fingerprint("recorded") }],
         report,
         attachIfUnsent: true,
+        wakeParent: true,
       },
     ];
   } else {
@@ -307,6 +317,7 @@ function planResult(state: State, observation: Observation): Result {
           states: [],
           report: explicitReport,
           explicit: true,
+          wakeParent: event.input.wake_parent === true,
         });
       }
       notices.push({
@@ -332,6 +343,7 @@ function planResult(state: State, observation: Observation): Result {
           states: [],
           report: { identity, message },
           explicit: true,
+          wakeParent: event.input.wake_parent === true,
         });
       }
     } else if (event.toolName === "goal_wait") {
@@ -342,6 +354,7 @@ function planResult(state: State, observation: Observation): Result {
           states: [{ key: "coordinator-wait", revision: fingerprint(report?.identity ?? "empty") }],
           report,
           attachIfUnsent: true,
+          wakeParent: false,
         });
       }
     }
@@ -388,9 +401,14 @@ export function step(state: State, event: Event): Result {
       return { accepted: false, state, reason: "stale-offer" };
     const offer = state.offer;
     if (event.accepted && offer.report) {
+      const key = reportState(offer.report).key;
+      const pendingReports = new Set(state.pendingReports);
+      if (offer.wakeParent) pendingReports.delete(key);
+      else pendingReports.add(key);
       state = {
         ...state,
-        sentReports: new Set([...state.sentReports, reportState(offer.report).key]),
+        sentReports: offer.wakeParent ? new Set([...state.sentReports, key]) : state.sentReports,
+        pendingReports,
         previousReport: offer.explicit ? offer.report.identity : state.previousReport,
       };
     }

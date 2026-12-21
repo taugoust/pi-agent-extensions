@@ -60,6 +60,7 @@ const SAFETY = [
   "locksFromPast",
   "jobsHaveOwners",
   "watchesDrained",
+  "progressObservationsBounded",
 ];
 
 // Witnesses that random runs reach, each with the focused step for its area. Deeper states are
@@ -139,7 +140,11 @@ const tests = quint(["test", "scenarios.qnt", "--backend", "rust"]);
 const passing = tests.output.match(/(\d+) passing/);
 record("test", "scenarios.qnt", "ok", tests.status === 0 ? "ok" : tests.output.slice(-4000));
 report.scenarios = passing ? Number(passing[1]) : 0;
-for (const file of ["worktreeGuards.qnt", "jobCleanupGuards.qnt"]) {
+for (const file of [
+  "worktreeGuards.qnt",
+  "jobCleanupGuards.qnt",
+  "retained-control-scenarios.qnt",
+]) {
   const guardTests = quint(["test", file, "--backend", "rust"]);
   record("test", file, "ok", guardTests.status === 0 ? "ok" : guardTests.output.slice(-4000));
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import {
   step,
   type Publication,
@@ -145,26 +146,46 @@ for (const background of [false, true])
 for (const report of [undefined, "report-path"])
   for (const attempt of [undefined, 1, 2])
     for (const sequence of [undefined, 0, 3])
-      for (const verificationRequired of [false, true])
-        for (const verificationStatus of [undefined, "passed", "checking", "failed"]) {
-          const event = {
-            type: "identifyToken" as const,
-            report,
-            attempt,
-            sequence,
-            verificationRequired,
-            verificationStatus,
-          };
-          const result = accepted(empty, event);
-          const run = report ?? `terminal:${attempt ?? 1}:${sequence ?? 0}`;
-          assert.equal(
-            result.token,
-            verificationRequired
-              ? `${run}:verification:${verificationStatus ?? "unavailable"}`
-              : run,
-          );
-          reject(flights, event, "wrongState");
-        }
+      for (const waiting of [false, true])
+        for (const waitingSummary of [undefined, "same summary", "changed summary"])
+          for (const verificationRequired of [false, true])
+            for (const verificationStatus of [undefined, "passed", "checking", "failed"]) {
+              const event = {
+                type: "identifyToken" as const,
+                report,
+                attempt,
+                sequence,
+                waiting,
+                waitingSummary,
+                verificationRequired,
+                verificationStatus,
+              };
+              const result = accepted(empty, event);
+              const run = waiting
+                ? `waiting:${attempt ?? 1}:${waitingSummary ?? ""}`
+                : (report ?? `terminal:${attempt ?? 1}:${sequence ?? 0}`);
+              assert.equal(
+                result.token,
+                verificationRequired
+                  ? `${run}:verification:${verificationStatus ?? "unavailable"}`
+                  : run,
+              );
+              reject(flights, event, "wrongState");
+            }
+test("waiting publication identity ignores self-wakes but tracks real summary changes", () => {
+  const identify = (sequence: number, waitingSummary: string, report?: string) =>
+    accepted(empty, {
+      type: "identifyToken",
+      report,
+      attempt: 2,
+      sequence,
+      waiting: true,
+      waitingSummary,
+      verificationRequired: false,
+    }).token;
+  assert.equal(identify(1, "same", "report-1"), identify(9, "same", "report-2"));
+  assert.notEqual(identify(9, "same", "report-2"), identify(10, "changed", "report-3"));
+});
 for (const verificationRequired of [false, true])
   for (const deliveredClaim of [false, true])
     for (const verificationStatus of [undefined, "passed", "checking", "failed", "unavailable"]) {

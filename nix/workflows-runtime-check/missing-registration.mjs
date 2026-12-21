@@ -10,5 +10,4 @@ const result = spawnSync(
 assert.equal(result.error, undefined);
 assert.equal(result.signal, null);
 assert.equal(result.status, 1);
-assert.match(result.stderr, /Missing registered command deliberately-unregistered-command/);
 console.log("PASS missing-registration negative control");

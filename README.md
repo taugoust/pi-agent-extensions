@@ -37,11 +37,17 @@ Extensions are **opt-in**, except `/issue`, which is enabled by default in the N
 | Extension                             | Use it for                                                                                                                                                                                                                                                                                                                                                                                |
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [BTW](btw/README.md)                  | Ask a side question without cluttering the main conversation.                                                                                                                                                                                                                                                                                                                             |
-| [Workflows](workflows/README.md)      | Manage Git worktrees and explicitly authorized Goals.                                                                                                                                                                                                                                                                                                                                     |
+| [Workflows](workflows/README.md)      | Manage Git worktrees and explicitly authorized Goals with native or Taskwarrior storage.                                                                                                                                                                                                                                                                                                  |
 | [Subagent](docs/subagent-profiles.md) | Delegate single, parallel or chained work with named profiles, [coordinator-first guidance](subagent/GUIDANCE.md), [reliable notification delivery and recovery](docs/guidance-notifications.md), [automatic worktree creation/reuse and parent-controlled cleanup](docs/automatic-subagent-worktrees.md), and optional [supervised runtime verification](docs/subagent-verification.md). |
 | [Background jobs](background-job)     | Run, monitor and clean up durable shell jobs.                                                                                                                                                                                                                                                                                                                                             |
-| [Progress](OBSERVABILITY.md)          | Keep multi-step work visible.                                                                                                                                                                                                                                                                                                                                                             |
-| [Auto](auto)                          | Opt into automatic continuation with `/auto`.                                                                                                                                                                                                                                                                                                                                             |
+
+Background jobs run in transient systemd user units on Linux and open a tmux output viewer. Paseo
+imports those viewer panes while the owning Pi process is alive.
+[Stall observation](docs/background-job-progress.md) reports five minutes without output or command
+CPU progress to the owner and surfaces workers waiting only on stalled jobs to their parent.
+
+[Progress](OBSERVABILITY.md) keeps multi-step work visible. [Auto](auto) enables automatic
+continuation with `/auto`.
 
 ### Tools and terminal
 
@@ -61,7 +67,7 @@ Extensions are **opt-in**, except `/issue`, which is enabled by default in the N
 
 ### Accounts, visibility and control
 
-[Memory](memory/README.md) — main-session background learning after a pause; review before recall.
+[Memory](memory/README.md) — main-session learning with human-reviewed batch triage before recall.
 
 | Extension                                       | Use it for                                                                                                                      |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |

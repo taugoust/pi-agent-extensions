@@ -7,8 +7,8 @@
 // Usage: background-job-lock-stress.mjs BUILT_BACKGROUND_JOB_DIR [seconds] [sessions]
 // BUILT_BACKGROUND_JOB_DIR holds compiled store.js, manager.js and tmux.js (for example the
 // out/background-job directory of the background-job check build).
-// Prints a JSON summary and exits 1 when any operation hit a lock timeout or a killed
-// waiter's candidate survived the next lock.
+// Prints a JSON summary and exits 1 when any operation or driver fails, or a killed
+// waiter's candidate survives the next lock.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
@@ -82,20 +82,16 @@ async function sessionRole(root, index, until) {
   const token = await processStartToken(process.pid);
   const session = `session-${index}`;
   const counts = {};
-  const count = (kind, error) => {
-    const key = error
-      ? `${kind}:${/Timed out acquiring/.test(String(error)) ? "lock-timeout" : "error"}`
-      : `${kind}:ok`;
+  const count = (key) => {
     counts[key] = (counts[key] ?? 0) + 1;
-    if (error && !/Timed out acquiring/.test(String(error)))
-      counts.lastError = String(error).slice(0, 300);
   };
   const attempt = async (kind, operation) => {
     try {
       await operation();
-      count(kind);
+      count(`${kind}:ok`);
     } catch (error) {
-      count(kind, error);
+      count(`${kind}:error`);
+      counts.lastError = String(error).slice(0, 300);
     }
   };
   while (Date.now() < until) {
@@ -119,6 +115,7 @@ async function sessionRole(root, index, until) {
 async function waiterRole(root) {
   const store = new JobStore(root);
   await store.initialize();
+  process.stdout.write("waiting\n");
   await store.withRetentionLock(async () => {});
 }
 
@@ -138,11 +135,12 @@ function child(roleName, argument) {
     stdio: ["ignore", "pipe", "inherit"],
   });
   let output = "";
+  const ready = new Promise((resolve) => processHandle.stdout.once("data", resolve));
   processHandle.stdout.on("data", (chunk) => (output += chunk));
   const done = new Promise((finish) =>
     processHandle.once("exit", (code, signal) => finish({ code, signal, output })),
   );
-  return { processHandle, done };
+  return { processHandle, done, ready };
 }
 
 async function candidates(root) {
@@ -160,30 +158,26 @@ const workers = Array.from({ length: sessions }, (_, index) =>
 );
 // Every 400 ms a retention-lock waiter is killed while it waits behind a short hold.
 let killed = 0;
-let driverLockTimeouts = 0;
+let driverErrors = 0;
+let lastError;
 while (Date.now() < until) {
-  const before = new Set(await candidates(root));
   await store
     .withRetentionLock(async () => {
       const waiter = child("waiter", root);
-      const deadline = Date.now() + 2_000;
-      while (Date.now() < deadline) {
-        if ((await candidates(root)).some((name) => !before.has(name))) break;
-        await sleep(10);
-      }
+      await waiter.ready;
+      await sleep(50);
       waiter.processHandle.kill("SIGKILL");
       const { signal } = await waiter.done;
       if (signal === "SIGKILL") killed++;
     })
     .catch((error) => {
-      if (!/Timed out acquiring/.test(String(error))) throw error;
-      driverLockTimeouts++;
+      driverErrors++;
+      lastError = String(error).slice(0, 300);
     });
   await sleep(400);
 }
 const results = await Promise.all(workers.map((worker) => worker.done));
 const totals = {};
-let lastError;
 for (const { output } of results) {
   const counts = JSON.parse(output.trim() || "{}");
   if (counts.lastError) lastError = counts.lastError;
@@ -191,23 +185,31 @@ for (const { output } of results) {
   for (const [key, value] of Object.entries(counts)) totals[key] = (totals[key] ?? 0) + value;
 }
 const leftBefore = (await candidates(root)).length;
-// A fresh process takes a lock once, which sweeps abandoned candidates.
+// A fresh process also cleans any residual candidates from old versions.
 await child("waiter", root).done;
 const leftAfter = await candidates(root);
-const lockTimeouts = Object.entries(totals)
-  .filter(([key]) => key.endsWith(":lock-timeout"))
-  .reduce((sum, [, value]) => sum + value, 0);
+const sum = (suffix) =>
+  Object.entries(totals)
+    .filter(([key]) => key.endsWith(suffix))
+    .reduce((total, [, value]) => total + value, 0);
+const operationErrors = sum(":error");
+const failedSessions = results.filter(({ code, signal }) => code !== 0 || signal).length;
 const summary = {
   seconds,
   sessions,
   killedWaiters: killed,
-  driverLockTimeouts,
+  driverErrors,
   totals,
-  lockTimeouts,
+  operationErrors,
+  failedSessions,
   candidatesAfterRun: leftBefore,
   candidatesAfterSweep: leftAfter.length,
   ...(lastError ? { lastError } : {}),
 };
 console.log(JSON.stringify(summary, null, 2));
 await rm(root, { recursive: true, force: true });
-process.exit(lockTimeouts === 0 && leftAfter.length === 0 ? 0 : 1);
+process.exit(
+  driverErrors === 0 && operationErrors === 0 && failedSessions === 0 && leftAfter.length === 0
+    ? 0
+    : 1,
+);

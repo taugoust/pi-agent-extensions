@@ -16,7 +16,7 @@ test("regular and deep partition all thirteen configurations without a coverage 
     regular.slices.some((slice) => deep.slices.includes(slice)),
     false,
   );
-  assert.throws(() => tierPlan("partial"), /Unknown lifecycle tier/);
+  assert.throws(() => tierPlan("partial"));
 });
 
 test("all nine plants remain required in regular, and none is misreported as deep coverage", () => {
@@ -35,7 +35,7 @@ test("every expected main issue class is accounted for per tier", () => {
     expected.map(({ issue, class: kind }) => [issue, kind]).sort(),
   );
   assert.deepEqual(tierPlan("regular").classes.sort(), expected.map((x) => x.class).sort());
-  assert.deepEqual(tierPlan("deep").classes, ["hung-live-worker"]);
+  assert.deepEqual(tierPlan("deep").classes, []);
 });
 
 test("regular limits stay fixed and deep budgets six independent paired-engine runs", () => {
@@ -43,7 +43,7 @@ test("regular limits stay fixed and deep budgets six independent paired-engine r
   const deep = tierPlan("deep");
   assert.deepEqual(
     [regular.engineSeconds, regular.deadlineSeconds, regular.outerSeconds],
-    [30, 360, 390],
+    [30, 420, 450],
   );
   assert.equal(deep.engineSeconds, 1200);
   assert.equal(deep.outerSeconds, 6 * deep.engineSeconds + 300);

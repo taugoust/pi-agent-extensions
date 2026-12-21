@@ -2,7 +2,8 @@ import { promises as fs } from "node:fs";
 import { createHash } from "node:crypto";
 import { isAbsolute, relative, sep, join } from "node:path";
 import {
-  ownedWorktrees,
+  observeWorktreeIdentity,
+  ownedWorktree,
   saveOwnedWorktree,
   serialized,
   worktreeGit,
@@ -30,6 +31,8 @@ function classify(event: HostEvent, state = observationState) {
 import { initial as initialReapPlan, step as reapPlanStep } from "./worktree-reap-plan-machine.ts";
 import {
   initial as initialMergedReap,
+  prAncestryFact,
+  recordedPrFact,
   step as mergedReapStep,
 } from "./merged-worktree-reap-machine.ts";
 import {
@@ -45,81 +48,6 @@ const within = (root: string, path: string) => {
 const isIgnorableProcReadError = (error: any) =>
   error.code === "ENOENT" || error.code === "ESRCH" || error.code === "EACCES";
 /** On-demand same-user process evidence; inaccessible cwd/fd reads are skipped. */
-
-/**
- * True when a directory holds nothing but Python bytecode caches: __pycache__ directories with
- * only .pyc or .pyo files, possibly nested in otherwise empty directories.
- */
-async function onlyPythonBytecode(directory: string): Promise<boolean> {
-  const entries = await fs.readdir(directory, { withFileTypes: true });
-  const observations: boolean[] = [];
-  for (const entry of entries) {
-    const event: Extract<HostEvent, { type: "bytecode-entry" }> = {
-      type: "bytecode-entry",
-      parent: directory,
-      file: entry.isFile(),
-      directory: entry.isDirectory(),
-      name: entry.name,
-    };
-    let result = classify(event);
-    if (result.effect === "recurse") {
-      event.nested = await onlyPythonBytecode(join(directory, entry.name));
-      result = classify(event);
-    }
-    observations.push(result.flag!);
-    // Preserve short-circuit filesystem observation.
-    if (!result.flag) break;
-  }
-  return classify({ type: "bytecode-directory", count: entries.length, entries: observations })
-    .flag!;
-}
-
-/** Inspects an ignored subtree through reducer-selected recursion and fail-closed observations. */
-async function inspectIgnoredSubtree(
-  directory: string,
-  prefix: string,
-  ignoredPaths: string[],
-): Promise<boolean> {
-  let entries: import("node:fs").Dirent[];
-  try {
-    const info = await fs.lstat(directory);
-    if (!info.isDirectory() || info.isSymbolicLink())
-      throw new Error("path is not a real directory");
-    entries = await fs.readdir(directory, { withFileTypes: true });
-  } catch (error) {
-    return classify({
-      type: "ignored-subtree-directory",
-      path: prefix,
-      ignoredPaths,
-      entries: [],
-      error: String(error),
-    }).flag!;
-  }
-  const children: boolean[] = [];
-  for (const entry of entries) {
-    const observation = classify({
-      type: "ignored-subtree-entry",
-      directory: entry.isDirectory(),
-      file: entry.isFile(),
-      symlink: entry.isSymbolicLink(),
-    });
-    children.push(
-      observation.effect === "recurse"
-        ? await inspectIgnoredSubtree(
-            join(directory, entry.name),
-            `${prefix}/${entry.name}`,
-            ignoredPaths,
-          )
-        : observation.flag!,
-    );
-  }
-  return classify({
-    type: "ignored-subtree-directory",
-    path: prefix,
-    ignoredPaths,
-    entries: children,
-  }).flag!;
-}
 
 export async function worktreeHasActiveUsers(
   path: string,
@@ -281,7 +209,7 @@ export function ownedWorktreeCompletionHost(
   const record = async (task: string, subjectOwner = owner, allowManifestRoot = false) => {
     current();
     decide({ type: "admit-owner", subjectOwner, task, manifest: allowManifestRoot });
-    const value = (await ownedWorktrees(subjectOwner)).find((r) => r.taskId === task);
+    const value = await ownedWorktree(subjectOwner, task);
     decide({
       type: "admit-record",
       subjectOwner,
@@ -320,9 +248,9 @@ export function ownedWorktreeCompletionHost(
     // `pi/` was only the legacy naming convention, not an ownership credential.
     decide({ type: "provenance", record: r, absolute: isAbsolute(r.path) });
     decide({ type: "repository", expected: r.commonDir, observed: await fs.realpath(r.commonDir) });
-    // A missing nested checkout may outlive its source coordinator checkout,
-    // even before a reap marker exists. Inspect its stable common Git directory.
-    const repository = exists ? r.repo : r.commonDir;
+    // The recorded source checkout may have been removed while this worktree remains.
+    // Inspect the target itself when present, or its stable common Git directory otherwise.
+    const repository = exists ? r.path : r.commonDir;
     decide({ type: "repository", expected: repository, observed: await fs.realpath(repository) });
     const common = (
       await worktreeGit(
@@ -345,36 +273,38 @@ export function ownedWorktreeCompletionHost(
     });
     let identityChanged = treeObservation.flag!;
     const registeredWorktree = treeObservation.registered!;
+    const idleReservedRoot = decide({
+      type: "idle-root",
+      reserved: reservedRoot,
+      idle: reservedRoot ? ctx.isIdle() : false,
+      pending: reservedRoot ? ctx.hasPendingMessages() : false,
+    }).flag!;
+    let processError: string | undefined;
+    let processActive: boolean | undefined;
+    let processFailed = false;
+    try {
+      // Coordinator reap uses its authenticated agent/job controllers instead
+      // of host-wide process enumeration. General worktree completion leaves
+      // the Linux cwd/fd inspection unchanged.
+      processActive = ctx.managedWorktreeActivity
+        ? await ctx.managedWorktreeActivity(r.path)
+        : await worktreeHasActiveUsers(r.path, idleReservedRoot);
+    } catch (error: any) {
+      processError = error.message;
+      processFailed = true;
+    }
     let remainingFiles = false;
     const remainingPaths = new Set<string>();
-    if (exists) {
+    if (exists && !processActive) {
       const realPath = await fs.realpath(r.path);
-      const gitDir = (
-          await worktreeGit(["rev-parse", "--path-format=absolute", "--git-dir"], r.path, signal)
-        ).trim(),
-        realGitDir = await fs.realpath(gitDir),
-        stat = await fs.stat(realGitDir),
-        gitFs = await fs.statfs(realGitDir),
-        checkoutStat = await fs.lstat(r.path),
-        checkoutFs = await fs.statfs(r.path);
+      const observed = await observeWorktreeIdentity(r.path, signal, fs.lstat);
       const physicalChanged = decide({
         type: "physical",
         record: r,
         path: realPath,
-        gitDir,
-        physical: {
-          dev: String(stat.dev),
-          ino: String(stat.ino),
-          birthtimeMs: String(stat.birthtimeMs),
-          fsType: String(gitFs.type),
-          gitDir: realGitDir,
-        },
-        checkout: {
-          dev: String(checkoutStat.dev),
-          ino: String(checkoutStat.ino),
-          birthtimeMs: String(checkoutStat.birthtimeMs),
-          fsType: String(checkoutFs.type),
-        },
+        gitDir: observed.gitDir,
+        physical: observed.physical,
+        checkout: observed.checkout,
         common: (
           await worktreeGit(
             ["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -386,36 +316,24 @@ export function ownedWorktreeCompletionHost(
       identityChanged ||= physicalChanged;
       const inventory = await worktreeInventory({ exec }, r.path, signal);
       const artifacts = decide({ type: "inventory", entries: inventory });
-      const ignoredPaths = artifacts.ignored!;
+      const ignoredPaths = inventory
+        .filter((entry) => entry.startsWith("!! "))
+        .map((entry) => entry.slice(3).replace(/\/$/, ""));
       remainingFiles = artifacts.flag!;
       for (const path of artifacts.remaining!) remainingPaths.add(path);
-      // Git status omits empty untracked directories: preserve those artifacts too.
       const tracked = (await worktreeGit(["ls-files", "-z"], r.path, signal))
         .split("\0")
         .filter(Boolean);
       const inspectDirectory = async (directory: string, prefix = ""): Promise<void> => {
         for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
           const path = prefix + entry.name;
-          const event: Extract<HostEvent, { type: "artifact" }> = {
+          const result = decide({
             type: "artifact",
             path,
             directory: entry.isDirectory(),
             tracked,
             ignored: ignoredPaths,
-          };
-          let result = decide(event);
-          if (result.effect === "ignored-container") {
-            const allowed = await inspectIgnoredSubtree(
-              join(directory, entry.name),
-              path,
-              ignoredPaths,
-            );
-            result = { ...result, effect: allowed ? "skip" : "retain" };
-          }
-          if (result.effect === "bytecode") {
-            event.bytecodeOnly = await onlyPythonBytecode(join(directory, entry.name));
-            result = decide(event);
-          }
+          });
           if (result.effect === "recurse")
             await inspectDirectory(join(directory, entry.name), `${path}/`);
           if (result.effect === "retain") {
@@ -487,26 +405,6 @@ export function ownedWorktreeCompletionHost(
       }
       branchIdentity = digest.digest("hex");
     }
-    const idleReservedRoot = decide({
-      type: "idle-root",
-      reserved: reservedRoot,
-      idle: reservedRoot ? ctx.isIdle() : false,
-      pending: reservedRoot ? ctx.hasPendingMessages() : false,
-    }).flag!;
-    let processError: string | undefined;
-    let processActive: boolean | undefined;
-    let processFailed = false;
-    try {
-      // Coordinator reap uses its authenticated agent/job controllers instead
-      // of host-wide process enumeration. General worktree completion leaves
-      // the Linux cwd/fd inspection unchanged.
-      processActive = ctx.managedWorktreeActivity
-        ? await ctx.managedWorktreeActivity(r.path)
-        : await worktreeHasActiveUsers(r.path, idleReservedRoot);
-    } catch (error: any) {
-      processError = error.message;
-      processFailed = true;
-    }
     const inspection = decide({
       type: "inspection",
       record: r,
@@ -571,12 +469,12 @@ export function ownedWorktreeCompletionHost(
       await authorizeCleanup();
       await removeIgnoredWorktreeFiles(r.path, signal);
       await authorizeCleanup();
-      await worktreeGit(["worktree", "remove", r.path], r.repo, signal);
+      await worktreeGit(["worktree", "remove", r.path], r.commonDir, signal);
     },
     deleteBranch: async (_session, task, oid) => {
       const r = await guarded(task, oid, true);
       await authorizeCleanup();
-      await worktreeGit(["update-ref", "-d", `refs/heads/${r.branch}`, oid], r.repo, signal);
+      await worktreeGit(["update-ref", "-d", `refs/heads/${r.branch}`, oid], r.commonDir, signal);
     },
     commitMerged: async (_session, task, oid, head) => {
       current();
@@ -592,15 +490,9 @@ export function ownedWorktreeCompletionHost(
     },
   };
   async function requireMergedRemoval(r: OwnedWorktree, inspection: CompletionInspection) {
-    const intent = r.completion?.mergedPr;
-    const prAncestry =
-      inspection.branchOid && intent?.head
-        ? {
-            ancestorOid: inspection.branchOid,
-            headOid: intent.head,
-            ancestor: await isAncestor(inspection.branchOid, intent.head, r.commonDir, signal),
-          }
-        : undefined;
+    const prAncestry = await prAncestryFact(r, inspection.branchOid, (oid, head) =>
+      isAncestor(oid, head, r.commonDir, signal),
+    );
     let decision = mergedReapStep(initialMergedReap(), {
       type: "start",
       force: false,
@@ -619,17 +511,7 @@ export function ownedWorktreeCompletionHost(
         childId: r.childId,
         branch: r.branch,
       },
-      ...(intent
-        ? {
-            recordedPr: {
-              ownerSessionId: r.completion!.ownerSessionId,
-              taskId: r.completion!.taskId,
-              branch: intent.branch,
-              head: intent.head,
-              phase: r.completion!.phase,
-            },
-          }
-        : {}),
+      ...recordedPrFact(r),
       branchOid: inspection.branchOid,
       branchIdentity: inspection.branchIdentity,
       prAncestry,
@@ -686,7 +568,7 @@ export function ownedWorktreeCompletionHost(
       );
       if (!result.ok) throw new Error(result.error);
       await removeIgnoredWorktreeFiles(r.path, signal);
-      await worktreeGit(["worktree", "remove", r.path], r.repo, signal);
+      await worktreeGit(["worktree", "remove", r.path], r.commonDir, signal);
     },
     deleteBranchForReap: async (
       task: string,
@@ -698,15 +580,9 @@ export function ownedWorktreeCompletionHost(
       current();
       const r = await record(task, subjectOwner, true);
       const inspection = await inspect(task, false, subjectOwner);
-      const intent = r.completion?.mergedPr;
-      const prAncestry =
-        inspection.branchOid && intent?.head
-          ? {
-              ancestorOid: inspection.branchOid,
-              headOid: intent.head,
-              ancestor: await isAncestor(inspection.branchOid, intent.head, r.commonDir, signal),
-            }
-          : undefined;
+      const prAncestry = await prAncestryFact(r, inspection.branchOid, (oid, head) =>
+        isAncestor(oid, head, r.commonDir, signal),
+      );
       let decision = mergedReapStep(initialMergedReap(), { type: "begin-branch-check" });
       if (!decision.ok) throw new Error(decision.error);
       decision = mergedReapStep(decision.state, {
@@ -726,17 +602,7 @@ export function ownedWorktreeCompletionHost(
           taskId: r.taskId,
           branch: r.branch,
         },
-        ...(intent
-          ? {
-              recordedPr: {
-                ownerSessionId: r.completion!.ownerSessionId,
-                taskId: r.completion!.taskId,
-                branch: intent.branch,
-                head: intent.head,
-                phase: r.completion!.phase,
-              },
-            }
-          : {}),
+        ...recordedPrFact(r),
         prAncestry,
         baseMerged:
           inspection.branchOid !== undefined &&
@@ -746,7 +612,7 @@ export function ownedWorktreeCompletionHost(
       if (decision.state.decision !== "delete-branch")
         throw new Error(decision.state.reason ?? "Branch cleanup is not safe");
       // update-ref's expected old OID is an atomic compare-and-delete guard.
-      await worktreeGit(["update-ref", "-d", `refs/heads/${r.branch}`, oid], r.repo, signal);
+      await worktreeGit(["update-ref", "-d", `refs/heads/${r.branch}`, oid], r.commonDir, signal);
     },
   });
 }
@@ -787,14 +653,6 @@ async function inRemoteDefaultBranch(
 
 async function removeIgnoredWorktreeFiles(path: string, signal?: AbortSignal): Promise<void> {
   await worktreeGit(["clean", "-fdX"], path, signal);
-  await removeUntrackedPythonBytecode(path, signal);
-}
-
-/** Delete untracked Python bytecode so it doesn't stop Git from removing the worktree. */
-async function removeUntrackedPythonBytecode(path: string, signal?: AbortSignal): Promise<void> {
-  const paths = (await worktreeGit(["ls-files", "--others", "-z"], path, signal)).split("\0");
-  const untracked = classify({ type: "bytecode-files", paths }).remaining!;
-  for (const file of untracked) await fs.rm(join(path, file), { force: true });
 }
 
 export function ownedWorktreeReapHost(

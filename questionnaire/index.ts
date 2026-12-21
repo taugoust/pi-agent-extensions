@@ -773,8 +773,9 @@ export default function questionnaire(
                 {
                   type: "text",
                   text:
-                    "Questionnaire interaction unavailable. No human answer or cancellation " +
-                    "recorded",
+                    "Questionnaire interaction unavailable" +
+                    (result.failure.reason ? ` (${result.failure.reason})` : "") +
+                    ". No human answer or cancellation recorded",
                 },
               ],
               details: result,

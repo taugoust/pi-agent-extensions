@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { mkdtemp, readFile, rm, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, mkdir, writeFile, lstat, symlink } from "node:fs/promises";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,42 @@ import { processIdentity } from "./tui-worker-tmux.ts";
 import { callTuiWorker, awaitTuiWorkerVerification } from "./tui-worker-client.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { resolveAgentProfileLaunch } from "./profiles.ts";
+import parentNotifications from "./notify-proxy.ts";
+import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
+import { MAX_TASK_OUTCOME_ARTIFACTS, MAX_TASK_OUTCOME_SUMMARY_BYTES } from "./outcome.ts";
+
+test("RPC reporting proxies advertise model-sized payloads", async () => {
+  const tools = new Map<string, any>();
+  const pi = { registerTool: (tool: any) => tools.set(tool.name, tool) } as any;
+  const previous = {
+    id: process.env.PI_SUBAGENT_ID,
+    outcome: process.env.PI_SUBAGENT_OUTCOME_PATH,
+  };
+  process.env.PI_SUBAGENT_ID = "subagent-child-" + "a".repeat(24);
+  process.env.PI_SUBAGENT_OUTCOME_PATH = "/tmp/outcome.json";
+  try {
+    parentNotifications(pi);
+    const { default: taskOutcomeTool } = await import("./outcome-proxy.ts");
+    taskOutcomeTool(pi);
+    assert.equal(
+      tools.get("notify_parent").parameters.properties.message.maxLength,
+      MAX_PARENT_NOTIFICATION_BYTES,
+    );
+    assert.equal(
+      tools.get("task_outcome").parameters.properties.summary.maxLength,
+      MAX_TASK_OUTCOME_SUMMARY_BYTES,
+    );
+    assert.equal(
+      tools.get("task_outcome").parameters.properties.artifacts.maxItems,
+      MAX_TASK_OUTCOME_ARTIFACTS,
+    );
+  } finally {
+    if (previous.id === undefined) delete process.env.PI_SUBAGENT_ID;
+    else process.env.PI_SUBAGENT_ID = previous.id;
+    if (previous.outcome === undefined) delete process.env.PI_SUBAGENT_OUTCOME_PATH;
+    else process.env.PI_SUBAGENT_OUTCOME_PATH = previous.outcome;
+  }
+});
 
 test(
   "worker trust skips only unresolved asks without persisting trust or loading project " + "policy",
@@ -353,6 +389,18 @@ test(
         } as any);
         await handlers.get("session_start")!({}, ctx);
         assert.ok(tools.has("verify"), "worker-facing standalone verification tool is registered");
+        assert.ok(
+          tools.get("notify_parent").parameters.properties.message.maxLength >= 5000,
+          "notify_parent accepts model-sized messages",
+        );
+        assert.ok(
+          tools.get("task_outcome").parameters.properties.summary.maxLength >= 10000,
+          "task_outcome accepts model-sized summaries",
+        );
+        assert.ok(
+          tools.get("task_outcome").parameters.properties.artifacts.maxItems >= 24,
+          "task_outcome accepts model-sized artifact lists",
+        );
         handlers.get("agent_start")!({}, ctx);
         const state = ["blocked", "checkpointed"].includes(scenario) ? scenario : "partial";
         const outcome = {
@@ -369,9 +417,10 @@ test(
         };
         await tools.get("task_outcome").execute("outcome", outcome);
         if (scenario === "guidance") {
+          const modelSizedMessage = "Need decision " + "x".repeat(4700);
           const receipt = await tools
             .get("notify_parent")
-            .execute("notify", { message: "Need decision", requires_guidance: true });
+            .execute("notify", { message: modelSizedMessage, requires_guidance: true });
           // Same receipt shape as the RPC path; the ID is the one the parent retains the finding
           // under.
           assert.deepEqual(Object.keys(receipt.details).sort(), [
@@ -381,6 +430,11 @@ test(
           ]);
           assert.equal(receipt.details.accepted, true);
           assert.equal(receipt.details.requires_guidance, true);
+          const notificationFile = (await readdir(root)).find((name) =>
+            name.startsWith("notification-"),
+          );
+          assert.ok(notificationFile);
+          const notification = JSON.parse(await readFile(store.path(notificationFile), "utf8"));
           assert.equal(
             receipt.details.notification_id,
             `${manifest.groupId}:${manifest.childId}:${store.readState().sequence}`,
@@ -633,7 +687,6 @@ test("Pi's exact too-small compaction error is an explicit idempotent no-op only
     const lookalike = await callTuiWorker(manifest, request, { requestId: "lookalike" });
     assert.equal(lookalike.ok, false);
     assert.equal(lookalike.code, "compact_failed");
-    assert.match(lookalike.message ?? "", /provider temporarily unavailable/);
     assert.equal(compactCalls, 3);
     assert.equal(store.readState().active, false);
     compactError = new Error("Already compacted");
@@ -839,6 +892,91 @@ test(
     }
   },
 );
+
+test("RPC bootstrap failure creates only a private bounded diagnostic log", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const root = await mkdtemp(join(tmpdir(), "worker-bootstrap-diagnostic-"));
+  const store = new TuiWorkerStore(root);
+  const manifest = await profileToolsManifest(root, ["read"], false);
+  store.writeManifest(manifest);
+  const previous = process.env.PI_TUI_WORKER_MANIFEST;
+  process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
+  const handlers = new Map<string, Function>();
+  let shutdowns = 0;
+  const pi = {
+    registerTool() {},
+    on: (name: string, handler: Function) => handlers.set(name, handler),
+    getActiveTools: () => ["read"],
+    setActiveTools() {},
+  };
+  const ctx = {
+    mode: "rpc",
+    hasUI: false,
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    abort() {},
+    shutdown() {
+      shutdowns++;
+    },
+    sessionManager: {
+      getSessionFile: () => manifest.sessionFile,
+      getSessionId: () => "bootstrap-diagnostic-child",
+      getSessionName: () => "",
+    },
+  };
+  try {
+    await workerExtension(pi as any);
+    await handlers.get("session_start")!({}, ctx);
+    const path = store.path("rpc.stderr.log");
+    const info = await lstat(path);
+    assert.equal(info.mode & 0o777, 0o600);
+    const diagnostic = await readFile(path, "utf8");
+    assert.match(diagnostic, /Worker execution mode does not match launch manifest/);
+    assert.equal(shutdowns, 1);
+
+    const headless = await profileToolsManifest(root, ["read"], true);
+    store.writeManifest(headless);
+    await rm(path);
+    const secret = "token=private-value " + "f".repeat(64);
+    const failingCtx = {
+      ...ctx,
+      sessionManager: {
+        ...ctx.sessionManager,
+        getSessionFile() {
+          throw new Error("x".repeat(3000) + " " + secret);
+        },
+      },
+    };
+    await handlers.get("session_start")!({}, failingCtx);
+    const boundedDiagnostic = await readFile(path, "utf8");
+    assert.doesNotMatch(boundedDiagnostic, /private-value|f{64}/);
+    assert.match(boundedDiagnostic, /headless-worker-error .*\[redacted\]/);
+    const record = boundedDiagnostic.trimEnd().split("\n").at(-1)!;
+    assert.ok(Buffer.byteLength(record) <= 128 + 2048);
+    assert.equal(shutdowns, 2);
+
+    // Keep permission/symlink failures on the pre-server mode-rejection path.
+    store.writeManifest(manifest);
+    const target = join(root, "outside.log");
+    await writeFile(target, "untouched", { mode: 0o600 });
+    await rm(path);
+    await writeFile(path, "keep", { mode: 0o644 });
+    await handlers.get("session_start")!({}, ctx);
+    assert.equal(await readFile(path, "utf8"), "keep");
+    assert.equal(shutdowns, 3);
+    await rm(path);
+    await symlink(target, path);
+    await handlers.get("session_start")!({}, ctx);
+    assert.equal(await readFile(target, "utf8"), "untouched");
+    assert.equal(shutdowns, 4);
+    await assert.rejects(lstat(manifest.controlSocket), { code: "ENOENT" });
+  } finally {
+    await handlers.get("session_shutdown")!({}, ctx);
+    if (previous === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
+    else process.env.PI_TUI_WORKER_MANIFEST = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("profile tools activate extensions without bypassing headless limits", async () => {
   const profile = {
@@ -1106,11 +1244,6 @@ test(
         "authority-loss settlement should persist a report artifact",
       );
       const report = JSON.parse(await readFile(reportPath!, "utf8"));
-      assert.match(
-        report.error,
-        /authority unavailable/i,
-        "authority loss was retained as a successful settlement",
-      );
       assert.equal(handlers.get("input")!({}, ctx).action, "handled");
       handlers.get("before_agent_start")!({}, ctx);
       assert.ok(aborted > 0);

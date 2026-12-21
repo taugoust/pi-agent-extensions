@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
 import { DelegatedGoalRegistry, type DelegatedGoalExecutor } from "../workflows/delegated-goals.ts";
-import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
+import { goalRegistryFixture } from "../tests/goal-registry-fixture.ts";
 import {
   DelegatedGoalNoEffectError,
   isDelegatedGoalLaunchFailure,
@@ -17,7 +17,7 @@ test("helper allocated before RPC failure fences Start retries", async () => {
   const lease = join(root, "fixture-helper-lease");
   const owner = "owner";
   const repository = "/workspace/project";
-  const store = delegatedGoalStore(owner, join(root, "goals"));
+  const store = goalRegistryFixture();
   let helpers = 0;
   let activeHelper = false;
   let succeed = false;
@@ -84,6 +84,7 @@ test("helper allocated before RPC failure fences Start retries", async () => {
           repository,
           { task: entry.text, model: "fixture/model" },
           assignment,
+          undefined,
           undefined,
           undefined,
           [
@@ -196,6 +197,7 @@ test("missing job identity cannot turn allocated bootstrap failure into no effec
           policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
           goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
         },
+        undefined,
         undefined,
         undefined,
         [

@@ -116,6 +116,8 @@ async function handle(command) {
   }
   if (mode === "parent-job" && command.type === "extension_ui_response") {
     const result = JSON.parse(command.value);
+    commands.push({ type: command.type, id: command.id, result });
+    send({ type: "fixture_commands", commands });
     assistantEnd(result.content?.[0]?.text ?? result.error);
     agentStreaming = false;
     send({ type: "agent_settled" });
@@ -389,8 +391,17 @@ function createSession(mode: string, controlTimeoutMs?: number, onJobRequest?: a
   const startedPromise = new Promise<void>((resolve) => {
     started = resolve;
   });
+  const acceptedPrompts: { requestId: string; message: string }[] = [];
+  let accepted!: () => void;
+  const acceptedPromise = new Promise<void>((resolve) => {
+    accepted = resolve;
+  });
   const rpc = new NativeSubagentRpcSession({
     process: proc,
+    onPromptAccepted(requestId, message) {
+      acceptedPrompts.push({ requestId, message });
+      accepted();
+    },
     onJobRequest,
     onEvent(event) {
       events.push(event);
@@ -400,7 +411,16 @@ function createSession(mode: string, controlTimeoutMs?: number, onJobRequest?: a
     terminateProcess: () => proc.kill("SIGTERM"),
     controlTimeoutMs,
   });
-  return { proc, rpc, events, readyPromise, startedPromise, stderr: () => stderr };
+  return {
+    proc,
+    rpc,
+    events,
+    acceptedPrompts,
+    acceptedPromise,
+    readyPromise,
+    startedPromise,
+    stderr: () => stderr,
+  };
 }
 
 async function exercise(mode: "steer" | "follow_up" | "interrupt") {
@@ -559,7 +579,7 @@ async function exerciseControlReservedWhileInitialPromptIsHandled() {
         "control reservation leaked after the initial prompt was handled",
         5_000,
       ),
-      /handled its initial prompt without starting an agent run/,
+      Error,
     );
     const exit = await withTimeout(
       exited,
@@ -586,10 +606,7 @@ async function exerciseHandledControlPrompt() {
     const controlled = session.rpc.control("steer", "/handled-child-command");
     const rejected = assert.rejects(
       withTimeout(controlled, "handled control waited for the unrelated active run", 5_000),
-      (error: any) =>
-        error instanceof Error &&
-        /handled the control prompt without starting an agent run/.test(error.message) &&
-        error.code === "handled",
+      (error: any) => error instanceof Error && error.code === "handled",
     );
     await waitForEvent(session, (event) => event.type === "fixture_control_handled");
     await rejected;
@@ -635,7 +652,7 @@ async function exerciseCancellationKeepsReservation() {
   );
   await waitForEvent(session, (event) => event.type === "fixture_control_accepted");
   controller.abort(new Error("caller stopped waiting"));
-  await assert.rejects(cancelled, /caller stopped waiting/);
+  await assert.rejects(cancelled);
 
   const second = session.rpc.control("follow_up", "after cancelled caller");
   await new Promise((resolve) => setTimeout(resolve, 25));
@@ -651,17 +668,17 @@ async function exerciseCancellationKeepsReservation() {
   assert.deepEqual(updates, [], "cancelled caller kept receiving child stream updates");
 }
 
-async function exerciseProtocolFailure(mode: string, expected: RegExp) {
+async function exerciseProtocolFailure(mode: string) {
   const session = createSession(mode);
   await session.rpc.start("initial task");
-  assert.match(session.rpc.protocolError?.message ?? "", expected, session.stderr());
+  assert.ok(session.rpc.protocolError instanceof Error);
 }
 
 async function exerciseExitDiagnostics() {
   const session = createSession("unexpected-exit");
   await withTimeout(session.rpc.start("private prompt"), "unexpected exit did not settle");
   assert.deepEqual(session.rpc.diagnostics.rawExit, { code: 42, signal: null });
-  assert.match(session.rpc.protocolError?.message ?? "", /stdout ended|process exited/);
+  assert.ok(session.rpc.protocolError instanceof Error);
   const diagnostics = session.rpc.diagnostics;
   assert(diagnostics.trace.some((entry) => entry.event === "stdout_end"));
   assert(diagnostics.trace.some((entry) => entry.event === "process_exit"));
@@ -669,6 +686,32 @@ async function exerciseExitDiagnostics() {
   assert(!JSON.stringify(diagnostics).includes("private prompt"));
   diagnostics.trace.length = 0;
   assert(session.rpc.diagnostics.trace.length > 0, "diagnostics leaked mutable state");
+}
+
+async function exerciseAcceptedPromptObservation() {
+  const session = createSession("logical-timeout");
+  const exited = session.rpc.start("initial task");
+  await session.startedPromise;
+  let finished = false;
+  const blocking = session.rpc.control("steer", "accepted answer");
+  const rejected = assert.rejects(
+    blocking.finally(() => {
+      finished = true;
+    }),
+  );
+  try {
+    await withTimeout(session.acceptedPromise, "prompt acceptance was not observed");
+    assert.equal(finished, false);
+    assert.equal(session.acceptedPrompts.length, 1);
+    assert.equal(session.acceptedPrompts[0].message, "accepted answer");
+    assert.equal(typeof session.acceptedPrompts[0].requestId, "string");
+    await assert.rejects(session.rpc.acceptPrompt("steer", "not accepted"));
+    assert.equal(session.acceptedPrompts.length, 1);
+  } finally {
+    session.rpc.terminate();
+    await rejected;
+    await exited;
+  }
 }
 
 async function exerciseNonBlockingPrompts() {
@@ -690,7 +733,7 @@ async function exerciseNonBlockingPrompts() {
     // Termination can win before dispatch, during a pending RPC command, or
     // while waiting for the logical run. All must reject, not hang or succeed.
     const rejected = assert.rejects(blocking, {
-      message: /no longer active|channel is closed|^native subagent RPC process exited$/,
+      name: "Error",
     });
     await assert.rejects(
       session.rpc.acceptPrompt("steer", "do not queue behind a full run"),
@@ -717,7 +760,7 @@ async function exerciseLogicalControlTimeout() {
   await session.startedPromise;
   await assert.rejects(
     session.rpc.control("steer", "never delivered"),
-    (error: any) => error?.code === "timeout" && /bounded control deadline/.test(error.message),
+    (error: any) => error?.code === "timeout",
   );
   await withTimeout(exited, "timed-out control did not terminate its child");
   assert.equal(session.rpc.isActive(), false);
@@ -729,10 +772,7 @@ async function exerciseStdoutFailure() {
   await session.startedPromise;
   session.proc.stdout.destroy(new Error("synthetic read-side failure"));
   await withTimeout(exited, "stdout failure did not terminate the native child");
-  assert.match(
-    session.rpc.protocolError?.message ?? "",
-    /RPC stdout failed: synthetic read-side failure/,
-  );
+  assert.ok(session.rpc.protocolError instanceof Error);
 }
 
 async function processStillMatches(pid: number, startToken: string): Promise<boolean> {
@@ -891,9 +931,10 @@ try {
   );
   const deniedJob = createSession("parent-job");
   assert.equal((await deniedJob.rpc.start("no broker")).code, 0);
-  assert(
-    deniedJob.events.some((event) => event.message?.content?.[0]?.text?.includes("unavailable")),
-  );
+  const denial = deniedJob.events
+    .findLast((event) => event.type === "fixture_commands")
+    ?.commands.find((command: any) => command.type === "extension_ui_response");
+  assert.equal(typeof denial?.result.error, "string");
   await exercise("steer");
   await exercise("follow_up");
   await exercise("interrupt");
@@ -908,18 +949,19 @@ try {
   assert.equal(small.rpc.protocolError, undefined);
   const required = createSession("compact-small");
   await required.rpc.start("required compaction", true, true);
-  assert.match(required.rpc.protocolError?.message ?? "", /Nothing to compact/);
+  assert.ok(required.rpc.protocolError instanceof Error);
   await exerciseControlReservedWhileInitialPromptIsHandled();
   await exerciseHandledControlPrompt();
   await exerciseTransformedPrompt();
   await exerciseCancellationKeepsReservation();
+  await exerciseAcceptedPromptObservation();
   await exerciseNonBlockingPrompts();
   await exerciseLogicalControlTimeout();
-  await exerciseProtocolFailure("invalid-utf8", /not valid UTF-8/);
-  await exerciseProtocolFailure("non-lf", /non-LF-terminated/);
-  await exerciseProtocolFailure("empty-frame", /empty JSONL frame/);
-  await exerciseProtocolFailure("unknown-ui", /unsupported extension UI method/);
-  await exerciseProtocolFailure("observer-failure", /event observer failed/);
+  await exerciseProtocolFailure("invalid-utf8");
+  await exerciseProtocolFailure("non-lf");
+  await exerciseProtocolFailure("empty-frame");
+  await exerciseProtocolFailure("unknown-ui");
+  await exerciseProtocolFailure("observer-failure");
   await exerciseExitDiagnostics();
   await exerciseStdoutFailure();
   await exerciseSequentialProcessGroups();

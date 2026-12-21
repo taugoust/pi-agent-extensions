@@ -30,6 +30,8 @@ export function readProcessIdentityAsync(
   options?: ProcessIdentityOptions,
 ): Promise<{ startToken: string; state?: string }>;
 
+export function processGroupIdAsync(pid: number, options?: ProcessIdentityOptions): Promise<number>;
+
 export function processStartTokenAsync(
   pid: number,
   options?: ProcessIdentityOptions,

@@ -13,7 +13,7 @@
 //   { type: "done", ok, value, error }
 //
 // `until` is { event, nth } or null. Events (each right after the operation succeeded):
-//   locked:state|session|job|retention   a lock directory was published as ours
+//   locked:state|session|job|retention   a flock was acquired
 //   intent        rename to .<id>.removal.json        tombstone  rename to <id>.removing-*
 //   delete        rm of a tombstone                   readMeta   open of metadata.json
 //   launchWritten rename to launch.json               launching  backend.launch entered
@@ -54,11 +54,7 @@ fsp.rename = async (from, to) => {
   await realRename(from, to);
   const name = basename(String(to));
   if (name.includes("-candidate-") || name.includes("-retired-")) return;
-  if (name === ".lock") await event("locked:state");
-  else if (name.startsWith(".session-lock-")) await event("locked:session");
-  else if (name.startsWith(".job-lock-")) await event("locked:job");
-  else if (name === ".retention-lock") await event("locked:retention");
-  else if (name.endsWith(".removal.json")) await event("intent");
+  if (name.endsWith(".removal.json")) await event("intent");
   else if (/^job-[0-9a-f]{24}\.removing-/.test(name)) await event("tombstone");
   else if (name === "launch.json") await event("launchWritten");
 };
@@ -79,6 +75,21 @@ syncBuiltinESMExports();
 
 const moduleUrl = (name) => pathToFileURL(join(repo, "background-job", name)).href;
 const { JobStore } = await import(moduleUrl("store.ts"));
+const { worktreeLock } = await import(pathToFileURL(join(repo, "shared/worktree-lock.ts")));
+// Observational holder records project kernel crash release onto the model's stale owner state.
+// Live-holder observations also probe flock, so this cannot hide a missing kernel lock.
+const withOwnedLockAt = JobStore.prototype.withOwnedLockAt;
+JobStore.prototype.withOwnedLockAt = async function (path, label, operation) {
+  return await withOwnedLockAt.call(this, path, label, async (assertOwned) => {
+    fs.writeFileSync(`${path}.observed`, JSON.stringify({ pid: process.pid }));
+    await event(`locked:${label}`);
+    try {
+      return await operation(assertOwned);
+    } finally {
+      fs.rmSync(`${path}.observed`, { force: true });
+    }
+  });
+};
 const { BackgroundJobManager } = await import(moduleUrl("manager.ts"));
 const { processStartToken } = await import(moduleUrl("tmux.ts"));
 const runnerPath = join(repo, "background-job", "runner.mjs");
@@ -118,7 +129,7 @@ const fakeBackend = {
         break;
       } catch {}
       if (!alive(child.pid)) {
-        // Like TmuxBackend.cleanupFailedLaunch.
+        // A failed launch removes its simulated pane.
         fs.rmSync(panePath(id), { force: true });
         throw new Error("background-job runner did not publish a matching startup identity");
       }
@@ -159,7 +170,7 @@ const fakeBackend = {
     if (!fs.existsSync(panePath(id)) || !alive(launch.panePid)) throw new Error("pane is dead");
     process.kill(launch.panePid, signal);
   },
-  // Like TmuxBackend.kill, it keeps the dead pane for inspection.
+  // Keep the simulated dead pane for inspection until reap.
   async kill(id, launch) {
     if (alive(launch.panePid)) {
       try {
@@ -175,12 +186,7 @@ const fakeBackend = {
       throw new Error(`Background job ${id} pane is still running; cancel it first`);
     fs.rmSync(panePath(id), { force: true });
   },
-  // Like TmuxBackend.reapUnlaunched, it finds the pane by its job id.
-  async reapUnlaunched(id) {
-    if (!fs.existsSync(panePath(id))) return;
-    const pid = Number(fs.readFileSync(panePath(id), "utf8"));
-    for (let attempt = 0; alive(pid) && attempt < 20; attempt++) await sleep(25);
-    if (alive(pid)) throw new Error(`Background job ${id} pane is still running; cancel it first`);
+  async reapUnpublished(id) {
     fs.rmSync(panePath(id), { force: true });
   },
   attachCommand() {
@@ -188,48 +194,10 @@ const fakeBackend = {
   },
 };
 
-// The real TmuxBackend on the test's private tmux server, stopping at the same events. The pane
-// command is a wrapper (CTL/node-runner) that records the runner pid and preloads the hook.
-async function tmuxBackend() {
-  const { TmuxBackend } = await import(moduleUrl("tmux.ts"));
-  const real = new TmuxBackend(store, process.env.DIFF_TMUX, join(ctl, "node-runner"), runnerPath);
-  return {
-    async launch(id, cwd, jobDir, shell, options) {
-      await event("launching", { id });
-      const launch = await real.launch(id, cwd, jobDir, shell, options);
-      await event("spawned", { id });
-      return launch;
-    },
-    async paneState(id, launch) {
-      const state = await real.paneState(id, launch);
-      await event("probe");
-      return state;
-    },
-    capture: (id, launch) => real.capture(id, launch),
-    async signal(id, launch, signal) {
-      await event("signalling");
-      await real.signal(id, launch, signal);
-    },
-    requestKill: (id, launch) => real.requestKill(id, launch),
-    kill: (id, launch) => real.kill(id, launch),
-    reap: (id, launch) => real.reap(id, launch),
-    reapUnlaunched: (id, jobDir) => real.reapUnlaunched(id, jobDir),
-    attachCommand: (launch) => real.attachCommand(launch),
-  };
-}
-
 const store = new JobStore(join(root, "state"), join(root, "runtime"));
-const backend = process.env.DIFF_BACKEND === "tmux" ? await tmuxBackend() : fakeBackend;
-const manager = new BackgroundJobManager(store, backend);
+const manager = new BackgroundJobManager(store, fakeBackend);
 
 const view = (record) => ({ status: record.status, result: record.result?.status });
-
-// Like store.ts withOwnedLockAt.
-function retiredPrefix(lockName) {
-  for (const kind of [".session-lock-", ".job-lock-", ".pane-lock-"])
-    if (lockName.startsWith(kind)) return `${kind}retired-`;
-  return `${lockName}-retired-`;
-}
 
 async function run(op, args) {
   switch (op) {
@@ -252,9 +220,15 @@ async function run(op, args) {
         : await manager.reap(args.id);
     case "cleanup":
       return await store.initialize();
-    case "probeLock":
-      // What every lock waiter does each round: take the lock over if its holder is dead.
-      return await store.releaseDeadLockOwner(args.path, retiredPrefix(basename(args.path)));
+    case "probeLock": {
+      // A nonblocking probe must refuse a live holder, even when acquisition is mutated.
+      const release = await worktreeLock(args.path);
+      if (release) {
+        fs.writeFileSync(`${args.path}.observed`, JSON.stringify({ pid: process.pid }));
+        await release();
+      }
+      return;
+    }
     default:
       throw new Error(`unknown op ${op}`);
   }

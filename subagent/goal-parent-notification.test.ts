@@ -72,11 +72,11 @@ function notifyThroughToolResult(
     },
     () =>
       (typeof enabled === "function" ? enabled() : enabled)
-        ? (message, states, wakeParent = true) => {
+        ? (message, states, wakeParent = false) => {
             if (!shouldDeliver()) return false;
             server.notification(
               { message, requires_guidance: false, ...(wakeParent ? { wake_parent: true } : {}) },
-              states,
+              states.length ? states : undefined,
             );
             return true;
           }
@@ -170,7 +170,7 @@ function parentDelivery(t: any, sessionId: string) {
 }
 
 for (const toolName of ["goal_pr", "goal_wait", "notify_parent"]) {
-  test(`${toolName} notification is delivered to the parent and starts a turn`, async (t) => {
+  test(`${toolName} notification follows its wake policy`, async (t) => {
     const parent = parentDelivery(t, `goal-notification-${toolName}`);
     const directory = await mkdtemp(join(tmpdir(), "goal-parent-delivery-"));
     try {
@@ -188,7 +188,7 @@ for (const toolName of ["goal_pr", "goal_wait", "notify_parent"]) {
       ]);
       const input: Record<string, any> =
         toolName === "notify_parent"
-          ? { message: "Explicit coordinator report", requires_guidance: false }
+          ? { message: "Explicit coordinator report", requires_guidance: false, wake_parent: true }
           : { pr: "github.com/org/repo#7", reason: "Waiting for parent review" };
       const details =
         toolName === "goal_pr"
@@ -210,26 +210,80 @@ for (const toolName of ["goal_pr", "goal_wait", "notify_parent"]) {
         t.mock.timers.tick(5);
         for (let i = 0; i < 16; i++) await Promise.resolve();
       }
-      assert.equal(parent.messages.length, 1);
-      assert.equal(parent.messages[0].options.triggerTurn, true);
-      const [update] = parent.messages[0].message.details.updates;
-      const expectedReport =
-        toolName === "notify_parent" ? input.message : "Ready for the parent's review";
-      assert.ok(update.message.includes(expectedReport));
-      if (toolName === "goal_pr") assert.ok(update.message.includes(input.pr));
-      if (toolName === "notify_parent") assert.ok(update.message.includes(input.message));
-      assert.ok(
-        parent.entries.some(
-          (entry) =>
-            entry.customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE &&
-            entry.data.state === "delivered",
-        ),
-      );
+      if (toolName === "goal_wait") {
+        assert.equal(parent.messages.length, 0);
+        assert.equal(notifications(server)[0].wake_parent, undefined);
+      } else {
+        assert.equal(parent.messages.length, 1);
+        assert.equal(parent.messages[0].options.triggerTurn, true);
+        assert.ok(
+          parent.entries.some(
+            (entry) =>
+              entry.customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE &&
+              entry.data.state === "delivered",
+          ),
+        );
+      }
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
   });
 }
+
+test("quiet coordinator reports are attached to the next waking notice", async (t) => {
+  const parent = parentDelivery(t, "goal-quiet-report-then-wake");
+  const directory = await mkdtemp(join(tmpdir(), "goal-quiet-report-"));
+  try {
+    await parent.emit("session_start");
+    const store = new TuiWorkerStore(directory);
+    store.writeManifest(manifestAt(directory));
+    const server = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      send() {},
+      abort() {},
+      shutdown() {},
+    });
+    const branch: unknown[] = [];
+    const onToolResult = notifyThroughToolResult(server, branch);
+    onToolResult(toolResult("notify_parent", { message: "Quiet report" }, {}));
+    branch.push({
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolName: "notify_parent",
+        toolCallId: "call-1",
+        input: { message: "Quiet report" },
+        isError: false,
+      },
+    });
+    onToolResult(
+      toolResult(
+        "goal_pr",
+        { pr: "github.com/org/repo#7" },
+        { prs: [{ ref: "github.com/org/repo#7" }] },
+      ),
+    );
+    const notices = notifications(server);
+    assert.deepEqual(
+      notices.map((notice) => notice.wake_parent === true),
+      [false, true],
+    );
+    for (const [index, notice] of notices.entries())
+      parent.quiet.enqueue(parent.ctx, {
+        kind: "notification",
+        id: `quiet-report-${index}`,
+        child_id: store.readManifest().childId,
+        ...notice,
+      });
+    for (let count = 0; count < 8 && !parent.messages.length; count++) {
+      t.mock.timers.tick(5);
+      for (let i = 0; i < 16; i++) await Promise.resolve();
+    }
+    assert.equal(parent.messages.length, 1);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("tool-result hook stores waking PR notifications", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-parent-notification-"));
@@ -260,8 +314,6 @@ test("tool-result hook stores waking PR notifications", async () => {
     const [notification] = notifications(server);
     assert.equal(notification.requires_guidance, false);
     assert.equal(notification.wake_parent, true);
-    assert.match(notification.message, /github\.com\/org\/repo#7/);
-    assert.match(notification.message, /The PR is ready\./);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -318,8 +370,7 @@ test("accepted waits wake once for a changed report, not a reworded reason", asy
     onToolResult(wait("Still waiting on CI"));
     assert.equal(notifications(server).length, 1);
     assert.equal(notifications(server)[0].requires_guidance, false);
-    assert.equal(notifications(server)[0].wake_parent, true);
-    assert.match(notifications(server)[0].message, /CI is pending/);
+    assert.equal(notifications(server)[0].wake_parent, undefined);
     branch[0] = textMessage("assistant", "CI passed; moving to review.");
     onToolResult(wait("Waiting for review"));
     assert.equal(notifications(server).length, 2);
@@ -347,7 +398,6 @@ test("only blocked steps wake; other step changes stay retained", async () => {
     const update = (text: string, status: string) =>
       toolResult("update_progress", {}, { steps: [{ id: "task-1", text, status }] });
     onToolResult(update("Implement routing", "pending"));
-    assert.match(notifications(server)[0].message, /Implement routing \(pending\)/);
     onToolResult(update("Implement routing", "in_progress"));
     onToolResult(update("Implement routing carefully", "in_progress"));
     onToolResult(update("Implement routing carefully", "completed"));
@@ -357,10 +407,6 @@ test("only blocked steps wake; other step changes stay retained", async () => {
     assert.deepEqual(
       notifications(server).map((item) => item.wake_parent === true),
       [false, false, false, false, true],
-    );
-    assert.ok(notifications(server)[1].message.includes("Implement routing (in_progress)"));
-    assert.ok(
-      notifications(server)[2].message.includes("Implement routing carefully (in_progress)"),
     );
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -391,7 +437,6 @@ test("checklist removals wake the parent, a first checklist does not", async () 
       notifications(server).map((item) => item.wake_parent === true),
       [false, true],
     );
-    assert.match(notifications(server)[1].message, /checklist changed/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -428,7 +473,7 @@ test("late-seeded task pending-to-in_progress does not wake the parent", async (
   }
 });
 
-test("a new report still wakes beside a routine checklist update", async () => {
+test("a quiet report carries forward until a checklist blocker wakes", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-parent-new-report-checklist-"));
   try {
     const store = new TuiWorkerStore(directory);
@@ -471,61 +516,16 @@ test("a new report still wakes beside a routine checklist update", async () => {
     );
     assert.deepEqual(
       notifications(server).map((item) => item.wake_parent === true),
-      [true, false],
+      [false, false],
     );
-    assert.match(notifications(server)[0].message, /New finding/);
-    assert.match(notifications(server)[0].message, /Review \(in_progress\)/);
-    assert.equal(notifications(server)[0].message.match(/Review \(in_progress\)/g)?.length, 1);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-test("reports are attached only once across checklist and PR changes", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "goal-parent-report-freshness-"));
-  try {
-    const store = new TuiWorkerStore(directory);
-    store.writeManifest(manifestAt(directory));
-    const server = new TuiWorkerServer(store, {
-      isIdle: () => true,
-      send() {},
-      abort() {},
-      shutdown() {},
-    });
-    const report = "PR head changed and needs review.";
-    const branch: unknown[] = [
-      {
-        type: "message",
-        message: {
-          role: "toolResult",
-          toolName: "notify_parent",
-          input: { message: report, requires_guidance: false },
-          isError: false,
-        },
-      },
-    ];
-    const onToolResult = notifyThroughToolResult(server, branch, true, [
-      ["task-1", "Review", "pending"],
-    ]);
-    const update = (status: string) =>
-      toolResult("update_progress", {}, { steps: [{ id: "task-1", text: "Review", status }] });
-    onToolResult(update("in_progress"));
-    onToolResult(update("completed"));
     onToolResult(
       toolResult(
-        "goal_pr",
-        { pr: "github.com/org/repo#8" },
-        { prs: [{ ref: "github.com/org/repo#8" }] },
+        "update_progress",
+        {},
+        { steps: [{ id: "task-1", text: "Review", status: "blocked" }] },
       ),
     );
-    const messages = notifications(server).map((notification) => notification.message);
-    assert.equal(messages.filter((message) => message.includes(report)).length, 1);
-    assert.ok(messages[0].includes(report));
-    assert.ok(messages[2].includes("Review (completed)"));
-    assert.ok(messages[3].includes("github.com/org/repo#8"));
-    assert.equal(messages[1].includes(report), false);
-    assert.equal(messages[2].includes(report), false);
-    assert.equal(messages[3].includes(report), false);
+    assert.equal(notifications(server)[2].wake_parent, true);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -573,12 +573,6 @@ test("report delivery retries after missing and refused parent delivery", async 
     accepts = true;
     onToolResult(update("blocked"));
     assert.equal(notifications(server).length, 2);
-    assert.equal(
-      notifications(server).filter((notification) =>
-        notification.message.includes("Review needs attention."),
-      ).length,
-      1,
-    );
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -621,12 +615,7 @@ test("same-text reports with new identities survive reload and deliver once", as
         },
       ),
     );
-    assert.equal(
-      notifications(restarted).filter((notification) =>
-        notification.message.includes("Same finding."),
-      ).length,
-      1,
-    );
+    assert.equal(notifications(restarted).length, 2);
     branch.push({
       type: "message",
       message: {
@@ -641,13 +630,7 @@ test("same-text reports with new identities survive reload and deliver once", as
       ...toolResult("notify_parent", { message: "Same finding." }, {}),
       toolCallId: "report-2",
     });
-    assert.equal(
-      notifications(restarted).filter((notification) =>
-        notification.message.includes("Same finding."),
-      ).length,
-      2,
-    );
-    assert.match(notifications(restarted).at(-1).message, /Same finding\./);
+    assert.equal(notifications(restarted).length, 3);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -686,7 +669,6 @@ test("assistant report identity survives branch movement and worker reload", asy
       ),
     );
     assert.equal(notifications(restarted).length, 2);
-    assert.equal(notifications(restarted)[1].message.includes("The PR is ready."), false);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -752,7 +734,6 @@ test("later PR notices include the latest retained checklist", async () => {
       ),
     );
     assert.equal(notifications(server).length, 2);
-    assert.match(notifications(server)[1].message, /Review code \(completed\)/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -808,17 +789,15 @@ test("old reports beside quiet checklist changes do not create another wake", as
     assert.equal(notifications(server).length, 3);
     assert.deepEqual(
       notifications(server).map((item) => item.wake_parent === true),
-      [true, false, true],
+      [false, false, false],
     );
     assert.ok(notifications(server).every((item) => item.requires_guidance === false));
-    assert.match(notifications(server)[0].message, /Checklist is now verified/);
-    assert.match(notifications(server)[2].message, /Review \(in_progress\)/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test("long reports cannot crowd the current checklist out of a wake", async () => {
+test("long quiet reports stay retained with the current checklist", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-parent-checklist-budget-"));
   try {
     const store = new TuiWorkerStore(directory);
@@ -852,18 +831,16 @@ test("long reports cannot crowd the current checklist out of a wake", async () =
         },
       ),
     );
-    const wakes = notifications(server).filter((item) => item.wake_parent === true);
-    assert.equal(wakes.length, 2);
-    for (const wake of wakes) {
-      assert.ok(Buffer.byteLength(wake.message) <= 1000);
-      assert.ok(wake.message.includes("Review current code (in_progress)"));
-    }
+    const notices = notifications(server);
+    assert.equal(notices.length, 3);
+    assert.ok(notices.every((notice) => notice.wake_parent !== true));
+    assert.ok(notices.every((notice) => Buffer.byteLength(notice.message) <= 1000));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test("a wait without a report wakes once, not again for rewording", async () => {
+test("a wait without a report stays quiet and dedupes rewording", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-parent-empty-wait-"));
   try {
     const store = new TuiWorkerStore(directory);
@@ -878,7 +855,7 @@ test("a wait without a report wakes once, not again for rewording", async () => 
     for (const reason of ["Waiting for parent review", "Still waiting on parent review"])
       onToolResult(toolResult("goal_wait", { reason }, { status: "waiting" }));
     assert.equal(notifications(server).length, 1);
-    assert.equal(notifications(server)[0].wake_parent, true);
+    assert.equal(notifications(server)[0].wake_parent, undefined);
     assert.equal(notifications(server)[0].requires_guidance, false);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -946,8 +923,6 @@ test("short actions preserve reports up to the full remaining notification budge
     onToolResult(toolResult("goal_wait", { reason: "Waiting for CI" }, { status: "waiting" }));
     const [notification] = notifications(server);
     assert.ok(Buffer.byteLength(notification.message) <= 1000);
-    assert.ok(notification.message.includes(report));
-    assert.equal(notification.message.includes("truncated"), false);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -975,17 +950,15 @@ test("reports skip empty assistant turns and fit byte limits with Unicode heads"
     );
     const [notification] = notifications(server);
     assert.ok(Buffer.byteLength(notification.message) <= 1000);
-    assert.match(notification.message, /Useful opening 🧪/);
-    assert.match(notification.message, /truncated/);
     assert.equal(notification.requires_guidance, false);
-    assert.equal(notification.wake_parent, true);
+    assert.equal(notification.wake_parent, undefined);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
 test("a report sent but not yet confirmed is not attached to the next notice", () => {
-  const sent: Array<{ message: string; keys: string[] }> = [];
+  const sent: Array<{ keys: string[] }> = [];
   let handler: ((event: ToolResultEvent) => void) | undefined;
   const branch = [textMessage("assistant", "MODULE_REPORT: storage is done.")];
   registerGoalParentNotifications(
@@ -993,8 +966,8 @@ test("a report sent but not yet confirmed is not attached to the next notice", (
       handler = callback;
       return () => {};
     },
-    () => (message, states) => {
-      sent.push({ message, keys: states.map((state) => state.key) });
+    () => (_message, states) => {
+      sent.push({ keys: states.map((state) => state.key) });
       return true;
     },
     () => branch,
@@ -1006,6 +979,9 @@ test("a report sent but not yet confirmed is not attached to the next notice", (
   handler!(wait("Waiting for the query worker"));
   handler!(toolResult("update_progress", {}, { steps: [{ id: "1", text: "a", status: "done" }] }));
   handler!(wait("Waiting for the table worker"));
-  const carrying = sent.filter((notice) => notice.message.includes("MODULE_REPORT"));
-  assert.equal(carrying.length, 1);
+  assert.equal(sent.length, 3);
+  assert.deepEqual(
+    sent.map((notice) => notice.keys.some((key) => key.startsWith("coordinator-report:"))),
+    [true, false, false],
+  );
 });

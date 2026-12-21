@@ -105,8 +105,11 @@
   {
     "name": "reap drops an open dispatch",
     "file": "moves.qnt",
-    "find": ["    not(s.recovering),", "    not(unresolved(s)),", "    force or"],
-    "replace": ["    not(s.recovering),", "    force or"],
+    "find": [
+      "    force or not(unresolved(s)),",
+      "    force or not(s.configured) or readStatus(s) == VPassed,"
+    ],
+    "replace": ["    true,", "    true,"],
     "invariant": "sealLeavesNoDispatch"
   },
   {

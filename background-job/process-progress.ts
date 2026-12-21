@@ -1,0 +1,70 @@
+import { createHash } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
+import { processStartToken } from "./tmux.ts";
+
+/** Linux descendant accounting. Any incomplete subtree is unknown, never zero CPU. */
+export async function processTreeProgress(
+  root: { pid: number; startToken: string },
+  io: {
+    read: (path: string) => Promise<string>;
+    list: (path: string) => Promise<string[]>;
+  } = {
+    read: (path) => readFile(path, "utf8"),
+    list: (path) => readdir(path),
+  },
+): Promise<{ identity: string; cpuUsec: number; waitedTicks?: number } | undefined> {
+  try {
+    const token = (pid: number) =>
+      processStartToken(pid, {
+        platform: "linux",
+        readFile: (path) => io.read(path),
+      });
+    if ((await token(root.pid)) !== root.startToken) return undefined;
+    const pending = [root.pid];
+    const seen = new Set<number>();
+    const identities: string[] = [];
+    let waitedTicks = 0;
+    let runtimeNs = 0n;
+    while (pending.length) {
+      const pid = pending.pop()!;
+      if (seen.has(pid)) continue;
+      seen.add(pid);
+      const stat = await io.read(`/proc/${pid}/stat`);
+      const fields = stat
+        .slice(stat.lastIndexOf(")") + 2)
+        .trim()
+        .split(/\s+/);
+      const birth = `linux-proc:${fields[19]}`;
+      const usage = [13, 14].map((at) => Number(fields[at]));
+      if (!fields[19] || usage.some((n) => !Number.isFinite(n))) return undefined;
+      waitedTicks += usage.reduce((sum, n) => sum + n, 0);
+      identities.push(`${pid}:${birth}`);
+      // Children belong to individual threads, not necessarily the process's main thread.
+      for (const tid of await io.list(`/proc/${pid}/task`)) {
+        const task = `/proc/${pid}/task/${tid}`;
+        const taskStat = await io.read(`${task}/stat`);
+        const taskFields = taskStat
+          .slice(taskStat.lastIndexOf(")") + 2)
+          .trim()
+          .split(/\s+/);
+        identities.push(`${tid}:${taskFields[19]}`);
+        // schedstat is nanosecond accounting. Jiffy-rounded utime alone can hide a slow
+        // command's real CPU progress, so never substitute zero when schedstat is unavailable.
+        const runtime = (await io.read(`${task}/schedstat`)).trim().split(/\s+/)[0];
+        if (!/^[0-9]+$/.test(runtime)) return undefined;
+        runtimeNs += BigInt(runtime);
+        const children = await io.read(`${task}/children`);
+        pending.push(...children.trim().split(/\s+/).filter(Boolean).map(Number));
+      }
+      if ((await token(pid)) !== birth) return undefined;
+    }
+    if ((await token(root.pid)) !== root.startToken) return undefined;
+    return {
+      identity: createHash("sha256").update(identities.sort().join(",")).digest("hex"),
+      cpuUsec: Number(runtimeNs) / 1000,
+      waitedTicks,
+    };
+  } catch {
+    return undefined;
+  }
+}

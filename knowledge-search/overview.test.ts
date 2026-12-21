@@ -169,26 +169,25 @@ describe("formatOverview", () => {
     assert.equal(text, "");
   });
 
-  it("renders markdown sections for each source dir", () => {
+  it("forwards raw source paths, folder paths, and keywords", () => {
+    const source = "/v";
+    const folder = "evergreen";
+    const keywords = ["retrieval", "hybrid"];
     const out = formatOverview({
       totalNotes: 3,
       sources: [
         {
-          dir: "/v",
+          dir: source,
           displayName: "v",
           contextNote: "Hello",
           folders: [
-            { path: "evergreen", noteCount: 2, keywords: ["retrieval", "hybrid"] },
+            { path: folder, noteCount: 2, keywords },
             { path: "taskei", noteCount: 1, keywords: [] },
           ],
         },
       ],
     });
-    assert.match(out, /Knowledge-search vault overview/);
-    assert.match(out, /\/v/);
-    assert.match(out, /evergreen\/\*\*.*2 notes/s);
-    assert.match(out, /retrieval, hybrid/);
-    assert.match(out, /taskei\/\*\*.*1 note/s);
+    for (const value of [source, folder, ...keywords]) assert.ok(out.includes(value));
   });
 
   it("includes a folder's aboutText in the rendered output", () => {

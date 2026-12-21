@@ -121,7 +121,7 @@ test("shell coalesces adoption and withholds fast completion", async () => {
   assert.equal(await execution.detach(async () => "wrong"), "background");
 });
 
-test("shell preserves cached attempt behavior after a synchronous adoption throw", async () => {
+test("shell retries adoption after a synchronous adoption throw", async () => {
   let finish!: (value: string) => void;
   const execution = new DetachableForegroundExecution<never, string, string>(
     () =>
@@ -134,13 +134,10 @@ test("shell preserves cached attempt behavior after a synchronous adoption throw
   });
   await assert.rejects(attempt);
   assert.equal(execution.detachable, true);
-  assert.equal(
-    execution.detach(async () => "wrong"),
-    attempt,
-  );
-  assert.equal(execution.detachable, true);
+  assert.equal(await execution.detach(async () => "recovered"), "recovered");
+  assert.equal(execution.detachable, false);
   finish("result");
-  assert.deepEqual(await execution.waitForDecision(), { kind: "completed", result: "result" });
+  assert.deepEqual(await execution.waitForDecision(), { kind: "detached", value: "recovered" });
 });
 
 test("shell delivers withheld completion after adoption failure", async () => {

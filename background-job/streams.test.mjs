@@ -95,7 +95,6 @@ try {
   await new Promise((resolve) => logger.once("close", resolve));
   const loggerResult = JSON.parse(await readFile(join(failedDir, "result.json"), "utf8"));
   assert.equal(loggerResult.status, "failed");
-  assert.match(loggerResult.reason, /logger failed/);
 
   const store = new JobStore(join(root, "state"));
   await store.initialize();

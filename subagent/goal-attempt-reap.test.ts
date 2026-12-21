@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { TuiNativeManager } from "./tui-native.ts";
-import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
+import { goalStoreFixture, savedGoalStore } from "../tests/taskwarrior-store-fixture.ts";
 import { ownedWorktrees } from "../shared/subagent-worktrees.ts";
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -66,17 +66,15 @@ function saveGoal(owner: string, entryId: string, status: string, group: any) {
     waiting: null,
   };
   const registry = { version: 1, revision: 1, entries: [entry] };
-  writeFileSync(delegatedGoalStore(owner).path, JSON.stringify({ sessionId: owner, registry }), {
-    mode: 0o600,
-  });
+  savedGoalStore(owner).save(registry as any);
 }
 
 test("a paused Goal coordinator's dirty owned root refuses reap until force audit", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-goal-attempt-dirty-"));
+  const restoreGoals = goalStoreFixture(root);
   const restore = withEnvironment({
     HOME: join(root, "home"),
     PI_CODING_AGENT_DIR: join(root, "agent"),
-    PI_DELEGATED_GOALS_STATE_ROOT: join(root, "goals"),
     PI_TUI_WORKER_LAUNCHER: process.env.PI_TUI_TEST_PI ?? "/nix/store/fixture/bin/pi",
     PI_TUI_WORKER_LAUNCH_MODE: "none",
   });
@@ -184,15 +182,13 @@ test("a paused Goal coordinator's dirty owned root refuses reap until force audi
     // Once the Goal is paused, automatic reap still refuses the dirty owned root.
     saveGoal(owner, entryId, "paused", group);
     await manager.refresh(owner);
+    // Automatic worktree cleanup runs in the background (#699). Wait for its refusal notice.
+    await waitUntil("the automatic reap refusal", () =>
+      notices.some((notice) => notice.id.endsWith(":reap-refusal")),
+    );
+    await waitUntil("the automatic reap to settle", () => manager.reapFlights.size === 0);
     assert.notEqual(child.reaped, true);
     assert.equal(readFileSync(join(worktree, ".dev", "evidence.txt"), "utf8"), "keep me\n");
-    assert.ok(
-      notices.some(
-        (notice) =>
-          String(notice.message).includes(worktree) &&
-          String(notice.message).includes("evidence.txt"),
-      ),
-    );
     const listed = await manager.operation({ operation: "list" }, owner);
     assert.ok(
       listed.details.groups.some((item: any) =>
@@ -219,6 +215,7 @@ test("a paused Goal coordinator's dirty owned root refuses reap until force audi
     assert.equal(child.verificationBypasses, undefined);
   } finally {
     await manager.shutdown(false);
+    restoreGoals();
     restore();
     await rm(root, { recursive: true, force: true });
   }

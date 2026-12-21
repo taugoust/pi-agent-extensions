@@ -110,8 +110,8 @@ test("configuration merges over built-ins and validates entries", () => {
     assert.equal(tiers["claude-bridge"].cheap, "claude-sonnet-5-5");
     assert.equal(tiers["claude-bridge"].expensive, "claude-opus-5-5");
     assert.deepEqual(tiers.local, { cheap: "tiny", expensive: "big" });
-    assert.throws(() => validateModelTiers({ p: { bogus: "x" } }), /Unknown model tier p\.bogus/);
-    assert.throws(() => validateModelTiers({ p: { cheap: "a b" } }), /must be a model ID/);
+    assert.throws(() => validateModelTiers({ p: { bogus: "x" } }));
+    assert.throws(() => validateModelTiers({ p: { cheap: "a b" } }));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

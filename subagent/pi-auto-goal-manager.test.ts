@@ -31,6 +31,7 @@ function launchEvidence() {
       sessionFile: "/state/worker/session.jsonl",
       repositories: [repository],
     },
+    manifestPath: "/state/worker/pi-auto-goal-manifest.json",
     manifest: {
       schema_version: 1,
       binding: {
@@ -125,9 +126,9 @@ test("Pi Auto Resume uses only the exact authenticated prior journal context", a
     "goal",
     evidence.originBindings,
   );
-  assert.equal(continuity.resumeDraftId, resumeDraftId);
-  assert.equal(continuity.priorResourceRecordPath, priorRecordPath);
-  assert.equal(continuity.priorManifestPath, priorManifestPath);
+  assert.equal(continuity.piAutoContinuity.resumeDraftId, resumeDraftId);
+  assert.equal(continuity.piAutoContinuity.priorResourceRecordPath, priorRecordPath);
+  assert.equal(continuity.piAutoContinuity.priorManifestPath, priorManifestPath);
   const inspectedLaunch = inspected[0] as any;
   assert.equal(
     inspectedLaunch.workerExecutable,
@@ -694,6 +695,45 @@ test("human Forget new records do not grant cleanup authority", async () => {
   }
 });
 
+test("pi-auto lifecycle references keep backend scope and validation", () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  const assignment = {
+    entryId: "12345678-1234-4234-9234-123456789abc",
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos: [repository.repository],
+  };
+  const retained = {
+    ...child,
+    spec: { model: "openai-codex/gpt-6-luna:low", assignedGoal: assignment },
+  };
+  const group = { id: child.jobId, children: [retained] };
+  const manifest = { assignedGoal: assignment };
+  manager.lifecycleContext = () => true;
+  manager.retainedView = (_owner: string, read: () => unknown) => read();
+  manager.loadRetainedGoal = () => {};
+  manager.owned = () => group;
+  manager.isCurrentTaskAttempt = () => true;
+  manager.goalRecordsAttempt = () => true;
+  manager.manifest = () => manifest;
+  const ref = manager.goalChild(group, retained);
+  assert.equal(ref.backend, "pi-auto");
+  assert.equal(ref.piAutoWorkerBin, assignment.piAutoWorkerBin);
+  assert.deepEqual(ref.repos, assignment.repos);
+  assert.equal(manager.goalManifest("owner", ref, assignment.entryId).m, manifest);
+  for (const changed of [
+    { ...child },
+    { ...ref, backend: "native" },
+    { ...ref, piAutoWorkerBin: "/nix/store/other/bin/pi-auto-worker" },
+    { ...ref, repos: ["/different/repository"] },
+  ]) {
+    assert.throws(
+      () => manager.goalManifest("owner", changed, assignment.entryId),
+      /Managed Goal assignment or repository scope changed/,
+    );
+  }
+});
+
 test("pi-auto caller preflight is retryable before allocating a VM attempt", async () => {
   const manager: any = Object.create(TuiNativeManager.prototype);
   manager.ready = () => true;
@@ -732,7 +772,16 @@ test("pi-auto caller preflight is retryable before allocating a VM attempt", asy
   };
   const origins = [{ ...repository, baseline_commit: "a".repeat(40) }];
   await assert.rejects(
-    manager.launchGoal("owner", "/workspace", spec, assignment, undefined, undefined, origins),
+    manager.launchGoal(
+      "owner",
+      "/workspace",
+      spec,
+      assignment,
+      undefined,
+      undefined,
+      undefined,
+      origins,
+    ),
     (error: unknown) => {
       assert.ok(isDelegatedGoalNoEffectError(error));
       assert.match(error.message, /No coordinator or VM was started/);
@@ -742,7 +791,16 @@ test("pi-auto caller preflight is retryable before allocating a VM attempt", asy
   );
   assert.equal(launchCount, 0, "caller refusal is certified before attempting any launch");
   callerAvailable = true;
-  await manager.launchGoal("owner", "/workspace", spec, assignment, undefined, undefined, origins);
+  await manager.launchGoal(
+    "owner",
+    "/workspace",
+    spec,
+    assignment,
+    undefined,
+    undefined,
+    undefined,
+    origins,
+  );
   assert.equal(launchCount, 1, "the same Goal can launch after its caller is repaired");
   assert.equal(launched.automaticWorktrees, false);
   assert.equal(launched.systemPrompt, spec.systemPrompt);
@@ -751,11 +809,16 @@ test("pi-auto caller preflight is retryable before allocating a VM attempt", asy
     manager.launchGoal("owner", "/workspace", { ...spec, worktree: true }, assignment),
     /not an additional host worktree/,
   );
-  await manager.launchGoal("owner", "/workspace", spec, {
-    ...assignment,
-    backend: "native",
-    piAutoWorkerBin: undefined,
-    repos: undefined,
-  });
-  assert.equal(launched.automaticWorktrees, true);
+  const nativeCwd = await mkdtemp(join(tmpdir(), "pi-auto-native-preflight-"));
+  try {
+    await manager.launchGoal("owner", nativeCwd, spec, {
+      ...assignment,
+      backend: "native",
+      piAutoWorkerBin: undefined,
+      repos: undefined,
+    });
+    assert.equal(launched.automaticWorktrees, true);
+  } finally {
+    await rm(nativeCwd, { recursive: true, force: true });
+  }
 });

@@ -34,6 +34,7 @@ module process {
 
   pure def doRestart(s: S): S = {
     val started = s.with("up", true).with("epoch", s.epoch + 1)
+      .with("redelivered", WAKES.mapBy(_ => 0))
     requeueLost(failPending(started)).with("out", "ok")
   }
 

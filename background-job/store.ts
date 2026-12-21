@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import { worktreeLock } from "../shared/worktree-lock.ts";
 import { step as completionStep } from "./completion-removal-machine.mjs";
 import {
   initialState as initialReaderGate,
@@ -6,12 +7,7 @@ import {
   type State as ReaderGateState,
   type Event as ReaderGateEvent,
 } from "./reader-gate-machine.ts";
-import {
-  step as lockStep,
-  ownerIsDead,
-  type State as LockState,
-  type OwnerProof,
-} from "./owned-lock-machine.ts";
+import { ownerIsDead, type OwnerProof } from "./owned-lock-machine.ts";
 import { sweepWatchedOutput } from "./watch-output.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { processStartToken } from "./tmux.ts";
@@ -50,15 +46,15 @@ const CANDIDATE_SWEEP_INTERVAL_MS = 60_000;
 // Waiters give up after LOCK_WAIT_MS; anything this old has no live waiter.
 const CANDIDATE_STALE_MS = 10 * 60_000;
 const LOCK_CANDIDATE_PATTERN = /^\.[A-Za-z0-9._-]*lock[A-Za-z0-9._-]*-candidate-([a-f0-9]{32})$/;
-const LOCK_OWNER_PATTERN = /^owner-[a-f0-9]{32}$/;
 const LOCK_RETIRED_PATTERN =
   /^\.(?:lock|retention-lock|runtime-lock|job-lock|session-lock|pane-lock)-retired-[a-f0-9]{32}$/;
+const LOCK_OWNER_PATTERN = /^owner-[a-f0-9]{32}$/;
 
 function isLockContention(error: unknown): boolean {
   const failure = error as NodeJS.ErrnoException;
   const staleErrno = osConstants.errno.ESTALE;
   return (
-    ["EEXIST", "ENOTEMPTY", "ENOENT", "ESTALE"].includes(failure.code ?? "") ||
+    ["EEXIST", "ENOTEMPTY", "ENOENT", "ENOTDIR", "ESTALE"].includes(failure.code ?? "") ||
     (typeof staleErrno === "number" &&
       (failure.errno === -staleErrno || failure.errno === staleErrno))
   );
@@ -268,9 +264,49 @@ export function parseLaunch(value: unknown): JobLaunch {
   const data = object(value, "job launch");
   exactKeys(
     data,
-    ["schemaVersion", "windowId", "paneId", "panePid", "paneStartToken", "launchedAt"],
-    ["socketPath", "sessionId", "serverPid", "serverStartToken", "ownershipToken"],
+    ["schemaVersion", "launchedAt"],
+    [
+      "windowId",
+      "paneId",
+      "panePid",
+      "paneStartToken",
+      "socketPath",
+      "sessionId",
+      "serverPid",
+      "serverStartToken",
+      "ownershipToken",
+      "unit",
+      "invocationId",
+      "outputPath",
+      "viewerSocketPath",
+    ],
   );
+  if (data.unit !== undefined) {
+    const unit = string(data.unit, "systemd unit", 128);
+    const outputPath = string(data.outputPath, "output path", 4096);
+    const viewerSocketPath = string(data.viewerSocketPath, "viewer socket path", 4096);
+    const paneId = string(data.paneId, "viewer pane id", 64);
+    if (
+      !/^pi-job-job-[0-9a-f]{24}\.service$/.test(unit) ||
+      !outputPath.startsWith("/") ||
+      !viewerSocketPath.startsWith("/") ||
+      !/^%[0-9]+$/.test(paneId)
+    )
+      throw new Error("invalid systemd launch identity");
+    return {
+      schemaVersion: JOB_SCHEMA_VERSION,
+      unit,
+      ...(data.invocationId === undefined
+        ? {}
+        : {
+            invocationId: string(data.invocationId, "systemd invocation", 32),
+          }),
+      outputPath,
+      viewerSocketPath,
+      paneId,
+      launchedAt: iso(data.launchedAt, "launch time"),
+    };
+  }
   if (
     data.socketPath === undefined &&
     ["sessionId", "serverPid", "serverStartToken", "ownershipToken"].some(
@@ -461,6 +497,7 @@ export class JobStore {
       | "stderr.log"
       | "notified"
       | "delivery-claim.json"
+      | "progress.json"
       | "retrieved-at"
       | "read-lease.json"
       | "terminal.json",
@@ -504,7 +541,7 @@ export class JobStore {
     await this.assertPrivateDirectory(this.runtimeRoot);
     await writeFile(
       this.tmuxConfigPath,
-      "set-option -g @pi_background_server v1\nset-option -g remain-on-exit on\nset-option -g " +
+      "set-option -g remain-on-exit on\nset-option -g " +
         "remain-on-exit-format ''\nset-option -g history-limit 2000\nset-option -g status off\n",
       { mode: 0o600 },
     );
@@ -645,6 +682,21 @@ export class JobStore {
     )
       throw new Error("Background-job start reservations exceed their capacity");
     await writeAtomic(join(this.root, ".start-reservations.json"), unique);
+  }
+
+  async readProgress(id: string): Promise<import("./progress.ts").ProgressState | undefined> {
+    try {
+      return (await readJson(
+        this.path(id, "progress.json"),
+      )) as import("./progress.ts").ProgressState;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  }
+
+  async writeProgress(id: string, state: import("./progress.ts").ProgressState): Promise<void> {
+    await writeAtomic(this.path(id, "progress.json"), state);
   }
 
   async readRetrieved(id: string): Promise<number | undefined> {
@@ -1190,64 +1242,6 @@ export class JobStore {
     return await this.withOwnedLock(".lock", "state", operation);
   }
 
-  async tryWithStateLock<T>(
-    operation: (assertOwned: () => Promise<void>) => Promise<T>,
-  ): Promise<{ acquired: boolean; value?: T }> {
-    try {
-      await this.assertPrivateDirectory(this.root);
-      await this.assertPrivateDirectory(this.jobsRoot);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { acquired: false };
-      throw error;
-    }
-    const lock = join(this.root, ".lock");
-    const owner = await this.createLockOwner();
-    const ownerName = `owner-${owner.token}`;
-    const ownerPath = join(lock, ownerName);
-    const candidate = join(this.root, `.lock-candidate-${owner.token}`);
-    let acquired = false;
-    try {
-      await mkdir(candidate, { mode: 0o700 });
-      await writeFile(join(candidate, ownerName), `${JSON.stringify(owner)}\n`, {
-        mode: 0o600,
-        flag: "wx",
-      });
-      try {
-        await lstat(lock);
-        return { acquired: false };
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
-      try {
-        await rename(candidate, lock);
-        acquired = true;
-      } catch (error) {
-        if (isLockContention(error)) return { acquired: false };
-        throw error;
-      }
-      const assertOwned = async () => {
-        if (!(await this.hasLockOwner(ownerPath, owner)))
-          throw new Error("Background-job state lock ownership lost");
-      };
-      await assertOwned();
-      const value = await operation(assertOwned);
-      await assertOwned();
-      return { acquired: true, value };
-    } finally {
-      try {
-        if (acquired) {
-          if (
-            !(await this.hasLockOwner(ownerPath, owner)) ||
-            !(await this.retireLockOwner(lock, ownerName, ".lock-retired-"))
-          )
-            throw new Error("Background-job state lock ownership lost");
-        }
-      } finally {
-        await rm(candidate, { recursive: true, force: true });
-      }
-    }
-  }
-
   async withRuntimeLock<T>(
     operation: (assertOwned: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
@@ -1280,75 +1274,32 @@ export class JobStore {
           : `${lockName}-retired-`;
     await this.sweepRetiredLockOwners(retiredPrefix, parent);
     await this.sweepAbandonedCandidates(parent);
-    const owner = await this.createLockOwner();
-    const ownerName = `owner-${owner.token}`;
-    const ownerPath = join(lock, ownerName);
-    const candidate = join(parent, `${lockName}-candidate-${owner.token}`);
-    const deadline = Date.now() + LOCK_WAIT_MS;
-    let lockState: LockState = "free";
-    let acquired = false;
+    const release = await worktreeLock(lock, {
+      waitMs: LOCK_WAIT_MS,
+      legacyLockHeld: (path) => this.legacyLockHeld(path, retiredPrefix),
+    });
+    if (!release) {
+      if (label === "state") throw await this.lockTimeoutError(lock);
+      throw new Error(
+        `Timed out acquiring the background-job ${label} lock at ${lock}.\n` +
+          `Blocking owner ${await this.retentionOwnerDetails(lock)}`,
+      );
+    }
     try {
-      await mkdir(candidate, { mode: 0o700 });
-      await writeFile(join(candidate, ownerName), `${JSON.stringify(owner)}\n`, {
-        mode: 0o600,
-        flag: "wx",
-      });
-      lockState = lockStep(lockState, { type: "prepare" }).state;
-      while (!acquired) {
-        try {
-          acquired = await this.publishLockCandidate(lock, candidate);
-          lockState = lockStep(lockState, {
-            type: "publish",
-            published: acquired,
-            exactOwner: !acquired && (await this.hasLockOwner(ownerPath, owner)),
-          }).state;
-          acquired = lockState === "held";
-        } catch (error) {
-          if (!isLockContention(error)) throw error;
-        }
-        if (acquired) continue;
-        await this.releaseDeadLockOwner(lock, retiredPrefix);
-        if (Date.now() >= deadline) {
-          const details =
-            label === "state"
-              ? (await this.lockTimeoutError(lock)).message
-              : `Timed out acquiring the background-job ${label} lock at ${lock}.\n` +
-                `Blocking owner ${await this.retentionOwnerDetails(lock)}`;
-          throw new Error(details);
-        }
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
-      const assertOwned = async () => {
-        if (
-          !lockStep(lockState, {
-            type: "assert",
-            exactOwner: await this.hasLockOwner(ownerPath, owner),
-          }).accepted
-        )
-          throw new Error(`Background-job ${label} lock ownership lost`);
-      };
-      await assertOwned();
+      await release.assertOwned();
       try {
-        const result = await operation(assertOwned);
-        await assertOwned();
+        const result = await operation(release.assertOwned);
+        await release.assertOwned();
         return result;
       } catch (error) {
-        await assertOwned();
+        await release.assertOwned();
         throw error;
       }
     } finally {
       try {
-        if (acquired) {
-          if (
-            !(await this.hasLockOwner(ownerPath, owner)) ||
-            !(await this.retireLockOwner(lock, ownerName, retiredPrefix))
-          )
-            throw new Error(`Background-job ${label} lock ownership lost`);
-          lockState = lockStep(lockState, { type: "retire", renamed: true }).state;
-        }
+        await release.assertOwned();
       } finally {
-        await rm(candidate, { recursive: true, force: true });
-        lockState = lockStep(lockState, { type: "release" }).state;
+        await release();
       }
     }
   }
@@ -1423,48 +1374,28 @@ export class JobStore {
     );
   }
 
-  private async publishLockCandidate(lock: string, candidate: string): Promise<boolean> {
-    let before;
+  /** Only the old directory protocol needs owner proofs and empty-release recovery. */
+  private async legacyLockHeld(lock: string, retiredPrefix: string): Promise<boolean> {
     try {
-      before = await lstat(lock);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        if (isLockContention(error)) return false;
-        throw error;
-      }
-      try {
-        await rename(candidate, lock);
+      await this.releaseDeadLockOwner(lock, retiredPrefix);
+      const before = await lstat(lock);
+      if (!before.isDirectory()) return false;
+      if (Date.now() - before.mtimeMs < LOCK_EMPTY_STALE_MS || (await readdir(lock)).length)
         return true;
-      } catch (publishError) {
-        if (["EEXIST", "ENOTEMPTY"].includes((publishError as NodeJS.ErrnoException).code ?? ""))
-          return false;
-        throw publishError;
-      }
-    }
-    if (!before.isDirectory() || (await readdir(lock)).length !== 0) return false;
-    if (Date.now() - before.mtimeMs < LOCK_EMPTY_STALE_MS) return false;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    let after;
-    try {
-      after = await lstat(lock);
-    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const after = await lstat(lock);
+      if (
+        after.isDirectory() &&
+        before.dev === after.dev &&
+        before.ino === after.ino &&
+        before.mtimeMs === after.mtimeMs &&
+        (await readdir(lock)).length === 0
+      )
+        await rmdir(lock);
       return false;
-    }
-    if (
-      !after.isDirectory() ||
-      before.dev !== after.dev ||
-      before.ino !== after.ino ||
-      before.mtimeMs !== after.mtimeMs ||
-      Date.now() - after.mtimeMs < LOCK_EMPTY_STALE_MS ||
-      (await readdir(lock)).length !== 0
-    )
-      return false;
-    try {
-      await rename(candidate, lock);
-      return true;
     } catch (error) {
-      if (["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? ""))
-        return false;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      if (isLockContention(error)) return true;
       throw error;
     }
   }
@@ -1548,14 +1479,6 @@ export class JobStore {
     }
   }
 
-  private async hasLockOwner(path: string, owner: LockOwner): Promise<boolean> {
-    try {
-      return (await readFile(path, "utf8")) === `${JSON.stringify(owner)}\n`;
-    } catch {
-      return false;
-    }
-  }
-
   private async releaseDeadLockOwner(
     lock: string,
     retiredPrefix = ".lock-retired-",
@@ -1578,12 +1501,7 @@ export class JobStore {
     const dead = await this.lockOwnerIsDead(contents, token);
     if (!dead) return;
     if ((await readFile(ownerPath, "utf8").catch(() => "")) !== contents) return;
-    const proof = lockStep("held", { type: "prove-dead", dead, unchanged: true });
-    if (!proof.accepted) return;
-    lockStep(proof.state, {
-      type: "retire",
-      renamed: await this.retireLockOwner(lock, names[0], retiredPrefix),
-    });
+    await this.retireLockOwner(lock, names[0], retiredPrefix);
   }
 
   /** True only when the recorded owner provably ran on this host and has exited. */

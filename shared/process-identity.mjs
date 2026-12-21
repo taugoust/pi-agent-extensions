@@ -119,6 +119,25 @@ export async function processStartTokenAsync(pid, options = {}) {
   return (await readProcessIdentityAsync(pid, options)).startToken;
 }
 
+/** Linux process-group ID used to prove an exact pane process is its group leader. */
+export async function processGroupIdAsync(pid, options = {}) {
+  if (!validPid(pid)) throw new Error("Invalid process ID");
+  if ((options.platform ?? process.platform) !== "linux")
+    throw new Error("Process group identity is unsupported on this platform");
+  const read = options.readFile ?? readFile;
+  const stat = String(await read(`/proc/${pid}/stat`, "utf8"));
+  const close = stat.lastIndexOf(")");
+  if (close < 0 || !stat.startsWith(`${pid} (`))
+    throw new Error(`Cannot parse process identity for PID ${pid}`);
+  const fields = stat
+    .slice(close + 2)
+    .trim()
+    .split(/\s+/);
+  const group = fields[2];
+  if (!/^\d+$/.test(group ?? "")) throw new Error(`Cannot read process group for PID ${pid}`);
+  return Number(group);
+}
+
 /** Process birth identity and, where available, its kernel state. */
 export function readProcessIdentity(pid, options = {}) {
   if (!validPid(pid)) throw new Error("Invalid process ID");

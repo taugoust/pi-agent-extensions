@@ -26,6 +26,11 @@ import {
   type GoalRuntime,
 } from "./runtime.js";
 import { readGoalTasks } from "../../shared/goal-progress.ts";
+import {
+  GOAL_TASK_SNAPSHOT_ENTRY,
+  isGoalTaskSnapshot,
+  placeGoalTaskContext,
+} from "./task-context.ts";
 import { ProgressParameters } from "../../progress/progress-state.js";
 import { mergeGoalTasks } from "./mutations.ts";
 import {
@@ -39,6 +44,7 @@ import { GOAL_WAIT_WAKE_SEMANTICS } from "./wait.js";
 import { readGoalSessionActivity } from "./activity.js";
 import { manageSavedGoal } from "../saved-goal-control.ts";
 import type { ActiveGoal } from "./persistence.js";
+import { currentGoalQuestionHistory } from "../../shared/goal-question-journal.ts";
 
 const DESCRIPTION = [
   "Manage the current goal, or with scope saved, the saved goals of this session.",
@@ -110,6 +116,31 @@ const Parameters = Type.Object(
         maxItems: MAX_GOAL_PRS,
         description: "PR references to verify and record (pi-auto execution caps at 32).",
       }),
+    ),
+    management: Type.Optional(
+      Type.Object(
+        {
+          repos: Type.Optional(
+            Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), { maxItems: 50 }),
+          ),
+          priority: Type.Optional(
+            Type.Union([Type.Literal("H"), Type.Literal("M"), Type.Literal("L"), Type.Null()]),
+          ),
+          depends: Type.Optional(Type.Array(TaskId, { maxItems: 50 })),
+          wait: Type.Optional(Type.Union([Type.String({ format: "date-time" }), Type.Null()])),
+          scheduled: Type.Optional(Type.Union([Type.String({ format: "date-time" }), Type.Null()])),
+          piAuto: Type.Optional(Type.Boolean()),
+          linkedIssue: Type.Optional(
+            Type.Union([Type.String({ minLength: 1, maxLength: 4096 }), Type.Null()]),
+          ),
+        },
+        {
+          additionalProperties: false,
+          description:
+            "Taskwarrior saved create/update only. Dependencies are Goal IDs. " +
+            "Dates use ISO 8601. Creation stays paused.",
+        },
+      ),
     ),
     token_budget: Type.Optional(Type.Integer({ minimum: 1, maximum: 1_000_000 })),
     pr: Type.Optional(
@@ -213,7 +244,8 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       params.repos !== undefined ||
       params.pr !== undefined ||
       params.remove !== undefined ||
-      params.brief !== undefined;
+      params.brief !== undefined ||
+      params.management !== undefined;
     if (savedOnly)
       throw new Error(
         "list/start, goal_id, offset, task_evidence, task_edits, prs and brief require scope:saved",
@@ -375,6 +407,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       lastWake: goal.lastWake ?? null,
       lastBlocker: goal.lastBlocker ?? null,
       wakeSemantics: GOAL_WAIT_WAKE_SEMANTICS,
+      questionHistory: currentGoalQuestionHistory(ctx.sessionManager.getSessionId()),
       ...(sessionActivity ? { sessionActivity } : {}),
       tokenBudget: goal.tokenBudget,
       continuationLimits: goal.continuationLimits,
@@ -455,20 +488,24 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
   );
 
   pi.on("context", (event, ctx) => {
-    const messages = event.messages.filter(
-      (message) => !(message.role === "custom" && message.customType === "goal-task-context"),
-    );
     const goal = runtime.activeGoal;
     runtime.markGoalSeen(goal);
-    if (goal)
-      messages.push({
-        role: "custom",
-        customType: "goal-task-context",
-        content: goalContext(goal, readGoalTasks(ctx, goal)),
-        display: false,
-        timestamp: 0,
-      });
-    return { messages };
+    const snapshots = ctx.sessionManager
+      .getBranch()
+      .flatMap((entry) =>
+        entry.type === "custom" &&
+        entry.customType === GOAL_TASK_SNAPSHOT_ENTRY &&
+        isGoalTaskSnapshot(entry.data)
+          ? [entry.data]
+          : [],
+      );
+    const placed = placeGoalTaskContext(
+      event.messages,
+      snapshots,
+      goal && { goalId: goal.id, content: goalContext(goal, readGoalTasks(ctx, goal)) },
+    );
+    if (placed.snapshot) pi.appendEntry(GOAL_TASK_SNAPSHOT_ENTRY, placed.snapshot);
+    return { messages: placed.messages as typeof event.messages };
   });
 }
 

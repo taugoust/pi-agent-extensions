@@ -25,9 +25,11 @@ import { spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -80,7 +82,10 @@ function copyTree() {
   for (const path of workingTreeFiles()) {
     if (path === "node_modules") continue;
     mkdirSync(dirname(join(copy, path)), { recursive: true });
-    cpSync(join(repo, path), join(copy, path), { dereference: false });
+    // Untracked symlinks, such as Nix result links to directories, are recreated as links.
+    if (lstatSync(join(repo, path)).isSymbolicLink())
+      symlinkSync(readlinkSync(join(repo, path)), join(copy, path));
+    else cpSync(join(repo, path), join(copy, path), { dereference: false });
   }
   if (existsSync(join(repo, "node_modules")))
     symlinkSync(join(repo, "node_modules"), join(copy, "node_modules"));

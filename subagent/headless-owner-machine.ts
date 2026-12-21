@@ -38,7 +38,8 @@ export type OwnerEffect =
 export type OwnerResult =
   | { accepted: true; state: OwnerState; effect: OwnerEffect }
   | { accepted: false; state: OwnerState; error: string };
-const occupied = "Another live parent owns this session's headless task service";
+export const OCCUPIED_OWNER_ERROR = "Another live parent owns this session's headless task service";
+const occupied = OCCUPIED_OWNER_ERROR;
 export function step(state: OwnerState, event: OwnerEvent): OwnerResult {
   const accept = (next: OwnerState, effect: OwnerEffect): OwnerResult => ({
     accepted: true,

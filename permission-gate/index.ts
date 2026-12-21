@@ -1260,8 +1260,16 @@ export default function permissionGate(pi: ExtensionAPI) {
     ) {
       return { block: true, reason: "Command must be a non-empty string" };
     }
+    // Seal only the authorized command. Later tool_call handlers may still add
+    // harmless arguments such as the Claude bridge's default timeout (#715).
     const sealAuthorizedBashInput = () => {
-      if (isBash) Object.freeze(input);
+      if (isBash)
+        Object.defineProperty(input, "command", {
+          value: input.command,
+          writable: false,
+          configurable: false,
+          enumerable: true,
+        });
     };
     if (isBash) {
       try {

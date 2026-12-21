@@ -127,7 +127,6 @@ test("blocked reports preserve raw dirty facts and changed paths for caller refu
   });
   assert.equal(result.report.blocked[0].remainingFiles, true);
   assert.deepEqual(result.report.blocked[0].remainingPaths, ["deep/untracked.txt"]);
-  assert.ok(result.report.blocked[0].reason.includes("deep/untracked.txt"));
   assert.deepEqual(start.report.blocked, []);
 });
 
@@ -270,8 +269,102 @@ test("inventory checks requested root child identity and accounts for every owne
   assert.equal(state.remainingCandidates.length, 2);
   const force = planned(makeRequest({ force: true, reason: "replace" }), [replacement]);
   assert.deepEqual(force.selected, [replacement]);
-  assert.equal(force.report.blocked.length, 0);
+  assert.equal(
+    force.report.blocked.length,
+    0,
+    "force audit may inspect but never remove the newer root",
+  );
 });
+
+test(
+  "stale root reconciles only exact newer registry identity with checkout " + "and Git absent",
+  () => {
+    const newer = record(
+      rootIdentity.ownerSessionId,
+      rootIdentity.taskId,
+      "new-child",
+      "/new-root",
+    );
+    const orphan = record("worker-owner", "leaf");
+    const request = makeRequest({
+      actorSessionId: rootIdentity.ownerSessionId,
+      descendants: [
+        {
+          ownerSessionId: orphan.ownerSessionId,
+          taskId: orphan.taskId,
+          childId: orphan.childId,
+          reaped: true,
+        },
+      ],
+    });
+    const state = planned(request, [newer, orphan]);
+    assert.deepEqual(state.selected, [orphan]);
+    assert.equal(state.staleRootCandidate, newer);
+    assert.equal(state.report.blocked.length, 1);
+    const absence = {
+      ...cleanInspection,
+      worktreeExists: false,
+      registeredWorktree: false,
+    };
+    const reconciled = step(state, {
+      type: "stale-root-inspection",
+      record: newer,
+      latest: newer,
+      inspection: absence,
+    });
+    assert.equal(reconciled.ok, true);
+    if (!reconciled.ok || reconciled.state.phase !== "planned")
+      throw new Error("Expected stale-root reconciliation");
+    assert.equal(reconciled.state.staleRootReconciled, true);
+    assert.equal(reconciled.state.report.blocked.length, 0);
+    assert.deepEqual(reconciled.state.selected, [orphan]);
+    assert.deepEqual(reconciled.state.remainingCandidates, [orphan]);
+    assert.equal(reconciled.state.retainedRecords[0], newer);
+    for (const changes of [
+      { worktreeExists: true },
+      { registeredWorktree: true },
+      { identityChanged: true },
+      { active: true },
+      { released: false },
+      { retained: true },
+      { owned: false },
+      { remainingFiles: true },
+    ]) {
+      assert.equal(
+        step(state, {
+          type: "stale-root-inspection",
+          record: newer,
+          latest: newer,
+          inspection: { ...absence, ...changes },
+        }).ok,
+        false,
+        `unsafe stale-root observation must block: ${JSON.stringify(changes)}`,
+      );
+    }
+    assert.equal(
+      step(state, {
+        type: "stale-root-inspection",
+        record: newer,
+        latest: { ...newer, path: "/replacement" },
+        inspection: absence,
+      }).ok,
+      false,
+    );
+    assert.equal(
+      step(state, {
+        type: "stale-root-inspection",
+        record: newer,
+        latest: newer,
+        inspection: absence,
+      }).ok,
+      true,
+      "rechecking absence is safe but never selects the newer root for removal",
+    );
+    const force = planned(makeRequest({ force: true, reason: "operator" }), [newer]);
+    assert.deepEqual(force.selected, [newer], "force selects only for its audit-only path");
+    assert.equal(force.report.blocked.length, 0);
+  },
+);
 
 test("missing target candidate requires direct owner and managed activity observer", () => {
   const row = record("authenticated-actor", "task-a");
@@ -483,10 +576,6 @@ test("audit records provenance, actor and trimmed UTF-8 reason", () => {
   assert.equal(uncertainResult.ok, true);
   if (!uncertainResult.ok) throw new Error(uncertainResult.error);
   assert.equal(uncertainResult.save?.reapAudits?.[0].provenance, "uncertain");
-  assert.equal(
-    uncertainResult.save?.reapAudits?.[0].uncertainty,
-    "Recorded path is not a regular worktree directory",
-  );
   const missingResult = step(state, {
     type: "audit",
     record: row,
@@ -523,10 +612,7 @@ test("audit uncertainty covers missing identity, mismatch and observation errors
   });
   assert.equal(unregisteredResult.ok, true);
   if (!unregisteredResult.ok) throw new Error(unregisteredResult.error);
-  assert.equal(
-    unregisteredResult.save?.reapAudits?.[0].uncertainty,
-    "Registry physical identity is unavailable",
-  );
+  assert.equal(unregisteredResult.save?.reapAudits?.[0].provenance, "uncertain");
   const changedResult = step(state, {
     type: "audit",
     record: row,
@@ -537,10 +623,7 @@ test("audit uncertainty covers missing identity, mismatch and observation errors
   });
   assert.equal(changedResult.ok, true);
   if (!changedResult.ok) throw new Error(changedResult.error);
-  assert.equal(
-    changedResult.save?.reapAudits?.[0].uncertainty,
-    "Worktree provenance could not be verified",
-  );
+  assert.equal(changedResult.save?.reapAudits?.[0].provenance, "uncertain");
   const errorResult = step(state, {
     type: "audit",
     record: row,

@@ -31,8 +31,11 @@ pkgs.runCommand "subagent-check"
       pkgs.python3
       pkgs.typescript
       pkgs.tmux
+      pkgs.taskwarrior3
+      pkgs.util-linux
     ];
     srcRoot = self;
+    LOCALE_ARCHIVE = "${pkgs.glibcLocales}/lib/locale/locale-archive";
     fixtureRoot = ./subagent-check;
     inherit sandboxOnlyBundle subagentOnlyBundle;
     mkfifoBin = "${pkgs.coreutils}/bin/mkfifo";

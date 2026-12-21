@@ -26,13 +26,16 @@ export function readWatch(file) {
     fs.closeSync(fd);
   }
 }
-export function saveWatch(file, value) {
+export function saveWatch(file, value, settling = false) {
+  if (!settling && fs.existsSync(path.join(path.dirname(file), "owner-settling"))) return false;
   const data = JSON.stringify(value);
   if (Buffer.byteLength(data) > 128 * 1024) throw new Error("Watch record bound exceeded");
   const tmp = file + "." + process.pid + ".tmp";
   fs.writeFileSync(tmp, data, { mode: 0o600 });
   fs.renameSync(tmp, file);
+  return true;
 }
+
 export function scanWatch(file, now = Date.now()) {
   const w = readWatch(file);
   if (!step(w, { type: "scan-admission", supervised: false }).scan) return w;
@@ -373,6 +376,10 @@ export async function serveWatches(
   // native watches keep their pace.
   const inflight = new Map();
   for (;;) {
+    if (fs.existsSync(path.join(root, "owner-settling"))) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      continue;
+    }
     let active = inflight.size;
     for (const name of fs.readdirSync(root).filter((n) => /^watch-[0-9a-f]{24}\.json$/.test(n))) {
       const file = path.join(root, name);

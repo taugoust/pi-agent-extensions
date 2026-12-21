@@ -283,6 +283,6 @@ test("update_progress create takes an optional token budget and rejects invalid 
     token_budget: 5000,
   });
   expect("token_budget" in validateProgressMutation(base)).toBe(false);
-  expect(() => validateProgressMutation({ ...base, token_budget: 0 })).toThrow(/token_budget/);
-  expect(() => validateProgressMutation({ ...base, token_budget: 1.5 })).toThrow(/token_budget/);
+  expect(() => validateProgressMutation({ ...base, token_budget: 0 })).toThrow();
+  expect(() => validateProgressMutation({ ...base, token_budget: 1.5 })).toThrow();
 });

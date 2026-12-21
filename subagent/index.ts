@@ -6,6 +6,7 @@
  * invoke pi-auto, pi-supervised, agentsh wrap, or create nested AgentSH sessions.
  */
 
+import { setStatusIfChanged } from "../shared/status-line.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -13,14 +14,23 @@ import { fileURLToPath } from "node:url";
 import { completionWasDelivered, TuiNativeManager } from "./tui-native.ts";
 import { nativeTuiStateRoot } from "./state-root.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
+import { OCCUPIED_OWNER_ERROR } from "./headless-owner-machine.ts";
 import { installGuidance } from "./guidance-extension.ts";
-import { guidanceHandle, guidanceLaunchEnvironment, guidanceTarget } from "./guidance.ts";
+import {
+  forwardGuidance,
+  guidanceHandle,
+  guidanceChildScope,
+  guidanceLaunchEnvironment,
+  guidanceTarget,
+  handleForwardedSubagent,
+} from "./guidance.ts";
 import { FOREGROUND_TASKS_KEY } from "../shared/foreground-tasks.ts";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import type { Message } from "@mariozechner/pi-ai";
 import type { AgentToolResult, ExtensionAPI } from "@mariozechner/pi-coding-agent";
-import { copyExtensionDefaults } from "../shared/extension-defaults.js";
+import { copyExtensionDefaults, readExtensionDefaults } from "../shared/extension-defaults.js";
+import { configureGoalBackend, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
 import { getAgentDir, getMarkdownTheme, SessionManager } from "@mariozechner/pi-coding-agent";
 import { readSubagentModelSettings, resolveSubagentModel } from "./config.ts";
 import {
@@ -46,7 +56,6 @@ import {
 import { applyAutomaticWorktreePolicy } from "../shared/worker-worktree-context.ts";
 import { ownedWorktrees, verifyOwnedIntegrationWorktree } from "../shared/subagent-worktrees.ts";
 import { openRetainedSession } from "./retained-session.ts";
-import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 
 import { Container, Markdown, Spacer, Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
@@ -142,6 +151,7 @@ import {
   type HarnessReadOnlySubagents,
 } from "../shared/harness-readonly.ts";
 import { installQuietState, notifyParent } from "../shared/quiet-state.ts";
+import { recordLegacyQuestion, recordLegacyAnswer } from "../shared/goal-question-journal.ts";
 function configuredPiAutoGoalWorkerBin(): string {
   const executable = process.env.PI_AUTO_GOAL_WORKER_BIN?.trim();
   if (!executable || !path.isAbsolute(executable) || !executable.startsWith("/nix/store/"))
@@ -284,7 +294,7 @@ type SingleResult = {
   task_outcome?: TaskOutcomeSummary;
   task_id?: string;
   attempt?: number;
-  capabilities?: { background_job: boolean; job_scope: string; tools?: string[] };
+  capabilities?: { background_job?: boolean; job_scope?: string; tools?: string[] };
   warning?: string;
   lastEvent?: unknown;
   lastToolCall?: {
@@ -997,8 +1007,9 @@ async function runSingleSubagent(
     exitCode: -1,
     backgroundState: "running",
     capabilities: {
-      background_job: jobEnabled,
-      job_scope: "parent session / this retained task only",
+      ...(jobEnabled
+        ? { background_job: true, job_scope: "parent session / this retained task only" }
+        : {}),
       tools: effectiveTools,
     },
     messages: [],
@@ -1270,10 +1281,27 @@ async function runSingleSubagent(
     });
     rpcSession = new NativeSubagentRpcSession({
       process: proc,
+      onPromptAccepted(requestId, message) {
+        recordLegacyAnswer(
+          guidanceChildScope(ownerSessionId, subagentId),
+          `${subagentId}:${requestId}`,
+          message,
+          ownerSessionId,
+        );
+      },
       onEvent: processEvent,
       onParentNotification: async (request, requestSignal) => {
         if (requestSignal.aborted) throw new Error("Parent notification cancelled");
-        return notifyParent(ownerSessionId, subagentId, request.toolCallId, request.params);
+        return notifyParent(
+          ownerSessionId,
+          subagentId,
+          request.toolCallId,
+          request.params,
+          (id, message) => {
+            if (request.params.requires_guidance === true)
+              recordLegacyQuestion(guidanceChildScope(ownerSessionId, subagentId), id, message);
+          },
+        );
       },
       onJobRequest: jobEnabled
         ? async (request, requestSignal) => {
@@ -2654,6 +2682,21 @@ const SubagentItem = Type.Object({
   worktree: SubagentWorktree,
 });
 
+/**
+ * The same schema without descriptions. `tasks` and `chain` items take the single-launch fields,
+ * which the top level already describes, so repeating the text would only cost prompt tokens.
+ */
+function withoutDescriptions<T>(schema: T): T {
+  if (Array.isArray(schema)) return schema.map(withoutDescriptions) as T;
+  if (!schema || typeof schema !== "object") return schema;
+  const copy: Record<PropertyKey, unknown> = {};
+  // Reflect.ownKeys keeps TypeBox's symbol keys, so validation is unchanged.
+  for (const key of Reflect.ownKeys(schema))
+    if (key !== "description") copy[key] = withoutDescriptions((schema as any)[key]);
+  return copy as T;
+}
+const SubagentItemFields = withoutDescriptions(SubagentItem);
+
 function subagentParams() {
   // Keep a flat object for provider/tool-schema compatibility. Advertise the
   // operation-specific shapes in descriptions; validate before any dispatch.
@@ -2895,19 +2938,19 @@ function subagentParams() {
     ),
     worktree: SubagentWorktree,
     tasks: Type.Optional(
-      Type.Array(SubagentItem, {
+      Type.Array(SubagentItemFields, {
         maxItems: MAX_PARALLEL_TASKS,
         description:
-          "Launch only: parallel subagent tasks. Each item requires acceptance " +
-          "criteria. Max 8, up to 4 run concurrently.",
+          "Launch only: parallel subagent tasks. Each item takes the single-launch fields " +
+          "(task and acceptance required). Max 8, up to 4 run concurrently.",
       }),
     ),
     chain: Type.Optional(
-      Type.Array(SubagentItem, {
+      Type.Array(SubagentItemFields, {
         maxItems: MAX_PARALLEL_TASKS,
         description:
-          "Launch only: sequential subagent steps. Each item requires acceptance " +
-          "criteria. Max 8. Each task may use {previous}.",
+          "Launch only: sequential subagent steps. Each item takes the single-launch fields " +
+          "(task and acceptance required). Max 8. Each task may use {previous}.",
       }),
     ),
     ...(process.env.PI_AGENTSH_EXPOSE_SUBAGENT_TIMEOUT === "1"
@@ -2948,6 +2991,7 @@ function dropHeadlessTools(spec: any): void {
 }
 
 export default function (pi: ExtensionAPI) {
+  configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   registerSubagentRoutingControls(pi);
   const quietState = installQuietState(pi);
   const guidanceUpdate = (
@@ -2963,22 +3007,19 @@ export default function (pi: ExtensionAPI) {
       guidance: identity,
       requires_guidance: true,
       message:
-        `${record.input.kind}: ${Array.from(prompt).slice(0, 120).join("")}. Answer ` +
+        `${record.input.kind}: ${prompt}\nAnswer ` +
         `with guidance reply, escalate or human using handle ${guidanceHandle(record)}. ` +
         `A notification is not an answer or permission.`,
     };
   };
-  const guidanceNotifications = installGuidance(
-    pi,
-    path.join(getAgentDir(), "state", "coordinator-guidance-v1"),
-    (ctx, record) => {
-      if (!quietState.enqueue(ctx, guidanceUpdate(record)))
-        throw new Error(
-          "Notification not queued. Waiter retained for automatic reconciliation. " +
-            "Inspect /harness-state status.",
-        );
-    },
-  );
+  const guidanceRoot = path.join(getAgentDir(), "state", "coordinator-guidance-v1");
+  const guidanceNotifications = installGuidance(pi, guidanceRoot, (ctx, record) => {
+    if (!quietState.enqueue(ctx, guidanceUpdate(record)))
+      throw new Error(
+        "Notification not queued. Waiter retained for automatic reconciliation. " +
+          "Inspect /harness-state status.",
+      );
+  });
   quietState.setGuidanceSource((ctx) => guidanceNotifications.pending(ctx)?.map(guidanceUpdate));
   pi.on("session_start", async (_event, ctx) => {
     if (!extensionShutDown) quietState.reconcile(ctx);
@@ -3121,6 +3162,47 @@ export default function (pi: ExtensionAPI) {
     }
     return tuiNative;
   };
+  /**
+   * Paseo and the terminal can run the same session. Only one of them holds its worker
+   * scheduler. The other forwards lifecycle operations to it instead of refusing (#667).
+   */
+  const FORWARDED_OPERATIONS = new Set([
+    "list",
+    "tasks",
+    "status",
+    "output",
+    "result",
+    "cancel",
+    "reap",
+    "verify",
+  ]);
+  const forwardToSchedulerOwner = async (ctx: any, params: any, signal?: AbortSignal) => {
+    if (!FORWARDED_OPERATIONS.has(params.operation)) return undefined;
+    try {
+      nativeTui(ctx);
+      return undefined;
+    } catch (error) {
+      if (!String(error).includes("owns this session's TUI scheduler")) throw error;
+    }
+    return await forwardGuidance(
+      guidanceRoot,
+      stableSessionId(ctx),
+      { operation: "subagent", params },
+      signal,
+    );
+  };
+  let releaseForwardedSubagent: (() => void) | undefined;
+  const serveForwardedSubagent = (ctx: any) => {
+    releaseForwardedSubagent?.();
+    const owner = stableSessionId(ctx);
+    releaseForwardedSubagent = handleForwardedSubagent(owner, async (params) => {
+      if (!FORWARDED_OPERATIONS.has(params.operation as string))
+        throw new Error(`Subagent ${String(params.operation)} cannot be forwarded`);
+      const foreground = await (await headlessNative(ctx))?.operation(params, owner);
+      if (foreground !== undefined) return foreground;
+      return await nativeTui(ctx)!.operation(params, owner);
+    });
+  };
   const releaseOperator = pi.events?.on?.("permission-gate:mode-changed", (event: any) => {
     if (typeof event?.enabled !== "boolean" || event.sessionId !== activeSessionId) return;
     void Promise.all([
@@ -3178,12 +3260,13 @@ export default function (pi: ExtensionAPI) {
       const running = (await backgroundManager.list(stableSessionId(ctx), 1000)).filter(
         isBackgroundSubagentActive,
       ).length;
-      ctx.ui.setStatus(
+      setStatusIfChanged(
+        ctx.ui,
         "background-subagents",
         running ? ctx.ui.theme.fg("accent", `subagents ${running}`) : undefined,
       );
     } catch {
-      ctx.ui.setStatus("background-subagents", ctx.ui.theme.fg("error", "subagents ✗"));
+      setStatusIfChanged(ctx.ui, "background-subagents", ctx.ui.theme.fg("error", "subagents ✗"));
     }
   };
 
@@ -3350,7 +3433,7 @@ export default function (pi: ExtensionAPI) {
         await updateBackgroundStatus(ctx);
     } catch {
       if (generation === sessionGeneration && sessionContext === ctx && ctx.hasUI)
-        ctx.ui.setStatus("background-subagents", ctx.ui.theme.fg("error", "subagents ✗"));
+        setStatusIfChanged(ctx.ui, "background-subagents", ctx.ui.theme.fg("error", "subagents ✗"));
     } finally {
       pollRunning = false;
     }
@@ -3364,6 +3447,7 @@ export default function (pi: ExtensionAPI) {
     const generation = sessionGeneration;
     lifecycleClosing = false;
     sessionContext = ctx;
+    if (process.platform === "linux") serveForwardedSubagent(ctx);
     const manager = sharedBackgroundSubagentManager(
       path.join(persistentAgentDir(ctx), "state", "background-subagents-v1"),
     );
@@ -3585,13 +3669,14 @@ export default function (pi: ExtensionAPI) {
                 },
                 retained!.spec.worktreeInfo!,
               );
-            const gitCheckout = backend === "native"
-              ? await manager.preflightGoalLaunch(
-                  sessionId,
-                  retained?.spec.cwd ?? ctx.cwd,
-                  retainedIntegrationWorktree === true,
-                )
-              : undefined;
+            const gitCheckout =
+              backend === "native"
+                ? await manager.preflightGoalLaunch(
+                    sessionId,
+                    retained?.spec.cwd ?? ctx.cwd,
+                    retainedIntegrationWorktree === true,
+                  )
+                : undefined;
             const prepared = {
               backend,
               entryRevision: entry.revision,
@@ -3608,7 +3693,10 @@ export default function (pi: ExtensionAPI) {
               taskStore,
               role,
             };
-            preparedCoordinatorLaunches.set(coordinatorLaunchKey(entry, previous, backend), prepared);
+            preparedCoordinatorLaunches.set(
+              coordinatorLaunchKey(entry, previous, backend),
+              prepared,
+            );
             return prepared;
           },
           executionUnavailableReason() {
@@ -3960,15 +4048,21 @@ export default function (pi: ExtensionAPI) {
             const manager = nativeTui(ctx);
             if (!manager) throw new Error("Pi Auto Goal continuation preflight unavailable");
             await preflightPiAutoAccountRoute(childRoutingEnvironment(ctx, entry.child.model));
-            const piAutoContinuity = await manager.preparePiAutoGoalResume(
+            const preparation = await manager.preparePiAutoGoalResume(
               sessionId,
               entry.child,
               entry.id,
               entry.originBindings,
             );
-            return { piAutoContinuity };
+            return { piAutoContinuity: preparation?.piAutoContinuity };
           },
-          async launch(entry, previous, backend = "native", resumePreparation, preflightPreparation) {
+          async launch(
+            entry,
+            previous,
+            backend = "native",
+            resumePreparation,
+            preflightPreparation,
+          ) {
             const preflightKey = coordinatorLaunchKey(entry, previous, backend);
             const prepared = preparedCoordinatorLaunches.get(preflightKey);
             if (
@@ -4001,7 +4095,9 @@ export default function (pi: ExtensionAPI) {
               !["native", "guard-only"].includes(disposition) ||
               (disposition === "guard-only" && !authority)
             )
-              throw new DelegatedGoalNoEffectError("Goal permission policy changed after preflight");
+              throw new DelegatedGoalNoEffectError(
+                "Goal permission policy changed after preflight",
+              );
             const allowed = pi.getActiveTools();
             if (prepared.backend !== backend || !allowed.includes("subagent"))
               throw new DelegatedGoalNoEffectError("Goal launch policy changed after preflight");
@@ -4034,7 +4130,8 @@ export default function (pi: ExtensionAPI) {
                 policy: prepared.policy,
                 goalTools: prepared.goalTools,
                 questionnaireEnabled: prepared.goalTools.includes("questionnaire"),
-                reviewEnabled: backend !== "pi-auto" && prepared.goalTools.includes("goal_reference"),
+                reviewEnabled:
+                  backend !== "pi-auto" && prepared.goalTools.includes("goal_reference"),
               },
               previous,
               previous && !prepared.managed
@@ -4457,7 +4554,7 @@ export default function (pi: ExtensionAPI) {
         sessionContext === ctx &&
         ctx.hasUI
       ) {
-        ctx.ui.setStatus("background-subagents", ctx.ui.theme.fg("error", "subagents ✗"));
+        setStatusIfChanged(ctx.ui, "background-subagents", ctx.ui.theme.fg("error", "subagents ✗"));
       }
     }
   });
@@ -4465,6 +4562,8 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", async (event, ctx) => {
     extensionShutDown = true;
     lifecycleClosing = true;
+    releaseForwardedSubagent?.();
+    releaseForwardedSubagent = undefined;
     delete delegatedGoalGlobal.__paeDelegatedGoalExecutorV1;
     const readonlyRegistry = (globalThis as any)[HARNESS_READONLY_KEY] as
       | HarnessReadOnlyRegistry
@@ -4791,13 +4890,19 @@ export default function (pi: ExtensionAPI) {
             {
               type: "text",
               text: truncateByBytes(
-                [
-                  "Yielded the current run. Conversation remains available. " +
-                    "Work is not suspended or cancelled. Completion and " +
-                    "guidance notifications arrive independently.",
-                  ...groups.map((group) => `${group.job_id} ${group.status}`),
-                  ...(!groups.length ? ["No background subagents for this Pi session."] : []),
-                ].join("\n"),
+                groups.length
+                  ? groups
+                      .flatMap((group: any) =>
+                        group.children?.length
+                          ? group.children.map(
+                              (child: any) =>
+                                `${child.status}  ` +
+                                `${child.displayName ?? child.label ?? group.job_id}`,
+                            )
+                          : [`${group.status}  ${group.job_id}`],
+                      )
+                      .join("\n")
+                  : "No background subagents for this Pi session.",
               ),
             },
           ],
@@ -4896,7 +5001,18 @@ export default function (pi: ExtensionAPI) {
             );
           throw new Error("Headless foreground helpers cannot invoke subagent lifecycle controls");
         }
-        const foreground = await (await headlessNative(ctx))?.operation(params, owner, signal);
+        // When the other runtime of this session (Paseo or the terminal) owns the headless
+        // foreground service, its foreground tasks stay with it. Worker operations still run
+        // here instead of failing outright (#667).
+        const forwarded = await forwardToSchedulerOwner(ctx, params, signal);
+        if (forwarded !== undefined) return forwarded;
+        let headless: Awaited<ReturnType<typeof headlessNative>>;
+        try {
+          headless = await headlessNative(ctx);
+        } catch (error) {
+          if (!String(error).includes(OCCUPIED_OWNER_ERROR)) throw error;
+        }
+        const foreground = await headless?.operation(params, owner, signal);
         if ((params.operation === "list" || params.operation === "tasks") && foreground) {
           const native = nativeTui(ctx)!;
           const result = await native.operation(params, owner, signal);
@@ -5621,6 +5737,8 @@ export default function (pi: ExtensionAPI) {
             );
           }
           if (params.operation) {
+            const forwarded = await forwardToSchedulerOwner(ctx, params, signal);
+            if (forwarded !== undefined) return forwarded;
             if (params.operation === "list" || params.operation === "tasks") {
               const foregroundOperation = await (
                 await headlessNative(ctx)
@@ -6628,11 +6746,15 @@ export default function (pi: ExtensionAPI) {
   registerTaskDashboard(pi, {
     async list(ctx) {
       const owner = stableSessionId(ctx);
-      await nativeTui(ctx)?.refresh(owner);
+      // Dashboard inventory must stay available when a worker RPC or Goal observer is stuck.
       return [...(nativeTui(ctx)?.taskList(owner) ?? []), ...taskStore().list(owner, 50)].slice(
         0,
         50,
       );
+    },
+    async refresh(ctx) {
+      const owner = stableSessionId(ctx);
+      await nativeTui(ctx)?.refresh(owner);
     },
     async record(ctx, id) {
       return (
@@ -6691,6 +6813,28 @@ export default function (pi: ExtensionAPI) {
         { sessionId: owner, childId: id, cwd: task.spec.cwd },
         `task-ui-${Date.now()}`,
         params,
+      );
+    },
+    async cancel(ctx, id) {
+      const owner = stableSessionId(ctx);
+      const manager = nativeTui(ctx);
+      const task = manager?.taskRecord(owner, id);
+      if (!manager || !task) throw new Error("Only retained native workers can be stopped here.");
+      return await manager.operation({ operation: "cancel", child_id: task.childId }, owner);
+    },
+    async reap(ctx, groupId) {
+      const owner = stableSessionId(ctx);
+      const manager = nativeTui(ctx);
+      if (!manager) throw new Error("Native worker reap is unavailable in this session.");
+      return await manager.operation({ operation: "reap", job_id: groupId }, owner);
+    },
+    async forceReap(ctx, groupId, reason) {
+      const owner = stableSessionId(ctx);
+      const manager = nativeTui(ctx);
+      if (!manager) throw new Error("Native worker reap is unavailable in this session.");
+      return await manager.operation(
+        { operation: "reap", job_id: groupId, force: true, reason },
+        owner,
       );
     },
   });

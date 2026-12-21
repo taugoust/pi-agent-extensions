@@ -82,6 +82,7 @@ export class DetachableForegroundExecution<TUpdate, TResult, TDetached> {
     if (effect?.kind !== "adopt") return Promise.resolve(undefined);
     const attempt = (async () => {
       try {
+        await Promise.resolve();
         const value = await adopt({
           completion: this.completionPromise,
           abort: (reason) => this.abort(reason),

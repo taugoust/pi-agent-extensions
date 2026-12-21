@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { processIsAlive } from "./tui-worker-tmux.ts";
 import { captureRootPane, waitForRootPaneCondition } from "./tui-root-wait.ts";
 import { reloadRoot } from "./tui-root-reload.ts";
-import { rootFixtureDiagnostics } from "./tui-root-diagnostics.ts";
+import { fixtureFileTail, rootFixtureDiagnostics } from "./tui-root-diagnostics.ts";
 
 const execute = promisify(execFile);
 const launcher = process.env.PI_TUI_ROOT_LAUNCHER;
@@ -31,6 +31,13 @@ test(
     const tmux = async (...args: string[]) =>
       (await execute("tmux", ["-S", socket, ...args], { timeout: 5000 })).stdout.trim();
     await mkdir(config, { mode: 0o700 });
+    // Goals use workflows defaults, not ambient TASKDATA. Keep the database private
+    // and writable in the Nix sandbox, including across reloads and child launches.
+    await mkdir(join(config, "defaults"), { mode: 0o700 });
+    await writeFile(
+      join(config, "defaults", "workflows.json"),
+      JSON.stringify({ goals: { taskData: join(root, "taskwarrior") } }),
+    );
     const extensions = [
       fileURLToPath(new URL("../background-job/index.ts", import.meta.url)),
       fileURLToPath(new URL("../questionnaire/index.ts", import.meta.url)),
@@ -65,10 +72,10 @@ test(
       PI_CODING_AGENT_DIR: config,
       PI_TUI_WORKER_STATE_ROOT: join(root, "state"),
       PI_TUI_ROOT_RESULT: result,
+      PI_TUI_ROOT_TRACE: join(root, "control-trace.jsonl"),
       PI_TUI_WORKER_LAUNCHER: launcher!,
       PI_TUI_WORKER_LAUNCH_MODE: mode,
       PI_TUI_ROOT_PERMISSION_FILE: permissionFile,
-      PI_DELEGATED_GOALS_STATE_ROOT: join(root, "goals"),
       PI_PASEO_EXISTING_AGENT_ID: "malicious-parent-agent",
       PI_PASEO_BRIDGE_FORCE: "1",
       PI_PASEO_TMUX_TARGET: "malicious-session:9",
@@ -291,6 +298,11 @@ test(
       assert.equal(final.result.guard, mode === "guard-only");
     } catch (error) {
       console.error(await rootFixtureDiagnostics(root).catch((failure) => String(failure)));
+      console.error(
+        `ROOT_CONTROL_TRACE\n${await fixtureFileTail(join(root, "control-trace.jsonl")).catch(
+          (failure) => String(failure),
+        )}`,
+      );
       for (const pane of (await tmux("list-panes", "-a", "-F", "#{pane_id}").catch(() => ""))
         .split("\n")
         .filter(Boolean))

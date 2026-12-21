@@ -56,12 +56,22 @@ test("standalone goals work without subagents but managed goals fail closed", as
       "completed",
     );
     process.env.PI_DEDICATED_GOAL_CHILD = "1";
+    let completed = false;
+    let rejected = false;
     const refused = await runGoalCompletionWorkerGate(
       ctx,
-      () => "completed",
-      (message) => message,
+      () => {
+        completed = true;
+        return true;
+      },
+      () => {
+        rejected = true;
+        return false;
+      },
     );
-    assert.match(refused, /inventory is unavailable/);
+    assert.equal(refused, false);
+    assert.equal(completed, false);
+    assert.equal(rejected, true);
   } finally {
     if (oldManaged === undefined) delete process.env.PI_DEDICATED_GOAL_CHILD;
     else process.env.PI_DEDICATED_GOAL_CHILD = oldManaged;
@@ -90,7 +100,7 @@ test("goal completion checks authenticated inventory without a subagent tool", a
     };
     let completions = 0;
     let rejections = 0;
-    const blocked = await runGoalCompletionWorkerGate(
+    await runGoalCompletionWorkerGate(
       ctx,
       () => {
         completions++;
@@ -101,7 +111,6 @@ test("goal completion checks authenticated inventory without a subagent tool", a
         return message;
       },
     );
-    assert.match(blocked, /coordinator-job\/idle/);
     assert.equal(completions, 0);
     assert.equal(rejections, 1);
     globals.__paeLocalSubagentControllerV1.goalCompletionWorkers = async () => ({

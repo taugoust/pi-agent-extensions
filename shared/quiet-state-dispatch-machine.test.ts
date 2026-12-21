@@ -288,7 +288,7 @@ assert.equal(
 );
 assert.equal(
   run({ type: "busy-for-guidance", idle: false, pendingMessages: false, controls: false }).decision,
-  "blocked",
+  "allow",
 );
 assert.equal(
   run({ type: "busy-for-guidance", idle: false, pendingMessages: false, controls: true }).decision,
@@ -296,7 +296,7 @@ assert.equal(
 );
 assert.equal(
   run({ type: "busy-for-guidance", idle: true, pendingMessages: true, controls: true }).decision,
-  "blocked",
+  "allow",
 );
 assert.equal(
   run({ type: "busy-for-guidance", idle: true, pendingMessages: false, controls: false }).decision,
@@ -315,8 +315,8 @@ for (const patch of [
       type: "guidance-send-blocked",
       gate: { ...gate, ...patch },
       items: [item],
-      idle: true,
-      pendingMessages: false,
+      idle: false,
+      pendingMessages: true,
     }).decision,
     "blocked",
   );
@@ -335,8 +335,8 @@ assert.equal(
     type: "guidance-send-blocked",
     gate,
     items: [item],
-    idle: true,
-    pendingMessages: false,
+    idle: false,
+    pendingMessages: true,
   }).decision,
   "allow",
 );

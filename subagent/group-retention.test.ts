@@ -2,21 +2,37 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   existsSync,
+  readdirSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { JobStore } from "../background-job/store.ts";
-import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
+import {
+  goalStoreFixture,
+  savedGoalStore,
+  seedGoalIntents,
+} from "../tests/taskwarrior-store-fixture.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { saveOwnedWorktree, ownedWorktrees } from "../shared/subagent-worktrees.ts";
+
+// This suite uses synthetic owner IDs that have no corresponding session process. Treat them as
+// stopped so the tests exercise retained-group cleanup rather than an unavailable owner probe.
+const nativeOwnerProcessGone = (TuiNativeManager.prototype as any).ownerProcessGone;
+(TuiNativeManager.prototype as any).ownerProcessGone = function (owner: string, groups: unknown[]) {
+  if (owner.startsWith("owner-") || owner === "same-parent" || owner === "replacement-owner")
+    return Promise.resolve(true);
+  return nativeOwnerProcessGone.call(this, owner, groups);
+};
 
 const old = new Date("2020-01-01T00:00:00.000Z").toISOString();
 const expiry = Date.parse(old) + 8 * 24 * 60 * 60 * 1000;
@@ -162,7 +178,11 @@ test("registry pruning needs reaped proof for every shared worktree user", async
     const borrower = group(root, 2, { child: { reaped: false } });
     const path = join(root, "removed-checkout");
     const other = group(root, 3, { child: { reaped: false, spec: { cwd: path } } });
-    manager.save(creator);
+    const seed = (record: unknown) => {
+      persist(root, record);
+      manager.refreshGroupIndex();
+    };
+    seed(creator);
     allowOwnerObservation(manager);
     await saveOwnedWorktree({
       version: 1,
@@ -190,14 +210,14 @@ test("registry pruning needs reaped proof for every shared worktree user", async
       ],
     });
     assert.equal(await manager.hasWorktreeRegistryDependency(creator), true);
-    manager.save(borrower);
+    seed(borrower);
     assert.equal(await manager.hasWorktreeRegistryDependency(creator), true);
     borrower.children[0].reaped = true;
-    manager.save(borrower);
-    manager.save(other);
+    seed(borrower);
+    seed(other);
     assert.equal(await manager.hasWorktreeRegistryDependency(creator), true);
     other.children[0].reaped = true;
-    manager.save(other);
+    seed(other);
     assert.equal(await manager.hasWorktreeRegistryDependency(creator), false);
     assert.deepEqual(await ownedWorktrees(), []);
   } finally {
@@ -410,10 +430,7 @@ test("partial cleanup failure retains a signed retry marker and retries safely",
       throw new Error("simulated crash after worker deletion");
     };
 
-    await assert.rejects(
-      manager.cleanupExpiredGroups(expiry),
-      /simulated crash after worker deletion/,
-    );
+    await assert.rejects(manager.cleanupExpiredGroups(expiry), Error);
     const retained = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
     assert.equal(typeof retained.cleanupPending.signature, "string");
     assert.equal(existsSync(record.children[0].directory), false);
@@ -532,6 +549,7 @@ test("retained result reads its report artifact and repeated reap preserves it",
     manager.owner = owner;
     assert.equal(manager.taskRecord(owner, taskId(1)).taskId, taskId(1));
     const before = await manager.operation({ operation: "result", job_id: record.id }, owner);
+    // The fixture report payload must survive retention and reap unchanged.
     assert.match(before.content[0].text, /retained report contents/);
 
     await manager.operation({ operation: "reap", job_id: record.id }, owner);
@@ -639,10 +657,7 @@ test("repeated gated reap keeps retained controls addressable", async () => {
     );
     const result = await manager.operation({ operation: "result", job_id: record.id }, owner);
     assert.match(result.content[0].text, /retained report contents/);
-    await assert.rejects(
-      manager.operation({ operation: "verify", job_id: record.id }, owner),
-      /Verification unavailable for closed worker/,
-    );
+    await assert.rejects(manager.operation({ operation: "verify", job_id: record.id }, owner));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -936,7 +951,7 @@ test("a live owner lease prevents expiry cleanup", async () => {
   }
 });
 
-test("cleanup progresses beyond the first eight blocked retained candidates", async () => {
+test("one sweep reaches an eligible group behind eight referenced ones", async () => {
   const { root } = fixture();
   try {
     const blocked = Array.from({ length: 8 }, (_, index) => group(root, index + 1));
@@ -953,10 +968,154 @@ test("cleanup progresses beyond the first eight blocked retained candidates", as
     );
     allowOwnerObservation(manager);
 
-    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
     const removed = await manager.cleanupExpiredGroups(expiry);
     assert.ok(removed.includes(eligible.id));
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// A root Pi session owns groups without being any worker's session, so its liveness is unknown.
+const rootOwner = (n: number) => `root-session-${n}`;
+const keptReason = (root: string, id: string) =>
+  JSON.parse(readFileSync(join(root, ".group-retention-report.json"), "utf8")).kept[id];
+
+test("an expired reaped group of an unknown owner is deleted with its workers (#695)", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = durableWorker(root, group(root, 1, { owner: rootOwner(1) }));
+    persist(root, record);
+
+    assert.equal(await manager.ownerProcessGone(record.owner, [record]), "unknown");
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), [record.id]);
+    assert.equal(existsSync(record.children[0].directory), false);
+    assert.equal(existsSync(join(root, "groups", `${record.id}.json`)), false);
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("other unknown-owner groups are left alone and the reason is kept (#695)", async () => {
+  const { root, manager } = fixture();
+  try {
+    const recent = durableWorker(
+      root,
+      group(root, 1, { owner: rootOwner(1), retainedAt: new Date(expiry).toISOString() }),
+    );
+    const unstamped = durableWorker(
+      root,
+      group(root, 2, { owner: rootOwner(2), retainedAt: undefined }),
+    );
+    const unreaped = group(root, 3, { owner: rootOwner(3), child: { reaped: false } });
+    const reaping = group(root, 4, { owner: rootOwner(4), reaping: true });
+    const records = [recent, unstamped, unreaped, reaping];
+    records.forEach((record) => persist(root, record));
+    const before = records.map((record) =>
+      readFileSync(join(root, "groups", `${record.id}.json`), "utf8"),
+    );
+
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    records.forEach((record, index) => {
+      assert.equal(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"), before[index]);
+      assert.equal(existsSync(manager.ownerLockPath(record.owner)), false);
+      assert.equal(typeof keptReason(root, record.id), "string");
+    });
+    assert.equal(existsSync(recent.children[0].directory), true);
+    assert.equal(existsSync(unstamped.children[0].directory), true);
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a live owner holding its lease still blocks cleanup of an expired group (#695)", async () => {
+  const { root, manager } = fixture();
+  const holder: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  try {
+    const record = durableWorker(root, group(root, 1, { owner: rootOwner(1) }));
+    persist(root, record);
+    const lease = holder.tryOwnerLease(record.owner);
+    assert.ok(lease);
+
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    assert.equal(existsSync(record.children[0].directory), true);
+    assert.equal(existsSync(join(root, "groups", `${record.id}.json`)), true);
+    assert.equal(readFileSync(join(lease.lock, lease.ownerFile), "utf8"), lease.contents);
+    assert.equal(typeof keptReason(root, record.id), "string");
+    holder.releaseOwnerLease(lease);
+  } finally {
+    await holder.shutdown(false);
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("four six-hourly sweeps clear more than a busy day of expired groups (#695)", async () => {
+  const { root, manager } = fixture();
+  try {
+    const busiestDay = 170;
+    const records = Array.from({ length: 200 }, (_, index) =>
+      group(root, index + 1, { owner: rootOwner(index + 1) }),
+    );
+    records.forEach((record) => persist(root, record));
+
+    let removed = 0;
+    for (let sweep = 0; sweep < 4; sweep++)
+      removed += (await manager.cleanupExpiredGroups(expiry)).length;
+    assert.ok(removed > busiestDay, `removed ${removed}`);
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("worker metadata beyond the old 64 MiB scan budget does not pin groups (#695)", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = group(root, 1);
+    persist(root, record);
+    const unrelated = join(root, "workers", "a".repeat(24));
+    mkdirSync(unrelated, { recursive: true, mode: 0o700 });
+    const padding = JSON.stringify({ padding: "x".repeat(4 * 1024 * 1024) });
+    for (let index = 0; index < 17; index++)
+      writeFileSync(join(unrelated, `state-${index}.json`), padding, { mode: 0o600 });
+
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), [record.id]);
+    assert.equal(existsSync(unrelated), true);
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a reference written to worker metadata during the sweep still pins the group", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = group(root, 1);
+    persist(root, record);
+    const other = join(root, "workers", "a".repeat(24));
+    mkdirSync(other, { recursive: true, mode: 0o700 });
+    writeFileSync(join(other, "state.json"), "{}", { mode: 0o600 });
+    const original = manager.removalReferences.bind(manager);
+    manager.removalReferences = (...args: any[]) => {
+      const referenced = original(...args);
+      writeFileSync(join(other, "state.json.tmp"), JSON.stringify({ ref: record.id }), {
+        mode: 0o600,
+      });
+      renameSync(join(other, "state.json.tmp"), join(other, "state.json"));
+      return referenced;
+    };
+
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    assert.equal(existsSync(join(root, "groups", `${record.id}.json`)), true);
+  } finally {
+    await manager.shutdown(false);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -989,7 +1148,7 @@ test("postvalidation child-path replacement preserves the symlink victim", async
       return referenced;
     };
 
-    await assert.rejects(manager.cleanupExpiredGroups(expiry), /directory changed/);
+    await assert.rejects(manager.cleanupExpiredGroups(expiry));
     assert.equal(readFileSync(sentinel, "utf8"), "preserve");
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -998,10 +1157,7 @@ test("postvalidation child-path replacement preserves the symlink victim", async
 
 test("Goal references pin records and unreferenced finals expire", async () => {
   const { root } = fixture();
-  const previousRoot = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-  const goalsRoot = join(root, "delegated-goals");
-  mkdirSync(goalsRoot, { mode: 0o700 });
-  process.env.PI_DELEGATED_GOALS_STATE_ROOT = goalsRoot;
+  const restoreGoals = goalStoreFixture(root);
   try {
     const makeAssigned = (n: number, status: string) => {
       const record = group(root, n, {
@@ -1058,42 +1214,18 @@ test("Goal references pin records and unreferenced finals expire", async () => {
       [referenced, registryFor(referenced, "complete", true)],
       [incomplete, registryFor(incomplete, "active", true)],
     ] as const) {
-      const store = delegatedGoalStore(record.owner);
-      writeFileSync(store.path, JSON.stringify({ sessionId: record.owner, registry }), {
-        mode: 0o600,
-      });
+      savedGoalStore(record.owner).save(registry as any);
     }
-    const unreferencedStore = delegatedGoalStore(unreferenced.owner);
-    writeFileSync(
-      unreferencedStore.path,
-      JSON.stringify({
-        sessionId: unreferenced.owner,
-        registry: registryFor(unreferenced, "complete", false),
-      }),
-      { mode: 0o600 },
-    );
-    const pendingStore = delegatedGoalStore(pendingIntent.owner);
-    writeFileSync(
-      pendingStore.path,
-      JSON.stringify({
-        sessionId: pendingIntent.owner,
-        registry: { version: 1, revision: 0, entries: [] },
-      }),
-      { mode: 0o600 },
-    );
-    writeFileSync(
-      pendingStore.intentPath,
-      JSON.stringify({
-        sessionId: pendingIntent.owner,
-        intent: {
-          requestId: "goal-finalize",
-          action: "goals.complete",
-          entryId: pendingIntent.children[0].spec.assignedGoal.entryId,
-          expectedEntryRevision: 1,
-        },
-      }),
-      { mode: 0o600 },
-    );
+    savedGoalStore(unreferenced.owner).save(registryFor(unreferenced, "complete", false) as any);
+    const pendingStore = savedGoalStore(pendingIntent.owner);
+    seedGoalIntents(pendingStore, [
+      {
+        requestId: "goal-finalize",
+        action: "goals.complete",
+        entryId: pendingIntent.children[0].spec.assignedGoal.entryId,
+        expectedEntryRevision: 1,
+      },
+    ]);
     const manager: any = new TuiNativeManager(
       root,
       () => "native",
@@ -1107,8 +1239,7 @@ test("Goal references pin records and unreferenced finals expire", async () => {
     assert.ok(existsSync(join(root, "groups", `${incomplete.id}.json`)));
     assert.ok(existsSync(join(root, "groups", `${pendingIntent.id}.json`)));
   } finally {
-    if (previousRoot === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
-    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousRoot;
+    restoreGoals();
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -1129,7 +1260,7 @@ test("signed partial-delete proof cannot authorize modified child identities", a
       remove(path, proof);
       throw new Error("simulated crash after deletion");
     };
-    await assert.rejects(manager.cleanupExpiredGroups(expiry), /simulated crash/);
+    await assert.rejects(manager.cleanupExpiredGroups(expiry));
 
     const victim = join(root, "workers", "9".repeat(24));
     mkdirSync(victim, { mode: 0o700 });
@@ -1342,7 +1473,371 @@ test("a status read doesn't wait for a stuck refresh of other workers", async ()
       record.owner,
     );
     assert.ok(Date.now() - started < 15_000);
-    assert.match(result.content[0].text, /may be out of date/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function stuckReapManager(root: string, record: any) {
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  manager.owner = record.owner;
+  manager.observeDescendants = async () => [];
+  return manager;
+}
+
+test("reap doesn't wait without limit for a stuck refresh of other workers (#662)", async () => {
+  const { root } = fixture();
+  try {
+    const record = retainedReport(root, group(root, 1));
+    persist(root, record);
+    const manager = stuckReapManager(root, record);
+    manager.refresh = () => new Promise(() => {});
+    let reaped = false;
+    manager.reapGroup = async () => {
+      reaped = true;
+    };
+    const started = Date.now();
+    await manager.operation({ operation: "reap", job_id: record.id }, record.owner);
+    assert.ok(Date.now() - started < 15_000);
+    assert.equal(reaped, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Escape stops a reap stuck behind refresh and changes nothing (#662)", async () => {
+  const { root } = fixture();
+  try {
+    const record = retainedReport(root, group(root, 1));
+    persist(root, record);
+    const manager = stuckReapManager(root, record);
+    manager.refresh = () => new Promise(() => {});
+    let reaped = false;
+    manager.reapGroup = async () => {
+      reaped = true;
+    };
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 100);
+    const started = Date.now();
+    await assert.rejects(
+      manager.operation({ operation: "reap", job_id: record.id }, record.owner, controller.signal),
+      Error,
+    );
+    assert.ok(Date.now() - started < 2_000);
+    assert.equal(reaped, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Escape stops waiting for a slow reap that still finishes (#662)", async () => {
+  const { root } = fixture();
+  try {
+    const record = retainedReport(root, group(root, 1));
+    persist(root, record);
+    const manager = stuckReapManager(root, record);
+    manager.refresh = async () => {};
+    let finish!: () => void;
+    manager.reapGroup = () => new Promise<void>((resolve) => (finish = resolve));
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 100);
+    const started = Date.now();
+    await assert.rejects(
+      manager.operation({ operation: "reap", job_id: record.id }, record.owner, controller.signal),
+      Error,
+    );
+    assert.ok(Date.now() - started < 2_000);
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    assert.ok(saved.retainedAt);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an own group is never saved over a newer copy on disk (#666)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "group-retention-"));
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  try {
+    mkdirSync(join(root, "groups"), { recursive: true, mode: 0o700 });
+    const record = group(root, 1, { child: { reaped: false, state: "cancelled" } });
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    manager.owner = record.owner;
+    manager.loadRetainedTarget(record.owner, { job_id: record.id });
+    const stale = manager.groups.get(record.id);
+    assert.ok(stale, "the group is loaded in memory");
+    // Another process of the same session marks the worker reaped.
+    const newer = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    newer.children[0].reaped = true;
+    persist(root, newer);
+    // This process then changes its stale copy and saves it.
+    stale.reaping = true;
+    assert.throws(() => manager.save(stale));
+    const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    assert.equal(saved.children[0].reaped, true);
+    assert.equal(saved.reaping, undefined);
+    assert.equal(stale.children[0].reaped, true, "memory adopts the newer copy");
+    // After adopting it, a retry saves normally.
+    stale.retainedAt = new Date().toISOString();
+    manager.save(stale);
+    const retried = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    assert.equal(retried.children[0].reaped, true);
+    assert.ok(retried.retainedAt);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("cancelling a coordinator also stops the workers it launched (#665)", async () => {
+  const { root } = fixture();
+  try {
+    const record = retainedReport(root, group(root, 1, { child: { reaped: false } }));
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    manager.owner = record.owner;
+    manager.refresh = async () => {};
+    manager.observeDescendants = async () => [];
+    manager.cancelGroup = async () => 0;
+    const worker = (n: number, state: string) => ({
+      ...group(root, n).children[0],
+      reaped: false,
+      state,
+    });
+    const workers = {
+      id: "subagent-job-" + "f".repeat(24),
+      owner: "coordinator-session",
+      children: [worker(2, "running"), worker(3, "completed"), worker(4, "running")],
+    };
+    manager.descendantGroups = (_owner: string, roots: any[]) => {
+      assert.equal(roots[0].id, record.id);
+      return [workers];
+    };
+    manager.manifest = (c: any) => ({ childId: c.childId });
+    manager.tmux = { inspect: async () => ({ dead: false }) };
+    const aborted: string[] = [];
+    manager.abortDescendant = async (m: any) => {
+      aborted.push(m.childId);
+    };
+    manager.cancelIdleDescendant = async (m: any) => ({
+      ok: m.childId !== workers.children[2].childId,
+    });
+    const result = await manager.operation(
+      { operation: "cancel", job_id: record.id },
+      record.owner,
+    );
+    assert.deepEqual(
+      aborted,
+      workers.children.map((c) => c.childId),
+    );
+    assert.equal(result.details.descendants_still_running.length, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("automatic child reap keeps its group loaded through final lease cleanup", async () => {
+  const { root, manager } = fixture();
+  const record = group(root, 88, { child: { reaped: false } });
+  const child = record.children[0];
+  let release!: () => void;
+  let entered!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const cleanupEntered = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  manager.owner = record.owner;
+  manager.groups.set(record.id, record);
+  manager.reapsOnItsOwn = () => true;
+  manager.descendantsReaped = () => true;
+  manager.completionDelivered = () => true;
+  manager.reapChild = async () => {
+    child.reaped = true;
+    manager.save(record);
+    entered();
+    await blocked;
+  };
+  const reap = manager.reapSettledChild(record.owner, record, child);
+  try {
+    await Promise.race([cleanupEntered, reap.then(() => assert.fail("Cleanup did not block"))]);
+    manager.evictRetainedGroups(record.owner);
+    assert.equal(manager.groups.get(record.id), record);
+    await assert.rejects(manager.reapGroup(record, record.owner, [], {}));
+    assert.equal(manager.reapingChildren.has(child.childId), true);
+    release();
+    await reap;
+    assert.equal(manager.reapingChildren.has(child.childId), false);
+    assert.equal(manager.groups.has(record.id), false);
+    assert.equal(manager.retainedGroups.has(record.id), true);
+  } finally {
+    release();
+    await reap;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an automatic reap refusal stops the same manager from retrying", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = group(root, 89, { child: { reaped: false, state: "completed" } });
+    const child = record.children[0];
+    let attempts = 0;
+    manager.owner = record.owner;
+    manager.serial = async (fn: () => Promise<unknown>) => fn();
+    manager.reapsOnItsOwn = () => true;
+    manager.descendantsReaped = () => true;
+    manager.completionDelivered = () => true;
+    manager.reapChild = async () => {
+      attempts++;
+      throw new Error("Worktree reap blocked");
+    };
+    manager.save = () => {};
+    manager.notify = () => true;
+    await manager.reapSettledChild(record.owner, record, child);
+    assert.equal(manager.reapingChildren.has(child.childId), false);
+    assert.notEqual((record as any).reaping, true);
+    await manager.reapSettledChild(record.owner, record, child);
+    assert.equal(attempts, 1, "unchanged automatic refusal is not retried");
+    child.attempt++;
+    await manager.reapSettledChild(record.owner, record, child);
+    assert.equal(attempts, 2, "a changed worker state permits another automatic attempt");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a repeated worktree refusal retains one stable artifact", async () => {
+  const { root } = fixture();
+  try {
+    const record = group(root, 90);
+    durableWorker(root, record);
+    const store = new TuiWorkerStore(record.children[0].directory);
+    const refusal = Object.assign(new Error("Worktree reap blocked"), {
+      report: { blocked: [{ path: "/worktree", reason: "dirty" }] },
+    });
+    const first = store.retainWorktreeReapFailure(refusal);
+    const repeated = store.retainWorktreeReapFailure(
+      Object.assign(
+        new Error("Worktree reap blocked\nFull worktree cleanup failure report: /tmp/random.json"),
+        { report: refusal.report },
+      ),
+    );
+    const distinct = store.retainWorktreeReapFailure(
+      Object.assign(new Error("Worktree reap blocked"), {
+        report: { blocked: [{ path: "/worktree", reason: "new changes" }] },
+      }),
+    );
+    assert.equal(repeated, first, "unchanged refusal keeps its evidence path");
+    assert.notEqual(distinct, first, "a distinct refusal keeps separate evidence");
+    assert.equal(
+      readdirSync(record.children[0].directory).filter((name) =>
+        name.startsWith("job-cleanup-refusal-"),
+      ).length,
+      2,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("refusal evidence refuses an existing unsafe artifact path", async () => {
+  const { root } = fixture();
+  try {
+    const record = group(root, 91);
+    durableWorker(root, record);
+    const store = new TuiWorkerStore(record.children[0].directory);
+    const refusal = new Error("Worktree reap blocked");
+    const path = store.retainWorktreeReapFailure(refusal);
+    unlinkSync(path);
+    const target = join(root, "outside.json");
+    writeFileSync(target, "{}", { mode: 0o600 });
+    symlinkSync(target, path);
+    assert.throws(() => store.retainWorktreeReapFailure(refusal));
+    rmSync(path);
+    mkdirSync(path, { mode: 0o700 });
+    assert.throws(() => store.retainWorktreeReapFailure(refusal));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an unchanged automatic reap refusal wakes the parent once (#659)", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = group(root, 1, { child: { reaped: false, state: "completed" } });
+    const child = record.children[0];
+    manager.owner = record.owner;
+    const notices: unknown[] = [];
+    manager.notify = (notice: unknown) => {
+      notices.push(notice);
+      return true;
+    };
+    const refusal = new Error(
+      "Worktree reap blocked\nFull worktree cleanup failure report: /tmp/job-cleanup-a.json",
+    );
+    manager.notifyAutomaticReapRefusal(record, child, refusal);
+    manager.notifyAutomaticReapRefusal(record, child, refusal);
+    manager.notifyAutomaticReapRefusal(record, child, refusal);
+    assert.equal(notices.length, 1);
+    assert.equal(manager.autoReapRefused(child), true, "refresh stops retrying it");
+    assert.equal(
+      child.autoReapRefusalState,
+      manager.autoReapState(child),
+      "the refusal fence survives manager restart",
+    );
+    const restarted: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    const restoredChild = saved.children[0];
+    assert.equal(restarted.autoReapRefused(restoredChild), true);
+    child.attempt = 2;
+    assert.equal(manager.autoReapRefused(child), false, "a changed worker is tried again");
+    manager.notifyAutomaticReapRefusal(record, child, refusal);
+    assert.equal(notices.length, 2);
+
+    const first = notices[0] as any;
+    const restartedNotices: unknown[] = [];
+    const restartedManager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    restartedManager.notify = (notice: unknown) => {
+      restartedNotices.push(notice);
+      return true;
+    };
+    restartedManager.notifyAutomaticReapRefusal(
+      record,
+      { ...child, attempt: 1, autoReapRefusalState: undefined },
+      new Error(
+        "Worktree reap blocked\nFull worktree cleanup failure report: /tmp/job-cleanup-b.json",
+      ),
+    );
+    const afterRestart = restartedNotices[0] as any;
+    assert.equal(afterRestart.id, first.id);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

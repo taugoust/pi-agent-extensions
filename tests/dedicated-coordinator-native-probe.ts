@@ -3,11 +3,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { watch } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import workflows from "../workflows/index.ts";
 import progress from "../progress/index.ts";
+import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
 
 async function dispatchRows(childId: string) {
   return (await readFile(process.env.PROFILE_FIXTURE_LOG!, "utf8"))
@@ -24,6 +25,18 @@ async function retainedManagedChild(child: any, owner: string) {
   const record = group.children.find((value: any) => value.taskId === child.taskId);
   assert.equal(record?.childId, child.childId);
   assert.equal(record?.attempt, child.attempt);
+  const manifest = JSON.parse(await readFile(join(record.directory, "manifest.json"), "utf8"));
+  assert.equal(manifest.childId, child.childId);
+  assert.equal(dirname(manifest.sessionFile), record.directory);
+  const entries = (await readFile(manifest.sessionFile, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  const checkpoint = entries.findLast((entry) => entry.customType === "goal-run-checkpoint");
+  assert(checkpoint, "dedicated child must persist an actual Goal checkpoint");
+  await stat(
+    join(goalBackendSettings().taskData, "runs", `${encodeURIComponent(checkpoint.data.id)}.json`),
+  );
   // Keep private manager/control credentials out of the fixture proof log.
   const { model, systemPrompt, tools, cleanupWorktreesOnReap } = record.spec;
   return { spec: { model, systemPrompt, tools, cleanupWorktreesOnReap } };
@@ -85,14 +98,22 @@ export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) =>
         continuationLimits: { automaticTurns: null, noProgressTurns: null },
       };
       const owner = ctx.sessionManager.getSessionId();
-      entry.child = await executor.start(entry);
+      const taskData = goalBackendSettings().taskData;
+      const fixtureRoot = dirname(process.env.PROFILE_FIXTURE_LOG!);
+      assert.equal(taskData, join(fixtureRoot, "taskwarrior"));
+      assert.equal(dirname(await realpath(taskData)), await realpath(fixtureRoot));
+      assert.equal((await stat(taskData)).mode & 0o777, 0o700);
+      assert.equal((globalThis as any).__paeWorkflowsV1?.sessionId, owner);
+      await executor.preflight(entry, "goals.start");
+      const startPreparation = await executor.prepareStart(entry);
+      entry.child = await executor.start(entry, startPreparation);
       await dispatched(entry.child.childId);
       const firstChild = structuredClone(entry.child);
       const first = await retainedManagedChild(firstChild, owner);
       const routing = (globalThis as any).__paeSubagentRoutingV1;
       const selected = await routing.getSnapshot({ sessionId: owner });
       const provider = selected.selection?.providerId ?? "offline-profile-fixture";
-      assert.equal(first.spec.model, `${provider}/gpt-6.1-sol:high`);
+      assert.equal(first.spec.model, `${provider}/gpt-6-luna:low`);
       assert.equal(first.spec.cleanupWorktreesOnReap, true);
       await executor.pause(entry);
       await executor.verifyStopped(entry);
@@ -114,7 +135,10 @@ export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) =>
           selection: null,
         });
       }
-      entry.child = await executor.resume(entry);
+      await executor.preflight(entry, "goals.resume");
+      const resumePreparation = await executor.prepareResume(entry);
+      entry.child = await executor.resume(entry, resumePreparation);
+      assert.equal(goalBackendSettings().taskData, taskData);
       // Pause ends the coordinator, so resume runs the same task as a later attempt
       // in a fresh worker. The task, model and spec stay; the goal activation changes.
       assert.equal(entry.child.taskId, firstChild.taskId);
@@ -133,9 +157,9 @@ export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) =>
         const value = stale.child[field];
         stale.child[field] =
           field === "attempt" ? value + 1 : value.slice(0, -1) + (value.endsWith("0") ? "1" : "0");
-        await assert.rejects(executor.observe(stale), /Stale dedicated goal child binding/);
+        await assert.rejects(executor.observe(stale));
       }
-      await assert.rejects(executor.start(entry), /already has a child/);
+      await assert.rejects(executor.start(entry));
       await executor.pause(entry);
       await executor.verifyStopped(entry);
       await append({

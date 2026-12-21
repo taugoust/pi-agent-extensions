@@ -62,6 +62,16 @@ programs.pi = {
 };
 ```
 
+## Claude bridge package
+
+Use `inputs.pi-agent-extensions.packages.${pkgs.stdenv.hostPlatform.system}.pi-claude-bridge` for
+the Claude Code provider package. Add it to `programs.pi.packages` as needed. The non-flake
+`pi-claude-bridge` input is pinned in this repository's `flake.lock`. Update it with
+`nix flake update pi-claude-bridge`, then update `npmDepsHash` in `nix/pi-claude-bridge/default.nix`
+if its dependencies changed. The `pi-claude-bridge` flake check builds the package and runs its
+installation checks. Consumer repositories own host settings and credentials, not the bridge source
+pin.
+
 ## Native Pi configuration and ownership
 
 | Option              | Default                                                          | Meaning                                                                                                                  |
@@ -160,11 +170,17 @@ empty/default settings file; raw JSON does not create new runtime features or re
 validation.
 
 `extensions.memory.consolidationModel` defaults to `"openai-codex/gpt-6-luna"` and
-`extensions.memory.autoLearn` defaults to `true`. Automatic learning waits for three genuine human
-turns and 30 seconds of settled idle; busy work or queued activity postpones it. Setting
-`autoLearn = false` disables only automatic learning, not `/memory learn`. A pending-candidate count
-appears as a status hint, but candidates always require human review. Memory is main-session only.
-SQLite state is stored at `$XDG_STATE_HOME/pi-memory/memory.db` (or
+`extensions.memory.autoLearn` defaults to `true`. Automatic learning waits for ten genuine human
+turns and 30 seconds of settled idle; the higher threshold reduces extraction from one-off requests
+and favors durable preferences supported across more conversation. Busy work or queued activity
+postpones it. Setting `autoLearn = false` disables only automatic learning, not `/memory learn`. At
+40 pending items, idle main-TUI maintenance prepares bounded model reject/merge proposals.
+`/memory review` presents source details and the complete batch in one editable human review. Merges
+reject their source and keep the target pending. Models cannot accept items. `/memory cancel`
+cancels background triage. Pending unreviewed items expire during idle maintenance on startup and
+daily. The rollout anchor gives the existing backlog 14 days after upgrade before expiry. Accepted
+and deleted items are preserved. A pending-candidate count appears as a status hint. Memory is
+main-session only. SQLite state is stored at `$XDG_STATE_HOME/pi-memory/memory.db` (or
 `~/.local/state/pi-memory/memory.db` when unset); shutdown is nonblocking and does not trigger
 consolidation. These typed options generate `defaults/memory.json`; direct
 `extensions.memory.settings` recursively overrides them, and the shared settings loader merges the

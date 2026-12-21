@@ -17,6 +17,8 @@ export type State =
       supplied: Request;
       request: Request;
       borrowedRoot?: OwnedWorktree;
+      staleRootCandidate?: OwnedWorktree;
+      staleRootReconciled: boolean;
       records: OwnedWorktree[];
       retainedRecords: OwnedWorktree[];
       selected: OwnedWorktree[];
@@ -47,6 +49,12 @@ export type Event =
   | { type: "default-safety"; record: OwnedWorktree }
   | {
       type: "missing-target-inspection";
+      record: OwnedWorktree;
+      latest?: OwnedWorktree;
+      inspection: CompletionInspection;
+    }
+  | {
+      type: "stale-root-inspection";
       record: OwnedWorktree;
       latest?: OwnedWorktree;
       inspection: CompletionInspection;
@@ -253,7 +261,7 @@ export function step(state: State, event: Event): Result {
         (a, b) =>
           a.taskId.localeCompare(b.taskId) || a.ownerSessionId.localeCompare(b.ownerSessionId),
       );
-    if (request.force && rootCandidate) selected.push(rootCandidate);
+    if (request.force && mismatch && rootCandidate) selected.push(rootCandidate);
     else if (rootRecord) selected.push(rootRecord);
     return {
       ok: true,
@@ -262,6 +270,8 @@ export function step(state: State, event: Event): Result {
         supplied,
         request,
         borrowedRoot,
+        staleRootCandidate: mismatch && !request.force ? rootCandidate : undefined,
+        staleRootReconciled: false,
         targets,
         missingTargetCandidates,
         missingTargetReconciled: new Set(),
@@ -269,7 +279,10 @@ export function step(state: State, event: Event): Result {
         retainedRecords: [],
         selected,
         report,
-        remainingCandidates: mismatch && rootCandidate ? [...selected, rootCandidate] : selected,
+        remainingCandidates:
+          mismatch && rootCandidate && !selected.some((row) => sameIdentity(row, rootCandidate))
+            ? [...selected, rootCandidate]
+            : selected,
       },
     };
   }
@@ -291,6 +304,48 @@ export function step(state: State, event: Event): Result {
         retained: false,
       },
     };
+  if (event.type === "stale-root-inspection") {
+    const requested = state.request.root;
+    if (
+      !requested ||
+      !state.staleRootCandidate ||
+      event.record.childId === requested.childId ||
+      key(event.record) !== key(requested) ||
+      !sameIdentity(event.record, state.staleRootCandidate)
+    )
+      return reject("Stale-root reconciliation does not match the newer registry identity");
+    if (!event.latest || !sameIdentity(event.record, event.latest))
+      return reject("Stale-root registry identity changed");
+    if (!event.record.released || !event.latest.released)
+      return reject("Stale-root worktree lifecycle is not released");
+    const inspection = event.inspection;
+    if (!inspection.owned || !inspection.released)
+      return reject("Stale-root ownership cannot be verified");
+    if (inspection.retained || inspection.active || inspection.activityUnavailable)
+      return reject("Stale-root activity or retention prevents reconciliation");
+    if (inspection.identityChanged || inspection.remainingFiles)
+      return reject("Stale-root checkout identity or contents prevent reconciliation");
+    if (inspection.worktreeExists || inspection.registeredWorktree !== false)
+      return reject("Stale-root checkout or Git registration is present");
+    const report = {
+      ...state.report,
+      blocked: state.report.blocked.filter(
+        (row) => row.requestedRoot?.childId !== requested.childId,
+      ),
+    };
+    return {
+      ok: true,
+      state: {
+        ...state,
+        report,
+        staleRootReconciled: true,
+        retainedRecords: [...state.retainedRecords, event.record],
+        remainingCandidates: state.remainingCandidates.filter(
+          (row) => !sameIdentity(row, event.record),
+        ),
+      },
+    };
+  }
   if (event.type === "missing-target-inspection") {
     const recordKey = key(event.record);
     if (!state.missingTargetCandidates.has(recordKey))

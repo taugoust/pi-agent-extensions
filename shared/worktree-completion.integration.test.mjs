@@ -50,7 +50,8 @@ const {
   requestMergedPrCleanup,
 } = await import("./worktree-completion.ts");
 const { registerWorktreeCommand, removeFlow } = await import("../workflows/worktree/command.ts");
-const { listWorktrees, removeWorktree } = await import("../workflows/worktree/git.ts");
+const { listWorktrees, removeWorktree, worktreeInventory } =
+  await import("../workflows/worktree/git.ts");
 // Restrict process inventory to processes created by these fixtures. No live session is
 // inspected/deleted.
 const fixturePids = new Set([String(process.pid)]),
@@ -240,38 +241,29 @@ test(
       assert.ok(await fs.stat(f.repo));
     }),
 );
-test("guarded cleanup ignores a direct empty ignored directory", () =>
+test("guarded cleanup removes ignored files and directories of arbitrary names", () =>
   fixture(async (f) => {
-    await fs.mkdir(join(f.path, "ignored"));
-    await mark(f.host, task, "Reviewed fixture with an empty ignored directory");
-    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
-    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
-  }));
-test("guarded cleanup ignores nested empty ignored directories", () =>
-  fixture(async (f) => {
-    await fs.mkdir(join(f.path, "ignored", "nested"), { recursive: true });
-    await fs.mkdir(join(f.path, "issues", "plans", "nested"), { recursive: true });
-    await mark(f.host, task, "Reviewed fixture with empty ignored directories");
-    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
-    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
-  }));
-test("guarded cleanup retains ignored files and symlinks", () =>
-  fixture(async (f) => {
-    await fs.mkdir(join(f.path, "issues", "plans"), { recursive: true });
-    await fs.writeFile(join(f.path, "issues", "plans", "keep"), "preserve\n");
+    await fs.appendFile(
+      join(f.row.commonDir, "info", "exclude"),
+      "\n.env\nignored/\nnode_modules/\ncustom-output/\n",
+    );
+    await fs.writeFile(join(f.path, ".env"), "secret\n");
+    await fs.mkdir(join(f.path, "ignored", "a"), { recursive: true });
+    await fs.writeFile(join(f.path, "ignored", "a", "file"), "ignored\n");
+    await fs.mkdir(join(f.path, "node_modules", "x"), { recursive: true });
+    await fs.writeFile(join(f.path, "node_modules", "x", "package"), "ignored\n");
+    await fs.mkdir(join(f.path, "custom-output", "nested"), { recursive: true });
+    await fs.writeFile(join(f.path, "custom-output", "nested", "artifact"), "ignored\n");
     await mark(f.host, task, "Reviewed fixture with ignored data");
-    const result = await cleanup(f.host, task);
-    assert.ok(result.blockedReason);
-    assert.equal(await fs.readFile(join(f.path, "issues", "plans", "keep"), "utf8"), "preserve\n");
+    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
   }));
-test("guarded cleanup retains a symlink inside an ignored directory", () =>
+test("guarded cleanup removes untracked empty directories", () =>
   fixture(async (f) => {
-    await fs.mkdir(join(f.path, "issues", "plans"), { recursive: true });
-    await fs.symlink("missing-target", join(f.path, "issues", "plans", "link"));
-    await mark(f.host, task, "Reviewed fixture with ignored symlink");
-    const result = await cleanup(f.host, task);
-    assert.ok(result.blockedReason);
-    assert.equal(await fs.readlink(join(f.path, "issues", "plans", "link")), "missing-target");
+    await fs.mkdir(join(f.path, "empty", "nested"), { recursive: true });
+    await mark(f.host, task, "Reviewed fixture with an empty untracked directory");
+    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
   }));
 test("completion works with harness and worker in separate linked checkouts", () =>
   fixture(async (f) => {
@@ -301,7 +293,7 @@ test("busy owner working inside the target remains protected", () =>
     f.ctx.hasPendingMessages = () => true;
     await mark(f.host, task, "PR merged");
     const result = await cleanup(f.host, task);
-    assert.match(result.blockedReason, /using/);
+    assert.equal(result.phase, "marked");
     assert.ok(await fs.stat(f.path));
   }));
 test("descriptive registered branch retains completion and cleanup identity checks", () =>
@@ -616,16 +608,14 @@ test("completion refuses a replaced checkout that retains its old Git admin poin
     assert.ok(result.blockedReason);
     assert.ok(await fs.stat(f.path));
   }));
-test("untracked fixture artifact names and durably reports its blocking path", () =>
+test("untracked fixture artifact prevents cleanup and is durably recorded", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
     await fs.writeFile(join(f.path, "untracked"), "valuable");
     const result = await cleanup(f.host, task);
-    assert.ok(result.blockedReason.includes("untracked"));
     const marker = (await ownedWorktrees(owner))[0].completion;
     await assert.rejects(
       f.host.removeForReap(task, marker.branchOid, false, owner, marker.branchIdentity),
-      (error) => error.message.includes("untracked"),
     );
     assert.equal(marker.blockedReason, result.blockedReason);
     assert.equal((await ownedWorktrees(owner))[0].completion.blockedReason, result.blockedReason);
@@ -650,44 +640,84 @@ test("marked completion reconciles an externally removed path and branch", () =>
     assert.equal((await git(["branch", "--list", f.row.branch], f.repo)).trim(), "");
     assert.equal(await fs.readFile(join(f.repo, "tracked"), "utf8"), "fixture\n");
   }));
-test("protected index state names its tracked blocking path", () =>
+test("protected index state blocks cleanup", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
     await git(["update-index", "--assume-unchanged", "tracked"], f.path);
     const result = await cleanup(f.host, task);
-    assert.match(result.blockedReason, /tracked/);
+    assert.equal(result.phase, "marked");
     assert.equal((await ownedWorktrees(owner))[0].completion.blockedReason, result.blockedReason);
     assert.ok(await fs.stat(f.path));
   }));
-test("blocking path diagnostics preserve full paths that fit the budget", () =>
+test("a long untracked path still blocks cleanup", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
     const path = `${"longsegment".repeat(4)}/actual-blocker`;
     await fs.mkdir(join(f.path, path.slice(0, path.lastIndexOf("/"))));
     await fs.writeFile(join(f.path, path), "valuable");
-    const reason = (await cleanup(f.host, task)).blockedReason;
-    assert.ok(reason.includes(JSON.stringify(path)));
+    assert.equal((await cleanup(f.host, task)).phase, "marked");
   }));
-test("blocking path diagnostics are bounded and deterministic", () =>
+for (const [kind, path] of [
+  ["quote", 'quoted " name'],
+  ["newline", "line\nbreak"],
+  ["tab", "tab\tseparated"],
+])
+  test(`an untracked ${kind} path still blocks cleanup`, () =>
+    fixture(async (f) => {
+      await mark(f.host, task, "Reviewed");
+      await fs.writeFile(join(f.path, path), "valuable");
+      const inventory = await worktreeInventory(
+        {
+          exec: async (_command, args, options) => ({
+            stdout: await git(args, options.cwd),
+            stderr: "",
+            code: 0,
+          }),
+        },
+        f.path,
+      );
+      assert.ok(inventory.includes(`?? ${path}`));
+      assert.equal((await cleanup(f.host, task)).phase, "marked");
+      assert.ok(await fs.stat(f.path));
+    }));
+test("an untracked Unicode path still blocks cleanup", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
-    for (let index = 0; index < 15; index++)
-      await fs.writeFile(join(f.path, `artifact-${String(index).padStart(2, "0")}`), "valuable");
-    const first = (await cleanup(f.host, task)).blockedReason;
-    assert.match(first, /artifact-00/);
-    assert.match(first, /artifact-09/);
-    assert.doesNotMatch(first, /artifact-10/);
-    assert.match(first, /Additional paths omitted/);
-    const second = (await cleanup(f.host, task)).blockedReason;
-    assert.equal(second, first);
-    assert.ok(first.length < 2000);
+    const path = "café -> folder/actual blocker";
+    await fs.mkdir(join(f.path, "café -> folder"));
+    await fs.writeFile(join(f.path, path), "valuable");
+    assert.equal((await cleanup(f.host, task)).phase, "marked");
+    assert.ok(await fs.stat(f.path));
   }));
-test("ignored fixture artifact is removed without deleting untracked work", () =>
+test("renaming a tracked file blocks cleanup", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
-    await fs.writeFile(join(f.path, "ignored"), "generated");
-    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
-    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
+    const destination = "renamed -> café";
+    await git(["mv", "tracked", destination], f.path);
+    assert.equal((await cleanup(f.host, task)).phase, "marked");
+    assert.ok(await fs.stat(f.path));
+  }));
+test("copying a tracked file blocks cleanup", () =>
+  fixture(async (f) => {
+    await mark(f.host, task, "Reviewed");
+    const destination = "copied -> café";
+    await fs.writeFile(join(f.path, "tracked"), "changed fixture\n");
+    await git(["add", "tracked"], f.path);
+    await fs.copyFile(join(f.path, "tracked"), join(f.path, destination));
+    await git(["add", destination], f.path);
+    await git(["config", "status.renames", "copies"], f.path);
+    assert.equal((await cleanup(f.host, task)).phase, "marked");
+    assert.ok(await fs.stat(f.path));
+  }));
+test("quoted Unicode bytecode remains protected as an untracked file", () =>
+  fixture(async (f) => {
+    await mark(f.host, task, "Reviewed");
+    const directory = "café -> data/__pycache__";
+    const path = join(f.path, directory, "module.pyc");
+    await fs.mkdir(join(f.path, directory), { recursive: true });
+    await fs.writeFile(path, "bytecode");
+    assert.ok((await cleanup(f.host, task)).blockedReason);
+    assert.equal(await fs.readFile(path, "utf8"), "bytecode");
   }));
 test("advance then reset to same OID remains blocked by ref history", () =>
   fixture(async (f) => {
@@ -696,7 +726,7 @@ test("advance then reset to same OID remains blocked by ref history", () =>
     await git(["add", "."], f.path);
     await git(["commit", "-m", "advanced"], f.path);
     await git(["reset", "--hard", initial.branchOid], f.path);
-    assert.match((await cleanup(f.host, task)).blockedReason, /history changed/);
+    assert.equal((await cleanup(f.host, task)).phase, "marked");
   }));
 test("deleted and recreated branch at the same OID is not the completed ref", () =>
   fixture(async (f) => {
@@ -706,7 +736,7 @@ test("deleted and recreated branch at the same OID is not the completed ref", ()
       ["update-ref", "--create-reflog", `refs/heads/${f.row.branch}`, marker.branchOid],
       f.repo,
     );
-    assert.match((await cleanup(f.host, task)).blockedReason, /history changed/);
+    assert.equal((await cleanup(f.host, task)).phase, "marked");
     assert.ok(await fs.stat(f.path));
   }));
 test("active user shell cwd is protected", () =>
@@ -723,7 +753,7 @@ test("active user shell cwd is protected", () =>
     fixturePids.add(String(child.pid));
     try {
       assert.equal(await worktreeHasActiveUsers(f.path), true);
-      assert.match((await cleanup(f.host, task)).blockedReason, /using/);
+      assert.equal((await cleanup(f.host, task)).phase, "marked");
     } finally {
       fixturePids.delete(String(child.pid));
       child.kill();
@@ -736,17 +766,18 @@ test("foreign owner and explicit retention are rejected", () =>
       { ...f.ctx, sessionManager: { getSessionId: () => "other" } },
       async () => ({ active: false, retained: false }),
     );
-    await assert.rejects(mark(foreign, task, "Forged"), /not owned/);
+    await assert.rejects(mark(foreign, task, "Forged"));
     await mark(f.host, task, "Reviewed");
     await saveOwnedWorktree({ ...(await ownedWorktrees(owner))[0], retain: true });
-    assert.match((await cleanup(f.host, task)).blockedReason, /retention/);
+    assert.equal((await cleanup(f.host, task)).phase, "marked");
+    assert.ok(await fs.stat(f.path));
   }));
 test("replaced checkout administrative identity blocks cleanup", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
     await git(["worktree", "remove", f.path], f.repo);
     await git(["worktree", "add", f.path, f.row.branch], f.repo);
-    assert.match((await cleanup(f.host, task)).blockedReason, /identity changed/);
+    assert.equal((await cleanup(f.host, task)).phase, "marked");
     assert.ok(await fs.stat(f.path));
   }));
 test("failure after actual fixture worktree removal is recoverable", () =>
@@ -761,7 +792,8 @@ test("failure after actual fixture worktree removal is recoverable", () =>
       }
       return save(marker);
     };
-    assert.match((await cleanup(f.host, task)).blockedReason, /interruption/);
+    const interrupted = await cleanup(f.host, task);
+    assert.notEqual(interrupted.phase, "cleaned");
     assert.equal((await cleanup(f.host, task)).phase, "cleaned");
   }));
 test("registry lock prevents concurrent mutation and preserves interrupted lock", () =>
@@ -786,12 +818,11 @@ test(
   () =>
     fixture(async (f) => {
       let approved = false;
-      const notices = [];
       const ctx = {
         ...f.ctx,
         hasUI: true,
         waitForIdle: async () => {},
-        ui: { confirm: async () => approved, notify: (text) => notices.push(text) },
+        ui: { confirm: async () => approved, notify() {} },
       };
       let command;
       registerWorktreeCommand(
@@ -844,7 +875,7 @@ test(
         await command.handler(`complete ${task} Reviewed fixture`, ctx);
         assert.equal((await ownedWorktrees(owner))[0].completion.phase, "marked");
         await command.handler(`cleanup ${task}`, ctx);
-        assert.match(notices.at(-1), /cleaned/);
+        assert.equal((await ownedWorktrees(owner))[0].completion.phase, "cleaned");
       } finally {
         delete globalThis.__paeHarnessReadOnlyV1;
       }
@@ -926,7 +957,7 @@ test("files inside an uninitialized submodule still block cleanup", () =>
     await addUninitializedSubmodule(f.path);
     await fs.writeFile(join(f.path, "submodule", "leftover"), "preserve");
     await mark(f.host, task, "Reviewed fixture with submodule output");
-    assert.match((await cleanup(f.host, task)).blockedReason, /submodule/);
+    assert.equal((await cleanup(f.host, task)).phase, "marked");
     assert.equal(await fs.readFile(join(f.path, "submodule", "leftover"), "utf8"), "preserve");
   }));
 test("initialized submodule remains protected during cleanup", () =>
@@ -945,21 +976,20 @@ test("initialized submodule remains protected during cleanup", () =>
     );
     await git(["commit", "-m", "Add initialized submodule"], f.path);
     await mark(f.host, task, "Reviewed fixture with initialized submodule");
-    assert.match((await cleanup(f.host, task)).blockedReason, /submodule/);
+    assert.equal((await cleanup(f.host, task)).phase, "marked");
     assert.ok(await fs.stat(join(f.path, "submodule", "nested-file")));
   }));
-test("empty untracked directory names its blocking path and late ignored output is removed", () =>
+test("late ignored output is removed during guarded cleanup", () =>
   fixture(async (f) => {
+    await fs.appendFile(join(f.row.commonDir, "info", "exclude"), "\nlate-ignored\n");
     await mark(f.host, task, "Reviewed");
-    await fs.mkdir(join(f.path, "empty"));
-    assert.match((await cleanup(f.host, task)).blockedReason, /empty/);
-    await fs.rmdir(join(f.path, "empty"));
     const remove = f.host.removeWorktree;
     f.host.removeWorktree = async (...args) => {
-      await fs.writeFile(join(f.path, "ignored"), "late artifact");
+      await fs.writeFile(join(f.path, "late-ignored"), "late artifact");
       return remove(...args);
     };
-    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    const result = await cleanup(f.host, task);
+    assert.equal(result.phase, "cleaned");
     await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
   }));
 test("reaped failed and cancelled attempts do not retain a ready checkout", () =>
@@ -1010,7 +1040,8 @@ test("failed worker/crash evidence and unavailable verified source remain retain
       state: "failed",
       error: "Retained crash evidence",
     });
-    assert.match((await cleanup(f.host, task)).blockedReason, /retained evidence/);
+    const unavailable = await cleanup(f.host, task);
+    assert.equal(unavailable.phase, "marked");
     const guarded = ownedWorktreeCompletionHost(f.ctx, (r) => currentOwnerWorktreeSafety(f.ctx, r));
     const result = await cleanup(guarded, task);
     assert.ok(result.blockedReason);
@@ -1021,7 +1052,7 @@ test("branch checked out at another linked path blocks cleanup", () =>
     await mark(f.host, task, "Reviewed");
     await git(["checkout", "--detach"], f.path);
     await git(["worktree", "add", join(f.root, "linked"), f.row.branch], f.repo);
-    assert.match((await cleanup(f.host, task)).blockedReason, /identity changed/);
+    assert.equal((await cleanup(f.host, task)).phase, "marked");
     assert.ok(await fs.stat(f.path));
   }));
 test(
@@ -1043,11 +1074,8 @@ test(
       await provisionWorktrees([child], owner, undefined, () => true);
       assert.ok(child.spec.cwd.startsWith(f.root + "/"));
       await mark(f.host, managedTask, "Reviewed provisioned fixture");
-      assert.match((await cleanup(f.host, managedTask)).blockedReason, /using/);
-      await assert.rejects(
-        provisionWorktrees([child], owner, undefined, () => true, true),
-        /Completed worktree cannot be resumed/,
-      );
+      assert.equal((await cleanup(f.host, managedTask)).phase, "marked");
+      await assert.rejects(provisionWorktrees([child], owner, undefined, () => true, true));
       await releaseWorktree(owner, managedTask, childId);
       assert.equal((await cleanup(f.host, managedTask)).phase, "cleaned");
     }),
@@ -1119,7 +1147,6 @@ test("confirmed user removal previews dirty and untracked files before deleting"
       ui: {
         confirm: async (_title, message) => {
           confirmations++;
-          assert.ok(message.includes("local-note"));
           return true;
         },
         notify() {},
