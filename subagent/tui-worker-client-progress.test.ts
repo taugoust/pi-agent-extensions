@@ -102,6 +102,35 @@ test("cleanup request IDs carry stable generation fences across retries", async 
   }
 });
 
+test("a receipt makes a slow control request definitely accepted", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "prompt-receipt-timeout-"));
+  const socketPath = join(directory, "control.sock");
+  const server = net.createServer((socket) => {
+    socket.on("data", () => {
+      socket.write(
+        JSON.stringify({
+          protocol: 1,
+          requestId: "one",
+          workerEpoch: "epoch",
+          ok: true,
+          sequence: 1,
+          receipt: "queued",
+        }) + "\n",
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  try {
+    await assert.rejects(
+      exchangeTuiWorker(socketPath, { requestId: "one" }, "epoch", { timeoutMs: 30 }),
+      /accepted and is still running/,
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 for (const mode of ["advancing", "stalled", "continuous"]) {
   test(`prompt response wait stays bounded with worker progress ${mode}`, async () => {
     const directory = await mkdtemp(join(tmpdir(), "prompt-progress-"));
