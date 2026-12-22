@@ -26,6 +26,7 @@ import { goalSessionBranch } from "../shared/goal-session-state.ts";
 import {
   validateGoalManagement,
   validateSavedGoalControl,
+  savedGoalBudgetUpdate,
   type SavedGoalControl,
 } from "./saved-goal-control.ts";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
@@ -2291,13 +2292,14 @@ export function createWorkflowService(
     checkedPrs?: { prs: GoalPr[]; checks: GoalCheck[] },
     scopedRepos?: string[],
   ) {
+    const budgetUpdate = savedGoalBudgetUpdate(params, entry);
     const managementOnly =
       params.action === "update" &&
       params.management &&
       params.brief === undefined &&
       !params.task_edits?.length &&
       !params.remove_task_ids?.length;
-    const action = managementOnly
+    const action = budgetUpdate ? "goals.limits" : managementOnly
       ? "goals.edit"
       : params.action === "update"
         ? "goals.tasks"
@@ -2314,9 +2316,11 @@ export function createWorkflowService(
             ...(scopedRepos === undefined ? {} : { repos: scopedRepos }),
             expectedRegistryRevision: delegated.snapshot().revision,
           }
-        : { expectedGoalId: params.goal_id!, expectedEntryRevision: entry!.revision };
+        : budgetUpdate
+          ? { expectedGoalId: params.goal_id!, ...budgetUpdate }
+          : { expectedGoalId: params.goal_id!, expectedEntryRevision: entry!.revision };
     const taskChanges =
-      params.action === "update"
+      params.action === "update" && !budgetUpdate
         ? {
             ...(params.task_edits === undefined ? {} : { taskEdits: params.task_edits }),
             ...(params.remove_task_ids === undefined

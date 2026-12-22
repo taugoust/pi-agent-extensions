@@ -368,8 +368,18 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
     m.presentation !== "headless-foreground"
   )
     throw new Error("Invalid presentation");
-  if (m.launchMode !== undefined && m.launchMode !== "guard-only" && m.launchMode !== "none")
+  if (
+    m.launchMode !== undefined &&
+    m.launchMode !== "guard-only" &&
+    m.launchMode !== "none" &&
+    m.launchMode !== "pi-auto-controller"
+  )
     throw new Error("Invalid launch mode");
+  if (
+    m.launchMode === "pi-auto-controller" &&
+    (m.assignedGoal?.backend !== "pi-auto" || !m.piAutoGoal)
+  )
+    throw new Error("Pi Auto controller mode requires its exact managed Goal binding");
   if (m.operatorCapabilityHash !== undefined && !/^[a-f0-9]{64}$/.test(m.operatorCapabilityHash))
     throw new Error("Invalid operator capability hash");
   if (

@@ -139,6 +139,12 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
       rule: "approve-restricted-draft-landing",
       fields: { paths: [".gitattributes"], result_commit: "deadbeef" },
     },
+    {
+      id: "draft-publication",
+      kind: "command",
+      rule: "approve-draft-publication",
+      target: "publish verified Draft",
+    },
   ];
   for (const approval of protectedRequests) assert.ok(neverAutoReason(approval));
   const classifiableRequests: ApprovalRequest[] = [

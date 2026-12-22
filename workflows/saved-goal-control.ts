@@ -6,6 +6,7 @@ import {
 } from "../shared/goal-text-limits.ts";
 
 import type { GoalManagement } from "./taskwarrior-goal-backend.ts";
+import type { DelegatedGoalEntry } from "./delegated-goals.ts";
 
 export const SAVED_GOAL_ACTIONS = [
   "list",
@@ -74,6 +75,7 @@ const EXISTING_GOAL_FIELDS = [
   "repos",
   "brief",
   "management",
+  "token_budget",
 ];
 const MAX_NEW_STEPS = 50;
 const MAX_STEP_LENGTH = 503;
@@ -132,6 +134,13 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
             "Call it after create returns, with the id create gave you.",
     );
   }
+  if (!create && params.token_budget !== undefined) {
+    if (action !== "update" || !isIntegerIn(params.token_budget, 1, MAX_TOKEN_BUDGET))
+      throw new Error("token_budget is saved-Goal create/update-only (1–1000000)");
+    if ([params.brief, params.management, params.repos, params.task_edits, params.remove_task_ids]
+      .some((value) => value !== undefined))
+      throw new Error("Update a saved Goal token budget separately from other fields");
+  }
   if (params.brief !== undefined) {
     if (!create && action !== "update") throw new Error("Saved-Goal brief is create/update-only");
     if (typeof params.brief !== "string" || params.brief.length > MAX_SAVED_GOAL_BRIEF_LENGTH)
@@ -180,6 +189,21 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
   if (action !== "complete" && completes) {
     throw new Error("Summary and task_evidence are saved-Goal complete-only");
   }
+}
+
+/** Reuse the existing revision-fenced limits route; never rewrite usage or child identity. */
+export function savedGoalBudgetUpdate(
+  params: SavedGoalControl,
+  entry?: Readonly<DelegatedGoalEntry>,
+) {
+  if (params.action !== "update" || params.token_budget === undefined) return undefined;
+  if (!entry) throw new Error("Saved Goal budget update requires its exact retained entry");
+  return {
+    action: "goals.limits" as const,
+    expectedPolicyRevision: entry.policyRevision ?? entry.revision,
+    tokenBudget: params.token_budget,
+    continuationLimits: structuredClone(entry.continuationLimits ?? {}),
+  };
 }
 
 export function validateGoalManagement(value: GoalManagement): void {

@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   installPiAutoHostAccountEnforcement,
@@ -18,10 +18,25 @@ export async function activatePiAutoGoalWorker(
   if (process.env.PI_AUTO_GOAL_WORKER !== "1")
     throw new Error("Pi Auto Goal worker mode is required");
   const workerManifestPath = process.env[TUI_WORKER_MANIFEST_ENV];
-  if (!workerManifestPath) throw new Error("Pi Auto Goal worker launch manifest is missing");
-  const worker = new TuiWorkerStore(dirname(workerManifestPath)).readManifest();
-  if (process.env.PI_DEDICATED_GOAL_CHILD !== "1" || process.env.PI_SUBAGENT_ID !== worker.childId)
-    throw new Error("Pi Auto Goal worker child identity is missing or changed");
+  if (!workerManifestPath || !isAbsolute(workerManifestPath))
+    throw new Error("Pi Auto Goal worker launch manifest is missing or invalid");
+  const store = new TuiWorkerStore(dirname(workerManifestPath));
+  if (store.path("manifest.json") !== workerManifestPath)
+    throw new Error("Pi Auto Goal worker launch manifest path changed");
+  const worker = store.readManifest();
+  const launchMode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
+  const launchModeMismatch =
+    worker.launchMode === undefined
+      ? launchMode === "pi-auto-controller"
+      : launchMode !== worker.launchMode;
+  if (
+    process.env.PI_DEDICATED_GOAL_CHILD !== "1" ||
+    process.env.PI_SUBAGENT_ID !== worker.childId ||
+    launchModeMismatch ||
+    (worker.launchMode === "pi-auto-controller" &&
+      (worker.assignedGoal?.backend !== "pi-auto" || !worker.piAutoGoal))
+  )
+    throw new Error("Pi Auto Goal worker child identity or launch mode changed");
   const goalManifestPath = worker.piAutoGoal?.manifestPath;
   if (!goalManifestPath)
     throw new Error("Pi Auto Goal worker pin is missing from the retained manifest");

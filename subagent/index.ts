@@ -2501,7 +2501,7 @@ function validateBackgroundLaunch(params: any): void {
   )
     throw new Error("Background launch cannot include lifecycle operation fields");
   if (params.action !== undefined || params.draft_id !== undefined)
-    throw new Error("Draft review/apply/discard cannot run in the background");
+    throw new Error("Draft review/apply/discard/publish cannot run in the background");
   if (delegationFormCount(params) !== 1)
     throw new Error(
       "Background launch requires exactly one task, non-empty tasks, or non-empty chain form",
@@ -2744,10 +2744,10 @@ function subagentParams() {
     ),
     action: Type.Optional(
       Type.String({
-        pattern: "^(review|apply|discard|inspect|reconcile)$",
+        pattern: "^(review|apply|discard|publish|inspect|reconcile)$",
         description:
           "AgentSH Draft disposition with mode=draft, or recover_initial action " +
-          "inspect/reconcile with exact worker identity.",
+          "inspect/reconcile with exact worker identity. Publish requests owner approval.",
       }),
     ),
     draft_id: Type.Optional(
@@ -3047,6 +3047,23 @@ export default function (pi: ExtensionAPI) {
     if (selection?.conflict) return "unavailable" as const;
     return disposition === "native" && selection?.selected ? ("guard-only" as const) : disposition;
   };
+  const hasLocalAuthenticatedFullBridge = () => {
+    const bridge = agentSHBridge();
+    const state = bridgeSupervisorState(bridge);
+    return (
+      process.platform === "linux" &&
+      agentSHStartup.kind === "full" &&
+      typeof bridge?.getSupervisorState === "function" &&
+      state?.active === true &&
+      state.protocol === "rest" &&
+      nativeDisposition() === "full" &&
+      process.env.PI_AGENTSH_REMOTE !== "ssh" &&
+      process.env.PI_AGENTSH_TARGET_KIND !== "ssh" &&
+      !process.env.PI_AGENTSH_REMOTE_TARGET?.trim()
+    );
+  };
+  const isAuthenticatedPiAutoController = (backend: "native" | "pi-auto") =>
+    backend === "pi-auto" && hasLocalAuthenticatedFullBridge();
   const isHeadlessWorkerRuntime = (ctx: any): boolean => {
     if (ctx.mode !== "rpc") return false;
     const manifestPath = process.env[TUI_WORKER_MANIFEST_ENV];
@@ -3143,6 +3160,7 @@ export default function (pi: ExtensionAPI) {
               `untouched.\n\n${list}`,
           );
         },
+        hasLocalAuthenticatedFullBridge,
       );
       manager.activate(
         stableSessionId(ctx),
@@ -3565,8 +3583,11 @@ export default function (pi: ExtensionAPI) {
               throw new Error("Dedicated goal parent runtime changed");
             const disposition = nativeDisposition();
             const authority = currentSubagentPermissionAuthority();
+            if (disposition === "full" && backend !== "pi-auto")
+              throw new Error("Native Goals cannot run under supervised pi. Use pi-auto.");
             if (
-              !["native", "guard-only"].includes(disposition) ||
+              (!["native", "guard-only"].includes(disposition) &&
+                !isAuthenticatedPiAutoController(backend)) ||
               (disposition === "guard-only" && !authority)
             )
               throw new Error(
@@ -3699,7 +3720,7 @@ export default function (pi: ExtensionAPI) {
             );
             return prepared;
           },
-          executionUnavailableReason() {
+          executionUnavailableReason(entry) {
             try {
               if (
                 generation !== sessionGeneration ||
@@ -3714,8 +3735,15 @@ export default function (pi: ExtensionAPI) {
                 );
               const disposition = nativeDisposition();
               const authority = currentSubagentPermissionAuthority();
+              const workflows = (globalThis as any).__paeWorkflowsV1;
+              const selectedBackend =
+                entry?.child?.backend ??
+                (workflows?.piAutoCoordinatorEnabled?.() === true ? "pi-auto" : "native");
+              if (disposition === "full" && selectedBackend !== "pi-auto")
+                throw new Error("Native Goals cannot run under supervised pi. Use pi-auto.");
               if (
-                !["native", "guard-only"].includes(disposition) ||
+                (!["native", "guard-only"].includes(disposition) &&
+                  !isAuthenticatedPiAutoController(selectedBackend)) ||
                 (disposition === "guard-only" && !authority)
               )
                 throw new Error(
@@ -4091,8 +4119,13 @@ export default function (pi: ExtensionAPI) {
               throw new DelegatedGoalNoEffectError("Dedicated goal parent runtime changed");
             const disposition = nativeDisposition();
             const authority = currentSubagentPermissionAuthority();
+            if (disposition === "full" && backend !== "pi-auto")
+              throw new DelegatedGoalNoEffectError(
+                "Native Goals cannot run under supervised pi. Use pi-auto.",
+              );
             if (
-              !["native", "guard-only"].includes(disposition) ||
+              (!["native", "guard-only"].includes(disposition) &&
+                !isAuthenticatedPiAutoController(backend)) ||
               (disposition === "guard-only" && !authority)
             )
               throw new DelegatedGoalNoEffectError(

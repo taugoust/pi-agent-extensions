@@ -527,7 +527,7 @@ export type TuiWorkerLaunch = {
   /** Trusted actual parent runtime disposition, NOT a tool parameter. */
   parentDisposition: "native" | "guard-only" | "full" | "unavailable";
   launcher: string;
-  launchMode: "guard-only" | "none";
+  launchMode: "guard-only" | "none" | "pi-auto-controller";
   model?: string;
   /** Captured from the owning runtime, never accepted from model tool arguments. */
   routingEnvironment?: Record<string, string>;
@@ -562,6 +562,28 @@ export function tuiWorkerLaunchContract(
     throw new Error("Missing or mismatched trusted TUI worker launcher. Native fallback disabled");
   }
   return { launcher, launchMode };
+}
+
+export function piAutoControllerLaunchContract(
+  parentDisposition: TuiWorkerLaunch["parentDisposition"],
+  assignedGoal: import("./managed-goal.ts").ManagedGoalAssignment | undefined,
+  authenticatedFullBridge: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): { launcher: string; launchMode: "pi-auto-controller" } {
+  if (
+    parentDisposition !== "full" ||
+    !authenticatedFullBridge ||
+    assignedGoal?.backend !== "pi-auto" ||
+    env.PI_AGENTSH_REMOTE === "ssh" ||
+    env.PI_AGENTSH_TARGET_KIND === "ssh" ||
+    Boolean(env.PI_AGENTSH_REMOTE_TARGET?.trim())
+  )
+    throw new Error("Pi Auto controller launcher is restricted to local supervised Pi Auto Goals");
+  validateManagedGoalAssignment(assignedGoal);
+  const launcher = env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER;
+  if (!launcher || !isAbsolute(launcher))
+    throw new Error("Missing trusted Pi Auto controller launcher. Native fallback disabled");
+  return { launcher, launchMode: "pi-auto-controller" };
 }
 
 export class TuiWorkerTmux {
@@ -810,10 +832,16 @@ export class TuiWorkerTmux {
         )
       )
         throw new Error("Invalid native TUI display name");
+      const controllerLaunch = input.launchMode === "pi-auto-controller";
       if (
-        input.parentDisposition === "full" ||
         input.parentDisposition === "unavailable" ||
-        input.launchMode !== (input.parentDisposition === "guard-only" ? "guard-only" : "none")
+        (controllerLaunch
+          ? input.parentDisposition !== "full" ||
+            input.assignedGoal?.backend !== "pi-auto" ||
+            input.launcher !== process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER
+          : input.parentDisposition === "full" ||
+            input.launchMode !==
+              (input.parentDisposition === "guard-only" ? "guard-only" : "none"))
       )
         throw new Error(
           "Worker launcher mode does not match parent authority. Native fallback disabled",
@@ -937,7 +965,12 @@ export class TuiWorkerTmux {
         piAutoRepositoryBindings = resumeBindings ?? currentBindings;
         launchCwd = piAutoRepositoryBindings[0]!.repository;
         piAutoManifestPath = store.path("pi-auto-goal-manifest.json");
-        argv = [piAutoWorker, "--goal", piAutoManifestPath];
+        argv = [
+          ...(input.launchMode === "pi-auto-controller" ? [launcher] : []),
+          piAutoWorker,
+          "--goal",
+          piAutoManifestPath,
+        ];
       } else {
         argv = [launcher, "--session", sessionFile, "--extension", extension];
         // New tasks arrive with their configured model resolved by the router.
@@ -1578,7 +1611,9 @@ export class TuiWorkerTmux {
           execution: manifest.execution === "rpc-headless" ? "rpc-headless" : "tmux",
           presentation,
           launchMode:
-            manifest.launchMode === "guard-only" || manifest.launchMode === "none"
+            manifest.launchMode === "guard-only" ||
+            manifest.launchMode === "none" ||
+            manifest.launchMode === "pi-auto-controller"
               ? manifest.launchMode
               : "unknown",
         },

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { DelegatedGoalRegistry, type DelegatedGoalEntry } from "./delegated-goals.ts";
+import { savedGoalBudgetUpdate, validateSavedGoalControl } from "./saved-goal-control.ts";
 import {
   createDelegatedGoalExecutor,
   type ChildGoalSnapshot,
@@ -22,6 +23,43 @@ const entry = (): DelegatedGoalEntry => ({
   summary: null,
   waiting: null,
 });
+test("saved token budget raise reuses limits without resetting stopped state or usage", async () => {
+  const original: DelegatedGoalEntry = {
+    ...entry(),
+    status: "budget_limited",
+    tokenBudget: 24000,
+    tokensUsed: 29200,
+    continuationLimits: { automaticTurns: 8, noProgressTurns: 3 },
+    denialBudget: { total: 9, consecutive: 3, stopped: true },
+  };
+  const params = {
+    scope: "saved", action: "update", goal_id: original.id,
+    request_id: "budget-raise", token_budget: 500000,
+  };
+  validateSavedGoalControl(params);
+  const request = savedGoalBudgetUpdate(params, original)!;
+  assert.equal(request.action, "goals.limits");
+  assert.equal(request.expectedPolicyRevision, original.policyRevision);
+  let deliveries = 0;
+  const registry = new DelegatedGoalRegistry("session", {
+    async start() { throw Error("Budget edit must not Start"); },
+    async resume() { throw Error("Budget edit must not Resume"); },
+    async pause() { throw Error("Budget edit must not Pause"); },
+    async updateLimits() { deliveries++; },
+  }, () => {}, { version: 1, revision: 1, entries: [original] });
+  const updated = (await registry.mutate("session", {
+    ...request, requestId: params.request_id, expectedGoalId: original.id,
+  })).entries[0];
+  assert.equal(updated.tokenBudget, 500000);
+  for (const key of ["tokensUsed", "automaticTurns", "noProgressTurns", "child", "status",
+    "denialBudget", "continuationLimits", "tasks", "text"] as const)
+    assert.deepEqual(updated[key], original[key], key);
+  assert.equal(deliveries, 1);
+  assert.throws(() => validateSavedGoalControl({ ...params, action: "status" }));
+  assert.throws(() => validateSavedGoalControl({ ...params, token_budget: 0 }));
+  assert.throws(() => validateSavedGoalControl({ ...params, brief: "unrelated edit" }));
+});
+
 test(
   "active and paused limits-only edits propagate with exact revision and preserve all " +
     "accounting and scope",

@@ -1069,6 +1069,10 @@ filesystem, process, network, and descendant enforcement.
 }
 ```
 
+Draft dispositions accept `review`, `apply`, `discard`, and `publish`. `publish` sends the exact
+Draft identity to the authenticated AgentSH host broker, which requests separate owner approval. It
+has no native or CLI fallback.
+
 The tool keeps a flat parameter schema for provider compatibility; its field and operation
 descriptions define the accepted combinations. Omit `operation` for a new launch or Draft
 disposition. Never combine an operation with launch options (`task`, `tasks`, `chain`, `model`,

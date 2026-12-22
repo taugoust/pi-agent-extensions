@@ -278,6 +278,7 @@ import {
   buildPiAutoRepositoryBindings,
   workerReadyTimeoutMs,
   tuiWorkerLaunchContract,
+  piAutoControllerLaunchContract,
   processIdentity,
   processIsAlive,
   verificationBudget,
@@ -817,7 +818,7 @@ type Group = {
   parentOwnerToken: string;
   operatorEnabled: boolean;
   launcher: string;
-  launchMode: "none" | "guard-only";
+  launchMode: "none" | "guard-only" | "pi-auto-controller";
   promotionPending?: boolean;
   reaping?: boolean;
   reapingOwner?: ReturnType<typeof processOwnerIdentity>;
@@ -1187,6 +1188,7 @@ export class TuiNativeManager {
   private confirmAdoptedCleanup?: (
     records: Array<{ id: string; kind: "pane" | "observed" }>,
   ) => Promise<boolean>;
+  private piAutoControllerReady: () => boolean;
   constructor(
     root: string,
     privateDisposition: () => Disposition,
@@ -1197,10 +1199,12 @@ export class TuiNativeManager {
     confirmAdoptedCleanup?: (
       records: Array<{ id: string; kind: "pane" | "observed" }>,
     ) => Promise<boolean>,
+    piAutoControllerReady: () => boolean = () => false,
   ) {
     this.routingEnvironment = routingEnvironment;
     this.resolveRoleModel = resolveRoleModel;
     this.confirmAdoptedCleanup = confirmAdoptedCleanup;
+    this.piAutoControllerReady = piAutoControllerReady;
     if (!Number.isSafeInteger(groupLimit) || groupLimit < 1)
       throw new Error("Invalid shared subagent group limit");
     this.groupLimit = groupLimit;
@@ -1220,7 +1224,9 @@ export class TuiNativeManager {
           `${g.id}.json` !== name ||
           typeof g.owner !== "string" ||
           !Array.isArray(g.children) ||
-          g.children.length > 8
+          g.children.length > 8 ||
+          (g.launchMode === "pi-auto-controller" &&
+            (g.children.length !== 1 || g.children[0]?.spec.assignedGoal?.backend !== "pi-auto"))
         )
           throw new Error("Invalid retained group");
         if (
@@ -1265,6 +1271,21 @@ export class TuiNativeManager {
   }
   private disposition: () => Disposition;
   private ready: () => boolean;
+  private launchReady(assignment?: ManagedGoalAssignment): boolean {
+    return this.disposition() === "full" && assignment?.backend === "pi-auto"
+      ? this.piAutoControllerReady()
+      : this.ready();
+  }
+  private workerLaunchContract(assignment?: ManagedGoalAssignment) {
+    const disposition = this.disposition();
+    if (disposition === "full")
+      return piAutoControllerLaunchContract(
+        disposition,
+        assignment,
+        this.piAutoControllerReady(),
+      );
+    return tuiWorkerLaunchContract(disposition);
+  }
   private restoreGroup(group: Group): void {
     const ownerLiveness = group.reapingOwner
       ? this.ownerProcessLiveness(group.reapingOwner)
@@ -5256,9 +5277,13 @@ export class TuiNativeManager {
                 g.cancelled || g.reaping || c.state === "cancelled" || c.launch?.rec === "failed",
               reaped: c.reaped,
               exited: c.exited,
-              ready: this.ready(),
+              ready: this.launchReady(c.spec.assignedGoal),
               disposition: this.disposition(),
               launchMode: g.launchMode,
+              piAutoController:
+                g.launchMode === "pi-auto-controller" &&
+                c.spec.assignedGoal?.backend === "pi-auto" &&
+                this.piAutoControllerReady(),
             },
           },
         )
@@ -5413,10 +5438,14 @@ export class TuiNativeManager {
         facts: {
           closed: this.closed || this.reapReserved,
           canceled: g.cancelled,
-          ready: this.ready(),
+          ready: this.launchReady(c.spec.assignedGoal),
           disposition: this.disposition(),
           launchMode: g.launchMode,
           assignedGoal: !!c.spec.assignedGoal,
+          piAutoController:
+            g.launchMode === "pi-auto-controller" &&
+            c.spec.assignedGoal?.backend === "pi-auto" &&
+            this.piAutoControllerReady(),
           compactBeforePrompt: c.compactBeforePrompt,
         },
       },
@@ -5575,7 +5604,13 @@ export class TuiNativeManager {
         let launchReady = false;
         let launchDisposition: Disposition | undefined;
         if (!this.reapReserved && !g.cancelled) {
-          launchReady = this.ready();
+          const controllerGroup =
+            g.launchMode === "pi-auto-controller" &&
+            g.children.length === 1 &&
+            g.children[0]?.spec.assignedGoal?.backend === "pi-auto";
+          launchReady = controllerGroup
+            ? this.launchReady(g.children[0]?.spec.assignedGoal)
+            : this.ready();
           if (launchReady) launchDisposition = this.disposition();
         }
         const groupLaunchPolicy = nativeLaunchPolicy(
@@ -5589,6 +5624,11 @@ export class TuiNativeManager {
               ready: launchReady,
               disposition: launchDisposition,
               launchMode: g.launchMode,
+              piAutoController:
+                g.launchMode === "pi-auto-controller" &&
+                g.children.length === 1 &&
+                g.children[0]?.spec.assignedGoal?.backend === "pi-auto" &&
+                this.piAutoControllerReady(),
             },
           },
         );
@@ -5660,7 +5700,7 @@ export class TuiNativeManager {
             let launchRequested = false;
             try {
               const existing = g.children.map((child) => this.manifest(child)).find(Boolean);
-              const contract = tuiWorkerLaunchContract(this.disposition());
+              const contract = this.workerLaunchContract(c.spec.assignedGoal);
               const contractPolicy = nativeLaunchPolicy(
                 {},
                 {
@@ -6704,20 +6744,27 @@ export class TuiNativeManager {
       throw assignedGoal
         ? new DelegatedGoalNoEffectError("Subagent launch cancelled or cleanup reserved")
         : new Error("Subagent launch cancelled or cleanup reserved");
-    if (!this.ready())
+    if (!this.launchReady(assignedGoal))
       throw assignedGoal
         ? new DelegatedGoalNoEffectError(
             "Parent authority is not active. Refusing native TUI launch",
           )
         : new Error("Parent authority is not active. Refusing native TUI launch");
-    let contract: ReturnType<typeof tuiWorkerLaunchContract>;
+    let contract:
+      | ReturnType<typeof tuiWorkerLaunchContract>
+      | ReturnType<typeof piAutoControllerLaunchContract>;
     try {
-      contract = tuiWorkerLaunchContract(this.disposition());
+      contract = this.workerLaunchContract(assignedGoal);
     } catch (error) {
       // Nothing is written before this check, so a Goal launch had no effect.
       throw new DelegatedGoalNoEffectError(error instanceof Error ? error.message : String(error));
     }
-    const enabled = contract.launchMode === "guard-only" ? this.liveOperatorMode(owner) : true;
+    const enabled =
+      contract.launchMode === "guard-only"
+        ? this.liveOperatorMode(owner)
+        : contract.launchMode === "pi-auto-controller"
+          ? false
+          : true;
     if (typeof enabled !== "boolean")
       throw assignedGoal
         ? new DelegatedGoalNoEffectError("Parent operator authority unavailable")
@@ -8024,7 +8071,15 @@ export class TuiNativeManager {
         JSON.stringify(previous.repos ?? []) !== JSON.stringify(assignment.repos ?? []))
     )
       throw new DelegatedGoalNoEffectError("Retained Goal backend identity changed");
-    if (!this.ready() || !["native", "guard-only"].includes(this.disposition()))
+    if (this.disposition() === "full" && assignment.backend !== "pi-auto")
+      throw new DelegatedGoalNoEffectError(
+        "Native Goals cannot run under supervised pi. Use pi-auto.",
+      );
+    if (
+      !this.launchReady(assignment) ||
+      (!["native", "guard-only"].includes(this.disposition()) &&
+        !(assignment.backend === "pi-auto" && this.disposition() === "full"))
+    )
       throw new DelegatedGoalNoEffectError("Ordinary delegation authority unavailable");
     if (!previous) {
       // Resolve caller placement before allocating an attempt, for both backends.
@@ -10812,12 +10867,19 @@ export class TuiNativeManager {
           "Resume the linked Goal with goal_manage scope:saved. " +
             "Ordinary prompt steering remains available while active",
         );
+      const c = child!;
+      const piAutoController =
+        op === "prompt" &&
+        g.launchMode === "pi-auto-controller" &&
+        c.spec.assignedGoal?.backend === "pi-auto" &&
+        this.disposition() === "full" &&
+        this.piAutoControllerReady();
       if (
-        this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native") ||
-        !this.ready()
+        !piAutoController &&
+        (this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native") ||
+          !this.ready())
       )
         throw new Error("Current authority does not permit native child prompts");
-      const c = child!;
       if (c.pendingAcceptanceAmendment)
         throw new Error(
           "Acceptance amendment is awaiting confirmation. Reissue its exact criteria and reason " +
