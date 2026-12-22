@@ -66,6 +66,7 @@ const EXISTING_GOAL_FIELDS = [
   "task_edits",
   "remove_task_ids",
   "brief",
+  "objective",
   "management",
 ];
 const MAX_NEW_STEPS = 50;
@@ -124,6 +125,18 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
         : `${action} needs the goal_id.\n` +
             "Call it after create returns, with the id create gave you.",
     );
+  }
+  if (params.objective !== undefined) {
+    if (!create && action !== "update")
+      throw new Error("Saved-Goal objective is create/update-only");
+    if (
+      typeof params.objective !== "string" ||
+      !params.objective.trim() ||
+      params.objective.length > MAX_GOAL_OBJECTIVE_LENGTH
+    )
+      throw new Error(
+        `Saved-Goal objective must be at most ${MAX_GOAL_OBJECTIVE_LENGTH} characters`,
+      );
   }
   if (params.brief !== undefined) {
     if (!create && action !== "update") throw new Error("Saved-Goal brief is create/update-only");

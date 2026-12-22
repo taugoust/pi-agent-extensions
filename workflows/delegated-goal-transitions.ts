@@ -105,7 +105,7 @@ const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
   ["goals.edit", ["objective", "brief", "tokenBudget", "continuationLimits"]],
   ["goals.limits", ["tokenBudget", "continuationLimits"]],
   ["goals.add_task", ["text"]],
-  ["goals.tasks", ["taskEdits", "removeTaskIds", "brief"]],
+  ["goals.tasks", ["taskEdits", "removeTaskIds", "brief", "objective"]],
   ["goals.complete", ["user_authorized", "summary", "taskEvidence", "userOverride", "checkedPrs"]],
   ["goals.reference", ["reviewTitle", "reviewTarget", "reviewRole"]],
   ["goals.answer", ["questionId", "questionRevision", "workerEpoch", "answer"]],
@@ -305,7 +305,11 @@ export function applyEntryAction(
   const r = request;
   switch (r.action) {
     case "goals.edit":
-      if (entry.status === "active") throw new Error("Pause goal before editing metadata");
+      if (
+        entry.status === "active" &&
+        (r.tokenBudget !== undefined || r.continuationLimits !== undefined)
+      )
+        throw new Error("Pause goal before editing limits");
       entry.text = objective(r.objective, MAX_GOAL_OBJECTIVE_LENGTH);
       if (r.brief !== undefined) {
         const brief = savedGoalBrief(r.brief);
@@ -333,15 +337,14 @@ export function applyEntryAction(
       entry.planning = clearGoalBlocker(entry.planning, entry.tasks, r.blockerId!, facts.now);
       return;
     case "goals.add_task":
-      if (entry.status === "active") throw new Error("Pause goal before editing tasks");
       if (entry.tasks.length >= MAX_GOAL_TASKS) throw new Error("Goal task limit reached");
       entry.tasks = checklist(entry.tasks, [savedGoalTaskText(r.text)], facts);
       return;
     case "goals.tasks": {
-      if (entry.status === "active") throw new Error("Pause goal before editing tasks");
       const taskChanges = Boolean(r.taskEdits?.length || r.removeTaskIds?.length);
-      if (r.brief === undefined && !taskChanges)
-        throw new Error("Saved Goal update must change its brief or tasks");
+      if (r.brief === undefined && r.objective === undefined && !taskChanges)
+        throw new Error("Saved Goal update must change its objective, brief or tasks");
+      if (r.objective !== undefined) entry.text = objective(r.objective, MAX_GOAL_OBJECTIVE_LENGTH);
       if (r.brief !== undefined) {
         const brief = savedGoalBrief(r.brief);
         if (brief === undefined) delete entry.brief;

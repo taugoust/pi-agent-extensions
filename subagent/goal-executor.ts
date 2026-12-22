@@ -51,6 +51,7 @@ export type GoalChildHandle = {
   resume(expectedGoalId?: string, expectedActivationId?: string): Promise<ChildGoalSnapshot>;
   pause(expectedGoalId?: string, expectedActivationId?: string): Promise<ChildGoalSnapshot>;
   observe(): Promise<ChildGoalSnapshot>;
+  prompt?(message: string): Promise<void>;
   /** Idle stop receipt cancels actual pending waiters before process teardown. */
   settle?(expectedGoalId: string, expectedActivationId?: string): Promise<ChildGoalSnapshot>;
   answer?(reply: GoalQuestionReply, requestId: string): Promise<ChildGoalSnapshot>;
@@ -80,6 +81,7 @@ export function createDelegatedGoalExecutor(options: {
   retainedCompletion?(entry: Readonly<DelegatedGoalEntry>): Promise<ChildGoalSnapshot | null>;
   executionUnavailableReason?(): string | null;
   reviewRoot?(entry: Readonly<DelegatedGoalEntry>): Promise<string>;
+  steer?(entry: Readonly<DelegatedGoalEntry>, message: string): Promise<void>;
 }) {
   const bindings = new Map<
     string,
@@ -384,6 +386,18 @@ export function createDelegatedGoalExecutor(options: {
     // Edits are parent metadata only. The next explicit Resume synchronizes
     // that durable entry into the restored, paused engine before activation.
     update: (entry: Readonly<DelegatedGoalEntry>) => serialize(() => verifyStopped(entry)),
+    steer: (entry: Readonly<DelegatedGoalEntry>, message: string) =>
+      serialize(async () => {
+        if (entry.status !== "active" || !entry.child) return;
+        await recover(entry);
+        if (!bindings.has(entry.id)) return;
+        const b = binding(entry);
+        if (b.stopped) return;
+        if (!b.handle.prompt)
+          throw new Error("Worker does not support live Goal updates. Reload required");
+        await b.handle.prompt(message);
+        binding(entry);
+      }),
     updateLimits: (entry: Readonly<DelegatedGoalEntry>) =>
       serialize(async () => {
         await recover(entry);

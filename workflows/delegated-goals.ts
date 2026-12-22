@@ -151,6 +151,36 @@ export type DelegatedGoalObservation = Partial<
   > & { executionStopped?: boolean }
 >;
 type ReadonlyEntry = Readonly<DelegatedGoalEntry>;
+function savedGoalContractUpdate(previous: DelegatedGoalEntry, next: DelegatedGoalEntry) {
+  const oldTasks = new Map(previous.tasks.map((task) => [task.id, task]));
+  const newTasks = new Map(next.tasks.map((task) => [task.id, task]));
+  const added = next.tasks.filter((task) => !oldTasks.has(task.id));
+  const changed = next.tasks.filter(
+    (task) => oldTasks.has(task.id) && oldTasks.get(task.id)!.text !== task.text,
+  );
+  const removed = previous.tasks.filter((task) => !newTasks.has(task.id));
+  const sections: string[] = [];
+  if (added.length)
+    sections.push(
+      "Heads up, the following tasks have been added to your goal:\n" +
+        added.map((task) => `- ${task.text}`).join("\n"),
+    );
+  if (changed.length)
+    sections.push(
+      "Heads up, the following tasks have changed in your goal:\n" +
+        changed.map((task) => `- ${oldTasks.get(task.id)!.text} → ${task.text}`).join("\n"),
+    );
+  if (removed.length)
+    sections.push(
+      "Heads up, the following tasks have been removed from your goal:\n" +
+        removed.map((task) => `- ${task.text}`).join("\n"),
+    );
+  if (previous.text !== next.text) sections.push(`The goal objective changed to: ${next.text}`);
+  if (previous.brief !== next.brief)
+    sections.push(`The goal brief changed to: ${next.brief ?? "(cleared)"}`);
+  return sections.join("\n\n");
+}
+
 export interface DelegatedGoalExecutor {
   /** Live preflight; object presence alone does not authorize executable tools. */
   executionAvailable?(entry?: ReadonlyEntry): boolean;
@@ -160,6 +190,7 @@ export interface DelegatedGoalExecutor {
   resume(entry: ReadonlyEntry): Promise<DelegatedGoalChild>;
   pause(entry: ReadonlyEntry): Promise<void | DelegatedGoalObservation>;
   updateLimits?(entry: ReadonlyEntry): Promise<void>;
+  steer?(entry: ReadonlyEntry, message: string): Promise<void>;
   observe?(entry: ReadonlyEntry): Promise<DelegatedGoalObservation | null>;
   answer?(
     entry: ReadonlyEntry,
@@ -593,6 +624,10 @@ export class DelegatedGoalRegistry {
 
     let performedEffect = false;
     let changed: DelegatedGoalEntry | null;
+    const previousEntry =
+      r.action === "goals.create"
+        ? undefined
+        : copy(next.entries.find((entry) => entry.id === r.expectedGoalId)!);
     if (r.action === "goals.create") {
       const taskCount = Array.isArray(r.initialTasks) ? r.initialTasks.length : 0;
       const ids = Array.from({ length: 2 + taskCount }, () => randomUUID());
@@ -632,6 +667,10 @@ export class DelegatedGoalRegistry {
       }).registry!,
     );
     this.commit(next, r);
+    if (previousEntry && changed.status === "active") {
+      const message = savedGoalContractUpdate(previousEntry, changed);
+      if (message) await this.executor.steer?.(copy(changed), message);
+    }
     if (performedEffect) {
       const committed = step(this.machine, {
         type: "effect",

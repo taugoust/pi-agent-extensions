@@ -269,15 +269,14 @@ test(
         ids,
       );
       const active = resumed;
-      await assert.rejects(
-        restored.mutate("session", {
-          action: "goals.tasks",
-          requestId: "active-edit",
-          expectedGoalId: active.id,
-          expectedEntryRevision: active.revision,
-          taskEdits: [{ text: "blocked" }],
-        }),
-      );
+      const activeEdit = await restored.mutate("session", {
+        action: "goals.tasks",
+        requestId: "active-edit",
+        expectedGoalId: active.id,
+        expectedEntryRevision: active.revision,
+        taskEdits: [{ text: "Added during active work" }],
+      });
+      assert.equal(activeEdit.entries[0].status, "active");
       const terminalState = restored.snapshot();
       terminalState.entries[0].status = "complete";
       terminalState.entries[0].revision++;
