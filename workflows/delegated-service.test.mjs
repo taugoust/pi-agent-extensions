@@ -284,7 +284,7 @@ test("Taskwarrior question history is read-only in status and bridge snapshots",
     { scope: "saved", action: "status", goal_id: id },
     f.ctx,
   );
-  assert.deepEqual(status.goal.story.questionHistory, goal.story.questionHistory);
+  assert.equal(Object.hasOwn(status.goal, "story"), false);
   const snapshot = await f.snapshot();
   assert.deepEqual(
     snapshot.delegatedGoals.entries.find((entry) => entry.id === id).story.questionHistory,
