@@ -677,6 +677,8 @@ user goals.
 
 ## Goal boundaries
 
+For experimental VM setup, daily use and recovery, see [Pi Auto Goals](pi-auto-daily.md).
+
 Both the automatic-response and no-progress limits default to **unlimited**. Nix exposes
 `programs.pi.extensions.workflows.goal.continuationLimits.automaticTurns` and `.noProgressTurns`
 (positive integers or `null` for unlimited). The experimental
