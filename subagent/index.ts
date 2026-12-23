@@ -3486,6 +3486,20 @@ export default function (pi: ExtensionAPI) {
             },
             settle,
             observe: () => request("observe"),
+            prompt: async (message) => {
+              const result = await manager.operation(
+                {
+                  operation: "prompt",
+                  job_id: child.jobId,
+                  child_id: child.childId,
+                  message,
+                  control_mode: "steer",
+                },
+                sessionId,
+              );
+              if (result?.isError)
+                throw new Error(result.content?.[0]?.text ?? "Coordinator prompt was rejected");
+            },
             answer: (reply, requestId) => request("answer", { reply, requestId }),
             updateLimits: (entry, expectedGoalId, expectedPolicyRevision, expectedActivationId) =>
               request("limits", {

@@ -51,7 +51,8 @@ const DESCRIPTION = [
     "remove_task_ids) and complete (paused goals only, with a summary). Use goal_reference for " +
     "current-goal briefs.",
   "Saved goal actions: list, status, create (optional brief, steps and PR refs), start, resume, " +
-    "pause, clear, update (optional brief, task_edits, remove_task_ids) and complete (summary " +
+    "pause, clear, update (optional objective, brief, task_edits, remove_task_ids) and complete " +
+    "(summary " +
     "and task_evidence). Briefs are saved-Goal instructions shown in expanded results only.",
   "Saved creation is always paused. Use a separate start action to begin it.",
   "Saved goal actions other than list and create take a goal_id. Nothing else takes an ID.",
@@ -87,8 +88,9 @@ const Parameters = Type.Object(
         minLength: 1,
         maxLength: MAX_GOAL_OBJECTIVE_LENGTH,
         description:
-          "One plain sentence at a glance. Put saved-Goal instructions in brief, current-Goal " +
-          "instructions in goal_reference, and task details in steps.",
+          "One plain sentence at a glance. Saved create/update and current update accept it. " +
+          "Put saved-Goal instructions in brief, current-Goal instructions in goal_reference, " +
+          "and task details in steps.",
       }),
     ),
     steps: Type.Optional(ProgressParameters.properties.steps),

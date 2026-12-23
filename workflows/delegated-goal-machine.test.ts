@@ -476,7 +476,13 @@ test("pure mutation event rejections are explicit and leave inputs untouched", (
   rejected(
     state,
     mutation(
-      { action: "goals.edit", requestId: "edit", expectedGoalId: entry.id, objective: "x" },
+      {
+        action: "goals.edit",
+        requestId: "edit",
+        expectedGoalId: entry.id,
+        objective: "x",
+        tokenBudget: null,
+      },
       { ...validEntry, status: "active" },
     ),
   );

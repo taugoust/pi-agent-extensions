@@ -287,6 +287,12 @@ export function createWorkflowService(
         if (!executor.reviewRoot) throw new Error("Goal review requires a newer runtime");
         return registerGoalReview(await executor.reviewRoot(entry), entry, title, target, role);
       },
+      steer: (entry, message) => {
+        const executor = childExecutor();
+        if (!executor.steer)
+          throw new Error("Worker does not support live Goal updates. Reload required");
+        return executor.steer(entry, message);
+      },
       updateLimits: (entry) => {
         const executor = childExecutor();
         if (!executor.updateLimits) {
@@ -1649,7 +1655,6 @@ export function createWorkflowService(
       planning: entry.planning,
       prs: entry.prs ?? [],
       checks: entry.checks ?? [],
-      story: entry.story,
     };
   }
   // The saved-goal revisions the model last saw. A mutation is rejected when
@@ -1827,13 +1832,13 @@ export function createWorkflowService(
     entry: SavedEntry | undefined,
     checkedPrs?: { prs: GoalPr[]; checks: GoalCheck[] },
   ) {
-    const managementOnly =
+    const metadataOnly =
       params.action === "update" &&
-      params.management &&
+      (params.management !== undefined || params.objective !== undefined) &&
       params.brief === undefined &&
       !params.task_edits?.length &&
       !params.remove_task_ids?.length;
-    const action = managementOnly
+    const action = metadataOnly
       ? "goals.edit"
       : params.action === "update"
         ? "goals.tasks"
@@ -1858,6 +1863,7 @@ export function createWorkflowService(
               ? {}
               : { removeTaskIds: params.remove_task_ids }),
             ...(params.brief === undefined ? {} : { brief: params.brief }),
+            ...(params.objective === undefined ? {} : { objective: params.objective }),
           }
         : {};
     const completion = params.action === "complete" ? savedGoalCompletion(params, checkedPrs) : {};
@@ -1865,7 +1871,7 @@ export function createWorkflowService(
       action: action as any,
       requestId: params.request_id!,
       ...target,
-      ...(managementOnly ? { objective: entry!.text } : taskChanges),
+      ...(metadataOnly ? { objective: params.objective ?? entry!.text } : taskChanges),
       ...completion,
     };
   }
