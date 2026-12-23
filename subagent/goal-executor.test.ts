@@ -14,6 +14,7 @@ registerHooks({
     if (
       (context.parentURL?.endsWith("/subagent/headless-foreground.ts") ||
         context.parentURL?.endsWith("/shared/subagent-worktrees.ts") ||
+        context.parentURL?.endsWith("/shared/extension-defaults.ts") ||
         context.parentURL?.endsWith("/workflows/worktree/settings.ts")) &&
       specifier === "@earendil-works/pi-coding-agent"
     )

@@ -16,7 +16,7 @@ const { default: subagent } = await import("./index.ts");
 
 test.after(() => rm(root, { recursive: true, force: true }));
 
-function subagentParameters() {
+function subagentTool() {
   const tools = new Map<string, any>();
   subagent({
     on() {},
@@ -33,7 +33,11 @@ function subagentParameters() {
   } as any);
   const tool = tools.get("subagent");
   assert(tool, "subagent tool was not registered");
-  return tool.parameters;
+  return tool;
+}
+
+function subagentParameters() {
+  return subagentTool().parameters;
 }
 
 function descriptions(schema: unknown, found: string[] = []): string[] {
@@ -68,7 +72,7 @@ test("publish uses the supervised adapter and exact Draft identity", async () =>
     },
   };
   try {
-    const tool = subagentParameters();
+    const tool = subagentTool();
     const draftId = "session-12345678-1234-4234-9234-123456789abc";
     await tool.execute(
       "public-publish-regression",
