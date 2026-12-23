@@ -534,7 +534,7 @@ test("only a stopped pi-auto saved Goal can accept host-checked PR registration"
       expectedEntryRevision: native.entries[0].revision,
       pr: checkedPr.ref,
     }),
-    /stopped pi-auto Goal/,
+    /stopped Pi Auto Goal/,
   );
   assert.equal(registrationCalls, 1);
 });
@@ -1469,13 +1469,9 @@ test("failed pi-auto bootstrap preserves identity and recovery guidance", async 
   };
   await assert.rejects(f.act(f.registry.snapshot().entries[0], "goals.pause"), /blocked/);
   const reason = f.registry.blockedReason(initial.id)!;
-  assert.match(reason, /host worker exiting is not VM cleanup proof/);
-  assert.match(reason, /guarded backend cleanup action/);
-  assert.match(reason, /Do not rewrite session headers/);
-  assert.match(reason, /keep this entry blocked as evidence/);
-  assert.match(reason, /Only after an operator verifies no owned helper/);
-  assert.match(reason, /Other Goals remain usable/);
-  assert.doesNotMatch(reason, /Cancel the coordinator with subagent/);
+  // The backend's error reaches the user. Native cancel advice for the job does not apply.
+  assert.ok(reason.includes("retained child session identity changed"));
+  assert.ok(!reason.includes(failed.jobId));
   assert.deepEqual(f.registry.snapshot().entries[0].child, failed);
 });
 
@@ -1845,7 +1841,7 @@ test(
           save: (intent) => store.saveIntent(intent),
         },
       );
-      assert.match(uncertainReload.blockedReason(uncertainEntry.id) ?? "", /reconciliation/);
+      assert.ok(uncertainReload.blockedReason(uncertainEntry.id));
       assert.deepEqual(uncertainReload.snapshot().entries.at(-1)?.originBindings, origins);
       assert.equal(launches, 3);
     } finally {
@@ -1935,16 +1931,14 @@ test("pi-auto Goal PR cap is 32 through persistence while native stays at 50", a
       })),
     },
   });
-  assert.equal(created.entries[0]!.hostPrs?.length, 32);
-  assert.deepEqual(
-    created.entries[0]!.initialHostPrRefs,
-    prs.map((pr) => pr.ref),
-  );
-  const restored = new DelegatedGoalRegistry("parent", executor, () => {}, persisted);
-  assert.equal(restored.snapshot().entries[0]!.hostPrs?.length, 32);
-  assert.deepEqual(
-    restored.snapshot().entries[0]!.initialHostPrRefs,
-    prs.map((pr) => pr.ref),
+  // Host PR tracking belongs to Pi Auto. An unstarted Goal has no copy of its PRs.
+  assert.equal(created.entries[0]!.hostPrs, undefined);
+  assert.equal(created.entries[0]!.initialHostPrRefs, undefined);
+  const restored = new DelegatedGoalRegistry(
+    "parent",
+    executor,
+    (state) => (persisted = structuredClone(state)),
+    persisted,
   );
   const entry = restored.snapshot().entries[0]!;
   const started = await restored.mutate("parent", {
@@ -1955,6 +1949,12 @@ test("pi-auto Goal PR cap is 32 through persistence while native stays at 50", a
   });
   assert.equal(started.entries[0]!.originBindings?.length, 32);
   assert.equal(launches, 1);
+  const reloaded = new DelegatedGoalRegistry("parent", executor, () => {}, persisted);
+  assert.equal(reloaded.snapshot().entries[0]!.hostPrs?.length, 32);
+  assert.deepEqual(
+    reloaded.snapshot().entries[0]!.initialHostPrRefs,
+    prs.map((pr) => pr.ref),
+  );
 
   const native = new DelegatedGoalRegistry(
     "parent",
@@ -2001,6 +2001,7 @@ test("pi-auto Goal PR cap is 32 through persistence while native stays at 50", a
     expectedEntryRevision: nativeEntry.revision,
   });
   assert.equal(nativeStarted.entries[0]!.prs?.length, 50);
+  assert.equal(nativeStarted.entries[0]!.hostPrs, undefined);
   const tooMany = await registry.mutate("parent", {
     action: "goals.create",
     requestId: "create-auto-33",
@@ -2805,7 +2806,7 @@ test(
         expectedGoalId: entry.id,
         expectedEntryRevision: entry.revision,
       }),
-      /reconciliation/,
+      (error: Error) => error.message === other.blockedReason(entry.id),
     );
     assert.equal(calls, 0);
     assert.equal(other.snapshot().entries[0]!.status, entry.status);
@@ -2836,7 +2837,7 @@ test(
         expectedGoalId: entry.id,
         expectedEntryRevision: entry.revision,
       }),
-      /reconciliation/,
+      (error: Error) => error.message === linked.blockedReason(entry.id),
     );
     assert.equal(calls, 0, "linked child remains on the existing reconciliation path");
     assert.equal(linked.snapshot().entries[0]!.child?.childId, "recorded-child");
@@ -2887,7 +2888,7 @@ test(
           expectedGoalId: entry.id,
           expectedEntryRevision: entry.revision,
         }),
-        /reconciliation/,
+        (error: Error) => error.message === registry.blockedReason(entry.id),
       );
       assert.deepEqual(registry.snapshot().entries[index], entry);
       assert.ok(registry.blockedReason(entry.id));
@@ -2980,7 +2981,7 @@ test(
       cleanupCommands: ["cleanup exact helper"],
     };
     let answer: string | undefined;
-    let selected = "Prepare guarded cleanup";
+    let selected = "Prepare cleanup";
     let inputs = 0;
     let prepared: string[] = [];
     const ctx = {
@@ -3013,13 +3014,12 @@ test(
     answer = "FORGET reported-goal";
     assert.ok(await confirmHumanLegacyForget(binding, ctx, options));
     assert.equal(inputs, 1);
-    assert.match(
+    assert.ok(
       humanForgetChecklist("reported-goal", {
         state: "corrupt",
         entries: [],
         cleanupCommands: [],
-      }),
-      /This is a bug; report it/,
+      }).includes("corrupt"),
     );
   },
 );

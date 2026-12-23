@@ -22,6 +22,7 @@ import { registerGoalReview, previewGoalReview } from "./goal-review.ts";
 import { resolveGoalLimits } from "../shared/delegated-goal-policy.ts";
 import { confirmHumanLegacyForget } from "./human-goal-forget.ts";
 import { defaultSavedGoalRepository, validateSavedGoalRepositories } from "./goal/repositories.ts";
+import { piAutoGoalWorkerBin } from "../shared/pi-auto-worker-bin.ts";
 import { TaskwarriorGoalBackend, type GoalManagement } from "./taskwarrior-goal-backend.ts";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
 import { goalSessionBranch } from "../shared/goal-session-state.ts";
@@ -50,7 +51,7 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { addFlow, removeFlow, pruneFlow } from "./worktree/command.js";
-import { lstatSync, realpathSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import {
   currentWorktreePath,
@@ -66,7 +67,6 @@ import { verifyHostPrCompletion } from "./goal/host-publication-gate.ts";
 import {
   checkPr,
   gateResult,
-  MAX_GOAL_PRS,
   openPrRefs,
   parsePrRef,
   prFromCheck,
@@ -263,12 +263,9 @@ function bridgeGoals(snapshot: DelegatedGoals): DelegatedGoals {
               ...(child.model === undefined ? {} : { model: child.model }),
             }
           : null,
-        ...(prs && prs.length <= MAX_GOAL_PRS
-          ? {
-              prs: prs.map(({ head: _head, headSha: _headSha, ...pr }) => pr),
-            }
-          : {}),
-        ...(checks && checks.length <= MAX_GOAL_PRS ? { checks } : {}),
+        // Registry validation already caps both lists below Paseo's limit.
+        ...(prs ? { prs: prs.map(({ head: _head, headSha: _headSha, ...pr }) => pr) } : {}),
+        ...(checks ? { checks } : {}),
       }),
     ),
   };
@@ -315,21 +312,9 @@ export function createWorkflowService(
   }
   /** The entry with its limits resolved against the configured defaults. */
   function piAutoWorkerExecutable(entry?: Readonly<DelegatedGoalEntry>): string {
-    const executable =
-      entry?.child?.backend === "pi-auto"
-        ? entry.child.piAutoWorkerBin
-        : process.env.PI_AUTO_GOAL_WORKER_BIN?.trim();
-    if (!executable || !isAbsolute(executable) || !executable.startsWith("/nix/store/"))
-      throw new Error("Immutable PI_AUTO_GOAL_WORKER_BIN is unavailable");
-    const stat = lstatSync(executable);
-    if (
-      !stat.isFile() ||
-      stat.isSymbolicLink() ||
-      realpathSync.native(executable) !== executable ||
-      !(stat.mode & 0o111)
-    )
-      throw new Error("PI_AUTO_GOAL_WORKER_BIN must be an immutable Nix-store executable");
-    return executable;
+    return piAutoGoalWorkerBin(
+      entry?.child?.backend === "pi-auto" ? (entry.child.piAutoWorkerBin ?? "") : undefined,
+    );
   }
   function withResolvedLimits(entry: Readonly<DelegatedGoalEntry>) {
     const limits = resolveGoalLimits(entry.continuationLimits, runtime.settings.continuationLimits);
@@ -444,11 +429,10 @@ export function createWorkflowService(
         // consult the mutable experimental selector here: toggling it cannot erase a gate.
         const verification = await executor.verifyCompletion?.(entry);
         if (entry.child?.backend !== "pi-auto") return;
-        if (!verification)
-          throw new Error("Pi Auto Draft Apply and cleanup receipt verification is unavailable");
+        if (!verification) throw new Error("Pi cannot check the Draft's Apply and cleanup receipt");
         const hostPrs = entry.hostPrs ?? [];
         if (verification.requiresPrs && !hostPrs.length)
-          throw new Error("Main host has not registered any published PRs for this pi-auto Goal");
+          throw new Error("Main host has not registered any published PRs for this Pi Auto Goal");
         const fresh = await verifyHostPrCompletion(
           verification.requiredPrs ?? [],
           hostPrs,
@@ -481,7 +465,7 @@ export function createWorkflowService(
       },
       registerPr: async (entry, ref) => {
         if (entry.child?.backend !== "pi-auto")
-          throw new Error("Only pi-auto saved Goals accept host PR registration");
+          throw new Error("Only Pi Auto saved Goals accept host PR registration");
         const parsed = parsePrRef(ref);
         const check = await checkPr(parsed.ref, true, lifetime.signal);
         const headSha = check.head ?? check.headSha ?? check.head_sha;
@@ -1429,7 +1413,7 @@ export function createWorkflowService(
             throw new Error("This owner cwd is a repository container; explicitly select repos");
           repos = [root];
         }
-        if (!repos) throw new Error("Retained pi-auto Goal is missing its pinned repository scope");
+        if (!repos) throw new Error("This Pi Auto Goal has no recorded repositories");
         goalRequest = { ...r, repos };
       }
     }
@@ -2007,9 +1991,7 @@ export function createWorkflowService(
       planning: entry.planning,
       prs: entry.child?.backend === "pi-auto" ? (entry.hostPrs ?? []) : (entry.prs ?? []),
       checks: entry.child?.backend === "pi-auto" ? (entry.hostChecks ?? []) : (entry.checks ?? []),
-      host_prs: entry.hostPrs ?? [],
-      host_checks: entry.hostChecks ?? [],
-      host_pr_failures: entry.hostPrFailures ?? [],
+      ...(entry.hostPrFailures?.length ? { host_pr_failures: entry.hostPrFailures } : {}),
     };
   }
   // The saved-goal revisions the model last saw. A mutation is rejected when
@@ -2097,8 +2079,8 @@ export function createWorkflowService(
         prepareCleanup(commands) {
           fence.check();
           caller.ui.setEditorText(
-            "Run these exact guarded cleanup commands through normal permissions. " +
-              "Stop if ownership cannot be proved; do not guess sessions or rewrite records.\n" +
+            "Run these cleanup commands with normal permissions. " +
+              "Stop if a command cannot confirm that it owns the resource.\n" +
               commands.join("\n"),
           );
           caller.ui.notify("Cleanup is ready to submit. No Goal records were changed.", "info");
@@ -2197,7 +2179,13 @@ export function createWorkflowService(
       if (seen !== undefined) seenSavedRevisions.set(entry.id, entry.revision);
     }
     let scopedRepos = params.repos ?? entry?.repos;
-    if (scopedRepos !== undefined)
+    // Pause, Clear, Complete and PR registration must still work after a repository moved.
+    const checksRepos =
+      create ||
+      params.action === "start" ||
+      params.action === "resume" ||
+      (params.action === "update" && params.repos !== undefined);
+    if (scopedRepos !== undefined && checksRepos)
       scopedRepos = await validateSavedGoalRepositories(scopedRepos, signal);
     const piAutoForRequest = entry?.child
       ? entry.child.backend === "pi-auto"
@@ -2216,7 +2204,7 @@ export function createWorkflowService(
       scopedRepos === undefined
     ) {
       if (params.action === "resume")
-        throw new Error("Retained pi-auto Goal is missing its pinned repository scope");
+        throw new Error("This Pi Auto Goal has no recorded repositories");
       const root = await defaultSavedGoalRepository(ctx.cwd, signal);
       if (!root)
         throw new Error("This owner cwd is a repository container; explicitly select repos");

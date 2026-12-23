@@ -305,9 +305,6 @@ export function createEntry(
     child: null,
     ...limits,
     ...(r.repos === undefined ? {} : { repos: copy(r.repos) }),
-    hostPrs: copy(initialPrs.prs),
-    hostChecks: copy(initialPrs.checks),
-    initialHostPrRefs: initialPrs.prs.map((pr) => parsePrRef(pr.ref).ref),
     tokenBudget: record.tokenBudget ?? null,
     tokensUsed: record.tokensUsed,
     automaticTurns: record.automaticModelTurns,
@@ -529,7 +526,7 @@ function validateEntry(e: DelegatedGoalEntry, ids: Set<string>, childTasks: Set<
     e.child?.backend === "pi-auto" &&
     JSON.stringify(e.repos ?? []) !== JSON.stringify(e.child.repos ?? [])
   )
-    throw new Error("Saved Goal repository scope differs from its pinned pi-auto attempt");
+    throw new Error("Saved Goal repository scope differs from its pinned Pi Auto attempt");
   if (e.child?.backend === "native" && e.originBindings)
     throw new Error("Native Goal cannot contain Pi Auto repository origins");
   if (e.repos !== undefined && !validatePersistedRepositoryRoots(e.repos))

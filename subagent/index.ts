@@ -11,7 +11,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { completionWasDelivered, TuiNativeManager } from "./tui-native.ts";
+import {
+  completionWasDelivered,
+  NATIVE_GOAL_SUPERVISED_ERROR,
+  TuiNativeManager,
+} from "./tui-native.ts";
 import { nativeTuiStateRoot } from "./state-root.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { OCCUPIED_OWNER_ERROR } from "./headless-owner-machine.ts";
@@ -50,8 +54,6 @@ import {
   readSessionRoutingProfile,
   registerSessionRouting,
   sessionRoutingEnvironment,
-  SESSION_ROUTING_FILE_ENV,
-  SESSION_ROUTING_OWNER_ENV,
 } from "../shared/session-routing.ts";
 import { applyAutomaticWorktreePolicy } from "../shared/worker-worktree-context.ts";
 import { ownedWorktrees, verifyOwnedIntegrationWorktree } from "../shared/subagent-worktrees.ts";
@@ -152,21 +154,8 @@ import {
 } from "../shared/harness-readonly.ts";
 import { installQuietState, notifyParent } from "../shared/quiet-state.ts";
 import { recordLegacyQuestion, recordLegacyAnswer } from "../shared/goal-question-journal.ts";
-function configuredPiAutoGoalWorkerBin(): string {
-  const executable = process.env.PI_AUTO_GOAL_WORKER_BIN?.trim();
-  if (!executable || !path.isAbsolute(executable) || !executable.startsWith("/nix/store/"))
-    throw new Error("Immutable PI_AUTO_GOAL_WORKER_BIN is unavailable");
-  const stat = fs.lstatSync(executable);
-  if (
-    !stat.isFile() ||
-    stat.isSymbolicLink() ||
-    fs.realpathSync.native(executable) !== executable ||
-    !(stat.mode & 0o111)
-  )
-    throw new Error("PI_AUTO_GOAL_WORKER_BIN must be an immutable Nix-store executable");
-  return executable;
-}
-
+import { piAutoGoalWorkerBin } from "../shared/pi-auto-worker-bin.ts";
+import { preflightPiAutoHostAccountRoute } from "./pi-auto-account-routing.ts";
 const INTERNAL_TASK_RESUME = Symbol("subagent-task-resume");
 const INTERNAL_RESUME_MESSAGE = Symbol("subagent-resume-message");
 const INTERNAL_RESUME_COMPACT = Symbol("subagent-resume-compact");
@@ -194,19 +183,6 @@ const MODEL_DESCRIPTION = [
 
 function childRoutingEnvironment(ctx: any, model: string | undefined): Record<string, string> {
   return subagentRoutingEnvironment(ctx, model, getAgentDir());
-}
-async function preflightPiAutoAccountRoute(env: Record<string, string | undefined>): Promise<void> {
-  if (!env[SESSION_ROUTING_FILE_ENV] && !env[SESSION_ROUTING_OWNER_ENV]) return;
-  const [{ preflightPiAutoAccountRoute }, { AccountStore }, { FileAccountStorageBackend }] =
-    await Promise.all([
-      import("./pi-auto-account-routing.ts"),
-      import("../openai-accounts/account-store.ts"),
-      import("../openai-accounts/storage.ts"),
-    ]);
-  const store = new AccountStore(
-    new FileAccountStorageBackend(path.join(getAgentDir(), "pi-accounts.json")),
-  );
-  await preflightPiAutoAccountRoute(env, store);
 }
 const CONFIG_FILES = [
   "settings.json",
@@ -2750,7 +2726,7 @@ function subagentParams() {
         pattern: "^(review|apply|discard|publish|inspect|reconcile)$",
         description:
           "AgentSH Draft disposition with mode=draft, or recover_initial action " +
-          "inspect/reconcile with exact worker identity. Publish requests owner approval.",
+          "inspect/reconcile for the given worker. Publish asks the owner for approval.",
       }),
     ),
     draft_id: Type.Optional(
@@ -3601,7 +3577,7 @@ export default function (pi: ExtensionAPI) {
             const disposition = nativeDisposition();
             const authority = currentSubagentPermissionAuthority();
             if (disposition === "full" && backend !== "pi-auto")
-              throw new Error("Native Goals cannot run under supervised pi. Use pi-auto.");
+              throw new Error(NATIVE_GOAL_SUPERVISED_ERROR);
             if (
               (!["native", "guard-only"].includes(disposition) &&
                 !isAuthenticatedPiAutoController(backend)) ||
@@ -3757,7 +3733,7 @@ export default function (pi: ExtensionAPI) {
                 entry?.child?.backend ??
                 (workflows?.piAutoCoordinatorEnabled?.() === true ? "pi-auto" : "native");
               if (disposition === "full" && selectedBackend !== "pi-auto")
-                throw new Error("Native Goals cannot run under supervised pi. Use pi-auto.");
+                throw new Error(NATIVE_GOAL_SUPERVISED_ERROR);
               if (
                 (!["native", "guard-only"].includes(disposition) &&
                   !isAuthenticatedPiAutoController(selectedBackend)) ||
@@ -3794,9 +3770,7 @@ export default function (pi: ExtensionAPI) {
           },
           async verifyCleanup(entry) {
             if (!entry.child || entry.child.backend !== "pi-auto")
-              throw new Error(
-                "Pi Auto cleanup verification requires its exact retained child binding",
-              );
+              throw new Error("Only a started Pi Auto Goal has cleanup to check");
             if (
               generation !== sessionGeneration ||
               lifecycleClosing ||
@@ -3809,7 +3783,7 @@ export default function (pi: ExtensionAPI) {
           },
           async requiredPrs(entry) {
             if (!entry.child || entry.child.backend !== "pi-auto")
-              throw new Error("PR coverage requires its exact retained pi-auto Goal binding");
+              throw new Error("Only a started Pi Auto Goal has required PRs");
             if (
               generation !== sessionGeneration ||
               lifecycleClosing ||
@@ -3845,7 +3819,7 @@ export default function (pi: ExtensionAPI) {
           },
           async verifyCompletion(entry) {
             if (!entry.child || entry.child.backend !== "pi-auto")
-              throw new Error("Pi Auto completion requires its exact retained child binding");
+              throw new Error("Only a started Pi Auto Goal can be checked for completion");
             if (
               generation !== sessionGeneration ||
               lifecycleClosing ||
@@ -3858,7 +3832,7 @@ export default function (pi: ExtensionAPI) {
           },
           async verifyPublishedPr(entry, pr: GoalPr) {
             if (!entry.child || entry.child.backend !== "pi-auto")
-              throw new Error("Published PR does not match a pi-auto Goal attempt");
+              throw new Error("Published PR does not match a Pi Auto Goal attempt");
             if (
               generation !== sessionGeneration ||
               lifecycleClosing ||
@@ -4094,7 +4068,10 @@ export default function (pi: ExtensionAPI) {
             );
             if (!manager || !prepared || prepared.backend !== "pi-auto")
               throw new Error("Pi Auto Goal repository preflight unavailable");
-            await preflightPiAutoAccountRoute(childRoutingEnvironment(ctx, prepared.model));
+            await preflightPiAutoHostAccountRoute(
+              childRoutingEnvironment(ctx, prepared.model),
+              getAgentDir(),
+            );
             return await manager.preparePiAutoGoalOrigins(entry.repos ?? [], entry.originBindings);
           },
           async preparePiAutoResume(entry) {
@@ -4109,7 +4086,10 @@ export default function (pi: ExtensionAPI) {
               throw new Error("Original Pi Auto Goal repository origins are unavailable");
             const manager = nativeTui(ctx);
             if (!manager) throw new Error("Pi Auto Goal continuation preflight unavailable");
-            await preflightPiAutoAccountRoute(childRoutingEnvironment(ctx, entry.child.model));
+            await preflightPiAutoHostAccountRoute(
+              childRoutingEnvironment(ctx, entry.child.model),
+              getAgentDir(),
+            );
             const preparation = await manager.preparePiAutoGoalResume(
               sessionId,
               entry.child,
@@ -4142,9 +4122,9 @@ export default function (pi: ExtensionAPI) {
                 : previous
                   ? (previous.piAutoWorkerBin ??
                     (() => {
-                      throw new Error("Retained pi-auto worker executable binding is missing");
+                      throw new Error("This Pi Auto Goal has no recorded worker executable");
                     })())
-                  : configuredPiAutoGoalWorkerBin();
+                  : piAutoGoalWorkerBin();
             if (
               generation !== sessionGeneration ||
               lifecycleClosing ||
@@ -4154,9 +4134,7 @@ export default function (pi: ExtensionAPI) {
             const disposition = nativeDisposition();
             const authority = currentSubagentPermissionAuthority();
             if (disposition === "full" && backend !== "pi-auto")
-              throw new DelegatedGoalNoEffectError(
-                "Native Goals cannot run under supervised pi. Use pi-auto.",
-              );
+              throw new DelegatedGoalNoEffectError(NATIVE_GOAL_SUPERVISED_ERROR);
             if (
               (!["native", "guard-only"].includes(disposition) &&
                 !isAuthenticatedPiAutoController(backend)) ||

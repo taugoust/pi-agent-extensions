@@ -462,8 +462,8 @@ export class DelegatedGoalRegistry {
       );
     const { action, entryId: affectedGoalId } = intent;
     const lines = [
-      "The previous coordinator action needs recovery (reconciliation).",
-      "Pi could not verify whether it finished, so this Goal is blocked to prevent duplicate work.",
+      "Pi could not tell whether the last coordinator action finished.",
+      "This Goal is blocked so the work does not run twice.",
     ];
     // Say why the coordinator's stop isn't proven, and how to get there.
     const reason = this.machine.observations[affectedGoalId]?.reason;
@@ -471,22 +471,19 @@ export class DelegatedGoalRegistry {
     const entry = this.state.entries.find((candidate) => candidate.id === affectedGoalId);
     if (action === "goals.start" && !entry?.child) {
       lines.push(
-        "No recoverable owned Draft is linked to this Goal.",
-        "Normal Clear removes it only after the exact cleanup check succeeds.",
-        "Other Goals remain usable while this recovery entry stays blocked.",
+        "No Draft is linked to this Goal.",
+        "Clear removes it once its cleanup check passes.",
+        "Other Goals still work.",
       );
     }
     if (entry?.child?.backend === "pi-auto" && reason) {
       lines.push(
-        "A pi-auto bootstrap can own resources before its session becomes ready; " +
-          "the host worker exiting is not VM cleanup proof.",
-        "Use the exact guarded backend cleanup action, then retry normal Pause. " +
-          "Do not rewrite session headers, ownership or recovery records.",
-        "If older code left an unrecoverable session identity, " +
-          "keep this entry blocked as evidence. " +
-          "Only after an operator verifies no owned helper, relay, volume, VM " +
-          "or worktree remains is it safe to create a fresh Goal from the objective.",
-        "Other Goals remain usable while this recovery entry stays blocked.",
+        "A Pi Auto Goal can keep VM resources after its host worker exits.",
+        "Repair or discard the Goal's Draft, then Pause it again.",
+        "If cleanup cannot find the session, leave this Goal blocked and report it.",
+        "Create a new Goal from the objective only after an operator checked that no VM, " +
+          "volume or worktree from it is left.",
+        "Other Goals still work.",
       );
     }
     if (action === "goals.pause" && entry?.child && entry.child.backend !== "pi-auto") {
@@ -1314,6 +1311,13 @@ export class DelegatedGoalRegistry {
         entry.originBindings = copy(preparation.originBindings!);
         this.persistPreparedOrigins(entry);
       }
+      // Pi Auto tracks host-verified PRs separately. It starts with the PRs the Goal was
+      // created with, and completion still checks those.
+      if (entry.hostPrs === undefined) {
+        entry.hostPrs = copy(entry.prs ?? []);
+        entry.hostChecks = copy(entry.checks ?? []);
+        entry.initialHostPrRefs = (entry.prs ?? []).map((pr) => parsePrRef(pr.ref).ref);
+      }
     } else {
       if (entry.originBindings)
         throw new Error("Pinned Pi Auto Goal cannot switch to native execution");
@@ -1438,7 +1442,7 @@ export class DelegatedGoalRegistry {
       const intent = copy(pending!);
       const child = entry.child;
       if (!child || child.backend !== "pi-auto")
-        throw new Error("Clear-only verification requires the exact failed pi-auto Start attempt");
+        throw new Error("Only a failed Pi Auto Start can be cleared this way");
       const proofContext = {
         entry: copy(entry),
         child: copy(child),
@@ -1528,12 +1532,12 @@ export class DelegatedGoalRegistry {
 
   private async registerHostPr(entry: DelegatedGoalEntry, r: DelegatedGoalRequest): Promise<void> {
     if (!["paused", "budget_limited"].includes(entry.status) || entry.child?.backend !== "pi-auto")
-      throw new Error("Host PR controls require a stopped pi-auto Goal");
-    if (!this.executor.verifyStopped) throw new Error("Exact Goal stop proof is unavailable");
+      throw new Error("Host PR controls require a stopped Pi Auto Goal");
+    if (!this.executor.verifyStopped) throw new Error("Pi cannot check whether this Goal stopped");
     if (typeof r.pr !== "string" || !r.pr.trim() || r.pr.length > 512)
-      throw new Error("Saved pi-auto PR action requires a valid reference");
+      throw new Error("Saved Pi Auto PR action requires a valid reference");
     if (r.remove !== undefined && typeof r.remove !== "boolean")
-      throw new Error("Saved pi-auto PR remove flag must be boolean");
+      throw new Error("Saved Pi Auto PR remove flag must be boolean");
     await this.executor.verifyStopped(copy(entry));
     const ref = parsePrRef(r.pr).ref;
     const prs = entry.hostPrs ?? [];

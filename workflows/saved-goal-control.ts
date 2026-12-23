@@ -218,7 +218,7 @@ export function savedGoalBudgetUpdate(
   entry?: Readonly<DelegatedGoalEntry>,
 ) {
   if (params.action !== "update" || params.token_budget === undefined) return undefined;
-  if (!entry) throw new Error("Saved Goal budget update requires its exact retained entry");
+  if (!entry) throw new Error("Saved Goal not found for this budget update");
   return {
     action: "goals.limits" as const,
     expectedPolicyRevision: entry.policyRevision ?? entry.revision,

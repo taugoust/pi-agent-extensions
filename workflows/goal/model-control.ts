@@ -53,7 +53,7 @@ const DESCRIPTION = [
     "current-goal briefs.",
   "Saved goal actions: list, status, create (optional brief, steps, PR refs and repos), start, " +
     "resume, pause, clear, update (optional objective, brief, task_edits, remove_task_ids and " +
-    "repos, or token_budget alone), pr (host-register/remove a pi-auto PR) and complete " +
+    "repos, or token_budget alone), pr (host-register/remove a Pi Auto PR) and complete " +
     "(summary and task_evidence). Briefs are saved-Goal instructions shown in expanded results " +
     "only. Repos default only to the repository containing the owner Pi cwd. " +
     "Container workspaces require an explicit list.",
@@ -109,21 +109,28 @@ const Parameters = Type.Object(
       Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), {
         minItems: 1,
         maxItems: 32,
-        description: "Explicit canonical Git roots; no sibling repositories are discovered.",
+        description:
+          "Git roots the Goal's coordinator works in. Saved create/update only. " +
+          "management.repos only labels the Taskwarrior task.",
       }),
     ),
     steps: Type.Optional(ProgressParameters.properties.steps),
     prs: Type.Optional(
       Type.Array(Type.String({ minLength: 1, maxLength: 512 }), {
         maxItems: MAX_GOAL_PRS,
-        description: "PR references to verify and record (pi-auto execution caps at 32).",
+        description: "PR references to verify and record (Pi Auto execution caps at 32).",
       }),
     ),
     management: Type.Optional(
       Type.Object(
         {
           repos: Type.Optional(
-            Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), { maxItems: 50 }),
+            Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), {
+              maxItems: 50,
+              description:
+                "Repositories recorded on the Taskwarrior task. The first becomes its project. " +
+                "They do not change where the coordinator works. Use the top-level repos for that.",
+            }),
           ),
           priority: Type.Optional(
             Type.Union([Type.Literal("H"), Type.Literal("M"), Type.Literal("L"), Type.Null()]),
@@ -149,7 +156,7 @@ const Parameters = Type.Object(
       Type.String({
         minLength: 1,
         maxLength: 512,
-        description: "Published PR reference, saved pi-auto Goals only.",
+        description: "Published PR reference, saved Pi Auto Goals only.",
       }),
     ),
     remove: Type.Optional(
@@ -250,7 +257,8 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       params.management !== undefined;
     if (savedOnly)
       throw new Error(
-        "list/start, goal_id, offset, task_evidence, task_edits, prs and brief require scope:saved",
+        "list, start, pr and the goal_id, offset, task_evidence, task_edits, prs, repos, pr, " +
+          "remove, brief and management fields require scope:saved",
       );
     if (params.action === "create")
       throw new Error(

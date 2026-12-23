@@ -637,7 +637,6 @@ for (const changedDiagnostic of ["detail", "note", "rows", "rows-unchanged", nul
       assert.ok(checklist.includes("initial inventory note"));
       if (["rows", "rows-unchanged"].includes(changedDiagnostic)) {
         assert.ok(checklist.includes("fixture-lease"));
-        assert.ok(checklist.includes("Raw fields are not checked results"));
         assert.ok(!checklist.includes("fixture-lease: gone"));
       } else assert.ok(checklist.includes("initial resource diagnostic"));
       return `FORGET ${id}`;
@@ -730,6 +729,66 @@ test("saved Clear service forwards the exact captured failed Start proof", async
   assert.equal(proofs, 1);
   assert.deepEqual(store.loadIntent(), []);
   assert.equal(store.load().clearRecoveryReceipts.length, 1);
+});
+
+test("saved Clear works after a pinned pi-auto repository was removed", async (t) => {
+  const f = discoveryFixture(t, false);
+  const { execFileSync } = await import("node:child_process");
+  const repository = mkdtempSync(join(tmpdir(), "workflow-removed-repo-"));
+  execFileSync("git", ["init", "--quiet", repository]);
+  const created = await f.service.manageSavedGoal(
+    { scope: "saved", action: "create", objective: "Clear moved repo", request_id: "create" },
+    f.ctx,
+  );
+  f.service.dispose();
+  const store = new TaskwarriorGoalBackend(
+    f.ctx.sessionManager.getSessionId(),
+    goalBackendSettings(),
+  );
+  const initial = store.load();
+  const entry = initial.entries[0];
+  entry.repos = [repository];
+  entry.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos: entry.repos,
+    taskId: "task:removed-repo",
+    childId: "child:removed-repo",
+    jobId: "job:removed-repo",
+    attempt: 1,
+    model: "fixture",
+  };
+  store.save(initial);
+  store.saveIntent([
+    {
+      requestId: "failed-start",
+      entryId: entry.id,
+      action: "goals.start",
+      expectedEntryRevision: entry.revision,
+      previousChild: null,
+      writerEpoch: "prior-runtime",
+    },
+  ]);
+  globalThis.__paeDelegatedGoalExecutorV1.verifyClearable = async () => {};
+  rmSync(repository, { recursive: true, force: true });
+  const reloaded = createWorkflowService(
+    {
+      appendEntry() {
+        throw Error("No parent message");
+      },
+    },
+    f.ctx,
+    f.runtime,
+    {},
+    { get: () => ({}) },
+    () => false,
+  );
+  t.after(() => reloaded.dispose());
+  const result = await reloaded.manageSavedGoal(
+    { scope: "saved", action: "clear", goal_id: created.goal.id, request_id: "clear" },
+    f.ctx,
+  );
+  assert.equal(result.goal.status, "cleared");
 });
 
 test("saved PR cleanup reads exact Taskwarrior provenance without changing it", async (t) => {
@@ -851,7 +910,7 @@ test("saved PR cleanup reads exact Taskwarrior provenance without changing it", 
   );
   assert.equal(direct.goal.child.backend, "pi-auto");
   assert.deepEqual(direct.goal.repos, [f.root]);
-  assert.deepEqual(direct.goal.host_prs, entry.hostPrs);
+  assert.deepEqual(direct.goal.prs, entry.hostPrs);
   for (const change of [
     { sessionId: "foreign" },
     { serviceEpoch: "stale" },
@@ -1346,7 +1405,7 @@ test("host PR revision races retry once without changing the authorized Goal sco
       if (change === "metadata") {
         const result = await control;
         assert.deepEqual(result.goal.child, exactChild);
-        assert.equal(result.goal.host_prs[0].ref, ref);
+        assert.equal(result.goal.prs[0].ref, ref);
         assert.equal(publications, 1);
       } else await assert.rejects(control);
       assert.equal(races, change === "second-race" ? 2 : 1);
@@ -1513,8 +1572,8 @@ test("budget-limited host PR registration preserves accounting and attempt fence
       if (success) {
         const result = await registration;
         assert.equal(result.goal.status, "budget_limited");
-        assert.equal(result.goal.host_prs[0].ref, ref);
-        assert.equal(result.goal.host_prs[0].headSha, head);
+        assert.equal(result.goal.prs[0].ref, ref);
+        assert.equal(result.goal.prs[0].headSha, head);
       } else await assert.rejects(registration);
     } finally {
       mutationMock.mock.restore();

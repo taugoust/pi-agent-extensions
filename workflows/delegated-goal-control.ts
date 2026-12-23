@@ -267,11 +267,9 @@ export function control(event: ControlEvent): ControlResult {
           !intent.writerEpoch ||
           entry.child?.backend !== "pi-auto"
         )
-          throw new Error(
-            "Clear-only verification requires the exact failed pi-auto Start attempt",
-          );
+          throw new Error("Only a failed Pi Auto Start can be cleared this way");
         if (!event.canVerifyClearable)
-          throw new Error("Exact pi-auto Start clear verification is unavailable");
+          throw new Error("Pi cannot check this failed Pi Auto Start for Clear");
         return { entry, clearOnly: true };
       }
       if (entry.child && !event.canVerify)
