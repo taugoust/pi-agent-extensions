@@ -707,6 +707,8 @@ export function registerGoalLifecycle(
 
   pi.on("agent_start", (_event, _ctx) => {
     if (!sessionActive) return;
+    // A self-abort belongs to one run. Never let it excuse a later user abort.
+    runtime.consumeSelfAbortedTurn();
     if (runtime.goalAgentStartGuard()) {
       if (runtime.consumeQueuedNonGoalFollowUpForAgentStart()) {
         runtime.goalAgentStartGuard(true);
@@ -732,6 +734,7 @@ export function registerGoalLifecycle(
 
   pi.on("agent_end", (event, ctx) => {
     if (!sessionActive) return;
+    const selfAbortedTurn = runtime.consumeSelfAbortedTurn();
     // Error/abort paths may end without another turn_end; tools have settled here.
     runtime.enforceGoalLimitsAtBoundary(ctx);
     const run = runtime.finishAgentRun();
@@ -762,7 +765,6 @@ export function registerGoalLifecycle(
     runtime.recordGoalUsage(runtime.activeGoal, ctx);
 
     const workerSessionId = sessionIdFor(ctx);
-    const selfAbortedTurn = runtime.consumeSelfAbortedTurn();
     const stopDecision = lifecycleStep(undefined, {
       type: "restore",
       event: {
