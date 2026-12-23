@@ -11,13 +11,9 @@ import { DelegatedGoalRegistry, type DelegatedGoalEntry } from "../workflows/del
 import { createGoalQuestions } from "../workflows/goal-questions.ts";
 registerHooks({
   resolve(specifier, context, next) {
-    if (
-      (context.parentURL?.endsWith("/subagent/headless-foreground.ts") ||
-        context.parentURL?.endsWith("/shared/subagent-worktrees.ts") ||
-        context.parentURL?.endsWith("/shared/extension-defaults.ts") ||
-        context.parentURL?.endsWith("/workflows/worktree/settings.ts")) &&
-      specifier === "@earendil-works/pi-coding-agent"
-    )
+    // Native manager imports SDK helpers transitively. No live SDK operation is
+    // allowed here. Any other named SDK import fails instead of gaining a stub.
+    if (specifier === "@earendil-works/pi-coding-agent")
       return {
         url: `data:text/javascript,${encodeURIComponent(
           "export const getAgentDir=()=>{throw Error('Live agent directory is forbidden')};",

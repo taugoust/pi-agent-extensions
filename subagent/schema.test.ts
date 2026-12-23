@@ -81,7 +81,15 @@ test("publish uses the supervised adapter and exact Draft identity", async () =>
       undefined,
       { sessionManager: { getSessionId: () => "public-publish-session" }, cwd: process.cwd() },
     );
-    assert.deepEqual(calls, [{ mode: "draft", action: "publish", draft_id: draftId }]);
+    assert.deepEqual(calls, [
+      {
+        mode: "draft",
+        action: "publish",
+        draft_id: draftId,
+        cleanupWorktreesOnReap: false,
+        automaticWorktrees: false,
+      },
+    ]);
   } finally {
     delete (globalThis as any).__AGENTSH_PI__;
   }
