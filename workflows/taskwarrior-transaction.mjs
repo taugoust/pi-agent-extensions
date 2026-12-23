@@ -1,6 +1,7 @@
 // Executed under flock by TaskwarriorGoalBackend. No taskrc or personal TASKDATA is inherited.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { validHumanForgetReceipt } from "./goal-recovery-receipts.ts";
 import { processOwnerIsLive } from "../shared/process-owner.ts";
 import { appendQuestionHistory } from "../shared/goal-question-history.ts";
 
@@ -22,6 +23,7 @@ const udas = {
   pirunid: "string",
   pirunowner: "string",
   piauthorized: "string",
+  pirecovery: "string",
 };
 function task(args, stdin) {
   return execFileSync(
@@ -175,8 +177,38 @@ function editManagement(item, change, items) {
   if (change.linkedIssue !== undefined) item.piissue = change.linkedIssue ?? "";
   item.piauthorized = "";
 }
+function recovery(item) {
+  const value = parse(item.pirecovery, { clear: [], forget: [] });
+  if (
+    !Array.isArray(value.clear) ||
+    !Array.isArray(value.forget) ||
+    value.clear.some((receipt) => receipt?.entryId !== item.uuid) ||
+    value.forget.some(
+      (receipt) =>
+        receipt?.entryId !== item.uuid ||
+        !validHumanForgetReceipt(receipt, input.session, item.piregistry),
+    )
+  )
+    throw new Error("Goal recovery receipt is invalid");
+  if (value.forget.length && (item.pistatus !== "cleared" || item.status !== "deleted"))
+    throw new Error("Forgotten Goal is not cleared in Taskwarrior");
+  return value;
+}
+function catalog(items) {
+  const receipts = items.map(recovery);
+  const clearRecoveryReceipts = receipts.flatMap((value) => value.clear);
+  const humanForgetReceipts = receipts.flatMap((value) => value.forget);
+  return {
+    version: 1,
+    revision: revision(items),
+    entries: items.filter((_, index) => !receipts[index].forget.length).map(entry),
+    ...(clearRecoveryReceipts.length ? { clearRecoveryReceipts } : {}),
+    ...(humanForgetReceipts.length ? { humanForgetReceipts } : {}),
+  };
+}
 function run() {
   const items = tasks();
+  const visible = items.filter((item) => !recovery(item).forget.length);
   switch (input.action) {
     case "question-history":
     case "question-event": {
@@ -208,7 +240,43 @@ function run() {
       return;
     }
     case "load":
-      return { version: 1, revision: revision(items), entries: items.map(entry) };
+      return catalog(items);
+    case "inspection":
+      return {
+        state: catalog(items),
+        intents: items.flatMap((item) => parse(item.piintent, [])),
+        pending: visible
+          .filter((item) => item.piauthorized || (item.pirunid && item.pistatus !== "active"))
+          .map((item) => item.uuid),
+      };
+    case "denial-budget": {
+      const saved = entry(owned(visible, input.id)).denialBudget;
+      return saved ?? { total: 0, consecutive: 0, stopped: false };
+    }
+    case "denial-budget-update": {
+      const item = owned(visible, input.id);
+      const budget = input.budget;
+      if (
+        !budget ||
+        !Number.isSafeInteger(budget.total) ||
+        budget.total < 0 ||
+        !Number.isSafeInteger(budget.consecutive) ||
+        budget.consecutive < 0 ||
+        typeof budget.stopped !== "boolean"
+      )
+        throw new Error("Invalid Goal denial budget");
+      const current = entry(item).denialBudget ?? { total: 0, consecutive: 0, stopped: false };
+      item.pientry = JSON.stringify({
+        ...parse(item.pientry, {}),
+        denialBudget: {
+          total: Math.max(current.total, budget.total),
+          consecutive: current.stopped ? current.consecutive : budget.consecutive,
+          stopped: current.stopped || budget.stopped,
+        },
+      });
+      write([item]);
+      return;
+    }
     case "save": {
       if (revision(items) !== input.expectedRevision) throw new Error("Goal catalog changed");
       const existing = items.flatMap((item) => parse(item.piintent, []));
@@ -217,16 +285,54 @@ function run() {
         JSON.stringify(orderedIntents(input.expectedIntents))
       )
         throw new Error("Goal launch journal changed");
-      const next = input.state.entries.map((value, index) =>
-        serialize(
-          value,
-          items.find((item) => item.uuid === value.id),
+      const next = input.state.entries.map((value, index) => {
+        const previous = items.find((item) => item.uuid === value.id);
+        const priorBudget = previous ? entry(previous).denialBudget : undefined;
+        // Ordinary Goal snapshots do not own audit accounting.
+        const denialBudget = priorBudget ?? value.denialBudget;
+        return serialize(
+          { ...value, ...(denialBudget ? { denialBudget } : {}) },
+          previous,
           input.state.revision,
           index,
-        ),
-      );
+        );
+      });
+      // Forget uses the existing cleared/deleted Taskwarrior status. Its exact durable
+      // receipt makes only that removed Goal absent from the registry projection.
+      for (const previous of items) {
+        if (next.some((item) => item.uuid === previous.uuid)) continue;
+        const receipt = input.state.humanForgetReceipts?.find(
+          (value) => value.entryId === previous.uuid,
+        );
+        if (
+          !receipt ||
+          !validHumanForgetReceipt(receipt, input.session, input.state.revision) ||
+          receipt.expectedRevision !== entry(previous).revision
+        )
+          throw new Error("Only a confirmed human Forget can remove a Goal");
+        next.push(
+          serialize(
+            { ...entry(previous), status: "cleared" },
+            previous,
+            input.state.revision,
+            next.length,
+          ),
+        );
+      }
+      for (const item of next) {
+        item.pirecovery = JSON.stringify({
+          clear: (input.state.clearRecoveryReceipts ?? []).filter((r) => r.entryId === item.uuid),
+          forget: (input.state.humanForgetReceipts ?? []).filter((r) => r.entryId === item.uuid),
+        });
+        recovery(item);
+      }
+      for (const receipt of [
+        ...(input.state.clearRecoveryReceipts ?? []),
+        ...(input.state.humanForgetReceipts ?? []),
+      ])
+        owned(next, receipt.entryId);
       if (input.management) {
-        const item = owned(next, input.management.id ?? next.at(-1).uuid);
+        const item = owned(next, input.management.id ?? input.state.entries.at(-1).id);
         editManagement(item, input.management.change, next);
       }
       write(next);
@@ -273,7 +379,7 @@ function run() {
     }
     case "details":
       return Object.fromEntries(
-        items.map((item) => [
+        visible.map((item) => [
           item.uuid,
           {
             management: management(item),
@@ -285,15 +391,15 @@ function run() {
         ]),
       );
     case "management":
-      return management(owned(items, input.id));
+      return management(owned(visible, input.id));
     case "edit": {
-      const item = owned(items, input.id);
-      editManagement(item, input.change, items);
+      const item = owned(visible, input.id);
+      editManagement(item, input.change, visible);
       write([item]);
       return;
     }
     case "authorize": {
-      const item = owned(items, input.request.expectedGoalId);
+      const item = owned(visible, input.request.expectedGoalId);
       if (item.pirunid) throw new Error("Goal run is already claimed");
       if (entry(item).revision !== input.request.expectedEntryRevision)
         throw new Error("Goal changed");
@@ -306,11 +412,11 @@ function run() {
       return ready(item);
     }
     case "ready":
-      return items
+      return visible
         .filter((item) => item.piauthorized && !item.pirunid && ready(item))
         .map((item) => parse(item.piauthorized));
     case "cancel": {
-      const item = owned(items, input.id);
+      const item = owned(visible, input.id);
       item.piauthorized = "";
       write([item]);
       return;

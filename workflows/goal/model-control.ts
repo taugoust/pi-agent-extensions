@@ -39,6 +39,7 @@ import {
   sameGoalCompletionState,
 } from "./completion.js";
 import { unmergedPrs } from "./pr-tool.ts";
+import { MAX_GOAL_PRS } from "./prs.ts";
 import { GOAL_WAIT_WAKE_SEMANTICS } from "./wait.js";
 import { readGoalSessionActivity } from "./activity.js";
 import { manageSavedGoal } from "../saved-goal-control.ts";
@@ -50,10 +51,12 @@ const DESCRIPTION = [
   "Current goal actions: status, pause, resume, clear, update (objective, token_budget, " +
     "remove_task_ids) and complete (paused goals only, with a summary). Use goal_reference for " +
     "current-goal briefs.",
-  "Saved goal actions: list, status, create (optional brief, steps and PR refs), start, resume, " +
-    "pause, clear, update (optional objective, brief, task_edits, remove_task_ids) and complete " +
-    "(summary " +
-    "and task_evidence). Briefs are saved-Goal instructions shown in expanded results only.",
+  "Saved goal actions: list, status, create (optional brief, steps, PR refs and repos), start, " +
+    "resume, pause, clear, update (optional objective, brief, task_edits, remove_task_ids and " +
+    "repos, or token_budget alone), pr (host-register/remove a Pi Auto PR) and complete " +
+    "(summary and task_evidence). Briefs are saved-Goal instructions shown in expanded results " +
+    "only. Repos default only to the repository containing the owner Pi cwd. " +
+    "Container workspaces require an explicit list.",
   "Saved creation is always paused. Use a separate start action to begin it.",
   "Saved goal actions other than list and create take a goal_id. Nothing else takes an ID.",
   "A call is rejected if the goal changed since you last saw it. The error shows the new state.",
@@ -64,9 +67,18 @@ const TaskId = Type.String({ minLength: 1, maxLength: 128 });
 const Parameters = Type.Object(
   {
     action: Type.Union(
-      ["status", "list", "start", "create", "update", "pause", "resume", "clear", "complete"].map(
-        (value) => Type.Literal(value),
-      ),
+      [
+        "status",
+        "list",
+        "start",
+        "create",
+        "update",
+        "pause",
+        "resume",
+        "clear",
+        "complete",
+        "pr",
+      ].map((value) => Type.Literal(value)),
     ),
     scope: Type.Optional(Type.Union([Type.Literal("current"), Type.Literal("saved")])),
     goal_id: Type.Optional(
@@ -93,18 +105,32 @@ const Parameters = Type.Object(
           "and task details in steps.",
       }),
     ),
+    repos: Type.Optional(
+      Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), {
+        minItems: 1,
+        maxItems: 32,
+        description:
+          "Git roots the Goal's coordinator works in. Saved create/update only. " +
+          "management.repos only labels the Taskwarrior task.",
+      }),
+    ),
     steps: Type.Optional(ProgressParameters.properties.steps),
     prs: Type.Optional(
       Type.Array(Type.String({ minLength: 1, maxLength: 512 }), {
-        maxItems: 20,
-        description: "PR references to verify and record on this saved goal.",
+        maxItems: MAX_GOAL_PRS,
+        description: "PR references to verify and record (Pi Auto execution caps at 32).",
       }),
     ),
     management: Type.Optional(
       Type.Object(
         {
           repos: Type.Optional(
-            Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), { maxItems: 50 }),
+            Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), {
+              maxItems: 50,
+              description:
+                "Repositories recorded on the Taskwarrior task. The first becomes its project. " +
+                "They do not change where the coordinator works. Use the top-level repos for that.",
+            }),
           ),
           priority: Type.Optional(
             Type.Union([Type.Literal("H"), Type.Literal("M"), Type.Literal("L"), Type.Null()]),
@@ -126,6 +152,16 @@ const Parameters = Type.Object(
       ),
     ),
     token_budget: Type.Optional(Type.Integer({ minimum: 1, maximum: 1_000_000 })),
+    pr: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: 512,
+        description: "Published PR reference, saved Pi Auto Goals only.",
+      }),
+    ),
+    remove: Type.Optional(
+      Type.Boolean({ description: "Remove this registered PR if coverage remains." }),
+    ),
     summary: Type.Optional(
       Type.String({
         minLength: 1,
@@ -208,16 +244,21 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
     const savedOnly =
       params.action === "list" ||
       params.action === "start" ||
+      params.action === "pr" ||
       params.goal_id !== undefined ||
       params.offset !== undefined ||
       params.task_evidence !== undefined ||
       params.task_edits !== undefined ||
       params.prs !== undefined ||
+      params.repos !== undefined ||
+      params.pr !== undefined ||
+      params.remove !== undefined ||
       params.brief !== undefined ||
       params.management !== undefined;
     if (savedOnly)
       throw new Error(
-        "list/start, goal_id, offset, task_evidence, task_edits, prs and brief require scope:saved",
+        "list, start, pr and the goal_id, offset, task_evidence, task_edits, prs, repos, pr, " +
+          "remove, brief and management fields require scope:saved",
       );
     if (params.action === "create")
       throw new Error(

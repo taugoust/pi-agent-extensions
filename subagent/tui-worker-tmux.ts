@@ -8,12 +8,12 @@ import {
   type Readiness,
   type Recovery,
 } from "./launch-commit-machine.ts";
-import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { access, readFile, readdir, realpath, writeFile, copyFile, chmod } from "node:fs/promises";
-import { closeSync, constants, fsyncSync, openSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { constants } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { JOB_REAP_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
@@ -30,14 +30,34 @@ import type {
   TuiWorkerManifest,
   TuiWorkerPlacement,
 } from "../shared/tui-worker-protocol.ts";
-import { TuiWorkerStore, atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
+import {
+  TuiWorkerStore,
+  MAX_PI_AUTO_GOAL_STATE_BYTES,
+  atomicPrivateJson,
+  privateJsonBytes,
+  readPrivateJson,
+  validateWorkerPaths,
+} from "./tui-worker-store.ts";
 import { callTuiWorker, isRetainedWorkerStatus } from "./tui-worker-client.ts";
 import { processEntryGone, processIdentity, processIsAlive } from "./process-identity.ts";
 import { processGroupIdAsync, processIdentityEnvironment } from "../shared/process-identity.mjs";
 export { processIdentity, processIsAlive } from "./process-identity.ts";
 import { TaskNameStore } from "./task-name-store.ts";
+import { managedGoalBinding, validateManagedGoalAssignment } from "./managed-goal.ts";
+import {
+  isPiAutoDraftId,
+  piAutoGoalHostConfigurationEnvironment,
+  piAutoGoalStateDirectory,
+} from "./pi-auto-goal-environment.ts";
+import { buildPiAutoRepositoryBindings } from "./pi-auto-repository-bindings.ts";
+export {
+  buildPiAutoRepositoryBindings,
+  forgeRepository,
+  gitForgeRepository,
+} from "./pi-auto-repository-bindings.ts";
 import { guidanceLaunchEnvironment } from "./guidance.ts";
 import { subagentTmuxName, subagentTmuxAlias } from "./tui-names.ts";
+import { initializeWorkerSession } from "./worker-session.ts";
 
 const exec = promisify(execFile);
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -72,6 +92,11 @@ function workerStateEnvironment(): { remove: string[]; forward: Record<string, s
   };
 }
 const WORKER_STATUS_TIMEOUT_MS = 10_000;
+const WORKER_CONTROL_TOOLS = ["notify_parent", "task_outcome", "request_guidance", "guidance"];
+/** Pi Auto cold boot can exceed the native worker startup budget. */
+export const PI_AUTO_READY_TIMEOUT_MS = 10 * 60_000;
+export const workerReadyTimeoutMs = (manifest: Pick<TuiWorkerManifest, "piAutoGoal">) =>
+  manifest.piAutoGoal ? PI_AUTO_READY_TIMEOUT_MS : 30_000;
 const TMUX_COMMAND_TIMEOUT_MS = 5000;
 /** Ceiling for one launch, about 10 minutes at the 0.05 s poll interval. */
 const LAUNCH_GATE_MAX_POLLS = 12_000;
@@ -437,6 +462,11 @@ function workerRpcUnanswered(error: unknown): boolean {
 
 /** Launch state carried from preparation into the commit that opens the gate. */
 interface LaunchCommit {
+  piAutoWorker?: string;
+  piAutoManifestPath?: string;
+  systemPromptFile?: string;
+  piAutoStateDirectory?: string;
+  piAutoRepositoryBindings?: NonNullable<TuiWorkerManifest["piAutoGoal"]>["repositoryBindings"];
   protocol: LaunchCommitProtocol;
   caller: TuiWorkerLaunch["caller"];
   store: TuiWorkerStore;
@@ -475,6 +505,13 @@ async function processIdentityStatus(identity: string): Promise<ProcessIdentityS
 export type TuiWorkerLaunch = {
   directory: string;
   assignedGoal?: import("./managed-goal.ts").ManagedGoalAssignment;
+  piAutoRepositories?: string[];
+  piAutoStateDirectory?: string;
+  piAutoResumeDraftId?: string;
+  piAutoPriorResourceRecordPath?: string;
+  piAutoPriorManifestPath?: string;
+  piAutoResumeRepositoryBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
+  piAutoOriginBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
   ownerSessionId: string;
   taskId: string;
   groupId: string;
@@ -497,7 +534,7 @@ export type TuiWorkerLaunch = {
   /** Trusted actual parent runtime disposition, NOT a tool parameter. */
   parentDisposition: "native" | "guard-only" | "full" | "unavailable";
   launcher: string;
-  launchMode: "guard-only" | "none";
+  launchMode: "guard-only" | "none" | "pi-auto-controller";
   model?: string;
   /** Captured from the owning runtime, never accepted from model tool arguments. */
   routingEnvironment?: Record<string, string>;
@@ -532,6 +569,28 @@ export function tuiWorkerLaunchContract(
     throw new Error("Missing or mismatched trusted TUI worker launcher. Native fallback disabled");
   }
   return { launcher, launchMode };
+}
+
+export function piAutoControllerLaunchContract(
+  parentDisposition: TuiWorkerLaunch["parentDisposition"],
+  assignedGoal: import("./managed-goal.ts").ManagedGoalAssignment | undefined,
+  authenticatedFullBridge: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): { launcher: string; launchMode: "pi-auto-controller" } {
+  if (
+    parentDisposition !== "full" ||
+    !authenticatedFullBridge ||
+    assignedGoal?.backend !== "pi-auto" ||
+    env.PI_AGENTSH_REMOTE === "ssh" ||
+    env.PI_AGENTSH_TARGET_KIND === "ssh" ||
+    Boolean(env.PI_AGENTSH_REMOTE_TARGET?.trim())
+  )
+    throw new Error("Pi Auto controller launcher is restricted to local supervised Pi Auto Goals");
+  validateManagedGoalAssignment(assignedGoal);
+  const launcher = env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER;
+  if (!launcher || !isAbsolute(launcher))
+    throw new Error("Missing trusted Pi Auto controller launcher. Native fallback disabled");
+  return { launcher, launchMode: "pi-auto-controller" };
 }
 
 export class TuiWorkerTmux {
@@ -770,6 +829,7 @@ export class TuiWorkerTmux {
       paneRequested = true;
     };
     try {
+      if (input.assignedGoal) validateManagedGoalAssignment(input.assignedGoal);
       const windowName = input.windowName ?? subagentTmuxName("");
       const paneTitle = input.paneTitle ?? windowName;
       if (
@@ -779,10 +839,15 @@ export class TuiWorkerTmux {
         )
       )
         throw new Error("Invalid native TUI display name");
+      const controllerLaunch = input.launchMode === "pi-auto-controller";
       if (
-        input.parentDisposition === "full" ||
         input.parentDisposition === "unavailable" ||
-        input.launchMode !== (input.parentDisposition === "guard-only" ? "guard-only" : "none")
+        (controllerLaunch
+          ? input.parentDisposition !== "full" ||
+            input.assignedGoal?.backend !== "pi-auto" ||
+            input.launcher !== process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER
+          : input.parentDisposition === "full" ||
+            input.launchMode !== (input.parentDisposition === "guard-only" ? "guard-only" : "none"))
       )
         throw new Error(
           "Worker launcher mode does not match parent authority. Native fallback disabled",
@@ -806,6 +871,7 @@ export class TuiWorkerTmux {
       if (!pathWithin(activityCwd, cwd))
         throw new Error("Worker launch cwd is outside its trusted effective checkout");
       const store = new TuiWorkerStore(input.directory, true);
+      validateWorkerPaths(store.path("control.sock"), store.path("session.jsonl"));
       // Never reuse a committed launch gate or spawn a second Pi for an attempt.
       // Reconnect through the existing manifest instead of retrying launch.
       protocol.authorize("locked");
@@ -834,47 +900,104 @@ export class TuiWorkerTmux {
         // Pi preserves permissions when opening an existing --session path; if
         // left absent, its default create mode may be group/world-readable.
         await writeFile(sessionFile, "", { flag: "wx", mode: 0o600 });
-        SessionManager.open(sessionFile, undefined, cwd);
-        const sessionFd = openSync(sessionFile, constants.O_RDONLY | constants.O_NOFOLLOW);
-        try {
-          fsyncSync(sessionFd);
-        } finally {
-          closeSync(sessionFd);
-        }
-        const directoryFd = openSync(dirname(sessionFile), constants.O_RDONLY);
-        try {
-          fsyncSync(directoryFd);
-        } finally {
-          closeSync(directoryFd);
-        }
+        await initializeWorkerSession(sessionFile, cwd);
       }
       protocol.completed("sessionPrepared");
       const manifestPath = store.path("manifest.json");
       const extension =
         input.workerExtension ??
         fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url));
-      const argv = [launcher, "--session", sessionFile, "--extension", extension];
-      // New tasks arrive with their configured model resolved by the router.
-      // Legacy resumes without a recorded model must retain Pi's session choice.
-      if (input.model) argv.push("--model", input.model);
+      const piAuto = input.assignedGoal?.backend === "pi-auto";
+      let launchCwd = cwd;
+      let piAutoWorker: string | undefined;
+      let piAutoManifestPath: string | undefined;
+      let piAutoStateDirectory: string | undefined;
+      let piAutoRepositoryBindings: LaunchCommit["piAutoRepositoryBindings"];
+      let argv: string[];
+      let systemPromptFile: string | undefined;
       if (input.systemPrompt) {
-        const promptPath = store.path("system-prompt.txt");
-        await writeFile(promptPath, input.systemPrompt, { flag: "wx", mode: 0o600 });
-        argv.push("--append-system-prompt", promptPath);
+        systemPromptFile = store.path("system-prompt.txt");
+        await writeFile(systemPromptFile, input.systemPrompt, { flag: "wx", mode: 0o600 });
       }
-      if (input.tools)
-        argv.push(
-          "--tools",
-          [
-            ...new Set([
-              ...input.tools,
-              "notify_parent",
-              "task_outcome",
-              "request_guidance",
-              "guidance",
-            ]),
-          ].join(","),
+      if (piAuto) {
+        const configured = input.assignedGoal!.piAutoWorkerBin;
+        if (!configured || !isAbsolute(configured))
+          throw new Error("Missing pinned immutable Pi Auto Goal worker executable");
+        piAutoWorker = await realpath(configured);
+        if (piAutoWorker !== configured || !piAutoWorker.startsWith("/nix/store/"))
+          throw new Error("Pi Auto Goal worker must resolve to immutable Nix store executable");
+        await access(piAutoWorker, constants.X_OK);
+        piAutoStateDirectory = input.piAutoStateDirectory ?? piAutoGoalStateDirectory(cwd);
+        if (
+          !isAbsolute(piAutoStateDirectory) ||
+          resolve(piAutoStateDirectory) !== piAutoStateDirectory ||
+          (input.piAutoResumeDraftId !== undefined &&
+            !isPiAutoDraftId(input.piAutoResumeDraftId)) ||
+          (input.piAutoResumeDraftId !== undefined && !input.piAutoStateDirectory) ||
+          (input.piAutoPriorResourceRecordPath !== undefined) !==
+            (input.piAutoPriorManifestPath !== undefined) ||
+          (input.piAutoResumeDraftId !== undefined &&
+            (!input.piAutoPriorResourceRecordPath || !input.piAutoPriorManifestPath)) ||
+          (input.piAutoResumeDraftId === undefined &&
+            (input.piAutoPriorResourceRecordPath || input.piAutoPriorManifestPath)) ||
+          (input.piAutoPriorResourceRecordPath !== undefined &&
+            (!isAbsolute(input.piAutoPriorResourceRecordPath) ||
+              resolve(input.piAutoPriorResourceRecordPath) !==
+                input.piAutoPriorResourceRecordPath)) ||
+          (input.piAutoPriorManifestPath !== undefined &&
+            (!isAbsolute(input.piAutoPriorManifestPath) ||
+              resolve(input.piAutoPriorManifestPath) !== input.piAutoPriorManifestPath))
+        )
+          throw new Error("Invalid host-pinned Pi Auto Draft continuation");
+        const roots = input.piAutoRepositories ?? input.assignedGoal!.repos;
+        if (
+          !roots?.length ||
+          (input.piAutoRepositories !== undefined &&
+            JSON.stringify(roots) !== JSON.stringify(input.assignedGoal!.repos))
+        )
+          throw new Error("Pi Auto Goal repository scope changed from its trusted assignment");
+        if (!input.piAutoOriginBindings)
+          throw new Error("Pi Auto Goal launch requires host-pinned lifetime origins");
+        const currentBindings = await buildPiAutoRepositoryBindings(
+          [...roots],
+          input.piAutoOriginBindings,
         );
+        const resumeBindings = input.piAutoResumeRepositoryBindings;
+        if (
+          (resumeBindings !== undefined) !== (input.piAutoResumeDraftId !== undefined) ||
+          (resumeBindings !== undefined &&
+            JSON.stringify(resumeBindings) !== JSON.stringify(currentBindings))
+        )
+          throw new Error("Unfinalized Pi Auto Draft baseline changed; refusing Resume");
+        piAutoRepositoryBindings = resumeBindings ?? currentBindings;
+        launchCwd = piAutoRepositoryBindings[0]!.repository;
+        piAutoManifestPath = store.path("pi-auto-goal-manifest.json");
+        argv = [
+          ...(input.launchMode === "pi-auto-controller" ? [launcher] : []),
+          piAutoWorker,
+          "--goal",
+          piAutoManifestPath,
+        ];
+      } else {
+        argv = [launcher, "--session", sessionFile, "--extension", extension];
+        // New tasks arrive with their configured model resolved by the router.
+        // Legacy resumes without a recorded model must retain Pi's session choice.
+        if (input.model) argv.push("--model", input.model);
+        if (systemPromptFile) argv.push("--append-system-prompt", systemPromptFile);
+        if (input.tools)
+          argv.push(
+            "--tools",
+            [
+              ...new Set([
+                ...input.tools,
+                "notify_parent",
+                "task_outcome",
+                "request_guidance",
+                "guidance",
+              ]),
+            ].join(","),
+          );
+      }
       // Fresh child-local authority is supplied by immutable launcher. Never reuse
       // parent's relay capability or accidentally inherit full supervisor markers.
       const stateEnvironment = workerStateEnvironment();
@@ -918,10 +1041,12 @@ export class TuiWorkerTmux {
         // Lets this worker's prompts reach the main session instead of its unwatched pane.
         ...rootPromptEnvironment(),
         ...routing,
+        ...(piAutoStateDirectory ? { PI_AUTO_STATE_DIR: piAutoStateDirectory } : {}),
+        ...(piAuto ? piAutoGoalHostConfigurationEnvironment(cwd) : {}),
         [TUI_WORKER_MANIFEST_ENV]: manifestPath,
         PI_TUI_WORKER_LAUNCH_MODE: input.launchMode,
         PI_TUI_WORKER_LAUNCHER: launcher,
-        PI_SUBAGENT_ID: input.childId,
+        ...(!piAuto ? { PI_SUBAGENT_ID: input.childId } : {}),
         PI_DEDICATED_GOAL_CHILD: input.assignedGoal ? "1" : "0",
         PI_SUBAGENT_CANONICAL_NAMES: input.displayName ? "1" : "",
         PI_SUBAGENT_NAME_WINDOW: input.nameWindow === false ? "0" : "1",
@@ -930,8 +1055,17 @@ export class TuiWorkerTmux {
           paneTitle.replace(/^agt-/, "").replace(/-/g, " ").split(/\s+/).slice(0, 4).join(" "),
       };
       const identity = { ...input, runtimeId, controlSocket };
-      for (const [key, name] of Object.entries(TUI_WORKER_DISCOVERY_ENV))
+      for (const [key, name] of Object.entries(TUI_WORKER_DISCOVERY_ENV)) {
+        if (piAuto && key === "childId") continue;
         identityEnv[name] = String(identity[key as keyof typeof identity]);
+      }
+      if (piAuto)
+        remove.push(
+          "PI_SUBAGENT_ID",
+          TUI_WORKER_DISCOVERY_ENV.childId,
+          "PI_AUTO_STATE_DIR",
+          "AGENTSH_CONFIG",
+        );
       const command = [
         "env",
         ...remove.flatMap((name) => ["-u", name]),
@@ -980,7 +1114,12 @@ export class TuiWorkerTmux {
             store,
             gate,
             shell,
-            cwd,
+            cwd: launchCwd,
+            piAutoWorker,
+            piAutoManifestPath,
+            systemPromptFile,
+            piAutoStateDirectory,
+            piAutoRepositoryBindings,
             nonce,
             runtimeId,
             workerEpoch,
@@ -1012,7 +1151,17 @@ export class TuiWorkerTmux {
     requestPane: () => void,
   ) {
     const { caller, store, gate, shell, cwd, nonce, runtimeId, workerEpoch } = launch;
-    const { controlSocket, sessionFile, windowName, paneTitle, activityCwd } = launch;
+    const {
+      controlSocket,
+      sessionFile,
+      windowName,
+      paneTitle,
+      activityCwd,
+      piAutoWorker,
+      piAutoManifestPath,
+      piAutoStateDirectory,
+      piAutoRepositoryBindings,
+    } = launch;
     let paneId: string;
     const format = "#{pane_id} #{pane_pid}";
     launch.protocol.authorize("processCreated");
@@ -1231,8 +1380,51 @@ export class TuiWorkerTmux {
         ? { operatorCapabilityHash: input.operatorCapabilityHash }
         : {}),
     };
+    if (piAutoWorker && piAutoManifestPath && piAutoStateDirectory && piAutoRepositoryBindings)
+      m.piAutoGoal = {
+        workerExecutable: piAutoWorker,
+        manifestPath: piAutoManifestPath,
+        stateDirectory: piAutoStateDirectory,
+        resourceRecordVersion: 1,
+        resourceRecordPath: store.path("pi-auto-goal-resources.json"),
+        ...(input.piAutoResumeDraftId
+          ? {
+              resumeDraftId: input.piAutoResumeDraftId,
+              priorResourceRecordPath: input.piAutoPriorResourceRecordPath,
+              priorManifestPath: input.piAutoPriorManifestPath,
+            }
+          : {}),
+        ...(input.piAutoOriginBindings ? { originBindings: input.piAutoOriginBindings } : {}),
+        repositoryBindings: piAutoRepositoryBindings,
+      };
+    const piAutoManifest =
+      piAutoWorker && piAutoManifestPath && piAutoRepositoryBindings
+        ? {
+            schema_version: 1,
+            binding: managedGoalBinding(m),
+            model: input.model ?? "",
+            tools: [
+              ...new Set([
+                ...(input.tools ?? input.assignedGoal?.goalTools ?? []),
+                ...WORKER_CONTROL_TOOLS,
+              ]),
+            ],
+            repos: piAutoRepositoryBindings.map((repo) => repo.repository),
+            session_file: sessionFile,
+            ...(launch.systemPromptFile ? { system_prompt_file: launch.systemPromptFile } : {}),
+            receipt_path: store.path("pi-auto-goal-receipt.json"),
+            ...(input.piAutoResumeDraftId ? { resume_draft_id: input.piAutoResumeDraftId } : {}),
+          }
+        : undefined;
+    if (piAutoManifest) {
+      // Reject incompatible payloads before either manifest is published or Pi's gate opens.
+      privateJsonBytes(m, MAX_PI_AUTO_GOAL_STATE_BYTES);
+      privateJsonBytes(piAutoManifest, MAX_PI_AUTO_GOAL_STATE_BYTES);
+    }
     launch.protocol.authorize("manifestSaved");
     store.writeManifest(m);
+    if (piAutoManifest && piAutoManifestPath)
+      atomicPrivateJson(piAutoManifestPath, piAutoManifest, MAX_PI_AUTO_GOAL_STATE_BYTES);
     launch.protocol.completed("manifestSaved");
     if (input.assignedGoal)
       atomicPrivateJson(store.path("goal-settings.json"), {
@@ -1422,29 +1614,46 @@ export class TuiWorkerTmux {
       manifest.presentation === "foreground-staged" || manifest.presentation === "background"
         ? manifest.presentation
         : "unknown";
-    atomicPrivateJson(
-      new TuiWorkerStore(dirname(manifest.sessionFile)).path("startup-failure.json"),
-      {
-        workerEpoch: /^[a-z0-9-]{1,64}$/i.test(manifest.workerEpoch)
-          ? manifest.workerEpoch
-          : "unknown",
-        reason,
-        ...(exit.exitStatus !== undefined ? { exitStatus: exit.exitStatus } : {}),
-        ...(exit.exitSignal !== undefined ? { exitSignal: exit.exitSignal } : {}),
-        launch: {
-          execution: manifest.execution === "rpc-headless" ? "rpc-headless" : "tmux",
-          presentation,
-          launchMode:
-            manifest.launchMode === "guard-only" || manifest.launchMode === "none"
-              ? manifest.launchMode
-              : "unknown",
-        },
-        at: new Date().toISOString(),
-      },
+    const failurePath = new TuiWorkerStore(dirname(manifest.sessionFile)).path(
+      "startup-failure.json",
     );
+    let startupError: string | undefined;
+    try {
+      const failure = readPrivateJson(failurePath) as { workerEpoch?: unknown; error?: unknown };
+      if (
+        failure.workerEpoch === manifest.workerEpoch &&
+        typeof failure.error === "string" &&
+        failure.error.trim() &&
+        Buffer.byteLength(failure.error) <= 2048
+      )
+        startupError = failure.error;
+    } catch {
+      // Missing, unsafe or stale diagnostics never authorize startup or mask exit evidence.
+    }
+    atomicPrivateJson(failurePath, {
+      workerEpoch: /^[a-z0-9-]{1,64}$/i.test(manifest.workerEpoch)
+        ? manifest.workerEpoch
+        : "unknown",
+      reason,
+      ...(startupError ? { error: startupError } : {}),
+      ...(exit.exitStatus !== undefined ? { exitStatus: exit.exitStatus } : {}),
+      ...(exit.exitSignal !== undefined ? { exitSignal: exit.exitSignal } : {}),
+      launch: {
+        execution: manifest.execution === "rpc-headless" ? "rpc-headless" : "tmux",
+        presentation,
+        launchMode:
+          manifest.launchMode === "guard-only" ||
+          manifest.launchMode === "none" ||
+          manifest.launchMode === "pi-auto-controller"
+            ? manifest.launchMode
+            : "unknown",
+      },
+      at: new Date().toISOString(),
+    });
     const detail = exit.exitSignal
       ? `signal ${exit.exitSignal}`
       : `status ${exit.exitStatus ?? "unknown"}`;
+    if (startupError) throw new Error(`Worker failed before control became ready. ${startupError}`);
     throw new Error(`Worker exited before control became ready with ${detail}.`);
   }
   /** Records which startup condition was never met, then fails the launch. */

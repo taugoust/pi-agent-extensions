@@ -158,11 +158,12 @@ let
       settings.goal.continuationLimits.noProgressTurns = 6;
     };
   };
+  # Taskwarrior defaults contain store paths; only discard context in this assertion fixture.
   goalJSON =
     config:
-    (builtins.fromJSON (
+    builtins.fromJSON (
       builtins.unsafeDiscardStringContext config.home.file.".pi/agent/defaults/workflows.json".text
-    )).goal.continuationLimits;
+    );
   registry = import ./extension-registry.nix { inherit self; };
   removedPager = evaluate { extensions.pager.enable = true; };
   allLocal = evaluate {
@@ -173,16 +174,25 @@ let
         });
   };
 in
+assert (goalJSON goalDefaults).goal.experimental.piAutoCoordinator == false;
 assert
-  goalJSON goalDefaults == {
+  (goalJSON goalDefaults).goal.continuationLimits == {
     automaticTurns = null;
     noProgressTurns = null;
   };
 assert
-  goalJSON goalLimits == {
+  (goalJSON goalLimits).goal.continuationLimits == {
     automaticTurns = 12;
     noProgressTurns = 6;
   };
+assert (goalJSON goalLimits).goal.experimental.piAutoCoordinator == false;
+assert
+  (goalJSON (evaluate {
+    extensions.workflows = {
+      enable = true;
+      goal.experimental.piAutoCoordinator = true;
+    };
+  })).goal.experimental.piAutoCoordinator;
 # Removed feature selections fail explicitly rather than installing missing sources.
 assert !(registry.extensions ? pager);
 assert !(builtins.tryEval (builtins.deepSeq (registry.resolveExtensions [ "pager" ]) true)).success;

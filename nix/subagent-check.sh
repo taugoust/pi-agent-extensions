@@ -1,10 +1,14 @@
 # Usage: source subagent-check.sh
-# Inputs (environment): srcRoot, fixtureRoot, sandboxOnlyBundle, subagentOnlyBundle,
+# Inputs (environment): srcRoot, fixtureRoot, sandboxOnlyBundle, subagentOnlyBundle, piAutoBundle,
 # mkfifoBin, piBin (empty to skip real-Pi tests), tuiRootLauncher, tuiRootMode.
 set -euo pipefail
 
+export HOME="$TMPDIR/home"
+export PI_CODING_AGENT_DIR="$HOME/agent"
+export PI_TUI_WORKER_STATE_ROOT="$TMPDIR/tui-worker-state"
 workdir="$TMPDIR/subagent-check"
-mkdir -p "$workdir/src/subagent" "$workdir/src/shared" "$workdir/out"
+mkdir -p "$PI_CODING_AGENT_DIR" "$PI_TUI_WORKER_STATE_ROOT" \
+  "$workdir/src/subagent" "$workdir/src/shared" "$workdir/out"
 cp -R "$srcRoot/workflows" "$workdir/src/"
 sources=(
   subagent/worker-interactions-machine.ts
@@ -14,6 +18,10 @@ sources=(
   subagent/child-control-machine.ts
   subagent/background-machine.ts
   subagent/background-machine.test.ts
+  subagent/pi-auto-account-routing.ts
+  subagent/pi-auto-host-account-enforcement.ts
+  subagent/pi-auto-host-routing.ts
+  subagent/pi-auto-account-routing.test.ts
   subagent/pi-invocation.ts
   subagent/pi-invocation.test.ts
   subagent/config.ts
@@ -101,6 +109,10 @@ compileSources=(
   subagent/continuation-budget-machine.test.ts
   subagent/worker-interactions-machine.test.ts
   subagent/background-machine.test.ts
+  subagent/pi-auto-account-routing.ts
+  subagent/pi-auto-host-account-enforcement.ts
+  subagent/pi-auto-host-routing.ts
+  subagent/pi-auto-account-routing.test.ts
   subagent/process-identity.test.ts
   subagent/platform.test.ts
   subagent/backend.ts
@@ -212,6 +224,22 @@ node --test "$workdir/out/shared/root-prompt-relay.test.js"
 node --test "$workdir/out/subagent/config.test.js"
 cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
 node --test "$workdir/out/subagent/profiles.test.js"
+# Only Pi Auto bundles host saved-Goal coordinators and their account enforcement.
+[ -f "$piAutoBundle/subagent/pi-auto-host-routing.ts" ]
+for helper in accounts account-store storage account-activation account-controls \
+  accounts-protocol oauth oauth-credential-source runtime-auth session-follower \
+  session-selection; do
+  [ -f "$piAutoBundle/openai-accounts/$helper.ts" ]
+done
+[ -f "$piAutoBundle/openai-accounts/proper-lockfile.d.ts" ]
+for dependency in proper-lockfile graceful-fs signal-exit; do
+  [ -f "$piAutoBundle/openai-accounts/node_modules/$dependency/package.json" ]
+done
+! jq -e '.pi.extensions[] | strings | contains("openai-accounts")' \
+  "$piAutoBundle/package.json" >/dev/null
+[ ! -e "$subagentOnlyBundle/openai-accounts" ]
+[ ! -e "$sandboxOnlyBundle/openai-accounts" ]
+node --test "$workdir/out/subagent/pi-auto-account-routing.test.js"
 node --test "$workdir/out/shared/session-routing.test.js"
 node --test "$workdir/out/shared/model-tiers.test.js"
 node "$workdir/out/subagent/continuation-budget-machine.test.js"
@@ -254,6 +282,11 @@ python3 "$fixtureRoot/rewrite-ts-imports.py" "$workdir/tui-runtime"
 substituteInPlace "$workdir/tui-runtime/shared/extension-defaults.ts" \
   --replace-fail "from $manifest;" "from $manifest with { type: \"json\" };"
 if [[ -n "$piBin" ]]; then
+  PI_TUI_TEST_PI="$piBin" node --experimental-transform-types --test \
+    "$workdir/tui-runtime/subagent/pi-auto-goal-launch.test.ts" \
+    "$workdir/tui-runtime/subagent/pi-auto-goal-environment.test.ts"
+fi
+if [[ -n "$piBin" ]]; then
   PI_BIN="$piBin" python3 "$srcRoot/background-job/reload.test.py"
   PI_BIN="$piBin" python3 "$srcRoot/subagent/quiet-state-reload.test.py"
   PI_BIN="$piBin" python3 "$srcRoot/subagent/foreground-tasks-reload.test.py"
@@ -277,8 +310,13 @@ export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$rootTracePreload"
 node --experimental-transform-types --test \
   --test-name-pattern="direct and escalated guidance" \
   "$workdir/tui-runtime/subagent/guidance-integration.test.ts"
+node --experimental-transform-types --test \
+  "$workdir/tui-runtime/subagent/pi-auto-bootstrap-effects.test.ts"
 runtimeTests=(
   background-job/adopted-dead-cleanup.test.ts
+  subagent/pi-auto-goal-host.test.ts
+  subagent/pi-auto-goal-manager.test.ts
+  subagent/pi-auto-goal-clear-manager.test.ts
   shared/tool-result-text.test.ts
   subagent/guidance.test.ts
   subagent/guidance-machine.test.ts
@@ -369,6 +407,7 @@ runtimeTests=(
   subagent/session-source.test.ts
   subagent/tui-worker-seal.test.ts
   subagent/tui-worker-tmux.test.ts
+  subagent/retained-session.test.ts
   subagent/tui-root-wait.test.ts
   subagent/tui-root-progress.test.ts
   subagent/tui-root-diagnostics.test.ts
@@ -428,8 +467,18 @@ for bundle in "$sandboxOnlyBundle" "$subagentOnlyBundle"; do
   # Narrow bundles include implementation-only worktree dependencies, not workflows.
   test -f "$bundle/workflows/worktree/git.ts"
   test -f "$bundle/workflows/worktree/settings.ts"
+  test ! -e "$bundle/workflows/index.ts"
+  test ! -e "$bundle/progress/index.ts"
   test "$(jq '[.pi.extensions[] | select(. == "workflows")] | length' "$bundle/package.json")" -eq 0
 done
+# The Pi Auto host runs the goal worker, which loads workflows and progress at runtime.
+test -f "$piAutoBundle/workflows/index.ts"
+test -f "$piAutoBundle/workflows/goal/goal.ts"
+test -f "$piAutoBundle/progress/index.ts"
+test "$(jq '[.pi.extensions[] | select(. == "workflows")] | length' \
+  "$piAutoBundle/package.json")" -eq 0
+test "$(jq '[.pi.extensions[] | select(. == "progress")] | length' \
+  "$piAutoBundle/package.json")" -eq 0
 test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
   "$sandboxOnlyBundle/package.json")" -eq 1
 test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \

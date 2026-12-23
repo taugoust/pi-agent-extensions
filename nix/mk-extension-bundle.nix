@@ -53,7 +53,11 @@ let
 
   skillEntries = map (skillName: skillRegistry.${skillName} // { name = skillName; }) skills;
 
+  # Pi Auto bundles carry the `auto` Draft extension. Only they host saved-Goal coordinators.
+  isPiAutoBundle = builtins.elem "auto" selectedExtensions;
+
   worktreeSource = "${self}/workflows/worktree";
+
   copyExtensionCommands = lib.concatMapStringsSep "\n" (entry: ''
     mkdir -p "$out/$(dirname ${lib.escapeShellArg entry.manifestPath})"
     cp -R ${lib.escapeShellArg entry.source} "$out/${entry.manifestPath}"
@@ -94,17 +98,21 @@ else
       cp -R ${self}/shared "$out/shared"
       chmod -R u+rwX "$out/shared"
     ''}
-    # Subagent worktree helpers import these implementation modules without
+    # Subagent worktree and saved-Goal helpers import these implementation modules without
     # requiring the workflows extension to be enabled in a narrow bundle.
     ${lib.optionalString
-      (lib.elem "subagent" selectedExtensions && !(lib.elem "workflows" selectedExtensions))
+      (
+        lib.elem "subagent" selectedExtensions
+        && !(lib.elem "workflows" selectedExtensions)
+        && !isPiAutoBundle
+      )
       ''
         mkdir -p "$out/workflows/worktree"
         cp ${worktreeSource}/git.ts ${worktreeSource}/settings.ts "$out/workflows/worktree/"
         mkdir -p "$out/workflows/goal"
         for file in delegated-goals delegated-goal-machine \
           delegated-goal-control delegated-goal-transitions goal-story goal-story-machine \
-          goal-planning \
+          goal-planning goal-recovery-receipts human-goal-forget \
           goal-diagnostics goal-review saved-goal-tasks taskwarrior-goal-backend; do
           cp "${self}/workflows/$file.ts" "$out/workflows/"
         done
@@ -112,7 +120,49 @@ else
         cp ${self}/workflows/goal/prs.ts ${self}/workflows/goal/pr-record-machine.ts \
           ${self}/workflows/goal/accounting.ts ${self}/workflows/goal/wait.ts \
           ${self}/workflows/goal/continuation-machine.ts \
-          ${self}/workflows/goal/completion-summary.ts "$out/workflows/goal/"
+          ${self}/workflows/goal/completion-summary.ts \
+          ${self}/workflows/goal/host-publication-gate.ts \
+          ${self}/workflows/goal/repositories.ts "$out/workflows/goal/"
+      ''
+    }
+    # A Pi Auto bundle also runs the saved-Goal coordinator on the host. Its goal worker
+    # loads workflows and progress at runtime, and its account enforcement loads the
+    # openai-accounts store. Ship that code without adding those extensions to the manifest.
+    ${lib.optionalString
+      (
+        lib.elem "subagent" selectedExtensions
+        && !(lib.elem "workflows" selectedExtensions)
+        && isPiAutoBundle
+      )
+      ''
+        mkdir -p "$out/workflows"
+        cp -R ${self}/workflows/. "$out/workflows/"
+        ${lib.optionalString (!(lib.elem "progress" selectedExtensions)) ''
+          mkdir -p "$out/progress"
+          cp -R ${self}/progress/. "$out/progress/"
+        ''}
+      ''
+    }
+    ${lib.optionalString
+      (
+        lib.elem "subagent" selectedExtensions
+        && isPiAutoBundle
+        && !(lib.elem "openai-accounts" selectedExtensions)
+      )
+      ''
+        mkdir -p "$out/openai-accounts" "$out/openai-accounts/node_modules"
+        for file in accounts account-activation account-controls account-store accounts-protocol \
+          model-auth-verification oauth oauth-credential-source private-auth-json runtime-auth \
+          session-follower session-selection storage; do
+          cp "${self}/openai-accounts/$file.ts" "$out/openai-accounts/"
+        done
+        cp "${self}/openai-accounts/proper-lockfile.d.ts" "$out/openai-accounts/"
+        cp -R "${self}/openai-accounts/node_modules/proper-lockfile" \
+          "$out/openai-accounts/node_modules/proper-lockfile"
+        cp -R "${self}/openai-accounts/node_modules/graceful-fs" \
+          "$out/openai-accounts/node_modules/graceful-fs"
+        cp -R "${self}/openai-accounts/node_modules/signal-exit" \
+          "$out/openai-accounts/node_modules/signal-exit"
       ''
     }
     # Retention shares the job store's owner-qualified lock implementation.
@@ -127,7 +177,10 @@ else
     # extension entrypoint or its autoload registration.
     ${lib.optionalString
       (
-        (lib.elem "workflows" selectedExtensions || lib.elem "subagent" selectedExtensions)
+        (
+          lib.elem "workflows" selectedExtensions
+          || (lib.elem "subagent" selectedExtensions && !isPiAutoBundle)
+        )
         && !(builtins.elem "progress" selectedExtensions)
       )
       ''

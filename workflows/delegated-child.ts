@@ -3,6 +3,7 @@ import type { GoalRuntime } from "./goal/runtime.js";
 import { goalSessionBranch } from "../shared/goal-session-state.ts";
 import type { GoalCommandController } from "./goal/commands.js";
 import type { DelegatedGoalEntry } from "./delegated-goals.ts";
+import type { PrEvent } from "./goal/prs.ts";
 import { readGoalTasks, writeProgress } from "../shared/goal-progress.ts";
 import { createGoalStoryRecorder, GOAL_STORY_ENTRY } from "./goal-story-recorder.ts";
 import {
@@ -20,6 +21,7 @@ export function createDelegatedChildGoalService(
   initial: ExtensionContext,
   runtime: GoalRuntime,
   commands: GoalCommandController,
+  options: { hostOwnedPublication?: boolean } = {},
 ) {
   let ctx = initial;
   let lane: Promise<unknown> = Promise.resolve();
@@ -208,8 +210,13 @@ export function createDelegatedChildGoalService(
     });
     // Synchronize metadata into the existing paused engine before activation.
     runtime.activeGoal = prepared.goal;
+    // The host tracks a Pi Auto Goal's PRs. Resume hands the worker the host's view.
+    if (options.hostOwnedPublication && runtime.activeGoal) {
+      runtime.activeGoal.prs = structuredClone(entry!.hostPrs ?? entry!.prs ?? []);
+      runtime.activeGoal.checks = structuredClone(entry!.hostChecks ?? entry!.checks ?? []);
+    }
     runtime.persistGoal(runtime.activeGoal);
-    writeProgress(pi, ctx, entry!.tasks, childGoalId, true);
+    writeProgress(pi, ctx, prepared.goal!.tasks!, childGoalId, true);
     send({ type: "confirmed-limits" });
     try {
       await commands.resumeGoal(commandContext());
@@ -235,6 +242,20 @@ export function createDelegatedChildGoalService(
     bootstrap: (entry: Readonly<DelegatedGoalEntry>) => serial(() => bootstrap(entry)),
     pause: (entryId: string, childGoalId: string, activationId: string) =>
       serial(() => pause(entryId, childGoalId, activationId)),
+    recordHostPrEvent(
+      entryId: string,
+      childGoalId: string,
+      activationId: string,
+      ref: string,
+      event: PrEvent,
+    ) {
+      return serial(() => {
+        current(entryId, childGoalId, activationId);
+        runtime.applyHostPrEvent(ctx, ref, event);
+        recordState();
+        return snapshot();
+      });
+    },
     updateLimits: (
       entryId: string,
       childGoalId: string,

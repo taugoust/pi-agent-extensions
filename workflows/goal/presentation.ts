@@ -21,6 +21,7 @@ export type GoalSummary = {
   waiting: boolean;
   tasksDone: number;
   taskCount: number;
+  piAuto?: { draftId: string | null; checkedAt: number | null; summary: string };
 };
 
 /** Summarise a current or saved goal view for display. */
@@ -30,12 +31,29 @@ export function goalSummary(view: unknown): GoalSummary | undefined {
   if (typeof objective !== "string" || typeof goal?.status !== "string") return undefined;
   const tasks = Array.isArray(goal.tasks) ? goal.tasks : undefined;
   const done = tasks?.filter((task) => record(task)?.status === "completed").length;
+  const piAuto = record(goal.piAuto);
   return {
     objective,
     status: goal.status,
     waiting: !!goal.waiting,
     tasksDone: done ?? (Number(goal.completedTasks) || 0),
     taskCount: tasks?.length ?? (Number(goal.taskCount) || 0),
+    ...(piAuto &&
+    (piAuto.draftId === null || typeof piAuto.draftId === "string") &&
+    (piAuto.checkedAt === null ||
+      (typeof piAuto.checkedAt === "number" &&
+        Number.isSafeInteger(piAuto.checkedAt) &&
+        piAuto.checkedAt >= 0 &&
+        piAuto.checkedAt <= 8_640_000_000_000_000)) &&
+    typeof piAuto.summary === "string"
+      ? {
+          piAuto: {
+            draftId: piAuto.draftId,
+            checkedAt: piAuto.checkedAt,
+            summary: piAuto.summary,
+          },
+        }
+      : {}),
   };
 }
 
@@ -72,10 +90,27 @@ function shortObjective(objective: string): string {
   return line.length > 100 ? `${line.slice(0, 99)}…` : line;
 }
 
+function piAutoLines(goal: GoalSummary): string[] {
+  if (!goal.piAuto) return [];
+  const { draftId, checkedAt, summary } = goal.piAuto;
+  return [
+    draftId ? `Draft ${draftId}.` : "Draft identity is unknown.",
+    summary,
+    typeof checkedAt !== "number" ||
+    !Number.isSafeInteger(checkedAt) ||
+    checkedAt < 0 ||
+    checkedAt > 8_640_000_000_000_000
+      ? "VM check time is unknown."
+      : `VM resources checked at ${new Date(checkedAt).toISOString()}.`,
+  ];
+}
+
 function savedGoalsText(goals: GoalSummary[]): string {
   if (!goals.length) return "No saved goals.";
   const count = `${goals.length} saved ${goals.length === 1 ? "goal" : "goals"}.`;
-  const rows = goals.map((goal) => `• ${shortObjective(goal.objective)}\n  ${progressLine(goal)}`);
+  const rows = goals.map((goal) =>
+    [`• ${shortObjective(goal.objective)}`, progressLine(goal), ...piAutoLines(goal)].join("\n  "),
+  );
   return [count, ...rows].join("\n");
 }
 
@@ -121,7 +156,10 @@ export function normalizeGoalManageDisplay(
   if (!failed && typeof objective === "string" && objective.trim()) {
     const goal = current && isSummary(metadata.goal) ? metadata.goal : undefined;
     const brief = current ? metadata.brief : record(details?.goal)?.brief;
-    const lines = [`Objective: ${objective}`, ...(goal ? [progressLine(goal)] : [])];
+    const lines = [
+      `Objective: ${objective}`,
+      ...(goal ? [progressLine(goal), ...piAutoLines(goal)] : []),
+    ];
     if (expanded && typeof brief === "string" && brief.trim()) lines.push(`Brief:\n${brief}`);
     return { text: lines.join("\n"), isError: false };
   }

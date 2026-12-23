@@ -208,6 +208,44 @@ test("a fractional wait works under a decimal-comma locale", async () => {
   });
 });
 
+test("flock receives the lock file on stdin and the parent handle stays usable", async () => {
+  // Bun takes ownership of extra spawn descriptors such as fd 3 and closes the parent's
+  // FileHandle. Standard stdin is only borrowed, so the lock file must go there.
+  await fixture(async (registry) => {
+    const bin = join(registry, "bin");
+    await fs.mkdir(bin);
+    const probe = join(registry, "flock-stdin");
+    const realFlock = execFileSync("sh", ["-c", "command -v flock"], { encoding: "utf8" }).trim();
+    await fs.writeFile(
+      join(bin, "flock"),
+      `#!${process.execPath}\n` +
+        `const fs = require("node:fs");\n` +
+        `fs.writeFileSync(${JSON.stringify(probe)}, fs.readlinkSync("/proc/self/fd/0"));\n` +
+        `const run = require("node:child_process").spawnSync(` +
+        `${JSON.stringify(realFlock)}, process.argv.slice(2), { stdio: "inherit" });\n` +
+        `process.exit(run.status ?? 1);\n`,
+      { mode: 0o700 },
+    );
+    const lock = join(registry, "stdin.lock");
+    const previous = process.env.PATH;
+    process.env.PATH = `${bin}:${previous}`;
+    let release;
+    try {
+      release = await worktreeLock(lock);
+    } finally {
+      process.env.PATH = previous;
+    }
+    assert.ok(release);
+    assert.equal(await fs.readFile(probe, "utf8"), lock);
+    await release.assertOwned();
+    assert.equal(await worktreeLock(lock), undefined);
+    await release();
+    const again = await worktreeLock(lock);
+    assert.ok(again);
+    await again();
+  });
+});
+
 test("record mutation recovers a dead legacy holder", async () => {
   await fixture(async (registry) => {
     const lock = join(

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { mkdtemp, readFile, readdir, rm, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, mkdir, writeFile, lstat, symlink } from "node:fs/promises";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -892,6 +892,91 @@ test(
     }
   },
 );
+
+test("RPC bootstrap failure creates only a private bounded diagnostic log", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const root = await mkdtemp(join(tmpdir(), "worker-bootstrap-diagnostic-"));
+  const store = new TuiWorkerStore(root);
+  const manifest = await profileToolsManifest(root, ["read"], false);
+  store.writeManifest(manifest);
+  const previous = process.env.PI_TUI_WORKER_MANIFEST;
+  process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
+  const handlers = new Map<string, Function>();
+  let shutdowns = 0;
+  const pi = {
+    registerTool() {},
+    on: (name: string, handler: Function) => handlers.set(name, handler),
+    getActiveTools: () => ["read"],
+    setActiveTools() {},
+  };
+  const ctx = {
+    mode: "rpc",
+    hasUI: false,
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    abort() {},
+    shutdown() {
+      shutdowns++;
+    },
+    sessionManager: {
+      getSessionFile: () => manifest.sessionFile,
+      getSessionId: () => "bootstrap-diagnostic-child",
+      getSessionName: () => "",
+    },
+  };
+  try {
+    await workerExtension(pi as any);
+    await handlers.get("session_start")!({}, ctx);
+    const path = store.path("rpc.stderr.log");
+    const info = await lstat(path);
+    assert.equal(info.mode & 0o777, 0o600);
+    const diagnostic = await readFile(path, "utf8");
+    assert.ok(diagnostic.includes("headless-worker-error"));
+    assert.equal(shutdowns, 1);
+
+    const headless = await profileToolsManifest(root, ["read"], true);
+    store.writeManifest(headless);
+    await rm(path);
+    const secret = "token=private-value " + "f".repeat(64);
+    const failingCtx = {
+      ...ctx,
+      sessionManager: {
+        ...ctx.sessionManager,
+        getSessionFile() {
+          throw new Error("x".repeat(3000) + " " + secret);
+        },
+      },
+    };
+    await handlers.get("session_start")!({}, failingCtx);
+    const boundedDiagnostic = await readFile(path, "utf8");
+    assert.doesNotMatch(boundedDiagnostic, /private-value|f{64}/);
+    assert.match(boundedDiagnostic, /headless-worker-error .*\[redacted\]/);
+    const record = boundedDiagnostic.trimEnd().split("\n").at(-1)!;
+    assert.ok(Buffer.byteLength(record) <= 128 + 2048);
+    assert.equal(shutdowns, 2);
+
+    // Keep permission/symlink failures on the pre-server mode-rejection path.
+    store.writeManifest(manifest);
+    const target = join(root, "outside.log");
+    await writeFile(target, "untouched", { mode: 0o600 });
+    await rm(path);
+    await writeFile(path, "keep", { mode: 0o644 });
+    await handlers.get("session_start")!({}, ctx);
+    assert.equal(await readFile(path, "utf8"), "keep");
+    assert.equal(shutdowns, 3);
+    await rm(path);
+    await symlink(target, path);
+    await handlers.get("session_start")!({}, ctx);
+    assert.equal(await readFile(target, "utf8"), "untouched");
+    assert.equal(shutdowns, 4);
+    await assert.rejects(lstat(manifest.controlSocket), { code: "ENOENT" });
+  } finally {
+    await handlers.get("session_shutdown")!({}, ctx);
+    if (previous === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
+    else process.env.PI_TUI_WORKER_MANIFEST = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("profile tools activate extensions without bypassing headless limits", async () => {
   const profile = {

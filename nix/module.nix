@@ -87,7 +87,12 @@ let
     };
     subagent = modelDefaults;
     workflows = {
-      goal.continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
+      goal = {
+        continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
+        experimental = {
+          inherit (cfg.extensions.workflows.goal.experimental) piAutoCoordinator;
+        };
+      };
       goals = {
         inherit (cfg.extensions.workflows.goals) taskData;
         taskBinary = "${pkgs.taskwarrior3}/bin/task";
@@ -402,6 +407,22 @@ in
           }) extensionNames
         ))
         {
+          workflows.goal = {
+            experimental.piAutoCoordinator = boolOption false (
+              "Select the experimental pi-auto executor for saved coordinator Goals. "
+              + "The native executor remains the default."
+            );
+            continuationLimits = lib.genAttrs [ "automaticTurns" "noProgressTurns" ] (
+              name:
+              lib.mkOption {
+                type = lib.types.nullOr lib.types.ints.positive;
+                default = null;
+                description =
+                  "Default ${name} limit for Goals; null is unlimited. "
+                  + "Per-goal overrides and mutable user settings take precedence.";
+              }
+            );
+          };
           workflows.goals = {
             taskData = lib.mkOption {
               type = lib.types.nullOr lib.types.str;
@@ -411,16 +432,6 @@ in
                 + "Null uses /var/tmp/pi-goals-UID/taskwarrior. NFS is refused.";
             };
           };
-          workflows.goal.continuationLimits = lib.genAttrs [ "automaticTurns" "noProgressTurns" ] (
-            name:
-            lib.mkOption {
-              type = lib.types.nullOr lib.types.ints.positive;
-              default = null;
-              description =
-                "Default ${name} limit for Goals; null is unlimited. "
-                + "Per-goal overrides and mutable user settings take precedence.";
-            }
-          );
           session-search = {
             primer.enabled = boolOption false (
               "Inject recent-session context at startup; disabled by default."

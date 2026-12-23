@@ -6,6 +6,8 @@ import * as oauth from "../openai-accounts/oauth.js";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { ACCOUNT_CONTROLS_KEY } from "../shared/account-controls.js";
 import { appendFile } from "node:fs/promises";
+import { join } from "node:path";
+import { FileAccountStorageBackend } from "../openai-accounts/storage.js";
 
 const CODEX = "openai-codex";
 
@@ -17,12 +19,32 @@ export default async function fixture(pi: any) {
     await write({ role, network: "blocked" });
     throw new Error("HTTP_FORBIDDEN_NATIVE_FIXTURE");
   }) as any;
-  // The runner owns <agentDir>/pi-accounts.json, including a legacy `openai` section.
-  const store = new AccountStore();
+  // The runner owns this isolated original store, including a legacy `openai` section.
+  const originalAgentDir = process.env.PI_CODING_AGENT_DIR!;
+  const store = new AccountStore(
+    new FileAccountStorageBackend(join(originalAgentDir, "pi-accounts.json")),
+  );
+  const routeFile = process.env.PI_SESSION_ROUTING_FILE;
+  const routeOwner = process.env.PI_SESSION_ROUTING_OWNER_SESSION;
+  if ((routeFile === undefined) !== (routeOwner === undefined))
+    throw new Error("fixture received an incomplete owner route");
+  const routingEnvironment =
+    routeFile && routeOwner
+      ? {
+          PI_SESSION_ROUTING_FILE: routeFile,
+          PI_SESSION_ROUTING_OWNER_SESSION: routeOwner,
+        }
+      : undefined;
+  delete process.env.PI_SESSION_ROUTING_FILE;
+  delete process.env.PI_SESSION_ROUTING_OWNER_SESSION;
   pi.registerProvider("openai", provider("openai", log));
   pi.registerProvider(CODEX, provider(CODEX, log));
   pi.registerProvider("claude-bridge", provider("claude-bridge", log));
-  accounts(pi, { store, providers: oauth.createBuiltinProviderAdapters() });
+  accounts(pi, {
+    store,
+    providers: oauth.createBuiltinProviderAdapters(),
+    ...(routingEnvironment ? { routingEnvironment } : {}),
+  });
   if (role === "parent") {
     idleAdmission(pi, {
       readSettings: () => ({

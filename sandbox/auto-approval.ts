@@ -42,7 +42,7 @@ import {
 
 /** Approval kinds and harness rules that always remain human-only. */
 const NEVER_AUTO_KINDS = new Set(["policy_overlay", "skillcheck", "package"]);
-const NEVER_AUTO_RULES = new Set(["approve-restricted-draft-landing"]);
+const NEVER_AUTO_RULES = new Set(["approve-restricted-draft-landing", "approve-draft-publication"]);
 
 /** Kinds the classifier may judge. Anything else goes to the user. */
 const CLASSIFIABLE_KINDS = new Set([

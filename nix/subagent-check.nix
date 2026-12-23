@@ -20,6 +20,14 @@ let
     name = "subagent-only-finalizer-check-bundle";
     extensions = [ "subagent" ];
   };
+  piAutoBundle = mkExtensionBundle {
+    inherit pkgs;
+    name = "pi-auto-subagent-check-bundle";
+    extensions = [
+      "sandbox"
+      "auto"
+    ];
+  };
 in
 pkgs.runCommand "subagent-check"
   {
@@ -37,7 +45,7 @@ pkgs.runCommand "subagent-check"
     srcRoot = self;
     LOCALE_ARCHIVE = "${pkgs.glibcLocales}/lib/locale/locale-archive";
     fixtureRoot = ./subagent-check;
-    inherit sandboxOnlyBundle subagentOnlyBundle;
+    inherit sandboxOnlyBundle subagentOnlyBundle piAutoBundle;
     mkfifoBin = "${pkgs.coreutils}/bin/mkfifo";
     piBin = pkgs.lib.optionalString (piPackage != null) (pkgs.lib.getExe piPackage);
     tuiRootLauncher = pkgs.lib.optionalString (piPackage != null) (

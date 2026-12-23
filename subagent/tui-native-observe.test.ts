@@ -955,6 +955,7 @@ test("refresh failure after worker creation reports its exact Goal attempt", asy
   const group = { id: jobId, owner, children: [child] };
   manager.ready = () => true;
   manager.disposition = () => "native";
+  manager.tmux.resolveCaller = async () => ({});
   manager.launch = async () => ({ details: { job_id: jobId } });
   manager.refresh = async () => {
     throw new Error("refresh failed after launch");
@@ -1246,6 +1247,9 @@ test("persisted pre-gate resume failure does not become the current task attempt
       { task: "resume after restart", model: "fixture/model", tools: assignment.goalTools },
       assignment,
       { taskId, childId: oldChildId, jobId: oldGroupId, attempt: 1 },
+      undefined,
+      undefined,
+      undefined,
     );
     assert.equal(launches, 1);
     assert.equal(next.taskId, taskId);
@@ -2461,6 +2465,96 @@ test(
   },
 );
 
+test("no-report result marks failed and pending children correctly", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-result-no-report-failure-"));
+  const owner = "result-no-report-parent";
+  const jobId = `subagent-job-${"a".repeat(24)}`;
+  const verification = [{ command: "exit 0" }];
+  const children: any[] = [
+    {
+      childId: `subagent-child-${"b".repeat(24)}`,
+      taskId: `subagent-task-${"c".repeat(24)}`,
+      attempt: 1,
+      directory: join(root, "workers", "b".repeat(24)),
+      state: "failed",
+      error: "Worker response timeout",
+      reaped: true,
+      acceptedDelivery: false,
+      verification: { status: "unavailable", runs: [] },
+      spec: { task: "failed launch", verification },
+    },
+    {
+      childId: `subagent-child-${"d".repeat(24)}`,
+      taskId: `subagent-task-${"e".repeat(24)}`,
+      attempt: 1,
+      directory: join(root, "workers", "d".repeat(24)),
+      state: "completed",
+      reaped: true,
+      acceptedDelivery: false,
+      lastOutcome: { state: "delivered" },
+      verification: { status: "unavailable", runs: [] },
+      spec: { task: "unverified delivery", verification },
+    },
+    {
+      childId: `subagent-child-${"f".repeat(24)}`,
+      taskId: `subagent-task-${"1".repeat(24)}`,
+      attempt: 1,
+      directory: join(root, "workers", "f".repeat(24)),
+      state: "waiting",
+      reaped: true,
+      acceptedDelivery: false,
+      verification: { status: "checking", runs: [] },
+      spec: { task: "pending verification", verification },
+    },
+  ];
+  const group: any = {
+    id: jobId,
+    owner,
+    background: true,
+    mode: "single",
+    children,
+  };
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  manager.activate(owner);
+  manager.groups.set(jobId, group);
+  try {
+    const failedChild = await manager.operation(
+      { operation: "result", job_id: jobId, child: 1 },
+      owner,
+    );
+    assert.equal(failedChild.details.failed, true);
+    assert.notEqual(failedChild.details.accepted_delivery, true);
+    assert.notEqual(failedChild.details.task_outcome?.state, "delivered");
+    assert.equal(children[0].acceptedDelivery, false);
+
+    const unverifiedDelivery = await manager.operation(
+      { operation: "result", job_id: jobId, child: 2 },
+      owner,
+    );
+    assert.equal(unverifiedDelivery.details.failed, true);
+    assert.notEqual(unverifiedDelivery.details.accepted_delivery, true);
+    assert.notEqual(unverifiedDelivery.details.task_outcome?.state, "delivered");
+    assert.equal(children[1].acceptedDelivery, false);
+
+    const pendingChild = await manager.operation(
+      { operation: "result", job_id: jobId, child: 3 },
+      owner,
+    );
+    assert.equal(pendingChild.details.failed, false);
+    assert.notEqual(pendingChild.details.accepted_delivery, true);
+    assert.equal(children[2].acceptedDelivery, false);
+    assert.match(pendingChild.content[0].text, /not ready/i);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("native no-report results preserve terminal failure status", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-native-no-report-result-"));
   const manager: any = new TuiNativeManager(
@@ -2504,6 +2598,321 @@ test("native no-report results preserve terminal failure status", async () => {
     assert.equal(pending.details.failed, false);
   } finally {
     await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("managed Goal prompts fence measured context with a compact receipt", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-goal-prompt-compact-"));
+  const restoreGoals = goalStoreFixture(root);
+  let authority = "native";
+  const manager: any = new TuiNativeManager(
+    root,
+    () => authority as any,
+    () => true,
+    16,
+  );
+  const directory = join(root, "workers", "a".repeat(24));
+  const store = new TuiWorkerStore(directory, true);
+  const assignedGoal = {
+    entryId: "11111111-1111-4111-8111-111111111111",
+    policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+    goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+  };
+  const manifest: any = {
+    protocol: 1,
+    ownerSessionId: "parent",
+    taskId: `subagent-task-${"9".repeat(24)}`,
+    runtimeId: "runtime",
+    groupId: `subagent-job-${"a".repeat(24)}`,
+    childId: `subagent-child-${"b".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: "c".repeat(32),
+    controlToken: "d".repeat(64),
+    controlSocket: join(directory, "control.sock"),
+    sessionFile: join(directory, "session.jsonl"),
+    launchMode: "none",
+    presentation: "background",
+    assignedGoal,
+    tools: assignedGoal.goalTools,
+    placement: {
+      socketPath: "/tmp/tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "e".repeat(64),
+    },
+  };
+  store.writeManifest(manifest);
+  const history =
+    JSON.stringify({ type: "session", id: "retained-goal" }) +
+    "\n" +
+    JSON.stringify({ type: "message", message: { role: "user", content: "Keep full history" } }) +
+    "\n";
+  await writeFile(manifest.sessionFile, history, { mode: 0o600 });
+  const child: any = {
+    childId: manifest.childId,
+    taskId: manifest.taskId,
+    attempt: 1,
+    directory,
+    state: "waiting",
+    spec: { task: "retained Goal", cwd: root, model: "fixture/model", assignedGoal },
+    started: true,
+    notifiedSequence: 0,
+    operatorCapability: "f".repeat(64),
+  };
+  const group: any = {
+    id: manifest.groupId,
+    owner: "parent",
+    background: true,
+    mode: "single",
+    launchMode: "none",
+    caller: manifest.placement,
+    children: [child],
+    version: 1,
+  };
+  const goal = {
+    goalId: assignedGoal.entryId,
+    status: "active",
+    executionStopped: false,
+    waiting: null,
+    tokensUsed: 49_573_550,
+    tokenBudget: null,
+  };
+  const calls: string[] = [];
+  const messages: string[] = [];
+  let compactMode: "success" | "failure" | "unknown" | "noop" = "success";
+  let unreadableCleanup = false;
+  const readState = TuiWorkerStore.prototype.readState;
+  let compactStarted: (() => void) | undefined;
+  let compactWait: Promise<void> | undefined;
+  let onSend: (() => void) | undefined;
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    goalState: () => ({ entryId: assignedGoal.entryId, status: goal.status }),
+    send(message) {
+      messages.push(message);
+      onSend?.();
+    },
+    abort() {},
+    shutdown() {},
+    async compact() {
+      compactStarted?.();
+      await compactWait;
+      if (compactMode === "failure") throw new Error("Summary output was incomplete");
+      if (compactMode === "noop") return { compaction: "not-needed", reason: "already-compacted" };
+    },
+  });
+  const handle = worker.handle.bind(worker);
+  worker.handle = async (request) => {
+    calls.push(request.operation);
+    const result = await handle(request);
+    if (request.operation === "compact" && unreadableCleanup)
+      TuiWorkerStore.prototype.readState = function () {
+        TuiWorkerStore.prototype.readState = readState;
+        throw new Error("Queued delivery evidence is temporarily unreadable");
+      };
+    return request.operation === "compact" && compactMode === "unknown" && result.ok
+      ? { ...result, receipt: "accepted" as const }
+      : result;
+  };
+  manager.owner = "parent";
+  manager.groups.set(group.id, group);
+  manager.tmux.inspect = async () => ({ dead: false });
+  manager.goalRequest = async (owner: string, ref: any, entryId: string, request: any) => {
+    assert.equal(owner, group.owner);
+    assert.equal(ref.taskId, manifest.taskId);
+    assert.equal(ref.childId, manifest.childId);
+    assert.equal(ref.attempt, manifest.attempt);
+    assert.equal(entryId, assignedGoal.entryId);
+    assert.equal(request.operation, "observe");
+    calls.push("goal-observe");
+    return { ...goal };
+  };
+  manager.refresh = async () => manager.observe(group, child);
+  const settle = (tokens = 310_048) => {
+    worker.settled({
+      contextTokens: tokens,
+      contextWindow: 340_000,
+      assistant: { stopReason: "stop", content: [{ type: "text", text: "Retained milestone" }] },
+    });
+  };
+  const prompt = (message: string, signal?: AbortSignal) =>
+    manager.operation({ operation: "prompt", child_id: child.childId, message }, "parent", signal);
+  const gate = () => {
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => (compactStarted = resolve));
+    compactWait = new Promise<void>((resolve) => (release = resolve));
+    return { started, release };
+  };
+  const sent = () => new Promise<void>((resolve) => (onSend = resolve));
+  const identity = JSON.stringify({ manifest: store.readManifest(), spec: child.spec });
+  try {
+    await worker.start();
+    settle();
+    const first = gate();
+    const firstSent = sent();
+    const high = prompt("Measured high context");
+    await first.started;
+    assert.equal(child.requiresCompaction, true);
+    assert.equal(messages.length, 0);
+    assert.equal(calls.includes("prompt"), false);
+    first.release();
+    await Promise.all([high, firstSent]);
+    assert.ok(calls.indexOf("compact") < calls.indexOf("prompt"));
+    assert.equal(messages.length, 1);
+
+    compactStarted = undefined;
+    compactWait = undefined;
+    calls.length = 0;
+    settle(50_000);
+    const lowSent = sent();
+    await Promise.all([prompt("Low context"), lowSent]);
+    assert.equal(calls.includes("compact"), false);
+    assert.equal(calls.filter((call) => call === "goal-observe").length, 1);
+
+    for (const mode of ["failure", "unknown"] as const) {
+      settle();
+      compactMode = mode;
+      calls.length = 0;
+      const count = messages.length;
+      await assert.rejects(prompt(mode), Error);
+      assert.equal(calls.filter((call) => call === "compact").length, 1);
+      assert.equal(calls.includes("prompt"), false);
+      assert.equal(messages.length, count);
+
+      manager.holdPromptAfterStart(group, child, "prompt", `held-${mode}`, false);
+      manager.holdPromptAfterStart(group, child, "prompt", `also-held-${mode}`, false);
+      await assert.rejects(prompt(`replacement-${mode}`), Error);
+      assert.equal(calls.filter((call) => call === "compact").length, 2);
+      assert.equal(child.promptsAfterStart, undefined);
+      assert.ok(child.observationError);
+      const failedCalls = calls.length;
+      await manager.observe(group, child);
+      await manager.observe(group, child);
+      assert.equal(calls.slice(failedCalls).includes("compact"), false);
+      assert.equal(calls.includes("prompt"), false);
+      assert.equal(messages.length, count);
+    }
+
+    // A failed compact without readable delivery evidence keeps its queue and
+    // persists an admission block. Neither refresh nor Main restart retries it.
+    settle();
+    compactMode = "failure";
+    unreadableCleanup = true;
+    manager.holdPromptAfterStart(group, child, "prompt", "uncertain held delivery", false);
+    await assert.rejects(prompt("blocked replacement"), Error);
+    unreadableCleanup = false;
+    const blockedQueue = structuredClone(child.promptsAfterStart);
+    const blockedError = child.observationError;
+    assert.equal(blockedQueue.length, 1);
+    assert.ok(blockedError);
+    calls.length = 0;
+    await manager.observe(group, child);
+    await manager.observe(group, child);
+    await assert.rejects(prompt("still blocked"), Error);
+    assert.equal(child.observationError, blockedError);
+    assert.deepEqual(child.promptsAfterStart, blockedQueue);
+    assert.equal(calls.includes("compact"), false);
+    assert.equal(calls.includes("prompt"), false);
+
+    const restored: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => true,
+      16,
+    );
+    restored.owner = "parent";
+    restored.tmux.inspect = manager.tmux.inspect;
+    restored.goalRequest = manager.goalRequest;
+    restored.persistenceWriter = () => {};
+    const retained = restored.groups.get(group.id);
+    assert.ok(retained);
+    const retainedChild = retained.children[0];
+    restored.refresh = async () => restored.observe(retained, retainedChild);
+    try {
+      calls.length = 0;
+      await restored.observe(retained, retainedChild);
+      await restored.observe(retained, retainedChild);
+      await assert.rejects(
+        restored.operation(
+          { operation: "prompt", child_id: retainedChild.childId, message: "after restart" },
+          "parent",
+        ),
+        Error,
+      );
+      assert.equal(calls.includes("compact"), false);
+      assert.equal(calls.includes("prompt"), false);
+      assert.deepEqual(retainedChild.promptsAfterStart, blockedQueue);
+      assert.equal(retainedChild.observationError, blockedError);
+    } finally {
+      await restored.shutdown(false);
+    }
+    const successor = {
+      ...child,
+      childId: `subagent-child-${"8".repeat(24)}`,
+      attempt: 2,
+      promptsAfterStart: structuredClone(blockedQueue),
+    };
+    manager.recordObservationError(successor);
+    assert.equal(successor.observationError, undefined);
+    assert.deepEqual(successor.promptsAfterStart, blockedQueue);
+    assert.equal(child.observationError, blockedError);
+
+    // An explicit owner queue transition does not pass the old head's block to
+    // new input. The original uncertain queue was not cleared by observation.
+    manager.discardPromptsAfterStart(child);
+    compactMode = "noop";
+    settle();
+    calls.length = 0;
+    manager.holdPromptAfterStart(group, child, "prompt", "held after successful compact", false);
+    const heldSent = sent();
+    await manager.observe(group, child);
+    await heldSent;
+    assert.ok(calls.indexOf("compact") < calls.indexOf("prompt"));
+    assert.equal(messages.at(-1), "held after successful compact");
+    assert.equal(child.promptsAfterStart, undefined);
+
+    compactMode = "success";
+    for (const change of ["authority", "cancellation", "paused", "identity", "aborted"] as const) {
+      settle();
+      calls.length = 0;
+      const count = messages.length;
+      const controller = new AbortController();
+      const pending = gate();
+      const rejected = assert.rejects(prompt(change, controller.signal), Error);
+      await pending.started;
+      if (change === "authority") authority = "full";
+      if (change === "cancellation")
+        manager.observationEpochs.set(
+          child.childId,
+          (manager.observationEpochs.get(child.childId) ?? 0) + 1,
+        );
+      if (change === "paused") goal.status = "paused";
+      if (change === "identity") store.writeManifest({ ...manifest, workerEpoch: "1".repeat(32) });
+      if (change === "aborted") controller.abort();
+      pending.release();
+      await rejected;
+      assert.equal(calls.includes("prompt"), false);
+      assert.equal(messages.length, count);
+      authority = "native";
+      goal.status = "active";
+      store.writeManifest(manifest);
+      compactStarted = undefined;
+      compactWait = undefined;
+    }
+    assert.equal(JSON.stringify({ manifest: store.readManifest(), spec: child.spec }), identity);
+    assert.equal(await readFile(manifest.sessionFile, "utf8"), history);
+    assert.equal(goal.tokensUsed, 49_573_550);
+    assert.equal(goal.tokenBudget, null);
+    assert.equal(child.attempt, 1);
+    assert.equal(manager.groups.size, 1);
+  } finally {
+    TuiWorkerStore.prototype.readState = readState;
+    await worker.close();
+    await manager.shutdown(false);
+    restoreGoals();
     await rm(root, { recursive: true, force: true });
   }
 });

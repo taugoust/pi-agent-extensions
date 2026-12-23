@@ -79,11 +79,33 @@ async function leases(): Promise<string[]> {
   return found.sort();
 }
 
+function sessionSnapshot(sessionId: string) {
+  return {
+    leases: [] as string[],
+    controller: globals.__paeLocalSubagentControllerV1?.sessionId === sessionId,
+    foreground: globals[FOREGROUND_TASKS_KEY]?.sessionId === sessionId,
+    delegatedGoalExecutor: globals.__paeDelegatedGoalExecutorV1 !== undefined,
+    readonlySubagents: globals[HARNESS_READONLY_KEY]?.subagents !== undefined,
+  };
+}
+
 function assertNoSessionGlobals(sessionId: string) {
   assert.equal(globals.__paeLocalSubagentControllerV1?.sessionId === sessionId, false);
   assert.equal(globals[FOREGROUND_TASKS_KEY]?.sessionId === sessionId, false);
   assert.equal(globals.__paeDelegatedGoalExecutorV1, undefined);
   assert.equal(globals[HARNESS_READONLY_KEY]?.subagents, undefined);
+}
+
+async function logSessionFailure(sessionId: string, phase: string, error: unknown) {
+  console.error(
+    "LATE_SESSION_START_FAILURE",
+    JSON.stringify({
+      sessionId,
+      phase,
+      state: { ...sessionSnapshot(sessionId), leases: await leases() },
+    }),
+    error,
+  );
 }
 
 test.after(async () => {
@@ -110,8 +132,10 @@ test(
     const pi = createPi();
     subagent(pi as any);
     const ctx = createCtx("completed-start-session");
+    let phase = "registered";
     try {
       await emit(pi, "session_start", { reason: "startup" }, ctx);
+      phase = "started";
       const held = await leases();
       assert.ok(
         held.some((file) => /\/owner-[0-9a-f]{32}\.lock$/.test(file)),
@@ -123,11 +147,16 @@ test(
       );
       assert.equal(globals.__paeLocalSubagentControllerV1?.sessionId, "completed-start-session");
       await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
+      phase = "shutdown";
       assert.deepEqual(await leases(), [], "shutdown left an owner lease behind");
       assertNoSessionGlobals("completed-start-session");
       await emit(pi, "session_start", { reason: "startup" }, ctx);
+      phase = "late-start";
       assert.deepEqual(await leases(), [], "late session_start reactivated a manager");
       assertNoSessionGlobals("completed-start-session");
+    } catch (error) {
+      await logSessionFailure("completed-start-session", phase, error);
+      throw error;
     } finally {
       // A failed assertion must not leave live managers, leases and timers behind:
       // they would hang the suite before it reports the failure (#588).
@@ -143,16 +172,22 @@ test("shutdown racing an in-flight session_start leaves nothing behind", async (
     subagent(pi as any);
     const sessionId = `racing-start-session-${turns}`;
     const ctx = createCtx(sessionId);
+    let phase = "starting";
     const starting = emit(pi, "session_start", { reason: "startup" }, ctx);
     try {
       for (let turn = 0; turn < turns; turn++)
         await new Promise((resolve) => setImmediate(resolve));
+      phase = "shutting-down";
       await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
       await starting;
+      phase = "settled";
       assert.deepEqual(await leases(), [], `lease survived shutdown after ${turns} turns`);
       assertNoSessionGlobals(sessionId);
+    } catch (error) {
+      await logSessionFailure(sessionId, `${phase}, turn ${turns}`, error);
+      throw error;
     } finally {
-      await starting.catch(() => {});
+      await starting.catch(() => undefined);
       await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
     }
   }

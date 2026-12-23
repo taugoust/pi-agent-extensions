@@ -40,6 +40,8 @@ export async function serveGoalWorker(options: {
   identity: GoalWorkerIdentity;
   isCurrent(): boolean;
   handle(request: unknown): Promise<unknown>;
+  /** Runs only after a successful response frame has been flushed to its client. */
+  afterReply?(request: unknown): void;
 }): Promise<{ close(): Promise<void> }> {
   if (options.token.length < 32) throw new Error("Goal worker capability is too short");
   let closed = false,
@@ -66,6 +68,7 @@ export async function serveGoalWorker(options: {
       const end = frame.indexOf("\n");
       if (end < 0) return;
       received = true;
+      let acceptedRequest: unknown;
       const work = lane.then(async () => {
         if (closed || !options.isCurrent()) throw new Error("Stale goal worker runtime");
         const input = JSON.parse(frame.slice(0, end)) as GoalWorkerRequest;
@@ -75,13 +78,21 @@ export async function serveGoalWorker(options: {
           !sameGoalWorker(options.identity, input.identity)
         )
           throw new Error("Stale goal worker identity");
+        acceptedRequest = input.request;
         const result = await options.handle(input.request);
         if (closed || !options.isCurrent()) throw new Error("Goal worker changed during request");
         return result;
       });
       lane = work.catch(() => {});
       void work.then(
-        (result) => socket.end(JSON.stringify({ ok: true, result }) + "\n"),
+        (result) =>
+          socket.end(JSON.stringify({ ok: true, result }) + "\n", () => {
+            try {
+              options.afterReply?.(acceptedRequest);
+            } catch {
+              // A deferred shutdown hook must not corrupt its completed RPC receipt.
+            }
+          }),
         (error) =>
           socket.end(
             JSON.stringify({

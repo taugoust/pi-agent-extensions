@@ -50,7 +50,16 @@ async function startParent(
     cwd = join(root, "workspace");
   await mkdir(join(agentDir, "agents"), { recursive: true });
   await mkdir(join(agentDir, "extensions"), { recursive: true });
+  await mkdir(join(agentDir, "defaults"), { recursive: true });
   await mkdir(cwd, { recursive: true });
+  // Goal checkpoints and the real parent registry share this instance's private local state.
+  const goalTaskData = join(root, "taskwarrior");
+  await mkdir(goalTaskData, { recursive: true, mode: 0o700 });
+  await writeFile(
+    join(agentDir, "defaults", "workflows.json"),
+    JSON.stringify({ goals: { taskData: goalTaskData } }),
+    { mode: 0o600 },
+  );
   if (gitRepo) {
     await fixtureGit(cwd, "init", "-b", "main");
     await writeFile(join(cwd, "tracked"), "offline fixture\n");
@@ -333,6 +342,26 @@ async function assertOffline(log) {
 const root = await mkdtemp(join(tmpdir(), "pf-"));
 let parent;
 try {
+  const bunLockProbe = await startParent(join(root, "bun-lock-probe"), { worktreeLockBun: true });
+  try {
+    const rows = await assertOffline(bunLockProbe.log);
+    const probe = rows.find((row) => row.event === "bun_worktree_lock_probe");
+    const probeEvidence = probe
+      ? JSON.stringify(probe).slice(0, 768)
+      : JSON.stringify({ missingProbe: true, errors: bunLockProbe.errors.slice(-8) }).slice(
+          0,
+          1200,
+        );
+    assert(probe?.passed === true, `Bun worktree lock probe failed: ${probeEvidence}`);
+    assert(
+      typeof probe.runtime === "string" && probe.runtime !== "unknown",
+      `Bun version missing from probe evidence: ${probeEvidence}`,
+    );
+    console.log(`PASS compiled Pi/Bun worktree lock probe ${JSON.stringify(probe)}`);
+  } finally {
+    await cleanup(bunLockProbe);
+  }
+
   // Pi owns the top-level default. Changing a startup preference does not
   // require an extension to forcibly rewrite selected or resumed sessions.
   for (const startupDefault of [true, false]) {
@@ -391,17 +420,17 @@ try {
           `missing actual dedicated request for ${sample.child.childId} at ${sample.dispatchIndex}`,
         );
         assert.equal(request.provider, provider);
-        assert.equal(request.model, "gpt-6.1-sol");
-        assert.equal(request.reasoning, "high");
+        assert.equal(request.model, "gpt-6-luna");
+        assert.equal(request.reasoning, "low");
         assert.doesNotMatch(
           JSON.stringify(request),
           /CHANGED_COORDINATOR_MUST_NOT_REPLACE_RETAINED/,
         );
       }
       console.log(
-        "PASS actual dedicated coordinator: Sol:high launch + same-task Resume in a new attempt " +
-          "after profile edit; distinct Goal activation; exact task/child/attempt fencing; both " +
-          "activations verified stopped",
+        "PASS actual dedicated coordinator. Cheap/low launch and same-task Resume in a new " +
+          "attempt after profile edit. Distinct Goal activation and exact task/child/attempt " +
+          "fencing. Both activations verified stopped",
       );
     } finally {
       await cleanup(instance);
@@ -614,7 +643,7 @@ try {
   for (const [label, params, model, thinking] of [
     ["default-implementer", {}, "gpt-6-luna", "low"],
     ["named-implementer", { agent: "worker" }, "gpt-6-luna", "high"],
-    ["named-coordinator", { agent: "coordinator" }, "gpt-6.1-sol", "high"],
+    ["named-coordinator", { agent: "coordinator" }, "gpt-6-luna", "low"],
     [
       "explicit-role-override",
       { agent: "coordinator", model: "gpt-6-astra:low" },

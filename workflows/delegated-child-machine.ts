@@ -101,6 +101,7 @@ export type Rejection =
   | "missing-metadata"
   | "foreign-metadata"
   | "missing-goal"
+  | "checklist-changed"
   | "resume-failed";
 export type Result =
   | { state: State; rejection: Rejection; message: string }
@@ -361,6 +362,19 @@ export function step(state: State, event: Event): Result {
   const active = event.observation.activeGoal;
   if (!active) return reject("missing-goal", "Child goal is missing");
   const entry = event.entry!;
+  const recoveredTasks = new Map((active.tasks ?? []).map((task) => [task.id, task]));
+  const ownerTaskIds = new Set(entry.tasks.map((task) => task.id));
+  if ([...recoveredTasks.keys()].some((id) => !id || !ownerTaskIds.has(id)))
+    return reject(
+      "checklist-changed",
+      "Resume checklist omits retained tasks. Child state is unchanged. Refresh before retrying",
+    );
+  // The owner edits checklist metadata, not execution progress. Its last observation
+  // can predate a controller crash, so matching stable IDs keep their durable status.
+  const tasks = entry.tasks.map((task) => ({
+    ...task,
+    status: recoveredTasks.get(task.id)?.status ?? task.status,
+  }));
   return {
     state: {
       ...state,
@@ -374,6 +388,7 @@ export function step(state: State, event: Event): Result {
     effects: [],
     goal: {
       ...active,
+      tasks,
       text: entry.text,
       brief: entry.brief,
       tokenBudget: entry.tokenBudget ?? undefined,

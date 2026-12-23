@@ -299,6 +299,15 @@ export function renderSubagentResult(result: any, options: any, theme: any) {
       0,
       0,
     );
+  if (details.draftStatus === "denied" && !subagentDetailsFailed(details))
+    return new Text(
+      theme.fg(
+        "warning",
+        details.results[0].final || "Draft action denied by you; Draft retained.",
+      ),
+      0,
+      0,
+    );
   const expanded = Boolean(options?.expanded);
   const mdTheme = getMarkdownTheme();
 

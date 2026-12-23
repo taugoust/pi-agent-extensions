@@ -6,6 +6,8 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import { createHash } from "node:crypto";
 import {
   authenticationBinding,
   saveSupervisorAuthentication,
@@ -257,3 +259,115 @@ try {
   await new Promise((resolve) => server.close(resolve));
   await rm(root, { recursive: true, force: true });
 }
+
+await test("native-child helpers use a parent credential only with their VM binding", async () => {
+  // The Pi process checks the owned VM and records the binding next to the credential.
+  // The plain-JS helper only compares that binding with the credential it carries.
+  const directory = await mkdtemp(join(tmpdir(), "owned-auth-"));
+  const socket = join(directory, "supervisor.sock");
+  const foreignSocket = join(directory, "foreign.sock");
+  const sid = "session-12345678-1234-4234-9234-123456789abc";
+  const owned = {
+    sessionId: sid,
+    socketPath: socket,
+    generation: 1,
+    incarnationId: "incarnation-1",
+    tokenDigest: createHash("sha256").update(parentToken).digest("hex"),
+  };
+  const auth = {
+    sessionId: sid,
+    socketPath: socket,
+    generation: 1,
+    incarnationId: "incarnation-1",
+    headers: { [parentHeader]: parentToken },
+    ownedPiAutoGoalHost: owned,
+  };
+  const environment = { ...process.env, PI_SUBAGENT_ID: "subagent-child-fixture" };
+  for (const key of [
+    "AGENTSH_CHILD_CAPABILITY",
+    "AGENTSH_SUBAGENT_ID",
+    "AGENTSH_SUBAGENT_DEPTH",
+    "AGENTSH_DETACHED_CONTROL_TOKEN",
+  ])
+    delete environment[key];
+  const received = [];
+  // Even a foreign endpoint answers successfully. A refusal must happen before HTTP.
+  const respond = (req, res) => {
+    req.resume();
+    req.on("end", () => {
+      received.push({ path: req.url, headers: req.headers });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, result: { exit_code: 0 } }));
+    });
+  };
+  const ownServer = createServer(respond);
+  const foreignServer = createServer(respond);
+  let sequence = 0;
+  const invoke = async (authentication = auth, env = environment) => {
+    const job = join(directory, `case-${sequence++}`);
+    fs.mkdirSync(job, { mode: 0o700 });
+    fs.writeFileSync(
+      join(job, "supervised-request.json"),
+      JSON.stringify({
+        ...authenticationBinding(authentication),
+        authentication,
+        requestId: "owned-helper-request",
+        command: "fixture-command",
+      }),
+      { mode: 0o600 },
+    );
+    const helper = spawn(
+      process.execPath,
+      [fileURLToPath(new URL("./supervised-client.mjs", import.meta.url)), job],
+      { env, stdio: ["ignore", "pipe", "pipe"], timeout: 5000 },
+    );
+    let output = "";
+    helper.stdout.on("data", (chunk) => (output += chunk));
+    helper.stderr.on("data", (chunk) => (output += chunk));
+    const code = await new Promise((resolve, reject) => {
+      helper.on("error", reject);
+      helper.on("close", resolve);
+    });
+    assert.equal(output.includes(parentToken), false);
+    return code;
+  };
+  try {
+    await new Promise((resolve) => ownServer.listen(socket, resolve));
+    await new Promise((resolve) => foreignServer.listen(foreignSocket, resolve));
+    assert.equal(await invoke(), 0);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].path, `/api/v1/sessions/${sid}/tools/exec_bash`);
+    assert.equal(received[0].headers["x-agentsh-detached-control-token"], parentToken);
+
+    const { ownedPiAutoGoalHost: _owned, ...unbound } = auth;
+    assert.equal(await invoke(unbound), 125);
+    for (const change of [
+      { socketPath: foreignSocket },
+      { sessionId: "session-87654321-1234-4234-9234-123456789abc" },
+      { generation: 2 },
+      { incarnationId: "stale" },
+    ])
+      assert.equal(await invoke({ ...auth, ...change }), 125);
+    assert.equal(
+      await invoke({ ...auth, headers: { [parentHeader]: "foreign-captured-token" } }),
+      125,
+    );
+    for (const env of [
+      { ...environment, AGENTSH_CHILD_CAPABILITY: childCapability },
+      { ...environment, AGENTSH_SUBAGENT_ID: "real-go-child" },
+      { ...environment, AGENTSH_SUBAGENT_DEPTH: "1" },
+    ])
+      assert.equal(await invoke(auth, env), 125);
+    assert.equal(received.length, 1);
+    assert.equal(await invoke(), 0);
+    assert.equal(received.length, 2);
+  } finally {
+    ownServer.closeAllConnections();
+    foreignServer.closeAllConnections();
+    await Promise.all([
+      new Promise((resolve) => ownServer.close(resolve)),
+      new Promise((resolve) => foreignServer.close(resolve)),
+    ]);
+    await rm(directory, { recursive: true, force: true });
+  }
+});

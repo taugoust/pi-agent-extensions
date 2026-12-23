@@ -16,9 +16,10 @@ import {
   mkdirSync,
   readdirSync,
 } from "node:fs";
-import { dirname, resolve, join, isAbsolute } from "node:path";
+import { basename, dirname, resolve, join, isAbsolute } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { validateManagedGoalAssignment } from "./managed-goal.ts";
+import { isPiAutoDraftId } from "./pi-auto-goal-environment.ts";
 import { validateAcceptance } from "./outcome.ts";
 import { validateVerification, type VerificationRecord } from "./acceptance.ts";
 import { parseTuiWorkerPlacement, parseTuiWorkerRequest } from "../shared/tui-worker-protocol.ts";
@@ -99,6 +100,8 @@ export type WorkerState = {
   >;
 };
 export const MAX_WORKER_STATE_BYTES = 16 * 1024 * 1024;
+// Pi Auto raw and launcher manifests also pass through AgentSH's 4 MiB reader.
+export const MAX_PI_AUTO_GOAL_STATE_BYTES = 4 * 1024 * 1024;
 export const MAX_WORKER_TIMELINE_BYTES = 16 * 1024 * 1024;
 
 /** Reconnect discovery never infers child death from the parent PID. */
@@ -180,9 +183,18 @@ export function readPrivateJson(path: string, maximum = MAX_WORKER_STATE_BYTES):
   }
 }
 
-export function atomicPrivateJson(path: string, value: unknown): void {
+export function privateJsonBytes(value: unknown, maximum = MAX_WORKER_STATE_BYTES): Buffer {
   const bytes = Buffer.from(`${JSON.stringify(value)}\n`);
-  if (bytes.length > MAX_WORKER_STATE_BYTES) throw new Error("Worker state capacity exhausted");
+  if (bytes.length > maximum) throw new Error("Worker state capacity exhausted");
+  return bytes;
+}
+
+export function atomicPrivateJson(
+  path: string,
+  value: unknown,
+  maximum = MAX_WORKER_STATE_BYTES,
+): void {
+  const bytes = privateJsonBytes(value, maximum);
   const temporary = `${path}.tmp-${randomBytes(8).toString("hex")}`;
   const fd = openSync(temporary, "wx", 0o600);
   try {
@@ -206,6 +218,15 @@ export function atomicPrivateJson(path: string, value: unknown): void {
   }
 }
 
+/** Shared by launch preflight and manifest validation. Never rewrites worker paths. */
+export function validateWorkerPaths(controlSocket: string, sessionFile: string): void {
+  for (const path of [controlSocket, sessionFile]) {
+    if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0"))
+      throw new Error("Invalid worker path");
+  }
+  if (Buffer.byteLength(controlSocket) > 100) throw new Error("Worker socket path is too long");
+}
+
 export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid worker manifest");
@@ -220,6 +241,72 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
     validateManagedGoalAssignment(m.assignedGoal);
     if (m.assignedGoal.goalTools.some((tool) => !m.tools?.includes(tool)))
       throw new Error("Managed Goal exceeds the worker tool allowlist");
+  }
+  if (m.piAutoGoal !== undefined) {
+    const pin = m.piAutoGoal;
+    if (
+      m.assignedGoal?.backend !== "pi-auto" ||
+      !pin ||
+      typeof pin.workerExecutable !== "string" ||
+      !pin.workerExecutable.startsWith("/nix/store/") ||
+      pin.workerExecutable !== m.assignedGoal.piAutoWorkerBin ||
+      typeof pin.manifestPath !== "string" ||
+      !isAbsolute(pin.manifestPath) ||
+      pin.manifestPath !== join(dirname(m.sessionFile), "pi-auto-goal-manifest.json") ||
+      typeof pin.stateDirectory !== "string" ||
+      !isAbsolute(pin.stateDirectory) ||
+      resolve(pin.stateDirectory) !== pin.stateDirectory ||
+      /[\0\r\n]/.test(pin.stateDirectory) ||
+      (pin.resumeDraftId !== undefined && !isPiAutoDraftId(pin.resumeDraftId)) ||
+      !Array.isArray(pin.repositoryBindings) ||
+      pin.repositoryBindings.length < 1 ||
+      pin.repositoryBindings.length > 32 ||
+      (pin.originBindings !== undefined &&
+        (!Array.isArray(pin.originBindings) ||
+          pin.originBindings.length !== pin.repositoryBindings.length))
+    )
+      throw new Error("Invalid pinned Pi Auto Goal launch");
+    if (pin.originBindings) {
+      for (let index = 0; index < pin.originBindings.length; index++) {
+        const origin = pin.originBindings[index]!;
+        const attempt = pin.repositoryBindings[index]!;
+        if (
+          origin.name !== attempt.name ||
+          origin.repository !== attempt.repository ||
+          origin.assigned_branch !== attempt.assigned_branch ||
+          origin.forgeRepository !== attempt.forgeRepository ||
+          !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(origin.baseline_commit)
+        )
+          throw new Error("Invalid host-pinned Pi Auto Goal origins");
+      }
+    }
+    const repositories = new Set<string>();
+    const repositoryNames = new Set<string>();
+    for (const repo of pin.repositoryBindings) {
+      if (
+        !repo ||
+        typeof repo.name !== "string" ||
+        !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(repo.name) ||
+        typeof repo.repository !== "string" ||
+        !isAbsolute(repo.repository) ||
+        resolve(repo.repository) !== repo.repository ||
+        typeof repo.assigned_branch !== "string" ||
+        !repo.assigned_branch ||
+        repo.assigned_branch.length > 256 ||
+        typeof repo.baseline_commit !== "string" ||
+        !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(repo.baseline_commit) ||
+        (repo.forgeRepository !== undefined &&
+          (typeof repo.forgeRepository !== "string" ||
+            !/^[a-z0-9.-]+\.[a-z]{2,}\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/.test(
+              repo.forgeRepository,
+            ))) ||
+        repositories.has(repo.repository) ||
+        repositoryNames.has(repo.name)
+      )
+        throw new Error("Invalid pinned Pi Auto repository binding");
+      repositories.add(repo.repository);
+      repositoryNames.add(repo.name);
+    }
   }
   if (m.cleanupWorktreesOnReap !== undefined && typeof m.cleanupWorktreesOnReap !== "boolean")
     throw new Error("Invalid retained cleanup policy");
@@ -282,11 +369,7 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
     if (!m.placement) throw new Error("TUI worker placement is required");
     parseTuiWorkerPlacement(m.placement);
   }
-  for (const path of [m.controlSocket, m.sessionFile]) {
-    if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0"))
-      throw new Error("Invalid worker path");
-  }
-  if (Buffer.byteLength(m.controlSocket) > 100) throw new Error("Worker socket path is too long");
+  validateWorkerPaths(m.controlSocket, m.sessionFile);
   if (
     m.activityCwd !== undefined &&
     (typeof m.activityCwd !== "string" ||
@@ -301,8 +384,18 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
     m.presentation !== "headless-foreground"
   )
     throw new Error("Invalid presentation");
-  if (m.launchMode !== undefined && m.launchMode !== "guard-only" && m.launchMode !== "none")
+  if (
+    m.launchMode !== undefined &&
+    m.launchMode !== "guard-only" &&
+    m.launchMode !== "none" &&
+    m.launchMode !== "pi-auto-controller"
+  )
     throw new Error("Invalid launch mode");
+  if (
+    m.launchMode === "pi-auto-controller" &&
+    (m.assignedGoal?.backend !== "pi-auto" || !m.piAutoGoal)
+  )
+    throw new Error("Pi Auto controller mode needs a Pi Auto Goal");
   if (m.operatorCapabilityHash !== undefined && !/^[a-f0-9]{64}$/.test(m.operatorCapabilityHash))
     throw new Error("Invalid operator capability hash");
   if (
@@ -353,7 +446,12 @@ export class TuiWorkerStore {
     return this.manifestPaths(validateWorkerManifest(readPrivateJson(this.path("manifest.json"))));
   }
   writeManifest(m: TuiWorkerManifest): void {
-    atomicPrivateJson(this.path("manifest.json"), this.manifestPaths(validateWorkerManifest(m)));
+    const manifest = this.manifestPaths(validateWorkerManifest(m));
+    atomicPrivateJson(
+      this.path("manifest.json"),
+      manifest,
+      manifest.piAutoGoal ? MAX_PI_AUTO_GOAL_STATE_BYTES : MAX_WORKER_STATE_BYTES,
+    );
   }
   readOwnerLossRequest(workerEpoch: string, logicalRequestId: string): string | undefined {
     let value: any;

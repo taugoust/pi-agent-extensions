@@ -19,6 +19,8 @@ export default function workflows(
     goalSettingsPath?: string;
     /** Trusted native worker bootstrap only: installs the existing child engine. */
     delegatedChild?: boolean;
+    /** Pi Auto workers: the host applies, publishes and completes the Goal. */
+    hostOwnedPublication?: boolean;
     worktreeSettings?: WorktreeSettingsRuntime;
   } = {},
 ) {
@@ -120,6 +122,13 @@ export default function workflows(
   goalState = goal(api, {
     settingsPath: options.goalSettingsPath,
     restorePaused: options.delegatedChild === true,
+    hostOwnedPublication: options.hostOwnedPublication === true,
+    forgetLegacy: options.delegatedChild
+      ? undefined
+      : async (id, ctx) => {
+          if (!service) throw new Error("Legacy recovery UI is unavailable for this session");
+          await service.forgetLegacyGoalFromHumanUi(id, ctx);
+        },
   });
   registerGoalReferenceTool(api);
   const settings =
@@ -148,6 +157,7 @@ export default function workflows(
         ctx,
         goalState.runtime,
         goalState.commands,
+        { hostOwnedPublication: options.hostOwnedPublication === true },
       );
       global.__paeDelegatedChildGoalV1 = childService;
       return;

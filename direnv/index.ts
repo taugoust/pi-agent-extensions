@@ -19,6 +19,7 @@ const DIAGNOSTIC_LIMIT = 500;
 export default function (pi: ExtensionAPI) {
   let pending: Promise<void> | null = null;
   let failureReported = false;
+  let initialRefreshPending = false;
   const agentSHStartup = classifyAgentSHStartup(process.env);
 
   function runtimeDisposition() {
@@ -209,6 +210,19 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.on("session_start", async (_event, ctx) => {
+    const disposition = runtimeDisposition();
+    if (disposition.kind === "full" || disposition.kind === "unavailable") {
+      initialRefreshPending = true;
+      return;
+    }
+    await loadDirenv(ctx.cwd, ctx);
+  });
+
+  // Pi awaits every session_start hook before discovery. The sandbox may attach
+  // after our startup hook, so only the supervised initial refresh waits here.
+  pi.on("resources_discover", async (_event, ctx) => {
+    if (!initialRefreshPending) return;
+    initialRefreshPending = false;
     await loadDirenv(ctx.cwd, ctx);
   });
 

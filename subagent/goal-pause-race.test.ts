@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createDelegatedGoalExecutor, type ChildGoalSnapshot } from "./goal-executor.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DelegatedGoalEntry } from "../workflows/delegated-goals.ts";
@@ -229,7 +229,6 @@ for (const status of ["blocked", "usage_limited", "budget_limited"] as const)
 
 test("reaped active goal pauses without a session and completes with fresh evidence", async () => {
   const saved = await activeSavedGoal();
-  let opened = 0;
   const restored = createDelegatedGoalExecutor({
     sessionId: "s",
     runtimeId: "restored",
@@ -238,10 +237,6 @@ test("reaped active goal pauses without a session and completes with fresh evide
       const manager = await openRetainedSession(
         `/tmp/missing-retained-session-${randomUUID()}`,
         "child-session",
-        (file) => {
-          opened++;
-          return { file, getSessionId: () => "child-session" };
-        },
       );
       if (!manager) return null;
       throw Error("unexpected retained manager");
@@ -259,7 +254,6 @@ test("reaped active goal pauses without a session and completes with fresh evide
   });
   const paused = state.entries[0];
   assert.equal(paused.status, "paused");
-  assert.equal(opened, 0);
   state = await registry.mutate("s", {
     action: "goals.complete",
     requestId: "complete-reaped",
@@ -277,15 +271,25 @@ test("retained inspection does not initialize an empty failed-launch session", a
   const directory = await mkdtemp(join(tmpdir(), "pi-empty-retained-session-"));
   const sessionFile = join(directory, "session.jsonl");
   await writeFile(sessionFile, "", { mode: 0o600 });
-  let opens = 0;
+  const before = await stat(sessionFile);
+  let reads = 0;
   try {
-    const manager = await openRetainedSession(sessionFile, "expected-session", () => {
-      opens++;
-      return { getSessionId: () => "new-session" };
+    // The retained inspector accepts a reader, never a mutating SDK opener.
+    const manager = await openRetainedSession(sessionFile, "expected-session", async (file) => {
+      reads++;
+      assert.equal(file, sessionFile);
+      return readFile(file, "utf8");
     });
     assert.equal(manager, null);
-    assert.equal(opens, 0);
+    assert.equal(reads, 1);
+    assert.equal(await openRetainedSession(sessionFile, "expected-session"), null);
     assert.equal(await readFile(sessionFile, "utf8"), "");
+    const after = await stat(sessionFile);
+    const fields = ["dev", "ino", "mode", "size", "mtimeMs", "ctimeMs"] as const;
+    assert.deepEqual(
+      fields.map((key) => after[key]),
+      fields.map((key) => before[key]),
+    );
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -293,7 +297,6 @@ test("retained inspection does not initialize an empty failed-launch session", a
 
 test("retained session identity mismatch and other IO errors reject saved Pause", async () => {
   const saved = await activeSavedGoal();
-  let opened = 0;
   const wrongId = createDelegatedGoalExecutor({
     sessionId: "s",
     runtimeId: "restored",
@@ -302,11 +305,7 @@ test("retained session identity mismatch and other IO errors reject saved Pause"
       await openRetainedSession(
         "/present-session",
         "saved-session",
-        () => {
-          opened++;
-          return { getSessionId: () => "foreign-session" };
-        },
-        async () => {},
+        async () => `${JSON.stringify({ type: "session", id: "foreign-session", cwd: "/tmp" })}\n`,
       );
       return null;
     },
@@ -324,7 +323,6 @@ test("retained session identity mismatch and other IO errors reject saved Pause"
     }),
   );
   assert.equal(registry.snapshot().entries[0].status, "active");
-  assert.equal(opened, 1);
 
   const denied = Object.assign(Error("permission denied"), { code: "EACCES" });
   const ioFailure = createDelegatedGoalExecutor({
@@ -332,14 +330,9 @@ test("retained session identity mismatch and other IO errors reject saved Pause"
     runtimeId: "restored",
     async verifyStopped() {},
     async retainedCompletion() {
-      await openRetainedSession(
-        "unreadable-session",
-        "saved-session",
-        () => null,
-        async () => {
-          throw denied;
-        },
-      );
+      await openRetainedSession("unreadable-session", "saved-session", async () => {
+        throw denied;
+      });
       return null;
     },
     async launch() {

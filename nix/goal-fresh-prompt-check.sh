@@ -12,6 +12,7 @@ chmod -R u+w goal-test-source
 ln -s "$PWD/node_modules" goal-test-source/node_modules
 timeout 30s node "$source_root/tests/goal-fresh-prompt.mjs" "$PWD/goal-test-source" "$PWD"
 timeout 30s node "$source_root/tests/goal-presentation.mjs" "$PWD/goal-test-source" "$PWD"
+timeout 30s node "$source_root/tests/human-goal-forget-command.mjs" "$PWD/goal-test-source" "$PWD"
 # These suites resolve production modules relative to their own URL.
 timeout 30s node goal-test-source/tests/goal-progress-unification.mjs "$PWD"
 timeout 30s node goal-test-source/tests/goal-progress-runtime.mjs "$PWD"

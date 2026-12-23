@@ -5,6 +5,7 @@ import {
   approvalChoices,
   approvalPresentation,
   approvalResolutionBody,
+  approvalResolutionNeedsNotice,
   approvalTitle,
   resolveChoice,
   type ApprovalChoice,
@@ -18,12 +19,34 @@ assert.deepEqual(Object.keys(approvalModel).sort(), [
   "approvalChoices",
   "approvalPresentation",
   "approvalResolutionBody",
+  "approvalResolutionNeedsNotice",
   "approvalTitle",
   "displayText",
   "isLocalApproval",
   "localApprovalSubject",
   "resolveChoice",
 ]);
+
+// Only an explicit Draft-action denial has a dedicated tool-result notice.
+for (const rule of [
+  "approve-restricted-draft-landing",
+  "approve-draft-publication",
+  "approve-outside-workspace-reads",
+  undefined,
+]) {
+  const approval = { id: "notice", rule };
+  const draftAction =
+    rule === "approve-restricted-draft-landing" || rule === "approve-draft-publication";
+  assert.equal(
+    approvalResolutionNeedsNotice(approval, { label: "deny", decision: "deny", scope: "once" }),
+    !draftAction,
+  );
+  assert.equal(
+    approvalResolutionNeedsNotice(approval, { label: "allow", decision: "approve" }),
+    true,
+  );
+  assert.equal(approvalResolutionNeedsNotice(approval, undefined), true);
+}
 
 const titleCases: Array<{ name: string; approval: ApprovalRequest }> = [
   {

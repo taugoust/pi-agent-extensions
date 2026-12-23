@@ -1,9 +1,26 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 registerHooks({
   resolve(specifier, context, next) {
+    // Keep progress parsing and restore real. These imports only construct schemas
+    // or assemble SDK context that this fixture must never request.
+    if (context.parentURL?.endsWith("/progress/progress-state.ts")) {
+      const seams = {
+        "@earendil-works/pi-ai": "export const StringEnum=values=>({enum:values});",
+        "@earendil-works/pi-coding-agent":
+          "export const buildSessionContext=()=>{throw Error('Unexpected SDK context assembly')};",
+        typebox: "export const Type=new Proxy({}, {get:(_,type)=>(...args)=>({type,args})});",
+      };
+      if (Object.hasOwn(seams, specifier))
+        return {
+          url: `data:text/javascript,${encodeURIComponent(seams[specifier])}`,
+          shortCircuit: true,
+        };
+    }
     if (
       context.parentURL?.endsWith("/workflows/delegated-child.ts") &&
       specifier === "../shared/goal-progress.ts"
@@ -30,6 +47,14 @@ registerHooks({
 const { createDelegatedChildGoalService } = await import("./delegated-child.ts");
 const { mutateSavedGoalTasks } = await import("./saved-goal-tasks.ts");
 const { buildGoalPrompt, buildResumePrompt } = await import("./goal/prompts.ts");
+const { configureGoalBackend, goalBackendSettings } =
+  await import("../shared/goal-backend-settings.ts");
+const backendRoot = mkdtempSync(join(tmpdir(), "delegated-child-backend-"));
+configureGoalBackend({ taskData: backendRoot });
+after(() => {
+  configureGoalBackend(undefined);
+  rmSync(backendRoot, { recursive: true, force: true });
+});
 
 function controlledChildFixture() {
   const entry = {
@@ -89,6 +114,162 @@ function controlledChildFixture() {
   };
   return { entry, runtime, commands, ctx, pi };
 }
+
+test("crash Resume keeps durable progress and counters behind existing fences", async () => {
+  const previousBackend = goalBackendSettings();
+  const { appendGoalCheckpoint } = await import("../shared/goal-session-state.ts");
+  const { loadGoalStateFromSession } = await import("./goal/persistence.ts");
+  const { updateGoalUsage } = await import("./goal/accounting.ts");
+  const { step: restore } = await import("../shared/goal-restore-policy.ts");
+  const { sameGoalWorker } = await import("../subagent/goal-rpc.ts");
+  const { initialState, step: registryStep } = await import("./delegated-goal-machine.ts");
+  const root = mkdtempSync(join(tmpdir(), "goal-crash-resume-"));
+  configureGoalBackend({ taskData: root });
+  let service;
+  try {
+    const f = controlledChildFixture();
+    const owner = {
+      ...f.entry,
+      tasks: [
+        { id: "task1", text: "Verify VM work", status: "pending" },
+        { id: "hold", text: "HOLD", status: "pending" },
+      ],
+    };
+    f.pi.appendEntry("delegated-goal-child-binding-v1", {
+      goalId: owner.id,
+      progressId: "retained-lineage",
+    });
+    appendGoalCheckpoint(f.pi, "goal-state", {
+      goal: {
+        id: owner.id,
+        activationId: "lost-controller",
+        progressId: "retained-lineage",
+        revision: 17,
+        text: owner.text,
+        status: "active",
+        startedAt: 1,
+        updatedAt: 2,
+        iteration: 3,
+        tokensUsed: 3000,
+        timeUsedSeconds: 10,
+        baselineTokens: 0,
+        automaticModelTurns: 7,
+        toolFreeRepeatCount: 2,
+        tasks: owner.tasks.map((task, index) => ({
+          ...task,
+          status: index === 0 ? "completed" : "in_progress",
+        })),
+      },
+    });
+    appendGoalCheckpoint(f.pi, "goal-accounting", {
+      accounting: {
+        id: owner.id,
+        tokensUsed: 4000,
+        timeUsedSeconds: 11,
+        baselineTokens: 0,
+        updatedAt: 3,
+      },
+    });
+    // Only persisted usage feeds the established accounting path. No task state
+    // is recovered from assistant or tool-result text.
+    f.ctx.sessionManager.getBranch().push({
+      type: "message",
+      message: { role: "assistant", usage: { totalTokens: 92761 } },
+    });
+    const loaded = loadGoalStateFromSession(f.ctx).goal;
+    assert.equal(loaded.tokensUsed, 4000);
+    updateGoalUsage(loaded, f.ctx, false);
+    f.runtime.activeGoal = restore(undefined, {
+      type: "startup-pause",
+      goal: loaded,
+      metadataOnly: true,
+      minimumTokensUsed: loaded.tokensUsed,
+      now: loaded.updatedAt,
+    });
+    f.runtime.persistGoal = (goal) => appendGoalCheckpoint(f.pi, "goal-state", { goal });
+    service = createDelegatedChildGoalService(f.pi, f.ctx, f.runtime, f.commands);
+    const recovered = structuredClone(f.runtime.activeGoal);
+    const entryCount = f.ctx.sessionManager.getBranch().length;
+    const resume = (entry = owner, id = owner.id, activation = "lost-controller") =>
+      service.resume(owner.id, id, entry, activation);
+    for (const rejected of [
+      () => resume({ ...owner, id: "22222222-2222-4222-8222-222222222222" }),
+      () => service.resume("foreign-owner", owner.id, owner, "lost-controller"),
+      () => resume(owner, "foreign-goal"),
+      () => resume(owner, owner.id, "stale-activation"),
+      () => resume({ ...owner, revision: 0 }),
+      () => resume({ ...owner, tasks: owner.tasks.slice(1) }),
+      () => service.updateLimits(owner.id, owner.id, 0, owner, "lost-controller"),
+    ]) {
+      await assert.rejects(rejected);
+      assert.deepEqual(f.runtime.activeGoal, recovered);
+      assert.equal(f.ctx.sessionManager.getBranch().length, entryCount);
+    }
+    const sessionId = f.ctx.sessionManager.getSessionId;
+    f.ctx.sessionManager.getSessionId = () => "foreign-session";
+    await assert.rejects(() => resume());
+    f.ctx.sessionManager.getSessionId = sessionId;
+    f.runtime.activeGoal = { ...recovered, progressId: "successor-lineage" };
+    await assert.rejects(() => resume());
+    f.runtime.activeGoal = recovered;
+    assert.equal(f.ctx.sessionManager.getBranch().length, entryCount);
+    const identity = {
+      sessionId: "owner",
+      runtimeId: "runtime",
+      taskId: "task",
+      childId: "child",
+      jobId: "job",
+      attempt: 1,
+      workerEpoch: "worker",
+    };
+    assert.equal(sameGoalWorker(identity, structuredClone(identity)), true);
+    for (const field of Object.keys(identity)) {
+      const foreign = { ...identity, [field]: field === "attempt" ? 2 : `foreign-${field}` };
+      assert.equal(sameGoalWorker(identity, foreign), false);
+    }
+    assert.equal(
+      registryStep(initialState(), {
+        type: "revision",
+        entry: owner,
+        request: { action: "goals.resume", expectedEntryRevision: owner.revision - 1 },
+      }).ok,
+      false,
+    );
+    const edited = {
+      ...owner,
+      tasks: [
+        { ...owner.tasks[1], text: "Keep HOLD until released" },
+        { ...owner.tasks[0], text: "Verified VM work" },
+        { id: "new-task", text: "Owner follow-up", status: "pending" },
+      ],
+    };
+    const resumed = await resume(edited);
+    const expectedTasks = edited.tasks.map((task) => ({
+      ...task,
+      status: recovered.tasks.find((retained) => retained.id === task.id)?.status ?? task.status,
+    }));
+    assert.deepEqual(resumed.goal.tasks, expectedTasks);
+    const written = f.ctx.sessionManager
+      .getBranch()
+      .findLast((entry) => entry.customType === "progress-fixture");
+    assert.deepEqual(written.data.tasks, expectedTasks);
+    assert.equal(resumed.goal.tokensUsed, 92761);
+    assert.equal(resumed.goal.automaticTurns, 7);
+    assert.equal(resumed.goal.noProgressTurns, 2);
+    assert.equal(f.runtime.activeGoal.timeUsedSeconds, recovered.timeUsedSeconds);
+    assert.equal(f.runtime.activeGoal.baselineTokens, recovered.baselineTokens);
+    assert.equal(resumed.childActivationId, "next");
+    await assert.rejects(() => resume());
+    assert.deepEqual(
+      owner.tasks.map((task) => task.status),
+      ["pending", "pending"],
+    );
+  } finally {
+    service?.dispose();
+    configureGoalBackend(previousBackend);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("serialized lane recovers from rejected activation without a second goal", async () => {
   const f = controlledChildFixture();

@@ -131,8 +131,9 @@ export async function completeMergedWorktree(
     );
     if (!worktree || !goalId) return undefined;
     const parsed = parsePrRef(pr.ref);
+    const binding: SavedCleanupBinding = {};
     const permissionGuard = async () => {
-      if (!(await mergedPrCleanupStillAuthorized(ctx!, goalId, parsed.ref)))
+      if (!(await mergedPrCleanupStillAuthorized(ctx!, goalId, parsed.ref, binding)))
         throw new Error("Merged PR cleanup is no longer authorized by the recorded Goal");
     };
     await permissionGuard();
@@ -200,7 +201,8 @@ async function retryPendingMergedWorktrees(
   for (const record of records) {
     const intent = record.completion?.mergedPr;
     if (!intent || record.completion?.phase === "cleaned") continue;
-    if (!(await mergedPrCleanupStillAuthorized(ctx, intent.goalId, intent.ref))) continue;
+    const binding: SavedCleanupBinding = {};
+    if (!(await mergedPrCleanupStillAuthorized(ctx, intent.goalId, intent.ref, binding))) continue;
     guard();
     let parsed: ReturnType<typeof parsePrRef>;
     try {
@@ -221,7 +223,7 @@ async function retryPendingMergedWorktrees(
     guard();
     if (!matched) continue;
     const permissionGuard = async () => {
-      if (!(await mergedPrCleanupStillAuthorized(ctx, intent.goalId, intent.ref)))
+      if (!(await mergedPrCleanupStillAuthorized(ctx, intent.goalId, intent.ref, binding)))
         throw new Error("Merged PR cleanup is no longer authorized by the recorded Goal");
     };
     const host = ownedWorktreeCompletionHost(
@@ -240,10 +242,13 @@ async function retryPendingMergedWorktrees(
   }
 }
 
+type SavedCleanupBinding = { service?: object; revision?: number };
+
 async function mergedPrCleanupStillAuthorized(
   ctx: StatusContext,
   goalId: string,
   ref: string,
+  binding: SavedCleanupBinding,
 ): Promise<boolean> {
   const session = ctx.sessionManager as
     | { getSessionId?: () => string; getBranch?: () => any[]; getEntries?: () => any[] }
@@ -254,7 +259,34 @@ async function mergedPrCleanupStillAuthorized(
     (entry) => entry?.type === "custom" && entry.customType === "goal-state",
   );
   const index = states.findLastIndex((entry) => entry.data?.goal?.id === goalId);
-  if (index < 0 || clearedAfterGoal(states, index, goalId)) return false;
+  if (index < 0) {
+    // Saved pi-auto Goals never activate a main-pi Goal or write goal-state.
+    // Their independently owned host checkouts still use this same guarded cleanup.
+    try {
+      const service = (globalThis as any).__paeWorkflowsV1;
+      if (
+        service?.protocol !== 1 ||
+        service.sessionId !== session.getSessionId?.() ||
+        typeof service.savedGoalPrCleanupRevision !== "function" ||
+        (binding.service !== undefined && binding.service !== service)
+      )
+        return false;
+      const revision = service.savedGoalPrCleanupRevision({
+        sessionId: session.getSessionId?.(),
+        serviceEpoch: service.serviceEpoch,
+        entryId: goalId,
+        ref,
+        expectedRevision: binding.revision,
+      });
+      if (!Number.isSafeInteger(revision) || revision < 1) return false;
+      binding.service = service;
+      binding.revision = revision;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (clearedAfterGoal(states, index, goalId)) return false;
   const goal = states[index].data.goal;
   if (goal.status !== "active" && goal.status !== "complete") return false;
   return goal.prs?.some((pr: GoalPr) => pr.ref === ref && pr.state === "merged") ?? false;
@@ -342,7 +374,7 @@ export function registerGoalPrTool(pi: ExtensionAPI, runtime: GoalRuntime) {
         const guard = ctx ? runtime.mergedWorktreeGuard?.(ctx) : undefined;
         const signal = ctx ? runtime.mergedWorktreeSignal?.() : undefined;
         const worktree =
-          event.event === "merged"
+          event.event === "merged" && !runtime.hostOwnedPublication
             ? await completeMergedWorktree(
                 ctx,
                 await withMergedHead(pr, signal),

@@ -132,6 +132,17 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
         hasGoal: completedGoal !== undefined,
       });
 
+      if (runtime.hostOwnedPublication) {
+        const rejection =
+          "The owner completes this Goal. When the work is ready, ask the parent to apply and " +
+          "publish it with notify_parent and requires_guidance:true. Then call goal_wait alone.";
+        notifyTerminal(ctx.ui, rejection, "warning");
+        return {
+          content: toolContent(rejection),
+          details: completionDetails(goal, requestedGoalId, summary),
+        };
+      }
+
       if (goalAdmission.rejection) {
         const rejection = "Goal completion rejected: no active goal.";
         notifyTerminal(ctx.ui, rejection, "warning");
