@@ -13,7 +13,7 @@ buildNpmPackage {
   inherit src;
 
   postPatch = "${python3}/bin/python3 ${./prune-dev-dependencies.py}";
-  npmDepsHash = "sha256-MQwWUcztDVSOkoPv5pBM/Oyjjky9uDFVqtYpx/A9L7w=";
+  npmDepsHash = "sha256-ufTsOFxAKE5xUfF9yfLNELwshUGkx+4E3HibjcE+PVY=";
   npmFlags = [
     "--ignore-scripts"
     "--legacy-peer-deps"
