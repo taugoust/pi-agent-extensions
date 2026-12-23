@@ -1239,7 +1239,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     name: "notify_parent",
     label: "Notify parent",
     description:
-      "Report a finding or blocker to the parent. Continue working unless you need its answer.",
+      "Report a finding or blocker to the parent. Continue working unless you need its answer. " +
+      "Updates are recorded quietly and do not wake a waiting parent. Set wake_parent=true " +
+      "for a blocker or anything the parent must act on, or requires_guidance=true when you " +
+      "need its decision.",
     parameters: {
       type: "object",
       properties: {
@@ -1249,7 +1252,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           maxLength: MAX_PARENT_NOTIFICATION_BYTES,
         },
         requires_guidance: { type: "boolean" },
-        wake_parent: { type: "boolean" },
+        wake_parent: {
+          type: "boolean",
+          description: "Wake the parent now. Use for blockers and anything it must act on.",
+        },
       },
       required: ["message"],
       additionalProperties: false,
