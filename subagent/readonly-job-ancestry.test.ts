@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import {
   mkdtempSync,
   mkdirSync,
@@ -10,7 +12,7 @@ import {
   renameSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { atomicPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
@@ -260,6 +262,70 @@ test(
     }
   },
 );
+test("evidence allocations match opened sizes and ancestry results stay unchanged", (t) => {
+  const f = fixture();
+  try {
+    const before = readJobAncestry(f.root, "session-0");
+    const sizes: number[] = [];
+    const allocate = Buffer.alloc;
+    t.mock.method(Buffer, "alloc", (size: number, ...args: any[]) => {
+      sizes.push(size);
+      return allocate(size, ...args);
+    });
+    assert.deepEqual(readJobAncestry(f.root, "session-0"), before);
+    const evidence = [
+      ...f.groups.map((group) => join(f.root, "groups", `${group.id}.json`)),
+      ...f.manifests
+        .slice(0, 3)
+        .map((manifest) => join(dirname(manifest.sessionFile), "manifest.json")),
+    ];
+    assert.deepEqual(
+      sizes.filter((size) => size !== 8192).sort((a, b) => a - b),
+      evidence.map((path) => fs.statSync(path).size + 1).sort((a, b) => a - b),
+    );
+    assert.ok(sizes.every((size) => size < 256 * 1024));
+  } finally {
+    f.close();
+  }
+});
+test("oversized or changing evidence never authorizes a branch", (t) => {
+  const originalRead = fs.readSync;
+  const originalOpen = fs.openSync;
+  for (const change of ["oversized", "grow", "grow-after-read", "shrink", "permissions"]) {
+    const f = fixture();
+    const path = join(f.groups[0].children[0].directory, "manifest.json");
+    try {
+      if (change === "oversized") writeFileSync(path, " ".repeat(256 * 1024 + 1));
+      let changed = false;
+      let targetFd: number | undefined;
+      t.mock.method(fs, "openSync", (openedPath: string, ...args: any[]) => {
+        const fd = originalOpen(openedPath, ...args);
+        if (openedPath === path) targetFd = fd;
+        return fd;
+      });
+      t.mock.method(fs, "readSync", (fd: number, bytes: Buffer, ...args: any[]) => {
+        const target = !changed && fd === targetFd;
+        if (target) {
+          changed = true;
+          if (change === "grow") fs.appendFileSync(path, " ");
+          if (change === "shrink") fs.truncateSync(path, 1);
+        }
+        const count = originalRead(fd, bytes, ...args);
+        if (target && change === "grow-after-read") fs.appendFileSync(path, " ");
+        if (target && change === "permissions") chmodSync(path, 0o644);
+        return count;
+      });
+      syncBuiltinESMExports();
+      const proof = readJobAncestry(f.root, "session-0");
+      assert.equal(proof.unavailable, true, change);
+      assert.equal(ownsJob(proof.owners, { sessionId: "session-1" }), false, change);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      f.close();
+    }
+  }
+});
 test("ancestry byte capacity fails explicitly rather than returning a partial scope", () => {
   const f = fixture();
   try {

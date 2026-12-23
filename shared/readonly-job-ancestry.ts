@@ -89,9 +89,21 @@ function readEvidence(path: string, budget: ByteBudget): any {
       throw new Error("Unsafe job ancestry evidence");
     if (stat.size > budget.remaining)
       throw new AncestryCapacityError("Read-only job ancestry byte capacity exceeded");
-    const bytes = Buffer.alloc(Math.min(maximum + 1, budget.remaining + 1)),
-      count = readSync(fd, bytes, 0, bytes.length, 0);
+    // One sentinel byte detects growth without allocating the maximum for every record.
+    const bytes = Buffer.alloc(stat.size + 1),
+      count = readSync(fd, bytes, 0, bytes.length, 0),
+      after = fstatSync(fd);
     if (count > maximum) throw new Error("Job ancestry evidence capacity exceeded");
+    if (
+      count !== stat.size ||
+      after.size !== stat.size ||
+      after.mtimeMs !== stat.mtimeMs ||
+      after.ctimeMs !== stat.ctimeMs ||
+      after.nlink !== 1 ||
+      after.mode & 0o077 ||
+      (process.getuid && after.uid !== process.getuid())
+    )
+      throw new Error("Job ancestry evidence changed during bounded read");
     consume(budget, count);
     return JSON.parse(bytes.subarray(0, count).toString("utf8"));
   } finally {

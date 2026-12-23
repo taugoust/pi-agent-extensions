@@ -400,9 +400,20 @@ async function readJson(path: string): Promise<unknown> {
     if (!info.isFile() || info.mode & 0o077 || (process.getuid && info.uid !== process.getuid()))
       throw new Error(`${path} is not a private regular file`);
     if (info.size > MAX_JSON_BYTES) throw new Error(`${path} is oversized`);
-    const bytes = Buffer.alloc(MAX_JSON_BYTES + 1);
+    // Keep an overflow sentinel, but allocate only for this opened record's size.
+    const bytes = Buffer.alloc(info.size + 1);
     const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
+    const after = await file.stat();
     if (bytesRead > MAX_JSON_BYTES) throw new Error(`${path} is oversized`);
+    if (
+      bytesRead !== info.size ||
+      after.size !== info.size ||
+      after.mtimeMs !== info.mtimeMs ||
+      after.ctimeMs !== info.ctimeMs ||
+      after.mode & 0o077 ||
+      (process.getuid && after.uid !== process.getuid())
+    )
+      throw new Error(`${path} changed during bounded read`);
     return JSON.parse(bytes.subarray(0, bytesRead).toString("utf8")) as unknown;
   } finally {
     await file.close();

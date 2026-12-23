@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   readdirSync,
@@ -11,6 +12,7 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -976,6 +978,309 @@ test("one sweep reaches an eligible group behind eight referenced ones", async (
 });
 
 // A root Pi session owns groups without being any worker's session, so its liveness is unknown.
+async function legacyWorktree(root: string, record: any) {
+  const child = record.children[0];
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: repo,
+      encoding: "utf8",
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    }).trim();
+  git("init", "-q");
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.test",
+    "commit",
+    "-qm",
+    "init",
+    "--allow-empty",
+  );
+  const info = {
+    path: join(root, "gone-checkout"),
+    branch: "legacy-worker",
+    baseCommit: git("rev-parse", "HEAD"),
+    includedChanges: false,
+  };
+  child.spec = { ...child.spec, cwd: info.path, worktree: true, worktreeInfo: info };
+  await saveOwnedWorktree({
+    version: 1,
+    ownerSessionId: record.owner,
+    taskId: child.taskId,
+    childId: child.childId,
+    title: "legacy fixture",
+    repo,
+    commonDir: join(repo, ".git"),
+    ...info,
+    cwd: info.path,
+    createdAt: old,
+    released: true,
+    state: "ready",
+  });
+  return { repo, info, git };
+}
+
+for (const scenario of [
+  "gone",
+  "path",
+  "branch",
+  "repo",
+  "symlink",
+  "no-record",
+  "receipt",
+  "null-receipt",
+]) {
+  test(`legacy missing worktree cleanup proof for ${scenario}`, async () => {
+    const { root, manager } = fixture();
+    try {
+      const record = durableWorker(root, group(root, 1));
+      const { repo, info, git } = await legacyWorktree(root, record);
+      if (scenario === "path") mkdirSync(info.path);
+      if (scenario === "branch") git("branch", info.branch);
+      if (scenario === "repo") renameSync(repo, `${repo}-unavailable`);
+      if (scenario === "symlink") symlinkSync(join(root, "missing-target"), info.path);
+      if (scenario === "no-record") record.children[0].taskId = taskId(2);
+      if (scenario === "receipt") (record.children[0] as any).worktreeCleanup = { blocked: [{}] };
+      if (scenario === "null-receipt") (record.children[0] as any).worktreeCleanup = null;
+      persist(root, record);
+      manager.refreshGroupIndex();
+      const before = scenario !== "repo" ? git("show-ref") : "";
+      const removed = await manager.cleanupExpiredGroups(expiry);
+      assert.deepEqual(removed, scenario === "gone" ? [record.id] : []);
+      if (scenario !== "repo") assert.equal(git("show-ref"), before);
+      if (scenario === "path") assert.equal(lstatSync(info.path).isDirectory(), true);
+      if (scenario === "branch") assert.equal(git("rev-parse", info.branch), info.baseCommit);
+      if (scenario === "receipt" || scenario === "null-receipt") {
+        assert.equal(existsSync(join(root, ".group-retention-worktree-audit.json")), false);
+      } else {
+        const path = join(root, ".group-retention-worktree-audit.json");
+        const audit = JSON.parse(readFileSync(path, "utf8")).entries.at(-1);
+        assert.equal(audit.childId, record.children[0].childId);
+        assert.equal(audit.path, info.path);
+        assert.equal(audit.branch, info.branch);
+        assert.ok(Number.isFinite(Date.parse(audit.at)));
+        assert.equal(audit.result === "gone", scenario === "gone");
+        assert.equal(lstatSync(path).mode & 0o077, 0);
+        if (scenario === "gone") {
+          assert.equal(audit.repo, repo);
+          assert.equal(audit.commonDir, join(repo, ".git"));
+          assert.equal(audit.pathAbsent, true);
+          assert.equal(audit.branchAbsent, true);
+        }
+      }
+    } finally {
+      await manager.shutdown(false);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test("legacy cleanup audit keeps a bounded private journal", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = durableWorker(root, group(root, 1));
+    record.children[0].spec = { ...record.children[0].spec, worktree: true } as any;
+    const journal = join(root, ".group-retention-worktree-audit.json");
+    const entries = Array.from({ length: 512 }, (_, index) => ({
+      groupId: jobId(index + 2),
+      owner: record.owner,
+      childId: childId(index + 2),
+      taskId: taskId(index + 2),
+      attempt: 1,
+      at: old,
+      pathAbsent: false,
+      branchAbsent: false,
+      result: "unavailable-or-ambiguous",
+    }));
+    writeFileSync(journal, JSON.stringify({ version: 1, entries }), { mode: 0o600 });
+    assert.equal(await manager.retainedWorktreeCleanupResolved(record), false);
+    const saved = JSON.parse(readFileSync(journal, "utf8")).entries;
+    assert.equal(saved.length, 512);
+    assert.equal(saved[0].childId, childId(3));
+    assert.equal(saved.at(-1).childId, record.children[0].childId);
+    assert.equal(lstatSync(journal).mode & 0o077, 0);
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("legacy cleanup proof requires a durable audit and rejects broken branch refs", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = durableWorker(root, group(root, 1));
+    const { repo, info } = await legacyWorktree(root, record);
+    persist(root, record);
+    manager.refreshGroupIndex();
+    const journal = join(root, ".group-retention-worktree-audit.json");
+    mkdirSync(journal, { mode: 0o700 });
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    rmSync(journal, { recursive: true });
+    writeFileSync(join(repo, ".git", "refs", "heads", info.branch), "invalid-ref\n");
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    assert.equal(
+      readFileSync(join(repo, ".git", "refs", "heads", info.branch), "utf8"),
+      "invalid-ref\n",
+    );
+    const audit = JSON.parse(readFileSync(journal, "utf8")).entries.at(-1);
+    assert.notEqual(audit.result, "gone");
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("legacy audit rechecks after registry pruning and keeps reference pins", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = durableWorker(root, group(root, 1));
+    const { info, git } = await legacyWorktree(root, record);
+    persist(root, record);
+    // An otherwise-safe worker still has a surviving reference. Its registry may be pruned.
+    const pin = group(root, 2, {
+      child: {
+        reaped: false,
+        resumeSessionFile: join(record.children[0].directory, "session.jsonl"),
+      },
+    });
+    persist(root, pin);
+    manager.refreshGroupIndex();
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    assert.equal(keptReason(root, record.id), "referenced");
+    assert.deepEqual(await ownedWorktrees(), []);
+    git("branch", info.branch);
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    assert.equal(keptReason(root, record.id), "activity-or-worktree-cleanup-pending");
+    // No prior success bypasses a branch that has reappeared.
+    assert.equal(git("rev-parse", info.branch), info.baseCommit);
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+for (const scenario of [
+  "recorded",
+  "mtime",
+  "recent",
+  "epoch",
+  "pane",
+  "missing",
+  "invalid",
+  "future",
+  "no-worker",
+]) {
+  test(`retention clock uses only validated reap tombstones for ${scenario}`, async () => {
+    const { root, manager } = fixture();
+    try {
+      const record = durableWorker(
+        root,
+        group(root, 1, {
+          retainedAt: undefined,
+          owner: rootOwner(1),
+        }),
+      );
+      const child = record.children[0];
+      const path = join(child.directory, "reaped.json");
+      const tombstone: any = { workerEpoch: "c".repeat(32), reapedAt: old };
+      if (scenario === "mtime") delete tombstone.reapedAt;
+      if (scenario === "epoch") tombstone.workerEpoch = "e".repeat(32);
+      if (scenario === "pane") tombstone.paneId = "%99";
+      if (scenario === "invalid") tombstone.reapedAt = "not-a-date";
+      if (scenario === "recent") tombstone.reapedAt = new Date(expiry).toISOString();
+      if (scenario === "future") tombstone.reapedAt = new Date(expiry + 1).toISOString();
+      writeFileSync(path, JSON.stringify(tombstone), { mode: 0o600 });
+      // Even an old file age cannot rescue an invalid tombstone or a wrong recorded time.
+      utimesSync(path, new Date(old), new Date(old));
+      if (scenario === "missing") unlinkSync(path);
+      if (scenario === "no-worker") {
+        rmSync(child.directory, { recursive: true });
+        child.started = false;
+        delete (child as any).report;
+      }
+      persist(root, record);
+      const derived = manager.retainedTombstoneStart(record, expiry);
+      const eligible = scenario === "recorded" || scenario === "mtime";
+      assert.equal(
+        derived,
+        eligible ? Date.parse(old) : scenario === "recent" ? expiry : undefined,
+      );
+      assert.deepEqual(await manager.cleanupExpiredGroups(expiry), eligible ? [record.id] : []);
+      if (!eligible) {
+        const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+        assert.equal(saved.retainedAt, undefined);
+      }
+    } finally {
+      await manager.shutdown(false);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test("the latest validated reap durably starts the clock under the owner lease", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = durableWorker(root, group(root, 1, { retainedAt: undefined }));
+    const second = durableWorker(root, group(root, 2));
+    // Keep an unrelated reference so the derived start can be inspected after the sweep.
+    const pin = group(root, 3, {
+      child: {
+        reaped: false,
+        resumeSessionFile: join(record.children[0].directory, "session.jsonl"),
+      },
+    });
+    record.children.push(second.children[0]);
+    const secondStore = new TuiWorkerStore(second.children[0].directory);
+    const manifest = secondStore.readManifest();
+    manifest.groupId = record.id;
+    manifest.ownerSessionId = record.owner;
+    secondStore.writeManifest(manifest);
+    for (const [index, child] of record.children.entries())
+      writeFileSync(
+        join(child.directory, "reaped.json"),
+        JSON.stringify({
+          workerEpoch: "c".repeat(32),
+          reapedAt: new Date(Date.parse(old) + index * 1000).toISOString(),
+        }),
+        { mode: 0o600 },
+      );
+    const secondTombstone = secondStore.path("reaped.json");
+    const valid = readFileSync(secondTombstone, "utf8");
+    writeFileSync(secondTombstone, JSON.stringify({ workerEpoch: "e".repeat(32), reapedAt: old }));
+    assert.equal(manager.retainedTombstoneStart(record, expiry), undefined);
+    writeFileSync(secondTombstone, valid);
+    persist(root, record);
+    persist(root, pin);
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    assert.equal(saved.retainedAt, new Date(Date.parse(old) + 1000).toISOString());
+    assert.equal(keptReason(root, record.id), "referenced");
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a proven dead owner cannot start a clock without a validated reap tombstone", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = durableWorker(root, group(root, 1, { retainedAt: undefined }));
+    unlinkSync(join(record.children[0].directory, "reaped.json"));
+    persist(root, record);
+    assert.equal(await manager.ownerProcessGone(record.owner, [record]), true);
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    assert.equal(saved.retainedAt, undefined);
+    assert.equal(keptReason(root, record.id), "retention-start-unknown");
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 const rootOwner = (n: number) => `root-session-${n}`;
 const keptReason = (root: string, id: string) =>
   JSON.parse(readFileSync(join(root, ".group-retention-report.json"), "utf8")).kept[id];
