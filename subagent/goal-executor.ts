@@ -520,7 +520,8 @@ export function createDelegatedGoalExecutor(options: {
     executionUnavailableReason: (entry?: Readonly<DelegatedGoalEntry>) =>
       (entry ? restorationFailures.get(entry.id) : undefined) ??
       (entry && uncertainLaunches.has(entry.id)
-        ? "An exact child launch is retained for cleanup/reconciliation; do not retry Start"
+        ? "The last launch is kept for cleanup. Clear or reconcile this Goal before you start it " +
+          "again"
         : undefined) ??
       (options.executionAvailable?.(entry) === false
         ? (options.executionUnavailableReason?.(entry) ?? "Dedicated goal execution is unavailable")
@@ -606,7 +607,7 @@ export function createDelegatedGoalExecutor(options: {
           JSON.stringify(exact.child) !== JSON.stringify(exact.entry.child) ||
           exact.entry.revision !== exact.entryRevision
         )
-          throw new Error("Exact pi-auto Start clear verification is unavailable");
+          throw new Error("Pi cannot check this failed Pi Auto Start for Clear");
         await options.verifyClearable(freeze(exact));
       }),
     verifyCleanup: (entry: Readonly<DelegatedGoalEntry>) =>
@@ -622,7 +623,7 @@ export function createDelegatedGoalExecutor(options: {
       serialize(async () => {
         if (entry.child?.backend !== "pi-auto") return false;
         if (!options.verifyCompletion)
-          throw new Error("Pi Auto Draft Apply and cleanup receipt verification is unavailable");
+          throw new Error("Pi cannot check the Draft's Apply and cleanup receipt");
         const result = await options.verifyCompletion(entry);
         const origins = entry.originBindings;
         if (!origins?.length || origins.length !== result.repositories.length)
@@ -666,7 +667,7 @@ export function createDelegatedGoalExecutor(options: {
         await recover(entry);
         const b = binding(entry);
         if (b.stopped || !b.handle.prEvent)
-          throw new Error("Pi Auto PR event delivery requires the exact active child");
+          throw new Error("This Pi Auto Goal has no running child to receive PR events");
         const observed = validate(
           await b.handle.prEvent(ref, structuredClone(event), b.goalId, b.last.activationId!),
           b.goalId,

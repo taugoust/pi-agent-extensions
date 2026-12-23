@@ -306,7 +306,7 @@ export function verifyPiAutoGoalStopped(
       !record(statusValue.finalization) ||
       typeof statusValue.finalization.complete !== "boolean"
     )
-      throw new Error("Pi Auto receipt does not prove that the exact VM stopped");
+      throw new Error("The Pi Auto receipt does not show that the VM stopped");
     if (statusValue.finalization.complete === true)
       verifyPiAutoGoalCleanup(manifestValue, statusValue, identity, entryId, expected);
     else if (statusValue.lifecycle.artifacts_retained !== true)
@@ -459,7 +459,7 @@ export function verifyPiAutoGoalStatus(
     sealedRepositories.length !== expected.repositories.length ||
     finalizedRepositories.length !== expected.repositories.length
   )
-    throw new Error("Pi Auto Apply or exact cleanup receipt is incomplete");
+    throw new Error("The Pi Auto Apply or cleanup receipt is incomplete");
 
   const expectedByName = new Map(expected.repositories.map((repo) => [repo.name, repo]));
   const validateSealedRows = (rows: unknown[]) => {

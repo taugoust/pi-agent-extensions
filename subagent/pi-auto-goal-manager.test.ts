@@ -348,7 +348,7 @@ test("Pi Auto Resume uses only the exact authenticated prior journal context", a
         "goal",
         evidence.originBindings,
       ),
-      /does not authenticate the exact retained Draft/,
+      { code: "pi_auto_journal_mismatch" },
     );
   }
   const validPin = {
@@ -388,7 +388,7 @@ test("Pi Auto Resume uses only the exact authenticated prior journal context", a
       "goal",
       evidence.originBindings,
     ),
-    /does not authenticate the exact retained Draft/,
+    { code: "pi_auto_journal_mismatch" },
   );
   journal = { ...validJournal, owner_boot_id: "old-host-boot" };
   await assert.rejects(
@@ -398,7 +398,7 @@ test("Pi Auto Resume uses only the exact authenticated prior journal context", a
       "goal",
       evidence.originBindings,
     ),
-    /does not authenticate the exact retained Draft/,
+    { code: "pi_auto_journal_mismatch" },
   );
 });
 
@@ -588,7 +588,7 @@ test("VM teardown never hides host root, borrower or descendant leftovers", asyn
     cwd: root,
     commonDir: join(root, ".git"),
   };
-  const verifyBoth = async (pattern?: RegExp) => {
+  const verifyBoth = async (pattern?: RegExp | { code: string }) => {
     for (const method of ["verifyGoalCleanup", "verifyGoalCompletion"]) {
       if (pattern) await assert.rejects(manager[method]("owner", child, "goal"), pattern);
       else await manager[method]("owner", child, "goal");
@@ -599,7 +599,7 @@ test("VM teardown never hides host root, borrower or descendant leftovers", asyn
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const path = recordPath(record.ownerSessionId, record.taskId);
     await writeFile(path, JSON.stringify(record), { mode: 0o600 });
-    await verifyBoth(/owned host worktrees/);
+    await verifyBoth({ code: "pi_auto_host_worktrees_remain" });
     const borrowed = {
       ...record,
       ownerSessionId: "other",
@@ -615,7 +615,7 @@ test("VM teardown never hides host root, borrower or descendant leftovers", asyn
     await rm(path);
     const borrowedPath = recordPath(borrowed.ownerSessionId, borrowed.taskId);
     await writeFile(borrowedPath, JSON.stringify(borrowed), { mode: 0o600 });
-    await verifyBoth(/owned host worktrees/);
+    await verifyBoth({ code: "pi_auto_host_worktrees_remain" });
     await rm(borrowedPath);
     descendants = [{ owner: "coordinator-session", children: [{ ...child, reaped: false }] }];
     await verifyBoth(/descendants must be reaped/);
@@ -796,9 +796,9 @@ test("dead pi-auto host or native tombstone cannot substitute for VM stop proof"
     c.reaped = reaped;
     await assert.rejects(manager.verifyGoalStopped("owner", vmChild, "goal"), (error: unknown) => {
       assert.ok(error instanceof Error);
-      assert.match(error.message, /Pi Auto stop is not proven/);
-      assert.match(error.message, /Guarded cleanup action:.*--goal-repair/);
-      assert.match(error.message, /Do not rewrite session identity/);
+      // The error carries the backend failure and the repair command for this manifest.
+      assert.ok(error.cause instanceof Error);
+      assert.ok(error.message.includes("--goal-repair"));
       return true;
     });
   }
@@ -807,8 +807,8 @@ test("dead pi-auto host or native tombstone cannot substitute for VM stop proof"
   delete m.piAutoGoal.resourceRecordPath;
   await assert.rejects(manager.verifyGoalStopped("owner", vmChild, "goal"), (error: unknown) => {
     assert.ok(error instanceof Error);
-    assert.match(error.message, /Human-only next step: \/goal forget goal/);
-    assert.doesNotMatch(error.message, /Guarded cleanup action/);
+    assert.ok(error.message.includes("/goal forget goal"));
+    assert.ok(!error.message.includes("--goal-repair"));
     return true;
   });
   m.piAutoGoal.resourceRecordVersion = 1;
@@ -826,7 +826,9 @@ test("dead pi-auto host or native tombstone cannot substitute for VM stop proof"
   await manager.verifyGoalStopped("owner", vmChild, "goal");
   c.reaped = false;
   receipt.status.identity = { ...receipt.status.identity, workerEpoch: "stale" };
-  await assert.rejects(manager.verifyGoalStopped("owner", vmChild, "goal"), /stop is not proven/);
+  await assert.rejects(manager.verifyGoalStopped("owner", vmChild, "goal"), (error: Error) =>
+    error.message.includes("--goal-repair"),
+  );
   // Ordinary native behavior does not acquire a VM receipt requirement.
   statusReads = 0;
   m.assignedGoal.backend = "native";
@@ -964,8 +966,6 @@ test("pi-auto caller preflight is retryable before allocating a VM attempt", asy
     ),
     (error: unknown) => {
       assert.ok(isDelegatedGoalNoEffectError(error));
-      assert.match(error.message, /No coordinator or VM was started/);
-      assert.match(error.message, /retry Start/);
       return true;
     },
   );

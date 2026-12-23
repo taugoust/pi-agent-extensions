@@ -309,7 +309,7 @@ function run() {
           !validHumanForgetReceipt(receipt, input.session, input.state.revision) ||
           receipt.expectedRevision !== entry(previous).revision
         )
-          throw new Error("Goal removal requires its exact human Forget receipt");
+          throw new Error("Only a confirmed human Forget can remove a Goal");
         next.push(
           serialize(
             { ...entry(previous), status: "cleared" },

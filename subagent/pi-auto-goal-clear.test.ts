@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { generatedResourceReportFixture } from "../tests/pi-auto-goal/resource-report-fixture.mjs";
 import {
   bindPiAutoResourceReport,
+  CLEAR_PROOF_MISMATCH,
   piAutoResourceRecordInspectArgs,
   readPiAutoClearSnapshot,
   unverifiedPiAutoResourceRows,
@@ -256,7 +257,7 @@ test("clear-only proof binds nonce, helper, journal and full probes", () => {
   const { expected, proof } = fixture();
   verifyPiAutoClearProof(proof, expected);
   for (const hint of [null, true, {}, { host_dead: true }, { receipt_missing: true }])
-    assert.throws(() => verifyPiAutoClearProof(hint, expected), /clear-only proof/);
+    assert.throws(() => verifyPiAutoClearProof(hint, expected), { code: CLEAR_PROOF_MISMATCH });
 });
 
 test("clear-only consumer rejects stale or altered authority and resource scope", () => {
@@ -317,7 +318,7 @@ test("clear-only consumer rejects stale or altered authority and resource scope"
     const { expected, proof } = fixture();
     const changed = structuredClone(proof);
     change(changed);
-    assert.throws(() => verifyPiAutoClearProof(changed, expected), /clear-only proof/);
+    assert.throws(() => verifyPiAutoClearProof(changed, expected), { code: CLEAR_PROOF_MISMATCH });
   }
 });
 
@@ -325,11 +326,11 @@ test("clear-only consumer rejects absent or incomplete resource journals", () =>
   for (const document of [null, {}, { schema_version: 1, resources: [] }]) {
     const { expected, proof } = fixture();
     expected.record.document = document;
-    assert.throws(() => verifyPiAutoClearProof(proof, expected), /clear-only proof/);
+    assert.throws(() => verifyPiAutoClearProof(proof, expected), { code: CLEAR_PROOF_MISMATCH });
   }
   const { expected, proof } = fixture();
   (expected.record.document as any).resources[0].kind = "unknown";
-  assert.throws(() => verifyPiAutoClearProof(proof, expected), /clear-only proof/);
+  assert.throws(() => verifyPiAutoClearProof(proof, expected), { code: CLEAR_PROOF_MISMATCH });
 });
 
 test("completion metadata requires exact linkage and never replaces physical checks", () => {

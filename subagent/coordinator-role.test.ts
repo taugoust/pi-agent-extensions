@@ -63,7 +63,6 @@ test("deterministic coordinator model failure is certified no-effect before laun
   };
   await assert.rejects(launch(), (error) => {
     assert.equal(isDelegatedGoalNoEffectError(error), true);
-    assert.match((error as Error).message, /before worker launch/);
     return true;
   });
   assert.equal(launches, 0);

@@ -326,6 +326,9 @@ import type {
   TuiWorkerResponse,
 } from "../shared/tui-worker-protocol.ts";
 
+export const NATIVE_GOAL_SUPERVISED_ERROR =
+  "Native Goals cannot run under supervised pi. To run Goals in a Pi Auto VM, turn on " +
+  "programs.pi.extensions.workflows.goal.experimental.piAutoCoordinator.";
 const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
 /** Worktree cleanup can be slow, so automatic reaps that do it run in the background (#699). */
 const cleansWorktree = (c: Child) =>
@@ -7406,8 +7409,7 @@ export class TuiNativeManager {
   private piAutoGoalState(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { m } = this.goalManifest(owner, child, entryId, true);
     const binding = managedGoalBinding(m);
-    if (binding.backend !== "pi-auto")
-      throw new Error("Pi Auto Draft status requires the exact pi-auto Goal attempt");
+    if (binding.backend !== "pi-auto") throw new Error("Only a Pi Auto Goal has Draft status");
     const retained = (m as any).piAutoGoal;
     const directory = dirname(m.controlSocket);
     const manifestPath = join(directory, "pi-auto-goal-manifest.json");
@@ -7617,7 +7619,9 @@ export class TuiNativeManager {
       canonicalJson(journal.origin_bindings) !== canonicalJson(launch.originBindings) ||
       canonicalJson(journal.repository_bindings) !== canonicalJson(launch.expected.repositories)
     )
-      throw new Error("Pi Auto resource journal does not authenticate the exact retained Draft");
+      throw Object.assign(new Error("The Pi Auto resource journal belongs to a different Draft"), {
+        code: "pi_auto_journal_mismatch",
+      });
     if (
       currentBindings.some(
         (binding, index) =>
@@ -7674,7 +7678,7 @@ export class TuiNativeManager {
     const { m } = this.goalManifest(owner, child, entryId, true);
     const binding = managedGoalBinding(m);
     if (binding.backend !== "pi-auto")
-      throw new Error("Graceful Goal teardown requires the pinned pi-auto backend");
+      throw new Error("Graceful Goal teardown requires the pinned Pi Auto backend");
     if (!(await this.tmux.inspect(m)).dead) {
       const cancelled = await callTuiWorker(m, { operation: "cancel" }, { timeoutMs: 5_000 });
       if (!cancelled.ok && !(await this.tmux.inspect(m)).dead)
@@ -7691,7 +7695,7 @@ export class TuiNativeManager {
           request: { operation: "shutdown" },
         });
         if (!(stopped as any)?.stopped || (stopped as any)?.executionStopped !== true)
-          throw new Error("Pi Auto worker did not confirm exact settled shutdown");
+          throw new Error("The Pi Auto worker did not confirm that it shut down");
       }
     }
     await this.waitPiAutoGoalExit(owner, child, entryId);
@@ -7740,8 +7744,12 @@ export class TuiNativeManager {
         ),
       )
     )
-      throw new Error(
-        "Pi Auto owned host worktrees or borrower bindings remain; use guarded cleanup",
+      throw Object.assign(
+        new Error(
+          "This Goal still owns host worktrees. Remove them with the worktree cleanup controls " +
+            "first.",
+        ),
+        { code: "pi_auto_host_worktrees_remain" },
       );
   }
   async verifyGoalCleanup(owner: string, child: DelegatedGoalChild, entryId: string) {
@@ -7843,12 +7851,12 @@ export class TuiNativeManager {
       intent.previousChild !== null ||
       !isDeepStrictEqual(child, entry.child)
     )
-      throw new Error("Clear-only verification requires the exact failed pi-auto attempt");
+      throw new Error("Only a failed Pi Auto Start can be cleared this way");
     const { c, m } = this.goalManifest(owner, child, entry.id, true);
     const recordPath = join(dirname(m.controlSocket), "pi-auto-goal-resources.json");
     if (m.piAutoGoal?.resourceRecordVersion !== 1 || m.piAutoGoal.resourceRecordPath !== recordPath)
       throw new Error(
-        `Automatic cleanup cannot be proved. A human can use /goal forget ${entry.id}`,
+        `Pi cannot check this Goal's cleanup. A human can run /goal forget ${entry.id}`,
       );
     await this.verifyGoalHostStopped(owner, child, entry.id, c, m);
     await this.verifyPiAutoHostCleanup(owner, child, entry.id);
@@ -8025,7 +8033,7 @@ export class TuiNativeManager {
       state: "legacy",
       entries: [],
       cleanupCommands: [],
-      note: "No complete allocation record is available; cleanup cannot be proved automatically.",
+      note: "This Goal has no complete resource record. Pi cannot check its cleanup.",
     });
     if (!child || child.backend !== "pi-auto") return legacy();
     let recordPath: string | undefined;
@@ -8138,7 +8146,7 @@ export class TuiNativeManager {
         cleanupCommands: views.some((item: any) => item.status === "present")
           ? [`${quote(tracked.workerExecutable)} --goal-repair ${quote(tracked.manifestPath)}`]
           : [],
-        note: "Current checks are not cleanup proof. Review before acting.",
+        note: "These checks are a snapshot. Review them before acting.",
       };
     } catch {
       let unverifiedRows: unknown[] = [];
@@ -8169,7 +8177,7 @@ export class TuiNativeManager {
   async verifyLegacyGoalForget(owner: string, _child: DelegatedGoalChild | null, entryId: string) {
     if (!this.lifecycleContext(owner, undefined, false))
       throw new Error("Managed Goal owner context changed");
-    if (!entryId) throw new Error("Human Forget requires the exact saved Goal");
+    if (!entryId) throw new Error("Choose a saved Goal to forget");
   }
   async verifyGoalStopped(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { c, m } = this.goalManifest(owner, child, entryId, true);
@@ -8190,12 +8198,11 @@ export class TuiNativeManager {
           !Object.hasOwn(m.piAutoGoal, "resourceRecordPath");
         if (legacy)
           throw new Error(
-            "Pi cannot prove cleanup for this older Goal: it has no complete resource record. " +
-              "Keep it blocked; a dead host worker is not VM cleanup proof.\n" +
-              `Human-only next step: /goal forget ${entryId}\n` +
-              "Review its resource checklist. Forgetting removes only Goal records, " +
-              "never resources or cleanup obligations.\n" +
-              `Backend detail: ${error instanceof Error ? error.message : String(error)}`,
+            "This older Goal has no complete resource record, so Pi cannot check its cleanup.\n" +
+              "Its VM may still run after the host worker exited.\n" +
+              `A human can review its resources with /goal forget ${entryId}.\n` +
+              "Forget removes only the Goal records. It does not clean up resources.\n" +
+              `Details. ${error instanceof Error ? error.message : String(error)}`,
             { cause: error },
           );
         const worker = m.piAutoGoal?.workerExecutable ?? child.piAutoWorkerBin;
@@ -8204,17 +8211,12 @@ export class TuiNativeManager {
         const action =
           worker && manifest
             ? `${quote(worker)} --goal-repair ${quote(manifest)}`
-            : "use the owning Goal's guarded repair/Discard controls " +
-              "with its exact retained manifest";
+            : "repair or discard the Goal's Draft";
         throw new Error(
-          "Pi Auto stop is not proven. A dead host pane or native reap marker is not " +
-            "helper, relay, volume or VM stop evidence.\n" +
-            `Guarded cleanup action: ${action}\n` +
-            "Keep this Goal blocked and preserve its recovery records if repair cannot " +
-            "authenticate the exact attempt. Do not rewrite session identity or infer cleanup " +
-            "from missing files.\n" +
-            `Backend proof: ${error instanceof Error ? error.message : String(error)}\n` +
-            "Normal Clear checks the recorded resources; it does not assume cleanup.",
+          "Pi could not confirm that the Pi Auto VM stopped.\n" +
+            `To clean it up, run ${action}.\n` +
+            "If repair fails, leave this Goal blocked and report it.\n" +
+            `Details. ${error instanceof Error ? error.message : String(error)}`,
           { cause: error },
         );
       }
@@ -8417,9 +8419,7 @@ export class TuiNativeManager {
     )
       throw new DelegatedGoalNoEffectError("Retained Goal backend identity changed");
     if (this.disposition() === "full" && assignment.backend !== "pi-auto")
-      throw new DelegatedGoalNoEffectError(
-        "Native Goals cannot run under supervised pi. Use pi-auto.",
-      );
+      throw new DelegatedGoalNoEffectError(NATIVE_GOAL_SUPERVISED_ERROR);
     if (
       !this.launchReady(assignment) ||
       (!["native", "guard-only"].includes(this.disposition()) &&

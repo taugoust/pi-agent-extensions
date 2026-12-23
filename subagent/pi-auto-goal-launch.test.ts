@@ -290,7 +290,7 @@ test("pi-auto Goal launches the pinned wrapper with its private manifest", async
           ...state,
           piAutoGoal: { ...state.piAutoGoal!, stateDirectory: "relative" },
         }),
-      /Invalid pinned pi-auto Goal launch/,
+      /Invalid pinned Pi Auto Goal launch/,
     );
     assert.equal(state.piAutoGoal?.repositoryBindings[0]?.repository, repository);
     const privateGoal = JSON.parse(await readFile(state.piAutoGoal!.manifestPath, "utf8"));

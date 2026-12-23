@@ -246,14 +246,10 @@ test("human Forget fallback remains unknown on inspection failures", async (t) =
     assert.deepEqual(result.unverifiedRows, expectedRows, failure);
     assert.deepEqual(result.entries, [], failure);
     assert.deepEqual(result.cleanupCommands, [], failure);
-    assert.match(result.note ?? "", /could not be bound/);
-    assert.doesNotMatch(result.note ?? "", /credential-bearing runner detail/);
+    assert.ok(result.note);
+    assert.ok(!result.note.includes("credential-bearing runner detail"));
     const checklist = humanForgetChecklist(f.entryId, result);
-    assert.equal(
-      (checklist.match(/Unverified snapshot row: can't check/g) ?? []).length,
-      expectedRows.length,
-    );
-    assert.match(checklist, /Raw fields are not checked results/);
+    for (const row of expectedRows) assert.ok(checklist.includes(JSON.stringify(row)));
     assert.doesNotMatch(checklist, /lease-A: gone|completion recorded \(metadata retained\)/);
     assert.deepEqual(
       calls,

@@ -438,7 +438,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       }
       const authenticatedVmRpc = vmRpcLaunch && piAutoGoalCommandAuthority(manifest);
       if (vmRpcLaunch && !authenticatedVmRpc)
-        throw new Error("Pi Auto Goal RPC controller has no authenticated live supervisor");
+        throw new Error("The Pi Auto Goal controller is not connected to its VM supervisor");
       if (
         manifest.execution === "rpc-headless"
           ? ctx.mode !== "rpc"

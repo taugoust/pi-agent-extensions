@@ -278,8 +278,12 @@ const kinds = new Set([
 const allocatorKinds = new Set(
   [...kinds].filter((kind) => !["created", "vm_identity", "vm_boot"].includes(kind)),
 );
+export const CLEAR_PROOF_MISMATCH = "pi_auto_clear_proof_mismatch";
 function fail(): never {
-  throw new Error("Pi Auto clear-only proof does not match the exact retained resource record");
+  throw Object.assign(
+    new Error("The Pi Auto cleanup report does not match this Goal's resource record"),
+    { code: CLEAR_PROOF_MISMATCH },
+  );
 }
 const canonicalPath = (value: unknown): value is string =>
   typeof value === "string" &&

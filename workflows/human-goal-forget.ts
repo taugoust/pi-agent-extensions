@@ -149,7 +149,7 @@ function digest(binding: HumanForgetBinding): string {
 const safeText = (value: string) =>
   value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, " ");
 export function humanForgetChecklist(entryId: string, report?: HumanForgetReport): string {
-  const lines = [`Forget Goal ${entryId}?`, "Pi cannot prove cleanup automatically."];
+  const lines = [`Forget Goal ${entryId}?`, "Pi cannot check its cleanup."];
   if (report?.state === "readable") {
     if (!validHumanForgetResourceViews(report.entries))
       throw new Error("Corrupt Goal resource inventory. Report this bug before recovery.");
@@ -188,7 +188,7 @@ export function humanForgetChecklist(entryId: string, report?: HumanForgetReport
       "Check its helper lease/service, relay socket, VM and CID lease, volume,",
       "guest worktrees and owned host worktrees. Do not stop unrelated resources.",
       "Forgetting removes only this Goal's records and recovery entry.",
-      "It does not stop or delete resources, prove cleanup, or complete the Goal.",
+      "It does not stop or delete resources or complete the Goal.",
       `To confirm, type FORGET ${entryId}. Leave empty or press Escape to keep it.`,
     ])
     .join("\n");
@@ -219,15 +219,15 @@ export async function confirmHumanLegacyForget(
   const report = options.report;
   if (report?.entries.some((item) => item.status === "present")) {
     const choice = await ctx.ui.select(humanForgetChecklist(binding.entryId, report), [
-      "Prepare guarded cleanup",
+      "Prepare cleanup",
       "Forget Goal records only",
       "Cancel",
     ]);
     if (!current()) return null;
-    if (choice === "Prepare guarded cleanup") {
+    if (choice === "Prepare cleanup") {
       if (options.prepareCleanup && report.cleanupCommands.length)
         options.prepareCleanup([...report.cleanupCommands]);
-      else ctx.ui.notify("Use the owning Goal's guarded cleanup controls first.", "warning");
+      else ctx.ui.notify("Clean up with the Goal's own controls first.", "warning");
       return null;
     }
     if (choice !== "Forget Goal records only") return null;

@@ -265,7 +265,7 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
         (!Array.isArray(pin.originBindings) ||
           pin.originBindings.length !== pin.repositoryBindings.length))
     )
-      throw new Error("Invalid pinned pi-auto Goal launch");
+      throw new Error("Invalid pinned Pi Auto Goal launch");
     if (pin.originBindings) {
       for (let index = 0; index < pin.originBindings.length; index++) {
         const origin = pin.originBindings[index]!;
@@ -277,7 +277,7 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
           origin.forgeRepository !== attempt.forgeRepository ||
           !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(origin.baseline_commit)
         )
-          throw new Error("Invalid host-pinned pi-auto Goal origins");
+          throw new Error("Invalid host-pinned Pi Auto Goal origins");
       }
     }
     const repositories = new Set<string>();
@@ -303,7 +303,7 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
         repositories.has(repo.repository) ||
         repositoryNames.has(repo.name)
       )
-        throw new Error("Invalid pinned pi-auto repository binding");
+        throw new Error("Invalid pinned Pi Auto repository binding");
       repositories.add(repo.repository);
       repositoryNames.add(repo.name);
     }
@@ -395,7 +395,7 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
     m.launchMode === "pi-auto-controller" &&
     (m.assignedGoal?.backend !== "pi-auto" || !m.piAutoGoal)
   )
-    throw new Error("Pi Auto controller mode requires its exact managed Goal binding");
+    throw new Error("Pi Auto controller mode needs a Pi Auto Goal");
   if (m.operatorCapabilityHash !== undefined && !/^[a-f0-9]{64}$/.test(m.operatorCapabilityHash))
     throw new Error("Invalid operator capability hash");
   if (

@@ -90,7 +90,7 @@ export async function buildPiAutoRepositoryBindings(
   origins?: GoalOriginBinding[],
 ): Promise<GoalOriginBinding[]> {
   if (!roots.length || roots.length > 32 || (origins && origins.length !== roots.length))
-    throw new Error("Invalid pi-auto Goal repository set");
+    throw new Error("Invalid Pi Auto Goal repository set");
   const bindings: GoalOriginBinding[] = [];
   const paths = new Set<string>();
   const names = new Set<string>();
@@ -99,20 +99,20 @@ export async function buildPiAutoRepositoryBindings(
     return !rel || (!rel.startsWith("..") && !isAbsolute(rel));
   };
   for (const root of roots) {
-    if (!isAbsolute(root)) throw new Error("Pi-auto Goal repositories must be absolute paths");
+    if (!isAbsolute(root)) throw new Error("Pi Auto Goal repositories must be absolute paths");
     const repository = await realpath(root);
     if (repository !== resolve(root) || paths.has(repository))
-      throw new Error("Pi-auto Goal repository identity is not canonical or is duplicated");
+      throw new Error("Pi Auto Goal repositories must be canonical paths without duplicates");
     const top = await gitValue(repository, ["rev-parse", "--show-toplevel"]);
     if ((await realpath(top)) !== repository)
-      throw new Error("Pi-auto Goal repository must be an exact Git root");
+      throw new Error("Each Pi Auto Goal repository must be a Git root");
     const name = basename(repository);
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name) || names.has(name))
-      throw new Error("Pi-auto Goal repositories need unique safe directory names");
+      throw new Error("Pi Auto Goal repositories need unique safe directory names");
     const assigned_branch = await gitValue(repository, ["branch", "--show-current"]);
     const baseline_commit = await gitValue(repository, ["rev-parse", "HEAD"]);
     if (!assigned_branch || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(baseline_commit))
-      throw new Error("Pi-auto Goal repository needs a named branch and commit baseline");
+      throw new Error("Pi Auto Goal repository needs a named branch and commit baseline");
     const forge = await gitForgeRepository(repository, assigned_branch);
     const origin = origins?.[bindings.length];
     if (
@@ -126,7 +126,7 @@ export async function buildPiAutoRepositoryBindings(
       throw new Error("Pi Auto Goal repository branch or identity moved from its origin pin");
     for (const existing of paths)
       if (within(existing, repository) || within(repository, existing))
-        throw new Error("Pi-auto Goal repositories must not overlap");
+        throw new Error("Pi Auto Goal repositories must not overlap");
     paths.add(repository);
     names.add(name);
     bindings.push({
