@@ -11,6 +11,19 @@ import { DelegatedGoalRegistry, type DelegatedGoalEntry } from "../workflows/del
 import { createGoalQuestions } from "../workflows/goal-questions.ts";
 registerHooks({
   resolve(specifier, context, next) {
+    // Quiet-state initializes public presentation defaults at import time. Do not
+    // read a live agent directory just to load the real native manager prototype.
+    if (
+      context.parentURL?.endsWith("/shared/quiet-state.ts") &&
+      ["./extension-defaults.js", "./extension-defaults.ts"].includes(specifier)
+    )
+      return {
+        url: `data:text/javascript,${encodeURIComponent(
+          "export const readExtensionDefaults=name=>{" +
+            "if(name!=='quiet-state')throw Error('Unexpected defaults read');return {}};",
+        )}`,
+        shortCircuit: true,
+      };
     // Native manager imports SDK helpers transitively. No live SDK operation is
     // allowed here. Any other named SDK import fails instead of gaining a stub.
     if (specifier === "@earendil-works/pi-coding-agent")
