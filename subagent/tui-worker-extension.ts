@@ -1239,10 +1239,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     name: "notify_parent",
     label: "Notify parent",
     description:
-      "Report a finding or blocker to the parent. Continue working unless you need its answer. " +
-      "Updates are recorded quietly and do not wake a waiting parent. Set wake_parent=true " +
-      "for a blocker or anything the parent must act on, or requires_guidance=true when you " +
-      "need its decision.",
+      "Send your parent a short note and keep working. Notes are recorded quietly and don't " +
+      "wake a waiting parent. Set wake_parent=true for a blocker or anything the parent must " +
+      "act on. For a decision, use request_guidance or set requires_guidance=true. Skip " +
+      "progress updates.",
     parameters: {
       type: "object",
       properties: {
@@ -1299,9 +1299,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     name: "verify",
     label: "Verify task",
     description:
-      "Run and await the configured runtime verification gates. Aborting cancels only a " +
-      "verification flight this tool started. Joining an existing check stops only this wait. " +
-      "Does not authorize or imply accepted delivery.",
+      "Run the configured checks and wait for them. Aborting cancels only checks this tool " +
+      "started. Joining a running check stops only this wait. A pass doesn't deliver the task.",
     parameters: { type: "object", properties: {}, additionalProperties: false },
     async execute(_id, _params, signal?: AbortSignal) {
       if (!worker || worker.sealed) throw new Error("Worker verification unavailable");
@@ -1326,13 +1325,12 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     name: "task_outcome",
     label: "Report task outcome",
     description:
-      "Report delivery with evidence. Delivered outcomes await configured runtime verification. " +
-      "abort cancels only a verification flight this tool started. Incomplete outcomes require " +
-      "remaining work and next_action. For partial only, continuation=routine explicitly " +
-      "attests that all remaining work is routine and already authorized, with no external " +
-      "dependency, failed check, safety decision or user input needed. Permits at most " +
-      "one automatic continuation. Otherwise omit continuation or use needs_input. " +
-      "Genuine blockers must use blocked. This is not new authority.",
+      "Report your result with what shows it works. delivered waits for the configured checks. " +
+      "abort cancels only checks this tool started. Unfinished outcomes need remaining work " +
+      "and next_action. On partial, continuation=routine asks for one automatic continuation " +
+      "and states the rest is routine work within the task, with no outside dependency, " +
+      "failed check, safety decision or user input needed. Otherwise omit continuation or use " +
+      "needs_input. Use blocked for a real blocker.",
     parameters: {
       type: "object",
       properties: {

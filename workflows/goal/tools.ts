@@ -103,19 +103,16 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
     label: "Goal Complete",
     executionMode: "sequential",
     description: [
-      "Mark the current active goal complete only when the latest Goal contract says Goal mode",
-      "is active and every requirement is verified.",
+      "Mark the active goal complete when the latest Goal contract says Goal mode is active,",
+      "every requirement is met and checked, and no required work remains.",
       "Tool visibility alone does not activate Goal mode.",
-      "Never call for ordinary work, partial progress, blockers, failures, or unverified work.",
+      "Not for progress, partial work, blockers or failures.",
     ].join(" "),
     parameters: Type.Object({
       summary: Type.String({
         minLength: 1,
         maxLength: MAX_COMPLETION_SUMMARY_LENGTH,
-        description: [
-          "State what was completed and what evidence verified it.",
-          "Do not use this tool to report partial progress, blockers, failures, or remaining work.",
-        ].join(" "),
+        description: "What was completed and how it was checked, in a few short lines.",
       }),
     }),
     renderResult(result) {
@@ -289,11 +286,10 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
     name: GOAL_BLOCKED_TOOL,
     label: "Goal Blocked",
     description: [
-      "Stop the current active goal only when the latest Goal contract says Goal mode is active",
-      "and the same evidenced external blocker recurred for at least three consecutive Goal turns.",
+      "Stop the active goal as blocked when the latest Goal contract says Goal mode is active",
+      "and the same external blocker has recurred for at least three Goal turns in a row.",
       "Tool visibility alone does not activate Goal mode.",
-      "Never call for ordinary clarification, uncertainty, incomplete work,",
-      "or recoverable failures.",
+      "Not for questions, uncertainty, unfinished work or recoverable failures.",
     ].join(" "),
     parameters: Type.Object({
       reason: Type.String({
@@ -304,7 +300,7 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
       evidence: Type.String({
         minLength: 1,
         maxLength: MAX_BLOCKER_EVIDENCE_LENGTH,
-        description: "Concrete evidence from the repeated attempts that proves the impasse.",
+        description: "What the repeated attempts showed.",
       }),
       repeated_turns: Type.Integer({
         minimum: 3,
@@ -370,18 +366,15 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
     label: "Goal Wait",
     executionMode: "sequential",
     description: [
-      "Keep the current active goal quiet only when the latest Goal contract says Goal mode is",
-      "active and progress depends on an arranged external wake event or one safety deadline.",
+      "Pause automatic continuation of the active goal until a wake event or the deadline.",
+      "Use it when the latest Goal contract says Goal mode is active and progress depends on",
+      "workers, CI, reviews or another event that will wake you.",
       "Tool visibility alone does not activate Goal mode.",
-      "Write a visible reply to the user before calling goal_wait in the same assistant message.",
-      "Do not call sibling tools. Text before the call is required.",
-      "Repeated calls succeed. Omitting resume_after_ms preserves an existing absolute deadline,",
-      "while supplying it replaces the deadline from now.",
-      "Reason text does not create a subscription.",
-      "Delivered non-Goal custom messages, user input, explicit resume or the optional deadline",
-      "clear the wait. Routine progress does not wake the model.",
-      `Requests below ${MIN_GOAL_WAIT_DELAY_MS}ms are clamped to ${MIN_GOAL_WAIT_DELAY_MS}ms.`,
-      "Never call for ordinary unfinished work.",
+      "Write a short visible reply in the same message first, and call it with no other tools.",
+      "Omitting resume_after_ms keeps the current deadline. A new value replaces it from now.",
+      "A delivered non-Goal message, user input, resume or the deadline ends the wait.",
+      "Routine progress and the reason text don't. Repeated calls are fine.",
+      "Not for work you can do now.",
     ].join(" "),
     parameters: Type.Object({
       reason: Type.String({
@@ -396,10 +389,9 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
           minimum: 1,
           maximum: MAX_GOAL_WAIT_DELAY_MS,
           description: [
-            "Optional safety deadline in milliseconds that requests one continuation",
-            "if no wake message arrives.",
-            `Values below ${MIN_GOAL_WAIT_DELAY_MS} are accepted`,
-            `but clamped to ${MIN_GOAL_WAIT_DELAY_MS}.`,
+            "Optional safety deadline in milliseconds. One continuation follows if nothing",
+            `wakes you first. Values below ${MIN_GOAL_WAIT_DELAY_MS} become`,
+            `${MIN_GOAL_WAIT_DELAY_MS}.`,
           ].join(" "),
         }),
       ),

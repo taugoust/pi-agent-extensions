@@ -19,7 +19,11 @@ test("new dedicated coordinator uses the expensive tier; explicit selection wins
       resolveAgentProfileLaunch(input, profiles, { defaultModel: "cheap" });
     const role = await resolveCoordinatorRole(undefined, discover);
     assert.equal(role.model, "expensive:high");
-    assert.ok(role.systemPrompt?.includes("single-coordinator execution controls"));
+    const profile = resolveAgentProfileLaunch({ agent: "coordinator" }, profiles, {
+      defaultModel: "cheap",
+    });
+    assert.ok(profile.systemPrompt);
+    assert.equal(role.systemPrompt, profile.systemPrompt);
     const explicitlySelected = resolveAgentProfileLaunch(
       { agent: "coordinator", model: "gpt-6-astra:low" },
       profiles,

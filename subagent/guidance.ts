@@ -200,10 +200,7 @@ export function guidanceListPage(records: GuidanceRecord[], offset = 0, limit = 
       b.createdAt.localeCompare(a.createdAt),
   );
   return {
-    history:
-      "Older terminal records are retained in " +
-      "coordinator-guidance-history-v1 session entries, " +
-      "never reconstructed as waiters.",
+    history: "Older finished requests stay in session history and can't be answered.",
     records: sorted
       .slice(offset, offset + limit)
       .map((record) => ({ handle: guidanceHandle(record), ...record })),

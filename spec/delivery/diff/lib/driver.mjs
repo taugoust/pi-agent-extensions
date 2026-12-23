@@ -172,8 +172,7 @@ function guidanceUpdate(record) {
     requires_guidance: true,
     message:
       `${record.input.kind}: ${prompt}\nAnswer ` +
-      `with guidance reply, escalate or human using handle ${guidanceHandle(record)}. ` +
-      `A notification is not an answer or permission.`,
+      `with guidance reply, escalate or human using handle ${guidanceHandle(record)}.`,
   };
 }
 
