@@ -94,13 +94,8 @@ GoalStory and run status. The first repository becomes the Taskwarrior project. 
 repositories remain in the repos UDA. Checklist dependencies within one Goal remain separate from
 dependencies between Goals.
 
-Pi-auto Clear and human Forget recovery receipts stay in a private UDA on the same task. Forget uses
-the existing cleared Goal and deleted Taskwarrior status. Its exact retained receipt removes that
-Goal from the saved projection without purging its audit task or cleaning any resources. A restart
-can retire only the matching committed intent. Missing or invalid receipts fail closed. Host PR
-worktree cleanup rereads the owning service's locked Taskwarrior provenance. It requires the same
-service and Goal revision, merged green host PR metadata and no pending launch or intent. This read
-is not physical cleanup proof. The normal guarded worktree cleanup still makes that decision.
+Pi Auto Clear and Forget keep their recovery receipts in a private UDA on the same task. Forget
+hides a cleared Goal from the saved list but keeps its Taskwarrior task.
 
 `goal_manage` saved create/update accepts an optional `management` object with `repos`, `priority`,
 `depends` (Goal IDs), `wait`, `scheduled`, `piAuto` and `linkedIssue`. Dates use ISO 8601. These new
@@ -253,22 +248,12 @@ during bounded merge; historical eviction is explicit.
 Story coverage marks actual record/byte-budget eviction, while absent legacy coverage stays unknown.
 Per-entry observation health is a transient projection, not a lifecycle transition, checklist update
 or persisted running claim. Failed observation cannot erase durable metadata or paused parent edits.
-Saved `goal_manage` status also shows a transient `piAuto` projection for the requested Pi Auto
-attempt, including inactive attempts. It contains the authenticated Draft ID, the time of the check
-and Go's individual VM resource statuses. An initial Start obtains its Draft ID from the existing
-checked session row or receipt, not a Resume hint. Refused inspection stays unknown. Displayed VM
-rosters are limited to 1000 rows and 1024-character keys. Over-limit rosters stay unknown rather
-than being truncated. A valid authenticated Draft ID remains separate. Summaries count Go statuses
-without inferring running or stopped execution. List views show the last requested check with its
-timestamp, or unknown. Workflow snapshot responses include the same optional projection. A snapshot
-request can include `inspectGoalId` to refresh only that saved Goal before responding. It must name
-a UUID in the owning session's registry. Omitting it performs no Go inspection. Listing, ordinary
-refresh and controls do not inspect every retained Goal. Logical pause, wrapper exit, reap, missing
-paths and receipt flags do not imply a physically stopped VM. These diagnostics never authorize
-lifecycle, completion or cleanup actions and are not saved. Engine-owned blocker/wake/deadline
-diagnostics are projected separately from task statuses and execution ownership. Optional authored
-questionnaire background and recommendation remain display context: nothing is selected or submitted
-automatically.
+Saved `goal_manage` status of a Pi Auto Goal also shows a `piAuto` view with its Draft ID, the time
+of the check and the status of each VM resource. A workflow snapshot request can refresh one Goal's
+view with `inspectGoalId`. The view is display only and is not saved. Engine-owned
+blocker/wake/deadline diagnostics are projected separately from task statuses and execution
+ownership. Optional authored questionnaire background and recommendation remain display context:
+nothing is selected or submitted automatically.
 
 `capabilities.goalPlanning` gates the parent-owned advisory planning surface. `goals.dependencies`
 accepts explicit same-goal task IDs and `waitsFor`; self, duplicate, foreign and cyclic edges are
@@ -400,14 +385,13 @@ contract.
   "pr":"github.com/team/project-a#12"}
 ```
 
-`repos` is optional on saved create/update. Omission selects only the Git root containing the owner
-Pi cwd; if cwd is a container, give explicit canonical Git roots. No siblings are discovered. A
-linked worker pins its exact roots; update cannot change that scope before Resume. Host `pr`
-registration is accepted only for a stopped pi-auto Goal and runs fresh forge verification.
+`repos` is optional on saved create/update. Without it the Goal uses the Git root that contains the
+owner Pi cwd. If the cwd is not inside a repository, pass the repository roots. Repositories cannot
+change after the Goal started. `action:"pr"` registers a published PR for a paused Pi Auto Goal.
 
 List returns up to 50 concise summaries with `next_offset` (`null` at the end); pass that offset for
 another page. Create takes a concise objective, an optional plain-text `brief` of up to 4000
-characters, optional `steps` with any valid task status, and PR references (pi-auto execution is
+characters, optional `steps` with any valid task status, and PR references (Pi Auto execution is
 capped at 32). The brief is stored with the saved Goal and supplied to its coordinator as
 user-provided task data. Current Goals use `goal_reference` instead. Briefs appear in expanded tool
 results, not list summaries. Creation allocates fresh Goal/checklist IDs atomically and always saves
@@ -416,10 +400,10 @@ executor. PR references are canonicalized and checked by the server before their
 recorded. Saved create has no `start` field; a legacy `start` input is rejected without creating a
 Goal. The successful response says the Goal is paused and directs a separate `action:"start"` call.
 Supplied task IDs reject. Status returns the saved revision, checklist, limits, repository scope,
-host PRs/checks, child binding and optional brief. `start` requires an unstarted paused entry;
-`resume` retains the linked backend, executable, task and repository scope while advancing its
-attempt. `pause`, `clear` and stopped `complete` take only `goal_id`. Complete also requires
-`summary`; `task_evidence:[{task_id,evidence}]` reconciles verified existing tasks through the same
+PRs/checks, child binding and optional brief. `start` requires an unstarted paused entry; `resume`
+retains the linked backend, executable, task and repository scope while advancing its attempt.
+`pause`, `clear` and stopped `complete` take only `goal_id`. Complete also requires `summary`;
+`task_evidence:[{task_id,evidence}]` reconciles verified existing tasks through the same
 parent-completion checks described above. Active/uncertain execution, unanswered questions and
 unresolved blockers cannot be bypassed.
 
@@ -693,52 +677,21 @@ user goals.
 
 ## Goal boundaries
 
-For experimental VM setup, daily use and recovery, see [Pi Auto Goals](pi-auto-daily.md).
-
 Both the automatic-response and no-progress limits default to **unlimited**. Nix exposes
 `programs.pi.extensions.workflows.goal.continuationLimits.automaticTurns` and `.noProgressTurns`
-(positive integers or `null` for unlimited). The experimental
-`programs.pi.extensions.workflows.goal.experimental.piAutoCoordinator` selector defaults to `false`
-and affects new saved coordinator Goal attempts only. Each saved Goal pins its backend, immutable
-wrapper executable and exact repository roots; Resume, reload and completion never reselect them
-from mutable settings. Repository scope defaults only to the Git root containing the owner Pi cwd. A
-container cwd requires an explicit `repos` list on saved Goal create/update; sibling repositories
-are never discovered or added automatically. Scope roots are canonical, distinct, non-overlapping
-Git roots (maximum 32), and cannot change once a child attempt is linked. The resolved coordinator
-role prompt is retained. Pi-auto uses its VM workspaces rather than creating an unused automatic
-native host worktree; an explicit additional host-worktree request is rejected.
+(positive integers or `null` for unlimited). Work → Goals exposes both limits on creation/edit;
+blank inherits the effective configured default and clearing a saved override restores inheritance.
+No token budget is applied unless the user explicitly supplies one with `/goal --tokens` or
+`goal_manage.token_budget`; explicit budgets are positive integers capped at one million. Manual
+settings in `<getAgentDir()>/pi-goal.json` can change the response/no-progress limits, and the
+confirmation shows the effective values. Trusted-extension managed-run RPC remains disabled by
+default.
 
-Pi-auto command authority requires an authenticated live sandbox transport bound to the exact owned
-`pi-microvm` Draft, private Goal receipt and retained worker identity. Environment markers alone do
-not grant it. Native parent guard toggles do not change the VM's unattended policy, and native
-workers keep their existing guard authority requirements.
-
-The unattended denial budget belongs to the saved Goal, not a Draft. Each fresh pi-auto Draft starts
-with the saved total, consecutive and stopped values. Only trusted host audit changes update those
-fields. Draft-local audit cursors restart for each new audit file. A stopped Goal remains stopped
-across Resume. No Goal reset action is available.
-
-A pi-auto worker cannot use the host forge tool, register PRs or complete its Goal. At publication
-handoff it calls `notify_parent` with `requires_guidance:true`, then calls `goal_wait` alone. The
-owner pauses the saved Goal; exact settlement and wrapper shutdown seal the Draft before the owner
-uses normal supervised Pi Auto Apply, then ordinary host Git/forge publication. The owner registers
-each published PR with saved `goal_manage action:"pr"`; only host-side forge verification is
-accepted. Main-host watchers update the ordinary saved Goal `prs`/`checks` snapshots and deliver PR
-events to the owner session without resuming the guest. The wrapper's fresh status and cleanup
-proof, exited worker identity, registered PR heads matching applied result commits, merged green CI,
-and fresh parent completion authorization all remain required. Create-time PR obligations are
-retained and freshly checked even when independent of the Draft's output. Every changed output
-repository must have exact coverage using fresh host forge heads (pi-auto maximum 32 PRs; native
-50). Host-owned root, native/foreground descendant worktrees and borrower bindings must actually be
-cleaned up through the ordinary guarded controls; VM volume deletion alone is not proof of their
-removal. The human-only completion override skips outcome/publication checks, never these exact
-worker, VM, artifact, helper or host-worktree cleanup gates. Work → Goals exposes both limits on
-creation/edit; blank inherits the effective configured default and clearing a saved override
-restores inheritance. No token budget is applied unless the user explicitly supplies one with
-`/goal --tokens` or `goal_manage.token_budget`; explicit budgets are positive integers capped at one
-million. Manual settings in `<getAgentDir()>/pi-goal.json` can change the response/no-progress
-limits, and the confirmation shows the effective values. Trusted-extension managed-run RPC remains
-disabled by default.
+`programs.pi.extensions.workflows.goal.experimental.piAutoCoordinator` (default `false`) runs new
+saved Goal coordinators in a Pi Auto VM. A Pi Auto worker cannot complete its Goal or open PRs. The
+owner pauses the Goal, applies and publishes the Draft, registers the PR with `action:"pr"` and
+completes the Goal after the PR merged. See [Pi Auto Goals](pi-auto-daily.md) for setup, daily use
+and recovery.
 
 Goal uses the session's selected model, thinking, active tools and existing permission policy. It
 does not switch models or bypass the idle guard. Starting/updating/resuming requires Pi to be idle
