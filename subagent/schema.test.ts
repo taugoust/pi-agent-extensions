@@ -53,7 +53,7 @@ test("the subagent schema sends each description once", () => {
   assert.deepEqual(repeated, []);
 });
 
-test("public publish reaches the supervised AgentSH adapter with the exact Draft identity", async () => {
+test("publish uses the supervised adapter and exact Draft identity", async () => {
   const calls: unknown[] = [];
   (globalThis as any).__AGENTSH_PI__ = {
     getSupervisorState: () => ({ configured: true, active: true, protocol: "rest" }),

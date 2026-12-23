@@ -283,12 +283,20 @@ class Replay {
       type: "admit",
       request: { action: "goals.edit", expectedGoalId: entry.id },
     });
-    if (admission.ok === (this.registry.blockedReason(entry.id) !== null))
-      throw new Error("Reducer and registry intent admission disagree");
+    const pending = goalStep(this.registry.machine, {
+      type: "pending-intent",
+      entryId: entry.id,
+    }).intent !== undefined;
+    if (admission.ok === pending)
+      throw new Error("Reducer pending intent and admission disagree");
+    // Live Start/Resume has no recovery banner, but its mutation fence remains.
+    const needsRecovery = this.registry.blockedReason(entry.id) !== null;
+    if (needsRecovery !== (pending && !this.inflightHere()))
+      throw new Error("Registry intent recovery presentation disagrees");
     return {
       status: REAL_CLASS[entry.status] ?? entry.status,
       recorded: entry.child?.attempt ?? 0,
-      intent: this.registry.blockedReason(entry.id) !== null,
+      intent: pending,
     };
   }
 

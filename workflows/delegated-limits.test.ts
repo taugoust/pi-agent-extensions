@@ -23,7 +23,7 @@ const entry = (): DelegatedGoalEntry => ({
   summary: null,
   waiting: null,
 });
-test("saved token budget raise reuses limits without resetting stopped state or usage", async () => {
+test("saved budget raise preserves stopped state and cumulative usage", async () => {
   const original: DelegatedGoalEntry = {
     ...entry(),
     status: "budget_limited",
