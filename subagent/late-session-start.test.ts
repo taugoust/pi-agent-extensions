@@ -133,7 +133,6 @@ test(
     subagent(pi as any);
     const ctx = createCtx("completed-start-session");
     let phase = "registered";
-    let shutdownCalled = false;
     try {
       await emit(pi, "session_start", { reason: "startup" }, ctx);
       phase = "started";
@@ -147,7 +146,6 @@ test(
         `normal start did not activate the headless manager: ${held.join(", ")}`,
       );
       assert.equal(globals.__paeLocalSubagentControllerV1?.sessionId, "completed-start-session");
-      shutdownCalled = true;
       await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
       phase = "shutdown";
       assert.deepEqual(await leases(), [], "shutdown left an owner lease behind");
@@ -160,8 +158,9 @@ test(
       await logSessionFailure("completed-start-session", phase, error);
       throw error;
     } finally {
-      if (!shutdownCalled)
-        await emit(pi, "session_shutdown", { reason: "quit" }, ctx).catch(() => undefined);
+      // A failed assertion must not leave live managers, leases and timers behind:
+      // they would hang the suite before it reports the failure (#588).
+      await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
     }
   },
 );
@@ -174,13 +173,11 @@ test("shutdown racing an in-flight session_start leaves nothing behind", async (
     const sessionId = `racing-start-session-${turns}`;
     const ctx = createCtx(sessionId);
     let phase = "starting";
-    let shutdownCalled = false;
     const starting = emit(pi, "session_start", { reason: "startup" }, ctx);
     try {
       for (let turn = 0; turn < turns; turn++)
         await new Promise((resolve) => setImmediate(resolve));
       phase = "shutting-down";
-      shutdownCalled = true;
       await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
       await starting;
       phase = "settled";
@@ -191,8 +188,7 @@ test("shutdown racing an in-flight session_start leaves nothing behind", async (
       throw error;
     } finally {
       await starting.catch(() => undefined);
-      if (!shutdownCalled)
-        await emit(pi, "session_shutdown", { reason: "quit" }, ctx).catch(() => undefined);
+      await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
     }
   }
 });
