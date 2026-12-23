@@ -4,10 +4,7 @@ import { open } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
 /** Persist an SDK-created session header before any newly allocated child can start. */
-export async function initializePiAutoGoalSession(
-  sessionFile: string,
-  cwd: string,
-): Promise<string> {
+export async function initializeWorkerSession(sessionFile: string, cwd: string): Promise<string> {
   if (typeof process.getuid !== "function")
     throw new Error("Fresh child session ownership cannot be verified");
   const uid = BigInt(process.getuid());
@@ -20,7 +17,7 @@ export async function initializePiAutoGoalSession(
       (before.mode & 0o777n) !== 0o600n ||
       before.size !== 0n
     )
-      throw new Error("Fresh child session must be an exact private empty allocated file");
+      throw new Error("A new child session file must be empty and private to this user");
 
     // Public SDK open persists its real session header when given an allocated empty file.
     const manager = PiSDK.SessionManager.open(sessionFile, dirname(sessionFile), cwd);

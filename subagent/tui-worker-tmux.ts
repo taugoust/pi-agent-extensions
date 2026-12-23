@@ -57,7 +57,7 @@ export {
 } from "./pi-auto-repository-bindings.ts";
 import { guidanceLaunchEnvironment } from "./guidance.ts";
 import { subagentTmuxName, subagentTmuxAlias } from "./tui-names.ts";
-import { initializePiAutoGoalSession } from "./pi-auto-goal-session.ts";
+import { initializeWorkerSession } from "./worker-session.ts";
 
 const exec = promisify(execFile);
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -900,7 +900,7 @@ export class TuiWorkerTmux {
         // Pi preserves permissions when opening an existing --session path; if
         // left absent, its default create mode may be group/world-readable.
         await writeFile(sessionFile, "", { flag: "wx", mode: 0o600 });
-        await initializePiAutoGoalSession(sessionFile, cwd);
+        await initializeWorkerSession(sessionFile, cwd);
       }
       protocol.completed("sessionPrepared");
       const manifestPath = store.path("manifest.json");
@@ -922,10 +922,10 @@ export class TuiWorkerTmux {
       if (piAuto) {
         const configured = input.assignedGoal!.piAutoWorkerBin;
         if (!configured || !isAbsolute(configured))
-          throw new Error("Missing pinned immutable pi-auto Goal worker executable");
+          throw new Error("Missing pinned immutable Pi Auto Goal worker executable");
         piAutoWorker = await realpath(configured);
         if (piAutoWorker !== configured || !piAutoWorker.startsWith("/nix/store/"))
-          throw new Error("Pi-auto Goal worker must resolve to immutable Nix store executable");
+          throw new Error("Pi Auto Goal worker must resolve to immutable Nix store executable");
         await access(piAutoWorker, constants.X_OK);
         piAutoStateDirectory = input.piAutoStateDirectory ?? piAutoGoalStateDirectory(cwd);
         if (
@@ -955,9 +955,9 @@ export class TuiWorkerTmux {
           (input.piAutoRepositories !== undefined &&
             JSON.stringify(roots) !== JSON.stringify(input.assignedGoal!.repos))
         )
-          throw new Error("Pi-auto Goal repository scope changed from its trusted assignment");
+          throw new Error("Pi Auto Goal repository scope changed from its trusted assignment");
         if (!input.piAutoOriginBindings)
-          throw new Error("Pi-auto Goal launch requires host-pinned lifetime origins");
+          throw new Error("Pi Auto Goal launch requires host-pinned lifetime origins");
         const currentBindings = await buildPiAutoRepositoryBindings(
           [...roots],
           input.piAutoOriginBindings,
