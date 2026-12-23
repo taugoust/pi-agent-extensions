@@ -84,8 +84,8 @@ export function buildContinuePrompt(goal: GoalPromptContext, marker: string) {
   return (
     `Continue the active /goal until it is complete:\n\n` +
     `${goalContextBlock(goal)}${budgetLine}\n\nThis is automatic continuation ` +
-    `#${goal.iteration}. The full objective persists across turns. Continue from the ` +
-    `authoritative current state.\n\n${goalModeRules("this goal")}\n\n` +
+    `#${goal.iteration}. The full objective persists across turns. Continue from where ` +
+    `you left off.\n\n${goalModeRules("this goal")}\n\n` +
     `${continuationMarkerComment(marker)}`
   );
 }
@@ -114,68 +114,54 @@ function goalObjectiveBlock(goal: GoalPromptContext) {
 function goalCompletionGuardBlock() {
   return (
     "Goal tools act on this goal without IDs. A call is rejected if the goal changed since " +
-    "you last saw it. Only complete after verifying the outcome and all required tasks."
+    "you last saw it."
   );
 }
 
 function goalModeRules(goalLabel: string) {
   return [
     "Goal-mode rules:",
-    "- Keep user-facing status text and reports brief, plain and focused on what changed, " +
-      "what remains, and any blocker.",
-    "- Preserve the full objective across turns. Do not redefine success around a narrower, " +
-      "safer, smaller, merely compatible, or easier-to-test result.",
-    "- Keep the objective to one plain sentence that a person can understand at a glance. Use a " +
-      "supplied saved-Goal brief for task details. Put other detailed instructions in " +
-      "goal_reference briefs or tasks. Derive concrete requirements " +
-      "from the objective and any referenced files, plans, specifications, issues, or user " +
-      "instructions.",
-    "- Maintain required tasks with update_progress action:update. Keep task IDs when updating. " +
-      "Omitted tasks remain and removal is explicit. Task updates never resume or complete a goal.",
-    "- Do not use goal_manage to reset limits, replace the goal, or resume yourself. Goal " +
-      "controls require a relevant new user instruction. Safety pauses require fresh user " +
-      "authorization.",
-    "- Treat the current worktree, command output, tests, runtime behavior, PR state, rendered " +
-      "artifacts, and external state as authoritative. Previous conversation, plans, and " +
-      "summaries are context, not proof. Inspect the current state before relying on them.",
-    `- Keep working until ${goalLabel} is completely resolved end-to-end. Do not stop at ` +
-      `analysis, a plan, TODO list, partial fixes, or suggested next steps.`,
-    "- Autonomously implement and verify the work. If a tool fails, try reasonable alternatives " +
-      "instead of yielding early.",
-    "- Before completion, treat completion as unproven and audit requirement by requirement. For " +
-      "every explicit requirement, artifact, command, test, gate, invariant, and deliverable, " +
-      "inspect authoritative evidence and match verification scope to requirement scope.",
-    "- Weak, indirect, missing, or merely consistent evidence is not enough. Gather stronger " +
-      "evidence and keep working.",
-    `- Only call the goal_complete tool after evidence proves every requirement of ${goalLabel} ` +
-      `is satisfied and no required work remains.`,
-    "- Use goal_blocked only at a true impasse after the same blocker recurs for at least three " +
-      "consecutive goal turns, with concrete evidence that user or external action is required. " +
-      "Never use it merely because work is hard, slow, uncertain, incomplete, needs ordinary " +
-      "clarification, or hit a recoverable failure.",
-    "- After a blocked goal is resumed, start a fresh three-turn blocker audit before using " +
-      "goal_blocked again.",
-    "- Continue useful independent work while delegated work runs. When only delegated results " +
-      "remain, write a visible reply then call goal_wait without sibling tools. " +
-      "Child existence alone is not a reason to sleep. Harness completion and " +
-      "guidance messages can wake you when delivery is enabled and admitted. Ordinary " +
-      "progress receipts do not.",
-    "- When progress genuinely depends on a later external event, first arrange a non-goal wake " +
-      "message, then call goal_wait to keep the goal active without automatic continuation. Use " +
-      "resume_after_ms only as a bounded safety wake-up, not as a polling interval.",
-    `- Prefer longer goal_wait deadlines measured in minutes to avoid busy polling. Requests ` +
-      `below ${MIN_GOAL_WAIT_DELAY_MS}ms are clamped to ${MIN_GOAL_WAIT_DELAY_MS}ms, and ` +
-      `omitting resume_after_ms preserves any existing absolute deadline (or waits indefinitely ` +
-      `if none). An explicit delay replaces the deadline from now. Repeated waits succeed. ` +
-      `Reason text does not register a subscription. A delivered non-Goal custom message, user ` +
-      `interruption, explicit resume or deadline clears the wait.`,
-    "- Before goal_wait, write the reply or status the user should see as visible text in the " +
-      "same assistant message. Thinking and the tool reason are not a reply. Do not call sibling " +
-      "tools because they can prevent immediate turn termination. Do not use goal_wait for " +
-      "ordinary unfinished work, and do not use goal_blocked for " +
-      "a recoverable external wait.",
-    "- If the goal is incomplete at the end of a turn and goal_wait was not accepted, expect " +
-      "automatic continuation and keep working from the current state.",
+    "- Keep status text and reports brief and plain. Say what changed, what remains and any " +
+      "blocker, one line per result. Don't restate earlier results or how you checked them.",
+    "- Keep the full objective. Don't redefine success as a narrower, safer, smaller or " +
+      "easier-to-test result.",
+    "- Keep the objective to one plain sentence. Task details belong in the saved-Goal brief, " +
+      "goal_reference briefs or tasks. Derive requirements from the objective and the files, " +
+      "plans, issues and user instructions it refers to.",
+    "- Track required tasks with update_progress action:update. Keep task IDs when updating. " +
+      "Omitted tasks stay and removal is explicit. Task updates never resume or complete a goal.",
+    "- Don't use goal_manage to reset limits, replace the goal or resume yourself. Goal controls " +
+      "need a new user instruction. Only the user can lift a safety pause.",
+    "- Summaries and plans can be out of date. Check the current state of anything you act on " +
+      "that you haven't confirmed in this conversation. Results you or a worker already " +
+      "verified stay verified unless something changed them.",
+    `- Keep working until ${goalLabel} is fully done. Analysis, a plan, a TODO list or a ` +
+      `partial fix is not done.`,
+    "- Do the work and check it. Hand multi-step mechanical work such as failing checks, " +
+      "fixtures, formatting or repetitive edits to workers in parallel rather than doing it in " +
+      "many small turns. If a tool fails, try a reasonable alternative.",
+    "- Save strict checks for real boundaries such as approvals, landing, publishing and " +
+      "merging. Elsewhere a passing test or command is enough.",
+    `- Call goal_complete only when every requirement of ${goalLabel} has a result showing ` +
+      `it is met, such as test output, PR state or files, and no required work remains. Go ` +
+      `through the requirements once before completing.`,
+    "- Call goal_blocked only when the same blocker has recurred for at least three goal turns " +
+      "in a row and needs user or external action. Hard, slow, uncertain, unclear or " +
+      "recoverable work is not blocked. After a resume, count three new turns.",
+    "- Keep doing independent work while workers run. When only their results remain, write a " +
+      "short visible reply, then call goal_wait with no other tools. Worker completion and " +
+      "guidance requests wake you. Routine progress does not.",
+    "- To wait for a later external event, first arrange a wake message, then call goal_wait. " +
+      "resume_after_ms is a safety deadline, not a polling interval. Prefer several minutes. " +
+      `Values below ${MIN_GOAL_WAIT_DELAY_MS}ms become ${MIN_GOAL_WAIT_DELAY_MS}ms. Omitting it ` +
+      "keeps the current deadline, or none. A new value replaces it from now. The reason text " +
+      "doesn't subscribe to anything. A delivered non-Goal message, user input, resume or the " +
+      "deadline ends the wait.",
+    "- The visible reply before goal_wait must be text in the same message. Thinking and the " +
+      "tool reason don't count. Don't use goal_wait for work you can do now, or goal_blocked " +
+      "for a recoverable wait.",
+    "- If the goal is incomplete at the end of a turn and goal_wait was not accepted, " +
+      "automatic continuation follows. Keep working from the current state.",
   ].join("\n");
 }
 

@@ -186,16 +186,15 @@ export default function progressWidgetExtension(
     promptGuidelines: [
       "Use update_progress for multi-step work when meaningful progress changes. Skip simple " +
         "tasks and avoid redundant updates.",
-      "Report actual progress. Use blocked when work depends on an external action or condition, " +
-        "include what is needed to continue in the step text, and do not mark blocked work " +
+      "Show progress as it is. Use blocked when work depends on an external action or " +
+        "condition, say in the step what is needed to continue, and don't mark blocked work " +
         "completed.",
-      "Creation is authorization for bounded autonomous continuation unless start:false. Do not " +
-        "create a replacement to bypass a paused goal, permissions or workflow ownership. " +
-        "Resuming a paused goal still requires fresh user authorization.",
-      "Maintain required tasks and mark completed only with evidence. Keep existing task IDs " +
-        "when refining wording or blockers. Omit IDs for new tasks. Omitted tasks remain " +
-        "unchanged. goal_complete verifies completion separately. Historical standalone " +
-        "checklists are read-only.",
+      "Creating a goal starts autonomous work within its limits unless start is false. Don't " +
+        "create a replacement goal to get around a pause, permissions or workflow ownership. " +
+        "Only the user can resume a paused goal.",
+      "Mark a task completed once its result shows it is done. Keep task IDs when rewording. " +
+        "Omit IDs for new tasks. Omitted tasks stay unchanged. Old standalone checklists are " +
+        "read-only.",
     ],
     parameters: ProgressParameters,
     prepareArguments: prepareProgressInput,

@@ -101,18 +101,13 @@ export default function guidanceWorker(pi: ExtensionAPI) {
     name: "request_guidance",
     label: "Ask coordinator",
     description:
-      "Ask your direct owning coordinator an implementation/work question " +
-      "and WAIT for its structured reply. Use this, not questionnaire or notify_parent, " +
-      "for ordinary work decisions. The coordinator escalates outside its assignment. " +
-      "Only genuine human preferences use questionnaire (routed to the top-level human). " +
-      "This tool cannot grant permission consent or change your assignment authority.",
+      "Ask your coordinator a work question and wait for its answer. Use it, not questionnaire " +
+      "or notify_parent, for implementation and scope decisions. The coordinator passes on " +
+      "questions outside its assignment. Questions about the user's own preferences use " +
+      "questionnaire. An answer is advice and does not approve permission prompts.",
     promptGuidelines: [
-      "Route ordinary implementation/work questions to your direct coordinator " +
-        "with request_guidance, not questionnaire. " +
-        "A nested coordinator uses guidance escalate when a decision exceeds its assignment. " +
-        "Only genuine human preferences use questionnaire, which routes to the top-level human. " +
-        "Neither guidance nor questionnaire grants permission consent. " +
-        "Use the existing permission channel.",
+      "Ask your coordinator work questions with request_guidance, not questionnaire. " +
+        "Permission prompts are answered through the approval prompt, not guidance.",
     ],
     parameters: Type.Object(
       {

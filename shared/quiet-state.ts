@@ -214,9 +214,8 @@ const PROGRESS_PREFIX = "Coordinator progress changed. Review the retained updat
 export const WATCH_ALERT_PREFIX =
   "Watch alert. Read the new events with background_job events, then ack them.\n";
 const GUIDANCE_PREFIX =
-  "Worker guidance is pending. For structured requests use guidance list and reply to the exact " +
-  "authenticated target. subagent operation=prompt with child_id is only for legacy notices, " +
-  "not an awaited guidance answer or permission.\n";
+  "A worker is waiting for your answer. Use guidance list, then guidance reply with its handle. " +
+  "subagent operation=prompt does not answer it.\n";
 const NOTICE_GUIDANCE_PREFIX =
   "A worker asked for a decision. It has no guidance list record. " +
   "Answer with subagent operation=prompt and its child_id.\n";
