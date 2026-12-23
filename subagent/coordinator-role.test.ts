@@ -7,7 +7,7 @@ import { discoverAgentProfiles, resolveAgentProfileLaunch } from "./profiles.ts"
 import { resolveCoordinatorLaunchPreflight, resolveCoordinatorRole } from "./coordinator-role.ts";
 import { isDelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 
-test("new dedicated coordinator defaults cheap/low. Explicit selection wins.", async () => {
+test("new dedicated coordinator uses the expensive tier; explicit selection wins", async () => {
   const root = await mkdtemp(join(tmpdir(), "coordinator-role-"));
   try {
     const profiles = await discoverAgentProfiles({
@@ -18,7 +18,7 @@ test("new dedicated coordinator defaults cheap/low. Explicit selection wins.", a
     const discover = async (input: { agent: "coordinator" }) =>
       resolveAgentProfileLaunch(input, profiles, { defaultModel: "cheap" });
     const role = await resolveCoordinatorRole(undefined, discover);
-    assert.equal(role.model, "cheap:low");
+    assert.equal(role.model, "expensive:high");
     assert.ok(role.systemPrompt?.includes("single-coordinator execution controls"));
     const explicitlySelected = resolveAgentProfileLaunch(
       { agent: "coordinator", model: "gpt-6-astra:low" },

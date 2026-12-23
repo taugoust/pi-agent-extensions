@@ -22,7 +22,7 @@ configured guest runtime profile: select the matching immutable profile for fres
 an existing retained Goal to make Resume pass.
 
 Configure the real model and login through the owner's normal trusted settings. Saved coordinators
-use the configured cheap tier with low thinking unless explicitly overridden. The resolved model
+use the configured expensive tier with high thinking unless explicitly overridden. The resolved model
 must be available. There is no provider or model fallback after rejection. A missing model is a
 configuration error, not proof of an HTTP API failure. Never copy credentials into a repository,
 guest workspace or diagnostic report. Keep SDK `auth.json` and any existing optional `oauth.json`
