@@ -407,8 +407,8 @@ checklist edits and removals, but not budget, status or lifecycle changes. Omit 
 `brief` to preserve them. Pass an empty brief to clear it. Active Goal changes are applied without
 pausing, and the running coordinator receives a steer message with the changed contract. Paused
 Goals read the updated contract on Resume. Native/Paseo UI Start/Resume keeps its existing
-confirmation flow; the network protocol and capability schemas are unchanged. Neither deployment
-nor inspection automatically starts a saved Goal.
+confirmation flow; the network protocol and capability schemas are unchanged. Neither deployment nor
+inspection automatically starts a saved Goal.
 
 ### Edit a saved checklist in place
 
