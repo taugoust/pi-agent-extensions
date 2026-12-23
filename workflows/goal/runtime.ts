@@ -300,6 +300,7 @@ export class GoalRuntime {
   private goalWaitState: GoalWaitState = {};
   continuationIntent?: ContinuationTicket;
   continuationDelivery?: ContinuationTicket;
+  private selfAbortedTurn = false;
   goalRecovery?: GoalRecovery;
   budgetWrapUp?: BudgetWrapUp;
   /** `null` marks a run that must not be charged to the active goal. */
@@ -634,6 +635,7 @@ export class GoalRuntime {
   }
 
   dispatchContinuationIfSettled(ctx: StatusContext) {
+    if (this.activeGoal?.waiting) return false;
     const event: PromptEvent = {
       type: "dispatch",
       quitting: processIsQuitting(),
@@ -1343,6 +1345,16 @@ export class GoalRuntime {
   cancelContinuationWork() {
     this.clearContinuationDispatchTimer();
     this.promptStep({ type: "cancel" });
+  }
+
+  recordSelfAbortedTurn() {
+    this.selfAbortedTurn = true;
+  }
+
+  consumeSelfAbortedTurn() {
+    const selfAborted = this.selfAbortedTurn;
+    this.selfAbortedTurn = false;
+    return selfAborted;
   }
 
   scheduleContinuationDispatch(ctx: StatusContext, goalId: string) {

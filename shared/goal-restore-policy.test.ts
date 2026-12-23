@@ -354,6 +354,28 @@ test("stop-cause policy consumes raw stop facts and preserves retry classificati
   assert.deepEqual(
     restore({
       type: "stop-cause",
+      stopReason: "aborted",
+      selfAborted: true,
+      retryable: false,
+      usageLimited: false,
+      contextOverflow: false,
+    }),
+    { action: "continue" },
+  );
+  assert.deepEqual(
+    restore({
+      type: "stop-cause",
+      stopReason: "aborted",
+      parentInterrupt: true,
+      retryable: false,
+      usageLimited: false,
+      contextOverflow: false,
+    }),
+    { action: "continue" },
+  );
+  assert.deepEqual(
+    restore({
+      type: "stop-cause",
       stopReason: "error",
       errorMessage: "provider overloaded",
       retryable: true,
