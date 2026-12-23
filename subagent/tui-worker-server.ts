@@ -2293,6 +2293,17 @@ export class TuiWorkerServer {
           );
           return;
         }
+        const promptEnqueue = request.operation === "prompt" && request.mode === "enqueue";
+        if (!promptEnqueue)
+          socket.write(
+            `${JSON.stringify(
+              this.response(request, {
+                ok: true,
+                receipt: "queued",
+                sequence: this.state.sequence,
+              }),
+            )}\n`,
+          );
         void this.handle(request).then(
           (response) => {
             if (!socket.destroyed) socket.end(`${JSON.stringify(response)}\n`);

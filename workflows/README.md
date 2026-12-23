@@ -433,21 +433,24 @@ Mutations require a new user instruction, not automatic continuation. They reuse
 serialized/idempotent registry, durable intent and native child executor, including execution
 availability, inherited account/model restrictions, stop proofs and context/limit fences. A pending
 workflow/permission operation blocks mutations. Dedicated children cannot use saved-scope controls.
-`steps` is saved create-only. Saved `update` accepts checklist edits/removals, optional `brief`
-replacement and an unlinked Goal's explicit repository roots, not objective, budget, status or
-lifecycle changes. Omit `brief` to preserve it. Pass an empty string to clear it. Brief and
-checklist changes apply atomically while inactive. Repository scope cannot change once linked.
-Native/Paseo UI Start/Resume keeps its existing confirmation flow; the network protocol and
-capability schemas are unchanged. Neither deployment nor inspection automatically starts a saved
-Goal.
+`steps` is saved create-only. Saved `update` accepts an optional objective and brief replacement,
+checklist edits and removals, and an unlinked Goal's explicit repository roots. Omit `objective` or
+`brief` to preserve them. Pass an empty brief to clear it. Active contract changes are applied
+without pausing, and the running coordinator receives a steer message with the changed contract.
+Paused Goals read the updated contract on Resume. Repository scope cannot change once linked.
+A token budget update must be sent separately and uses the revision-fenced limits route without
+resetting cumulative usage. Saved `update` cannot change status or lifecycle. Native/Paseo UI
+Start/Resume keeps its existing confirmation flow. The network protocol and capability schemas are
+unchanged. Neither deployment nor inspection automatically starts a saved Goal.
 
 ### Edit a saved checklist in place
 
 Use `goal_manage` with `scope:"saved", action:"update"` and the `goal_id`. This metadata-only
-operation works on inactive nonterminal entries, including paused unassigned drafts and paused
+operation works on nonterminal entries, including active Goals, paused unassigned drafts and paused
 linked children. It never starts/resumes/completes a Goal, assigns a child or changes existing task
-statuses. Task-only changes preserve the policy revision. Brief replacements update it. Active and
-terminal entries reject the operation. Dedicated children cannot edit their parent's saved registry.
+statuses. Task-only changes preserve the policy revision. Brief replacements update it. Active
+coordinators receive the update through the existing parent prompt path. Terminal entries reject the
+operation. Dedicated children cannot edit their parent's saved registry.
 
 ```json
 {

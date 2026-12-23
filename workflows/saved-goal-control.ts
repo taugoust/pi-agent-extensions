@@ -74,6 +74,7 @@ const EXISTING_GOAL_FIELDS = [
   "remove_task_ids",
   "repos",
   "brief",
+  "objective",
   "management",
   "token_budget",
 ];
@@ -137,9 +138,29 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
   if (!create && params.token_budget !== undefined) {
     if (action !== "update" || !isIntegerIn(params.token_budget, 1, MAX_TOKEN_BUDGET))
       throw new Error("token_budget is saved-Goal create/update-only (1–1000000)");
-    if ([params.brief, params.management, params.repos, params.task_edits, params.remove_task_ids]
-      .some((value) => value !== undefined))
+    if (
+      [
+        params.objective,
+        params.brief,
+        params.management,
+        params.repos,
+        params.task_edits,
+        params.remove_task_ids,
+      ].some((value) => value !== undefined)
+    )
       throw new Error("Update a saved Goal token budget separately from other fields");
+  }
+  if (params.objective !== undefined) {
+    if (!create && action !== "update")
+      throw new Error("Saved-Goal objective is create/update-only");
+    if (
+      typeof params.objective !== "string" ||
+      !params.objective.trim() ||
+      params.objective.length > MAX_GOAL_OBJECTIVE_LENGTH
+    )
+      throw new Error(
+        `Saved-Goal objective must be at most ${MAX_GOAL_OBJECTIVE_LENGTH} characters`,
+      );
   }
   if (params.brief !== undefined) {
     if (!create && action !== "update") throw new Error("Saved-Goal brief is create/update-only");

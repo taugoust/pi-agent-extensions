@@ -43,6 +43,11 @@ interface GoalLifecycleOptions {
   restorePaused?: boolean;
 }
 
+function abortGoalTurn(runtime: GoalRuntime, ctx: StatusContext) {
+  runtime.recordSelfAbortedTurn();
+  abortCurrentTurn(ctx);
+}
+
 function sessionIdFor(ctx: StatusContext): string | undefined {
   const session = ctx.sessionManager;
   if (!session || typeof session !== "object") return undefined;
@@ -274,7 +279,7 @@ export function registerGoalLifecycle(
     runtime.beginAgentRun(null, undefined);
     runtime.guardAbortGoalId = undefined;
     runtime.legacyQueueState = undefined;
-    if (!ctx.isIdle()) abortCurrentTurn(ctx);
+    if (!ctx.isIdle()) abortGoalTurn(runtime, ctx);
     try {
       const loaded = loadGoalStateFromSession(ctx);
       runtime.legacyQueueState = loaded.legacyQueueState;
@@ -450,7 +455,7 @@ export function registerGoalLifecycle(
     if (!sessionActive) return;
     const message = event.message as { role?: unknown; content?: unknown };
     if (message.role === "assistant" && runtime.pausedGoalContextGuard()) {
-      abortCurrentTurn(ctx);
+      abortGoalTurn(runtime, ctx);
       return;
     }
     if (message.role === "custom") {
@@ -458,12 +463,12 @@ export function registerGoalLifecycle(
       if (Reflect.get(message, "customType") === GOAL_CONTINUATION_MESSAGE_TYPE) {
         const prompt = typeof message.content === "string" ? message.content : "";
         if (runtime.consumeCancelledContinuationPrompt(prompt)) {
-          abortCurrentTurn(ctx);
+          abortGoalTurn(runtime, ctx);
           return;
         }
         const goalId = runtime.markContinuationStarted(prompt);
         if (!runtime.isOwnedContinuationStart(goalId, runtime.ownsWorkflow(runtime.activeGoal))) {
-          abortCurrentTurn(ctx);
+          abortGoalTurn(runtime, ctx);
           return;
         }
         runtime.beginAgentRun(goalId, "automatic");
@@ -545,7 +550,7 @@ export function registerGoalLifecycle(
     if (runtime.pausedGoalContextGuard()) {
       // A current custom follow-up clears the guard at message_start. Otherwise,
       // context transformation aborts before the provider adapter receives the signal.
-      abortCurrentTurn(ctx);
+      abortGoalTurn(runtime, ctx);
     }
     if (messages !== keptMessages || keptMessages.length !== event.messages.length) {
       return { messages: messages as typeof event.messages };
@@ -558,7 +563,7 @@ export function registerGoalLifecycle(
     if (runtime.goalToolCallBudgetGuard(event.toolName)) {
       // A blocked tool result would normally trigger another model call. Abort the
       // wrap-up instead so a tool-seeking model cannot create an unbounded loop.
-      abortCurrentTurn(ctx);
+      abortGoalTurn(runtime, ctx);
       return {
         block: true,
         reason: "Goal token budget is exhausted. Only goal_complete is allowed during wrap-up.",
@@ -568,7 +573,7 @@ export function registerGoalLifecycle(
     // A blocked tool result would normally trigger another model call. Abort the
     // current turn so a tool-seeking model cannot create an unbounded loop that
     // burns provider quota while the goal is stopped.
-    abortCurrentTurn(ctx);
+    abortGoalTurn(runtime, ctx);
     return {
       block: true,
       reason: "Blocked stale /goal tool call after the goal stopped or was interrupted.",
@@ -625,11 +630,11 @@ export function registerGoalLifecycle(
     });
     if (ownership.action === "abort_cancelled") {
       runtime.consumeCancelledContinuationPrompt(prompt);
-      return abortCurrentTurn(ctx);
+      return abortGoalTurn(runtime, ctx);
     }
     if (ownership.action === "abort_unknown") {
       runtime.beginAgentRun(null, undefined);
-      return abortCurrentTurn(ctx);
+      return abortGoalTurn(runtime, ctx);
     }
     const queue = runtime.goalPromptBoundary({
       type: "manual_queue",
@@ -673,7 +678,7 @@ export function registerGoalLifecycle(
       case "lost_workflow":
         runtime.cancelContinuationWork();
         runtime.clearGoalRecovery();
-        abortCurrentTurn(ctx);
+        abortGoalTurn(runtime, ctx);
         return;
       case "budget_wrapup":
         runtime.beginAgentRun(run.goalId!, run.origin);
@@ -681,7 +686,7 @@ export function registerGoalLifecycle(
       case "foreign_owned":
         runtime.beginAgentRun(run.goalId!, run.origin);
         if (run.pauseUnavailable) runtime.pauseGoalForUnavailableTools(ctx, false);
-        abortCurrentTurn(ctx);
+        abortGoalTurn(runtime, ctx);
         return;
       case "inactive":
         return goalContractBoundaryResult(ctx);
@@ -702,6 +707,8 @@ export function registerGoalLifecycle(
 
   pi.on("agent_start", (_event, _ctx) => {
     if (!sessionActive) return;
+    // A self-abort belongs to one run. Never let it excuse a later user abort.
+    runtime.consumeSelfAbortedTurn();
     if (runtime.goalAgentStartGuard()) {
       if (runtime.consumeQueuedNonGoalFollowUpForAgentStart()) {
         runtime.goalAgentStartGuard(true);
@@ -727,6 +734,7 @@ export function registerGoalLifecycle(
 
   pi.on("agent_end", (event, ctx) => {
     if (!sessionActive) return;
+    const selfAbortedTurn = runtime.consumeSelfAbortedTurn();
     // Error/abort paths may end without another turn_end; tools have settled here.
     runtime.enforceGoalLimitsAtBoundary(ctx);
     const run = runtime.finishAgentRun();
@@ -766,6 +774,7 @@ export function registerGoalLifecycle(
           finalAssistant?.stopReason === "aborted" &&
           !!workerSessionId &&
           consumeParentInterruptedTurn(workerSessionId),
+        selfAborted: selfAbortedTurn,
         errorMessage: finalAssistant?.errorMessage,
         retryable: finalAssistant ? isRetryableGoalInterruption(finalAssistant) : false,
         usageLimited: finalAssistant ? isUsageLimitedGoalInterruption(finalAssistant) : false,

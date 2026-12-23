@@ -37,6 +37,8 @@ export default function reloadOnDeploy(pi: ExtensionAPI) {
   const ready = (current: ExtensionContext) => current.isIdle() && !current.hasPendingMessages();
 
   const supervised = supervisedSource();
+  const worker = Boolean(process.env.PI_SUBAGENT_ID?.trim());
+  const restartRequired = Boolean(supervised || worker);
   const watchedDir = supervised ?? agentDir();
   let restartNoticeShown = false;
 
@@ -44,7 +46,7 @@ export default function reloadOnDeploy(pi: ExtensionAPI) {
     if (!ctx || !detector || requested) return;
     try {
       if (!detector.observe(readConfigFingerprint(watchedDir))) return;
-      if (supervised) {
+      if (restartRequired) {
         if (!restartNoticeShown && ctx.hasUI) {
           ctx.ui.notify("A deploy changed Pi's config. Restart this session to use it.", "info");
         }

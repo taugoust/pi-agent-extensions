@@ -114,7 +114,7 @@ const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
   ["goals.edit", ["objective", "brief", "tokenBudget", "continuationLimits"]],
   ["goals.limits", ["tokenBudget", "continuationLimits"]],
   ["goals.add_task", ["text"]],
-  ["goals.tasks", ["taskEdits", "removeTaskIds", "repos", "brief"]],
+  ["goals.tasks", ["taskEdits", "removeTaskIds", "repos", "brief", "objective"]],
   ["goals.start", ["repos"]],
   ["goals.resume", ["repos"]],
   ["goals.pr", ["pr", "remove"]],
@@ -329,7 +329,11 @@ export function applyEntryAction(
   const r = request;
   switch (r.action) {
     case "goals.edit":
-      if (entry.status === "active") throw new Error("Pause goal before editing metadata");
+      if (
+        entry.status === "active" &&
+        (r.tokenBudget !== undefined || r.continuationLimits !== undefined)
+      )
+        throw new Error("Pause goal before editing limits");
       entry.text = objective(r.objective, MAX_GOAL_OBJECTIVE_LENGTH);
       if (r.brief !== undefined) {
         const brief = savedGoalBrief(r.brief);
@@ -357,20 +361,24 @@ export function applyEntryAction(
       entry.planning = clearGoalBlocker(entry.planning, entry.tasks, r.blockerId!, facts.now);
       return;
     case "goals.add_task":
-      if (entry.status === "active") throw new Error("Pause goal before editing tasks");
       if (entry.tasks.length >= MAX_GOAL_TASKS) throw new Error("Goal task limit reached");
       entry.tasks = checklist(entry.tasks, [savedGoalTaskText(r.text)], facts);
       return;
     case "goals.tasks": {
-      if (entry.status === "active") throw new Error("Pause goal before editing tasks");
       if (r.repos !== undefined) {
         if (entry.child && JSON.stringify(entry.repos ?? []) !== JSON.stringify(r.repos))
           throw new Error("Repository scope is pinned to the retained child attempt");
         entry.repos = copy(r.repos);
       }
       const taskChanges = Boolean(r.taskEdits?.length || r.removeTaskIds?.length);
-      if (r.brief === undefined && !taskChanges && r.repos === undefined)
-        throw new Error("Saved Goal update must change its brief, repositories or tasks");
+      if (
+        r.brief === undefined &&
+        r.objective === undefined &&
+        !taskChanges &&
+        r.repos === undefined
+      )
+        throw new Error("Saved Goal update must change its objective, brief, repositories or tasks");
+      if (r.objective !== undefined) entry.text = objective(r.objective, MAX_GOAL_OBJECTIVE_LENGTH);
       if (r.brief !== undefined) {
         const brief = savedGoalBrief(r.brief);
         if (brief === undefined) delete entry.brief;

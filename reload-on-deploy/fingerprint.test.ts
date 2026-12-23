@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "bun:test";
+import reloadOnDeploy from "./index.js";
 import { ConfigChangeDetector, readConfigFingerprint } from "./fingerprint.js";
 
 /**
@@ -120,4 +121,58 @@ test("a change that is undone before it settles is not reported", () => {
   assert.equal(detector.observe("new"), false);
   assert.equal(detector.observe("old"), false);
   assert.equal(detector.observe("old"), false);
+});
+
+test("workers show the restart notice while normal Pi reloads after a deploy", async () => {
+  const previousWorker = process.env.PI_SUBAGENT_ID;
+  const previousSetInterval = globalThis.setInterval;
+  const previousClearInterval = globalThis.clearInterval;
+  const previousObserve = ConfigChangeDetector.prototype.observe;
+  let poll: (() => void) | undefined;
+  globalThis.setInterval = ((callback: TimerHandler) => {
+    poll = callback as () => void;
+    return 1 as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  globalThis.clearInterval = (() => {}) as typeof clearInterval;
+  ConfigChangeDetector.prototype.observe = () => true;
+
+  const run = async (worker: boolean) => {
+    if (worker) process.env.PI_SUBAGENT_ID = "test-worker";
+    else delete process.env.PI_SUBAGENT_ID;
+    let sessionStart: ((event: unknown, ctx: any) => Promise<void>) | undefined;
+    let reloadRequest = 0;
+    const notices: string[] = [];
+    const pi = {
+      on: (event: string, handler: (event: unknown, ctx: any) => Promise<void>) => {
+        if (event === "session_start") sessionStart = handler;
+      },
+      registerCommand: () => {},
+      sendUserMessage: () => reloadRequest++,
+    };
+    reloadOnDeploy(pi as any);
+    const ctx = {
+      isIdle: () => true,
+      hasPendingMessages: () => false,
+      hasUI: true,
+      ui: { notify: (message: string) => notices.push(message) },
+    };
+    await sessionStart?.({}, ctx);
+    poll?.();
+    assert.equal(reloadRequest, worker ? 0 : 1);
+    assert.equal(
+      notices.some((message) => message.includes("Restart this session")),
+      worker,
+    );
+  };
+
+  try {
+    await run(true);
+    await run(false);
+  } finally {
+    ConfigChangeDetector.prototype.observe = previousObserve;
+    globalThis.setInterval = previousSetInterval;
+    globalThis.clearInterval = previousClearInterval;
+    if (previousWorker === undefined) delete process.env.PI_SUBAGENT_ID;
+    else process.env.PI_SUBAGENT_ID = previousWorker;
+  }
 });

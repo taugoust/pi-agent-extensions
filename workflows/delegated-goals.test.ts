@@ -42,6 +42,7 @@ async function humanForgetGrant(binding: HumanForgetBinding): Promise<object> {
 
 function fixture() {
   const calls: string[] = [];
+  const steers: string[] = [];
   let launches = 0;
   const executor: DelegatedGoalExecutor = {
     async start(e) {
@@ -69,6 +70,9 @@ function fixture() {
     async verifyStopped(e) {
       calls.push(`verified-stopped:${e.id}`);
     },
+    async steer(_e, message) {
+      steers.push(message);
+    },
   };
   const saves: unknown[] = [];
   const registry = new DelegatedGoalRegistry("parent", executor, (s) => saves.push(s));
@@ -89,7 +93,7 @@ function fixture() {
       expectedEntryRevision: entry.revision,
       ...extra,
     });
-  return { registry, executor, calls, saves, create, act, launches: () => launches };
+  return { registry, executor, calls, steers, saves, create, act, launches: () => launches };
 }
 
 function linkFailedPiAutoAttempt(entry: DelegatedGoalEntry, label: string) {
@@ -207,15 +211,29 @@ test("saved goal brief creation, atomic replacement and legacy absence", async (
   assert.equal(restored.snapshot().entries[0].brief, undefined);
 });
 
-test("active saved goals reject brief replacement", async () => {
+test("active saved Goal edits steer the coordinator without pausing", async () => {
   const f = fixture();
   await f.create("Saved outcome", "Original brief");
   let entry = f.registry.snapshot().entries[0];
   await f.act(entry, "goals.start");
   entry = f.registry.snapshot().entries[0];
   assert.equal(entry.status, "active");
-  await assert.rejects(f.act(entry, "goals.tasks", { brief: "Rejected while active" }));
-  assert.equal(f.registry.snapshot().entries[0].brief, "Original brief");
+  const updated = await f.act(entry, "goals.tasks", {
+    taskEdits: [{ text: "Run the new verification" }],
+    brief: "Updated coordinator instructions",
+  });
+  entry = updated.entries[0];
+  assert.equal(entry.status, "active");
+  assert.equal(entry.brief, "Updated coordinator instructions");
+  assert.match(f.steers[0], /Heads up, the following tasks have been added to your goal:/);
+  assert.match(f.steers[0], /- Run the new verification/);
+  assert.match(f.steers[0], /The goal brief changed to: Updated coordinator instructions/);
+  const revised = await f.act(entry, "goals.edit", {
+    objective: "Updated saved outcome",
+    brief: "Updated coordinator instructions",
+  });
+  assert.equal(revised.entries[0].status, "active");
+  assert.match(f.steers[1], /The goal objective changed to: Updated saved outcome/);
 });
 
 test("brief participates in saved-goal request idempotency", async () => {
@@ -257,6 +275,34 @@ test("coordinator preflight failures leave the Goal retryable before intent", as
   await f.act(entry, "goals.start");
   assert.equal(f.registry.snapshot().entries[0].status, "active");
   assert.equal(f.launches(), 1);
+});
+
+test("live start intent is not presented as requiring reconciliation", async () => {
+  const f = fixture();
+  await f.create("Starting goal remains in progress");
+  const entry = f.registry.snapshot().entries[0];
+  let finishStart!: (child: {
+    taskId: string;
+    childId: string;
+    jobId: string;
+    attempt: number;
+  }) => void;
+  f.executor.start = () =>
+    new Promise((resolve) => {
+      finishStart = resolve;
+    });
+
+  const starting = f.act(entry, "goals.start");
+  while (!finishStart) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.registry.blockedReason(entry.id), null);
+  finishStart({
+    taskId: `task:${entry.id}`,
+    childId: `child:${entry.id}:1`,
+    jobId: `job:${entry.id}:1`,
+    attempt: 1,
+  });
+  await starting;
+  assert.equal(f.registry.blockedReason(entry.id), null);
 });
 
 test("saved goal create and edit enforce the new objective limit", async () => {

@@ -969,7 +969,7 @@ test("Taskwarrior question history is read-only in status and bridge snapshots",
     { scope: "saved", action: "status", goal_id: id },
     f.ctx,
   );
-  assert.deepEqual(status.goal.story.questionHistory, goal.story.questionHistory);
+  assert.equal(Object.hasOwn(status.goal, "story"), false);
   const snapshot = await f.snapshot();
   assert.deepEqual(
     snapshot.delegatedGoals.entries.find((entry) => entry.id === id).story.questionHistory,
@@ -1925,11 +1925,15 @@ test(
       { ...p, request_id: undefined },
       { ...p, activation_id: "current" },
       { ...p, steps: [] },
-      { ...p, objective: "Scope change" },
       { ...p, summary: "Completion" },
       { ...p, expected_revision: 99 },
     ])
       await assert.rejects(f.service.manageSavedGoal(bad, f.ctx));
+    const objectiveUpdate = await f.service.manageSavedGoal(
+      { ...p, task_edits: undefined, objective: "Updated saved objective" },
+      f.ctx,
+    );
+    assert.equal(objectiveUpdate.goal.objective, "Updated saved objective");
     for (const action of ["status", "start", "complete"])
       await assert.rejects(f.service.manageSavedGoal({ ...p, action }, f.ctx));
     f.runtime.agentRunOrigin = "automatic";

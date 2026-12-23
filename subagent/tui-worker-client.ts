@@ -371,6 +371,7 @@ export async function exchangeTuiWorker(
   return await new Promise((resolve, reject) => {
     const socket = net.createConnection(socketPath);
     let settled = false,
+      acknowledged = false,
       buffer = Buffer.alloc(0);
     const finish = (error?: Error, value?: TuiWorkerResponse) => {
       if (settled) return;
@@ -407,12 +408,32 @@ export async function exchangeTuiWorker(
         timer = setTimeout(onTimeout, Math.min(timeoutMs, deadline - Date.now()));
         return;
       }
-      finish(new Error("Worker response timeout. Dispatch may have been accepted"));
+      finish(
+        new Error(
+          acknowledged
+            ? "Worker request was accepted and is still running. No result arrived before timeout."
+            : "Worker request was not delivered. No receipt arrived before the timeout.",
+        ),
+      );
     }
     options.signal?.addEventListener("abort", abort, { once: true });
-    socket.on("error", (error) => finish(error));
+    socket.on("error", (cause) => {
+      const error = new Error(
+        acknowledged
+          ? "Worker request was accepted but the connection failed before a result arrived."
+          : "Worker request was not delivered. No receipt arrived before the connection failed.",
+      );
+      (error as NodeJS.ErrnoException).code = (cause as NodeJS.ErrnoException).code;
+      finish(error);
+    });
     socket.on("close", () =>
-      finish(new Error("Worker disconnected without receipt. Dispatch may have been accepted")),
+      finish(
+        new Error(
+          acknowledged
+            ? "Worker request was accepted but disconnected before returning a result."
+            : "Worker request was not delivered. The worker disconnected without a receipt.",
+        ),
+      ),
     );
     socket.on("connect", () => socket.write(frame));
     socket.on("data", (bytes) => {
@@ -428,7 +449,6 @@ export async function exchangeTuiWorker(
       const newline = buffer.indexOf(10);
       if (newline < 0) return;
       try {
-        if (newline !== buffer.length - 1) throw new Error("Unexpected worker response framing");
         const response = JSON.parse(
           new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, newline)),
         ) as TuiWorkerResponse;
@@ -446,6 +466,13 @@ export async function exchangeTuiWorker(
             !["queued", "accepted", "applied"].includes(response.receipt))
         )
           throw new Error("Invalid worker receipt");
+        buffer = buffer.subarray(newline + 1);
+        if (response.ok && response.receipt === "queued" && !acknowledged) {
+          acknowledged = true;
+          if (buffer.length > 0) socket.emit("data", Buffer.alloc(0));
+          return;
+        }
+        if (buffer.length > 0) throw new Error("Unexpected worker response framing");
         finish(undefined, response);
       } catch (error) {
         finish(error as Error);

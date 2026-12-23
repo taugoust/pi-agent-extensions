@@ -263,6 +263,36 @@ export type DelegatedGoalClearVerification = Readonly<{
   intent: Readonly<DelegatedGoalIntent>;
   entryRevision: number;
 }>;
+function savedGoalContractUpdate(previous: DelegatedGoalEntry, next: DelegatedGoalEntry) {
+  const oldTasks = new Map(previous.tasks.map((task) => [task.id, task]));
+  const newTasks = new Map(next.tasks.map((task) => [task.id, task]));
+  const added = next.tasks.filter((task) => !oldTasks.has(task.id));
+  const changed = next.tasks.filter(
+    (task) => oldTasks.has(task.id) && oldTasks.get(task.id)!.text !== task.text,
+  );
+  const removed = previous.tasks.filter((task) => !newTasks.has(task.id));
+  const sections: string[] = [];
+  if (added.length)
+    sections.push(
+      "Heads up, the following tasks have been added to your goal:\n" +
+        added.map((task) => `- ${task.text}`).join("\n"),
+    );
+  if (changed.length)
+    sections.push(
+      "Heads up, the following tasks have changed in your goal:\n" +
+        changed.map((task) => `- ${oldTasks.get(task.id)!.text} → ${task.text}`).join("\n"),
+    );
+  if (removed.length)
+    sections.push(
+      "Heads up, the following tasks have been removed from your goal:\n" +
+        removed.map((task) => `- ${task.text}`).join("\n"),
+    );
+  if (previous.text !== next.text) sections.push(`The goal objective changed to: ${next.text}`);
+  if (previous.brief !== next.brief)
+    sections.push(`The goal brief changed to: ${next.brief ?? "(cleared)"}`);
+  return sections.join("\n\n");
+}
+
 export interface DelegatedGoalExecutor {
   /** Live preflight; object presence alone does not authorize executable tools. */
   executionAvailable?(entry?: ReadonlyEntry): boolean;
@@ -280,6 +310,7 @@ export interface DelegatedGoalExecutor {
   ): Promise<DelegatedGoalChild>;
   pause(entry: ReadonlyEntry): Promise<void | DelegatedGoalObservation>;
   updateLimits?(entry: ReadonlyEntry): Promise<void>;
+  steer?(entry: ReadonlyEntry, message: string): Promise<void>;
   observe?(entry: ReadonlyEntry): Promise<DelegatedGoalObservation | null>;
   /** Read-only diagnostics, including inactive attempts. No stop or recovery effects. */
   piAutoGoalView?(entry: ReadonlyEntry): Promise<PiAutoGoalView>;
@@ -385,6 +416,7 @@ export class DelegatedGoalRegistry {
   private requests = new Map<string, { fingerprint: string; promise: Promise<DelegatedGoals> }>();
   /** Presentation only. Pending intents and the serialized lane still govern admission. */
   private activeRequestId: string | undefined;
+  private readonly activeIntents = new Set<string>();
   private readonly runtimeEpoch = randomUUID();
   private readonly piAutoViews = new Map<string, { child: string; view: PiAutoGoalView }>();
   private readonly legacyForgetPreviews = new Map<string, string>();
@@ -415,6 +447,15 @@ export class DelegatedGoalRegistry {
     const result = step(this.machine, { type: "pending-intent", entryId });
     const intent = result.ok ? result.intent : undefined;
     if (!intent) return null;
+    const liveIntent = this.machine.intents.find((item) => item.intent === intent);
+    if (
+      liveIntent?.phase === "in_flight" &&
+      this.activeIntents.has(intent.entryId) &&
+      intent.writerEpoch === this.runtimeEpoch &&
+      intent.requestId === this.activeRequestId &&
+      ["goals.start", "goals.resume"].includes(intent.action)
+    )
+      return null;
     if (intent.writerEpoch === this.runtimeEpoch && intent.requestId === this.activeRequestId)
       return (
         "A coordinator action is in progress. " + "Wait for it to finish before changing this Goal."
@@ -983,6 +1024,10 @@ export class DelegatedGoalRegistry {
     let performedEffect = false;
     let clearRecovery: ClearRecoveryReceipt | undefined;
     let changed: DelegatedGoalEntry | null;
+    const previousEntry =
+      r.action === "goals.create"
+        ? undefined
+        : copy(next.entries.find((entry) => entry.id === r.expectedGoalId)!);
     if (r.action === "goals.create") {
       const taskCount = Array.isArray(r.initialTasks) ? r.initialTasks.length : 0;
       const ids = Array.from({ length: 2 + taskCount }, () => randomUUID());
@@ -1030,6 +1075,10 @@ export class DelegatedGoalRegistry {
     }
     this.commit(next, r);
     if (clearRecovery) this.retireClearRecovery(clearRecovery);
+    if (previousEntry && changed.status === "active") {
+      const message = savedGoalContractUpdate(previousEntry, changed);
+      if (message) await this.executor.steer?.(copy(changed), message);
+    }
     if (performedEffect) {
       const committed = step(this.machine, {
         type: "effect",
@@ -1146,6 +1195,7 @@ export class DelegatedGoalRegistry {
       this.machine = prepared.state;
       this.decide({ type: "effect", entryId: intent.entryId, phase: "in_flight" });
       onEffect();
+      this.activeIntents.add(intent.entryId);
       try {
         return await call();
       } catch (error) {
@@ -1164,6 +1214,8 @@ export class DelegatedGoalRegistry {
         }
         this.machine = outcome.state;
         throw error;
+      } finally {
+        this.activeIntents.delete(intent.entryId);
       }
     };
   }

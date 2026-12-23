@@ -52,11 +52,12 @@ const DESCRIPTION = [
     "remove_task_ids) and complete (paused goals only, with a summary). Use goal_reference for " +
     "current-goal briefs.",
   "Saved goal actions: list, status, create (optional brief, steps, PR refs and repos), start, " +
-    "resume, pause, clear, update (optional brief, task_edits, remove_task_ids and repos), " +
-    "pr (host-register/remove a pi-auto PR) and complete (summary and task_evidence). " +
-    "Briefs are saved-Goal instructions shown in expanded results only. Repos default only to " +
-    "the repository containing the owner Pi cwd; container workspaces require an explicit list.",
-  "Saved creation is always paused. Use a separate action:start call to begin it.",
+    "resume, pause, clear, update (optional objective, brief, task_edits, remove_task_ids and " +
+    "repos, or token_budget alone), pr (host-register/remove a pi-auto PR) and complete " +
+    "(summary and task_evidence). Briefs are saved-Goal instructions shown in expanded results " +
+    "only. Repos default only to the repository containing the owner Pi cwd. " +
+    "Container workspaces require an explicit list.",
+  "Saved creation is always paused. Use a separate start action to begin it.",
   "Saved goal actions other than list and create take a goal_id. Nothing else takes an ID.",
   "A call is rejected if the goal changed since you last saw it. The error shows the new state.",
   "Changing a goal needs a new instruction from the user.",
@@ -99,8 +100,9 @@ const Parameters = Type.Object(
         minLength: 1,
         maxLength: MAX_GOAL_OBJECTIVE_LENGTH,
         description:
-          "One plain sentence at a glance. Put saved-Goal instructions in brief, current-Goal " +
-          "instructions in goal_reference, and task details in steps.",
+          "One plain sentence at a glance. Saved create/update and current update accept it. " +
+          "Put saved-Goal instructions in brief, current-Goal instructions in goal_reference, " +
+          "and task details in steps.",
       }),
     ),
     repos: Type.Optional(
