@@ -19,14 +19,14 @@ copy_sources() {
 }
 subagent_sources=(
   readonly-job-ancestry.test.ts tui-worker-store.ts acceptance.ts managed-goal.ts goal-policy.ts
-  pi-auto-goal-environment.ts
+  pi-auto-goal-environment.ts pi-auto-goal-receipt.ts goal-rpc.ts
   verification-machine.ts verification-output.ts
   worker-turn-machine.ts continuation-budget-machine.ts worker-interactions-machine.ts outcome.ts
 )
 shared_sources=(
   tui-worker-protocol.ts readonly-job-ancestry.ts verification-worker.ts verification-worker.test.ts
   task-interactions.ts foreground-tasks.ts tool-presentation.ts worker-interrupt-machine.ts
-  agentsh-mode.ts background-job.ts job-reap-timeout.ts harness-readonly.ts
+  agentsh-mode.ts pi-auto-goal-host.ts background-job.ts job-reap-timeout.ts harness-readonly.ts
   worker-job-cleanup-machine.ts worker-job-cleanup-machine.test.ts
   task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
   process-identity.mjs process-identity.d.mts process-identity.test.mjs
@@ -114,6 +114,20 @@ tsc \
   "$srcdir/shared/quiet-state-ack-machine.test.ts" \
   "$srcdir/shared/verification-worker.test.ts" \
   "$srcdir/subagent/readonly-job-ancestry.test.ts"
+# MJS helpers retain the exact source proof closure as well as the existing tsc-JS
+# harness modules. Node 22.19+/24 strips these erasable types without SDK loaders.
+for file in \
+  shared/pi-auto-goal-host.ts shared/agentsh-mode.ts shared/tui-worker-protocol.ts \
+  shared/worker-interrupt-machine.ts shared/task-interactions.ts \
+  subagent/tui-worker-store.ts subagent/managed-goal.ts subagent/goal-policy.ts \
+  subagent/goal-rpc.ts subagent/pi-auto-goal-environment.ts subagent/pi-auto-goal-receipt.ts \
+  subagent/outcome.ts subagent/acceptance.ts subagent/verification-machine.ts \
+  subagent/verification-output.ts subagent/worker-turn-machine.ts \
+  subagent/continuation-budget-machine.ts subagent/worker-interactions-machine.ts \
+  workflows/goal/repositories.ts; do
+  mkdir -p "$outdir/$(dirname "$file")"
+  cp "$srcdir/$file" "$outdir/$file"
+done
 node --test "$outdir/subagent/readonly-job-ancestry.test.js"
 cp "$srcdir/shared/process-identity.mjs" "$outdir/shared/"
 node --test "$srcdir/shared/process-identity.test.mjs"

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { initialState, step, type State, type Event } from "./delegated-goal-machine.ts";
-import type { DelegatedGoalEntry } from "./delegated-goals.ts";
+import { DelegatedGoalRegistry, type DelegatedGoalEntry } from "./delegated-goals.ts";
 
 const entry: DelegatedGoalEntry = {
   id: "00000000-0000-4000-8000-000000000001",
@@ -27,6 +27,71 @@ function reduce(state: State, event: Event) {
   if (!result.ok) throw new Error(result.reason);
   return result;
 }
+
+test("inactive VM diagnostics are transient and never become lifecycle observations", async () => {
+  const child = {
+    ...entry.child!,
+    backend: "pi-auto" as const,
+    piAutoWorkerBin: "/nix/store/pinned/bin/pi-auto-worker",
+    repos: ["/repo"],
+  };
+  const view = {
+    draftId: "session-12345678-1234-4234-9234-123456789abc",
+    checkedAt: 123,
+    vm: [{ kind: "vm_launch" as const, key: "launch", status: "present" as const }],
+    summary: "VM resources were inspected.",
+  };
+  const saves: unknown[] = [];
+  let refuse = false;
+  let inspections = 0;
+  const registry = new DelegatedGoalRegistry(
+    "owner",
+    {
+      start: async () => assert.fail("display must not start"),
+      resume: async () => assert.fail("display must not resume"),
+      pause: async () => assert.fail("display must not pause"),
+      observe: async () => assert.fail("inactive lifecycle is not polled"),
+      piAutoGoalView: async (observed) => {
+        inspections++;
+        assert.deepEqual(observed.child, child);
+        assert.equal(Object.hasOwn(observed, "piAuto"), false);
+        if (refuse) throw Error("retained incarnation changed");
+        return view;
+      },
+    },
+    (state) => saves.push(state),
+    {
+      version: 1,
+      revision: 1,
+      entries: [{ ...entry, child, status: "paused", piAuto: view }],
+    },
+  );
+  assert.equal(registry.snapshot().entries[0].piAuto?.draftId, null);
+  await registry.refresh();
+  assert.equal(inspections, 0);
+  await registry.refreshPiAutoGoalView(entry.id);
+  assert.equal(inspections, 1);
+  const displayed = registry.snapshot().entries[0];
+  assert.deepEqual(displayed.piAuto, view);
+  assert.equal(displayed.status, "paused");
+  assert.equal(displayed.revision, entry.revision);
+  assert.deepEqual(saves, []);
+  await registry.mutate("owner", {
+    action: "goals.edit",
+    requestId: "edit",
+    expectedGoalId: entry.id,
+    expectedEntryRevision: displayed.revision,
+    objective: "Edited metadata",
+  });
+  assert.equal(saves.length, 1);
+  assert.equal(Object.hasOwn((saves[0] as any).entries[0], "piAuto"), false);
+  refuse = true;
+  await registry.refreshPiAutoGoalView(entry.id);
+  const unavailable = registry.snapshot().entries[0];
+  assert.equal(unavailable.piAuto?.draftId, null);
+  assert.deepEqual(unavailable.piAuto?.vm, []);
+  assert.equal(unavailable.status, "paused");
+});
 
 test("observation merges fields, revisions, restart proof and retryable pause evidence", () => {
   const stopped = reduce(initialState(), {

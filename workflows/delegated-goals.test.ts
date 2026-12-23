@@ -1433,6 +1433,98 @@ test("failed pi-auto bootstrap preserves identity and recovery guidance", async 
   assert.deepEqual(f.registry.snapshot().entries[0].child, failed);
 });
 
+test("live action progress and retained recovery preserve the mutation fence", async () => {
+  const f = fixture();
+  const store = goalRegistryFixture();
+  const persistenceFailure = new Error("State write failed after launch");
+  let failPersistence = false;
+  const make = () =>
+    new DelegatedGoalRegistry(
+      "parent",
+      f.executor,
+      (state) => {
+        if (failPersistence) throw persistenceFailure;
+        store.save(state);
+      },
+      store.load(),
+      { initial: store.loadIntent(), save: (intents) => store.saveIntent(intents) },
+    );
+  const registry = make();
+  await registry.mutate("parent", {
+    action: "goals.create",
+    requestId: "create-live-notice",
+    expectedGoalId: null,
+    objective: "Keep live progress distinct from recovery",
+  });
+  const before = registry.snapshot();
+  const entry = before.entries[0];
+  const request = {
+    action: "goals.start" as const,
+    requestId: "live-start",
+    expectedGoalId: entry.id,
+    expectedEntryRevision: entry.revision,
+  };
+  let entered!: () => void;
+  let finish!: () => void;
+  const started = new Promise<void>((resolve) => (entered = resolve));
+  const held = new Promise<void>((resolve) => (finish = resolve));
+  const realStart = f.executor.start.bind(f.executor);
+  f.executor.start = async (goal) => {
+    const child = await realStart(goal);
+    entered();
+    await held;
+    return child;
+  };
+  failPersistence = true;
+  const failedStart = assert.rejects(registry.mutate("parent", request), (error) => {
+    assert.equal(error, persistenceFailure);
+    return true;
+  });
+  await started;
+  const pendingIntents = store.loadIntent();
+  const restored = make();
+  const recovery = restored.blockedReason(entry.id)!;
+  const concurrentRefusal = assert.rejects(
+    registry.mutate("parent", {
+      ...request,
+      action: "goals.edit",
+      requestId: "concurrent-edit",
+      objective: "Must not apply",
+    }),
+    (error: Error) => {
+      assert.equal(error.message, recovery);
+      return true;
+    },
+  );
+  try {
+    const progress = registry.blockedReason(entry.id)!;
+    assert.ok(progress);
+    assert.equal(progress.includes("in progress"), true);
+    assert.equal(progress.includes("reconciliation"), false);
+    assert.equal(registry.blockedReason(), progress);
+    assert.ok(recovery);
+    assert.equal(recovery.includes("reconciliation"), true);
+    assert.equal(recovery.includes("in progress"), false);
+    // Reusing the restored intent's request ID does not make that old action live here.
+    await assert.rejects(restored.mutate("parent", request), (error: Error) => {
+      assert.equal(error.message, recovery);
+      return true;
+    });
+    assert.deepEqual(registry.snapshot(), before);
+    assert.equal(f.launches(), 1);
+  } finally {
+    finish();
+    await failedStart;
+    await concurrentRefusal;
+  }
+  // Persistence failure leaves the effect phase unchanged, but the live request has ended.
+  assert.equal(registry.blockedReason(entry.id), recovery);
+  assert.equal(registry.blockedReason(), recovery);
+  assert.deepEqual(registry.snapshot(), before);
+  assert.deepEqual(store.loadIntent(), pendingIntents);
+  assert.equal(f.launches(), 1);
+});
+
 test("uncertain failure after launch effect retains the intent", async () => {
   const f = fixture();
   await f.create("Keep ambiguous launches fenced");

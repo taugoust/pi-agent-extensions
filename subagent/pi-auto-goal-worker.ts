@@ -7,7 +7,11 @@ import {
 } from "./pi-auto-host-account-enforcement.ts";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
 import { managedGoalBinding } from "./managed-goal.ts";
-import { TuiWorkerStore, readPrivateJson } from "./tui-worker-store.ts";
+import {
+  TuiWorkerStore,
+  MAX_PI_AUTO_GOAL_STATE_BYTES,
+  readPrivateJson,
+} from "./tui-worker-store.ts";
 import tuiWorkerExtension from "./tui-worker-extension.ts";
 
 /** Validate and start the ordinary managed worker exactly once inside the pi-auto host Pi. */
@@ -41,7 +45,7 @@ export async function activatePiAutoGoalWorker(
   if (!goalManifestPath)
     throw new Error("Pi Auto Goal worker pin is missing from the retained manifest");
 
-  const goalManifest = readPrivateJson(goalManifestPath) as {
+  const goalManifest = readPrivateJson(goalManifestPath, MAX_PI_AUTO_GOAL_STATE_BYTES) as {
     schema_version?: unknown;
     binding?: unknown;
     model?: unknown;

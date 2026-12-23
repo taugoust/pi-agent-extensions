@@ -66,6 +66,9 @@ export function isPiAutoGoalManagedLaunch(expected: TuiWorkerManifest): boolean 
 export function piAutoGoalHostBinding(
   env: NodeJS.ProcessEnv = process.env,
   expected?: TuiWorkerManifest,
+  // Trusted helpers pass only their already captured credential after env snapshot stripping.
+  // Omission preserves the live host getter. A present environment token must still agree.
+  capturedControlToken?: string,
 ): HostBinding | undefined {
   try {
     if (
@@ -121,7 +124,12 @@ export function piAutoGoalHostBinding(
       state.supervisor_incarnation !== env.AGENTSH_SESSION_SUPERVISOR_INCARNATION ||
       typeof state.event_token !== "string" ||
       !state.event_token.trim() ||
-      state.event_token !== env.AGENTSH_DETACHED_CONTROL_TOKEN ||
+      state.event_token !==
+        (capturedControlToken === undefined
+          ? env.AGENTSH_DETACHED_CONTROL_TOKEN
+          : capturedControlToken) ||
+      (env.AGENTSH_DETACHED_CONTROL_TOKEN !== undefined &&
+        state.event_token !== env.AGENTSH_DETACHED_CONTROL_TOKEN) ||
       !isDeepStrictEqual(
         state.git_draft?.repositories?.map((repo: any) => repo.repository).sort(),
         [...raw.repos].sort(),

@@ -80,6 +80,17 @@ export type DelegatedGoalCompletionVerification = {
   hostChecks?: GoalCheck[];
   hostPrs?: GoalPr[];
 };
+/** Read-only host/Go diagnostics. Never persisted or used as lifecycle evidence. */
+export type PiAutoGoalView = {
+  draftId: string | null;
+  checkedAt: number | null;
+  vm: Array<{
+    kind: "vm_launch" | "vm_identity" | "vm_boot";
+    key: string;
+    status: "present" | "gone" | "unknown";
+  }>;
+  summary: string;
+};
 export type DelegatedGoalEntry = {
   id: string;
   revision: number;
@@ -129,6 +140,8 @@ export type DelegatedGoalEntry = {
   }>;
   /** Projection only: not a lifecycle transition or authority to execute. */
   observation?: { state: "current" | "unavailable"; at?: number; reason?: string };
+  /** Transient display projection from the exact retained host attempt, never the child RPC. */
+  piAuto?: PiAutoGoalView;
   /** Authenticated process-stop provenance used to pause a Goal without its dead child RPC. */
   stopProof?: DelegatedGoalStopProof;
 };
@@ -268,6 +281,8 @@ export interface DelegatedGoalExecutor {
   pause(entry: ReadonlyEntry): Promise<void | DelegatedGoalObservation>;
   updateLimits?(entry: ReadonlyEntry): Promise<void>;
   observe?(entry: ReadonlyEntry): Promise<DelegatedGoalObservation | null>;
+  /** Read-only diagnostics, including inactive attempts. No stop or recovery effects. */
+  piAutoGoalView?(entry: ReadonlyEntry): Promise<PiAutoGoalView>;
   answer?(
     entry: ReadonlyEntry,
     reply: GoalQuestionReply,
@@ -336,6 +351,14 @@ type IntentJournal = {
   save: (intents: DelegatedGoalIntent[] | null) => void;
 };
 
+/** Rejected before this request's entry action or effect fence was entered. */
+export class DelegatedGoalRevisionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DelegatedGoalRevisionError";
+  }
+}
+
 /** Session-bound durable metadata. One serialized mutation lane, including child RPC.
  * Persistence must be atomic and must not write goal-state or parent message history.
  * Child failures leave metadata unchanged; callers must inspect uncertain child RPC
@@ -346,7 +369,10 @@ export class DelegatedGoalRegistry {
   private machine: State = initialState();
   private decide(event: Event): void {
     const result = step(this.machine, event);
-    if (!result.ok) throw new Error(result.reason);
+    if (!result.ok) {
+      if (event.type === "revision") throw new DelegatedGoalRevisionError(result.reason);
+      throw new Error(result.reason);
+    }
     this.machine = result.state;
   }
   private transition(event: Event) {
@@ -357,7 +383,10 @@ export class DelegatedGoalRegistry {
   }
   private lane: Promise<unknown> = Promise.resolve();
   private requests = new Map<string, { fingerprint: string; promise: Promise<DelegatedGoals> }>();
+  /** Presentation only. Pending intents and the serialized lane still govern admission. */
+  private activeRequestId: string | undefined;
   private readonly runtimeEpoch = randomUUID();
+  private readonly piAutoViews = new Map<string, { child: string; view: PiAutoGoalView }>();
   private readonly legacyForgetPreviews = new Map<string, string>();
   constructor(
     readonly sessionId: string,
@@ -386,6 +415,10 @@ export class DelegatedGoalRegistry {
     const result = step(this.machine, { type: "pending-intent", entryId });
     const intent = result.ok ? result.intent : undefined;
     if (!intent) return null;
+    if (intent.writerEpoch === this.runtimeEpoch && intent.requestId === this.activeRequestId)
+      return (
+        "A coordinator action is in progress. " + "Wait for it to finish before changing this Goal."
+      );
     const { action, entryId: affectedGoalId } = intent;
     const lines = [
       "The previous coordinator action needs recovery (reconciliation).",
@@ -425,7 +458,18 @@ export class DelegatedGoalRegistry {
   }
 
   snapshot(): DelegatedGoals {
-    return this.transition({ type: "snapshot", goals: this.state }).goals!;
+    const snapshot = this.transition({ type: "snapshot", goals: this.state }).goals!;
+    for (const entry of snapshot.entries) {
+      delete entry.piAuto;
+      if (entry.child?.backend !== "pi-auto") continue;
+      const cached = this.piAutoViews.get(entry.id);
+      entry.piAuto = copy(
+        cached?.child === JSON.stringify(entry.child)
+          ? cached.view
+          : { draftId: null, checkedAt: null, vm: [], summary: "VM resource state is unknown." },
+      );
+    }
+    return snapshot;
   }
 
   reconcileVerifiedStoppedChild(
@@ -498,6 +542,7 @@ export class DelegatedGoalRegistry {
     if (!this.reload) return;
     const state = this.reload();
     validateDelegatedGoals(state);
+    for (const entry of state.entries) delete entry.piAuto;
     this.state = state;
   }
 
@@ -527,6 +572,22 @@ export class DelegatedGoalRegistry {
     });
     this.lane = result.catch(() => {});
     return result;
+  }
+
+  /** Inspect only the requested Goal. Never scan history or occupy the mutation lane. */
+  async refreshPiAutoGoalView(entryId: string): Promise<void> {
+    this.piAutoViews.delete(entryId);
+    const entry = this.state.entries.find((candidate) => candidate.id === entryId);
+    if (entry?.child?.backend !== "pi-auto") return;
+    const child = JSON.stringify(entry.child);
+    try {
+      const view = await this.executor.piAutoGoalView?.(copy(entry));
+      const current = this.state.entries.find((candidate) => candidate.id === entryId);
+      if (view && current && JSON.stringify(current.child) === child)
+        this.piAutoViews.set(entryId, { child, view: copy(view) });
+    } catch {
+      // Refused or unavailable exact bindings remain explicitly unknown.
+    }
   }
 
   private enqueue<T>(operation: () => Promise<T> | T): Promise<T> {
@@ -710,7 +771,14 @@ export class DelegatedGoalRegistry {
       // A retried request ID replays the first result.
       return previous.promise.then(copy);
     }
-    const promise = this.lane.then(() => this.apply(r));
+    const promise = this.lane.then(async () => {
+      this.activeRequestId = r.requestId;
+      try {
+        return await this.apply(r);
+      } finally {
+        this.activeRequestId = undefined;
+      }
+    });
     this.requests.set(r.requestId, { fingerprint: key, promise });
     this.lane = promise.catch(() => {});
     return promise.then(copy);
@@ -1407,7 +1475,7 @@ export class DelegatedGoalRegistry {
   }
 
   private async registerHostPr(entry: DelegatedGoalEntry, r: DelegatedGoalRequest): Promise<void> {
-    if (entry.status !== "paused" || entry.child?.backend !== "pi-auto")
+    if (!["paused", "budget_limited"].includes(entry.status) || entry.child?.backend !== "pi-auto")
       throw new Error("Host PR controls require a stopped pi-auto Goal");
     if (!this.executor.verifyStopped) throw new Error("Exact Goal stop proof is unavailable");
     if (typeof r.pr !== "string" || !r.pr.trim() || r.pr.length > 512)

@@ -20,7 +20,7 @@ import {
   isPiAutoGoalManagedLaunch,
   piAutoGoalCommandAuthority,
 } from "../shared/pi-auto-goal-host.ts";
-import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { atomicPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
 import guidanceWorker from "./guidance-worker.ts";
 import { currentGuidanceScope } from "./guidance-binding.ts";
 import { recordLegacyQuestion } from "../shared/goal-question-journal.ts";
@@ -359,8 +359,21 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       try {
         const store = new TuiWorkerStore(dirname(resolve(manifestPath)));
         let execution: string | undefined;
+        const safe = boundedSuffix(
+          message
+            .replace(/[a-f0-9]{64}/gi, "[redacted]")
+            .replace(/(token|capability)[=: ]+[^\s,;]+/gi, "$1=[redacted]"),
+          2048,
+        );
         try {
-          execution = store.readManifest().execution;
+          const manifest = store.readManifest();
+          execution = manifest.execution;
+          if (!worker)
+            atomicPrivateJson(store.path("startup-failure.json"), {
+              workerEpoch: manifest.workerEpoch,
+              error: safe,
+              at: new Date().toISOString(),
+            });
         } catch {
           /* still record a bounded startup diagnostic in the launch-owned file */
         }
@@ -377,11 +390,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
               (stat.mode & 0o077) === 0 &&
               (!process.getuid || stat.uid === process.getuid())
             ) {
-              const safe = message
-                .replace(/[a-f0-9]{64}/gi, "[redacted]")
-                .replace(/(token|capability)[=: ]+[^\s,;]+/gi, "$1=[redacted]");
               const bytes = Buffer.from(
-                `${new Date().toISOString()} headless-worker-error ${boundedSuffix(safe, 2048)}\n`,
+                `${new Date().toISOString()} headless-worker-error ${safe}\n`,
               );
               writeSync(fd, bytes);
             }
@@ -396,7 +406,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     } else if (ctx.hasUI) ctx.ui.notify(`TUI worker failed closed: ${message}`, "error");
     stop(ctx);
   };
-  pi.on("session_start", async (_event, ctx) => {
+  let pendingRpcStartup = false;
+  const startWorker = async (ctx: ExtensionContext, deferRpcStartup = false) => {
     aliasProjection?.stop();
     aliasProjection = undefined;
     if (nameWatch) clearInterval(nameWatch);
@@ -414,11 +425,20 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       // Pi Auto's controlling host Pi uses RPC while its ordinary owned tmux pane
       // retains delegation/jobs. This is not a flat rpc-headless worker, nor does
       // an environment marker grant the exception to an ordinary native launch.
-      const authenticatedVmRpc =
+      const vmRpcLaunch =
         manifest.execution === "tmux" &&
+        manifest.launchMode === "pi-auto-controller" &&
         ctx.mode === "rpc" &&
-        isPiAutoGoalManagedLaunch(manifest) &&
-        piAutoGoalCommandAuthority(manifest);
+        isPiAutoGoalManagedLaunch(manifest);
+      if (vmRpcLaunch && deferRpcStartup) {
+        // session_start handlers are awaited in load order. Waiting here would
+        // prevent a later sandbox handler from attaching its live transport.
+        pendingRpcStartup = true;
+        return;
+      }
+      const authenticatedVmRpc = vmRpcLaunch && piAutoGoalCommandAuthority(manifest);
+      if (vmRpcLaunch && !authenticatedVmRpc)
+        throw new Error("Pi Auto Goal RPC controller has no authenticated live supervisor");
       if (
         manifest.execution === "rpc-headless"
           ? ctx.mode !== "rpc"
@@ -905,6 +925,17 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     } catch (error) {
       fail(ctx, error);
     }
+  };
+  pi.on("session_start", async (_event, ctx) => {
+    pendingRpcStartup = false;
+    await startWorker(ctx, true);
+  });
+  pi.on("resources_discover", async (_event, ctx) => {
+    if (!pendingRpcStartup || failed) return;
+    pendingRpcStartup = false;
+    // All session_start attachment handlers have completed. Re-read the exact
+    // private launch and live REST authority before publishing any readiness.
+    await startWorker(ctx);
   });
   pi.on("input", (event, ctx) => {
     if (!allowed()) {

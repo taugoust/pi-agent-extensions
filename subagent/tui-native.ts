@@ -193,7 +193,11 @@ import {
   verifyPiAutoClearProof,
 } from "./pi-auto-goal-clear.ts";
 import type { ChildGoalSnapshot } from "./goal-executor.ts";
-import { validateDelegatedGoals, type DelegatedGoalChild } from "../workflows/delegated-goals.ts";
+import {
+  validateDelegatedGoals,
+  type DelegatedGoalChild,
+  type PiAutoGoalView,
+} from "../workflows/delegated-goals.ts";
 import { stopWorkerLeftovers } from "../shared/worker-leftovers.ts";
 import {
   DelegatedGoalLaunchFailure,
@@ -289,8 +293,10 @@ import {
   privateDirectory,
   atomicPrivateJson,
   readPrivateJson,
+  validateWorkerPaths,
 } from "./tui-worker-store.ts";
 import { physicalPath } from "./physical-path.ts";
+import { workerReceiptWasPruned } from "./worker-turn-machine.ts";
 import {
   callTuiWorker,
   isRetainedWorkerStatus,
@@ -1279,11 +1285,7 @@ export class TuiNativeManager {
   private workerLaunchContract(assignment?: ManagedGoalAssignment) {
     const disposition = this.disposition();
     if (disposition === "full")
-      return piAutoControllerLaunchContract(
-        disposition,
-        assignment,
-        this.piAutoControllerReady(),
-      );
+      return piAutoControllerLaunchContract(disposition, assignment, this.piAutoControllerReady());
     return tuiWorkerLaunchContract(disposition);
   }
   private restoreGroup(group: Group): void {
@@ -4530,6 +4532,18 @@ export class TuiNativeManager {
     if (c.spec.assignedGoal) await this.reconcileVerifiedStoppedGoal(g, c, proof);
     return true;
   }
+  private goalPromptCompactionBlockCode(c: Child): string | undefined {
+    const head = c.promptsAfterStart?.[0];
+    return c.spec.assignedGoal && head
+      ? `GOAL_COMPACT_BLOCKED:${c.childId}:${c.attempt ?? 1}:${head.id} `
+      : undefined;
+  }
+  private recordObservationError(c: Child, error?: string): void {
+    const code = this.goalPromptCompactionBlockCode(c);
+    // This native-generated delivery gate survives refresh and Main restart.
+    // A different queue head or child attempt never inherits the old gate.
+    if (!code || !c.observationError?.startsWith(code)) c.observationError = error;
+  }
   private async observe(g: Group, c: Child, observationOnly = false): Promise<void> {
     const observationEpoch = this.observationEpochs?.get(c.childId) ?? 0;
     const cancellationSuperseded = () => this.cancellationSuperseded(c, observationEpoch);
@@ -4589,7 +4603,7 @@ export class TuiNativeManager {
     try {
       dispatch = this.confirmLaunch(g, c, false, observationOnly);
     } catch (error) {
-      c.observationError = String(error).slice(0, 300);
+      this.recordObservationError(c, String(error).slice(0, 300));
     }
     try {
       if (
@@ -4598,7 +4612,7 @@ export class TuiNativeManager {
       )
         return;
     } catch (error) {
-      c.observationError = String(error).slice(0, 300);
+      this.recordObservationError(c, String(error).slice(0, 300));
       return;
     }
     if (cancellationSuperseded()) return;
@@ -4637,7 +4651,7 @@ export class TuiNativeManager {
         if (cancellationSuperseded()) return;
         this.confirmLaunch(g, c, true, observationOnly);
       } catch (error) {
-        c.observationError = String(error).slice(0, 300);
+        this.recordObservationError(c, String(error).slice(0, 300));
       }
       return;
     }
@@ -4678,7 +4692,7 @@ export class TuiNativeManager {
       if (await this.consumeOwnForceStopProof(g, c, m)) return;
       if (cancellationSuperseded()) return;
       if (!result.ok) {
-        c.observationError = result.code;
+        this.recordObservationError(c, result.code);
         return;
       }
       if (isRetainedWorkerStatus(result)) {
@@ -4686,7 +4700,7 @@ export class TuiNativeManager {
         await this.workerGone(g, c, observationOnly);
         return;
       }
-      c.observationError = undefined;
+      this.recordObservationError(c);
       c.error = undefined;
       const state = result.data as any;
       if (
@@ -4700,7 +4714,7 @@ export class TuiNativeManager {
       const acceptanceRevision = c.spec.acceptanceRevision ?? 1;
       const observedAcceptanceRevision = state.acceptanceRevision ?? 1;
       if (observedAcceptanceRevision !== acceptanceRevision) {
-        c.observationError = "Worker acceptance scope revision is stale";
+        this.recordObservationError(c, "Worker acceptance scope revision is stale");
         this.invalidateVerification(c, "stale", "Acceptance scope revision changed");
         return;
       }
@@ -5006,7 +5020,7 @@ export class TuiNativeManager {
         "unavailable",
         "Fresh worker verification observation failed. Retained evidence is historical",
       );
-      c.observationError = `Worker unavailable: ${String(error).slice(0, 300)}`;
+      this.recordObservationError(c, `Worker unavailable: ${String(error).slice(0, 300)}`);
       try {
         if ((await this.tmux.inspect(m)).dead) await this.workerGone(g, c, observationOnly);
       } catch {
@@ -5056,7 +5070,7 @@ export class TuiNativeManager {
     );
     c.state = gone.state.status;
     if (wasActive && c.state === "lost") c.error = "Pi exited before reporting settlement";
-    c.observationError = cleanupError;
+    this.recordObservationError(c, cleanupError);
     if (gone.exited) {
       const finalized = lifecycleTransition(
         { kind: "child", status: c.state, reaped: c.reaped, exited: c.exited },
@@ -5253,6 +5267,9 @@ export class TuiNativeManager {
       },
     );
     if (!wrapperPolicy.accepted || wrapperPolicy.decision !== "joinFlight") return;
+    const blocked = this.goalPromptCompactionBlockCode(c);
+    if (blocked && c.observationError?.startsWith(blocked))
+      throw new Error(c.observationError.slice(blocked.length));
     const pending = this.promptsAfterStartFlights.get(c);
     if (pending) return pending;
     const flight = this.sendPromptsAfterStartOnce(g, c, m);
@@ -5262,6 +5279,140 @@ export class TuiNativeManager {
     } finally {
       if (this.promptsAfterStartFlights.get(c) === flight) this.promptsAfterStartFlights.delete(c);
     }
+  }
+  private async prepareManagedGoalPrompt(
+    g: Group,
+    c: Child,
+    m: TuiWorkerManifest,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const assignment = c.spec.assignedGoal!;
+    const owner = g.owner,
+      generation = this.generation,
+      observationEpoch = this.observationEpochs.get(c.childId) ?? 0,
+      spec = JSON.stringify(c.spec),
+      manifest = JSON.stringify(m),
+      ref = this.goalChild(g, c),
+      report = c.report,
+      queuedPrompt = c.promptsAfterStart?.[0];
+    const sameAttempt = () => {
+      try {
+        return (
+          this.lifecycleContext(owner) &&
+          this.generation === generation &&
+          this.groups.get(g.id) === g &&
+          g.children.includes(c) &&
+          !c.reaped &&
+          !c.exited &&
+          !this.cancellationSuperseded(c, observationEpoch) &&
+          JSON.stringify(c.spec) === spec &&
+          JSON.stringify(this.manifest(c)) === manifest &&
+          m.ownerSessionId === owner &&
+          m.groupId === g.id &&
+          m.attempt === c.attempt
+        );
+      } catch {
+        return false;
+      }
+    };
+    const recheck = () => {
+      if (
+        !sameAttempt() ||
+        !this.lifecycleContext(owner, signal) ||
+        this.observationSuperseded(g, c) ||
+        g.cancelled ||
+        g.reaping ||
+        this.reapingChildren.has(c.childId) ||
+        c.pendingAcceptanceAmendment ||
+        !this.launchReady(assignment) ||
+        (g.launchMode === "pi-auto-controller"
+          ? this.disposition() !== "full" || assignment.backend !== "pi-auto"
+          : this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native"))
+      )
+        throw new Error("Goal prompt authority changed. No new prompt was sent");
+      const current = this.goalManifest(owner, ref, assignment.entryId);
+      if (current.g !== g || current.c !== c || JSON.stringify(current.m) !== manifest)
+        throw new Error("Goal prompt worker identity changed. No new prompt was sent");
+    };
+    const observeActive = async () => {
+      recheck();
+      const goal = await this.goalRequest(
+        owner,
+        ref,
+        assignment.entryId,
+        { operation: "observe" },
+        30_000,
+        signal,
+      );
+      recheck();
+      if (
+        lifecycleControlDecision({ type: "goalPromptStatus", active: goal.status === "active" }) ===
+        "goalPromptRejected"
+      )
+        throw new Error("Goal execution is paused or final. No new prompt was sent");
+    };
+    await observeActive();
+    // A held prompt may already have consumed the same measured warning.
+    if (c.requiresCompaction !== true) return;
+    try {
+      const compacted = await callTuiWorker(
+        m,
+        { operation: "compact" },
+        {
+          timeoutMs: 300_000,
+          signal,
+          ...(queuedPrompt
+            ? { requestId: `goal-prompt-compact:${c.childId}:${queuedPrompt.id}` }
+            : {}),
+        },
+      );
+      if (!compacted.ok || compacted.receipt !== "applied")
+        throw new Error(
+          `Compaction receipt was not successful. ${
+            !compacted.ok ? compacted.message : compacted.receipt
+          }`,
+        );
+    } catch (error) {
+      let discarded = 0;
+      // A held request may already have a receipt after a lost acknowledgment.
+      // Only the unchanged attempt's definitely unsent queue can be discarded.
+      if (sameAttempt() && c.promptsAfterStart?.length) {
+        try {
+          const state = new TuiWorkerStore(c.directory).readState(false);
+          if (
+            c.promptsAfterStart.every((prompt) => {
+              const key = `model:after-start:${c.childId}:${prompt.id}`;
+              return !state.receipts[key] && !workerReceiptWasPruned(state, key);
+            })
+          ) {
+            discarded = this.discardPromptsAfterStart(c);
+            this.save(g);
+          }
+        } catch {
+          // Unverifiable delivery evidence must never authorize deleting prompts.
+        }
+      }
+      const queue = discarded
+        ? `${discarded} queued ${discarded === 1 ? "prompt was" : "prompts were"} not sent. `
+        : "";
+      const message =
+        "Goal compaction was not confirmed. No new prompt was sent. " +
+        queue +
+        "Inspect compaction and use explicit lifecycle controls before reissuing. " +
+        String(error);
+      if (sameAttempt()) {
+        const blocked = this.goalPromptCompactionBlockCode(c);
+        if (blocked) {
+          // Uncertain queued delivery cannot be discarded or automatically retried.
+          c.observationError = blocked + message;
+          this.save(g);
+        }
+      }
+      throw new Error(message, { cause: error });
+    }
+    await observeActive();
+    // Consume this measured warning, not the retained report or cumulative usage.
+    if (c.report === report) c.requiresCompaction = false;
   }
   private async sendPromptsAfterStartOnce(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
     while (c.promptsAfterStart?.length) {
@@ -5290,6 +5441,22 @@ export class TuiNativeManager {
       )
         return;
       const prompt = c.promptsAfterStart[0];
+      if (c.spec.assignedGoal && c.requiresCompaction === true) {
+        const prior = await lookupTuiWorkerReceipt(m, `after-start:${c.childId}:${prompt.id}`, {
+          timeoutMs: 2000,
+        });
+        const data = prior.data as { found?: boolean } | undefined;
+        if (!prior.ok || typeof data?.found !== "boolean")
+          throw new Error("Queued Goal prompt receipt is unavailable. Inspect before reissuing");
+        // Existing receipts replay delivery evidence, never dispatch new input.
+        if (!data.found) {
+          const state = new TuiWorkerStore(c.directory).readState(false);
+          if (workerReceiptWasPruned(state, `model:after-start:${c.childId}:${prompt.id}`))
+            throw new Error("Queued Goal prompt delivery is uncertain. Inspect before reissuing");
+          await this.prepareManagedGoalPrompt(g, c, m);
+        }
+        if (c.promptsAfterStart?.[0]?.id !== prompt.id || this.observationSuperseded(g, c)) return;
+      }
       const queued = await callTuiWorker(
         m,
         { operation: "prompt", mode: "steer", message: prompt.message },
@@ -6007,7 +6174,7 @@ export class TuiNativeManager {
           { kind: "child", status: c.state },
           { type: "launchFailurePublished", stopped: true },
         ).state.status;
-        return "The launch was stopped. Its first prompt could not be read.";
+        return `${reason}\nThe launch was stopped. Its first prompt could not be read.`;
       }
       c.state = observationDecision(
         { kind: "child", status: c.state },
@@ -6827,6 +6994,17 @@ export class TuiNativeManager {
         terminalNotification: "",
       })),
     };
+    // Validate the exact allocated paths before worktrees or a durable child assignment exist.
+    try {
+      for (const child of g.children)
+        validateWorkerPaths(
+          join(child.directory, "control.sock"),
+          join(child.directory, "session.jsonl"),
+        );
+    } catch (error) {
+      if (!assignedGoal) throw error;
+      throw new DelegatedGoalNoEffectError(error instanceof Error ? error.message : String(error));
+    }
     let launchEffectStarted = false;
     const noteLaunchEffect = () => {
       if (launchEffectStarted) return;
@@ -7517,13 +7695,15 @@ export class TuiNativeManager {
     );
     // A fully discarded failed bootstrap is cleanup, never sealed output.
     if (kind === "sealed")
-      verifyPiAutoGoalCleanup(
+      return verifyPiAutoGoalCleanup(
         launch.manifest,
         launch.status,
         launch.binding.identity,
         entryId,
         launch.expected,
       );
+    // Discarded failed bootstraps are cleanup, never sealed output authority.
+    return [];
   }
   async verifyGoalCompletion(owner: string, child: DelegatedGoalChild, entryId: string) {
     await this.verifyGoalStopped(owner, child, entryId);
@@ -7667,6 +7847,109 @@ export class TuiNativeManager {
     });
     this.goalManifest(owner, child, entry.id, true);
     await this.verifyPiAutoHostCleanup(owner, child, entry.id);
+  }
+  /** Read-only display of the retained Draft and Go's current VM resource checks.
+   * Logical stop, reap and receipt lifecycle flags never become physical VM claims.
+   */
+  async piAutoGoalView(
+    owner: string,
+    child: DelegatedGoalChild,
+    entryId: string,
+  ): Promise<PiAutoGoalView> {
+    const checkedAt = () => {
+      const at = Date.now();
+      return Number.isSafeInteger(at) && at >= 0 && at <= 8_640_000_000_000_000 ? at : null;
+    };
+    const unknown = () => ({
+      draftId: null,
+      checkedAt: checkedAt(),
+      vm: [],
+      summary: "VM resource state is unknown.",
+    });
+    try {
+      const launch = this.piAutoGoalState(owner, child, entryId);
+      validatePiAutoWorkerManifest(
+        launch.manifest,
+        launch.binding.identity,
+        entryId,
+        launch.expected,
+      );
+      const report = await this.humanForgetReport(owner, child, entryId);
+      let draftId: string | null = null;
+      let vm: PiAutoGoalView["vm"] = [];
+      if (report.state === "readable") {
+        // These rows are already authenticated by the existing Go report binder.
+        const sessions = report.entries.filter((item) => item.kind === "session");
+        if (sessions.length) {
+          const session = sessions[0];
+          if (
+            sessions.length !== 1 ||
+            !isPiAutoDraftId(session.key) ||
+            session.key !== session.key.toLowerCase() ||
+            session.resource.session_id !== session.key ||
+            (launch.resumeDraftId !== undefined && session.key !== launch.resumeDraftId)
+          )
+            throw new Error("Pi Auto diagnostic session identity is inconsistent");
+          draftId = session.key;
+        }
+        vm = report.entries.flatMap(({ kind, key, status }) => {
+          if (kind !== "vm_launch" && kind !== "vm_identity" && kind !== "vm_boot") return [];
+          if (status === "recorded") throw new Error("Invalid VM resource diagnostic status");
+          return [{ kind, key, status }];
+        });
+        // Display bounds only. Never truncate a checked roster into an apparent complete view.
+        if (
+          vm.length > 1000 ||
+          vm.some(({ key }) => !key || key.length > 1024 || /[\0\r\n]/.test(key))
+        )
+          vm = [];
+      }
+      if (draftId === null) {
+        // Receipt identity is separate from current physical resource observations.
+        try {
+          const retained = await this.readPiAutoGoalStatus(owner, child, entryId);
+          if ((retained.status as any)?.sealed === true)
+            verifyPiAutoGoalSeal(
+              launch.manifest,
+              retained.status,
+              launch.binding.identity,
+              entryId,
+              launch.expected,
+              { allowFailedSealed: true },
+            );
+          else
+            verifyPiAutoGoalStopped(
+              launch.manifest,
+              retained.status,
+              launch.binding.identity,
+              entryId,
+              launch.expected,
+            );
+          const retainedId = (retained.status as any).draft_id;
+          if (isPiAutoDraftId(retainedId) && retainedId === retainedId.toLowerCase())
+            draftId = retainedId;
+        } catch {
+          // No authenticated retained Draft identity is available.
+        }
+      }
+      const after = this.piAutoGoalState(owner, child, entryId);
+      if (!isDeepStrictEqual(after, launch))
+        throw new Error("Pi Auto Goal attempt changed during diagnostic inspection");
+      return {
+        draftId,
+        checkedAt: checkedAt(),
+        vm,
+        summary: vm.length
+          ? "Go VM resource checks. " +
+            `${vm.filter((item) => item.status === "present").length} present, ` +
+            `${vm.filter((item) => item.status === "gone").length} gone, ` +
+            `${vm.filter((item) => item.status === "unknown").length} unknown.`
+          : "VM resource state is unknown.",
+      };
+    } catch {
+      // Do not leak runner errors, unverified rows or a successor's Draft identity.
+      return unknown();
+    }
   }
   /** Read-only diagnostics for the human UI. Never an automatic absence certificate. */
   async humanForgetReport(
@@ -8266,10 +8549,25 @@ export class TuiNativeManager {
       throw new DelegatedGoalNoEffectError(message);
     }
     let jobId: string | undefined;
+    const allocatedAttempt = () => {
+      if (!jobId) return undefined;
+      let group = this.owned(owner, jobId);
+      if (!group) {
+        // Refresh can evict a stopped successor before launch readiness fails.
+        // Reload only the exact allocated job. Never resolve through the prior task.
+        this.loadRetainedTarget(owner, { job_id: jobId });
+        group = this.owned(owner, jobId);
+      }
+      const child = group?.children[0];
+      return group && child ? { group, child } : undefined;
+    };
     const failAttempt = async (error: unknown): Promise<never> => {
-      if (isDelegatedGoalNoEffectError(error) && assignment.backend !== "pi-auto") throw error;
-      const group = jobId ? this.owned(owner, jobId) : undefined;
-      const child = group?.children?.[0];
+      if (
+        isDelegatedGoalNoEffectError(error) &&
+        (assignment.backend !== "pi-auto" || (!effectStarted && !jobId))
+      )
+        throw error;
+      const { group, child } = allocatedAttempt() ?? {};
       if (!group || !child) {
         if (assignment.backend === "pi-auto")
           throw new Error(
@@ -8319,8 +8617,7 @@ export class TuiNativeManager {
     try {
       if (!jobId) throw new Error("Managed Goal launch did not return a job identity");
       await this.refresh(owner);
-      const group = this.owned(owner, jobId),
-        child = group?.children[0];
+      const { group, child } = allocatedAttempt() ?? {};
       if (
         goalEvidenceDecision({
           type: "goalLaunchProof",
@@ -11011,6 +11308,12 @@ export class TuiNativeManager {
           params.message ?? "Continue from the saved task context.",
           stale,
         );
+      if (c.spec.assignedGoal && (requiresCompaction || c.requiresCompaction === true)) {
+        // Refresh may have just failed an unsent held prompt. Do not retry its
+        // compaction through the replacement prompt in this same operation.
+        if (c.observationError) throw new Error(c.observationError);
+        await this.prepareManagedGoalPrompt(g, c, m!, signal);
+      }
       if (op === "resume" && (params.compact === true || requiresCompaction)) {
         let compacted;
         try {

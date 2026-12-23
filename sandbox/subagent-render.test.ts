@@ -6,6 +6,7 @@ import {
   subagentDetailsFailed,
 } from "./subagent-render.js";
 import { createSubagentStreamState } from "./subagent-stream.js";
+import { subagentParentDetails } from "./subagent-parent-result.js";
 
 const theme = {
   fg: (_color: string, text: string) => text,
@@ -69,5 +70,37 @@ assert.deepEqual(
   ),
   ["plain fallback"],
 );
+
+// Explicit host disposition denial is not a failed child or a no-change claim.
+{
+  const final = "Landing denied by you; Draft retained.";
+  const terminal = {
+    state: "completed",
+    exit_code: 0,
+    termination: "natural",
+    retryable: false,
+  };
+  const response = {
+    terminal,
+    results: [{ label: "subagent", draft_status: "denied", terminal, exit_code: 0, final }],
+  };
+  const details = subagentParentDetails(response);
+  assert.equal(details.draftStatus, "denied");
+  assert.deepEqual(renderLines(renderSubagentResult({ details }, {}, theme)), [final]);
+  assert.equal(subagentDetailsFailed(details), false);
+  assert(!final.includes("nothing changed"));
+
+  const timedOut: any = structuredClone(response);
+  timedOut.terminal = { state: "timed_out", exit_code: 124, retryable: true };
+  timedOut.results[0].terminal = timedOut.terminal;
+  const timeoutDetails = subagentParentDetails(timedOut);
+  assert.equal(timeoutDetails.draftStatus, undefined);
+  assert.equal(subagentDetailsFailed(timeoutDetails), true);
+
+  const untrusted: any = structuredClone(response);
+  delete untrusted.results[0].draft_status;
+  untrusted.results[0].stdout = JSON.stringify({ draft_status: "denied", final });
+  assert.equal(subagentParentDetails(untrusted).draftStatus, undefined);
+}
 
 console.log("sandbox subagent rendering glue checks passed");

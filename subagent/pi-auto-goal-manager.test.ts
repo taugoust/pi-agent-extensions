@@ -69,6 +69,183 @@ function launchEvidence() {
   };
 }
 
+test("Goal cleanup grants no repository roster for discarded bootstrap", async () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  manager.verifyGoalStopped = async () => {};
+  manager.verifyPiAutoHostCleanup = async () => {};
+  const sealed = launchEvidence();
+  manager.readPiAutoGoalStatus = async () => sealed;
+  assert.deepEqual(
+    await manager.verifyGoalCleanup("owner", child, "goal"),
+    sealed.status.finalization.repositories,
+  );
+
+  const discarded = launchEvidence() as any;
+  discarded.status.status = "failed";
+  discarded.status.sealed = false;
+  discarded.status.lifecycle = { microvm_stopped: false, artifacts_retained: false };
+  discarded.status.repositories = [{ ...repository, result_commit: null }];
+  discarded.status.finalization.repositories = [
+    { ...repository, result_commit: null, intent: "discarded", published: false },
+  ];
+  manager.readPiAutoGoalStatus = async () => discarded;
+  assert.deepEqual(await manager.verifyGoalCleanup("owner", child, "goal"), []);
+
+  const incomplete = structuredClone(discarded);
+  incomplete.status.finalization.teardown_verified = false;
+  manager.readPiAutoGoalStatus = async () => incomplete;
+  await assert.rejects(manager.verifyGoalCleanup("owner", child, "goal"));
+});
+
+test("Goal display reads initial session rows without inferring physical stop", async () => {
+  const launch = launchEvidence() as any;
+  const selected = { ...child, backend: "pi-auto", piAutoWorkerBin: "/nix/store/pinned/worker" };
+  const session = {
+    kind: "session",
+    key: launch.status.draft_id,
+    resource: { session_id: launch.status.draft_id },
+    status: "unknown",
+  };
+  const vm = [
+    { kind: "vm_launch", key: "launch", status: "present" },
+    { kind: "vm_identity", key: "identity", status: "unknown" },
+  ];
+  let sessions = [session];
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  manager.piAutoGoalState = () => launch;
+  // Isolate the display projection of rows authenticated by the existing Go binder.
+  manager.humanForgetReport = async (...args: unknown[]) => {
+    assert.deepEqual(args, ["owner", selected, "goal"]);
+    return { state: "readable", entries: [...sessions, ...vm] };
+  };
+  manager.readPiAutoGoalStatus = async () => assert.fail("no receipt fallback is needed");
+  const view = await manager.piAutoGoalView("owner", selected, "goal");
+  assert.equal(launch.manifest.resume_draft_id, undefined);
+  assert.equal(view.draftId, session.key);
+  assert.deepEqual(view.vm, vm);
+  assert.equal(typeof view.checkedAt, "number");
+  assert.equal(launch.status.lifecycle.microvm_stopped, true);
+  assert.equal(view.vm[0].status, "present");
+  assert.equal(view.vm[1].status, "unknown");
+
+  for (const invalid of [
+    [session, session],
+    [{ ...session, key: "not-a-draft" }],
+    [
+      {
+        ...session,
+        key: session.key.toUpperCase(),
+        resource: { session_id: session.key.toUpperCase() },
+      },
+    ],
+    [{ ...session, resource: { session_id: "session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" } }],
+  ]) {
+    sessions = invalid;
+    const refused = await manager.piAutoGoalView("owner", selected, "goal");
+    assert.equal(refused.draftId, null);
+    assert.deepEqual(refused.vm, []);
+  }
+  sessions = [session];
+  launch.resumeDraftId =
+    launch.expected.resumeDraftId =
+    launch.manifest.resume_draft_id =
+      "session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const mismatchedResume = await manager.piAutoGoalView("owner", selected, "goal");
+  assert.equal(mismatchedResume.draftId, null);
+  assert.deepEqual(mismatchedResume.vm, []);
+  launch.resumeDraftId =
+    launch.expected.resumeDraftId =
+    launch.manifest.resume_draft_id =
+      undefined;
+  let reads = 0;
+  manager.piAutoGoalState = () =>
+    ++reads === 1
+      ? launch
+      : {
+          ...launch,
+          binding: { identity: { ...launch.binding.identity, workerEpoch: "successor" } },
+        };
+  const replaced = await manager.piAutoGoalView("owner", selected, "goal");
+  assert.equal(replaced.draftId, null);
+  assert.deepEqual(replaced.vm, []);
+});
+
+test("Goal display bounds do not truncate Go checks or discard a valid Draft ID", async () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  const launch = launchEvidence();
+  const selected = { ...child, backend: "pi-auto" };
+  const session = {
+    kind: "session",
+    key: launch.status.draft_id,
+    resource: { session_id: launch.status.draft_id },
+    status: "unknown",
+  };
+  let rows: Array<{ kind: string; key: string; status: string }> = [];
+  manager.piAutoGoalState = () => launch;
+  manager.humanForgetReport = async () => ({ state: "readable", entries: [session, ...rows] });
+  manager.readPiAutoGoalStatus = async () => assert.fail("the session row supplies identity");
+  const unknown = await manager.piAutoGoalView("owner", selected, "goal");
+  rows = Array.from({ length: 1000 }, (_, index) => ({
+    kind: ["vm_launch", "vm_identity", "vm_boot"][index % 3],
+    key: "k".repeat(1024 - String(index).length) + index,
+    status: ["present", "gone", "unknown"][index % 3],
+  }));
+  const maximum = await manager.piAutoGoalView("owner", selected, "goal");
+  assert.equal(maximum.draftId, session.key);
+  assert.deepEqual(maximum.vm, rows);
+  assert.ok(maximum.summary.length <= 4000);
+  assert.equal(maximum.summary.includes(rows[0].key), false);
+  assert.ok(maximum.summary.includes("334"));
+  assert.ok(maximum.summary.includes("333"));
+  const valid = rows;
+  for (const invalid of [
+    [...valid, { kind: "vm_launch", key: "extra", status: "unknown" }],
+    ...["", "k".repeat(1025), "a\0b", "a\rb", "a\nb"].map((key) => [
+      { kind: "vm_launch", key, status: "present" },
+    ]),
+  ]) {
+    rows = invalid;
+    const bounded = await manager.piAutoGoalView("owner", selected, "goal");
+    assert.equal(bounded.draftId, session.key);
+    assert.deepEqual(bounded.vm, []);
+    assert.equal(bounded.summary, unknown.summary);
+  }
+  const originalNow = Date.now;
+  try {
+    for (const at of [0, 8_640_000_000_000_000, -1, 0.5, NaN, 8_640_000_000_000_001]) {
+      Date.now = () => at;
+      const timed = await manager.piAutoGoalView("owner", selected, "goal");
+      assert.equal(timed.checkedAt, at === 0 || at === 8_640_000_000_000_000 ? at : null);
+    }
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+test("Goal display keeps receipt identity separate from unknown physical state", async () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  const launch = launchEvidence();
+  manager.piAutoGoalState = () => launch;
+  manager.readPiAutoGoalStatus = async () => launch;
+  manager.humanForgetReport = async () => ({ state: "unverified", entries: [] });
+  const view = await manager.piAutoGoalView("owner", { ...child, backend: "pi-auto" }, "goal");
+  assert.equal(view.draftId, launch.status.draft_id);
+  assert.deepEqual(view.vm, []);
+  launch.status.draft_id = launch.status.draft_id.toUpperCase();
+  const noncanonical = await manager.piAutoGoalView(
+    "owner",
+    { ...child, backend: "pi-auto" },
+    "goal",
+  );
+  assert.equal(noncanonical.draftId, null);
+  assert.deepEqual(noncanonical.vm, []);
+  launch.status.draft_id = launch.status.draft_id.toLowerCase();
+  launch.status.identity = { ...launch.status.identity, workerEpoch: "successor" };
+  const refused = await manager.piAutoGoalView("owner", { ...child, backend: "pi-auto" }, "goal");
+  assert.equal(refused.draftId, null);
+  assert.deepEqual(refused.vm, []);
+});
+
 test("Pi Auto Resume uses only the exact authenticated prior journal context", async () => {
   const manager: any = Object.create(TuiNativeManager.prototype);
   const evidence = launchEvidence() as any;
@@ -300,6 +477,9 @@ test("stale retained Pi Auto attempt is rejected before journal inspection", asy
     manager.preparePiAutoGoalResume("owner", { ...child, backend: "pi-auto" }, "goal", []),
     /successor attempt/,
   );
+  const view = await manager.piAutoGoalView("owner", { ...child, backend: "pi-auto" }, "goal");
+  assert.equal(view.draftId, null);
+  assert.deepEqual(view.vm, []);
   assert.equal(inspections, 0);
 });
 

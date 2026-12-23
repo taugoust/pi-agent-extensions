@@ -214,7 +214,7 @@ export function createDelegatedChildGoalService(
       runtime.activeGoal.checks = structuredClone(entry!.hostChecks ?? entry!.checks ?? []);
     }
     runtime.persistGoal(runtime.activeGoal);
-    writeProgress(pi, ctx, entry!.tasks, childGoalId, true);
+    writeProgress(pi, ctx, prepared.goal!.tasks!, childGoalId, true);
     send({ type: "confirmed-limits" });
     try {
       await commands.resumeGoal(commandContext());

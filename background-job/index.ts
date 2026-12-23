@@ -157,7 +157,7 @@ export type SupervisorAPI = {
   };
   getSupervisorMetadata(): Record<string, unknown> | undefined;
   getSupervisorTransportAuthentication?(): AgentSHTransportAuthentication;
-  toSupervisorPath(path: string, cwd?: string): string;
+  toSupervisorPath(path: string, cwd?: string, purpose?: "file" | "execution-cwd"): string;
   readFile?(
     path: string,
     options?: {
@@ -380,7 +380,7 @@ export function supervisedLaunch(
     socketPath: state.socketPath,
     sessionId: state.sessionId,
     authentication: helperAuthentication(api),
-    cwd: api.toSupervisorPath(cwd),
+    cwd: api.toSupervisorPath(cwd, undefined, "execution-cwd"),
     actor: { kind: "tool", label: "Pi background_job", tool_call_id: toolCallId },
     // Older supervisors only cancel, so the job can't be signalled without being killed.
     ...(support.signal === true ? { signal: true } : {}),

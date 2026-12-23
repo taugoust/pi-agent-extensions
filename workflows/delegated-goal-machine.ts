@@ -318,6 +318,7 @@ export function step(state: State, event: Event): Result {
           normalizeTaskDescriptions(entry, facts);
           entry.policyRevision ??= entry.revision;
           delete entry.observation;
+          delete entry.piAuto;
         }
         return { ok: true, state, goals };
       }

@@ -100,6 +100,8 @@ export type WorkerState = {
   >;
 };
 export const MAX_WORKER_STATE_BYTES = 16 * 1024 * 1024;
+// Pi Auto raw and launcher manifests also pass through AgentSH's 4 MiB reader.
+export const MAX_PI_AUTO_GOAL_STATE_BYTES = 4 * 1024 * 1024;
 export const MAX_WORKER_TIMELINE_BYTES = 16 * 1024 * 1024;
 
 /** Reconnect discovery never infers child death from the parent PID. */
@@ -181,9 +183,18 @@ export function readPrivateJson(path: string, maximum = MAX_WORKER_STATE_BYTES):
   }
 }
 
-export function atomicPrivateJson(path: string, value: unknown): void {
+export function privateJsonBytes(value: unknown, maximum = MAX_WORKER_STATE_BYTES): Buffer {
   const bytes = Buffer.from(`${JSON.stringify(value)}\n`);
-  if (bytes.length > MAX_WORKER_STATE_BYTES) throw new Error("Worker state capacity exhausted");
+  if (bytes.length > maximum) throw new Error("Worker state capacity exhausted");
+  return bytes;
+}
+
+export function atomicPrivateJson(
+  path: string,
+  value: unknown,
+  maximum = MAX_WORKER_STATE_BYTES,
+): void {
+  const bytes = privateJsonBytes(value, maximum);
   const temporary = `${path}.tmp-${randomBytes(8).toString("hex")}`;
   const fd = openSync(temporary, "wx", 0o600);
   try {
@@ -205,6 +216,15 @@ export function atomicPrivateJson(path: string, value: unknown): void {
       unlinkSync(temporary);
     } catch {}
   }
+}
+
+/** Shared by launch preflight and manifest validation. Never rewrites worker paths. */
+export function validateWorkerPaths(controlSocket: string, sessionFile: string): void {
+  for (const path of [controlSocket, sessionFile]) {
+    if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0"))
+      throw new Error("Invalid worker path");
+  }
+  if (Buffer.byteLength(controlSocket) > 100) throw new Error("Worker socket path is too long");
 }
 
 export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
@@ -349,11 +369,7 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
     if (!m.placement) throw new Error("TUI worker placement is required");
     parseTuiWorkerPlacement(m.placement);
   }
-  for (const path of [m.controlSocket, m.sessionFile]) {
-    if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0"))
-      throw new Error("Invalid worker path");
-  }
-  if (Buffer.byteLength(m.controlSocket) > 100) throw new Error("Worker socket path is too long");
+  validateWorkerPaths(m.controlSocket, m.sessionFile);
   if (
     m.activityCwd !== undefined &&
     (typeof m.activityCwd !== "string" ||
@@ -430,7 +446,12 @@ export class TuiWorkerStore {
     return this.manifestPaths(validateWorkerManifest(readPrivateJson(this.path("manifest.json"))));
   }
   writeManifest(m: TuiWorkerManifest): void {
-    atomicPrivateJson(this.path("manifest.json"), this.manifestPaths(validateWorkerManifest(m)));
+    const manifest = this.manifestPaths(validateWorkerManifest(m));
+    atomicPrivateJson(
+      this.path("manifest.json"),
+      manifest,
+      manifest.piAutoGoal ? MAX_PI_AUTO_GOAL_STATE_BYTES : MAX_WORKER_STATE_BYTES,
+    );
   }
   readOwnerLossRequest(workerEpoch: string, logicalRequestId: string): string | undefined {
     let value: any;

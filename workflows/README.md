@@ -253,9 +253,22 @@ during bounded merge; historical eviction is explicit.
 Story coverage marks actual record/byte-budget eviction, while absent legacy coverage stays unknown.
 Per-entry observation health is a transient projection, not a lifecycle transition, checklist update
 or persisted running claim. Failed observation cannot erase durable metadata or paused parent edits.
-Engine-owned blocker/wake/deadline diagnostics are projected separately from task statuses and
-execution ownership. Optional authored questionnaire background and recommendation remain display
-context: nothing is selected or submitted automatically.
+Saved `goal_manage` status also shows a transient `piAuto` projection for the requested Pi Auto
+attempt, including inactive attempts. It contains the authenticated Draft ID, the time of the check
+and Go's individual VM resource statuses. An initial Start obtains its Draft ID from the existing
+checked session row or receipt, not a Resume hint. Refused inspection stays unknown. Displayed VM
+rosters are limited to 1000 rows and 1024-character keys. Over-limit rosters stay unknown rather
+than being truncated. A valid authenticated Draft ID remains separate. Summaries count Go statuses
+without inferring running or stopped execution. List views show the last requested check with its
+timestamp, or unknown. Workflow snapshot responses include the same optional projection. A snapshot
+request can include `inspectGoalId` to refresh only that saved Goal before responding. It must name
+a UUID in the owning session's registry. Omitting it performs no Go inspection. Listing, ordinary
+refresh and controls do not inspect every retained Goal. Logical pause, wrapper exit, reap, missing
+paths and receipt flags do not imply a physically stopped VM. These diagnostics never authorize
+lifecycle, completion or cleanup actions and are not saved. Engine-owned blocker/wake/deadline
+diagnostics are projected separately from task statuses and execution ownership. Optional authored
+questionnaire background and recommendation remain display context: nothing is selected or submitted
+automatically.
 
 `capabilities.goalPlanning` gates the parent-owned advisory planning surface. `goals.dependencies`
 accepts explicit same-goal task IDs and `waitsFor`; self, duplicate, foreign and cyclic edges are

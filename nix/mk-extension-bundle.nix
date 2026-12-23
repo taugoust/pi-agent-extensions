@@ -93,6 +93,27 @@ else
       cp -R ${self}/shared "$out/shared"
       chmod -R u+rwX "$out/shared"
     ''}
+    # Standalone supervisor helpers reuse the private owned-VM proof through Node's
+    # native type stripping (22.19+/24). Ship only its erasable runtime imports.
+    ${lib.optionalString (hasBackgroundJobs && !(lib.elem "subagent" selectedExtensions)) ''
+      mkdir -p "$out/subagent"
+      for file in tui-worker-store managed-goal goal-policy goal-rpc pi-auto-goal-environment \
+        pi-auto-goal-receipt outcome acceptance verification-machine verification-output \
+        worker-turn-machine continuation-budget-machine worker-interactions-machine; do
+        cp "${self}/subagent/$file.ts" "$out/subagent/"
+      done
+    ''}
+    ${lib.optionalString
+      (
+        hasBackgroundJobs
+        && !(lib.elem "subagent" selectedExtensions)
+        && !(lib.elem "workflows" selectedExtensions)
+      )
+      ''
+        mkdir -p "$out/workflows/goal"
+        cp "${self}/workflows/goal/repositories.ts" "$out/workflows/goal/"
+      ''
+    }
     # The explicit managed-Goal helper imports workflows and progress at runtime. Include
     # their implementation closure without adding either extension to the package manifest.
     ${lib.optionalString

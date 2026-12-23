@@ -7,6 +7,7 @@ import type {
   DelegatedGoalStartPreparation,
   DelegatedGoalResumePreparation,
   GoalOriginBinding,
+  PiAutoGoalView,
 } from "../workflows/delegated-goals.ts";
 import {
   validHumanForgetResourceViews,
@@ -122,6 +123,7 @@ export function createDelegatedGoalExecutor(options: {
   ): Promise<void>;
   /** Read-only resource report for the human UI. Never authorizes cleanup or Forget. */
   humanForgetReport?(entry: Readonly<DelegatedGoalEntry>): Promise<HumanForgetReport>;
+  piAutoGoalView?(entry: Readonly<DelegatedGoalEntry>): Promise<PiAutoGoalView>;
   verifyCleanup?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
   verifyCompletion?(entry: Readonly<DelegatedGoalEntry>): Promise<{
     requiresPrs: boolean;
@@ -448,6 +450,16 @@ export function createDelegatedGoalExecutor(options: {
         repos: handle.repos,
       };
     } catch (error) {
+      const failedChild = {
+        taskId: id.taskId,
+        childId: id.childId,
+        jobId: id.jobId,
+        attempt: id.attempt,
+        ...(typeof handle.model === "string" && handle.model.trim() ? { model: handle.model } : {}),
+        backend,
+        piAutoWorkerBin: handle.piAutoWorkerBin,
+        repos: handle.repos,
+      };
       try {
         await handle.stop();
         uncertainLaunches.delete(entry.id);
@@ -456,26 +468,16 @@ export function createDelegatedGoalExecutor(options: {
           `Pi Auto launch/receipt failed and exact worker cleanup is uncertain: ` +
           `${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`;
         restorationFailures.set(entry.id, reason);
-        throw new Error(`${error instanceof Error ? error.message : String(error)}; ${reason}`, {
-          cause: cleanupError,
-        });
+        const message = `${errorText(error)}; ${reason}`;
+        if (backend === "pi-auto")
+          throw new DelegatedGoalLaunchFailure(message, failedChild, { cause: cleanupError });
+        throw new Error(message, { cause: cleanupError });
       }
       // A pi-auto handle may already own bootstrap resources before the Goal
       // activates. Even successful teardown is not proof that nothing was allocated.
       // Preserve its exact attempt so normal guarded reconciliation can stop/resume it.
       if (backend === "pi-auto")
-        throw new DelegatedGoalLaunchFailure(errorText(error), {
-          taskId: id.taskId,
-          childId: id.childId,
-          jobId: id.jobId,
-          attempt: id.attempt,
-          ...(typeof handle.model === "string" && handle.model.trim()
-            ? { model: handle.model }
-            : {}),
-          backend,
-          piAutoWorkerBin: handle.piAutoWorkerBin,
-          repos: handle.repos,
-        });
+        throw new DelegatedGoalLaunchFailure(errorText(error), failedChild);
       if (!goalActivated) throw new DelegatedGoalNoEffectError(errorText(error));
       throw error;
     }
@@ -523,6 +525,15 @@ export function createDelegatedGoalExecutor(options: {
         : undefined) ??
       options.executionUnavailableReason?.(entry) ??
       null,
+    piAutoGoalView: async (entry: Readonly<DelegatedGoalEntry>) => {
+      if (entry.child?.backend !== "pi-auto" || !options.piAutoGoalView)
+        throw new Error("Pi Auto Goal diagnostics are unavailable");
+      if (bindings.has(entry.id)) binding(entry);
+      // A read must not recover/control workers or occupy the lifecycle effect lane.
+      const view = await options.piAutoGoalView(freeze(structuredClone(entry)));
+      if (bindings.has(entry.id)) binding(entry);
+      return freeze(structuredClone(view));
+    },
     verifyStopped: (entry: Readonly<DelegatedGoalEntry>) => serialize(() => verifyStopped(entry)),
     verifyLaunchAbsent: (entry: Readonly<DelegatedGoalEntry>) =>
       serialize(async () => {

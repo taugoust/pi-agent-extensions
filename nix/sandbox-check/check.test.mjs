@@ -1,4 +1,5 @@
 import { deepStrictEqual } from "node:assert";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import http from "node:http";
@@ -1949,6 +1950,140 @@ process.stdin.on("end", () => {
         });
       }
     } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #857. A host Pi context must not override the selected guest execution cwd. Exercise the
+  // real global mapper, persisted background request and standalone streaming helper together.
+  await check("background commands select execution cwd without remapping file paths", async () => {
+    const { supervisedLaunch } = await import(
+      pathToFileURL(path.join(compiledRoot, "background-job/index.js")).href
+    );
+    const { BackgroundJobManager } = await import(
+      pathToFileURL(path.join(compiledRoot, "background-job/manager.js")).href
+    );
+    const { JobStore } = await import(
+      pathToFileURL(path.join(compiledRoot, "background-job/store.js")).href
+    );
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-bg-cwd-")));
+    const callerCwd = path.join(root, "nested");
+    fs.mkdirSync(callerCwd);
+    const guestCwd = "/workspace/project/HEADfixture/UID0/bootfixture";
+    try {
+      for (const [name, fixedCwd, targetCwd, workspace, expectedCwd] of [
+        ["fixed-guest", guestCwd, root, guestCwd, guestCwd],
+        ["selected-target", "", "/workspace/target/nested", root, "/workspace/target/nested"],
+        ["caller-subdirectory", "", undefined, root, "/workspace/nested"],
+        ["native", "", undefined, root, undefined],
+      ]) {
+        clearAgentSHEnv();
+        process.env.AGENTSH_DETACHED_CONTROL_TOKEN = "fixture-helper-control-token";
+        process.env.PI_AGENTSH_REMOTE_CWD = fixedCwd;
+        const sessionId = "sess-bg-cwd-" + name;
+        const supervisor = await withRestSupervisor(async (request) => {
+          if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId)
+            return {
+              id: sessionId,
+              session_id: sessionId,
+              workspace,
+              worktree: workspace,
+              background_exec: { supported: true, signal: true },
+            };
+          if (request.method === "GET" && request.url.startsWith("/api/v1/approvals")) return [];
+          if (request.method === "POST" && request.url.endsWith("/tools/exec_bash"))
+            return {
+              ndjsonChunks: [
+                JSON.stringify({ event: "stdout", data: "routed\n" }) + "\n",
+                JSON.stringify({ event: "done", ok: true, result: { exit_code: 0 } }) + "\n",
+              ],
+            };
+          return { statusCode: 404, body: { error: "unexpected supervisor request" } };
+        });
+        process.env.AGENTSH_SESSION_ID = sessionId;
+        process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+        const pi = createPi();
+        sandbox(pi);
+        try {
+          await startSession(pi, createContext({ cwd: root }));
+          const api = globalThis.__AGENTSH_PI__;
+          assert(api.getSupervisorState().active, "the sandbox did not attach");
+          if (targetCwd) api.setExecutionTarget({ kind: "local", cwd: targetCwd });
+          // Absolute files and explicit relative-file cwd remain independent of execution routing.
+          deepStrictEqual(api.toSupervisorPath("/host-only/input.pdf"), "/host-only/input.pdf");
+          deepStrictEqual(
+            api.toSupervisorPath("build.log", callerCwd),
+            workspace === root ? "/workspace/nested/build.log" : "/workspace/build.log",
+          );
+          const store = new JobStore(path.join(root, name, "state"), path.join(root, name, "run"));
+          await store.initialize();
+          let backendCwd;
+          const manager = new BackgroundJobManager(store, {
+            async launch(_id, cwd) {
+              backendCwd = cwd;
+              return { schemaVersion: 1, launchedAt: new Date().toISOString() };
+            },
+          });
+          const record = await manager.start({
+            command: "pwd",
+            cwd: callerCwd,
+            sessionId,
+            ...(expectedCwd
+              ? { supervised: supervisedLaunch(api, callerCwd, "call-bg-cwd-" + name) }
+              : {}),
+          });
+          deepStrictEqual(backendCwd, callerCwd);
+          deepStrictEqual(record.metadata.cwd, callerCwd);
+          const requestFile = store.path(record.metadata.id, "supervised-request.json");
+          if (!expectedCwd) {
+            deepStrictEqual(record.metadata.supervised, undefined);
+            assert(!fs.existsSync(requestFile), "native start wrote a supervised request");
+            deepStrictEqual(
+              supervisor.requests.filter((r) => r.url.endsWith("/exec_bash")),
+              [],
+            );
+            continue;
+          }
+          deepStrictEqual(record.metadata.supervised.cwd, expectedCwd);
+          deepStrictEqual(JSON.parse(fs.readFileSync(requestFile, "utf8")).cwd, expectedCwd);
+          const output = await new Promise((resolve, reject) => {
+            const child = spawn(
+              process.execPath,
+              [
+                path.join(compiledRoot, "background-job/supervised-client.mjs"),
+                store.jobDir(record.metadata.id),
+              ],
+              { cwd: callerCwd, stdio: ["ignore", "pipe", "pipe"], timeout: 5000 },
+            );
+            let stdout = "";
+            let stderr = "";
+            child.stdout.on("data", (chunk) => (stdout += chunk));
+            child.stderr.on("data", (chunk) => (stderr += chunk));
+            child.once("error", reject);
+            child.once("close", (code, signal) => {
+              if (code !== 0 || signal) reject(new Error("background helper failed " + stderr));
+              else resolve(stdout);
+            });
+          });
+          deepStrictEqual(output, "routed\n");
+          const requests = supervisor.requests.filter((r) => r.url.endsWith("/tools/exec_bash"));
+          deepStrictEqual(requests.length, 1);
+          deepStrictEqual(requests[0].body.cwd, expectedCwd);
+          deepStrictEqual(requests[0].body.command, "pwd");
+          deepStrictEqual(requests[0].body.background, true);
+          deepStrictEqual(requests[0].body.stream, true);
+          deepStrictEqual(
+            requests[0].headers["x-agentsh-detached-control-token"],
+            "fixture-helper-control-token",
+          );
+          assert(!fs.existsSync(requestFile), "the helper retained its private request");
+        } finally {
+          await shutdownSession(pi);
+          await supervisor.close();
+        }
+      }
+    } finally {
+      clearAgentSHEnv();
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
@@ -8328,6 +8463,72 @@ process.stdin.on("end", () => {
 
     await shutdownSession(pi);
     await server.close();
+  });
+
+  await check("uncoded REST approval 404 is externally resolved, not denied", async () => {
+    for (const statusCode of [404, 403, 500]) {
+      clearAgentSHEnv();
+      process.env.PI_AGENTSH_AUTO_APPROVALS = "0";
+      let approvals = [
+        { id: "expired-rest", session_id: "sess-rest", kind: "file", target: "/workspace/a" },
+      ];
+      let resolutions = 0;
+      const supervisor = await withRestSupervisor(async (request) => {
+        if (request.method === "GET" && request.url === "/api/v1/sessions/sess-rest")
+          return {
+            id: "sess-rest",
+            session_id: "sess-rest",
+            workspace: "/workspace",
+            worktree: "/workspace",
+          };
+        if (request.method === "GET" && request.url === "/api/v1/approvals") return approvals;
+        if (request.method === "POST" && request.url === "/api/v1/approvals/expired-rest") {
+          resolutions += 1;
+          if (statusCode === 404) approvals = [];
+          return { statusCode, body: { error: "approval not found" } };
+        }
+        return { statusCode: 404, body: { error: "unexpected supervisor request" } };
+      });
+      process.env.AGENTSH_SESSION_ID = "sess-rest";
+      process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+      process.env.AGENTSH_DETACHED_CONTROL_TOKEN = "rest-env-control-token";
+      const pi = createPi();
+      sandbox(pi);
+      const ctx = createContext({ choices: ["Deny once"] });
+      try {
+        await startSession(pi, ctx);
+        await waitFor(
+          () =>
+            ctx.notifications.some(({ message }) =>
+              /approval already handled externally|approval handling failed/.test(message),
+            ),
+          "REST approval resolution did not settle",
+        );
+        assert(resolutions === 1, "failed approval resolution was retried");
+        const failures = ctx.notifications.filter(({ level }) => level === "error");
+        if (statusCode === 404) {
+          assert(failures.length === 0, "uncoded REST 404 was reported as task failure");
+          assert(
+            ctx.notifications.some(
+              ({ message, level }) =>
+                level === "info" && /approval already handled externally/.test(message),
+            ),
+            "missing approval was not reported as externally handled",
+          );
+        } else {
+          assert(failures.length === 1, "non-404 failure was treated as missing approval");
+        }
+        assert(
+          !ctx.notifications.some(({ message }) =>
+            /^(Approved|Denied)(:| for session)/.test(message),
+          ),
+          "failed resolution was recorded as an operator decision",
+        );
+      } finally {
+        await shutdownSession(pi);
+        await supervisor.close();
+      }
+    }
   });
 
   // Active prompt aborts when the approval disappears from AgentSH state.

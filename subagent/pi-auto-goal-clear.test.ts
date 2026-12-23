@@ -194,7 +194,9 @@ test("pinned report binds every full inventory row to its private snapshot", () 
     (report: any) => report.entries.pop(),
     (report: any) => report.entries.push({ ...report.entries[0], sequence: 2 }),
     (report: any) => (report.session_id = "session-87654321-1234-4234-9234-123456789abc"),
-    (report: any) => (report.identity.taskId = "other"),
+    ...["sessionId", "runtimeId", "taskId", "childId", "jobId", "attempt", "workerEpoch"].map(
+      (field) => (report: any) => (report.identity[field] = field === "attempt" ? 99 : "other"),
+    ),
   ]) {
     const altered = structuredClone(value);
     change(altered);
@@ -230,7 +232,9 @@ test("pinned report binds every full inventory row to its private snapshot", () 
   );
   for (const change of [
     (record: any) => (record.owner_uid = 99),
-    (record: any) => (record.identity.taskId = "other"),
+    ...["sessionId", "runtimeId", "taskId", "childId", "jobId", "attempt", "workerEpoch"].map(
+      (field) => (record: any) => (record.identity[field] = field === "attempt" ? 99 : "other"),
+    ),
     (record: any) => (record.session_id = "session-87654321-1234-4234-9234-123456789abc"),
     (record: any) => (record.manifest.path = "/wrong/manifest.json"),
     (record: any) => (record.launcher.path = "/wrong/launcher.json"),

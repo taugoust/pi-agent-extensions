@@ -9,6 +9,7 @@ import {
 import { worktreeGoalProvenance } from "./worktree-goal-provenance.ts";
 import {
   DelegatedGoalRegistry,
+  DelegatedGoalRevisionError,
   validateDelegatedGoals,
   type DelegatedGoals,
   type DelegatedGoalEntry,
@@ -16,6 +17,7 @@ import {
   type DelegatedGoalStopProof,
   type DelegatedGoalRequest,
 } from "./delegated-goals.ts";
+import { controlFingerprint } from "./delegated-goal-transitions.ts";
 import { registerGoalReview, previewGoalReview } from "./goal-review.ts";
 import { resolveGoalLimits } from "../shared/delegated-goal-policy.ts";
 import { confirmHumanLegacyForget } from "./human-goal-forget.ts";
@@ -407,6 +409,13 @@ export function createWorkflowService(
         await executor.verifyLegacyForget(entry, pendingIntent);
         current();
       },
+      piAutoGoalView: async (entry) => {
+        const executor = childExecutor();
+        if (!executor.piAutoGoalView) throw new Error("Pi Auto Goal diagnostics are unavailable");
+        const view = await executor.piAutoGoalView(entry);
+        current();
+        return view;
+      },
       humanForgetReport: async (entry) => {
         const executor = childExecutor();
         if (!executor.humanForgetReport) throw new Error("Human recovery inventory is unavailable");
@@ -652,7 +661,10 @@ export function createWorkflowService(
     savedPrOwners.clear();
     const refs = new Set<string>();
     for (const entry of delegated.snapshot().entries) {
-      if (entry.child?.backend !== "pi-auto" || !["active", "paused"].includes(entry.status))
+      if (
+        entry.child?.backend !== "pi-auto" ||
+        !["active", "paused", "budget_limited"].includes(entry.status)
+      )
         continue;
       for (const ref of openPrRefs(entry.hostPrs)) {
         refs.add(ref);
@@ -1689,7 +1701,7 @@ export function createWorkflowService(
     if (r.operation === "review") return reviewPreview(r);
     const allowed =
       r.operation === "snapshot"
-        ? ["operation", "sessionId", "serviceEpoch"]
+        ? ["operation", "sessionId", "serviceEpoch", "inspectGoalId"]
         : [
             "operation",
             "sessionId",
@@ -1737,7 +1749,17 @@ export function createWorkflowService(
           ];
     if (Object.keys(r).some((key) => !allowed.includes(key)))
       throw new Error("Unknown workflow fields");
-    if (r.operation === "snapshot") return snapshot();
+    if (r.operation === "snapshot") {
+      if (r.inspectGoalId !== undefined) {
+        if (typeof r.inspectGoalId !== "string" || !uuid.test(r.inspectGoalId))
+          throw new Error("Invalid Goal inspection ID");
+        if (!findDelegatedEntry(r.inspectGoalId))
+          throw new Error("Saved Goal not found in this owner session");
+        await delegated.refreshPiAutoGoalView(r.inspectGoalId);
+        current();
+      }
+      return snapshot();
+    }
     if (!uuid.test(r.requestId ?? "") || !["start", "send", "cancel"].includes(r.operation))
       throw new Error("Invalid workflow mutation");
     const fingerprint = JSON.stringify(
@@ -1959,6 +1981,7 @@ export function createWorkflowService(
       revision: entry.revision,
       policyRevision: entry.policyRevision,
       child: entry.child,
+      ...(entry.piAuto ? { piAuto: entry.piAuto } : {}),
       repos: entry.repos ?? [],
       taskCount: entry.tasks.length,
       completedTasks: entry.tasks.filter((task) => task.status === "completed").length,
@@ -2123,6 +2146,11 @@ export function createWorkflowService(
     current();
     syncSavedPrWatchers();
     signal?.throwIfAborted();
+    if (params.action === "status") {
+      await delegated.refreshPiAutoGoalView(params.goal_id!);
+      current();
+      signal?.throwIfAborted();
+    }
     const entries = delegated.snapshot().entries;
     if (params.action === "list") {
       const offset = params.offset ?? 0;
@@ -2199,7 +2227,10 @@ export function createWorkflowService(
     const fence = {
       check() {
         signal?.throwIfAborted();
-        const sameContext = caller.sessionManager.getSessionId() === sessionId && ctx.cwd === cwd;
+        const sameContext =
+          caller.sessionManager.getSessionId() === sessionId &&
+          caller.cwd === cwd &&
+          ctx.cwd === cwd;
         if (!sameContext || (launch && limits !== resolvedLimits())) {
           throw new Error("Saved-Goal launch context or limits changed");
         }
@@ -2225,7 +2256,56 @@ export function createWorkflowService(
       if (params.management) {
         stageManagement(params.request_id!, { id: entry?.id, change: params.management });
       }
-      const result = await mutateGoal(savedGoalRequest(params, entry, checkedPrs, scopedRepos));
+      const request = savedGoalRequest(params, entry, checkedPrs, scopedRepos);
+      let result: DelegatedGoals;
+      try {
+        result = await mutateGoal(request);
+      } catch (error) {
+        if (
+          params.action !== "pr" ||
+          entry?.child?.backend !== "pi-auto" ||
+          !["paused", "budget_limited"].includes(entry.status) ||
+          !(error instanceof DelegatedGoalRevisionError)
+        )
+          throw error;
+        // Only a pre-action revision race may be retried. A fresh request reruns
+        // stopped-attempt, origin, forge and repository-coverage checks in full.
+        const expected = controlFingerprint(entry);
+        current();
+        fence.check();
+        await delegated.refresh();
+        current();
+        fence.check();
+        const fresh = findDelegatedEntry(params.goal_id);
+        if (
+          runtime.agentRunOrigin === "automatic" ||
+          operation ||
+          startingReady ||
+          externalBusy() ||
+          !fresh ||
+          fresh.revision === entry.revision ||
+          !["paused", "budget_limited"].includes(fresh.status) ||
+          fresh.child?.backend !== "pi-auto" ||
+          controlFingerprint(fresh) !== expected
+        )
+          throw error;
+        if (fresh.repos !== undefined) await validateSavedGoalRepositories(fresh.repos, signal);
+        current();
+        fence.check();
+        if (
+          runtime.agentRunOrigin === "automatic" ||
+          operation ||
+          startingReady ||
+          externalBusy() ||
+          toolMutation !== fence
+        )
+          throw error;
+        entry = fresh;
+        result = await mutateGoal({
+          ...savedGoalRequest(params, entry, undefined, entry.repos),
+          requestId: randomUUID(),
+        });
+      }
       current();
       syncSavedPrWatchers();
       const id = create ? result.entries.at(-1)!.id : params.goal_id!;
@@ -2299,11 +2379,13 @@ export function createWorkflowService(
       params.brief === undefined &&
       !params.task_edits?.length &&
       !params.remove_task_ids?.length;
-    const action = budgetUpdate ? "goals.limits" : managementOnly
-      ? "goals.edit"
-      : params.action === "update"
-        ? "goals.tasks"
-        : `goals.${params.action}`;
+    const action = budgetUpdate
+      ? "goals.limits"
+      : managementOnly
+        ? "goals.edit"
+        : params.action === "update"
+          ? "goals.tasks"
+          : `goals.${params.action}`;
     const target =
       params.action === "create"
         ? {

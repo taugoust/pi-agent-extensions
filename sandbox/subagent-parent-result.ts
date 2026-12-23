@@ -272,6 +272,12 @@ export function subagentParentDetails(
     mode: result?.mode || (results.length > 1 ? "parallel" : "single"),
     results,
     terminal,
+    ...(terminal?.state === "completed" &&
+    results.length === 1 &&
+    results[0].terminal?.state === "completed" &&
+    result?.results?.[0]?.draft_status === "denied"
+      ? { draftStatus: "denied" }
+      : {}),
     final:
       serverParentFinal ??
       (results.length === 1 && results[0].terminal?.state === "completed"

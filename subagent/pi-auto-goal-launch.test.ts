@@ -26,6 +26,10 @@ import {
 import { atomicPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
 import { managedGoalBinding } from "./managed-goal.ts";
 import { activatePiAutoGoalWorker } from "./pi-auto-goal-worker.ts";
+import { TuiNativeManager } from "./tui-native.ts";
+import { createDelegatedGoalExecutor } from "./goal-executor.ts";
+import { isDelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
+import { DelegatedGoalRegistry, type DelegatedGoalEntry } from "../workflows/delegated-goals.ts";
 
 const exec = promisify(execFile);
 const pi =
@@ -448,6 +452,128 @@ test("pi-auto Goal launches the pinned wrapper with its private manifest", async
     else process.env.AGENTSH_CONFIG = originalConfig;
     delete process.env.PI_TUI_WORKER_STATE_ROOT;
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("oversized sockets refuse Goal Start before assignment and allow clear", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "pi-auto-socket-"));
+  const root = join(fixture, "s".repeat(100));
+  const previous = {
+    PI_TUI_WORKER_LAUNCHER: process.env.PI_TUI_WORKER_LAUNCHER,
+    PI_TUI_WORKER_LAUNCH_MODE: process.env.PI_TUI_WORKER_LAUNCH_MODE,
+  };
+  process.env.PI_TUI_WORKER_LAUNCHER = pi;
+  process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  manager.owner = "owner";
+  try {
+    const repository = await gitRepository(fixture);
+    const { backend, calls, input } = await fakeBackend(repository);
+    backend.resolveCaller = async () => input.caller;
+    // Keep the real launch and manifest validation. Only the tmux transport is a fixture.
+    manager.tmux = backend;
+    const goal: DelegatedGoalEntry = {
+      id: assignment.entryId,
+      revision: 1,
+      text: "coordinate",
+      status: "paused",
+      tasks: [],
+      child: null,
+      repos: [repository],
+      tokenBudget: null,
+      tokensUsed: 321,
+      automaticTurns: 4,
+      noProgressTurns: 2,
+      summary: null,
+      waiting: null,
+    };
+    const origins = await buildPiAutoRepositoryBindings(goal.repos!);
+    const executor = createDelegatedGoalExecutor({
+      sessionId: "owner",
+      runtimeId: "runtime",
+      selectBackend: () => "pi-auto",
+      preparePiAutoStart: async () => origins,
+      async launch(entry, previousChild, backend) {
+        assert.equal(previousChild, undefined);
+        assert.equal(backend, "pi-auto");
+        await manager.launchGoal(
+          "owner",
+          repository,
+          { task: entry.text, model: "provider/model", tools: assignment.goalTools },
+          { ...assignment, repos: entry.repos },
+          undefined,
+          undefined,
+          undefined,
+          entry.originBindings,
+        );
+        assert.fail("An unsupported socket must not produce a Goal child");
+      },
+      async verifyStopped() {
+        assert.fail("No assigned child needs cancellation");
+      },
+      async verifyClearable() {
+        assert.fail("Ordinary clear must not need failed-attempt recovery");
+      },
+    });
+    let saved = { version: 1 as const, revision: 1, entries: [goal] };
+    let intents: unknown = null;
+    const registry = new DelegatedGoalRegistry(
+      "owner",
+      executor,
+      (value) => {
+        saved = structuredClone(value);
+      },
+      saved,
+      {
+        save: (value) => {
+          intents = structuredClone(value);
+        },
+      },
+    );
+    assert.ok(Buffer.byteLength(join(root, "workers", "a".repeat(24), "control.sock")) > 100);
+    await assert.rejects(
+      registry.mutate("owner", {
+        action: "goals.start",
+        requestId: "socket-start",
+        expectedGoalId: goal.id,
+        expectedEntryRevision: goal.revision,
+      }),
+      isDelegatedGoalNoEffectError,
+    );
+    const refused = saved.entries[0];
+    assert.equal(refused.child, null);
+    assert.equal(refused.status, "paused");
+    assert.equal(refused.originBindings, undefined);
+    assert.equal(refused.tokensUsed, goal.tokensUsed);
+    assert.equal(refused.automaticTurns, goal.automaticTurns);
+    assert.equal(refused.noProgressTurns, goal.noProgressTurns);
+    assert.equal(intents, null);
+    assert.equal(registry.blockedReason(goal.id), null);
+    assert.equal(manager.groups.size, 0);
+    assert.deepEqual(await readdir(join(root, "groups")), []);
+    assert.deepEqual(await readdir(join(root, "workers")), []);
+    assert.deepEqual(calls, []);
+    manager.verifyGoalLaunchAbsent("owner", goal.id);
+    await registry.mutate("owner", {
+      action: "goals.clear",
+      requestId: "socket-clear",
+      expectedGoalId: goal.id,
+      expectedEntryRevision: refused.revision,
+    });
+    assert.equal(saved.entries[0].status, "cleared");
+    assert.equal(saved.entries[0].child, null);
+  } finally {
+    await manager.shutdown(false);
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(fixture, { recursive: true, force: true });
   }
 });
 

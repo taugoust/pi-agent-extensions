@@ -234,7 +234,10 @@ import { dedicatedGoalTools, dedicatedGoalToolsForBackend } from "./goal-tools.t
 import { guardedPiInvocation, trustedNixStoreFile } from "./pi-invocation.ts";
 import { setDedicatedGoalEnvironment } from "./goal-environment.ts";
 import { dedicatedGoalPolicy, sameGoalLimits } from "./goal-policy.ts";
-import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
+import {
+  DelegatedGoalLaunchFailure,
+  DelegatedGoalNoEffectError,
+} from "../shared/delegated-goal-errors.ts";
 import { MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
 import { mergeModeDeliveries, modeDeliveryNotice } from "./operator-mode.ts";
 import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goals.ts";
@@ -3885,6 +3888,23 @@ export default function (pi: ExtensionAPI) {
             )
               throw new Error("Dedicated goal parent runtime changed");
           },
+          async piAutoGoalView(entry) {
+            const current = () => {
+              if (
+                generation !== sessionGeneration ||
+                lifecycleClosing ||
+                activeSessionId !== sessionId
+              )
+                throw new Error("Dedicated goal parent runtime changed");
+            };
+            current();
+            const manager = nativeTui(ctx);
+            if (!manager || entry.child?.backend !== "pi-auto")
+              throw new Error("Pi Auto Goal diagnostics are unavailable");
+            const view = await manager.piAutoGoalView(sessionId, entry.child, entry.id);
+            current();
+            return view;
+          },
           async humanForgetReport(entry) {
             if (
               generation !== sessionGeneration ||
@@ -4174,7 +4194,16 @@ export default function (pi: ExtensionAPI) {
               entry.originBindings,
               resumePreparation,
             );
-            return managedHandle(entry, child);
+            try {
+              return managedHandle(entry, child);
+            } catch (error) {
+              // The exact attempt already exists even if it ended before handle setup.
+              throw new DelegatedGoalLaunchFailure(
+                error instanceof Error ? error.message : String(error),
+                child,
+                { cause: error },
+              );
+            }
           },
         });
       }

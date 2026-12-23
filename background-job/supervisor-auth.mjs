@@ -1,6 +1,8 @@
 // Private, identity-bound credentials for trusted host helpers, never guest commands.
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, isAbsolute } from "node:path";
+import { piAutoGoalHostBinding } from "../shared/pi-auto-goal-host.ts";
 
 function invalid() {
   const error = new Error("Invalid supervisor transport authentication");
@@ -78,12 +80,26 @@ export function supervisorAuthenticationHeaders(source) {
       throw invalid();
     if (keys[0] === childHeader && !/^[A-Za-z0-9_-]{43}$/.test(token)) throw invalid();
     const cap = process.env.AGENTSH_CHILD_CAPABILITY?.trim();
-    const child =
+    const agentSHChild =
       cap ||
       process.env.AGENTSH_SUBAGENT_ID?.trim() ||
-      process.env.PI_SUBAGENT_ID?.trim() ||
       Number(process.env.AGENTSH_SUBAGENT_DEPTH) > 0;
-    if (child && (keys[0] !== childHeader || (cap && cap !== token))) throw invalid();
+    const nativeChild = process.env.PI_SUBAGENT_ID?.trim();
+    if (agentSHChild && (keys[0] !== childHeader || (cap && cap !== token))) throw invalid();
+    if (nativeChild && !agentSHChild && keys[0] === parentHeader) {
+      // A native Pi ID stays intact. Only its exact privately proven owned VM may use
+      // a parent credential. The standalone helper has intentionally lost the env token.
+      const owned = piAutoGoalHostBinding(process.env, undefined, token);
+      if (
+        !owned ||
+        owned.socketPath !== auth.socketPath ||
+        owned.sessionId !== auth.sessionId ||
+        owned.generation !== auth.generation ||
+        owned.incarnationId !== auth.incarnationId ||
+        owned.tokenDigest !== createHash("sha256").update(token).digest("hex")
+      )
+        throw invalid();
+    }
     return { [keys[0]]: token };
   } catch {
     // Do not surface credential contents or paths from JSON/parser/filesystem errors.

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import workerExtension from "../subagent/tui-worker-extension.ts";
 import { callTuiWorker } from "../subagent/tui-worker-client.ts";
+import { TuiWorkerTmux } from "../subagent/tui-worker-tmux.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -205,8 +206,9 @@ test("native operator bypass needs an authenticated private VM launch", async ()
   }
 });
 
-test("worker session_start admits authenticated VM tmux RPC, not native RPC", async () => {
-  for (const kind of ["vm", "vm-without-auth", "native"] as const) {
+test("VM RPC readiness preserves attachment and startup diagnostics", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const kind of ["vm", "resumed", "vm-without-auth", "vm-stale-auth", "native"] as const) {
     const f = await fixture();
     const previousEnv = { ...process.env };
     const globals = new Map(
@@ -227,13 +229,37 @@ test("worker session_start admits authenticated VM tmux RPC, not native RPC", as
       const manifest: TuiWorkerManifest = {
         ...f.manifest,
         execution: "tmux",
+        launchMode: kind === "native" ? "none" : "pi-auto-controller",
+        ...(kind === "resumed" ? { attempt: 2, workerEpoch: "2".repeat(32) } : {}),
         tools: ["read", "subagent", "background_job", ...f.manifest.tools!],
         ...(kind === "native" ? { assignedGoal: undefined, piAutoGoal: undefined } : {}),
       };
       new TuiWorkerStore(join(f.root, "worker")).writeManifest(manifest);
       await writeFile(manifest.sessionFile, "", { mode: 0o600 });
-      if (kind === "vm") (globalThis as any).__AGENTSH_PI__ = f.bridge;
-      else delete (globalThis as any).__AGENTSH_PI__;
+      if (kind === "resumed") {
+        const binding = managedGoalBinding(manifest);
+        process.env.PI_DEDICATED_GOAL_BINDING = JSON.stringify(binding);
+        atomicPrivateJson(manifest.piAutoGoal!.manifestPath, {
+          schema_version: 1,
+          binding,
+          model: "provider/model",
+          tools: manifest.tools,
+          repos: manifest.assignedGoal!.repos,
+          receipt_path: join(f.root, "worker", "pi-auto-goal-receipt.json"),
+          session_file: manifest.sessionFile,
+        });
+        atomicPrivateJson(f.statePath, {
+          ...f.state,
+          supervisor_generation: 2,
+          supervisor_incarnation: "incarnation-2",
+        });
+        process.env.AGENTSH_SESSION_SUPERVISOR_GENERATION = "2";
+        process.env.AGENTSH_SESSION_SUPERVISOR_INCARNATION = "incarnation-2";
+        f.auth.generation = 2;
+        f.auth.incarnationId = "incarnation-2";
+      }
+      // A later sandbox session_start handler has not attached yet.
+      delete (globalThis as any).__AGENTSH_PI__;
       (globalThis as any).__paeLocalJobControllerV1 = {
         protocol: 1,
         sessionId: "child-session",
@@ -278,14 +304,44 @@ test("worker session_start admits authenticated VM tmux RPC, not native RPC", as
         },
       };
       await handlers.get("session_start")!({}, ctx);
-      if (kind === "vm") {
+      if (kind !== "native") {
+        assert.equal(shutdowns, 0);
+        assert.equal(selected.length, 0, "no readiness or tools before sandbox attachment");
+        if (kind !== "vm-without-auth") (globalThis as any).__AGENTSH_PI__ = f.bridge;
+        if (kind === "vm-stale-auth") f.auth.generation++;
+        await handlers.get("resources_discover")!({}, ctx);
+      }
+      if (kind === "vm" || kind === "resumed") {
         const status = await callTuiWorker(manifest, { operation: "status" });
         assert.equal(status.ok, true);
         assert.equal((status.data as any).readyForPrompts, true);
         assert.equal(shutdowns, 0);
         assert.ok(selected.includes("subagent") && selected.includes("background_job"));
         assert.equal(manifest.execution, "tmux");
-      } else assert.ok(shutdowns > 0);
+        f.auth.incarnationId = "stale-incarnation";
+        const revoked = await callTuiWorker(manifest, { operation: "status" });
+        assert.equal((revoked.data as any).readyForPrompts, false);
+      } else {
+        assert.ok(shutdowns > 0);
+        const store = new TuiWorkerStore(join(f.root, "worker"));
+        const diagnostic = JSON.parse(await readFile(store.path("startup-failure.json"), "utf8"));
+        assert.equal(diagnostic.workerEpoch, manifest.workerEpoch);
+        assert.equal(typeof diagnostic.error, "string");
+        const tmux: any = Object.create(TuiWorkerTmux.prototype);
+        tmux.startupExitDetails = async () => ({ authorized: true, exitStatus: 0 });
+        await assert.rejects(
+          tmux.failExitedStartup(manifest, {}, () => ({ exitReason: "clean-exit-before-ready" })),
+          (error: Error) => error.message.includes(diagnostic.error),
+        );
+        atomicPrivateJson(store.path("startup-failure.json"), {
+          workerEpoch: "stale-epoch",
+          error: diagnostic.error,
+        });
+        await assert.rejects(
+          tmux.failExitedStartup(manifest, {}, () => ({ exitReason: "clean-exit-before-ready" })),
+          (error: Error) => !error.message.includes(diagnostic.error),
+        );
+      }
     } finally {
       if (ctx) await handlers.get("session_shutdown")?.({}, ctx);
       for (const key of Object.keys(process.env))

@@ -88,6 +88,7 @@ import {
   approvalChoices,
   approvalPresentation,
   approvalResolutionBody,
+  approvalResolutionNeedsNotice,
   approvalTitle,
   resolveChoice,
   type ApprovalChoice,
@@ -626,6 +627,13 @@ class RestHTTPError extends Error {
   }
 }
 
+function missingApprovalError(error: unknown) {
+  return (
+    (error instanceof RestHTTPError && error.statusCode === 404) ||
+    /approval not found|HTTP 404/i.test(asError(error).message)
+  );
+}
+
 function typedRestPolicyDenial(error: unknown) {
   if (
     !(error instanceof RestHTTPError) ||
@@ -875,11 +883,20 @@ function env(name: string) {
   return value && value.trim() ? value.trim() : "";
 }
 
-function effectiveSupervisorCwd(ctx?: ExtensionContext, target?: AgentSHExecutionTarget) {
+function effectiveSupervisorCwd(
+  ctx?: ExtensionContext,
+  target?: AgentSHExecutionTarget,
+  callerCwd?: string,
+) {
   // A fixed remote cwd is operator-owned routing configuration. Pi's context
   // and a retained execution target may still name the host checkout when a
   // MicroVM Draft is resumed; never forward that host path into the guest.
-  return selectSupervisorCwd(env("PI_AGENTSH_REMOTE_CWD"), target?.cwd, ctx?.cwd, process.cwd());
+  return selectSupervisorCwd(
+    env("PI_AGENTSH_REMOTE_CWD"),
+    target?.cwd,
+    callerCwd || ctx?.cwd,
+    process.cwd(),
+  );
 }
 
 function normalizeSocketPath(value: string) {
@@ -3656,19 +3673,25 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
       }
     }
     const approved = resolution.decision === "approve";
-    notify(
-      ctx,
-      `${approved ? "Approved" : "Denied"}${
-        resolution.scope === "session" ? " for session" : ""
-      }: ${approvalTitle(approval)}`,
-      approved ? "info" : "warning",
-    );
+    if (
+      approvalResolutionNeedsNotice(
+        approval,
+        choices.find((item) => item.label === choice),
+      )
+    )
+      notify(
+        ctx,
+        `${approved ? "Approved" : "Denied"}${
+          resolution.scope === "session" ? " for session" : ""
+        }: ${approvalTitle(approval)}`,
+        approved ? "info" : "warning",
+      );
     approvalStep(state, { type: "human-complete", id: approval.id });
   } catch (error) {
     const failure = approvalStep(state, {
       type: "human-error",
       id: approval.id,
-      missing: /approval not found|HTTP 404/i.test(asError(error).message),
+      missing: missingApprovalError(error),
       error: asError(error).message,
     });
     if (failure.route === "external") {
@@ -3843,7 +3866,7 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
       );
     } catch (error) {
       resolutionError = error;
-      outcome = /approval not found|HTTP 404/i.test(asError(error).message) ? "missing" : "error";
+      outcome = missingApprovalError(error) ? "missing" : "error";
     }
     const resolved = approvalStep(state, { type: "auto-result", token: controller, outcome });
     if (resolved.route === "warning") throw resolutionError;
@@ -4995,7 +5018,13 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
     endWatchReads(watchId) {
       watchGrantStep(state, { type: "revoke", watchId });
     },
-    toSupervisorPath(path, cwd = effectiveSupervisorCwd(state.ctx, state.executionTarget)) {
+    toSupervisorPath(
+      path,
+      cwd = effectiveSupervisorCwd(state.ctx, state.executionTarget),
+      purpose = "file",
+    ) {
+      if (purpose === "execution-cwd")
+        path = effectiveSupervisorCwd(state.ctx, state.executionTarget, path);
       return supervisorAbsolutePath(state.metadata, path, cwd);
     },
     getSupervisorMetadata() {

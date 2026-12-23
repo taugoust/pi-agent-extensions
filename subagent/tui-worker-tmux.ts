@@ -30,7 +30,14 @@ import type {
   TuiWorkerManifest,
   TuiWorkerPlacement,
 } from "../shared/tui-worker-protocol.ts";
-import { TuiWorkerStore, atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
+import {
+  TuiWorkerStore,
+  MAX_PI_AUTO_GOAL_STATE_BYTES,
+  atomicPrivateJson,
+  privateJsonBytes,
+  readPrivateJson,
+  validateWorkerPaths,
+} from "./tui-worker-store.ts";
 import { callTuiWorker, isRetainedWorkerStatus } from "./tui-worker-client.ts";
 import { processEntryGone, processIdentity, processIsAlive } from "./process-identity.ts";
 import { processGroupIdAsync, processIdentityEnvironment } from "../shared/process-identity.mjs";
@@ -840,8 +847,7 @@ export class TuiWorkerTmux {
             input.assignedGoal?.backend !== "pi-auto" ||
             input.launcher !== process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER
           : input.parentDisposition === "full" ||
-            input.launchMode !==
-              (input.parentDisposition === "guard-only" ? "guard-only" : "none"))
+            input.launchMode !== (input.parentDisposition === "guard-only" ? "guard-only" : "none"))
       )
         throw new Error(
           "Worker launcher mode does not match parent authority. Native fallback disabled",
@@ -865,6 +871,7 @@ export class TuiWorkerTmux {
       if (!pathWithin(activityCwd, cwd))
         throw new Error("Worker launch cwd is outside its trusted effective checkout");
       const store = new TuiWorkerStore(input.directory, true);
+      validateWorkerPaths(store.path("control.sock"), store.path("session.jsonl"));
       // Never reuse a committed launch gate or spawn a second Pi for an attempt.
       // Reconnect through the existing manifest instead of retrying launch.
       protocol.authorize("locked");
@@ -1390,25 +1397,34 @@ export class TuiWorkerTmux {
         ...(input.piAutoOriginBindings ? { originBindings: input.piAutoOriginBindings } : {}),
         repositoryBindings: piAutoRepositoryBindings,
       };
+    const piAutoManifest =
+      piAutoWorker && piAutoManifestPath && piAutoRepositoryBindings
+        ? {
+            schema_version: 1,
+            binding: managedGoalBinding(m),
+            model: input.model ?? "",
+            tools: [
+              ...new Set([
+                ...(input.tools ?? input.assignedGoal?.goalTools ?? []),
+                ...WORKER_CONTROL_TOOLS,
+              ]),
+            ],
+            repos: piAutoRepositoryBindings.map((repo) => repo.repository),
+            session_file: sessionFile,
+            ...(launch.systemPromptFile ? { system_prompt_file: launch.systemPromptFile } : {}),
+            receipt_path: store.path("pi-auto-goal-receipt.json"),
+            ...(input.piAutoResumeDraftId ? { resume_draft_id: input.piAutoResumeDraftId } : {}),
+          }
+        : undefined;
+    if (piAutoManifest) {
+      // Reject incompatible payloads before either manifest is published or Pi's gate opens.
+      privateJsonBytes(m, MAX_PI_AUTO_GOAL_STATE_BYTES);
+      privateJsonBytes(piAutoManifest, MAX_PI_AUTO_GOAL_STATE_BYTES);
+    }
     launch.protocol.authorize("manifestSaved");
     store.writeManifest(m);
-    if (piAutoWorker && piAutoManifestPath && piAutoRepositoryBindings)
-      atomicPrivateJson(piAutoManifestPath, {
-        schema_version: 1,
-        binding: managedGoalBinding(m),
-        model: input.model ?? "",
-        tools: [
-          ...new Set([
-            ...(input.tools ?? input.assignedGoal?.goalTools ?? []),
-            ...WORKER_CONTROL_TOOLS,
-          ]),
-        ],
-        repos: piAutoRepositoryBindings.map((repo) => repo.repository),
-        session_file: sessionFile,
-        ...(launch.systemPromptFile ? { system_prompt_file: launch.systemPromptFile } : {}),
-        receipt_path: store.path("pi-auto-goal-receipt.json"),
-        ...(input.piAutoResumeDraftId ? { resume_draft_id: input.piAutoResumeDraftId } : {}),
-      });
+    if (piAutoManifest && piAutoManifestPath)
+      atomicPrivateJson(piAutoManifestPath, piAutoManifest, MAX_PI_AUTO_GOAL_STATE_BYTES);
     launch.protocol.completed("manifestSaved");
     if (input.assignedGoal)
       atomicPrivateJson(store.path("goal-settings.json"), {
@@ -1598,31 +1614,46 @@ export class TuiWorkerTmux {
       manifest.presentation === "foreground-staged" || manifest.presentation === "background"
         ? manifest.presentation
         : "unknown";
-    atomicPrivateJson(
-      new TuiWorkerStore(dirname(manifest.sessionFile)).path("startup-failure.json"),
-      {
-        workerEpoch: /^[a-z0-9-]{1,64}$/i.test(manifest.workerEpoch)
-          ? manifest.workerEpoch
-          : "unknown",
-        reason,
-        ...(exit.exitStatus !== undefined ? { exitStatus: exit.exitStatus } : {}),
-        ...(exit.exitSignal !== undefined ? { exitSignal: exit.exitSignal } : {}),
-        launch: {
-          execution: manifest.execution === "rpc-headless" ? "rpc-headless" : "tmux",
-          presentation,
-          launchMode:
-            manifest.launchMode === "guard-only" ||
-            manifest.launchMode === "none" ||
-            manifest.launchMode === "pi-auto-controller"
-              ? manifest.launchMode
-              : "unknown",
-        },
-        at: new Date().toISOString(),
-      },
+    const failurePath = new TuiWorkerStore(dirname(manifest.sessionFile)).path(
+      "startup-failure.json",
     );
+    let startupError: string | undefined;
+    try {
+      const failure = readPrivateJson(failurePath) as { workerEpoch?: unknown; error?: unknown };
+      if (
+        failure.workerEpoch === manifest.workerEpoch &&
+        typeof failure.error === "string" &&
+        failure.error.trim() &&
+        Buffer.byteLength(failure.error) <= 2048
+      )
+        startupError = failure.error;
+    } catch {
+      // Missing, unsafe or stale diagnostics never authorize startup or mask exit evidence.
+    }
+    atomicPrivateJson(failurePath, {
+      workerEpoch: /^[a-z0-9-]{1,64}$/i.test(manifest.workerEpoch)
+        ? manifest.workerEpoch
+        : "unknown",
+      reason,
+      ...(startupError ? { error: startupError } : {}),
+      ...(exit.exitStatus !== undefined ? { exitStatus: exit.exitStatus } : {}),
+      ...(exit.exitSignal !== undefined ? { exitSignal: exit.exitSignal } : {}),
+      launch: {
+        execution: manifest.execution === "rpc-headless" ? "rpc-headless" : "tmux",
+        presentation,
+        launchMode:
+          manifest.launchMode === "guard-only" ||
+          manifest.launchMode === "none" ||
+          manifest.launchMode === "pi-auto-controller"
+            ? manifest.launchMode
+            : "unknown",
+      },
+      at: new Date().toISOString(),
+    });
     const detail = exit.exitSignal
       ? `signal ${exit.exitSignal}`
       : `status ${exit.exitStatus ?? "unknown"}`;
+    if (startupError) throw new Error(`Worker failed before control became ready. ${startupError}`);
     throw new Error(`Worker exited before control became ready with ${detail}.`);
   }
   /** Records which startup condition was never met, then fails the launch. */

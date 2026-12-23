@@ -378,9 +378,10 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
   endWatchReads(watchId: string): void;
   /**
    * Resolve a control-plane, real-workspace, shadow-worktree, or relative path to the
-   * supervisor-visible path.
+   * supervisor-visible path. Execution cwd resolution first selects the fixed remote or active
+   * target cwd, falling back to the supplied caller path and then the session default.
    */
-  toSupervisorPath(path: string, cwd?: string): string;
+  toSupervisorPath(path: string, cwd?: string, purpose?: "file" | "execution-cwd"): string;
   getSupervisorMetadata(): AgentSHSupervisorMetadata | undefined;
   /** Internal trusted host helpers only; never expose this value to a model or guest command. */
   getSupervisorTransportAuthentication?(): AgentSHTransportAuthentication;
