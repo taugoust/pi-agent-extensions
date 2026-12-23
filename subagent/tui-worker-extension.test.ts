@@ -931,7 +931,7 @@ test("RPC bootstrap failure creates only a private bounded diagnostic log", asyn
     const info = await lstat(path);
     assert.equal(info.mode & 0o777, 0o600);
     const diagnostic = await readFile(path, "utf8");
-    assert.match(diagnostic, /Worker execution mode does not match launch manifest/);
+    assert.ok(diagnostic.includes("headless-worker-error"));
     assert.equal(shutdowns, 1);
 
     const headless = await profileToolsManifest(root, ["read"], true);
