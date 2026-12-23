@@ -1,6 +1,8 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 registerHooks({
   resolve(specifier, context, next) {
@@ -45,6 +47,14 @@ registerHooks({
 const { createDelegatedChildGoalService } = await import("./delegated-child.ts");
 const { mutateSavedGoalTasks } = await import("./saved-goal-tasks.ts");
 const { buildGoalPrompt, buildResumePrompt } = await import("./goal/prompts.ts");
+const { configureGoalBackend, goalBackendSettings } =
+  await import("../shared/goal-backend-settings.ts");
+const backendRoot = mkdtempSync(join(tmpdir(), "delegated-child-backend-"));
+configureGoalBackend({ taskData: backendRoot });
+after(() => {
+  configureGoalBackend(undefined);
+  rmSync(backendRoot, { recursive: true, force: true });
+});
 
 function controlledChildFixture() {
   const entry = {
@@ -106,10 +116,7 @@ function controlledChildFixture() {
 }
 
 test("crash Resume keeps durable progress and counters behind existing fences", async () => {
-  const { mkdtempSync, rmSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const { configureGoalBackend } = await import("../shared/goal-backend-settings.ts");
+  const previousBackend = goalBackendSettings();
   const { appendGoalCheckpoint } = await import("../shared/goal-session-state.ts");
   const { loadGoalStateFromSession } = await import("./goal/persistence.ts");
   const { updateGoalUsage } = await import("./goal/accounting.ts");
@@ -259,7 +266,7 @@ test("crash Resume keeps durable progress and counters behind existing fences", 
     );
   } finally {
     service?.dispose();
-    configureGoalBackend(undefined);
+    configureGoalBackend(previousBackend);
     rmSync(root, { recursive: true, force: true });
   }
 });

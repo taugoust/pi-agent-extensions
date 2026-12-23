@@ -11,7 +11,8 @@ import { createGoalQuestions } from "../workflows/goal-questions.ts";
 registerHooks({
   resolve(specifier, context, next) {
     if (
-      context.parentURL?.endsWith("/subagent/headless-foreground.ts") &&
+      (context.parentURL?.endsWith("/subagent/headless-foreground.ts") ||
+        context.parentURL?.endsWith("/shared/subagent-worktrees.ts")) &&
       specifier === "@earendil-works/pi-coding-agent"
     )
       return {

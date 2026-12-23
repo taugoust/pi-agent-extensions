@@ -17,13 +17,17 @@ with tempfile.TemporaryDirectory(prefix="pi-job-reload-") as tmp:
     extensions = agent / "extensions"
     extensions.mkdir(parents=True)
     for version in ("old", "new"):
-        for folder in ("background-job", "shared"):
+        # Authentication imports the real host proof and its managed-child closure.
+        for folder in ("background-job", "shared", "subagent"):
             destination = root / version / folder
             shutil.copytree(source / folder, destination)
             destination.chmod(0o700)
             for directory in destination.rglob("*"):
                 if directory.is_dir():
                     directory.chmod(0o700)
+        repository_source = root / version / "workflows/goal/repositories.ts"
+        repository_source.parent.mkdir(parents=True)
+        shutil.copyfile(source / "workflows/goal/repositories.ts", repository_source)
     schema = root / "old/shared/background-job.ts"
     schema.chmod(0o600)
     schema.write_text(schema.read_text().replace("maximum: 2000", "maximum: 1234"))
@@ -70,7 +74,10 @@ export default function(pi) {
                     return
             if select.select([process.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
                 data = os.read(process.stdout.fileno(), 65536)
-                assert data, "Pi exited before replying"
+                if not data:
+                    raise AssertionError(
+                        "Pi exited before replying. " + process.stderr.read().decode()
+                    )
                 buffered += data
         raise AssertionError(
             f"{name}: response={replied}, expected={expected}, observed={observed}"
