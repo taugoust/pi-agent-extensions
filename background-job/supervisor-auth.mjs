@@ -2,7 +2,6 @@
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute } from "node:path";
-import { piAutoGoalHostBinding } from "../shared/pi-auto-goal-host.ts";
 
 function invalid() {
   const error = new Error("Invalid supervisor transport authentication");
@@ -87,9 +86,10 @@ export function supervisorAuthenticationHeaders(source) {
     const nativeChild = process.env.PI_SUBAGENT_ID?.trim();
     if (agentSHChild && (keys[0] !== childHeader || (cap && cap !== token))) throw invalid();
     if (nativeChild && !agentSHChild && keys[0] === parentHeader) {
-      // A native Pi ID stays intact. Only its exact privately proven owned VM may use
-      // a parent credential. The standalone helper has intentionally lost the env token.
-      const owned = piAutoGoalHostBinding(process.env, undefined, token);
+      // A native Pi child may use a parent credential only as the host of its own Pi Auto
+      // VM. The sandbox checks that in the Pi process and records the binding with the
+      // credential. This plain-JS helper only compares it, so it runs on any Node.
+      const owned = auth.ownedPiAutoGoalHost;
       if (
         !owned ||
         owned.socketPath !== auth.socketPath ||

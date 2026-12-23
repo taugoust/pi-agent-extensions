@@ -161,32 +161,6 @@ async function build(root) {
     join(repo, "shared", "process-identity.mjs"),
     join(out, "shared", "process-identity.mjs"),
   );
-  // MJS authentication helpers retain source .ts imports. Preserve the same real
-  // host-proof closure as nix/background-job-check.sh beside the compiled modules.
-  for (const file of [
-    "shared/pi-auto-goal-host.ts",
-    "shared/agentsh-mode.ts",
-    "shared/tui-worker-protocol.ts",
-    "shared/worker-interrupt-machine.ts",
-    "shared/task-interactions.ts",
-    "subagent/tui-worker-store.ts",
-    "subagent/managed-goal.ts",
-    "subagent/goal-policy.ts",
-    "subagent/goal-rpc.ts",
-    "subagent/pi-auto-goal-environment.ts",
-    "subagent/pi-auto-goal-receipt.ts",
-    "subagent/outcome.ts",
-    "subagent/acceptance.ts",
-    "subagent/verification-machine.ts",
-    "subagent/verification-output.ts",
-    "subagent/worker-turn-machine.ts",
-    "subagent/continuation-budget-machine.ts",
-    "subagent/worker-interactions-machine.ts",
-    "workflows/goal/repositories.ts",
-  ]) {
-    fs.mkdirSync(dirname(join(out, file)), { recursive: true });
-    fs.copyFileSync(join(repo, file), join(out, file));
-  }
   const defaults = join(out, "shared", "extension-defaults.js");
   if (fs.existsSync(defaults)) {
     const text = fs.readFileSync(defaults, "utf8");

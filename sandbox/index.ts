@@ -204,7 +204,10 @@ import {
   type AgentSHStartupClassification,
   type AgentSHSupervisorProtocol,
 } from "../shared/agentsh-mode.js";
-import { usesAgentSHChildTransport as isAgentSHChild } from "../shared/pi-auto-goal-host.ts";
+import {
+  piAutoGoalHostBinding,
+  usesAgentSHChildTransport as isAgentSHChild,
+} from "../subagent/pi-auto-goal-host.ts";
 import { bufferedHttpRequest, HttpTransportError } from "../shared/http-transport.js";
 import {
   CommandExecutionTimeoutError,
@@ -5051,6 +5054,9 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
       )
         throw new Error("Host helper credentials do not match the active REST supervisor");
       return authentication;
+    },
+    piAutoGoalHostBinding(token: string) {
+      return piAutoGoalHostBinding(process.env, undefined, token);
     },
     getSupervisorState() {
       const protocol = state.activeMode || state.mode;

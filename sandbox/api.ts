@@ -98,6 +98,17 @@ export type AgentSHTransportAuthentication = {
   generation?: number;
   incarnationId?: string;
   headers: Record<string, string>;
+  /** Set by the Pi process for the host of its own Pi Auto VM. Helpers compare it. */
+  ownedPiAutoGoalHost?: PiAutoGoalHostBinding;
+};
+
+/** The supervisor a Pi Auto Goal host belongs to, with a digest of its control token. */
+export type PiAutoGoalHostBinding = {
+  sessionId: string;
+  socketPath: string;
+  generation: number;
+  incarnationId: string;
+  tokenDigest: string;
 };
 
 export type AgentSHExecutionTarget = {
@@ -385,6 +396,8 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
   getSupervisorMetadata(): AgentSHSupervisorMetadata | undefined;
   /** Internal trusted host helpers only; never expose this value to a model or guest command. */
   getSupervisorTransportAuthentication?(): AgentSHTransportAuthentication;
+  /** The Pi Auto VM this Pi process hosts, if the token is its parent control token. */
+  piAutoGoalHostBinding?(token: string): PiAutoGoalHostBinding | undefined;
   getSupervisorState(): {
     configured: boolean;
     active: boolean;

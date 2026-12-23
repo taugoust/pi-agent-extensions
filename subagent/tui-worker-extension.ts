@@ -19,7 +19,7 @@ import {
   workerCommandAuthority,
   isPiAutoGoalManagedLaunch,
   piAutoGoalCommandAuthority,
-} from "../shared/pi-auto-goal-host.ts";
+} from "./pi-auto-goal-host.ts";
 import { atomicPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
 import guidanceWorker from "./guidance-worker.ts";
 import { currentGuidanceScope } from "./guidance-binding.ts";

@@ -1,22 +1,16 @@
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { AgentSHPiAPI } from "../sandbox/api.ts";
-import { managedGoalBinding } from "../subagent/managed-goal.ts";
-import { validatePiAutoWorkerManifest } from "../subagent/pi-auto-goal-receipt.ts";
-import { privateDirectory, readPrivateJson, TuiWorkerStore } from "../subagent/tui-worker-store.ts";
-import { TUI_WORKER_MANIFEST_ENV, type TuiWorkerManifest } from "./tui-worker-protocol.ts";
-import { isAgentSHChildProcess } from "./agentsh-mode.ts";
+import type { AgentSHPiAPI, PiAutoGoalHostBinding } from "../sandbox/api.ts";
+import { managedGoalBinding } from "./managed-goal.ts";
+import { validatePiAutoWorkerManifest } from "./pi-auto-goal-receipt.ts";
+import { privateDirectory, readPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
+import { TUI_WORKER_MANIFEST_ENV, type TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
+import { isAgentSHChildProcess } from "../shared/agentsh-mode.ts";
 
 const CONTROL_HEADER = "X-AgentSH-Detached-Control-Token";
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-type HostBinding = {
-  sessionId: string;
-  socketPath: string;
-  generation: number;
-  incarnationId: string;
-  tokenDigest: string;
-};
+type HostBinding = PiAutoGoalHostBinding;
 
 /** Authenticate a retained VM launch before bypassing native-only operator propagation.
  * This is not live VM command authority: that still needs the REST proof below.

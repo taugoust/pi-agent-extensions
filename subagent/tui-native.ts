@@ -1,6 +1,6 @@
 import { execFile, spawnSync } from "node:child_process";
 import { resultPage } from "./result-page.ts";
-import { isPiAutoGoalManagedLaunch } from "../shared/pi-auto-goal-host.ts";
+import { isPiAutoGoalManagedLaunch } from "./pi-auto-goal-host.ts";
 import {
   step as goalEvidenceStep,
   type Event as GoalEvidenceEvent,

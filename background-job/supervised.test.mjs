@@ -694,6 +694,38 @@ assert.deepEqual(supervisedLaunch(globalThis.__AGENTSH_PI__, work, "call-1"), {
   actor: { kind: "tool", label: "Pi background_job", tool_call_id: "call-1" },
   signal: true,
 });
+// A native Pi child hands helpers the parent credential only as its owned Pi Auto VM host.
+// The sandbox confirms that in process, and the launch records the binding for helpers.
+process.env.PI_SUBAGENT_ID = "subagent-child-fixture";
+try {
+  assert.throws(() => supervisedLaunch(globalThis.__AGENTSH_PI__, work, "call-child"));
+  assert.throws(() =>
+    supervisedLaunch(
+      { ...globalThis.__AGENTSH_PI__, piAutoGoalHostBinding: () => undefined },
+      work,
+      "call-child",
+    ),
+  );
+  const owned = {
+    sessionId,
+    socketPath: supervisorSocket,
+    tokenDigest: createHash("sha256").update(parentControlToken).digest("hex"),
+  };
+  const tokens = [];
+  const hosted = supervisedLaunch(
+    {
+      ...globalThis.__AGENTSH_PI__,
+      piAutoGoalHostBinding: (token) => (tokens.push(token), owned),
+    },
+    work,
+    "call-child",
+  );
+  assert.deepEqual(tokens, [parentControlToken]);
+  assert.deepEqual(hosted.authentication.ownedPiAutoGoalHost, owned);
+  assert.deepEqual(hosted.authentication.headers, transportAuthentication.headers);
+} finally {
+  delete process.env.PI_SUBAGENT_ID;
+}
 // A supervisor without the signal endpoint can still run jobs, but only cancel them.
 assert.equal(
   supervisedLaunch(

@@ -111,10 +111,6 @@ tsc \
 # source tree for that local TypeScript dependency in this JS harness.
 cp -r "$srcdir/subagent" "$outdir/"
 cp -r "$srcdir/shared" "$outdir/"
-# Standalone supervisor auth reuses the same source proof. Its only workflows
-# runtime import is the pure repository-root validator, not the SDK extension.
-mkdir -p "$outdir/workflows/goal"
-cp "$srcdir/workflows/goal/repositories.ts" "$outdir/workflows/goal/"
 cp "$srcdir"/sandbox/classifier*.md "$outdir/sandbox/"
 # background_job's supervised capability checks run against the real sandbox API.
 cp "$srcdir"/background-job/*.mjs "$outdir/background-job/"

@@ -7,7 +7,7 @@ workdir="$TMPDIR/background-job-check"
 srcdir="$workdir/src"
 outdir="$workdir/out"
 mkdir -p "$srcdir/background-job" "$srcdir/shared" "$srcdir/subagent" \
-  "$srcdir/workflows/goal" "$outdir/background-job" "$workdir/home" "$workdir/tmp"
+  "$outdir/background-job" "$workdir/home" "$workdir/tmp"
 
 copy_sources() {
   local dir=$1
@@ -19,14 +19,13 @@ copy_sources() {
 }
 subagent_sources=(
   readonly-job-ancestry.test.ts tui-worker-store.ts acceptance.ts managed-goal.ts goal-policy.ts
-  pi-auto-goal-environment.ts pi-auto-goal-receipt.ts goal-rpc.ts
   verification-machine.ts verification-output.ts
   worker-turn-machine.ts continuation-budget-machine.ts worker-interactions-machine.ts outcome.ts
 )
 shared_sources=(
   tui-worker-protocol.ts readonly-job-ancestry.ts verification-worker.ts verification-worker.test.ts
   task-interactions.ts foreground-tasks.ts tool-presentation.ts worker-interrupt-machine.ts
-  agentsh-mode.ts pi-auto-goal-host.ts background-job.ts job-reap-timeout.ts harness-readonly.ts
+  agentsh-mode.ts background-job.ts job-reap-timeout.ts harness-readonly.ts
   worker-job-cleanup-machine.ts worker-job-cleanup-machine.test.ts
   task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
   process-identity.mjs process-identity.d.mts process-identity.test.mjs
@@ -72,7 +71,6 @@ background_sources=(
   watch-output.mjs watch-machine.mjs watch-machine.test.mjs
 )
 copy_sources subagent "${subagent_sources[@]}"
-copy_sources workflows/goal repositories.ts
 copy_sources shared "${shared_sources[@]}"
 copy_sources background-job "${background_sources[@]}"
 printf '%s\n' '{"type":"module"}' >"$srcdir/package.json"
@@ -114,20 +112,6 @@ tsc \
   "$srcdir/shared/quiet-state-ack-machine.test.ts" \
   "$srcdir/shared/verification-worker.test.ts" \
   "$srcdir/subagent/readonly-job-ancestry.test.ts"
-# MJS helpers retain the exact source proof closure as well as the existing tsc-JS
-# harness modules. Node 22.19+/24 strips these erasable types without SDK loaders.
-for file in \
-  shared/pi-auto-goal-host.ts shared/agentsh-mode.ts shared/tui-worker-protocol.ts \
-  shared/worker-interrupt-machine.ts shared/task-interactions.ts \
-  subagent/tui-worker-store.ts subagent/managed-goal.ts subagent/goal-policy.ts \
-  subagent/goal-rpc.ts subagent/pi-auto-goal-environment.ts subagent/pi-auto-goal-receipt.ts \
-  subagent/outcome.ts subagent/acceptance.ts subagent/verification-machine.ts \
-  subagent/verification-output.ts subagent/worker-turn-machine.ts \
-  subagent/continuation-budget-machine.ts subagent/worker-interactions-machine.ts \
-  workflows/goal/repositories.ts; do
-  mkdir -p "$outdir/$(dirname "$file")"
-  cp "$srcdir/$file" "$outdir/$file"
-done
 node --test "$outdir/subagent/readonly-job-ancestry.test.js"
 cp "$srcdir/shared/process-identity.mjs" "$outdir/shared/"
 node --test "$srcdir/shared/process-identity.test.mjs"
@@ -178,6 +162,12 @@ node --test "$outdir/background-job/pane-read-race.test.js"
 node --test "$outdir/background-job/read-races.test.js"
 node --test "$outdir/background-job/reaped-watch.test.js"
 node "$outdir/background-job/supervisor-auth.test.mjs"
+# The watch runner and supervised helpers run on any node from PATH. They must not import
+# TypeScript, so load them with type stripping turned off.
+for helper in watch-runner.mjs supervised-read.mjs supervisor-auth.mjs; do
+  HELPER="$outdir/background-job/$helper" node --no-experimental-strip-types \
+    --input-type=module -e 'await import(process.env.HELPER)'
+done
 cp "$srcdir/background-job/owned-lock-machine.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/owned-lock-machine.test.mjs"
 cp "$srcdir/background-job/reader-gate-machine.test.mjs" "$outdir/background-job/"

@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import workerExtension from "../subagent/tui-worker-extension.ts";
-import { callTuiWorker } from "../subagent/tui-worker-client.ts";
-import { TuiWorkerTmux } from "../subagent/tui-worker-tmux.ts";
+import workerExtension from "./tui-worker-extension.ts";
+import { callTuiWorker } from "./tui-worker-client.ts";
+import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { AgentSHPiAPI } from "../sandbox/api.ts";
-import type { TuiWorkerManifest } from "./tui-worker-protocol.ts";
-import { managedGoalBinding } from "../subagent/managed-goal.ts";
-import { atomicPrivateJson, TuiWorkerStore } from "../subagent/tui-worker-store.ts";
+import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
+import { managedGoalBinding } from "./managed-goal.ts";
+import { atomicPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
 import {
   piAutoGoalHostBinding,
   isPiAutoGoalManagedLaunch,
@@ -74,7 +75,7 @@ async function fixture() {
   };
   store.writeManifest(manifest);
   const binding = managedGoalBinding(manifest);
-  atomicPrivateJson(manifest.piAutoGoal!.manifestPath, {
+  const raw = {
     schema_version: 1,
     binding,
     model: "provider/model",
@@ -82,7 +83,8 @@ async function fixture() {
     repos: [root],
     receipt_path: receipt,
     session_file: manifest.sessionFile,
-  });
+  };
+  atomicPrivateJson(manifest.piAutoGoal!.manifestPath, raw);
   const state = {
     schema_version: 3,
     session_id: sid,
@@ -129,7 +131,7 @@ async function fixture() {
     getSupervisorState: () => live,
     getSupervisorTransportAuthentication: () => auth,
   } as unknown as AgentSHPiAPI;
-  return { root, manifest, state, statePath, env, live, auth, bridge };
+  return { root, store, manifest, raw, token, state, statePath, env, live, auth, bridge };
 }
 
 test("guarded and unguarded VM workers need their own authenticated transport", async () => {
@@ -181,6 +183,67 @@ test("environment flags, another Goal, unsafe state and real child markers refus
     atomicPrivateJson(f.statePath, f.state);
     await chmod(f.statePath, 0o644);
     assert.equal(workerCommandAuthority(f.manifest, true, f.bridge, f.env), false);
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("helpers without the env token get a host binding only for the exact owned VM", async () => {
+  const f = await fixture();
+  try {
+    // Helper processes lose AGENTSH_DETACHED_CONTROL_TOKEN and pass their captured token.
+    const { AGENTSH_DETACHED_CONTROL_TOKEN: _token, ...env } = f.env;
+    const binding = piAutoGoalHostBinding(env, undefined, f.token);
+    assert.equal(binding?.sessionId, f.auth.sessionId);
+    assert.equal(binding?.socketPath, f.auth.socketPath);
+    assert.equal(binding?.tokenDigest, createHash("sha256").update(f.token).digest("hex"));
+    assert.equal(piAutoGoalHostBinding(env, undefined, "foreign-captured-token"), undefined);
+    const {
+      PI_AUTO: _auto,
+      PI_AUTO_GOAL_WORKER: _worker,
+      PI_DEDICATED_GOAL_CHILD: _child,
+      PI_TUI_WORKER_MANIFEST: _manifest,
+      PI_DEDICATED_GOAL_BINDING: _binding,
+      ...unproven
+    } = env;
+    for (const changed of [
+      unproven,
+      { ...env, PI_SUBAGENT_ID: "another-managed-child" },
+      {
+        ...env,
+        PI_DEDICATED_GOAL_BINDING: JSON.stringify({ ...f.raw.binding, token: "stale" }),
+      },
+      { ...env, AGENTSH_SESSION_ID: "session-87654321-1234-4234-9234-123456789abc" },
+      { ...env, AGENTSH_SESSION_SUPERVISOR: `unix://${join(f.root, "foreign.sock")}` },
+      { ...env, AGENTSH_SESSION_SUPERVISOR_GENERATION: "2" },
+      { ...env, AGENTSH_SESSION_SUPERVISOR_INCARNATION: "stale" },
+      { ...env, AGENTSH_DETACHED_CONTROL_TOKEN: "different-present-env-token" },
+      { ...env, AGENTSH_CHILD_CAPABILITY: "child-capability" },
+      { ...env, AGENTSH_SUBAGENT_ID: "real-go-child" },
+      { ...env, AGENTSH_SUBAGENT_DEPTH: "1" },
+    ])
+      assert.equal(piAutoGoalHostBinding(changed, undefined, f.token), undefined);
+    for (const change of [
+      { goal_receipt_path: join(f.root, "foreign-receipt.json") },
+      { git_draft: { repositories: [{ repository: "/foreign-repo" }] } },
+      { supervisor_generation: 2 },
+      { supervisor_incarnation: "stale" },
+      { event_token: "rotated-state-token" },
+    ]) {
+      atomicPrivateJson(f.statePath, { ...f.state, ...change });
+      assert.equal(piAutoGoalHostBinding(env, undefined, f.token), undefined);
+    }
+    atomicPrivateJson(f.statePath, f.state);
+    await chmod(f.statePath, 0o644);
+    assert.equal(piAutoGoalHostBinding(env, undefined, f.token), undefined);
+    await chmod(f.statePath, 0o600);
+    atomicPrivateJson(f.manifest.piAutoGoal!.manifestPath, { ...f.raw, repos: ["/foreign-repo"] });
+    assert.equal(piAutoGoalHostBinding(env, undefined, f.token), undefined);
+    atomicPrivateJson(f.manifest.piAutoGoal!.manifestPath, f.raw);
+    await chmod(f.store.path("manifest.json"), 0o644);
+    assert.equal(piAutoGoalHostBinding(env, undefined, f.token), undefined);
+    await chmod(f.store.path("manifest.json"), 0o600);
+    assert.ok(piAutoGoalHostBinding(env, undefined, f.token));
   } finally {
     await rm(f.root, { recursive: true, force: true });
   }

@@ -7,8 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { managedGoalBinding } from "../subagent/managed-goal.ts";
-import { atomicPrivateJson, TuiWorkerStore } from "../subagent/tui-worker-store.ts";
+import { createHash } from "node:crypto";
 import {
   authenticationBinding,
   saveSupervisorAuthentication,
@@ -261,134 +260,42 @@ try {
   await rm(root, { recursive: true, force: true });
 }
 
-await test("token-stripped standalone helpers require the exact owned VM parent", async () => {
+await test("native-child helpers use a parent credential only with its owned VM binding", async () => {
+  // The Pi process checks the owned VM and records the binding next to the credential.
+  // The plain-JS helper only compares that binding with the credential it carries.
   const directory = await mkdtemp(join(tmpdir(), "owned-auth-"));
-  const workerDirectory = join(directory, "worker");
-  fs.mkdirSync(workerDirectory, { mode: 0o700 });
-  const store = new TuiWorkerStore(workerDirectory);
-  const stateDirectory = join(directory, "auto");
-  fs.mkdirSync(join(stateDirectory, "sessions"), { recursive: true, mode: 0o700 });
-  const sid = "session-12345678-1234-4234-9234-123456789abc";
   const socket = join(directory, "supervisor.sock");
   const foreignSocket = join(directory, "foreign.sock");
-  const manifest = {
-    protocol: 1,
-    ownerSessionId: "parent",
-    taskId: `subagent-task-${"1".repeat(24)}`,
-    runtimeId: "runtime-1",
-    groupId: `subagent-job-${"a".repeat(24)}`,
-    childId: `subagent-child-${"b".repeat(24)}`,
-    attempt: 1,
-    workerEpoch: "c".repeat(32),
-    controlToken: "d".repeat(64),
-    controlSocket: store.path("control.sock"),
-    sessionFile: store.path("session.jsonl"),
-    placement: {
-      socketPath: "/tmp/tmux-test",
-      serverEpoch: "123:456",
-      sessionId: "$1",
-      windowId: "@1",
-      paneId: "%1",
-      ownershipNonce: "e".repeat(64),
-    },
-    presentation: "background",
-    launchMode: "pi-auto-controller",
-    tools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
-    assignedGoal: {
-      entryId: "12345678-1234-4234-9234-123456789abc",
-      backend: "pi-auto",
-      piAutoWorkerBin: "/nix/store/fake-pi-auto-worker/bin/pi-auto-worker",
-      repos: [directory],
-      policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
-      goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
-    },
-    piAutoGoal: {
-      workerExecutable: "/nix/store/fake-pi-auto-worker/bin/pi-auto-worker",
-      manifestPath: store.path("pi-auto-goal-manifest.json"),
-      stateDirectory,
-      repositoryBindings: [
-        {
-          name: "repo",
-          repository: directory,
-          assigned_branch: "main",
-          baseline_commit: "a".repeat(40),
-        },
-      ],
-    },
+  const sid = "session-12345678-1234-4234-9234-123456789abc";
+  const owned = {
+    sessionId: sid,
+    socketPath: socket,
+    generation: 1,
+    incarnationId: "incarnation-1",
+    tokenDigest: createHash("sha256").update(parentToken).digest("hex"),
   };
-  store.writeManifest(manifest);
-  const goalBinding = managedGoalBinding(manifest);
-  const raw = {
-    schema_version: 1,
-    binding: goalBinding,
-    model: "provider/model",
-    tools: manifest.tools,
-    repos: [directory],
-    receipt_path: store.path("pi-auto-goal-receipt.json"),
-    session_file: manifest.sessionFile,
-  };
-  atomicPrivateJson(manifest.piAutoGoal.manifestPath, raw);
-  const statePath = join(stateDirectory, "sessions", `${sid}.json`);
-  const state = {
-    schema_version: 3,
-    session_id: sid,
-    runtime_profile: "pi-microvm",
-    goal_receipt_path: raw.receipt_path,
-    supervisor_sock: socket,
-    supervisor_generation: 1,
-    supervisor_incarnation: "incarnation-1",
-    event_token: parentToken,
-    git_draft: { repositories: [{ repository: directory }] },
-  };
-  atomicPrivateJson(statePath, state);
   const auth = {
     sessionId: sid,
     socketPath: socket,
     generation: 1,
     incarnationId: "incarnation-1",
     headers: { [parentHeader]: parentToken },
+    ownedPiAutoGoalHost: owned,
   };
-  const environment = { ...process.env };
-  for (const key of ["AGENTSH_CHILD_CAPABILITY", "AGENTSH_SUBAGENT_ID", "AGENTSH_SUBAGENT_DEPTH"])
+  const environment = { ...process.env, PI_SUBAGENT_ID: "subagent-child-fixture" };
+  for (const key of [
+    "AGENTSH_CHILD_CAPABILITY",
+    "AGENTSH_SUBAGENT_ID",
+    "AGENTSH_SUBAGENT_DEPTH",
+    "AGENTSH_DETACHED_CONTROL_TOKEN",
+  ])
     delete environment[key];
-  Object.assign(environment, {
-    PI_AUTO: "1",
-    PI_AUTO_GOAL_WORKER: "1",
-    PI_DEDICATED_GOAL_CHILD: "1",
-    PI_SUBAGENT_ID: manifest.childId,
-    PI_TUI_WORKER_MANIFEST: store.path("manifest.json"),
-    PI_DEDICATED_GOAL_BINDING: JSON.stringify(goalBinding),
-    AGENTSH_SESSION_ID: sid,
-    AGENTSH_SESSION_SUPERVISOR: `unix://${socket}`,
-    AGENTSH_SESSION_SUPERVISOR_GENERATION: "1",
-    AGENTSH_SESSION_SUPERVISOR_INCARNATION: "incarnation-1",
-    AGENTSH_DETACHED_CONTROL_TOKEN: parentToken,
-  });
-  // Use the real manager snapshot, not an env-token replacement or a synthetic role.
-  const helperEnv = Object.fromEntries(
-    snapshotEnvironment(environment)
-      .toString("utf8")
-      .split("\0")
-      .filter(Boolean)
-      .map((entry) => {
-        const equals = entry.indexOf("=");
-        return [entry.slice(0, equals), entry.slice(equals + 1)];
-      }),
-  );
-  assert.equal(helperEnv.AGENTSH_DETACHED_CONTROL_TOKEN, undefined);
-  assert.equal(helperEnv.PI_SUBAGENT_ID, manifest.childId);
   const received = [];
-  // Even a foreign endpoint answers successfully. A refusal must happen before HTTP,
-  // not merely fail because the server or socket cannot be reached.
+  // Even a foreign endpoint answers successfully. A refusal must happen before HTTP.
   const respond = (req, res) => {
-    const chunks = [];
-    req.on("data", (chunk) => chunks.push(chunk));
+    req.resume();
     req.on("end", () => {
-      received.push({
-        path: req.url,
-        headers: req.headers,
-        body: Buffer.concat(chunks).toString(),
-      });
+      received.push({ path: req.url, headers: req.headers });
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, result: { exit_code: 0 } }));
     });
@@ -396,15 +303,19 @@ await test("token-stripped standalone helpers require the exact owned VM parent"
   const ownServer = createServer(respond);
   const foreignServer = createServer(respond);
   let sequence = 0;
-  const invoke = async (authentication = auth, env = helperEnv) => {
+  const invoke = async (authentication = auth, env = environment) => {
     const job = join(directory, `case-${sequence++}`);
     fs.mkdirSync(job, { mode: 0o700 });
-    atomicPrivateJson(join(job, "supervised-request.json"), {
-      ...authenticationBinding(authentication),
-      authentication,
-      requestId: "owned-helper-request",
-      command: "fixture-command",
-    });
+    fs.writeFileSync(
+      join(job, "supervised-request.json"),
+      JSON.stringify({
+        ...authenticationBinding(authentication),
+        authentication,
+        requestId: "owned-helper-request",
+        command: "fixture-command",
+      }),
+      { mode: 0o600 },
+    );
     const helper = spawn(
       process.execPath,
       [fileURLToPath(new URL("./supervised-client.mjs", import.meta.url)), job],
@@ -417,8 +328,7 @@ await test("token-stripped standalone helpers require the exact owned VM parent"
       helper.on("error", reject);
       helper.on("close", resolve);
     });
-    assert.equal(output.includes(parentToken) || output.includes(childCapability), false);
-    assert.equal(fs.existsSync(join(job, "supervised-request.json")), false);
+    assert.equal(output.includes(parentToken), false);
     return code;
   };
   try {
@@ -428,71 +338,29 @@ await test("token-stripped standalone helpers require the exact owned VM parent"
     assert.equal(received.length, 1);
     assert.equal(received[0].path, `/api/v1/sessions/${sid}/tools/exec_bash`);
     assert.equal(received[0].headers["x-agentsh-detached-control-token"], parentToken);
-    assert.equal(received[0].headers["x-agentsh-child-capability"], undefined);
-    assert.equal(received[0].body.includes(parentToken), false);
 
-    const unproven = { ...helperEnv };
-    for (const key of [
-      "PI_AUTO",
-      "PI_AUTO_GOAL_WORKER",
-      "PI_DEDICATED_GOAL_CHILD",
-      "PI_TUI_WORKER_MANIFEST",
-      "PI_DEDICATED_GOAL_BINDING",
-    ])
-      delete unproven[key];
-    for (const env of [
-      unproven,
-      { ...helperEnv, PI_SUBAGENT_ID: "another-managed-child" },
-      {
-        ...helperEnv,
-        PI_DEDICATED_GOAL_BINDING: JSON.stringify({ ...goalBinding, token: "stale" }),
-      },
-      { ...helperEnv, AGENTSH_SESSION_ID: "session-87654321-1234-4234-9234-123456789abc" },
-      { ...helperEnv, AGENTSH_SESSION_SUPERVISOR: `unix://${foreignSocket}` },
-      { ...helperEnv, AGENTSH_SESSION_SUPERVISOR_GENERATION: "2" },
-      { ...helperEnv, AGENTSH_SESSION_SUPERVISOR_INCARNATION: "stale" },
-      { ...helperEnv, AGENTSH_DETACHED_CONTROL_TOKEN: "different-present-env-token" },
-      { ...helperEnv, AGENTSH_CHILD_CAPABILITY: childCapability },
-      { ...helperEnv, AGENTSH_SUBAGENT_ID: "real-go-child" },
-      { ...helperEnv, AGENTSH_SUBAGENT_DEPTH: "1" },
-    ])
-      assert.equal(await invoke(auth, env), 125);
-    // Change both spec and captured auth so the original source/auth equality guard
-    // still passes. The owned-VM proof must independently reject every foreign field.
+    const { ownedPiAutoGoalHost: _owned, ...unbound } = auth;
+    assert.equal(await invoke(unbound), 125);
     for (const change of [
       { socketPath: foreignSocket },
       { sessionId: "session-87654321-1234-4234-9234-123456789abc" },
       { generation: 2 },
       { incarnationId: "stale" },
-      { headers: { [parentHeader]: "foreign-captured-token" } },
     ])
       assert.equal(await invoke({ ...auth, ...change }), 125);
-    for (const change of [
-      { goal_receipt_path: join(directory, "foreign-receipt.json") },
-      { git_draft: { repositories: [{ repository: "/foreign-repo" }] } },
-      { supervisor_generation: 2 },
-      { supervisor_incarnation: "stale" },
-      { event_token: "rotated-state-token" },
-    ]) {
-      atomicPrivateJson(statePath, { ...state, ...change });
-      assert.equal(await invoke(), 125);
-    }
-    atomicPrivateJson(statePath, state);
-    fs.chmodSync(statePath, 0o644);
-    assert.equal(await invoke(), 125);
-    fs.chmodSync(statePath, 0o600);
-    atomicPrivateJson(manifest.piAutoGoal.manifestPath, { ...raw, repos: ["/foreign-repo"] });
-    assert.equal(await invoke(), 125);
-    atomicPrivateJson(manifest.piAutoGoal.manifestPath, raw);
-    fs.chmodSync(store.path("manifest.json"), 0o644);
-    assert.equal(await invoke(), 125);
-    fs.chmodSync(store.path("manifest.json"), 0o600);
+    assert.equal(
+      await invoke({ ...auth, headers: { [parentHeader]: "foreign-captured-token" } }),
+      125,
+    );
+    for (const env of [
+      { ...environment, AGENTSH_CHILD_CAPABILITY: childCapability },
+      { ...environment, AGENTSH_SUBAGENT_ID: "real-go-child" },
+      { ...environment, AGENTSH_SUBAGENT_DEPTH: "1" },
+    ])
+      assert.equal(await invoke(auth, env), 125);
     assert.equal(received.length, 1);
-    // Negative mutations did not grant authority or alter the retained native identity.
     assert.equal(await invoke(), 0);
     assert.equal(received.length, 2);
-    assert.equal(helperEnv.PI_SUBAGENT_ID, manifest.childId);
-    assert.equal(helperEnv.AGENTSH_DETACHED_CONTROL_TOKEN, undefined);
   } finally {
     ownServer.closeAllConnections();
     foreignServer.closeAllConnections();

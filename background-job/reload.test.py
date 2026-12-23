@@ -17,17 +17,13 @@ with tempfile.TemporaryDirectory(prefix="pi-job-reload-") as tmp:
     extensions = agent / "extensions"
     extensions.mkdir(parents=True)
     for version in ("old", "new"):
-        # Authentication imports the real host proof and its managed-child closure.
-        for folder in ("background-job", "shared", "subagent"):
+        for folder in ("background-job", "shared"):
             destination = root / version / folder
             shutil.copytree(source / folder, destination)
             destination.chmod(0o700)
             for directory in destination.rglob("*"):
                 if directory.is_dir():
                     directory.chmod(0o700)
-        repository_source = root / version / "workflows/goal/repositories.ts"
-        repository_source.parent.mkdir(parents=True)
-        shutil.copyfile(source / "workflows/goal/repositories.ts", repository_source)
     schema = root / "old/shared/background-job.ts"
     schema.chmod(0o600)
     schema.write_text(schema.read_text().replace("maximum: 2000", "maximum: 1234"))

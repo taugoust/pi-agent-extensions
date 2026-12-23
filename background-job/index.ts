@@ -157,6 +157,7 @@ export type SupervisorAPI = {
   };
   getSupervisorMetadata(): Record<string, unknown> | undefined;
   getSupervisorTransportAuthentication?(): AgentSHTransportAuthentication;
+  piAutoGoalHostBinding?(token: string): AgentSHTransportAuthentication["ownedPiAutoGoalHost"];
   toSupervisorPath(path: string, cwd?: string, purpose?: "file" | "execution-cwd"): string;
   readFile?(
     path: string,
@@ -195,9 +196,25 @@ export type SupervisorAPI = {
   endWatchReads?(watchId: string): void;
 };
 
+/**
+ * A native Pi child may hand its parent credential to helpers only as the host of its own
+ * Pi Auto VM. The sandbox checks that here, in the Pi process. The helper later compares the
+ * recorded binding, so it needs no TypeScript imports.
+ */
+function withOwnedPiAutoGoalHost(
+  api: SupervisorAPI,
+  authentication: AgentSHTransportAuthentication | undefined,
+): AgentSHTransportAuthentication | undefined {
+  const token = authentication?.headers?.["X-AgentSH-Detached-Control-Token"];
+  if (!authentication || typeof token !== "string" || !process.env.PI_SUBAGENT_ID?.trim())
+    return authentication;
+  const owned = api.piAutoGoalHostBinding?.(token);
+  return owned ? { ...authentication, ownedPiAutoGoalHost: owned } : authentication;
+}
+
 function helperAuthentication(api: SupervisorAPI): AgentSHTransportAuthentication {
   const state = api.getSupervisorState();
-  const authentication = api.getSupervisorTransportAuthentication?.();
+  const authentication = withOwnedPiAutoGoalHost(api, api.getSupervisorTransportAuthentication?.());
   const metadata = api.getSupervisorMetadata() ?? state.metadata;
   if (
     !authentication ||
