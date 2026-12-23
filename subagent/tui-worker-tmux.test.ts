@@ -43,7 +43,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 for (const foreground of [false, true]) {
   test(
-    `routing launch input publishes identity before tmux creation ` + `(foreground=${foreground})`,
+    `native launcher persists a real session header before tmux creation ` +
+      `(foreground=${foreground})`,
     async () => {
       const root = await mkdtemp(join(tmpdir(), "pi-routing-tmux-"));
       const backend = new TuiWorkerTmux();
@@ -86,6 +87,13 @@ for (const foreground of [false, true]) {
             "initial tmux command carries the already-published launch identity",
           );
           await assert.rejects(readFile(join(root, "manifest.json")), { code: "ENOENT" });
+          const sessionFile = join(root, "session.jsonl");
+          const sessionBytes = await readFile(sessionFile, "utf8");
+          const header = JSON.parse(sessionBytes.split("\n", 1)[0]!);
+          assert.equal(header.type, "session");
+          assert.equal(typeof header.id, "string");
+          assert.equal(header.cwd, root);
+          assert.equal((await stat(sessionFile)).mode & 0o777, 0o600);
           return `%42 ${process.pid}`;
         }
         if (args.at(-1) === "#{pane_pid}") return String(process.pid);
@@ -826,6 +834,44 @@ test("launcher authority contract fails closed on missing/mismatched/full mode",
     tuiWorkerLaunchContract("full", { ...env, PI_TUI_WORKER_LAUNCH_MODE: "guard-only" }),
   );
   assert.throws(() => tuiWorkerLaunchContract("unavailable", env));
+});
+
+test("local authenticated full pi-auto controller admission stays backend-specific", () => {
+  const base = {
+    entryId: "11111111-1111-4111-8111-111111111111",
+    policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+    goalTools: ["goal_manage", "goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+  };
+  const piAuto = {
+    ...base,
+    backend: "pi-auto" as const,
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos: ["/workspace/project"],
+  };
+  const launcher = "/nix/store/pi-auto-controller/bin/pi-auto-goal-controller";
+  const previous = process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER;
+  const previousRemote = process.env.PI_AGENTSH_REMOTE;
+  process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER = launcher;
+  try {
+    const manager: any = Object.create(TuiNativeManager.prototype);
+    manager.disposition = () => "full";
+    manager.piAutoControllerReady = () => true;
+    assert.deepEqual(manager.workerLaunchContract(piAuto), {
+      launcher,
+      launchMode: "pi-auto-controller",
+    });
+    assert.throws(() => manager.workerLaunchContract({ ...base, backend: "native" }));
+    manager.piAutoControllerReady = () => false;
+    assert.throws(() => manager.workerLaunchContract(piAuto));
+    process.env.PI_AGENTSH_REMOTE = "ssh";
+    manager.piAutoControllerReady = () => true;
+    assert.throws(() => manager.workerLaunchContract(piAuto));
+  } finally {
+    if (previous === undefined) delete process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER;
+    else process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER = previous;
+    if (previousRemote === undefined) delete process.env.PI_AGENTSH_REMOTE;
+    else process.env.PI_AGENTSH_REMOTE = previousRemote;
+  }
 });
 
 test("public reap retries after prepare_reap refusal and stops its exact group", async () => {

@@ -11,6 +11,8 @@ export interface GoalCommandRegistrationOptions {
   settingsPath?: string;
   loadGoalManager?: () => Promise<GoalManagerModule>;
   loadGoalSettings?: () => Promise<GoalSettingsModule>;
+  /** Human UI only; deliberately absent from model tool and managed-child actions. */
+  forgetLegacy?: (id: string, ctx: ExtensionCommandContext) => Promise<void>;
 }
 
 export function registerGoalCommand(
@@ -32,6 +34,15 @@ export function registerGoalCommand(
     getArgumentCompletions: (prefix) => completeGoalArguments(prefix),
     handler: async (args, ctx) => {
       try {
+        if (args.trim().split(/\s+/, 1)[0] === "forget") {
+          const parts = args.trim().split(/\s+/);
+          if (parts.length !== 2 || !options.forgetLegacy)
+            throw new Error("Use /goal forget <saved-goal-id> in the owning human UI");
+          if (!ctx.hasUI || !ctx.isIdle())
+            throw new Error("Legacy Forget needs the owning human UI with no model turn running");
+          await options.forgetLegacy(parts[1]!, ctx);
+          return;
+        }
         if (runtime.hasLegacyQueueInterface() && isRemovedQueueCommand(args)) {
           reportRemovedQueueCommand(ctx, runtime);
           return;

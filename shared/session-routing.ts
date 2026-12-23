@@ -10,7 +10,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { transition, type Event, type State } from "./session-routing-machine.ts";
 import type { RoutingProfile } from "./session-routing-machine.ts";
@@ -149,14 +149,23 @@ export function validateRoutingProfile(value: unknown, expectedOwner?: string): 
   return transition({}, { type: "profile", value, expectedOwner }).decision.profile!;
 }
 
-export function routingProfilePath(agentDir: string, sessionId: string): string {
+function supervisedRoutingDirectory(env: Environment): string | undefined {
+  const directory = env.PI_SUPERVISED_SESSION_DIR;
+  if (!directory) return undefined;
+  if (!isAbsolute(directory) || /[\r\n\0]/.test(directory))
+    throw new Error("Supervised session routing needs an absolute private session directory");
+  return join(directory, "state", "session-routing-v1");
+}
+
+export function routingProfilePath(
+  agentDir: string,
+  sessionId: string,
+  env: Environment = process.env,
+): string {
   transition({}, { type: "profilePath", absolute: isAbsolute(agentDir), sessionId });
-  return join(
-    agentDir,
-    "state",
-    "session-routing-v1",
-    `${createHash("sha256").update(sessionId).digest("hex")}.json`,
-  );
+  const directory =
+    supervisedRoutingDirectory(env) ?? join(agentDir, "state", "session-routing-v1");
+  return join(directory, `${createHash("sha256").update(sessionId).digest("hex")}.json`);
 }
 
 function writePrivateRoutingDocument(file: string, data: unknown): void {
@@ -201,12 +210,40 @@ function readPrivateRoutingDocument(file: string): unknown {
   }
 }
 
-export function readSessionRoutingProfile(file: string, expectedOwner: string): RoutingProfile {
+function readCurrentRoutingDocument(file: string, owner: string, env: Environment) {
+  const directory = supervisedRoutingDirectory(env);
+  const name = `${createHash("sha256").update(owner).digest("hex")}.json`;
+  // Only an owning session's standard publication is relocatable. A frozen
+  // per-launch account snapshot must never turn into the owner's current route.
+  if (directory && basename(file) === name && basename(dirname(file)) === "session-routing-v1") {
+    const current = join(directory, name);
+    if (current !== file) {
+      try {
+        return { file: current, document: readPrivateRoutingDocument(current) };
+      } catch (error) {
+        // Missing current publication may still use the original descriptor.
+        // Invalid ownership/mode/content never falls back to another identity.
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+  }
+  return { file, document: readPrivateRoutingDocument(file) };
+}
+
+export function readSessionRoutingProfile(
+  file: string,
+  expectedOwner: string,
+  env: Environment = process.env,
+): RoutingProfile {
   const seen = new Set<string>();
   const read = (path: string, owner: string): RoutingProfile => {
-    transition({}, { type: "chainVisit", owner, repeated: seen.has(path), depth: seen.size });
-    seen.add(path);
-    const document = readPrivateRoutingDocument(path) as any;
+    const resolved = readCurrentRoutingDocument(path, owner, env);
+    transition(
+      {},
+      { type: "chainVisit", owner, repeated: seen.has(resolved.file), depth: seen.size },
+    );
+    seen.add(resolved.file);
+    const document = resolved.document as any;
     const decision = transition(
       {},
       {

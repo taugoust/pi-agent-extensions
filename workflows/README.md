@@ -94,6 +94,9 @@ GoalStory and run status. The first repository becomes the Taskwarrior project. 
 repositories remain in the repos UDA. Checklist dependencies within one Goal remain separate from
 dependencies between Goals.
 
+Pi Auto Clear and Forget keep their recovery receipts in a private UDA on the same task. Forget
+hides a cleared Goal from the saved list but keeps its Taskwarrior task.
+
 `goal_manage` saved create/update accepts an optional `management` object with `repos`, `priority`,
 `depends` (Goal IDs), `wait`, `scheduled`, `piAuto` and `linkedIssue`. Dates use ISO 8601. These new
 management fields require Taskwarrior. Creation remains paused. Only a separate explicitly
@@ -245,9 +248,12 @@ during bounded merge; historical eviction is explicit.
 Story coverage marks actual record/byte-budget eviction, while absent legacy coverage stays unknown.
 Per-entry observation health is a transient projection, not a lifecycle transition, checklist update
 or persisted running claim. Failed observation cannot erase durable metadata or paused parent edits.
-Engine-owned blocker/wake/deadline diagnostics are projected separately from task statuses and
-execution ownership. Optional authored questionnaire background and recommendation remain display
-context: nothing is selected or submitted automatically.
+Saved `goal_manage` status of a Pi Auto Goal also shows a `piAuto` view with its Draft ID, the time
+of the check and the status of each VM resource. A workflow snapshot request can refresh one Goal's
+view with `inspectGoalId`. The view is display only and is not saved. Engine-owned
+blocker/wake/deadline diagnostics are projected separately from task statuses and execution
+ownership. Optional authored questionnaire background and recommendation remain display context:
+nothing is selected or submitted automatically.
 
 `capabilities.goalPlanning` gates the parent-owned advisory planning surface. `goals.dependencies`
 accepts explicit same-goal task IDs and `waitsFor`; self, duplicate, foreign and cyclic edges are
@@ -371,26 +377,35 @@ contract.
   "objective":"Fix coordinator visibility and lifecycle integration",
   "brief":"Preserve registration behavior and verify coordinator steering.",
   "steps":[{"text":"Verify normal task registration and steering","status":"pending"}]}
+{"scope":"saved","action":"create","objective":"Update two repositories",
+  "repos":["/workspace/project-a","/workspace/project-b"]}
 {"scope":"saved","action":"status","goal_id":"<existing saved ID>"}
 {"scope":"saved","action":"start","goal_id":"<existing saved ID>"}
+{"scope":"saved","action":"pr","goal_id":"<existing saved ID>",
+  "pr":"github.com/team/project-a#12"}
 ```
+
+`repos` is optional on saved create/update. Without it the Goal uses the Git root that contains the
+owner Pi cwd. If the cwd is not inside a repository, pass the repository roots. Repositories cannot
+change after the Goal started. `action:"pr"` registers a published PR for a paused Pi Auto Goal.
 
 List returns up to 50 concise summaries with `next_offset` (`null` at the end); pass that offset for
 another page. Create takes a concise objective, an optional plain-text `brief` of up to 4000
-characters, optional `steps` with any valid task status, and up to 20 PR references. The brief is
-stored with the saved Goal and supplied to its coordinator as user-provided task data. Current Goals
-use `goal_reference` instead. Briefs appear in expanded tool results, not list summaries. It
-allocates fresh Goal/checklist IDs atomically and always saves paused metadata; it never launches a
-model, activates the parent or requires an available child executor. PR references are canonicalized
-and checked by the server before their metadata is recorded. Saved create has no `start` field; a
-legacy `start` input is rejected without creating a Goal. The successful response says the Goal is
-paused and directs a separate `action:"start"` call. Supplied task IDs reject. Status returns the
-saved revision, checklist, limits, child binding and optional brief. The brief appears in the
-user-facing result only when expanded. `start` requires an unstarted paused entry; `resume` retains
-the linked native task and advances its attempt. `pause`, `clear` and `complete` of a stopped goal
-take only `goal_id`. Complete also requires `summary`; `task_evidence:[{task_id,evidence}]`
-reconciles verified existing tasks through the same parent-completion checks described above.
-Active/uncertain execution, unanswered questions and unresolved blockers cannot be bypassed.
+characters, optional `steps` with any valid task status, and PR references (Pi Auto execution is
+capped at 32). The brief is stored with the saved Goal and supplied to its coordinator as
+user-provided task data. Current Goals use `goal_reference` instead. Briefs appear in expanded tool
+results, not list summaries. Creation allocates fresh Goal/checklist IDs atomically and always saves
+paused metadata; it never launches a model, activates the parent or requires an available child
+executor. PR references are canonicalized and checked by the server before their metadata is
+recorded. Saved create has no `start` field; a legacy `start` input is rejected without creating a
+Goal. The successful response says the Goal is paused and directs a separate `action:"start"` call.
+Supplied task IDs reject. Status returns the saved revision, checklist, limits, repository scope,
+PRs/checks, child binding and optional brief. `start` requires an unstarted paused entry; `resume`
+retains the linked backend, executable, task and repository scope while advancing its attempt.
+`pause`, `clear` and stopped `complete` take only `goal_id`. Complete also requires `summary`;
+`task_evidence:[{task_id,evidence}]` reconciles verified existing tasks through the same
+parent-completion checks described above. Active/uncertain execution, unanswered questions and
+unresolved blockers cannot be bypassed.
 
 The model never supplies revisions, request IDs or authorization flags. The service remembers the
 revision of each saved goal the model last saw (from list, status or its own calls) and rejects a
@@ -403,12 +418,14 @@ serialized/idempotent registry, durable intent and native child executor, includ
 availability, inherited account/model restrictions, stop proofs and context/limit fences. A pending
 workflow/permission operation blocks mutations. Dedicated children cannot use saved-scope controls.
 `steps` is saved create-only. Saved `update` accepts an optional objective and brief replacement,
-checklist edits and removals, but not budget, status or lifecycle changes. Omit `objective` or
-`brief` to preserve them. Pass an empty brief to clear it. Active Goal changes are applied without
-pausing, and the running coordinator receives a steer message with the changed contract. Paused
-Goals read the updated contract on Resume. Native/Paseo UI Start/Resume keeps its existing
-confirmation flow; the network protocol and capability schemas are unchanged. Neither deployment nor
-inspection automatically starts a saved Goal.
+checklist edits and removals, and an unlinked Goal's explicit repository roots. Omit `objective` or
+`brief` to preserve them. Pass an empty brief to clear it. Active contract changes are applied
+without pausing, and the running coordinator receives a steer message with the changed contract.
+Paused Goals read the updated contract on Resume. Repository scope cannot change once linked. A
+token budget update must be sent separately and uses the revision-fenced limits route without
+resetting cumulative usage. Saved `update` cannot change status or lifecycle. Native/Paseo UI
+Start/Resume keeps its existing confirmation flow. The network protocol and capability schemas are
+unchanged. Neither deployment nor inspection automatically starts a saved Goal.
 
 ### Edit a saved checklist in place
 
@@ -669,6 +686,12 @@ No token budget is applied unless the user explicitly supplies one with `/goal -
 settings in `<getAgentDir()>/pi-goal.json` can change the response/no-progress limits, and the
 confirmation shows the effective values. Trusted-extension managed-run RPC remains disabled by
 default.
+
+`programs.pi.extensions.workflows.goal.experimental.piAutoCoordinator` (default `false`) runs new
+saved Goal coordinators in a Pi Auto VM. A Pi Auto worker cannot complete its Goal or open PRs. The
+owner pauses the Goal, applies and publishes the Draft, registers the PR with `action:"pr"` and
+completes the Goal after the PR merged. See [Pi Auto Goals](pi-auto-daily.md) for setup, daily use
+and recovery.
 
 Goal uses the session's selected model, thinking, active tools and existing permission policy. It
 does not switch models or bypass the idle guard. Starting/updating/resuming requires Pi to be idle

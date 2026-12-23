@@ -70,7 +70,10 @@ export default function(pi) {
                     return
             if select.select([process.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
                 data = os.read(process.stdout.fileno(), 65536)
-                assert data, "Pi exited before replying"
+                if not data:
+                    raise AssertionError(
+                        "Pi exited before replying. " + process.stderr.read().decode()
+                    )
                 buffered += data
         raise AssertionError(
             f"{name}: response={replied}, expected={expected}, observed={observed}"

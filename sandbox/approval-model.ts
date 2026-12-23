@@ -62,6 +62,17 @@ export type ApprovalResolution = {
 
 export type ApprovalChoice = { label: string } & ApprovalResolution;
 
+/** These host Draft actions return their own typed denial. Keep fallback and error notices. */
+export function approvalResolutionNeedsNotice(
+  approval: ApprovalRequest,
+  choice: ApprovalChoice | undefined,
+): boolean {
+  return !(
+    choice?.decision === "deny" &&
+    ["approve-restricted-draft-landing", "approve-draft-publication"].includes(approval.rule ?? "")
+  );
+}
+
 type ApprovalPresentation = {
   title: string;
   details: string[];

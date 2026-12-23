@@ -157,7 +157,8 @@ export type SupervisorAPI = {
   };
   getSupervisorMetadata(): Record<string, unknown> | undefined;
   getSupervisorTransportAuthentication?(): AgentSHTransportAuthentication;
-  toSupervisorPath(path: string, cwd?: string): string;
+  piAutoGoalHostBinding?(token: string): AgentSHTransportAuthentication["ownedPiAutoGoalHost"];
+  toSupervisorPath(path: string, cwd?: string, purpose?: "file" | "execution-cwd"): string;
   readFile?(
     path: string,
     options?: {
@@ -195,9 +196,25 @@ export type SupervisorAPI = {
   endWatchReads?(watchId: string): void;
 };
 
+/**
+ * A native Pi child may hand its parent credential to helpers only as the host of its own
+ * Pi Auto VM. The sandbox checks that here, in the Pi process. The helper later compares the
+ * recorded binding, so it needs no TypeScript imports.
+ */
+function withOwnedPiAutoGoalHost(
+  api: SupervisorAPI,
+  authentication: AgentSHTransportAuthentication | undefined,
+): AgentSHTransportAuthentication | undefined {
+  const token = authentication?.headers?.["X-AgentSH-Detached-Control-Token"];
+  if (!authentication || typeof token !== "string" || !process.env.PI_SUBAGENT_ID?.trim())
+    return authentication;
+  const owned = api.piAutoGoalHostBinding?.(token);
+  return owned ? { ...authentication, ownedPiAutoGoalHost: owned } : authentication;
+}
+
 function helperAuthentication(api: SupervisorAPI): AgentSHTransportAuthentication {
   const state = api.getSupervisorState();
-  const authentication = api.getSupervisorTransportAuthentication?.();
+  const authentication = withOwnedPiAutoGoalHost(api, api.getSupervisorTransportAuthentication?.());
   const metadata = api.getSupervisorMetadata() ?? state.metadata;
   if (
     !authentication ||
@@ -380,7 +397,7 @@ export function supervisedLaunch(
     socketPath: state.socketPath,
     sessionId: state.sessionId,
     authentication: helperAuthentication(api),
-    cwd: api.toSupervisorPath(cwd),
+    cwd: api.toSupervisorPath(cwd, undefined, "execution-cwd"),
     actor: { kind: "tool", label: "Pi background_job", tool_call_id: toolCallId },
     // Older supervisors only cancel, so the job can't be signalled without being killed.
     ...(support.signal === true ? { signal: true } : {}),

@@ -52,6 +52,30 @@ export function initialUnattendedDenialState(
   return result.state.budget!;
 }
 
+/** Goal counters survive Discard; the old Draft's audit cursor does not. */
+export function goalDenialStateForDraft(
+  sessionId: string,
+  auditFile: string,
+  budget: { total: number; consecutive: number; stopped: boolean },
+  previous?: Partial<UnattendedDenialState>,
+): UnattendedDenialState {
+  const cursor =
+    previous?.sessionId === sessionId && previous.auditFile === auditFile ? previous : undefined;
+  return initialUnattendedDenialState(sessionId, auditFile, {
+    device: 0,
+    inode: 0,
+    offset: 0,
+    recentEventIds: [],
+    ...cursor,
+    version: 1,
+    sessionId,
+    auditFile,
+    totalDenials: budget.total,
+    consecutiveDenials: budget.consecutive,
+    stopped: budget.stopped,
+  });
+}
+
 function transition(state: UnattendedDenialState, event: Event) {
   const result = step(initialState(state), event);
   Object.assign(state, result.state.budget);

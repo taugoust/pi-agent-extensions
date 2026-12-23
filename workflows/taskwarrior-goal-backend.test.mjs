@@ -88,6 +88,37 @@ test("dedicated Taskwarrior catalog preserves structured Goals and session owner
   assert(readdirSync(f.settings.taskData).some((name) => name.endsWith(".sqlite3")));
 });
 
+test("Goal denial budget survives saved Goal updates and stays stopped", async () => {
+  const f = fixture();
+  const goal = await f.create("Carry denial budget");
+  const staleSnapshot = f.backend.load();
+  f.backend.updateDenialBudget(goal.id, { total: 1, consecutive: 1, stopped: false });
+  staleSnapshot.entries[0].status = "paused";
+  f.backend.save(staleSnapshot);
+  assert.deepEqual(f.backend.denialBudget(goal.id), {
+    total: 1,
+    consecutive: 1,
+    stopped: false,
+  });
+
+  const resumedSnapshot = f.backend.load();
+  f.backend.updateDenialBudget(goal.id, { total: 3, consecutive: 3, stopped: true });
+  resumedSnapshot.entries[0].status = "paused";
+  f.backend.save(resumedSnapshot);
+  assert.deepEqual(f.backend.denialBudget(goal.id), {
+    total: 3,
+    consecutive: 3,
+    stopped: true,
+  });
+
+  f.backend.updateDenialBudget(goal.id, { total: 0, consecutive: 0, stopped: false });
+  assert.deepEqual(f.backend.denialBudget(goal.id), {
+    total: 3,
+    consecutive: 3,
+    stopped: true,
+  });
+});
+
 test("native dependencies and scheduling gate an explicitly authorized start", async () => {
   const f = fixture();
   const first = await f.create("First");
@@ -248,6 +279,91 @@ test("personal Taskwarrior configuration and data are never used", async () => {
       else process.env[key] = value;
     }
   }
+});
+
+test("Taskwarrior retains exact Clear and human Forget receipts across reload", async () => {
+  const { humanForgetReceiptDigest } = await import("./goal-recovery-receipts.ts");
+  const { createHash } = await import("node:crypto");
+  const f = fixture();
+  const item = await f.create();
+  const intent = {
+    requestId: "failed-start",
+    action: "goals.start",
+    entryId: item.id,
+    expectedEntryRevision: item.revision,
+    previousChild: null,
+    writerEpoch: "prior",
+  };
+  f.backend.saveIntent([intent]);
+  const state = f.backend.load();
+  state.revision++;
+  const clear = {
+    clearRequestId: "clear",
+    clearRequestFingerprint: "captured-fingerprint",
+    clearRequest: { action: "goals.clear", requestId: "clear", expectedGoalId: item.id },
+    intent,
+    entryId: item.id,
+    entryRevision: item.revision,
+    clearedRevision: item.revision,
+    child: null,
+  };
+  state.clearRecoveryReceipts = [clear];
+  f.backend.save(state);
+  const reloaded = new TaskwarriorGoalBackend(f.sessionId, f.settings);
+  assert.deepEqual(reloaded.load().clearRecoveryReceipts, [clear]);
+  assert.deepEqual(reloaded.loadIntent(), [intent]);
+
+  const forgotten = reloaded.load();
+  forgotten.revision++;
+  forgotten.entries = [];
+  const base = {
+    owner: f.sessionId,
+    entryId: item.id,
+    expectedRevision: item.revision,
+    child: null,
+    pendingIntent: intent,
+    entryDigest: createHash("sha256").update(JSON.stringify(item)).digest("hex"),
+    removedRegistryRevision: forgotten.revision,
+  };
+  forgotten.humanForgetReceipts = [{ ...base, receiptDigest: humanForgetReceiptDigest(base) }];
+  reloaded.save(forgotten);
+  const restarted = new TaskwarriorGoalBackend(f.sessionId, f.settings);
+  assert.deepEqual(restarted.load().entries, []);
+  assert.deepEqual(restarted.load().humanForgetReceipts, forgotten.humanForgetReceipts);
+  assert.deepEqual(restarted.load().clearRecoveryReceipts, [clear]);
+  assert.deepEqual(restarted.loadIntent(), [intent]);
+  assert.deepEqual(restarted.details(), {});
+  assert.deepEqual(restarted.ready(), []);
+  assert.throws(() => restarted.edit(item.id, { priority: "H" }));
+  const registry = new DelegatedGoalRegistry(
+    f.sessionId,
+    { start() {}, resume() {}, pause() {} },
+    (next) => restarted.save(next),
+    restarted.load(),
+    { initial: restarted.loadIntent(), save: (next) => restarted.saveIntent(next) },
+    () => restarted.load(),
+  );
+  await registry.refresh();
+  assert.deepEqual(restarted.loadIntent(), []);
+  assert.deepEqual(restarted.load().entries, []);
+  // Subsequent saves keep the existing deleted task and its private audit receipt.
+  const next = restarted.load();
+  next.revision++;
+  restarted.save(next);
+  assert.deepEqual(restarted.load().humanForgetReceipts, forgotten.humanForgetReceipts);
+});
+
+test("Taskwarrior refuses omitted Goals without an exact human Forget receipt", async () => {
+  const f = fixture();
+  const item = await f.create();
+  const before = f.backend.load();
+  const omitted = structuredClone(before);
+  omitted.revision++;
+  omitted.entries = [];
+  assert.throws(() => f.backend.save(omitted));
+  omitted.humanForgetReceipts = [{ entryId: item.id, owner: f.sessionId }];
+  assert.throws(() => f.backend.save(omitted));
+  assert.deepEqual(f.backend.load(), before);
 });
 
 test("NFS data paths are refused before creating directories", () => {

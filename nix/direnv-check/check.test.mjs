@@ -106,6 +106,64 @@ async function main() {
   process.env.AGENTSH_SESSION_ID = "sess-direnv";
   fs.writeFileSync(spawnMarker, "");
   process.env.AGENTSH_CONTROL_SENTINEL = "parent-owned";
+
+  // Full-bundle order loads direnv before sandbox. The sandbox publishes its API
+  // during loading but only authenticates and attaches in its later startup hook.
+  // Discovery must refresh once after all startup hooks, or refuse a failed/missing
+  // attachment without ever falling back to project code in the trusted parent.
+  for (const attachment of ["connected", "error", "missing"]) {
+    delete globalThis.__AGENTSH_PI__;
+    const pi = createPi();
+    direnv(pi);
+    const ctx = createContext(tempRoot);
+    const lifecycle = [];
+    let status = "inactive";
+    let refreshes = 0;
+    if (attachment !== "missing") {
+      globalThis.__AGENTSH_PI__ = {
+        getSupervisorState() {
+          return { configured: true, active: status === "connected", protocol: "rest", status };
+        },
+        async refreshDirenv() {
+          assert(status === "connected", "refresh ran without an authenticated attachment");
+          refreshes += 1;
+          lifecycle.push("refresh");
+          return { state: "loaded" };
+        },
+      };
+    }
+    pi.on("session_start", async () => {
+      lifecycle.push("attach");
+      await Promise.resolve();
+      status = attachment;
+      lifecycle.push("attached");
+    });
+    pi.on("session_start", () => lifecycle.push("ready"));
+
+    await emit(pi, "session_start", { reason: "startup" }, ctx);
+    assert(refreshes === 0, "initial refresh ran inside session_start");
+    assert(ctx.notifications.length === 0, "direnv reported failure before attachment finished");
+    await emit(pi, "resources_discover", { reason: "startup", cwd: tempRoot }, ctx);
+    if (attachment === "connected") {
+      assert(lifecycle.join(",") === "attach,attached,ready,refresh", "startup order was wrong");
+      assert(refreshes === 1, "attached startup did not refresh exactly once");
+      assert(ctx.notifications.length === 0, "attached startup reported an error");
+    } else {
+      assert(refreshes === 0, "unavailable attachment reached the refresh API");
+      assert(
+        ctx.notifications.some((entry) => entry.level === "error"),
+        "unavailable attachment did not report refusal",
+      );
+    }
+    await emit(pi, "resources_discover", { reason: "startup", cwd: tempRoot }, ctx);
+    assert(refreshes === (attachment === "connected" ? 1 : 0), "discovery repeated startup");
+    assert(fs.readFileSync(spawnMarker, "utf8") === "", "startup spawned local direnv");
+    assert(
+      process.env.AGENTSH_CONTROL_SENTINEL === "parent-owned",
+      "startup changed the protected parent environment",
+    );
+  }
+
   const calls = [];
   let active = 0;
   let maxActive = 0;
@@ -135,6 +193,7 @@ async function main() {
     direnv(pi);
     const ctx = createContext("/execution/workspace");
     await emit(pi, "session_start", {}, ctx);
+    await emit(pi, "resources_discover", {}, ctx);
     await Promise.all([
       emit(pi, "tool_result", { toolName: "bash" }, ctx),
       emit(pi, "tool_result", { toolName: "bash" }, ctx),
@@ -182,6 +241,7 @@ async function main() {
     direnv(pi);
     const ctx = createContext("/execution/workspace");
     await emit(pi, "session_start", {}, ctx);
+    await emit(pi, "resources_discover", {}, ctx);
     assert(
       ctx.notifications.some((entry) => entry.level === "error"),
       "policy_denied was not clear and non-fatal",
@@ -196,6 +256,7 @@ async function main() {
     direnv(pi);
     const ctx = createContext(tempRoot);
     await emit(pi, "session_start", {}, ctx);
+    await emit(pi, "resources_discover", {}, ctx);
     assert(
       fs.readFileSync(spawnMarker, "utf8") === "",
       "missing AgentSH API fell back to local direnv",

@@ -11,11 +11,12 @@ process.env.PI_TUI_WORKER_STATE_ROOT = join(root, "tui-state");
 process.env.PI_CODING_AGENT_DIR = join(root, "agent");
 delete process.env[TUI_WORKER_MANIFEST_ENV];
 delete process.env.PI_DEDICATED_GOAL_CHILD;
+process.env.PI_SUPERVISED = "1";
 const { default: subagent } = await import("./index.ts");
 
 test.after(() => rm(root, { recursive: true, force: true }));
 
-function subagentParameters() {
+function subagentTool() {
   const tools = new Map<string, any>();
   subagent({
     on() {},
@@ -32,7 +33,11 @@ function subagentParameters() {
   } as any);
   const tool = tools.get("subagent");
   assert(tool, "subagent tool was not registered");
-  return tool.parameters;
+  return tool;
+}
+
+function subagentParameters() {
+  return subagentTool().parameters;
 }
 
 function descriptions(schema: unknown, found: string[] = []): string[] {
@@ -50,6 +55,44 @@ test("the subagent schema sends each description once", () => {
   const all = descriptions(subagentParameters());
   const repeated = [...new Set(all.filter((text, i) => all.indexOf(text) !== i))];
   assert.deepEqual(repeated, []);
+});
+
+test("publish uses the supervised adapter and exact Draft identity", async () => {
+  const calls: unknown[] = [];
+  (globalThis as any).__AGENTSH_PI__ = {
+    getSupervisorState: () => ({ configured: true, active: true, protocol: "rest" }),
+    subagentAdapter: {
+      async execute(_id: string, params: unknown) {
+        calls.push(params);
+        return { content: [{ type: "text", text: "Publication approval requested" }], details: {} };
+      },
+      detailsFailed: () => false,
+      renderCall() {},
+      renderResult() {},
+    },
+  };
+  try {
+    const tool = subagentTool();
+    const draftId = "session-12345678-1234-4234-9234-123456789abc";
+    await tool.execute(
+      "public-publish-regression",
+      { mode: "draft", action: "publish", draft_id: draftId },
+      undefined,
+      undefined,
+      { sessionManager: { getSessionId: () => "public-publish-session" }, cwd: process.cwd() },
+    );
+    assert.deepEqual(calls, [
+      {
+        mode: "draft",
+        action: "publish",
+        draft_id: draftId,
+        cleanupWorktreesOnReap: false,
+        automaticWorktrees: false,
+      },
+    ]);
+  } finally {
+    delete (globalThis as any).__AGENTSH_PI__;
+  }
 });
 
 test("tasks and chain items still require a task and acceptance criteria", () => {

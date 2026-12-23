@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { MAX_GOAL_OBJECTIVE_LENGTH } from "../shared/goal-text-limits.ts";
 import { homedir } from "node:os";
 import {
@@ -9,29 +9,29 @@ import {
 import { worktreeGoalProvenance } from "./worktree-goal-provenance.ts";
 import {
   DelegatedGoalRegistry,
+  DelegatedGoalRevisionError,
+  validateDelegatedGoals,
+  type DelegatedGoals,
   type DelegatedGoalEntry,
   type DelegatedGoalExecutor,
   type DelegatedGoalStopProof,
   type DelegatedGoalRequest,
 } from "./delegated-goals.ts";
+import { controlFingerprint } from "./delegated-goal-transitions.ts";
 import { registerGoalReview, previewGoalReview } from "./goal-review.ts";
 import { resolveGoalLimits } from "../shared/delegated-goal-policy.ts";
+import { confirmHumanLegacyForget } from "./human-goal-forget.ts";
+import { defaultSavedGoalRepository, validateSavedGoalRepositories } from "./goal/repositories.ts";
+import { piAutoGoalWorkerBin } from "../shared/pi-auto-worker-bin.ts";
 import { TaskwarriorGoalBackend, type GoalManagement } from "./taskwarrior-goal-backend.ts";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
 import { goalSessionBranch } from "../shared/goal-session-state.ts";
 import {
   validateGoalManagement,
   validateSavedGoalControl,
+  savedGoalBudgetUpdate,
   type SavedGoalControl,
 } from "./saved-goal-control.ts";
-import {
-  checkPr,
-  gateResult,
-  parsePrRef,
-  prFromCheck,
-  type GoalCheck,
-  type GoalPr,
-} from "./goal/prs.ts";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { workspaceRepositories } from "./worktree/repositories.js";
 import {
@@ -42,6 +42,7 @@ import {
 } from "../shared/subagent-worktrees.ts";
 import { withinDiscoveryBudget, yieldDiscovery } from "./worktree/discovery-budget.ts";
 import { harnessReadOnlyRegistry } from "../shared/harness-readonly.ts";
+import { savedGoalPrNotificationToolCallId } from "./saved-goal-notifications.ts";
 import { readGoalTasks, addGoalTask } from "../shared/goal-progress.ts";
 import { readGoalHistory } from "./goal/history.js";
 import type {
@@ -62,8 +63,29 @@ import {
 } from "./worktree/git.js";
 import type { WorktreeSettingsRuntime } from "./worktree/settings.js";
 import { createGoal, transitionGoal, type GoalRuntime } from "./goal/runtime.js";
+import { verifyHostPrCompletion } from "./goal/host-publication-gate.ts";
+import {
+  checkPr,
+  gateResult,
+  openPrRefs,
+  parsePrRef,
+  prFromCheck,
+  PrWatchers,
+  type GoalCheck,
+  type GoalPr,
+  type PrEvent,
+} from "./goal/prs.ts";
 import { currentTokenTotal } from "./goal/accounting.js";
 import type { GoalCommandController } from "./goal/commands.js";
+
+function truncateServiceTextUtf8(text: string, maxBytes: number): string {
+  let result = "";
+  for (const character of text) {
+    if (Buffer.byteLength(result + character) > maxBytes) break;
+    result += character;
+  }
+  return result;
+}
 
 type Dialog = {
   id: string;
@@ -98,6 +120,7 @@ const METADATA_GOAL_ACTIONS = [
   "goals.complete",
   "goals.answer",
   "goals.reference",
+  "goals.pr",
   "goals.dependencies",
   "goals.blocker.add",
   "goals.blocker.clear",
@@ -115,6 +138,7 @@ const actions = [
   "goals.tasks",
   "goals.answer",
   "goals.reference",
+  "goals.pr",
   "goals.dependencies",
   "goals.blocker.add",
   "goals.blocker.clear",
@@ -211,11 +235,39 @@ function validateWorktreeCompletionRequest(r: any) {
   }
 }
 
-/** The Paseo view of saved Goals. A verified stop proof is private runtime state. */
-function bridgeGoals<T extends { entries: { stopProof?: unknown }[] }>(snapshot: T): T {
+/** Keep Paseo's strict saved-Goal wire schema independent of private execution metadata. */
+function bridgeGoals(snapshot: DelegatedGoals): DelegatedGoals {
   return {
     ...snapshot,
-    entries: snapshot.entries.map(({ stopProof: _private, ...entry }) => entry),
+    entries: snapshot.entries.map(
+      ({
+        stopProof: _stopProof,
+        repos: _repos,
+        originBindings: _origins,
+        hostPrs: _hostPrs,
+        hostChecks: _hostChecks,
+        initialHostPrRefs: _initialRefs,
+        hostPrFailures: _hostFailures,
+        child,
+        prs,
+        checks,
+        ...entry
+      }) => ({
+        ...entry,
+        child: child
+          ? {
+              taskId: child.taskId,
+              childId: child.childId,
+              jobId: child.jobId,
+              attempt: child.attempt,
+              ...(child.model === undefined ? {} : { model: child.model }),
+            }
+          : null,
+        // Registry validation already caps both lists below Paseo's limit.
+        ...(prs ? { prs: prs.map(({ head: _head, headSha: _headSha, ...pr }) => pr) } : {}),
+        ...(checks ? { checks } : {}),
+      }),
+    ),
   };
 }
 
@@ -259,6 +311,11 @@ export function createWorkflowService(
     }
   }
   /** The entry with its limits resolved against the configured defaults. */
+  function piAutoWorkerExecutable(entry?: Readonly<DelegatedGoalEntry>): string {
+    return piAutoGoalWorkerBin(
+      entry?.child?.backend === "pi-auto" ? (entry.child.piAutoWorkerBin ?? "") : undefined,
+    );
+  }
   function withResolvedLimits(entry: Readonly<DelegatedGoalEntry>) {
     const limits = resolveGoalLimits(entry.continuationLimits, runtime.settings.continuationLimits);
     return { ...entry, continuationLimits: limits };
@@ -279,8 +336,26 @@ export function createWorkflowService(
     {
       executionAvailable: (entry) => executionUnavailableReason(entry) === null,
       executionUnavailableReason,
-      start: (entry) => childExecutor().start(withResolvedLimits(entry)),
-      resume: (entry) => childExecutor().resume(withResolvedLimits(entry)),
+      preflight: (entry, action) => {
+        const executor = childExecutor();
+        if (!executor.preflight) throw new Error("Trusted Goal launch preflight is unavailable");
+        return executor.preflight(withResolvedLimits(entry), action);
+      },
+      prepareStart: (entry) => {
+        const executor = childExecutor();
+        if (!executor.prepareStart)
+          throw new Error("Trusted Goal backend and repository preflight is unavailable");
+        return executor.prepareStart(withResolvedLimits(entry));
+      },
+      start: (entry, preparation) => childExecutor().start(withResolvedLimits(entry), preparation),
+      prepareResume: (entry) => {
+        const executor = childExecutor();
+        if (entry.child?.backend === "pi-auto" && !executor.prepareResume)
+          throw new Error("Trusted Pi Auto continuation preparation is unavailable");
+        return executor.prepareResume?.(withResolvedLimits(entry));
+      },
+      resume: (entry, preparation) =>
+        childExecutor().resume(withResolvedLimits(entry), preparation),
       pause: (entry) => childExecutor().pause(entry),
       registerReview: async (entry, title, target, role) => {
         const executor = childExecutor();
@@ -310,6 +385,98 @@ export function createWorkflowService(
         if (!executor.verifyStopped)
           throw new Error("Owned child stop verification is unavailable");
         return executor.verifyStopped(entry);
+      },
+      verifyClearable: async (context) => {
+        const executor = childExecutor();
+        if (!executor.verifyClearable)
+          throw new Error("Clear-only resource verification is unavailable");
+        await executor.verifyClearable(context);
+        current();
+      },
+      verifyLegacyForget: async (entry, pendingIntent) => {
+        const executor = childExecutor();
+        if (!executor.verifyLegacyForget)
+          throw new Error("Human recovery eligibility is unavailable");
+        await executor.verifyLegacyForget(entry, pendingIntent);
+        current();
+      },
+      piAutoGoalView: async (entry) => {
+        const executor = childExecutor();
+        if (!executor.piAutoGoalView) throw new Error("Pi Auto Goal diagnostics are unavailable");
+        const view = await executor.piAutoGoalView(entry);
+        current();
+        return view;
+      },
+      humanForgetReport: async (entry) => {
+        const executor = childExecutor();
+        if (!executor.humanForgetReport) throw new Error("Human recovery inventory is unavailable");
+        const report = await executor.humanForgetReport(entry);
+        current();
+        return report;
+      },
+      verifyCleanup: async (entry) => {
+        if (entry.child?.backend !== "pi-auto") return;
+        const executor = childExecutor();
+        if (!executor.verifyCleanup)
+          throw new Error(
+            "Pi Auto volume, artifact and helper teardown verification is unavailable",
+          );
+        await executor.verifyCleanup(entry);
+      },
+      verifyCompletion: async (entry) => {
+        const executor = childExecutor();
+        // Backend choice is pinned to the exact retained child identity at launch. Never
+        // consult the mutable experimental selector here: toggling it cannot erase a gate.
+        const verification = await executor.verifyCompletion?.(entry);
+        if (entry.child?.backend !== "pi-auto") return;
+        if (!verification) throw new Error("Pi cannot check the Draft's Apply and cleanup receipt");
+        const hostPrs = entry.hostPrs ?? [];
+        if (verification.requiresPrs && !hostPrs.length)
+          throw new Error("Main host has not registered any published PRs for this Pi Auto Goal");
+        const fresh = await verifyHostPrCompletion(
+          verification.requiredPrs ?? [],
+          hostPrs,
+          entry.initialHostPrRefs ?? [],
+          async (previous) => {
+            const parsed = parsePrRef(previous.ref);
+            const check = await checkPr(parsed.ref, true, lifetime.signal);
+            return {
+              pr: prFromCheck(parsed.ref, check, previous),
+              check: gateResult(parsed.ref, check),
+            };
+          },
+          async (pr) => {
+            if (!executor.verifyPublishedPr)
+              throw new Error("Host PR commit binding is unavailable");
+            await executor.verifyPublishedPr(entry, pr);
+          },
+        );
+        return {
+          requiresPrs: verification.requiresPrs,
+          requiredPrs: verification.requiredPrs,
+          hostChecks: fresh.checks,
+          hostPrs: fresh.prs,
+        };
+      },
+      requiredPrs: (entry) => {
+        const executor = childExecutor();
+        if (!executor.requiredPrs) throw new Error("Applied repository coverage is unavailable");
+        return executor.requiredPrs(entry);
+      },
+      registerPr: async (entry, ref) => {
+        if (entry.child?.backend !== "pi-auto")
+          throw new Error("Only Pi Auto saved Goals accept host PR registration");
+        const parsed = parsePrRef(ref);
+        const check = await checkPr(parsed.ref, true, lifetime.signal);
+        const headSha = check.head ?? check.headSha ?? check.head_sha;
+        if (!headSha)
+          throw new Error(`Host forge check did not report the source commit for ${parsed.ref}`);
+        const pr = { ...prFromCheck(parsed.ref, check), headSha };
+        const executor = childExecutor();
+        if (!executor.verifyPublishedPr)
+          throw new Error("Wrapper-published PR verification is unavailable");
+        await executor.verifyPublishedPr(entry, pr);
+        return { pr, check: gateResult(parsed.ref, check) };
       },
       // Lets a restarted parent settle a start that never produced a child (#707).
       verifyLaunchAbsent: (entry) => {
@@ -374,6 +541,136 @@ export function createWorkflowService(
     return delegated.mutate(sessionId, request);
   }
   const lifetime = new AbortController();
+  const savedPrOwners = new Map<string, Set<string>>();
+  const savedPrRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const savedPrWatchers = new PrWatchers((ref, event) => {
+    void processSavedPrEvent(ref, event, 0);
+  });
+  const SAVED_PR_EVENTS = new Set([
+    "review",
+    "comment",
+    "push",
+    "ci-green",
+    "ci-failed",
+    "merged",
+    "closed",
+    "error",
+  ]);
+  function scheduleSavedPrRetry(ref: string, event: PrEvent, attempt: number) {
+    if (closed || attempt > 3 || savedPrRetryTimers.has(ref)) return;
+    const delays = [1_000, 5_000, 15_000];
+    const timer = setTimeout(
+      () => {
+        savedPrRetryTimers.delete(ref);
+        void processSavedPrEvent(ref, event, attempt);
+      },
+      delays[Math.min(attempt - 1, delays.length - 1)],
+    );
+    savedPrRetryTimers.set(ref, timer);
+  }
+  async function processSavedPrEvent(ref: string, event: PrEvent, attempt: number) {
+    const eventId =
+      event.watchEventId ?? createHash("sha256").update(JSON.stringify(event)).digest("hex");
+    const owners = [...(savedPrOwners.get(ref) ?? [])];
+    if (!owners.length || !SAVED_PR_EVENTS.has(event.event)) return;
+    try {
+      const before = delegated.snapshot().entries.filter((entry) => owners.includes(entry.id));
+      if (!before.length) return;
+      const check = await checkPr(ref, true, lifetime.signal);
+      current();
+      const existing = before.flatMap((entry) => entry.hostPrs ?? []).find((pr) => pr.ref === ref);
+      const pr = prFromCheck(ref, check, existing);
+      const gate = gateResult(ref, check);
+      const updated = await delegated.recordHostPr(ref, pr, gate);
+      current();
+      syncSavedPrWatchers();
+      for (const entry of updated.entries.filter((candidate) => owners.includes(candidate.id))) {
+        if (!entry.child || entry.child.backend !== "pi-auto") continue;
+        const worktreeResult =
+          event.event === "merged"
+            ? await (
+                await import("./goal/pr-tool.ts")
+              ).completeMergedWorktree(ctx, pr, entry.id, true, current, lifetime.signal)
+            : undefined;
+        current();
+        const notificationId = savedGoalPrNotificationToolCallId(
+          entry.id,
+          ref,
+          JSON.stringify([eventId, pr.state, pr.ci, pr.headSha ?? null]),
+        );
+        const parentMessage = truncateServiceTextUtf8(
+          [
+            `Pi Auto Goal ${entry.id}: PR ${ref} reported ${event.event}; host check ` +
+              `${pr.state}, CI ${pr.ci ?? "unknown"}. Review the saved Goal; ` +
+              "the worker was not resumed.",
+            worktreeResult,
+          ]
+            .filter(Boolean)
+            .join(" "),
+          900,
+        );
+        const { notifyParent } = await import("../shared/quiet-state.ts");
+        const notification = notifyParent(sessionId, entry.child.childId, notificationId, {
+          message: parentMessage,
+          requires_guidance: true,
+        });
+        if ((notification.details as any)?.accepted !== true)
+          throw new Error("Parent wake was not durably accepted");
+        pi.events.emit("workflows:saved-goal-pr-event", {
+          entryId: entry.id,
+          goalId: entry.id,
+          ref,
+          event: structuredClone(event),
+          pr: structuredClone(pr),
+          check: structuredClone(gate),
+          ...(worktreeResult ? { worktree: worktreeResult } : {}),
+        });
+        if (ctx.hasUI)
+          ctx.ui.notify(`Saved Goal ${entry.id} PR event: ${event.event} (${ref})`, "info");
+        if (entry.status === "active" && event.event !== "error") {
+          const executor = childExecutor();
+          await executor.prEvent?.(entry, ref, event);
+        }
+      }
+      const retry = savedPrRetryTimers.get(ref);
+      if (retry) clearTimeout(retry);
+      savedPrRetryTimers.delete(ref);
+    } catch (error) {
+      if (closed) return;
+      const reason = error instanceof Error ? error.message : String(error);
+      notice = `Saved Goal PR watch retained for retry: ${reason.slice(0, 800)}`;
+      try {
+        await delegated.recordHostPrFailure(ref, event.event, reason, attempt + 1, eventId);
+      } catch (persistError) {
+        notice += `; failure receipt could not be persisted: ${String(persistError).slice(0, 300)}`;
+      }
+      scheduleSavedPrRetry(ref, event, attempt + 1);
+    }
+  }
+  function syncSavedPrWatchers() {
+    savedPrOwners.clear();
+    const refs = new Set<string>();
+    for (const entry of delegated.snapshot().entries) {
+      if (
+        entry.child?.backend !== "pi-auto" ||
+        !["active", "paused", "budget_limited"].includes(entry.status)
+      )
+        continue;
+      for (const ref of openPrRefs(entry.hostPrs)) {
+        refs.add(ref);
+        const owners = savedPrOwners.get(ref) ?? new Set<string>();
+        owners.add(entry.id);
+        savedPrOwners.set(ref, owners);
+      }
+      for (const failure of entry.hostPrFailures ?? [])
+        scheduleSavedPrRetry(
+          failure.ref,
+          { event: failure.event, pr: failure.ref, watchEventId: failure.eventId },
+          failure.attempts,
+        );
+    }
+    savedPrWatchers.sync([...refs]);
+  }
   let startingReady = false;
   async function startReadyGoals() {
     if (closed || startingReady || operation || toolMutation || externalBusy()) return;
@@ -1080,6 +1377,10 @@ export function createWorkflowService(
       childExecutor();
     }
     if (["goals.start", "goals.resume"].includes(r.action)) {
+      const piAuto = entry?.child
+        ? entry.child.backend === "pi-auto"
+        : runtime.settings.experimental?.piAutoCoordinator === true;
+      if (piAuto) piAutoWorkerExecutable(entry);
       const unavailable = executionUnavailableReason(entry);
       if (unavailable) throw new Error(unavailable);
       if (!entry || entry.revision !== r.expectedEntryRevision) throw new Error("Goal changed");
@@ -1098,7 +1399,26 @@ export function createWorkflowService(
       const changedAvailability = executionUnavailableReason(entry);
       if (changedAvailability) throw new Error(changedAvailability);
     }
-    await mutateGoal(r);
+    let goalRequest = r;
+    if (["goals.start", "goals.resume"].includes(r.action)) {
+      const piAuto = entry?.child
+        ? entry.child.backend === "pi-auto"
+        : runtime.settings.experimental?.piAutoCoordinator === true;
+      if (piAuto) {
+        piAutoWorkerExecutable(entry);
+        let repos = entry?.repos;
+        if (!repos && r.action === "goals.start") {
+          const root = await defaultSavedGoalRepository(ctx.cwd, op.controller.signal);
+          if (!root)
+            throw new Error("This owner cwd is a repository container; explicitly select repos");
+          repos = [root];
+        }
+        if (!repos) throw new Error("This Pi Auto Goal has no recorded repositories");
+        goalRequest = { ...r, repos };
+      }
+    }
+    await mutateGoal(goalRequest);
+    syncSavedPrWatchers();
   }
   async function runWorktreeCompletion(op: Operation, r: any, commandCtx: CommandContext) {
     current(op);
@@ -1371,7 +1691,7 @@ export function createWorkflowService(
     if (r.operation === "review") return reviewPreview(r);
     const allowed =
       r.operation === "snapshot"
-        ? ["operation", "sessionId", "serviceEpoch"]
+        ? ["operation", "sessionId", "serviceEpoch", "inspectGoalId"]
         : [
             "operation",
             "sessionId",
@@ -1388,6 +1708,7 @@ export function createWorkflowService(
             "brief",
             "text",
             "tokenBudget",
+            "repos",
             "continuationLimits",
             "questionId",
             "questionRevision",
@@ -1401,6 +1722,8 @@ export function createWorkflowService(
             "reviewTitle",
             "reviewTarget",
             "reviewRole",
+            "pr",
+            "remove",
             "waitsFor",
             "blockerReason",
             "blockerEvidence",
@@ -1416,7 +1739,17 @@ export function createWorkflowService(
           ];
     if (Object.keys(r).some((key) => !allowed.includes(key)))
       throw new Error("Unknown workflow fields");
-    if (r.operation === "snapshot") return snapshot();
+    if (r.operation === "snapshot") {
+      if (r.inspectGoalId !== undefined) {
+        if (typeof r.inspectGoalId !== "string" || !uuid.test(r.inspectGoalId))
+          throw new Error("Invalid Goal inspection ID");
+        if (!findDelegatedEntry(r.inspectGoalId))
+          throw new Error("Saved Goal not found in this owner session");
+        await delegated.refreshPiAutoGoalView(r.inspectGoalId);
+        current();
+      }
+      return snapshot();
+    }
     if (!uuid.test(r.requestId ?? "") || !["start", "send", "cancel"].includes(r.operation))
       throw new Error("Invalid workflow mutation");
     const fingerprint = JSON.stringify(
@@ -1566,6 +1899,7 @@ export function createWorkflowService(
         // Cache at service level only AFTER success; failed retries must reach
         // the registry's retained rejection instead of looking applied.
         await mutateGoal(r);
+        syncSavedPrWatchers();
         requests.set(r.requestId, fingerprint);
         notice = null;
         return snapshot();
@@ -1637,6 +1971,8 @@ export function createWorkflowService(
       revision: entry.revision,
       policyRevision: entry.policyRevision,
       child: entry.child,
+      ...(entry.piAuto ? { piAuto: entry.piAuto } : {}),
+      repos: entry.repos ?? [],
       taskCount: entry.tasks.length,
       completedTasks: entry.tasks.filter((task) => task.status === "completed").length,
     };
@@ -1653,8 +1989,9 @@ export function createWorkflowService(
       tokensUsed: entry.tokensUsed,
       observation: entry.observation,
       planning: entry.planning,
-      prs: entry.prs ?? [],
-      checks: entry.checks ?? [],
+      prs: entry.child?.backend === "pi-auto" ? (entry.hostPrs ?? []) : (entry.prs ?? []),
+      checks: entry.child?.backend === "pi-auto" ? (entry.hostChecks ?? []) : (entry.checks ?? []),
+      ...(entry.hostPrFailures?.length ? { host_pr_failures: entry.hostPrFailures } : {}),
     };
   }
   // The saved-goal revisions the model last saw. A mutation is rejected when
@@ -1673,6 +2010,110 @@ export function createWorkflowService(
         `(now: ${JSON.stringify(view)}). Check it still applies and call again`,
     );
   }
+  /** UI command only: no saved-tool action or generic workflow mutation exposes this. */
+  async function forgetLegacyGoalFromHumanUi(id: string, caller: ExtensionContext) {
+    current();
+    if (
+      !caller.hasUI ||
+      !caller.isIdle() ||
+      caller.sessionManager.getSessionId() !== sessionId ||
+      caller.cwd !== ctx.cwd ||
+      runtime.activeGoal?.status === "active"
+    )
+      throw new Error("Open legacy recovery in the owning human UI with the current Goal paused");
+    if (operation || toolMutation)
+      throw new Error("Finish the current workflow operation before legacy recovery");
+    const cwd = ctx.cwd;
+    const leaf = caller.sessionManager.getLeafId();
+    const menuGeneration = runtime.menuGeneration;
+    const menuController = runtime.menuController;
+    const fence = {
+      check() {
+        if (
+          closed ||
+          lifetime.signal.aborted ||
+          caller.sessionManager.getSessionId() !== sessionId ||
+          caller.cwd !== cwd ||
+          ctx.cwd !== cwd ||
+          caller.sessionManager.getLeafId() !== leaf ||
+          runtime.menuGeneration !== menuGeneration ||
+          runtime.menuController !== menuController ||
+          menuController.signal.aborted ||
+          !caller.isIdle()
+        )
+          throw new Error("Legacy recovery owner or UI context changed");
+      },
+    };
+    toolMutation = fence;
+    try {
+      const binding = await delegated.previewLegacyForget(sessionId, id);
+      current();
+      const backend = childExecutor();
+      if (!backend.humanForgetReport)
+        throw new Error("Resource check UI is unavailable; reload the updated parent runtime");
+      const entry = findDelegatedEntry(id);
+      if (!entry) throw new Error("Goal changed before the recovery checklist");
+      const report = await backend.humanForgetReport(entry);
+      current();
+      const reportKey = (value: typeof report) =>
+        JSON.stringify([
+          value.state,
+          value.recordPath,
+          value.recordSha256,
+          value.entries.map((item) => [
+            item.sequence,
+            item.kind,
+            item.key,
+            item.resource,
+            item.status,
+            item.detail,
+          ]),
+          value.unverifiedRows ?? [],
+          value.cleanupCommands,
+          value.note,
+        ]);
+      const originalReport = reportKey(report);
+      const authorization = await confirmHumanLegacyForget(binding, caller, {
+        delegatedChild: false,
+        report,
+        prepareCleanup(commands) {
+          fence.check();
+          caller.ui.setEditorText(
+            "Run these cleanup commands with normal permissions. " +
+              "Stop if a command cannot confirm that it owns the resource.\n" +
+              commands.join("\n"),
+          );
+          caller.ui.notify("Cleanup is ready to submit. No Goal records were changed.", "info");
+        },
+        isCurrent: () =>
+          !closed &&
+          toolMutation === fence &&
+          ctx.cwd === cwd &&
+          caller.sessionManager.getLeafId() === leaf &&
+          runtime.menuGeneration === menuGeneration &&
+          runtime.menuController === menuController &&
+          !menuController.signal.aborted,
+      });
+      if (!authorization) return;
+      current();
+      const freshEntry = findDelegatedEntry(id);
+      if (!freshEntry) throw new Error("Goal changed during recovery confirmation");
+      const freshReport = await backend.humanForgetReport(freshEntry);
+      current();
+      if (reportKey(freshReport) !== originalReport)
+        throw new Error("Resource checks changed. Review the updated checklist before forgetting.");
+      await delegated.forgetLegacyHuman(sessionId, id, binding.expectedRevision, authorization);
+      current();
+      seenSavedRevisions.delete(id);
+      syncSavedPrWatchers();
+      caller.ui.notify(
+        "Forgot the Goal records only. No resources were stopped or removed.",
+        "info",
+      );
+    } finally {
+      if (toolMutation === fence) toolMutation = undefined;
+    }
+  }
   async function manageSavedGoal(
     params: SavedGoalControl,
     caller: ExtensionContext,
@@ -1690,7 +2131,13 @@ export function createWorkflowService(
   async function readSavedGoals(params: SavedGoalControl, signal?: AbortSignal) {
     await delegated.refresh();
     current();
+    syncSavedPrWatchers();
     signal?.throwIfAborted();
+    if (params.action === "status") {
+      await delegated.refreshPiAutoGoalView(params.goal_id!);
+      current();
+      signal?.throwIfAborted();
+    }
     const entries = delegated.snapshot().entries;
     if (params.action === "list") {
       const offset = params.offset ?? 0;
@@ -1731,6 +2178,38 @@ export function createWorkflowService(
       entry = findDelegatedEntry(params.goal_id)!;
       if (seen !== undefined) seenSavedRevisions.set(entry.id, entry.revision);
     }
+    let scopedRepos = params.repos ?? entry?.repos;
+    // Pause, Clear, Complete and PR registration must still work after a repository moved.
+    const checksRepos =
+      create ||
+      params.action === "start" ||
+      params.action === "resume" ||
+      (params.action === "update" && params.repos !== undefined);
+    if (scopedRepos !== undefined && checksRepos)
+      scopedRepos = await validateSavedGoalRepositories(scopedRepos, signal);
+    const piAutoForRequest = entry?.child
+      ? entry.child.backend === "pi-auto"
+      : runtime.settings.experimental?.piAutoCoordinator === true;
+    if ((params.action === "start" || params.action === "resume") && piAutoForRequest)
+      piAutoWorkerExecutable(entry);
+    if (create && piAutoForRequest && scopedRepos === undefined) {
+      const root = await defaultSavedGoalRepository(ctx.cwd, signal);
+      if (!root)
+        throw new Error("This owner cwd is a repository container; explicitly select repos");
+      scopedRepos = [root];
+    }
+    if (
+      (params.action === "start" || params.action === "resume") &&
+      piAutoForRequest &&
+      scopedRepos === undefined
+    ) {
+      if (params.action === "resume")
+        throw new Error("This Pi Auto Goal has no recorded repositories");
+      const root = await defaultSavedGoalRepository(ctx.cwd, signal);
+      if (!root)
+        throw new Error("This owner cwd is a repository container; explicitly select repos");
+      scopedRepos = [root];
+    }
     const cwd = ctx.cwd;
     const resolvedLimits = () =>
       JSON.stringify(
@@ -1741,7 +2220,10 @@ export function createWorkflowService(
     const fence = {
       check() {
         signal?.throwIfAborted();
-        const sameContext = caller.sessionManager.getSessionId() === sessionId && ctx.cwd === cwd;
+        const sameContext =
+          caller.sessionManager.getSessionId() === sessionId &&
+          caller.cwd === cwd &&
+          ctx.cwd === cwd;
         if (!sameContext || (launch && limits !== resolvedLimits())) {
           throw new Error("Saved-Goal launch context or limits changed");
         }
@@ -1767,8 +2249,58 @@ export function createWorkflowService(
       if (params.management) {
         stageManagement(params.request_id!, { id: entry?.id, change: params.management });
       }
-      const result = await mutateGoal(savedGoalRequest(params, entry, checkedPrs));
+      const request = savedGoalRequest(params, entry, checkedPrs, scopedRepos);
+      let result: DelegatedGoals;
+      try {
+        result = await mutateGoal(request);
+      } catch (error) {
+        if (
+          params.action !== "pr" ||
+          entry?.child?.backend !== "pi-auto" ||
+          !["paused", "budget_limited"].includes(entry.status) ||
+          !(error instanceof DelegatedGoalRevisionError)
+        )
+          throw error;
+        // Only a pre-action revision race may be retried. A fresh request reruns
+        // stopped-attempt, origin, forge and repository-coverage checks in full.
+        const expected = controlFingerprint(entry);
+        current();
+        fence.check();
+        await delegated.refresh();
+        current();
+        fence.check();
+        const fresh = findDelegatedEntry(params.goal_id);
+        if (
+          runtime.agentRunOrigin === "automatic" ||
+          operation ||
+          startingReady ||
+          externalBusy() ||
+          !fresh ||
+          fresh.revision === entry.revision ||
+          !["paused", "budget_limited"].includes(fresh.status) ||
+          fresh.child?.backend !== "pi-auto" ||
+          controlFingerprint(fresh) !== expected
+        )
+          throw error;
+        if (fresh.repos !== undefined) await validateSavedGoalRepositories(fresh.repos, signal);
+        current();
+        fence.check();
+        if (
+          runtime.agentRunOrigin === "automatic" ||
+          operation ||
+          startingReady ||
+          externalBusy() ||
+          toolMutation !== fence
+        )
+          throw error;
+        entry = fresh;
+        result = await mutateGoal({
+          ...savedGoalRequest(params, entry, undefined, entry.repos),
+          requestId: randomUUID(),
+        });
+      }
       current();
+      syncSavedPrWatchers();
       const id = create ? result.entries.at(-1)!.id : params.goal_id!;
       return { scope: "saved", goal: seenSaved(savedGoalView(findDelegatedEntry(id)!)) };
     } finally {
@@ -1831,18 +2363,23 @@ export function createWorkflowService(
     params: SavedGoalControl,
     entry: SavedEntry | undefined,
     checkedPrs?: { prs: GoalPr[]; checks: GoalCheck[] },
+    scopedRepos?: string[],
   ) {
+    const budgetUpdate = savedGoalBudgetUpdate(params, entry);
     const metadataOnly =
       params.action === "update" &&
       (params.management !== undefined || params.objective !== undefined) &&
+      params.repos === undefined &&
       params.brief === undefined &&
       !params.task_edits?.length &&
       !params.remove_task_ids?.length;
-    const action = metadataOnly
-      ? "goals.edit"
-      : params.action === "update"
-        ? "goals.tasks"
-        : `goals.${params.action}`;
+    const action = budgetUpdate
+      ? "goals.limits"
+      : metadataOnly
+        ? "goals.edit"
+        : params.action === "update"
+          ? "goals.tasks"
+          : `goals.${params.action}`;
     const target =
       params.action === "create"
         ? {
@@ -1852,29 +2389,47 @@ export function createWorkflowService(
             initialTasks: (params.steps ?? []).map(({ text, status }) => ({ text, status })),
             initialPrs: checkedPrs ?? { prs: [], checks: [] },
             ...(params.token_budget === undefined ? {} : { tokenBudget: params.token_budget }),
+            ...(scopedRepos === undefined ? {} : { repos: scopedRepos }),
             expectedRegistryRevision: delegated.snapshot().revision,
           }
-        : { expectedGoalId: params.goal_id!, expectedEntryRevision: entry!.revision };
+        : budgetUpdate
+          ? { expectedGoalId: params.goal_id!, ...budgetUpdate }
+          : { expectedGoalId: params.goal_id!, expectedEntryRevision: entry!.revision };
     const taskChanges =
-      params.action === "update"
+      params.action === "update" && !budgetUpdate
         ? {
             ...(params.task_edits === undefined ? {} : { taskEdits: params.task_edits }),
             ...(params.remove_task_ids === undefined
               ? {}
               : { removeTaskIds: params.remove_task_ids }),
+            ...(scopedRepos === undefined ? {} : { repos: scopedRepos }),
             ...(params.brief === undefined ? {} : { brief: params.brief }),
             ...(params.objective === undefined ? {} : { objective: params.objective }),
           }
         : {};
+    const launchScope =
+      (params.action === "start" || params.action === "resume") && scopedRepos !== undefined
+        ? { repos: scopedRepos }
+        : {};
     const completion = params.action === "complete" ? savedGoalCompletion(params, checkedPrs) : {};
+    const pr =
+      params.action === "pr" ? { pr: params.pr, ...(params.remove ? { remove: true } : {}) } : {};
     return {
       action: action as any,
       requestId: params.request_id!,
       ...target,
       ...(metadataOnly ? { objective: params.objective ?? entry!.text } : taskChanges),
       ...completion,
+      ...pr,
+      ...launchScope,
     };
   }
+  void delegated
+    .refresh()
+    .then(syncSavedPrWatchers)
+    .catch((error) => {
+      if (!closed) notice = `Saved Goal refresh failed: ${String(error).slice(0, 1000)}`;
+    });
   return {
     protocol: 1,
     sessionId,
@@ -1926,6 +2481,47 @@ export function createWorkflowService(
       }
     },
     manageSavedGoal,
+    /** Internal read-only PR provenance. Not an RPC action or physical cleanup proof. */
+    savedGoalPrCleanupRevision(binding: {
+      sessionId: string;
+      serviceEpoch: string;
+      entryId: string;
+      ref: string;
+      expectedRevision?: number;
+    }): number | undefined {
+      try {
+        current();
+        if (binding.sessionId !== sessionId || binding.serviceEpoch !== serviceEpoch) return;
+        if (parsePrRef(binding.ref).ref !== binding.ref) return;
+        const { state, intents, pending } = delegatedStore.inspection();
+        validateDelegatedGoals(state);
+        if (!Array.isArray(intents) || !Array.isArray(pending)) return;
+        const entry = state.entries.find((candidate) => candidate.id === binding.entryId);
+        const local = delegated
+          .snapshot()
+          .entries.find((candidate) => candidate.id === binding.entryId);
+        if (
+          !entry ||
+          !local ||
+          entry.revision !== local.revision ||
+          (binding.expectedRevision !== undefined && binding.expectedRevision !== entry.revision) ||
+          entry.child?.backend !== "pi-auto" ||
+          !["active", "paused", "complete"].includes(entry.status) ||
+          intents.some((intent) => !intent || typeof intent.entryId !== "string") ||
+          intents.some((intent) => intent.entryId === entry.id) ||
+          pending.includes(entry.id) ||
+          !entry.hostPrs?.some(
+            (pr) => pr.ref === binding.ref && pr.state === "merged" && pr.ci === "green",
+          )
+        )
+          return;
+        return entry.revision;
+      } catch {
+        return undefined;
+      }
+    },
+    forgetLegacyGoalFromHumanUi,
+    piAutoCoordinatorEnabled: () => runtime.settings.experimental?.piAutoCoordinator === true,
     startReadyGoals,
     hasOperation: () => !!operation || !!toolMutation || startingReady,
     refreshContext(next: ExtensionContext) {
@@ -1945,6 +2541,10 @@ export function createWorkflowService(
     dispose() {
       if (closed) return;
       closed = true;
+      savedPrWatchers.stopAll();
+      savedPrOwners.clear();
+      for (const timer of savedPrRetryTimers.values()) clearTimeout(timer);
+      savedPrRetryTimers.clear();
       lifetime.abort();
       clearInterval(readyTimer);
       inventoryController?.abort();

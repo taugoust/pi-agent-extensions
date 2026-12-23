@@ -7,7 +7,7 @@ workdir="$TMPDIR/background-job-check"
 srcdir="$workdir/src"
 outdir="$workdir/out"
 mkdir -p "$srcdir/background-job" "$srcdir/shared" "$srcdir/subagent" \
-  "$outdir/background-job" "$workdir/home" "$workdir/tmp"
+  "$srcdir/workflows/goal" "$outdir/background-job" "$workdir/home" "$workdir/tmp"
 
 copy_sources() {
   local dir=$1
@@ -19,6 +19,7 @@ copy_sources() {
 }
 subagent_sources=(
   readonly-job-ancestry.test.ts tui-worker-store.ts acceptance.ts managed-goal.ts goal-policy.ts
+  pi-auto-goal-environment.ts goal-rpc.ts
   verification-machine.ts verification-output.ts
   worker-turn-machine.ts continuation-budget-machine.ts worker-interactions-machine.ts outcome.ts
 )
@@ -71,6 +72,7 @@ background_sources=(
   watch-output.mjs watch-machine.mjs watch-machine.test.mjs
 )
 copy_sources subagent "${subagent_sources[@]}"
+copy_sources workflows/goal repositories.ts
 copy_sources shared "${shared_sources[@]}"
 copy_sources background-job "${background_sources[@]}"
 printf '%s\n' '{"type":"module"}' >"$srcdir/package.json"
@@ -162,6 +164,12 @@ node --test "$outdir/background-job/pane-read-race.test.js"
 node --test "$outdir/background-job/read-races.test.js"
 node --test "$outdir/background-job/reaped-watch.test.js"
 node "$outdir/background-job/supervisor-auth.test.mjs"
+# The watch runner and supervised helpers run on any node from PATH. They must not import
+# TypeScript, so load them with type stripping turned off.
+for helper in watch-runner.mjs supervised-read.mjs supervisor-auth.mjs; do
+  HELPER="$outdir/background-job/$helper" node --no-experimental-strip-types \
+    --input-type=module -e 'await import(process.env.HELPER)'
+done
 cp "$srcdir/background-job/owned-lock-machine.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/owned-lock-machine.test.mjs"
 cp "$srcdir/background-job/reader-gate-machine.test.mjs" "$outdir/background-job/"

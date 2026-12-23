@@ -197,7 +197,9 @@ export function step(_state: State, event: Event): Result {
         !!f.ready &&
         (f.launchMode === "guard-only"
           ? f.disposition === "guard-only"
-          : f.disposition === "native");
+          : f.launchMode === "pi-auto-controller"
+            ? f.disposition === "full" && f.piAutoController === true
+            : f.disposition === "native");
       break;
     case "sendPromptsAfterStart":
       accepted =
@@ -209,7 +211,9 @@ export function step(_state: State, event: Event): Result {
         !!f.ready &&
         (f.launchMode === "guard-only"
           ? f.disposition === "guard-only"
-          : f.disposition === "native");
+          : f.launchMode === "pi-auto-controller"
+            ? f.disposition === "full" && f.piAutoController === true
+            : f.disposition === "native");
       break;
     case "sendPromptsAfterStartWrapper":
       accepted = true;
@@ -334,7 +338,9 @@ export function step(_state: State, event: Event): Result {
         f.ready &&
         (f.launchMode === "guard-only"
           ? f.disposition === "guard-only"
-          : f.disposition === "native")
+          : f.launchMode === "pi-auto-controller"
+            ? f.disposition === "full" && f.piAutoController === true
+            : f.disposition === "native")
           ? "scheduleGroup"
           : "skipGroup",
     };

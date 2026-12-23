@@ -16,6 +16,7 @@
 
   settings.formatter.oxfmt.excludes = [
     "**/package-lock.json"
+    "**/*.generated.json"
     "**/*.gen.ts"
     "**/*.gen.tsx"
     "btw/candidate-runtime.ts"
@@ -45,6 +46,7 @@
     # Generated files.
     excludes = [
       "**/package-lock.json"
+      "**/*.generated.json"
       "**/*.gen.ts"
       "**/*.gen.tsx"
       "btw/candidate-runtime.ts"

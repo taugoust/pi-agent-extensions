@@ -106,6 +106,10 @@ export class TaskwarriorGoalBackend {
   details(): GoalDetails {
     return this.transaction("details");
   }
+  /** One locked read. It does not update the registry's optimistic write fences. */
+  inspection(): { state: DelegatedGoals; intents: DelegatedGoalIntent[]; pending: string[] } {
+    return this.transaction("inspection");
+  }
   management(id: string): GoalManagement {
     return this.transaction("management", { id });
   }
@@ -120,5 +124,14 @@ export class TaskwarriorGoalBackend {
   }
   cancel(id: string) {
     this.transaction("cancel", { id });
+  }
+  denialBudget(id: string) {
+    return this.transaction<{ total: number; consecutive: number; stopped: boolean }>(
+      "denial-budget",
+      { id },
+    );
+  }
+  updateDenialBudget(id: string, budget: { total: number; consecutive: number; stopped: boolean }) {
+    this.transaction("denial-budget-update", { id, budget });
   }
 }

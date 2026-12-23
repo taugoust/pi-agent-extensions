@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { registerGoalCommand } from "./command-registration.js";
 import { GoalCommandController } from "./commands.js";
 import { registerGoalLifecycle } from "./lifecycle.js";
@@ -10,10 +10,14 @@ interface GoalOptions {
   settingsPath?: string;
   /** Dedicated workers restore metadata only; activation requires structured Resume. */
   restorePaused?: boolean;
+  /** Human-only legacy recovery; never installed in managed coordinators. */
+  forgetLegacy?: (id: string, ctx: ExtensionCommandContext) => Promise<void>;
+  /** Pi Auto workers: the host applies, publishes and completes the Goal. */
+  hostOwnedPublication?: boolean;
 }
 
 function registerGoalRuntime(pi: ExtensionAPI, options: GoalOptions = {}) {
-  const runtime = new GoalRuntime(pi);
+  const runtime = new GoalRuntime(pi, { hostOwnedPublication: options.hostOwnedPublication });
   const commands = new GoalCommandController(runtime);
   const runController = new GoalRunController(runtime, commands);
 

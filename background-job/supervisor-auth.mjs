@@ -1,5 +1,6 @@
 // Private, identity-bound credentials for trusted host helpers, never guest commands.
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, isAbsolute } from "node:path";
 
 function invalid() {
@@ -78,12 +79,27 @@ export function supervisorAuthenticationHeaders(source) {
       throw invalid();
     if (keys[0] === childHeader && !/^[A-Za-z0-9_-]{43}$/.test(token)) throw invalid();
     const cap = process.env.AGENTSH_CHILD_CAPABILITY?.trim();
-    const child =
+    const agentSHChild =
       cap ||
       process.env.AGENTSH_SUBAGENT_ID?.trim() ||
-      process.env.PI_SUBAGENT_ID?.trim() ||
       Number(process.env.AGENTSH_SUBAGENT_DEPTH) > 0;
-    if (child && (keys[0] !== childHeader || (cap && cap !== token))) throw invalid();
+    const nativeChild = process.env.PI_SUBAGENT_ID?.trim();
+    if (agentSHChild && (keys[0] !== childHeader || (cap && cap !== token))) throw invalid();
+    if (nativeChild && !agentSHChild && keys[0] === parentHeader) {
+      // A native Pi child may use a parent credential only as the host of its own Pi Auto
+      // VM. The sandbox checks that in the Pi process and records the binding with the
+      // credential. This plain-JS helper only compares it, so it runs on any Node.
+      const owned = auth.ownedPiAutoGoalHost;
+      if (
+        !owned ||
+        owned.socketPath !== auth.socketPath ||
+        owned.sessionId !== auth.sessionId ||
+        owned.generation !== auth.generation ||
+        owned.incarnationId !== auth.incarnationId ||
+        owned.tokenDigest !== createHash("sha256").update(token).digest("hex")
+      )
+        throw invalid();
+    }
     return { [keys[0]]: token };
   } catch {
     // Do not surface credential contents or paths from JSON/parser/filesystem errors.

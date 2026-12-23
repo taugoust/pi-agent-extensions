@@ -54,6 +54,42 @@ const profile = (
   revision,
 });
 
+test("supervised routing follows its persistent owner after lifecycle directory teardown", (t) => {
+  const dir = fixture(t);
+  const oldAgent = join(dir, "old-lifecycle");
+  const env = { PI_SUPERVISED_SESSION_DIR: join(dir, "persistent-sessions") };
+  const oldParent = routingProfilePath(oldAgent, "parent", {});
+  const child = routingProfilePath(join(dir, "child"), "child", {});
+  writeSessionRoutingProfile(oldParent, profile("parent", "openai-codex", "Original", 3));
+  writeInheritedSessionRoutingProfile(child, "child", {
+    PI_SESSION_ROUTING_FILE: oldParent,
+    PI_SESSION_ROUTING_OWNER_SESSION: "parent",
+  });
+  rmSync(oldAgent, { recursive: true });
+  const current = routingProfilePath(join(dir, "new-lifecycle"), "parent", env);
+  writeSessionRoutingProfile(current, profile("parent", "openai-codex", "Original", 4));
+  const resumed = readSessionRoutingProfile(child, "child", env);
+  assert.equal(resumed.ownerSessionId, "child");
+  assert.equal(resumed.providerId, "openai-codex");
+  assert.equal(resumed.accountId, "Original");
+  assert.equal(
+    JSON.parse(readFileSync(child, "utf8")).parentFile,
+    oldParent,
+    "no inherited history or descriptor rewrite",
+  );
+  writeSessionRoutingProfile(current, profile("foreign", "openai-codex", "Other", 5));
+  assert.throws(() => readSessionRoutingProfile(child, "child", env));
+  writeSessionRoutingProfile(current, profile("parent", "openai-codex", "Original", 6));
+  const frozen = routingProfilePath(oldAgent, "parent/subagents/snapshot", {});
+  writeSessionRoutingProfile(frozen, profile("parent", "openai-codex", "Frozen", 2));
+  rmSync(oldAgent, { recursive: true });
+  assert.throws(
+    () => readSessionRoutingProfile(frozen, "parent", env),
+    /ENOENT/,
+    "a missing frozen launch snapshot must not become the owner's current account",
+  );
+});
+
 test("role defaults and explicit legacy provider prefixes follow physical session provider", () => {
   const ctx = context("direct", "openai-codex");
   assert.equal(resolveSessionModelSelector(ctx, "gpt-6-luna:low"), "openai-codex/gpt-6-luna:low");

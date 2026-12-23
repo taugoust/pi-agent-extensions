@@ -515,6 +515,10 @@ test(
         protocol: 1,
         sessionId: rootSession,
         executionAvailable: () => true,
+        async preflight() {},
+        async prepareStart() {
+          return { backend: "native" };
+        },
         async start() {
           return { taskId, childId, jobId, attempt: 1 };
         },

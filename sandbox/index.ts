@@ -88,6 +88,7 @@ import {
   approvalChoices,
   approvalPresentation,
   approvalResolutionBody,
+  approvalResolutionNeedsNotice,
   approvalTitle,
   resolveChoice,
   type ApprovalChoice,
@@ -126,7 +127,11 @@ import {
   unattendedWorkerEnabled,
   type NetworkDecisionEvent,
   type UnattendedDenialState,
+  goalDenialStateForDraft,
 } from "./unattended-denials.js";
+import { TaskwarriorGoalBackend } from "../workflows/taskwarrior-goal-backend.ts";
+import { goalBackendSettings, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
+import { readExtensionDefaults } from "../shared/extension-defaults.ts";
 import { selectSupervisorCwd } from "./execution-cwd.js";
 import {
   initialState as denialState,
@@ -199,6 +204,10 @@ import {
   type AgentSHStartupClassification,
   type AgentSHSupervisorProtocol,
 } from "../shared/agentsh-mode.js";
+import {
+  piAutoGoalHostBinding,
+  usesAgentSHChildTransport as isAgentSHChild,
+} from "../subagent/pi-auto-goal-host.ts";
 import { bufferedHttpRequest, HttpTransportError } from "../shared/http-transport.js";
 import {
   CommandExecutionTimeoutError,
@@ -621,6 +630,13 @@ class RestHTTPError extends Error {
   }
 }
 
+function missingApprovalError(error: unknown) {
+  return (
+    (error instanceof RestHTTPError && error.statusCode === 404) ||
+    /approval not found|HTTP 404/i.test(asError(error).message)
+  );
+}
+
 function typedRestPolicyDenial(error: unknown) {
   if (
     !(error instanceof RestHTTPError) ||
@@ -870,11 +886,20 @@ function env(name: string) {
   return value && value.trim() ? value.trim() : "";
 }
 
-function effectiveSupervisorCwd(ctx?: ExtensionContext, target?: AgentSHExecutionTarget) {
+function effectiveSupervisorCwd(
+  ctx?: ExtensionContext,
+  target?: AgentSHExecutionTarget,
+  callerCwd?: string,
+) {
   // A fixed remote cwd is operator-owned routing configuration. Pi's context
   // and a retained execution target may still name the host checkout when a
   // MicroVM Draft is resumed; never forward that host path into the guest.
-  return selectSupervisorCwd(env("PI_AGENTSH_REMOTE_CWD"), target?.cwd, ctx?.cwd, process.cwd());
+  return selectSupervisorCwd(
+    env("PI_AGENTSH_REMOTE_CWD"),
+    target?.cwd,
+    callerCwd || ctx?.cwd,
+    process.cwd(),
+  );
 }
 
 function normalizeSocketPath(value: string) {
@@ -1006,15 +1031,6 @@ function containsDraftRequest(params: JsonObject): boolean {
     ["tasks", "chain"].some(
       (key) => Array.isArray(params[key]) && (params[key] as unknown[]).some(isDraft),
     )
-  );
-}
-
-function isAgentSHChild(processEnv: NodeJS.ProcessEnv = process.env): boolean {
-  return (
-    isAgentSHChildProcess(processEnv) ||
-    Boolean(processEnv.AGENTSH_SUBAGENT_ID?.trim()) ||
-    Boolean(processEnv.PI_SUBAGENT_ID?.trim()) ||
-    Number(processEnv.AGENTSH_SUBAGENT_DEPTH) > 0
   );
 }
 
@@ -3660,19 +3676,25 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
       }
     }
     const approved = resolution.decision === "approve";
-    notify(
-      ctx,
-      `${approved ? "Approved" : "Denied"}${
-        resolution.scope === "session" ? " for session" : ""
-      }: ${approvalTitle(approval)}`,
-      approved ? "info" : "warning",
-    );
+    if (
+      approvalResolutionNeedsNotice(
+        approval,
+        choices.find((item) => item.label === choice),
+      )
+    )
+      notify(
+        ctx,
+        `${approved ? "Approved" : "Denied"}${
+          resolution.scope === "session" ? " for session" : ""
+        }: ${approvalTitle(approval)}`,
+        approved ? "info" : "warning",
+      );
     approvalStep(state, { type: "human-complete", id: approval.id });
   } catch (error) {
     const failure = approvalStep(state, {
       type: "human-error",
       id: approval.id,
-      missing: /approval not found|HTTP 404/i.test(asError(error).message),
+      missing: missingApprovalError(error),
       error: asError(error).message,
     });
     if (failure.route === "external") {
@@ -3847,7 +3869,7 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
       );
     } catch (error) {
       resolutionError = error;
-      outcome = /approval not found|HTTP 404/i.test(asError(error).message) ? "missing" : "error";
+      outcome = missingApprovalError(error) ? "missing" : "error";
     }
     const resolved = approvalStep(state, { type: "auto-result", token: controller, outcome });
     if (resolved.route === "warning") throw resolutionError;
@@ -4999,7 +5021,13 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
     endWatchReads(watchId) {
       watchGrantStep(state, { type: "revoke", watchId });
     },
-    toSupervisorPath(path, cwd = effectiveSupervisorCwd(state.ctx, state.executionTarget)) {
+    toSupervisorPath(
+      path,
+      cwd = effectiveSupervisorCwd(state.ctx, state.executionTarget),
+      purpose = "file",
+    ) {
+      if (purpose === "execution-cwd")
+        path = effectiveSupervisorCwd(state.ctx, state.executionTarget, path);
       return supervisorAbsolutePath(state.metadata, path, cwd);
     },
     getSupervisorMetadata() {
@@ -5026,6 +5054,9 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
       )
         throw new Error("Host helper credentials do not match the active REST supervisor");
       return authentication;
+    },
+    piAutoGoalHostBinding(token: string) {
+      return piAutoGoalHostBinding(process.env, undefined, token);
     },
     getSupervisorState() {
       const protocol = state.activeMode || state.mode;
@@ -5122,6 +5153,9 @@ export default function sandbox(pi: ExtensionAPI) {
   globalThis.__AGENTSH_PI__ = api;
   const unattended = unattendedWorkerEnabled();
   let unattendedDenialState: UnattendedDenialState | undefined;
+  let savedGoalBudget: { total: number; consecutive: number; stopped: boolean } | undefined;
+  let savedGoalBackend: TaskwarriorGoalBackend | undefined;
+  let savedGoalId: string | undefined;
   let denialMachine = denialState();
   let unattendedAuditTimer: ReturnType<typeof setInterval> | undefined;
   const stopUnattendedWorker = (
@@ -5172,6 +5206,22 @@ export default function sandbox(pi: ExtensionAPI) {
       pi.appendEntry(UNATTENDED_STATE_ENTRY, { ...unattendedDenialState });
     } catch {
       // The next tool result still sees the in-memory counters; shutdown reports their reason.
+    }
+    if (
+      savedGoalBackend &&
+      savedGoalId &&
+      (!savedGoalBudget ||
+        savedGoalBudget.total !== unattendedDenialState.totalDenials ||
+        savedGoalBudget.consecutive !== unattendedDenialState.consecutiveDenials ||
+        savedGoalBudget.stopped !== unattendedDenialState.stopped)
+    ) {
+      const next = {
+        total: unattendedDenialState.totalDenials,
+        consecutive: unattendedDenialState.consecutiveDenials,
+        stopped: unattendedDenialState.stopped || savedGoalBudget?.stopped === true,
+      };
+      savedGoalBackend.updateDenialBudget(savedGoalId, next);
+      savedGoalBudget = next;
     }
   };
   state.failUnattendedWorker = (ctx, reason) => {
@@ -5242,19 +5292,44 @@ export default function sandbox(pi: ExtensionAPI) {
     if (binding.effects.some((effect) => effect.type === "missing-binding"))
       stopUnattendedWorker(ctx, "Unattended AgentSH worker is missing its Draft audit binding");
     if (!binding.effects.some((effect) => effect.type === "restore")) return;
-    const previous = ctx.sessionManager
+    const previousEntry = ctx.sessionManager
       .getBranch()
       .filter(
         (entry: any) => entry.type === "custom" && entry.customType === UNATTENDED_STATE_ENTRY,
       )
-      .map((entry: any) => entry.data)
-      .at(-1);
+      .at(-1) as { data?: Partial<UnattendedDenialState> } | undefined;
+    const previous = previousEntry?.data;
+    let goalBudget: { total: number; consecutive: number; stopped: boolean } | undefined;
+    if (env("PI_DEDICATED_GOAL_CHILD") === "1" && env("PI_DEDICATED_GOAL_BINDING")) {
+      const binding = JSON.parse(env("PI_DEDICATED_GOAL_BINDING"));
+      if (binding?.backend === "pi-auto") {
+        const goalId = binding.entryId;
+        const ownerSessionId = binding.identity?.sessionId;
+        if (typeof goalId !== "string" || typeof ownerSessionId !== "string")
+          throw new Error("Saved Goal denial budget binding is unavailable");
+        // Sandbox and the helper can be loaded from different package roots.
+        // Read this frontend's operator defaults, not another module's singleton.
+        savedGoalBackend = new TaskwarriorGoalBackend(ownerSessionId, {
+          ...goalBackendSettings(),
+          ...(readExtensionDefaults("workflows").goals as Partial<GoalBackendSettings> | undefined),
+        });
+        savedGoalId = goalId;
+        goalBudget = savedGoalBackend.denialBudget(goalId);
+        savedGoalBudget = goalBudget;
+      }
+    }
     transitionDenials({
       type: "restore",
       sessionId,
       auditFile,
-      restored: previous as Partial<UnattendedDenialState> | undefined,
+      restored: goalBudget
+        ? goalDenialStateForDraft(sessionId, auditFile, goalBudget, previous)
+        : (previous as Partial<UnattendedDenialState> | undefined),
     });
+    if (unattendedDenialState?.stopped) {
+      stopUnattendedWorker(ctx, escalationMessage(unattendedDenialState));
+      return;
+    }
     readUnattendedAudit(ctx, true);
   };
   const connectStandaloneEgressApprovals = async (ctx: ExtensionContext) => {

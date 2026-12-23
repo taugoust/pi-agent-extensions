@@ -46,6 +46,7 @@ export type Event =
   | { type: "prepare"; intent: DelegatedGoalIntent }
   | { type: "effect"; entryId: string; phase: Exclude<IntentPhase, "pending"> }
   | { type: "release"; entryId: string }
+  | { type: "release-exact"; intent: DelegatedGoalIntent }
   | { type: "pending-intent"; entryId?: string }
   | { type: "effect-outcome"; entryId: string; noEffect: boolean }
   | { type: "retryable-pauses"; entryIds: string[] }
@@ -81,6 +82,7 @@ export type Event =
   | {
       type: "request-reconcile-plan";
       request: DelegatedGoalRequest;
+      entry?: DelegatedGoalEntry;
     }
   | {
       type: "pause-reconciled";
@@ -100,7 +102,7 @@ export type Event =
       observed: DelegatedGoalObservation | null;
       unavailableReason?: string;
     }
-  | { type: "admit"; request: DelegatedGoalRequest }
+  | { type: "admit"; request: DelegatedGoalRequest; entry?: DelegatedGoalEntry }
   | { type: "revision"; request: DelegatedGoalRequest; entry: DelegatedGoalEntry | undefined }
   | { type: "launch"; action: "goals.start" | "goals.resume"; entry: DelegatedGoalEntry }
   | { type: "pause"; entry: DelegatedGoalEntry }
@@ -223,6 +225,20 @@ export function step(state: State, event: Event): Result {
           intents: state.intents.filter((item) => item.intent.entryId !== event.entryId),
           retryablePauses: state.retryablePauses.filter((entryId) => entryId !== event.entryId),
         });
+      case "release-exact": {
+        const item = state.intents.find(
+          (candidate) => candidate.intent.entryId === event.intent.entryId,
+        );
+        if (!item || JSON.stringify(item.intent) !== JSON.stringify(event.intent))
+          return reject("Pending Goal intent changed before clear finalization");
+        return accept({
+          ...state,
+          intents: state.intents.filter((candidate) => candidate !== item),
+          retryablePauses: state.retryablePauses.filter(
+            (entryId) => entryId !== event.intent.entryId,
+          ),
+        });
+      }
       case "pending-intent": {
         const intent = event.entryId
           ? state.intents.find((item) => item.intent.entryId === event.entryId)?.intent
@@ -279,11 +295,17 @@ export function step(state: State, event: Event): Result {
       }
       case "snapshot": {
         const goals = structuredClone(event.goals);
+        delete (goals as any).clearRecoveryReceipts;
+        delete (goals as any).humanForgetReceipts;
         for (const entry of goals.entries) {
           if (entry.child) {
             entry.observation = structuredClone(
               state.observations[entry.id] ?? { state: "unavailable" },
             );
+            if (entry.child.backend === "pi-auto") {
+              entry.prs = structuredClone(entry.hostPrs ?? []);
+              entry.checks = structuredClone(entry.hostChecks ?? []);
+            }
           }
         }
         return { ok: true, state, goals };
@@ -296,6 +318,7 @@ export function step(state: State, event: Event): Result {
           normalizeTaskDescriptions(entry, facts);
           entry.policyRevision ??= entry.revision;
           delete entry.observation;
+          delete entry.piAuto;
         }
         return { ok: true, state, goals };
       }
@@ -400,6 +423,13 @@ export function step(state: State, event: Event): Result {
           (item) => item.intent.entryId === event.request.expectedGoalId,
         )?.intent;
         if (!intent) return { ok: true, state, requestPlan: { type: "none" } };
+        if (
+          event.request.action === "goals.clear" &&
+          intent.action === "goals.start" &&
+          intent.previousChild === null &&
+          (!event.entry?.child || event.entry.child.backend === "pi-auto")
+        )
+          return { ok: true, state, requestPlan: { type: "none" } };
         return {
           ok: true,
           state,
@@ -509,9 +539,13 @@ export function step(state: State, event: Event): Result {
         if (
           pending &&
           !(
-            pending.intent.action === "goals.pause" &&
-            event.request.action === "goals.pause" &&
-            retryablePause
+            (pending.intent.action === "goals.pause" &&
+              event.request.action === "goals.pause" &&
+              retryablePause) ||
+            (pending.intent.action === "goals.start" &&
+              pending.intent.previousChild === null &&
+              event.entry?.child?.backend === "pi-auto" &&
+              event.request.action === "goals.clear")
           )
         )
           return {
@@ -551,6 +585,9 @@ export function step(state: State, event: Event): Result {
           previous &&
           !(
             previous.taskId === child.taskId &&
+            (previous.backend ?? "native") === (child.backend ?? "native") &&
+            previous.piAutoWorkerBin === child.piAutoWorkerBin &&
+            JSON.stringify(previous.repos ?? []) === JSON.stringify(child.repos ?? []) &&
             (child.attempt > previous.attempt ||
               (child.attempt === previous.attempt &&
                 child.childId === previous.childId &&

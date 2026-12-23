@@ -22,6 +22,9 @@ pkgs.runCommand "pi-subagent-profiles-native-check"
       pkgs.coreutils
       pkgs.git
       pkgs.tmux
+      # The real workflows parent registry runs Taskwarrior through flock.
+      pkgs.taskwarrior3
+      pkgs.util-linux
     ];
   }
   ''

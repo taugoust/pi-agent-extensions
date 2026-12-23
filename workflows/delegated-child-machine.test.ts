@@ -425,6 +425,7 @@ test("resume admission checks metadata and idle state without creating another e
   });
   assert.deepEqual(admitted.goal, {
     ...goal,
+    tasks: entry.tasks,
     text: entry.text,
     brief: entry.brief,
     tokenBudget: undefined,
