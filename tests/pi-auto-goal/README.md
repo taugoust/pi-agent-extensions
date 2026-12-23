@@ -27,6 +27,8 @@ nix build --impure -L --expr '
 The runner writes its logs to `plans/pi-auto-goal/evidence` unless `PI_AUTO_GOAL_EVIDENCE_DIR` is
 set.
 
-The other files here run in the `workflows-runtime` and `subagent` checks.
-`resource-report-fixture.mjs` loads a report that the real Nix adapter generated. Its JSON file is
-kept byte for byte, so formatters skip `*.generated.json`.
+The other files here run in the `workflows-runtime` and `subagent` checks. nix-config's
+`pi-auto-goal-resource-contract` and `pi-auto-goal-resource-go-cli-compat` checks run
+`resource-report-contract.mjs` against the packaged worker's report. `resource-report-fixture.mjs`
+loads a report that the real Nix adapter generated. Its JSON file is kept byte for byte, so
+formatters skip `*.generated.json`.
