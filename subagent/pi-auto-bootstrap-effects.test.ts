@@ -179,7 +179,9 @@ test("missing job identity cannot turn allocated bootstrap failure into no effec
   manager.ready = () => true;
   manager.disposition = () => "native";
   manager.tmux = { resolveCaller: async () => {} };
-  manager.launch = async () => {
+  manager.launch = async (...args: any[]) => {
+    // Real launch marks the effect boundary before allocating a helper.
+    args[10]();
     await writeFile(lease, "allocated", { mode: 0o600 });
     throw new DelegatedGoalNoEffectError("failure after helper allocation");
   };
@@ -211,7 +213,7 @@ test("missing job identity cannot turn allocated bootstrap failure into no effec
       ),
       (error: unknown) => {
         assert.ok(error instanceof Error);
-        assert.match(error.message, /allocation outcome requires reconciliation/);
+        assert.ok(error.cause instanceof DelegatedGoalNoEffectError);
         assert.equal(isDelegatedGoalNoEffectError(error), false);
         return true;
       },

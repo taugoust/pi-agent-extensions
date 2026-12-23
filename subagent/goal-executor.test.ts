@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
+import { existsSync, readFileSync } from "node:fs";
 import { createDelegatedGoalExecutor, type GoalChildHandle } from "./goal-executor.ts";
 import {
   isDelegatedGoalLaunchFailure,
@@ -12,7 +13,8 @@ registerHooks({
   resolve(specifier, context, next) {
     if (
       (context.parentURL?.endsWith("/subagent/headless-foreground.ts") ||
-        context.parentURL?.endsWith("/shared/subagent-worktrees.ts")) &&
+        context.parentURL?.endsWith("/shared/subagent-worktrees.ts") ||
+        context.parentURL?.endsWith("/workflows/worktree/settings.ts")) &&
       specifier === "@earendil-works/pi-coding-agent"
     )
       return {
@@ -21,6 +23,19 @@ registerHooks({
         )}`,
         shortCircuit: true,
       };
+    if (specifier.startsWith(".") && context.parentURL?.startsWith("file:")) {
+      if (specifier.endsWith(".js")) {
+        const source = new URL(specifier.replace(/\.js$/, ".ts"), context.parentURL);
+        if (existsSync(source)) return { url: source.href, shortCircuit: true };
+      }
+      if (specifier.endsWith(".json"))
+        return {
+          url: `data:text/javascript,${encodeURIComponent(
+            `export default ${readFileSync(new URL(specifier, context.parentURL), "utf8")}`,
+          )}`,
+          shortCircuit: true,
+        };
+    }
     return next(specifier, context);
   },
 });
