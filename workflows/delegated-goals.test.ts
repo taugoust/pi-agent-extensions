@@ -236,6 +236,34 @@ test("coordinator preflight failures leave the Goal retryable before intent", as
   assert.equal(f.launches(), 1);
 });
 
+test("live start intent is not presented as requiring reconciliation", async () => {
+  const f = fixture();
+  await f.create("Starting goal remains in progress");
+  const entry = f.registry.snapshot().entries[0];
+  let finishStart!: (child: {
+    taskId: string;
+    childId: string;
+    jobId: string;
+    attempt: number;
+  }) => void;
+  f.executor.start = () =>
+    new Promise((resolve) => {
+      finishStart = resolve;
+    });
+
+  const starting = f.act(entry, "goals.start");
+  while (!finishStart) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.registry.blockedReason(entry.id), null);
+  finishStart({
+    taskId: `task:${entry.id}`,
+    childId: `child:${entry.id}:1`,
+    jobId: `job:${entry.id}:1`,
+    attempt: 1,
+  });
+  await starting;
+  assert.equal(f.registry.blockedReason(entry.id), null);
+});
+
 test("saved goal create and edit enforce the new objective limit", async () => {
   const f = fixture();
   const objective = "x".repeat(200);

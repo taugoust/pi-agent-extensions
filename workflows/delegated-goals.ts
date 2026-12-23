@@ -261,6 +261,7 @@ export class DelegatedGoalRegistry {
   }
   private lane: Promise<unknown> = Promise.resolve();
   private requests = new Map<string, { fingerprint: string; promise: Promise<DelegatedGoals> }>();
+  private readonly activeIntents = new Set<string>();
   private readonly runtimeEpoch = randomUUID();
   constructor(
     readonly sessionId: string,
@@ -289,6 +290,14 @@ export class DelegatedGoalRegistry {
     const result = step(this.machine, { type: "pending-intent", entryId });
     const intent = result.ok ? result.intent : undefined;
     if (!intent) return null;
+    const liveIntent = this.machine.intents.find((item) => item.intent === intent);
+    if (
+      liveIntent?.phase === "in_flight" &&
+      this.activeIntents.has(intent.entryId) &&
+      intent.writerEpoch === this.runtimeEpoch &&
+      ["goals.start", "goals.resume"].includes(intent.action)
+    )
+      return null;
     const { action, entryId: affectedGoalId } = intent;
     const lines = [
       `Dedicated child delivery requires reconciliation (${action}, goal ${affectedGoalId}).`,
@@ -783,6 +792,7 @@ export class DelegatedGoalRegistry {
       this.machine = prepared.state;
       this.decide({ type: "effect", entryId: intent.entryId, phase: "in_flight" });
       onEffect();
+      this.activeIntents.add(intent.entryId);
       try {
         return await call();
       } catch (error) {
@@ -801,6 +811,8 @@ export class DelegatedGoalRegistry {
         }
         this.machine = outcome.state;
         throw error;
+      } finally {
+        this.activeIntents.delete(intent.entryId);
       }
     };
   }
