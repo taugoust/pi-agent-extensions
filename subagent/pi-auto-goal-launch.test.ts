@@ -215,6 +215,7 @@ test("pi-auto helper starts the regular worker lifecycle exactly once", async ()
     id: process.env.PI_SUBAGENT_ID,
     binding: process.env.PI_DEDICATED_GOAL_BINDING,
     manifest: process.env.PI_TUI_WORKER_MANIFEST,
+    launchMode: process.env.PI_TUI_WORKER_LAUNCH_MODE,
   };
   let starts = 0;
   try {
@@ -223,6 +224,7 @@ test("pi-auto helper starts the regular worker lifecycle exactly once", async ()
     process.env.PI_SUBAGENT_ID = manifest.childId;
     process.env.PI_DEDICATED_GOAL_BINDING = JSON.stringify(managed);
     process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
+    process.env.PI_TUI_WORKER_LAUNCH_MODE = manifest.launchMode;
     await activatePiAutoGoalWorker({} as any, async () => {
       starts++;
     });
@@ -245,6 +247,7 @@ test("pi-auto helper starts the regular worker lifecycle exactly once", async ()
       ["PI_SUBAGENT_ID", previous.id],
       ["PI_DEDICATED_GOAL_BINDING", previous.binding],
       ["PI_TUI_WORKER_MANIFEST", previous.manifest],
+      ["PI_TUI_WORKER_LAUNCH_MODE", previous.launchMode],
     ] as const) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

@@ -1,13 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { registerHooks } from "node:module";
 import { createDelegatedGoalExecutor, type GoalChildHandle } from "./goal-executor.ts";
 import {
   isDelegatedGoalLaunchFailure,
   isDelegatedGoalNoEffectError,
 } from "../shared/delegated-goal-errors.ts";
 import { DelegatedGoalRegistry, type DelegatedGoalEntry } from "../workflows/delegated-goals.ts";
-import { TuiNativeManager } from "./tui-native.ts";
 import { createGoalQuestions } from "../workflows/goal-questions.ts";
+registerHooks({
+  resolve(specifier, context, next) {
+    if (
+      context.parentURL?.endsWith("/subagent/headless-foreground.ts") &&
+      specifier === "@earendil-works/pi-coding-agent"
+    )
+      return {
+        url: `data:text/javascript,${encodeURIComponent(
+          "export const getAgentDir=()=>{throw Error('Live agent directory is forbidden')};",
+        )}`,
+        shortCircuit: true,
+      };
+    return next(specifier, context);
+  },
+});
+const { TuiNativeManager } = await import("./tui-native.ts");
 const entry = (id: string): DelegatedGoalEntry => ({
   id,
   revision: 1,

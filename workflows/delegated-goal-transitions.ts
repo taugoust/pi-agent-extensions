@@ -377,7 +377,9 @@ export function applyEntryAction(
         !taskChanges &&
         r.repos === undefined
       )
-        throw new Error("Saved Goal update must change its objective, brief, repositories or tasks");
+        throw new Error(
+          "Saved Goal update must change its objective, brief, repositories or tasks",
+        );
       if (r.objective !== undefined) entry.text = objective(r.objective, MAX_GOAL_OBJECTIVE_LENGTH);
       if (r.brief !== undefined) {
         const brief = savedGoalBrief(r.brief);

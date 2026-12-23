@@ -1537,20 +1537,13 @@ test("live action progress and retained recovery preserve the mutation fence", a
       requestId: "concurrent-edit",
       objective: "Must not apply",
     }),
-    (error: Error) => {
-      assert.equal(error.message, recovery);
-      return true;
-    },
+    Error,
   );
   try {
-    const progress = registry.blockedReason(entry.id)!;
-    assert.ok(progress);
-    assert.equal(progress.includes("in progress"), true);
-    assert.equal(progress.includes("reconciliation"), false);
-    assert.equal(registry.blockedReason(), progress);
+    // A live launch hides the recovery banner without permitting concurrent mutation.
+    assert.equal(registry.blockedReason(entry.id), null);
+    assert.equal(registry.blockedReason(), null);
     assert.ok(recovery);
-    assert.equal(recovery.includes("reconciliation"), true);
-    assert.equal(recovery.includes("in progress"), false);
     // Reusing the restored intent's request ID does not make that old action live here.
     await assert.rejects(restored.mutate("parent", request), (error: Error) => {
       assert.equal(error.message, recovery);

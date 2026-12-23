@@ -4,6 +4,21 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 registerHooks({
   resolve(specifier, context, next) {
+    // Keep progress parsing and restore real. These imports only construct schemas
+    // or assemble SDK context that this fixture must never request.
+    if (context.parentURL?.endsWith("/progress/progress-state.ts")) {
+      const seams = {
+        "@earendil-works/pi-ai": "export const StringEnum=values=>({enum:values});",
+        "@earendil-works/pi-coding-agent":
+          "export const buildSessionContext=()=>{throw Error('Unexpected SDK context assembly')};",
+        typebox: "export const Type=new Proxy({}, {get:(_,type)=>(...args)=>({type,args})});",
+      };
+      if (Object.hasOwn(seams, specifier))
+        return {
+          url: `data:text/javascript,${encodeURIComponent(seams[specifier])}`,
+          shortCircuit: true,
+        };
+    }
     if (
       context.parentURL?.endsWith("/workflows/delegated-child.ts") &&
       specifier === "../shared/goal-progress.ts"

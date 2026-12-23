@@ -195,6 +195,7 @@ test("saved Goal views and requested snapshots expose selected host VM diagnosti
   const entry = state.entries.find((item) => item.id === created.goal.id);
   entry.revision++;
   state.revision++;
+  entry.repos = [f.root];
   entry.child = {
     backend: "pi-auto",
     piAutoWorkerBin: "/nix/store/pinned/bin/pi-auto-worker",
@@ -206,6 +207,7 @@ test("saved Goal views and requested snapshots expose selected host VM diagnosti
   };
   const other = state.entries.find((item) => item.id === otherCreated.goal.id);
   other.revision++;
+  other.repos = [f.root];
   other.child = {
     ...entry.child,
     taskId: "task:other-vm",

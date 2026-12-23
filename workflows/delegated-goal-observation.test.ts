@@ -63,7 +63,7 @@ test("inactive VM diagnostics are transient and never become lifecycle observati
     {
       version: 1,
       revision: 1,
-      entries: [{ ...entry, child, status: "paused", piAuto: view }],
+      entries: [{ ...entry, repos: child.repos, child, status: "paused", piAuto: view }],
     },
   );
   assert.equal(registry.snapshot().entries[0].piAuto?.draftId, null);

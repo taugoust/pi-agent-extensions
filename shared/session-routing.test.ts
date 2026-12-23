@@ -62,7 +62,8 @@ test("supervised routing follows its persistent owner after lifecycle directory 
   const child = routingProfilePath(join(dir, "child"), "child", {});
   writeSessionRoutingProfile(oldParent, profile("parent", "openai-codex", "Original", 3));
   writeInheritedSessionRoutingProfile(child, "child", {
-    PI_SESSION_ROUTING_FILE: oldParent, PI_SESSION_ROUTING_OWNER_SESSION: "parent",
+    PI_SESSION_ROUTING_FILE: oldParent,
+    PI_SESSION_ROUTING_OWNER_SESSION: "parent",
   });
   rmSync(oldAgent, { recursive: true });
   const current = routingProfilePath(join(dir, "new-lifecycle"), "parent", env);
@@ -71,16 +72,22 @@ test("supervised routing follows its persistent owner after lifecycle directory 
   assert.equal(resumed.ownerSessionId, "child");
   assert.equal(resumed.providerId, "openai-codex");
   assert.equal(resumed.accountId, "Original");
-  assert.equal(JSON.parse(readFileSync(child, "utf8")).parentFile, oldParent,
-    "no inherited history or descriptor rewrite");
+  assert.equal(
+    JSON.parse(readFileSync(child, "utf8")).parentFile,
+    oldParent,
+    "no inherited history or descriptor rewrite",
+  );
   writeSessionRoutingProfile(current, profile("foreign", "openai-codex", "Other", 5));
   assert.throws(() => readSessionRoutingProfile(child, "child", env));
   writeSessionRoutingProfile(current, profile("parent", "openai-codex", "Original", 6));
   const frozen = routingProfilePath(oldAgent, "parent/subagents/snapshot", {});
   writeSessionRoutingProfile(frozen, profile("parent", "openai-codex", "Frozen", 2));
   rmSync(oldAgent, { recursive: true });
-  assert.throws(() => readSessionRoutingProfile(frozen, "parent", env), /ENOENT/,
-    "a missing frozen launch snapshot must not become the owner's current account");
+  assert.throws(
+    () => readSessionRoutingProfile(frozen, "parent", env),
+    /ENOENT/,
+    "a missing frozen launch snapshot must not become the owner's current account",
+  );
 });
 
 test("role defaults and explicit legacy provider prefixes follow physical session provider", () => {

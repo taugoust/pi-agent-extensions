@@ -437,8 +437,8 @@ workflow/permission operation blocks mutations. Dedicated children cannot use sa
 checklist edits and removals, and an unlinked Goal's explicit repository roots. Omit `objective` or
 `brief` to preserve them. Pass an empty brief to clear it. Active contract changes are applied
 without pausing, and the running coordinator receives a steer message with the changed contract.
-Paused Goals read the updated contract on Resume. Repository scope cannot change once linked.
-A token budget update must be sent separately and uses the revision-fenced limits route without
+Paused Goals read the updated contract on Resume. Repository scope cannot change once linked. A
+token budget update must be sent separately and uses the revision-fenced limits route without
 resetting cumulative usage. Saved `update` cannot change status or lifecycle. Native/Paseo UI
 Start/Resume keeps its existing confirmation flow. The network protocol and capability schemas are
 unchanged. Neither deployment nor inspection automatically starts a saved Goal.

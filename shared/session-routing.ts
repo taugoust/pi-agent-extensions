@@ -163,7 +163,8 @@ export function routingProfilePath(
   env: Environment = process.env,
 ): string {
   transition({}, { type: "profilePath", absolute: isAbsolute(agentDir), sessionId });
-  const directory = supervisedRoutingDirectory(env) ?? join(agentDir, "state", "session-routing-v1");
+  const directory =
+    supervisedRoutingDirectory(env) ?? join(agentDir, "state", "session-routing-v1");
   return join(directory, `${createHash("sha256").update(sessionId).digest("hex")}.json`);
 }
 
@@ -237,7 +238,10 @@ export function readSessionRoutingProfile(
   const seen = new Set<string>();
   const read = (path: string, owner: string): RoutingProfile => {
     const resolved = readCurrentRoutingDocument(path, owner, env);
-    transition({}, { type: "chainVisit", owner, repeated: seen.has(resolved.file), depth: seen.size });
+    transition(
+      {},
+      { type: "chainVisit", owner, repeated: seen.has(resolved.file), depth: seen.size },
+    );
     seen.add(resolved.file);
     const document = resolved.document as any;
     const decision = transition(

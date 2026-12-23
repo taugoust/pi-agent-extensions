@@ -84,6 +84,7 @@ test("registered Goal agent_end consumes the parent marker before idle cleanup",
   };
   const runtime: any = {
     activeGoal: goal,
+    consumeSelfAbortedTurn: () => false,
     ownsWorkflow: (current: any) => current?.status === "active",
     canRecordGoalUsage: () => true,
     enforceGoalLimitsAtBoundary() {},
@@ -156,6 +157,7 @@ test("an explicit Goal pause remains effective during an in-flight parent interr
   const goal: any = { id: "goal", activationId: "activation", status: "paused" };
   const runtime: any = {
     activeGoal: goal,
+    consumeSelfAbortedTurn: () => false,
     ownsWorkflow: () => false,
     canRecordGoalUsage: () => false,
     enforceGoalLimitsAtBoundary() {},
