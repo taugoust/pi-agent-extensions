@@ -3,11 +3,10 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 export function generatedResourceReportFixture() {
-  const encoded = readFileSync(
-    new URL("./fixtures/resource-report-wrapped.generated.base64", import.meta.url),
-    "utf8",
+  // Formatters skip this generated file, so its bytes stay as captured.
+  const bytes = readFileSync(
+    new URL("./fixtures/resource-report-wrapped.generated.json", import.meta.url),
   );
-  const bytes = Buffer.from(encoded.replace(/\s/g, ""), "base64");
   const digest = "eedb4ebbac0c7e3baff685d65d0649ab7b760ca3c4236bbf45cf0fbefe15c514";
   if (createHash("sha256").update(bytes).digest("hex") !== digest)
     throw Error("Captured Nix fixture bytes changed");
