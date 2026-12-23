@@ -21,6 +21,7 @@ export function createDelegatedChildGoalService(
   initial: ExtensionContext,
   runtime: GoalRuntime,
   commands: GoalCommandController,
+  options: { hostOwnedPublication?: boolean } = {},
 ) {
   let ctx = initial;
   let lane: Promise<unknown> = Promise.resolve();
@@ -209,7 +210,8 @@ export function createDelegatedChildGoalService(
     });
     // Synchronize metadata into the existing paused engine before activation.
     runtime.activeGoal = prepared.goal;
-    if (process.env.PI_AUTO_GOAL_WORKER === "1" && runtime.activeGoal) {
+    // The host tracks a Pi Auto Goal's PRs. Resume hands the worker the host's view.
+    if (options.hostOwnedPublication && runtime.activeGoal) {
       runtime.activeGoal.prs = structuredClone(entry!.hostPrs ?? entry!.prs ?? []);
       runtime.activeGoal.checks = structuredClone(entry!.hostChecks ?? entry!.checks ?? []);
     }

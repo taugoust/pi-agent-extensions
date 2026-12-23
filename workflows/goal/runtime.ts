@@ -41,7 +41,7 @@ import {
 } from "./persistence.js";
 import { archiveGoal } from "./history.js";
 import { appendGoalCheckpoint, goalSessionBranch } from "../../shared/goal-session-state.ts";
-import { buildContinuePrompt, type GoalStatus } from "./prompts.js";
+import { buildContinuePrompt, type GoalPromptContext, type GoalStatus } from "./prompts.js";
 import { resetGoalSafetyEpoch } from "./safety.js";
 import { step as stepGoalPolicy } from "./goal-policy-machine.ts";
 import {
@@ -341,15 +341,23 @@ export class GoalRuntime {
   menuController = new AbortController();
 
   readonly pi: ExtensionAPI;
+  /** Pi Auto workers: the host applies, publishes and completes the Goal. */
+  readonly hostOwnedPublication: boolean;
 
-  constructor(pi: ExtensionAPI) {
+  constructor(pi: ExtensionAPI, options: { hostOwnedPublication?: boolean } = {}) {
     this.pi = pi;
+    this.hostOwnedPublication = options.hostOwnedPublication === true;
     this.workflowMutex = new WorkflowMutex(pi);
     watchProcessQuit();
   }
 
   goalToolsAvailable() {
     return goalToolsAvailable(this.pi);
+  }
+
+  /** The goal as the prompt builders see it. */
+  promptContext<T extends GoalPromptContext>(goal: T): T {
+    return this.hostOwnedPublication ? { ...goal, hostOwnedPublication: true } : goal;
   }
 
   assertGoalToolsAvailable() {
@@ -629,7 +637,7 @@ export class GoalRuntime {
         activationId: goal.activationId ?? goal.id,
         iteration: goal.iteration,
         marker,
-        prompt: buildContinuePrompt(goal, marker),
+        prompt: buildContinuePrompt(this.promptContext(goal), marker),
       },
     }).accepted;
   }
@@ -809,7 +817,7 @@ export class GoalRuntime {
 
   /** Watch the open PRs of the goal while it waits, and nothing otherwise. */
   syncPrWatchers() {
-    if (process.env.PI_AUTO_GOAL_WORKER === "1") {
+    if (this.hostOwnedPublication) {
       this.prWatchers.stopAll();
       return;
     }
@@ -1300,12 +1308,17 @@ export class GoalRuntime {
     ) {
       this.pendingGoalContract = undefined;
     }
-    const expected = goal ? createGoalContextContract(goal) : createInactiveGoalContextContract();
+    const expected = goal
+      ? createGoalContextContract(this.promptContext(goal))
+      : createInactiveGoalContextContract();
     // The queued tail supersedes saved history: saved A -> queued inactive -> A needs a new A.
     if (this.pendingGoalContract) {
       return this.pendingGoalContract.content === expected.content ? undefined : expected;
     }
-    if (goal) return hasGoalContextContract(contextEntries, goal) ? undefined : expected;
+    if (goal)
+      return hasGoalContextContract(contextEntries, this.promptContext(goal))
+        ? undefined
+        : expected;
     const hasHistory =
       hasGoalContextContractHistory(contextEntries) ||
       hasGoalContextContractHistory(historyEntries);

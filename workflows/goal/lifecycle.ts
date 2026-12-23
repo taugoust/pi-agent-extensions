@@ -543,7 +543,7 @@ export function registerGoalLifecycle(
     const hasGoalContractHistory =
       keptMessages.some(isGoalContextContract) || runtime.hasGoalContextContractHistory(ctx);
     const messages = runtime.ownsWorkflow(runtime.activeGoal)
-      ? reconcileGoalContextContract(keptMessages, runtime.activeGoal!)
+      ? reconcileGoalContextContract(keptMessages, runtime.promptContext(runtime.activeGoal!))
       : hasGoalContractHistory
         ? reconcileInactiveGoalContextContract(keptMessages)
         : keptMessages;

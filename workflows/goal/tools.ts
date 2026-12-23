@@ -132,12 +132,10 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
         hasGoal: completedGoal !== undefined,
       });
 
-      if (process.env.PI_AUTO_GOAL_WORKER === "1") {
+      if (runtime.hostOwnedPublication) {
         const rejection =
-          "Goal completion is host-owned for Pi Auto Drafts. Request host Apply/publication " +
-          "with notify_parent requires_guidance:true, then call goal_wait alone; the owner will " +
-          "pause this saved Goal to seal and Apply the Draft. Main-host PR/CI verification and " +
-          "fresh parent authorization are still required before saved-Goal completion.";
+          "The owner completes this Goal. When the work is ready, ask the parent to apply and " +
+          "publish it with notify_parent and requires_guidance:true. Then call goal_wait alone.";
         notifyTerminal(ctx.ui, rejection, "warning");
         return {
           content: toolContent(rejection),

@@ -126,6 +126,7 @@ export default async function goalWorker(pi: ExtensionAPI) {
     (await import("../questionnaire/index.ts")).default(pi, { assignedGoalBootstrap: true });
   workflows(pi, {
     delegatedChild: true,
+    hostOwnedPublication: binding.backend === "pi-auto",
     goalSettingsPath: join(dirname(binding.path), "goal-settings.json"),
   });
 
@@ -366,7 +367,7 @@ export default async function goalWorker(pi: ExtensionAPI) {
       let stopped = service.snapshot();
       if (stopped.goal?.status === "active") {
         if (!stopped.childGoalId || !stopped.childActivationId)
-          throw new Error("Active pi-auto Goal identity is unavailable during shutdown");
+          throw new Error("The running Pi Auto Goal is unknown during shutdown");
         stopped = await service.pause(
           binding.entryId,
           stopped.childGoalId,

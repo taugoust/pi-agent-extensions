@@ -12,10 +12,12 @@ interface GoalOptions {
   restorePaused?: boolean;
   /** Human-only legacy recovery; never installed in managed coordinators. */
   forgetLegacy?: (id: string, ctx: ExtensionCommandContext) => Promise<void>;
+  /** Pi Auto workers: the host applies, publishes and completes the Goal. */
+  hostOwnedPublication?: boolean;
 }
 
 function registerGoalRuntime(pi: ExtensionAPI, options: GoalOptions = {}) {
-  const runtime = new GoalRuntime(pi);
+  const runtime = new GoalRuntime(pi, { hostOwnedPublication: options.hostOwnedPublication });
   const commands = new GoalCommandController(runtime);
   const runController = new GoalRunController(runtime, commands);
 

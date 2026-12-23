@@ -196,7 +196,7 @@ export class GoalCommandController {
     const sent = await this.runtime.sendOwnedGoalPrompt(
       ctx,
       startedGoal.id,
-      buildGoalPrompt(startedGoal),
+      buildGoalPrompt(this.runtime.promptContext(startedGoal)),
       true,
       () => (isRequestCurrent?.() ?? true) && (isActivationCurrent?.(startedGoal) ?? true),
     );
@@ -396,7 +396,7 @@ export class GoalCommandController {
     const sent = await this.runtime.sendOwnedGoalPrompt(
       ctx,
       resumedGoal.id,
-      buildResumePrompt(resumedGoal, stoppedStatus),
+      buildResumePrompt(this.runtime.promptContext(resumedGoal), stoppedStatus),
     );
     if (!sent) {
       if (
@@ -452,7 +452,7 @@ export class GoalCommandController {
     const sent = await this.runtime.sendOwnedGoalPrompt(
       ctx,
       resumedGoal.id,
-      buildWaitingResumePrompt(resumedGoal, waiting.reason),
+      buildWaitingResumePrompt(this.runtime.promptContext(resumedGoal), waiting.reason),
       false,
     );
     if (!sent) {
@@ -595,7 +595,7 @@ export class GoalCommandController {
       const sent = await this.runtime.sendOwnedGoalPrompt(
         ctx,
         editedGoal.id,
-        buildObjectiveUpdatedPrompt(editedGoal),
+        buildObjectiveUpdatedPrompt(this.runtime.promptContext(editedGoal)),
       );
       if (!sent) {
         const rollback = step(undefined, {

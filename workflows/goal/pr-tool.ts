@@ -374,7 +374,7 @@ export function registerGoalPrTool(pi: ExtensionAPI, runtime: GoalRuntime) {
         const guard = ctx ? runtime.mergedWorktreeGuard?.(ctx) : undefined;
         const signal = ctx ? runtime.mergedWorktreeSignal?.() : undefined;
         const worktree =
-          event.event === "merged" && process.env.PI_AUTO_GOAL_WORKER !== "1"
+          event.event === "merged" && !runtime.hostOwnedPublication
             ? await completeMergedWorktree(
                 ctx,
                 await withMergedHead(pr, signal),
