@@ -260,7 +260,7 @@ try {
   await rm(root, { recursive: true, force: true });
 }
 
-await test("native-child helpers use a parent credential only with its owned VM binding", async () => {
+await test("native-child helpers use a parent credential only with their VM binding", async () => {
   // The Pi process checks the owned VM and records the binding next to the credential.
   // The plain-JS helper only compares that binding with the credential it carries.
   const directory = await mkdtemp(join(tmpdir(), "owned-auth-"));
