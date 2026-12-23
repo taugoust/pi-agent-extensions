@@ -72,11 +72,11 @@ function launchEvidence() {
 test("Goal cleanup grants no repository roster for discarded bootstrap", async () => {
   const manager: any = Object.create(TuiNativeManager.prototype);
   manager.verifyGoalStopped = async () => {};
-  manager.verifyPiAutoHostCleanup = async () => {};
+  manager.piAuto.verifyPiAutoHostCleanup = async () => {};
   const sealed = launchEvidence();
-  manager.readPiAutoGoalStatus = async () => sealed;
+  manager.piAuto.readPiAutoGoalStatus = async () => sealed;
   assert.deepEqual(
-    await manager.verifyGoalCleanup("owner", child, "goal"),
+    await manager.piAuto.verifyGoalCleanup("owner", child, "goal"),
     sealed.status.finalization.repositories,
   );
 
@@ -88,13 +88,13 @@ test("Goal cleanup grants no repository roster for discarded bootstrap", async (
   discarded.status.finalization.repositories = [
     { ...repository, result_commit: null, intent: "discarded", published: false },
   ];
-  manager.readPiAutoGoalStatus = async () => discarded;
-  assert.deepEqual(await manager.verifyGoalCleanup("owner", child, "goal"), []);
+  manager.piAuto.readPiAutoGoalStatus = async () => discarded;
+  assert.deepEqual(await manager.piAuto.verifyGoalCleanup("owner", child, "goal"), []);
 
   const incomplete = structuredClone(discarded);
   incomplete.status.finalization.teardown_verified = false;
-  manager.readPiAutoGoalStatus = async () => incomplete;
-  await assert.rejects(manager.verifyGoalCleanup("owner", child, "goal"));
+  manager.piAuto.readPiAutoGoalStatus = async () => incomplete;
+  await assert.rejects(manager.piAuto.verifyGoalCleanup("owner", child, "goal"));
 });
 
 test("Goal display reads initial session rows without inferring physical stop", async () => {
@@ -112,14 +112,14 @@ test("Goal display reads initial session rows without inferring physical stop", 
   ];
   let sessions = [session];
   const manager: any = Object.create(TuiNativeManager.prototype);
-  manager.piAutoGoalState = () => launch;
+  manager.piAuto.piAutoGoalState = () => launch;
   // Isolate the display projection of rows authenticated by the existing Go binder.
-  manager.humanForgetReport = async (...args: unknown[]) => {
+  manager.piAuto.humanForgetReport = async (...args: unknown[]) => {
     assert.deepEqual(args, ["owner", selected, "goal"]);
     return { state: "readable", entries: [...sessions, ...vm] };
   };
-  manager.readPiAutoGoalStatus = async () => assert.fail("no receipt fallback is needed");
-  const view = await manager.piAutoGoalView("owner", selected, "goal");
+  manager.piAuto.readPiAutoGoalStatus = async () => assert.fail("no receipt fallback is needed");
+  const view = await manager.piAuto.piAutoGoalView("owner", selected, "goal");
   assert.equal(launch.manifest.resume_draft_id, undefined);
   assert.equal(view.draftId, session.key);
   assert.deepEqual(view.vm, vm);
@@ -141,7 +141,7 @@ test("Goal display reads initial session rows without inferring physical stop", 
     [{ ...session, resource: { session_id: "session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" } }],
   ]) {
     sessions = invalid;
-    const refused = await manager.piAutoGoalView("owner", selected, "goal");
+    const refused = await manager.piAuto.piAutoGoalView("owner", selected, "goal");
     assert.equal(refused.draftId, null);
     assert.deepEqual(refused.vm, []);
   }
@@ -150,7 +150,7 @@ test("Goal display reads initial session rows without inferring physical stop", 
     launch.expected.resumeDraftId =
     launch.manifest.resume_draft_id =
       "session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-  const mismatchedResume = await manager.piAutoGoalView("owner", selected, "goal");
+  const mismatchedResume = await manager.piAuto.piAutoGoalView("owner", selected, "goal");
   assert.equal(mismatchedResume.draftId, null);
   assert.deepEqual(mismatchedResume.vm, []);
   launch.resumeDraftId =
@@ -158,14 +158,14 @@ test("Goal display reads initial session rows without inferring physical stop", 
     launch.manifest.resume_draft_id =
       undefined;
   let reads = 0;
-  manager.piAutoGoalState = () =>
+  manager.piAuto.piAutoGoalState = () =>
     ++reads === 1
       ? launch
       : {
           ...launch,
           binding: { identity: { ...launch.binding.identity, workerEpoch: "successor" } },
         };
-  const replaced = await manager.piAutoGoalView("owner", selected, "goal");
+  const replaced = await manager.piAuto.piAutoGoalView("owner", selected, "goal");
   assert.equal(replaced.draftId, null);
   assert.deepEqual(replaced.vm, []);
 });
@@ -181,16 +181,20 @@ test("Goal display bounds do not truncate Go checks or discard a valid Draft ID"
     status: "unknown",
   };
   let rows: Array<{ kind: string; key: string; status: string }> = [];
-  manager.piAutoGoalState = () => launch;
-  manager.humanForgetReport = async () => ({ state: "readable", entries: [session, ...rows] });
-  manager.readPiAutoGoalStatus = async () => assert.fail("the session row supplies identity");
-  const unknown = await manager.piAutoGoalView("owner", selected, "goal");
+  manager.piAuto.piAutoGoalState = () => launch;
+  manager.piAuto.humanForgetReport = async () => ({
+    state: "readable",
+    entries: [session, ...rows],
+  });
+  manager.piAuto.readPiAutoGoalStatus = async () =>
+    assert.fail("the session row supplies identity");
+  const unknown = await manager.piAuto.piAutoGoalView("owner", selected, "goal");
   rows = Array.from({ length: 1000 }, (_, index) => ({
     kind: ["vm_launch", "vm_identity", "vm_boot"][index % 3],
     key: "k".repeat(1024 - String(index).length) + index,
     status: ["present", "gone", "unknown"][index % 3],
   }));
-  const maximum = await manager.piAutoGoalView("owner", selected, "goal");
+  const maximum = await manager.piAuto.piAutoGoalView("owner", selected, "goal");
   assert.equal(maximum.draftId, session.key);
   assert.deepEqual(maximum.vm, rows);
   assert.ok(maximum.summary.length <= 4000);
@@ -205,7 +209,7 @@ test("Goal display bounds do not truncate Go checks or discard a valid Draft ID"
     ]),
   ]) {
     rows = invalid;
-    const bounded = await manager.piAutoGoalView("owner", selected, "goal");
+    const bounded = await manager.piAuto.piAutoGoalView("owner", selected, "goal");
     assert.equal(bounded.draftId, session.key);
     assert.deepEqual(bounded.vm, []);
     assert.equal(bounded.summary, unknown.summary);
@@ -214,7 +218,7 @@ test("Goal display bounds do not truncate Go checks or discard a valid Draft ID"
   try {
     for (const at of [0, 8_640_000_000_000_000, -1, 0.5, NaN, 8_640_000_000_000_001]) {
       Date.now = () => at;
-      const timed = await manager.piAutoGoalView("owner", selected, "goal");
+      const timed = await manager.piAuto.piAutoGoalView("owner", selected, "goal");
       assert.equal(timed.checkedAt, at === 0 || at === 8_640_000_000_000_000 ? at : null);
     }
   } finally {
@@ -225,14 +229,18 @@ test("Goal display bounds do not truncate Go checks or discard a valid Draft ID"
 test("Goal display keeps receipt identity separate from unknown physical state", async () => {
   const manager: any = Object.create(TuiNativeManager.prototype);
   const launch = launchEvidence();
-  manager.piAutoGoalState = () => launch;
-  manager.readPiAutoGoalStatus = async () => launch;
-  manager.humanForgetReport = async () => ({ state: "unverified", entries: [] });
-  const view = await manager.piAutoGoalView("owner", { ...child, backend: "pi-auto" }, "goal");
+  manager.piAuto.piAutoGoalState = () => launch;
+  manager.piAuto.readPiAutoGoalStatus = async () => launch;
+  manager.piAuto.humanForgetReport = async () => ({ state: "unverified", entries: [] });
+  const view = await manager.piAuto.piAutoGoalView(
+    "owner",
+    { ...child, backend: "pi-auto" },
+    "goal",
+  );
   assert.equal(view.draftId, launch.status.draft_id);
   assert.deepEqual(view.vm, []);
   launch.status.draft_id = launch.status.draft_id.toUpperCase();
-  const noncanonical = await manager.piAutoGoalView(
+  const noncanonical = await manager.piAuto.piAutoGoalView(
     "owner",
     { ...child, backend: "pi-auto" },
     "goal",
@@ -241,7 +249,11 @@ test("Goal display keeps receipt identity separate from unknown physical state",
   assert.deepEqual(noncanonical.vm, []);
   launch.status.draft_id = launch.status.draft_id.toLowerCase();
   launch.status.identity = { ...launch.status.identity, workerEpoch: "successor" };
-  const refused = await manager.piAutoGoalView("owner", { ...child, backend: "pi-auto" }, "goal");
+  const refused = await manager.piAuto.piAutoGoalView(
+    "owner",
+    { ...child, backend: "pi-auto" },
+    "goal",
+  );
   assert.equal(refused.draftId, null);
   assert.deepEqual(refused.vm, []);
 });
@@ -291,13 +303,13 @@ test("Pi Auto Resume uses only the exact authenticated prior journal context", a
   };
   const validJournal = structuredClone(journal);
   let inspected: unknown[] = [];
-  manager.readPiAutoGoalStatus = async () => evidence;
-  manager.inspectPiAutoGoalResources = async (...args: unknown[]) => {
+  manager.piAuto.readPiAutoGoalStatus = async () => evidence;
+  manager.piAuto.inspectPiAutoGoalResources = async (...args: unknown[]) => {
     inspected = args;
     return journal;
   };
-  manager.preparePiAutoGoalOrigins = async () => [repository];
-  const continuity = await manager.piAutoGoalContinuity(
+  manager.piAuto.preparePiAutoGoalOrigins = async () => [repository];
+  const continuity = await manager.piAuto.piAutoGoalContinuity(
     "owner",
     { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
     "goal",
@@ -342,7 +354,7 @@ test("Pi Auto Resume uses only the exact authenticated prior journal context", a
   for (const invalid of invalidJournals) {
     journal = invalid;
     await assert.rejects(
-      manager.piAutoGoalContinuity(
+      manager.piAuto.piAutoGoalContinuity(
         "owner",
         { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
         "goal",
@@ -366,7 +378,7 @@ test("Pi Auto Resume uses only the exact authenticated prior journal context", a
   ]) {
     Object.assign(evidence, validPin, marker);
     await assert.rejects(
-      manager.piAutoGoalContinuity(
+      manager.piAuto.piAutoGoalContinuity(
         "owner",
         { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
         "goal",
@@ -382,7 +394,7 @@ test("Pi Auto Resume uses only the exact authenticated prior journal context", a
   });
   journal = undefined;
   await assert.rejects(
-    manager.piAutoGoalContinuity(
+    manager.piAuto.piAutoGoalContinuity(
       "owner",
       { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
       "goal",
@@ -392,7 +404,7 @@ test("Pi Auto Resume uses only the exact authenticated prior journal context", a
   );
   journal = { ...validJournal, owner_boot_id: "old-host-boot" };
   await assert.rejects(
-    manager.piAutoGoalContinuity(
+    manager.piAuto.piAutoGoalContinuity(
       "owner",
       { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
       "goal",
@@ -445,7 +457,7 @@ test("Pi Auto Resume cannot substitute a retained worker or manifest pin", () =>
   };
   assert.throws(
     () =>
-      manager.piAutoGoalState(
+      manager.piAuto.piAutoGoalState(
         "owner",
         {
           ...childWithPin,
@@ -457,7 +469,7 @@ test("Pi Auto Resume cannot substitute a retained worker or manifest pin", () =>
   );
   m.piAutoGoal.manifestPath = "/state/worker/retargeted-manifest.json";
   assert.throws(
-    () => manager.piAutoGoalState("owner", childWithPin, entryId),
+    () => manager.piAuto.piAutoGoalState("owner", childWithPin, entryId),
     /Pinned Pi Auto executable or repository bindings changed/,
   );
 });
@@ -469,15 +481,19 @@ test("stale retained Pi Auto attempt is rejected before journal inspection", asy
     throw new Error("Managed Goal has a successor attempt");
   };
   let inspections = 0;
-  manager.inspectPiAutoGoalResources = async () => {
+  manager.piAuto.inspectPiAutoGoalResources = async () => {
     inspections++;
     throw new Error("must not inspect a stale attempt");
   };
   await assert.rejects(
-    manager.preparePiAutoGoalResume("owner", { ...child, backend: "pi-auto" }, "goal", []),
+    manager.piAuto.preparePiAutoGoalResume("owner", { ...child, backend: "pi-auto" }, "goal", []),
     /successor attempt/,
   );
-  const view = await manager.piAutoGoalView("owner", { ...child, backend: "pi-auto" }, "goal");
+  const view = await manager.piAuto.piAutoGoalView(
+    "owner",
+    { ...child, backend: "pi-auto" },
+    "goal",
+  );
   assert.equal(view.draftId, null);
   assert.deepEqual(view.vm, []);
   assert.equal(inspections, 0);
@@ -486,14 +502,14 @@ test("stale retained Pi Auto attempt is rejected before journal inspection", asy
 test("host PR verification uses the retained lifetime origin", async () => {
   const manager: any = Object.create(TuiNativeManager.prototype);
   manager.verifyGoalStopped = async () => {};
-  manager.readPiAutoGoalStatus = async () => launchEvidence();
-  manager.verifyPiAutoHostCleanup = async () => {
+  manager.piAuto.readPiAutoGoalStatus = async () => launchEvidence();
+  manager.piAuto.verifyPiAutoHostCleanup = async () => {
     throw Error("host tree awaits PR merge");
   };
   const pr = { ref: "github.com/team/project#1", branch: "feature", headSha: "c".repeat(40) };
-  await manager.verifyGoalPublishedPr("owner", child, "goal", pr);
+  await manager.piAuto.verifyGoalPublishedPr("owner", child, "goal", pr);
   await assert.rejects(
-    manager.verifyGoalPublishedPr("owner", child, "goal", {
+    manager.piAuto.verifyGoalPublishedPr("owner", child, "goal", {
       ...pr,
       headSha: "d".repeat(40),
     }),
@@ -501,9 +517,9 @@ test("host PR verification uses the retained lifetime origin", async () => {
   );
   const original = launchEvidence();
   original.originBindings[0]!.baseline_commit = "c".repeat(40);
-  manager.readPiAutoGoalStatus = async () => original;
+  manager.piAuto.readPiAutoGoalStatus = async () => original;
   await assert.rejects(
-    manager.verifyGoalPublishedPr("owner", child, "goal", pr),
+    manager.piAuto.verifyGoalPublishedPr("owner", child, "goal", pr),
     /changed host-applied/,
   );
 });
@@ -524,12 +540,12 @@ test("same-forge clone PRs match branch and head without ambiguity", async () =>
   evidence.manifest.repos.push(clone.repository);
   evidence.status.repositories.push(clone);
   evidence.status.finalization.repositories.push({ ...clone, intent: "applied" });
-  manager.readPiAutoGoalStatus = async () => evidence;
+  manager.piAuto.readPiAutoGoalStatus = async () => evidence;
   for (const [branch, headSha] of [
     ["feature", "c".repeat(40)],
     ["other", "d".repeat(40)],
   ])
-    await manager.verifyGoalPublishedPr("owner", child, "goal", {
+    await manager.piAuto.verifyGoalPublishedPr("owner", child, "goal", {
       ref: "github.com/team/project#1",
       branch,
       headSha,
@@ -539,7 +555,7 @@ test("same-forge clone PRs match branch and head without ambiguity", async () =>
   evidence.originBindings[1]!.assigned_branch = "feature";
   evidence.status.finalization.repositories[1] = { ...clone, intent: "applied" };
   await assert.rejects(
-    manager.verifyGoalPublishedPr("owner", child, "goal", {
+    manager.piAuto.verifyGoalPublishedPr("owner", child, "goal", {
       ref: "github.com/team/project#1",
       branch: "feature",
       headSha: "c".repeat(40),
@@ -574,7 +590,7 @@ test("VM teardown never hides host root, borrower or descendant leftovers", asyn
     return descendants;
   };
   manager.verifyGoalStopped = async () => {};
-  manager.readPiAutoGoalStatus = async () => launchEvidence();
+  manager.piAuto.readPiAutoGoalStatus = async () => launchEvidence();
   const directory = join(process.env.PI_CODING_AGENT_DIR, "state", "subagent-worktrees-v1");
   const recordPath = (owner: string, task: string) =>
     join(directory, `${createHash("sha256").update(`${owner}\0${task}`).digest("hex")}.json`);
@@ -590,8 +606,8 @@ test("VM teardown never hides host root, borrower or descendant leftovers", asyn
   };
   const verifyBoth = async (pattern?: RegExp | { code: string }) => {
     for (const method of ["verifyGoalCleanup", "verifyGoalCompletion"]) {
-      if (pattern) await assert.rejects(manager[method]("owner", child, "goal"), pattern);
-      else await manager[method]("owner", child, "goal");
+      if (pattern) await assert.rejects(manager.piAuto[method]("owner", child, "goal"), pattern);
+      else await manager.piAuto[method]("owner", child, "goal");
     }
   };
   try {
@@ -673,7 +689,7 @@ test("rotated child retains native, foreground and borrower cleanup obligations"
     attempt: value.attempt,
     sessionFile: join(value.directory, "session.jsonl"),
   });
-  const verify = () => manager.verifyPiAutoHostCleanup("owner", current, "goal");
+  const verify = () => manager.piAuto.verifyPiAutoHostCleanup("owner", current, "goal");
   try {
     for (const [value, session] of [
       [current, stableSession],
@@ -787,7 +803,7 @@ test("dead pi-auto host or native tombstone cannot substitute for VM stop proof"
   manager.tmux = { inspect: async () => ({ dead: true }) };
   let statusReads = 0;
   let receipt: any;
-  manager.readPiAutoGoalStatus = async () => {
+  manager.piAuto.readPiAutoGoalStatus = async () => {
     statusReads++;
     if (!receipt) throw new Error("Goal receipt is missing");
     return receipt;
@@ -847,7 +863,7 @@ test("human Forget legacy classification never proves cleanup", async () => {
   manager.inventoryErrors = [];
   manager.groups = new Map();
   manager.goalManifest = () => ({ m });
-  manager.readPiAutoGoalStatus = async () => {
+  manager.piAuto.readPiAutoGoalStatus = async () => {
     throw new Error("must not inspect stop proof");
   };
   manager.tmux = {
@@ -855,11 +871,14 @@ test("human Forget legacy classification never proves cleanup", async () => {
       throw new Error("must not stop a worker");
     },
   };
-  await manager.verifyLegacyGoalForget("owner", vmChild, "goal");
-  await manager.verifyLegacyGoalForget("owner", null, "goal");
-  await manager.verifyLegacyGoalForget("owner", child, "goal");
+  await manager.piAuto.verifyLegacyGoalForget("owner", vmChild, "goal");
+  await manager.piAuto.verifyLegacyGoalForget("owner", null, "goal");
+  await manager.piAuto.verifyLegacyGoalForget("owner", child, "goal");
   manager.lifecycleContext = () => false;
-  await assert.rejects(manager.verifyLegacyGoalForget("owner", vmChild, "goal"), /owner context/);
+  await assert.rejects(
+    manager.piAuto.verifyLegacyGoalForget("owner", vmChild, "goal"),
+    /owner context/,
+  );
 });
 
 test("human Forget new records do not grant cleanup authority", async () => {
@@ -873,7 +892,7 @@ test("human Forget new records do not grant cleanup authority", async () => {
     { resourceRecordVersion: undefined },
   ]) {
     manager.goalManifest = () => ({ m: { piAutoGoal: metadata } });
-    await manager.verifyLegacyGoalForget("owner", vmChild, "goal");
+    await manager.piAuto.verifyLegacyGoalForget("owner", vmChild, "goal");
   }
 });
 

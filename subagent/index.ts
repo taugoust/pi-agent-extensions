@@ -3454,6 +3454,14 @@ export default function (pi: ExtensionAPI) {
       activeSessionId = sessionId;
       if (process.env.PI_DEDICATED_GOAL_CHILD !== "1") {
         const runtimeId = randomUUID();
+        /** Throws when the session this executor belongs to has ended or changed. */
+        const assertCurrentParent = (
+          message = "Dedicated goal parent runtime changed",
+          ErrorType: new (message: string) => Error = Error,
+        ) => {
+          if (generation !== sessionGeneration || lifecycleClosing || activeSessionId !== sessionId)
+            throw new ErrorType(message);
+        };
         /** Ends a stopped coordinator's process. A worker too old to exit keeps the
          * previous behavior: it idles until resumed or reaped. */
         const exitStoppedCoordinator = async (
@@ -3475,12 +3483,7 @@ export default function (pi: ExtensionAPI) {
           if (!manager) throw new Error("Ordinary subagent manager unavailable");
           const details = manager.goalDetails(sessionId, child, entry.id);
           const request = (operation: string, fields: Record<string, unknown> = {}) => {
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Goal parent context changed");
+            assertCurrentParent("Goal parent context changed");
             return manager.goalRequest(sessionId, child, entry.id, { operation, ...fields });
           };
           const settle = async (expectedGoalId: string, expectedActivationId?: string) => {
@@ -3544,8 +3547,8 @@ export default function (pi: ExtensionAPI) {
             stop: async (completion) => {
               if (child.backend === "pi-auto") {
                 if (completion?.executionStopped)
-                  await manager.waitPiAutoGoalExit(sessionId, child, entry.id);
-                else await manager.stopPiAutoGoalAttempt(sessionId, child, entry.id);
+                  await manager.piAuto.waitPiAutoGoalExit(sessionId, child, entry.id);
+                else await manager.piAuto.stopPiAutoGoalAttempt(sessionId, child, entry.id);
                 return;
               }
               await manager.stopGoal(sessionId, child, entry.id);
@@ -3568,12 +3571,7 @@ export default function (pi: ExtensionAPI) {
           sessionId,
           runtimeId,
           async preflight(entry, previous, backend) {
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Dedicated goal parent runtime changed");
+            assertCurrentParent();
             const disposition = nativeDisposition();
             const authority = currentSubagentPermissionAuthority();
             if (disposition === "full" && backend !== "pi-auto")
@@ -3715,12 +3713,7 @@ export default function (pi: ExtensionAPI) {
           },
           executionUnavailableReason(entry) {
             try {
-              if (
-                generation !== sessionGeneration ||
-                lifecycleClosing ||
-                activeSessionId !== sessionId
-              )
-                throw new Error("Dedicated goal parent runtime changed");
+              assertCurrentParent();
               dedicatedGoalTools(pi.getActiveTools());
               if (process.platform !== "linux" || !pi.getActiveTools().includes("subagent"))
                 throw new Error(
@@ -3771,28 +3764,22 @@ export default function (pi: ExtensionAPI) {
           async verifyCleanup(entry) {
             if (!entry.child || entry.child.backend !== "pi-auto")
               throw new Error("Only a started Pi Auto Goal has cleanup to check");
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Dedicated goal parent runtime changed");
+            assertCurrentParent();
             const manager = nativeTui(ctx);
             if (!manager) throw new Error("Pi Auto Goal cleanup verifier unavailable");
-            await manager.verifyGoalCleanup(sessionId, entry.child, entry.id);
+            await manager.piAuto.verifyGoalCleanup(sessionId, entry.child, entry.id);
           },
           async requiredPrs(entry) {
             if (!entry.child || entry.child.backend !== "pi-auto")
               throw new Error("Only a started Pi Auto Goal has required PRs");
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Dedicated goal parent runtime changed");
+            assertCurrentParent();
             const manager = nativeTui(ctx);
             if (!manager) throw new Error("Pi Auto Goal cleanup verifier unavailable");
-            const repositories = await manager.verifyGoalCleanup(sessionId, entry.child, entry.id);
+            const repositories = await manager.piAuto.verifyGoalCleanup(
+              sessionId,
+              entry.child,
+              entry.id,
+            );
             if (!entry.originBindings?.length)
               throw new Error("Original Pi Auto Goal repository origins are unavailable");
             return repositories.flatMap((repo) => {
@@ -3820,36 +3807,21 @@ export default function (pi: ExtensionAPI) {
           async verifyCompletion(entry) {
             if (!entry.child || entry.child.backend !== "pi-auto")
               throw new Error("Only a started Pi Auto Goal can be checked for completion");
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Dedicated goal parent runtime changed");
+            assertCurrentParent();
             const manager = nativeTui(ctx);
             if (!manager) throw new Error("Pi Auto Goal receipt verifier unavailable");
-            return manager.verifyGoalCompletion(sessionId, entry.child, entry.id);
+            return manager.piAuto.verifyGoalCompletion(sessionId, entry.child, entry.id);
           },
           async verifyPublishedPr(entry, pr: GoalPr) {
             if (!entry.child || entry.child.backend !== "pi-auto")
               throw new Error("Published PR does not match a Pi Auto Goal attempt");
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Dedicated goal parent runtime changed");
+            assertCurrentParent();
             const manager = nativeTui(ctx);
             if (!manager) throw new Error("Pi Auto Goal PR verifier unavailable");
-            await manager.verifyGoalPublishedPr(sessionId, entry.child, entry.id, pr);
+            await manager.piAuto.verifyGoalPublishedPr(sessionId, entry.child, entry.id, pr);
           },
           async verifyStopped(entry) {
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Dedicated goal parent runtime changed");
+            assertCurrentParent();
             const child = entry.child;
             if (!child) return;
             if (nativeTui(ctx)?.ownsGoalGroup(sessionId, child)) {
@@ -3860,67 +3832,31 @@ export default function (pi: ExtensionAPI) {
             await store.verifyStopped(sessionId, child.taskId, child.childId, child.attempt);
           },
           async verifyClearable(context) {
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Dedicated goal parent runtime changed");
+            assertCurrentParent();
             const manager = nativeTui(ctx);
             if (!manager) throw new Error("Clear-only resource verifier is unavailable");
-            await manager.verifyGoalClearable(sessionId, context);
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Dedicated goal parent runtime changed");
+            await manager.piAuto.verifyGoalClearable(sessionId, context);
+            assertCurrentParent();
           },
           async piAutoGoalView(entry) {
-            const current = () => {
-              if (
-                generation !== sessionGeneration ||
-                lifecycleClosing ||
-                activeSessionId !== sessionId
-              )
-                throw new Error("Dedicated goal parent runtime changed");
-            };
-            current();
+            assertCurrentParent();
             const manager = nativeTui(ctx);
             if (!manager || entry.child?.backend !== "pi-auto")
               throw new Error("Pi Auto Goal diagnostics are unavailable");
-            const view = await manager.piAutoGoalView(sessionId, entry.child, entry.id);
-            current();
+            const view = await manager.piAuto.piAutoGoalView(sessionId, entry.child, entry.id);
+            assertCurrentParent();
             return view;
           },
           async humanForgetReport(entry) {
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Dedicated goal parent runtime changed");
+            assertCurrentParent();
             const manager = nativeTui(ctx);
             if (!manager) throw new Error("Human recovery inventory is unavailable");
-            const report = await manager.humanForgetReport(sessionId, entry.child, entry.id);
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Dedicated goal parent runtime changed");
+            const report = await manager.piAuto.humanForgetReport(sessionId, entry.child, entry.id);
+            assertCurrentParent();
             return report;
           },
           async verifyLegacyForget(entry, pendingIntent) {
-            const current = () => {
-              if (
-                generation !== sessionGeneration ||
-                lifecycleClosing ||
-                activeSessionId !== sessionId
-              )
-                throw new Error("Dedicated goal parent runtime changed");
-            };
-            current();
+            assertCurrentParent();
             if (entry.status === "active") throw new Error("Pause the Goal before human recovery");
             const refs = new Set([
               ...(entry.prs ?? []).map((pr) => pr.ref),
@@ -3930,16 +3866,20 @@ export default function (pi: ExtensionAPI) {
             ]);
             for (const ref of refs) {
               const check = await checkPr(ref, false);
-              current();
+              assertCurrentParent();
               if (!["merged", "closed"].includes(check.state))
                 throw new Error("A Goal with an open or unchecked PR cannot be forgotten");
             }
             const manager = nativeTui(ctx);
             if (!manager) throw new Error("Human recovery inventory is unavailable");
-            await manager.verifyLegacyGoalForget(sessionId, entry.child, entry.id);
+            await manager.piAuto.verifyLegacyGoalForget(sessionId, entry.child, entry.id);
             if (!pendingIntent) {
               if (!entry.child) throw new Error("Use normal Clear for this Goal");
-              const report = await manager.humanForgetReport(sessionId, entry.child, entry.id);
+              const report = await manager.piAuto.humanForgetReport(
+                sessionId,
+                entry.child,
+                entry.id,
+              );
               if (
                 report.state === "legacy" ||
                 (report.state === "readable" &&
@@ -3966,19 +3906,14 @@ export default function (pi: ExtensionAPI) {
                 } catch {
                   /* Refused automatic reconciliation is the reason for this UI. */
                 }
-                current();
+                assertCurrentParent();
                 if (stopped) throw new Error("Normal Clear can handle this Goal; use it instead");
               }
             }
-            current();
+            assertCurrentParent();
           },
           async verifyLaunchAbsent(entry) {
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Dedicated goal parent runtime changed");
+            assertCurrentParent();
             const manager = nativeTui(ctx);
             if (!manager) throw new Error("Managed Goal inventory is unavailable");
             manager.verifyGoalLaunchAbsent(sessionId, entry.id);
@@ -4056,12 +3991,7 @@ export default function (pi: ExtensionAPI) {
             return workflows?.piAutoCoordinatorEnabled?.() === true ? "pi-auto" : "native";
           },
           async preparePiAutoStart(entry) {
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Dedicated goal parent runtime changed");
+            assertCurrentParent();
             const manager = nativeTui(ctx);
             const prepared = preparedCoordinatorLaunches.get(
               coordinatorLaunchKey(entry, undefined, "pi-auto"),
@@ -4072,16 +4002,14 @@ export default function (pi: ExtensionAPI) {
               childRoutingEnvironment(ctx, prepared.model),
               getAgentDir(),
             );
-            return await manager.preparePiAutoGoalOrigins(entry.repos ?? [], entry.originBindings);
+            return await manager.piAuto.preparePiAutoGoalOrigins(
+              entry.repos ?? [],
+              entry.originBindings,
+            );
           },
           async preparePiAutoResume(entry) {
             if (entry.child?.backend !== "pi-auto") return {};
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Dedicated goal parent runtime changed");
+            assertCurrentParent();
             if (!entry.originBindings?.length)
               throw new Error("Original Pi Auto Goal repository origins are unavailable");
             const manager = nativeTui(ctx);
@@ -4090,7 +4018,7 @@ export default function (pi: ExtensionAPI) {
               childRoutingEnvironment(ctx, entry.child.model),
               getAgentDir(),
             );
-            const preparation = await manager.preparePiAutoGoalResume(
+            const preparation = await manager.piAuto.preparePiAutoGoalResume(
               sessionId,
               entry.child,
               entry.id,
@@ -4125,12 +4053,10 @@ export default function (pi: ExtensionAPI) {
                       throw new Error("This Pi Auto Goal has no recorded worker executable");
                     })())
                   : piAutoGoalWorkerBin();
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new DelegatedGoalNoEffectError("Dedicated goal parent runtime changed");
+            assertCurrentParent(
+              "Dedicated goal parent runtime changed",
+              DelegatedGoalNoEffectError,
+            );
             const disposition = nativeDisposition();
             const authority = currentSubagentPermissionAuthority();
             if (disposition === "full" && backend !== "pi-auto")

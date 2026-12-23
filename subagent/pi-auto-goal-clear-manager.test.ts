@@ -125,10 +125,10 @@ function forgetManagerFixture(): any {
   const manager: any = Object.create(TuiNativeManager.prototype);
   manager.lifecycleContext = () => true;
   manager.goalManifest = () => ({ m: launcher });
-  manager.piAutoGoalState = () => ({ manifest });
+  manager.piAuto.piAutoGoalState = () => ({ manifest });
   // Negative-path fixture only. The real adapter contract gate exercises the
   // normal immutable-file hash and normal report/inspect executables.
-  manager.piAutoHumanForgetWorkerSha256 = () => generated.expected.worker.sha256;
+  manager.piAuto.piAutoHumanForgetWorkerSha256 = () => generated.expected.worker.sha256;
   const report = {
     ...generated.value,
     entry_id: entryId,
@@ -191,7 +191,7 @@ test("human Forget fallback remains unknown on inspection failures", async (t) =
     t.after(() => rmSync(f.root, { recursive: true, force: true }));
     const calls: string[] = [];
     const goalManifest = f.manager.goalManifest;
-    const goalState = f.manager.piAutoGoalState;
+    const goalState = f.manager.piAuto.piAutoGoalState;
     f.manager.lifecycleContext = () => {
       calls.push("lifecycle");
       return true;
@@ -200,7 +200,7 @@ test("human Forget fallback remains unknown on inspection failures", async (t) =
       calls.push("manifest");
       return goalManifest(...args);
     };
-    f.manager.piAutoGoalState = (...args: unknown[]) => {
+    f.manager.piAuto.piAutoGoalState = (...args: unknown[]) => {
       calls.push("goal-state");
       return goalState(...args);
     };
@@ -215,7 +215,7 @@ test("human Forget fallback remains unknown on inspection failures", async (t) =
             },
           ]
         : f.resources;
-    f.manager.runPiAutoHumanForgetReport = async () => {
+    f.manager.piAuto.runPiAutoHumanForgetReport = async () => {
       calls.push("report");
       if (failure === "report-unavailable") throw Error("credential-bearing runner detail");
       if (failure === "binding-mismatch")
@@ -225,7 +225,7 @@ test("human Forget fallback remains unknown on inspection failures", async (t) =
         };
       return f.report;
     };
-    f.manager.inspectPiAutoHumanForgetRecord = async (
+    f.manager.piAuto.inspectPiAutoHumanForgetRecord = async (
       _executable: string,
       _manifest: string,
       sid: string,
@@ -241,7 +241,7 @@ test("human Forget fallback remains unknown on inspection failures", async (t) =
     };
     // Exercise the real pi-auto path with the retained child discriminator.
     const child = { backend: "pi-auto" };
-    const result = await f.manager.humanForgetReport("owner-session", child, f.entryId);
+    const result = await f.manager.piAuto.humanForgetReport("owner-session", child, f.entryId);
     assert.equal(result.state, "unverified", failure);
     assert.deepEqual(result.unverifiedRows, expectedRows, failure);
     assert.deepEqual(result.entries, [], failure);
@@ -317,7 +317,7 @@ test("clear manager rejects invalid Start before any launch or resource read", a
   for (const mutate of invalid) {
     const context = verification();
     mutate(context);
-    await assert.rejects(manager.verifyGoalClearable("owner", context));
+    await assert.rejects(manager.piAuto.verifyGoalClearable("owner", context));
   }
   assert.equal(reads, 0);
 });
@@ -328,7 +328,7 @@ test("clear manager preserves legacy nonnull child without claiming resource abs
   manager.verifyGoalHostStopped = async () => {
     stopChecks++;
   };
-  await assert.rejects(manager.verifyGoalClearable("owner", verification()));
+  await assert.rejects(manager.piAuto.verifyGoalClearable("owner", verification()));
   assert.equal(stopChecks, 0);
 });
 
@@ -340,10 +340,10 @@ test("clear manager requires exact host stop before host cleanup or resource hel
     calls.push("host-stop");
     throw refusal;
   };
-  manager.verifyPiAutoHostCleanup = async () => assert.fail("must first stop exact host");
-  manager.piAutoGoalState = () => assert.fail("must not invoke resource helper");
+  manager.piAuto.verifyPiAutoHostCleanup = async () => assert.fail("must first stop exact host");
+  manager.piAuto.piAutoGoalState = () => assert.fail("must not invoke resource helper");
   await assert.rejects(
-    manager.verifyGoalClearable("owner", verification()),
+    manager.piAuto.verifyGoalClearable("owner", verification()),
     (error) => error === refusal,
   );
   assert.deepEqual(calls, ["host-stop"]);
@@ -356,13 +356,13 @@ test("clear manager checks host worktree absence before invoking the helper", as
     calls.push("host-stop");
   };
   const refusal = new Error("fixture worktree check");
-  manager.verifyPiAutoHostCleanup = async () => {
+  manager.piAuto.verifyPiAutoHostCleanup = async () => {
     calls.push("host-worktrees");
     throw refusal;
   };
-  manager.piAutoGoalState = () => assert.fail("must not invoke resource helper");
+  manager.piAuto.piAutoGoalState = () => assert.fail("must not invoke resource helper");
   await assert.rejects(
-    manager.verifyGoalClearable("owner", verification()),
+    manager.piAuto.verifyGoalClearable("owner", verification()),
     (error) => error === refusal,
   );
   assert.deepEqual(calls, ["host-stop", "host-worktrees"]);
