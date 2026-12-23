@@ -580,10 +580,15 @@ test(
     }
   },
 );
-test("custom metadata after compaction preserves pending guidance", async () => {
+test("Goal contract after compaction preserves pending guidance", async () => {
   const f = await fixture({
     register: (pi) => {
       pi.on("session_compact", () => {
+        f.manager.appendCustomMessageEntry(
+          "goal-contract",
+          "Goal contract refreshed after compaction.",
+          false,
+        );
         f.manager.appendCustomEntry("harness-state-receipt", { state: "queued" });
         f.manager.appendCustomEntry("goal-state", { goal: { id: "metadata-only" } });
       });

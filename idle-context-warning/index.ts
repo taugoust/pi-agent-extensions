@@ -282,10 +282,11 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
   const contextRevision = (ctx: ExtensionContext) =>
     ctx.sessionManager
       .getBranch()
-      .findLast((entry) =>
-        ["message", "custom_message", "compaction", "branch_summary", "context_edit"].includes(
-          entry.type,
-        ),
+      .findLast(
+        (entry) =>
+          ["message", "custom_message", "compaction", "branch_summary", "context_edit"].includes(
+            entry.type,
+          ) && !(entry.type === "custom_message" && entry.customType === "goal-contract"),
       )?.id;
   // Custom entries are metadata-only and do not alter prepared conversational history.
   const SAFE_COMPACTION_INTERLEAVINGS = new Set([
