@@ -1,9 +1,11 @@
 import {
   agentSHRuntimeDisposition,
   classifyAgentSHStartup,
+  isAgentSHChildProcess,
   type AgentSHRuntimeState,
   type AgentSHStartupClassification,
 } from "../shared/agentsh-mode.js";
+import type { AgentSHNativeChild, AgentSHNativeChildRequest } from "../sandbox/api.ts";
 
 export type AdaptiveSupervisorState = AgentSHRuntimeState & {
   configured: boolean;
@@ -15,6 +17,7 @@ export type AdaptiveSupervisorState = AgentSHRuntimeState & {
 export type AdaptiveSubagentBridge = {
   getSupervisorState(): AdaptiveSupervisorState;
   subagentAdapter?: unknown;
+  mintNativeChild?: (request: AgentSHNativeChildRequest) => Promise<AgentSHNativeChild>;
 };
 
 export type AdaptiveSubagentBackend =
@@ -22,10 +25,19 @@ export type AdaptiveSubagentBackend =
   | { kind: "agentsh" }
   | { kind: "unavailable"; message: string };
 
+/**
+ * A plain launch (no operation, draft or action, and not background) that runs as a native worker
+ * under full AgentSH. Background and control forms keep their current backend.
+ */
+export function plainNativeRequest(params: Record<string, unknown>): boolean {
+  return !params.operation && nativeSubagentRequestSupported(params) && params.background !== true;
+}
+
 /** Select once at tool execution time. Never bypass a selected full AgentSH boundary. */
 export function selectSubagentBackend(
   bridge: AdaptiveSubagentBridge | undefined,
   startup: AgentSHStartupClassification = classifyAgentSHStartup(process.env),
+  plain = false,
 ): AdaptiveSubagentBackend {
   let state: AdaptiveSupervisorState | undefined;
   try {
@@ -45,6 +57,15 @@ export function selectSubagentBackend(
     typeof adapter.detailsFailed === "function" &&
     typeof adapter.renderCall === "function" &&
     typeof adapter.renderResult === "function";
+  // A child cannot mint a capability for its own workers, so nested launches keep the adapter.
+  if (disposition.kind === "full" && plain && !isAgentSHChildProcess()) {
+    if (typeof bridge?.mintNativeChild === "function") return { kind: "native" };
+    return {
+      kind: "unavailable",
+      message:
+        "AgentSH is configured but its native child bridge is unavailable. Native fallback is disabled",
+    };
+  }
   if (disposition.kind === "full" && adapterValid) return { kind: "agentsh" };
   if (disposition.kind === "native" || disposition.kind === "guard-only") return { kind: "native" };
 
