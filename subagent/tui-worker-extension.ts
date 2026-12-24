@@ -456,7 +456,9 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         manifest.launchMode === "pi-auto-controller" &&
         ctx.mode === "rpc" &&
         isPiAutoGoalManagedLaunch(manifest);
-      if (vmRpcLaunch && deferRpcStartup) {
+      // An AgentSH child must not take prompts before the sandbox, loaded after this
+      // extension, has attached to its supervisor. Its readiness waits for every handler.
+      if ((vmRpcLaunch || manifest.launchMode === "agentsh-child") && deferRpcStartup) {
         // session_start handlers are awaited in load order. Waiting here would
         // prevent a later sandbox handler from attaching its live transport.
         pendingRpcStartup = true;

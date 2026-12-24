@@ -1335,6 +1335,71 @@ test("only an accepted goal_complete counts as a completion to prove", () => {
   );
 });
 
+test("an AgentSH child reports ready only after every session_start handler", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-agentsh-child-ready-")),
+    store = new TuiWorkerStore(root);
+  const manifest: TuiWorkerManifest = {
+    protocol: 1,
+    ownerSessionId: "parent",
+    taskId: "task",
+    runtimeId: "runtime",
+    groupId: `subagent-job-${"a".repeat(24)}`,
+    childId: `subagent-child-${"b".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: "c".repeat(32),
+    controlToken: "d".repeat(64),
+    controlSocket: join(root, "control.sock"),
+    sessionFile: join(root, "session.jsonl"),
+    launchMode: "agentsh-child",
+    presentation: "background",
+    placement: {
+      socketPath: "/tmp/tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "e".repeat(64),
+    },
+  };
+  store.writeManifest(manifest);
+  const previous = process.env.PI_TUI_WORKER_MANIFEST;
+  process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
+  const handlers = new Map<string, Function>();
+  const ctx = {
+    mode: "tui",
+    hasUI: false,
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    abort() {},
+    shutdown() {},
+    getContextUsage: () => undefined,
+    sessionManager: {
+      getSessionFile: () => manifest.sessionFile,
+      getSessionId: () => "child-session",
+      getLeafId: () => null,
+      getSessionName: () => undefined,
+    },
+  };
+  const ready = () => store.readState().events.some((event) => event.kind === "ready");
+  try {
+    workerExtension({
+      registerTool() {},
+      on: (name: string, fn: Function) => handlers.set(name, fn),
+      sendMessage() {},
+    } as any);
+    // The sandbox attaches in a later session_start handler, so prompts must wait for it.
+    await handlers.get("session_start")!({}, ctx);
+    assert.equal(ready(), false);
+    await handlers.get("resources_discover")!({}, ctx);
+    assert.equal(ready(), true);
+  } finally {
+    await handlers.get("session_shutdown")?.({}, ctx);
+    if (previous === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
+    else process.env.PI_TUI_WORKER_MANIFEST = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("a run that loses its AgentSH supervisor settles as a failure with its cause", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-agentsh-child-failure-")),
     store = new TuiWorkerStore(root);
