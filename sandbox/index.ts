@@ -453,6 +453,8 @@ const PROTOCOL_VERSION = 1;
 const RELOAD_RETAINED_CLIENTS_KEY = "__paeAgentSHReloadRetainedClientsV1";
 const CONNECT_TIMEOUT_MS = Number(sandboxSetting("PI_AGENTSH_CONNECT_TIMEOUT_MS") || "10000");
 const START_TIMEOUT_MS = Number(sandboxSetting("PI_AGENTSH_START_TIMEOUT_MS") || "30000");
+/** How long a subagent child's first run waits for its supervisor attach. */
+const CHILD_ATTACH_WAIT_MS = 30_000;
 const WATCH_RECONNECT_MS = Number(sandboxSetting("PI_AGENTSH_WATCH_RECONNECT_MS") || "1500");
 const SUPERVISOR_RECONNECT_TIMEOUT_MS = Number(
   sandboxSetting("PI_AGENTSH_RECONNECT_TIMEOUT_MS") || "30000",
@@ -5453,6 +5455,7 @@ export default function sandbox(pi: ExtensionAPI) {
     supervisorAttach = attachOrStart(state, ctx, { notifyOnSuccess: false }).catch(() => {
       // Status bar carries the error. Avoid startup notification spam.
     });
+    markAttachBegun();
     await supervisorAttach;
     try {
       await connectStandaloneEgressApprovals(ctx);
@@ -5483,7 +5486,31 @@ export default function sandbox(pi: ExtensionAPI) {
     return state.lastError || `supervisor is ${state.status || "inactive"}`;
   };
   let supervisorAttach: Promise<void> | undefined;
+  // A child's first prompt can start its run before this extension's session_start has run.
+  let markAttachBegun: () => void = () => undefined;
+  const attachBegun = new Promise<void>((resolve) => (markAttachBegun = resolve));
+  const childAttachSettled = async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), CHILD_ATTACH_WAIT_MS);
+    });
+    try {
+      return await Promise.race([
+        attachBegun.then(() => supervisorAttach).then(() => true),
+        timedOut,
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   pi.on("agent_start", async (_event, ctx) => {
+    if (isAgentSHChildProcess() && !(await childAttachSettled())) {
+      failAgentSHChildRun(
+        `supervisor attach did not finish within ${CHILD_ATTACH_WAIT_MS / 1000} seconds`,
+        () => ctx.abort(),
+      );
+      return;
+    }
     await supervisorAttach;
     const reason = childSupervisorUnavailable();
     if (reason) failAgentSHChildRun(reason, () => ctx.abort());

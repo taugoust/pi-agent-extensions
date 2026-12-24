@@ -2741,6 +2741,42 @@ process.stdin.on("end", () => {
     }
   });
 
+  // The first prompt can start the run before this extension's session_start has run at all.
+  await check("REST subagent child run started before session_start waits for attach", async () => {
+    clearAgentSHEnv();
+    process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
+    const sessionId = "sess-child-early-run";
+    const supervisor = await withRestSupervisor(async (request) => {
+      if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId)
+        return { id: sessionId, session_id: sessionId, workspace: "/workspace" };
+      if (request.url.startsWith("/api/v1/approvals"))
+        return { statusCode: 403, body: { error: "approvals endpoints require auth" } };
+      return { statusCode: 404, body: { error: "unexpected supervisor request", request } };
+    });
+    process.env.AGENTSH_SESSION_ID = sessionId;
+    process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+    const pi = createPi();
+    sandbox(pi);
+    let aborted = false;
+    const ctx = { ...createContext(), abort: () => (aborted = true) };
+    const previousExitCode = process.exitCode;
+    try {
+      const running = Promise.all(
+        (pi.handlers.get("agent_start") ?? []).map((handler) =>
+          handler({ type: "agent_start" }, ctx),
+        ),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await startSession(pi, ctx);
+      await running;
+      assert(!aborted && !process.exitCode, "child failed a run that started before attach");
+    } finally {
+      process.exitCode = previousExitCode;
+      await shutdownSession(pi);
+      await supervisor.close();
+    }
+  });
+
   await check("REST subagent child without supervisor fails its run", async () => {
     clearAgentSHEnv();
     process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
