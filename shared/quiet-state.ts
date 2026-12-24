@@ -3,6 +3,7 @@ import { setStatusIfChanged } from "./status-line.ts";
 import {
   MAX_QUIET_STATE_BATCH_BYTES,
   MAX_QUIET_STATE_UPDATE_BYTES,
+  MAX_QUIET_STATE_WAKE_BYTES,
 } from "./notification-limits.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
@@ -219,6 +220,12 @@ const GUIDANCE_PREFIX =
 const NOTICE_GUIDANCE_PREFIX =
   "A worker asked for a decision. It has no guidance list record. " +
   "Answer with subagent operation=prompt and its child_id.\n";
+/** Notes for a guidance wake whose message was cut to a preview. */
+const SHORTENED_GUIDANCE_NOTE =
+  "The request below is shortened. guidance list shows its full text.\n";
+const SHORTENED_NOTICE_NOTE =
+  "The request below is shortened. Ask the worker for the full text with its child_id.\n";
+const GUIDANCE_PREVIEW_BYTES = 1500;
 /** Only structured broker requests have guidance list records. */
 function guidancePrefix(updates: QuietUpdate[]): string {
   return updates.some((update) => update.guidance) ? GUIDANCE_PREFIX : NOTICE_GUIDANCE_PREFIX;
@@ -363,6 +370,29 @@ function completionBatchBytes(updates: QuietUpdate[]): number {
 function guidanceBatchBytes(updates: QuietUpdate[]): number {
   const content = guidancePrefix(updates) + JSON.stringify(updates);
   return bytes(content) + bytes(JSON.stringify({ updates }));
+}
+/** Guidance wake text. A request too large for one wake is sent alone with a preview of its
+ * message. Details keep the full update, so delivery is still matched to the request. */
+function guidanceContent(updates: QuietUpdate[]): string {
+  const prefix = guidancePrefix(updates);
+  if (guidanceBatchBytes(updates) <= MAX_QUIET_STATE_WAKE_BYTES)
+    return prefix + JSON.stringify(updates);
+  const shortened = updates.map((update) =>
+    update.message === undefined ? update : { ...update, message: preview(update.message) },
+  );
+  const note = prefix === GUIDANCE_PREFIX ? SHORTENED_GUIDANCE_NOTE : SHORTENED_NOTICE_NOTE;
+  return prefix + note + JSON.stringify(shortened);
+}
+/** The start of a message, at most GUIDANCE_PREVIEW_BYTES once JSON encoded. */
+function preview(message: string): string {
+  let text = "",
+    size = 0;
+  for (const char of message) {
+    size += bytes(JSON.stringify(char)) - 2;
+    if (size > GUIDANCE_PREVIEW_BYTES) return text + "…";
+    text += char;
+  }
+  return text;
 }
 
 // ---------------------------------------------------------------------------
@@ -1072,19 +1102,12 @@ function queueNewBrokerRequests(hub: Hub, updates: BrokerCandidate[]): void {
 
 /** Oldest-first, fair across workers, within the batch item and byte limits. */
 function selectBatch(hub: Hub) {
-  const selected = transition(hub, {
+  return transition(hub, {
     type: "guidance-batch",
     admission: !!hub.wakeAdmission,
     after: hub.lastGuidanceChild,
     prefixBytes: { structured: bytes(GUIDANCE_PREFIX), legacy: bytes(NOTICE_GUIDANCE_PREFIX) },
-  });
-  for (const key of selected.oversizedKeys!)
-    reportFailure(
-      hub,
-      "Oversized guidance payload. Inspect exact request and dismiss or answer it",
-      [key],
-    );
-  return selected.items!;
+  }).items!;
 }
 /** Nothing should arm the guidance timer right now. */
 function guidanceTimerBlocked(hub: Hub): boolean {
@@ -1221,8 +1244,10 @@ async function runGuidanceTimer(hub: Hub, delayMs: number) {
 /** Send one batch. Only its persisted message can acknowledge it. */
 function dispatch(hub: Hub, kind: "guidance" | "completion", items: Item[], delayMs: number): void {
   const updates = items.map((item) => item.data);
-  const prefix = kind === "guidance" ? guidancePrefix(updates) : completionPrefix(updates);
-  const content = prefix + JSON.stringify(updates);
+  const content =
+    kind === "guidance"
+      ? guidanceContent(updates)
+      : completionPrefix(updates) + JSON.stringify(updates);
   if (!markDispatching(hub, items)) {
     schedule(hub, 1000);
     return;

@@ -177,6 +177,60 @@ test(
     await f.stop();
   },
 );
+test("a request too large for one wake still wakes the parent with a preview (#876)", async (t) => {
+  const f = fixture(t);
+  const full = "Re-plan receipt line 🧪\n".repeat(220);
+  assert.ok(Buffer.byteLength(full) > 5000);
+  const large = { ...f.request(1), message: full };
+  const small = f.request(2, 1);
+  f.setLive([large, small]);
+  await f.emit("session_start");
+  await f.advance(5);
+  const shown = (message: any) =>
+    JSON.parse(message.content.slice(message.content.lastIndexOf("\n") + 1));
+  const delivered = (id: string) =>
+    f.entries.some(
+      (entry) =>
+        entry.type === "custom" &&
+        entry.customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE &&
+        entry.data.update.id === id &&
+        entry.data.state === "delivered",
+    );
+  assert.equal(f.messages.length, 1, "the large request did not wake the parent");
+  const wake = f.messages[0].message;
+  assert.ok(Buffer.byteLength(wake.content) < 6000);
+  assert.deepEqual(wake.details.updates, [large], "details keep the full request");
+  const [preview] = shown(wake);
+  assert.deepEqual(preview.guidance, large.guidance, "the handle identity must stay intact");
+  assert.ok(preview.message.length < full.length);
+  assert.ok(full.startsWith(preview.message.slice(0, -1)));
+  assert.ok(delivered(large.id), "the large request was not acknowledged");
+  assert.equal(
+    f.entries.some((entry) => entry.customType === "harness-state-delivery-diagnostic"),
+    false,
+  );
+  await f.advance(30000);
+  assert.equal(f.messages.length, 2);
+  assert.deepEqual(f.messages[1].message.details.updates, [small]);
+  assert.equal(shown(f.messages[1].message)[0].message, small.message);
+
+  // A legacy notice has no guidance list record. It gets the same preview and keeps child_id.
+  const notice = {
+    kind: "notification" as const,
+    id: "legacy-large",
+    child_id: "subagent-child-" + "d".repeat(24),
+    requires_guidance: true,
+    message: full,
+  };
+  f.quiet.enqueue(f.ctx, notice);
+  await f.advance(30000);
+  assert.equal(f.messages.length, 3, "the large notice did not wake the parent");
+  const [legacy] = shown(f.messages[2].message);
+  assert.equal(legacy.child_id, notice.child_id);
+  assert.ok(legacy.message.length < full.length);
+  assert.ok(delivered(notice.id), "the large notice was not acknowledged");
+  await f.stop();
+});
 test("cancelled autonomous admission keeps pending guidance retryable", async (t) => {
   const f = fixture(t),
     decisions: Array<"continue" | "cancel"> = ["cancel", "continue"],

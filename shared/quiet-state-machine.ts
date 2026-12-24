@@ -28,6 +28,7 @@ import {
   type Event as AckEvent,
   type Result as AckResult,
 } from "./quiet-state-ack-machine.js";
+import { MAX_QUIET_STATE_WAKE_BYTES } from "./notification-limits.js";
 
 export type Event = ReceiptEvent | ControlEvent | DispatchEvent | PolicyEvent | AckEvent;
 export type MachineState = State & ControlState & DispatchState & PolicyState & AckState;
@@ -147,7 +148,6 @@ export type Result = {
   rejected?: "disabled" | "oversized" | "full" | "write-failed";
   items?: Item[];
   waitMs?: number;
-  oversizedKeys?: string[];
 };
 
 export function isCompletion(data: QuietUpdate): boolean {
@@ -437,8 +437,7 @@ function receiptStep(previous: State, event: ReceiptEvent): Result {
           const group = groups.get(key)!;
           if (group.length) ordered.push(group.shift()!);
         }
-      const items: Item[] = [],
-        oversizedKeys: string[] = [];
+      const items: Item[] = [];
       for (const item of ordered) {
         if (items.length >= 16) break;
         const next = [...items, item];
@@ -446,18 +445,25 @@ function receiptStep(previous: State, event: ReceiptEvent): Result {
           ? event.prefixBytes.structured
           : event.prefixBytes.legacy;
         const arrayBytes = 2 + next.reduce((sum, i) => sum + i.bytes, 0) + next.length - 1;
-        if (prefix + 2 * arrayBytes + 12 > 6000) {
-          if (!items.length) oversizedKeys.push(item.key);
-          continue;
+        if (prefix + 2 * arrayBytes + 12 > MAX_QUIET_STATE_WAKE_BYTES) {
+          if (items.length) continue;
+          // Too large even alone. It goes out by itself and the wake text shortens it.
+          items.push(item);
+          break;
         }
         items.push(item);
       }
-      return { ...result, items, oversizedKeys };
+      return { ...result, items };
     }
     case "fit-batch": {
       const items: Item[] = [];
       for (const [index, item] of event.items.entries()) {
-        if (items.length >= 16 || event.batchBytes[index] > 6000) break;
+        // The first wake always goes. Its size was bounded when it was offered.
+        if (
+          items.length >= 16 ||
+          (items.length && event.batchBytes[index] > MAX_QUIET_STATE_WAKE_BYTES)
+        )
+          break;
         items.push(item);
       }
       return { ...result, items };
