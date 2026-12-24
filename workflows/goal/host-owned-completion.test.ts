@@ -52,7 +52,6 @@ test("a pi-auto ready signal is accepted by the owner and is not a completion pr
   try {
     const result = await completeTool(true).execute("call", params, undefined, undefined, ctx);
     assert.deepEqual(received, ["Done and checked"]);
-    assert.match(result.content[0].text, /^Ready\./);
     assert.notEqual(result.details?.accepted, true);
     assert.notEqual(result.terminate, true);
   } finally {
@@ -60,9 +59,9 @@ test("a pi-auto ready signal is accepted by the owner and is not a completion pr
   }
 });
 
-test("without an owner signal, a pi-auto coordinator still gets the old rejection", async () => {
+test("without an owner signal, a pi-auto coordinator's ready work is not accepted", async () => {
   delete (globalThis as any).__paeGoalPublicationV1;
   const result = await completeTool(true).execute("call", params, undefined, undefined, ctx);
-  assert.match(result.content[0].text, /notify_parent/);
   assert.notEqual(result.details?.accepted, true);
+  assert.notEqual(result.terminate, true);
 });

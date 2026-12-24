@@ -168,9 +168,11 @@ function goalModeRules(goalLabel: string, goal: GoalPromptContext) {
   ];
   if (goal.hostOwnedPublication) {
     rules.push(
-      "- You cannot complete this Goal or open PRs. The owner applies, publishes and completes it.",
-      "- When the work is ready, ask the parent to apply and publish it with notify_parent and " +
-        "requires_guidance:true. Then call goal_wait alone.",
+      "- You cannot complete this Goal or open PRs. The owner lands it and completes it later.",
+      "- When the work is ready, call goal_complete with a short summary. The owner applies, " +
+        "publishes and opens the PR. Then call goal_wait alone.",
+      "- PR events wake you with their text. Fix the work, then call goal_complete again. The " +
+        "next publish updates the same PR.",
     );
   }
   return rules.join("\n");

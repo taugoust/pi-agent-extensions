@@ -141,8 +141,8 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
           };
         }
         const rejection =
-          "The owner completes this Goal. When the work is ready, ask the parent to apply and " +
-          "publish it with notify_parent and requires_guidance:true. Then call goal_wait alone.";
+          "The owner cannot take this work yet. Keep the work and call goal_wait alone. " +
+          "Then call goal_complete again when the owner is reachable.";
         notifyTerminal(ctx.ui, rejection, "warning");
         return {
           content: toolContent(rejection),
