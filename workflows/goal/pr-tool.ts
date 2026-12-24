@@ -365,6 +365,26 @@ export function registerGoalPrTool(pi: ExtensionAPI, runtime: GoalRuntime) {
     return retryInFlight ?? startRetryLoop();
   };
 
+  // Every PR of a blocked goal merged. Complete it through the same checks as goal_manage
+  // complete: the live merge gate and finished tasks. Otherwise it stays blocked.
+  runtime.onBlockedGoalPrsMerged = (ctx) => {
+    const goal = runtime.activeGoal;
+    if (!ctx?.sessionManager || goal?.status !== "blocked") return;
+    void (async () => {
+      const { completeVerifiedGoal, sameGoalCompletionState } = await import("./completion.js");
+      if (await unmergedPrs(runtime, ctx).catch(() => "unchecked")) return;
+      const current = runtime.activeGoal;
+      if (current?.status !== "blocked" || !sameGoalCompletionState(goal, current)) return;
+      completeVerifiedGoal(
+        runtime,
+        ctx as Parameters<typeof completeVerifiedGoal>[1],
+        current,
+        "Every recorded PR was merged with green CI.",
+      );
+      runtime.ensureInactiveGoalContextContract(ctx);
+    })().catch(() => undefined);
+  };
+
   runtime.onPrEvent = (ctx, pr, event) => {
     void (async () => {
       try {

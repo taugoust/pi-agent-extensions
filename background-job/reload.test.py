@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix="pi-job-reload-") as tmp:
             for directory in destination.rglob("*"):
                 if directory.is_dir():
                     directory.chmod(0o700)
-    schema = root / "old/shared/background-job.ts"
+    schema = root / "old/shared/background-job-schema.ts"
     schema.chmod(0o600)
     schema.write_text(schema.read_text().replace("maximum: 2000", "maximum: 1234"))
     for folder in ("background-job", "shared"):

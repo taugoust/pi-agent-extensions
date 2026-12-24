@@ -17,6 +17,11 @@ import { resolveAgentProfileLaunch } from "./profiles.ts";
 import parentNotifications from "./notify-proxy.ts";
 import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
 import { MAX_TASK_OUTCOME_ARTIFACTS, MAX_TASK_OUTCOME_SUMMARY_BYTES } from "./outcome.ts";
+import { failAgentSHChildRun } from "../shared/agentsh-mode.ts";
+import {
+  step as headlessChildStep,
+  type State as HeadlessChildState,
+} from "./headless-child-machine.ts";
 
 test("RPC reporting proxies advertise model-sized payloads", async () => {
   const tools = new Map<string, any>();
@@ -1328,4 +1333,192 @@ test("only an accepted goal_complete counts as a completion to prove", () => {
     isAcceptedGoalCompletion({ toolName: "goal_wait", details: { accepted: true } }),
     false,
   );
+});
+
+test("an AgentSH child reports ready only after every session_start handler", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-agentsh-child-ready-")),
+    store = new TuiWorkerStore(root);
+  const manifest: TuiWorkerManifest = {
+    protocol: 1,
+    ownerSessionId: "parent",
+    taskId: "task",
+    runtimeId: "runtime",
+    groupId: `subagent-job-${"a".repeat(24)}`,
+    childId: `subagent-child-${"b".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: "c".repeat(32),
+    controlToken: "d".repeat(64),
+    controlSocket: join(root, "control.sock"),
+    sessionFile: join(root, "session.jsonl"),
+    launchMode: "agentsh-child",
+    presentation: "background",
+    placement: {
+      socketPath: "/tmp/tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "e".repeat(64),
+    },
+  };
+  store.writeManifest(manifest);
+  const previous = process.env.PI_TUI_WORKER_MANIFEST;
+  process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
+  const handlers = new Map<string, Function>();
+  const ctx = {
+    mode: "tui",
+    hasUI: false,
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    abort() {},
+    shutdown() {},
+    getContextUsage: () => undefined,
+    sessionManager: {
+      getSessionFile: () => manifest.sessionFile,
+      getSessionId: () => "child-session",
+      getLeafId: () => null,
+      getSessionName: () => undefined,
+    },
+  };
+  const ready = () => store.readState().events.some((event) => event.kind === "ready");
+  try {
+    workerExtension({
+      registerTool() {},
+      on: (name: string, fn: Function) => handlers.set(name, fn),
+      sendMessage() {},
+    } as any);
+    // The sandbox attaches in a later session_start handler, so prompts must wait for it.
+    await handlers.get("session_start")!({}, ctx);
+    assert.equal(ready(), false);
+    await handlers.get("resources_discover")!({}, ctx);
+    assert.equal(ready(), true);
+  } finally {
+    await handlers.get("session_shutdown")?.({}, ctx);
+    if (previous === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
+    else process.env.PI_TUI_WORKER_MANIFEST = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a run that loses its AgentSH supervisor settles as a failure with its cause", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-agentsh-child-failure-")),
+    store = new TuiWorkerStore(root);
+  const manifest: TuiWorkerManifest = {
+    protocol: 1,
+    ownerSessionId: "parent",
+    taskId: "task",
+    runtimeId: "runtime",
+    groupId: `subagent-job-${"a".repeat(24)}`,
+    childId: `subagent-child-${"b".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: "c".repeat(32),
+    controlToken: "d".repeat(64),
+    controlSocket: join(root, "control.sock"),
+    sessionFile: join(root, "session.jsonl"),
+    launchMode: "none",
+    presentation: "background",
+    placement: {
+      socketPath: "/tmp/tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "e".repeat(64),
+    },
+  };
+  store.writeManifest(manifest);
+  const previous = process.env.PI_TUI_WORKER_MANIFEST;
+  const previousExitCode = process.exitCode;
+  process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
+  const handlers = new Map<string, Function>();
+  let idle = false;
+  const ctx = {
+    mode: "tui",
+    hasUI: false,
+    isIdle: () => idle,
+    hasPendingMessages: () => false,
+    abort() {},
+    shutdown() {},
+    getContextUsage: () => undefined,
+    sessionManager: {
+      getSessionFile: () => manifest.sessionFile,
+      getSessionId: () => "child-session",
+      getLeafId: () => null,
+      getSessionName: () => undefined,
+    },
+  };
+  const write = process.stderr.write;
+  try {
+    workerExtension({
+      registerTool() {},
+      on: (name: string, fn: Function) => handlers.set(name, fn),
+      sendMessage() {},
+    } as any);
+    await handlers.get("session_start")!({}, ctx);
+    handlers.get("agent_start")!({}, ctx);
+    process.stderr.write = (() => true) as any;
+    try {
+      assert.equal(
+        failAgentSHChildRun("supervisor is connecting", () => ctx.abort(), {
+          AGENTSH_CHILD_CAPABILITY: "capability",
+        }),
+        true,
+      );
+    } finally {
+      process.stderr.write = write;
+    }
+    idle = true;
+    handlers.get("message_end")!(
+      { message: { role: "assistant", stopReason: "aborted", content: [] } },
+      ctx,
+    );
+    await handlers.get("agent_settled")!({}, ctx);
+    const reportPath = store.readState().lastReport;
+    assert.ok(reportPath);
+    const report = JSON.parse(await readFile(reportPath, "utf8"));
+    assert.equal(report.assistant.stopReason, "aborted");
+    assert.equal(typeof report.error, "string");
+    assert.ok(report.error.length > 0);
+    // The foreground parent shows a failed child with that cause, alive or exited.
+    const base: HeadlessChildState = { status: "running", started: true };
+    const facts = {
+      reportError: report.error,
+      agentSHRunFailure: report.agentSHRunFailure,
+      assistantStopReason: "aborted" as const,
+      cancelled: false,
+      verificationConfigured: false,
+      report: reportPath,
+    };
+    for (const event of [
+      {
+        ...facts,
+        type: "observation" as const,
+        stopRequested: false,
+        runActive: false,
+        hasReport: true,
+        invalidReport: false,
+        deliveredOutcome: false,
+        verificationPassed: false,
+      },
+      {
+        ...facts,
+        type: "process-death" as const,
+        tombstoneMatches: false,
+        runActive: false,
+        reportRead: true,
+      },
+    ]) {
+      const result = headlessChildStep(base, event);
+      assert.equal(result.accepted, true);
+      assert.equal(result.state.status, "failed");
+      assert.equal(result.state.error, report.error);
+    }
+  } finally {
+    process.stderr.write = write;
+    process.exitCode = previousExitCode;
+    await handlers.get("session_shutdown")?.({}, ctx);
+    if (previous === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
+    else process.env.PI_TUI_WORKER_MANIFEST = previous;
+    await rm(root, { recursive: true, force: true });
+  }
 });

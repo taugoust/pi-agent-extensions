@@ -12,7 +12,64 @@ const TOKEN_FORMATS = [
   String.raw`sk-[A-Za-z0-9_-]{16,}`,
   String.raw`xox[abprs]-[A-Za-z0-9-]{10,}`,
   String.raw`AKIA[0-9A-Z]{16}`,
+  // base64 of "x-access-token:", the start of a GitHub basic auth credential
+  String.raw`eC1hY2Nlc3MtdG9rZW46[A-Za-z0-9+/]+`,
 ];
+
+/**
+ * Known token values read from the user's forge configs, kept in memory only. Each value is stored
+ * with its encoded forms, so a copy in a basic auth header or a URL is masked as well.
+ */
+const KNOWN_VALUES_KEY = "__paeRedactKnownValuesV1";
+const MIN_KNOWN_VALUE_LENGTH = 8;
+
+function knownValues(): Set<string> {
+  const store = globalThis as Record<string, unknown>;
+  if (!(store[KNOWN_VALUES_KEY] instanceof Set)) store[KNOWN_VALUES_KEY] = new Set<string>();
+  return store[KNOWN_VALUES_KEY] as Set<string>;
+}
+
+function base64(text: string): string {
+  return Buffer.from(text, "utf8").toString("base64");
+}
+
+/** Every form of a value that a command or its output could carry. */
+function valueForms(value: string, users: readonly string[]): string[] {
+  const basics = ["x-access-token", "oauth2", ...users].map((user) => base64(`${user}:${value}`));
+  const encoded = [base64(value), ...basics];
+  return [
+    value,
+    encodeURIComponent(value),
+    ...encoded,
+    ...encoded.map((form) => encodeURIComponent(form)),
+  ];
+}
+
+/**
+ * Register exact token values, and the users they belong to, for masking. Values are held in
+ * memory for the life of the process. Short values are skipped to avoid masking ordinary text.
+ */
+export function registerKnownSecretValues(
+  tokens: readonly string[],
+  users: readonly string[] = [],
+): void {
+  const known = knownValues();
+  for (const token of tokens) {
+    if (token.length < MIN_KNOWN_VALUE_LENGTH) continue;
+    for (const form of valueForms(token, users))
+      if (form.length >= MIN_KNOWN_VALUE_LENGTH) known.add(form);
+  }
+}
+
+function maskKnownValues(text: string): string {
+  const known = knownValues();
+  if (known.size === 0) return text;
+  let result = text;
+  // Longer forms first, so a value is never masked piecemeal inside a longer one.
+  for (const form of [...known].sort((a, b) => b.length - a.length))
+    if (result.includes(form)) result = result.split(form).join("***");
+  return result;
+}
 
 const RULES: Array<[RegExp, string]> = [
   // scheme://user:password@host and scheme://token@host
@@ -24,13 +81,56 @@ const RULES: Array<[RegExp, string]> = [
   [/(^|\s)-p(?=\S)\S+/g, "$1-p***"],
   // NAME_TOKEN=value environment assignments and key=value pairs
   [new RegExp(`(^|[\\s"'])(${SECRET_NAME})=\\S+`, "gi"), "$1$2=***"],
-  // Authorization headers and well-known token formats
-  [/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***"],
+  // glab OAuth tokens are 64 hex digits after `token:` in its config.yml
+  [/(\b(?:oauth_)?token["']?\s*:\s*["']?)[0-9a-f]{64}\b/gi, "$1***"],
+  // YAML `token: value` and `oauth_token: value` lines. The digit rule leaves prose such as
+  // "token: none" alone.
+  [/(\b(?:oauth_)?token["']?\s*:\s*["']?)(?=[^\s"',;]*\d)[^\s"',;]{8,}/gi, "$1***"],
+  // Authorization headers, with or without a scheme, and well-known token formats
+  [/(\b(?:proxy-)?authorization:\s*(?:(?:bearer|basic|token)\s*)?)[^\s"',;]+/gi, "$1***"],
+  // A digit tells a credential from prose such as "Basic authentication"
+  [/\b(Bearer|Basic|token)\s+(?=[A-Za-z._~+/=-]*\d)[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***"],
   [new RegExp(String.raw`\b(?:${TOKEN_FORMATS.join("|")})\b`, "g"), "***"],
 ];
 
 export function redactCommandLine(text: string): string {
-  let result = text;
+  let result = maskKnownValues(text);
   for (const [pattern, replacement] of RULES) result = result.replace(pattern, replacement);
   return result;
 }
+
+const SECRET_FLAG = new RegExp(`^${SECRET_OPTION}$`, "i");
+
+/** Hide secrets in an argv list, including the value after a separate `--token` argument. */
+export function redactArgs(args: readonly string[]): string[] {
+  return args.map((arg, index) =>
+    index > 0 && SECRET_FLAG.test(args[index - 1]!) && !arg.startsWith("-")
+      ? "***"
+      : redactCommandLine(arg),
+  );
+}
+
+/** Hide secrets in every string of a JSON-like value. String arrays are read as argv lists. */
+export function redactStrings<T>(value: T): T {
+  if (typeof value === "string") return redactCommandLine(value) as T;
+  if (Array.isArray(value))
+    return (
+      value.every((item) => typeof item === "string") ? redactArgs(value) : value.map(redactStrings)
+    ) as T;
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, redactStrings(item)]),
+    ) as T;
+  return value;
+}
+
+/**
+ * Hook for the bridge copy, which cannot import this module. It returns masked text and never
+ * exposes the known values. The bridge calls `globalThis.__paeRedactV1.redact(text)`.
+ */
+const REDACT_HOOK_KEY = "__paeRedactV1";
+(globalThis as Record<string, unknown>)[REDACT_HOOK_KEY] = {
+  redact(text: string): string {
+    return redactCommandLine(text);
+  },
+};

@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type ParentJobBroker } from "../shared/background-job.ts";
+import { validInteractionAnswer, validInteractionInput } from "../shared/task-interactions.ts";
+import {
+  answerBackgroundJob,
+  JOB_INTERACTION_RESULT_BYTES,
+  pendingJobInteractions,
+  requestParentJob,
+  sweepBrokeredCompletions,
+  type InteractionRequest,
+} from "./job-interaction.ts";
+
+const identity = { sessionId: "owner-session", childId: "tmux-child", cwd: "/repo" };
+
+/** A fake Main broker that keeps its jobs in one list, tagged with the child that started them. */
+function fakeBroker() {
+  const jobs = new Map<string, { childId: string; command: string }>();
+  const calls: Array<{ childId: string; action: string }> = [];
+  const broker: ParentJobBroker = {
+    protocol: 1,
+    sessionId: "owner-session",
+    async execute(who, _callId, params) {
+      calls.push({ childId: who.childId, action: params.action });
+      if (params.action === "start") {
+        const id = `job-${String(jobs.size + 1).padStart(24, "0")}`;
+        jobs.set(id, { childId: who.childId, command: params.command! });
+        return { content: [{ type: "text", text: `started ${id}` }], details: { job_id: id } };
+      }
+      if (params.action === "status" || params.action === "output")
+        return { content: [{ type: "text", text: `${params.action} ${params.job_id}` }] };
+      if (params.action === "cancel") return { content: [{ type: "text", text: "cancelled" }] };
+      throw new Error("unexpected action");
+    },
+  };
+  const listFor = (childId: string) =>
+    [...jobs].filter(([, job]) => job.childId === childId).map(([id]) => id);
+  return { broker, calls, listFor };
+}
+
+/** The worker's channel to Main: each interaction is answered by Main's answer path. */
+function ownerChannel(broker: ParentJobBroker | undefined): InteractionRequest {
+  return async (input) => {
+    assert.equal(validInteractionInput(input), true);
+    const answer = await answerBackgroundJob({ broker, identity, input });
+    assert.equal(validInteractionAnswer(input, answer), true);
+    return answer;
+  };
+}
+
+test("tmux worker start, status and output reach the owner and list under the child", async () => {
+  const { broker, calls, listFor } = fakeBroker();
+  const request = ownerChannel(broker);
+  const started = await requestParentJob(request, "call-1", {
+    action: "start",
+    command: "sleep 30",
+  });
+  assert.match(
+    started.content[0] && (started.content[0] as any).text,
+    /started job-000000000000000000000001/,
+  );
+  const status = await requestParentJob(request, "call-2", {
+    action: "status",
+    job_id: "job-000000000000000000000001",
+  });
+  assert.equal((status.content[0] as any).text, "status job-000000000000000000000001");
+  const output = await requestParentJob(request, "call-3", {
+    action: "output",
+    job_id: "job-000000000000000000000001",
+    lines: 5,
+  });
+  assert.equal((output.content[0] as any).text, "output job-000000000000000000000001");
+  // Every request reached the owner's broker, tagged with the worker's identity.
+  assert.deepEqual(calls, [
+    { childId: "tmux-child", action: "start" },
+    { childId: "tmux-child", action: "status" },
+    { childId: "tmux-child", action: "output" },
+  ]);
+  // The job shows in the owner's list under the worker, and no other child sees it.
+  assert.deepEqual(listFor("tmux-child"), ["job-000000000000000000000001"]);
+  assert.deepEqual(listFor("another-child"), []);
+});
+
+test("adopt is refused by Main; other actions reach the owner", async () => {
+  const { broker, calls } = fakeBroker();
+  const request = ownerChannel(broker);
+  await requestParentJob(request, "call-4", {
+    action: "cancel",
+    job_id: "job-000000000000000000000001",
+  });
+  assert.equal(calls.at(-1)?.action, "cancel");
+  await assert.rejects(
+    requestParentJob(request, "call-5", { action: "adopt", pid: 1, log_path: "/x" }),
+  );
+  assert.equal(
+    calls.some((call) => call.action === "adopt"),
+    false,
+  );
+});
+
+test("an unavailable broker or cancelled request reaches the worker as an error", async () => {
+  const input = {
+    kind: "background_job" as const,
+    toolCallId: "call-7",
+    params: { action: "status", job_id: "job-000000000000000000000001" },
+  };
+  const noBroker = await answerBackgroundJob({ broker: undefined, identity, input });
+  assert.equal(validInteractionAnswer(input, noBroker), true);
+  assert.equal(noBroker.kind === "background_job" && noBroker.cancelled, false);
+  await assert.rejects(requestParentJob(async () => noBroker, "call-7", input.params));
+  const aborted = new AbortController();
+  aborted.abort();
+  const cancelled = await answerBackgroundJob({
+    broker: fakeBroker().broker,
+    identity,
+    input,
+    signal: aborted.signal,
+  });
+  assert.equal(cancelled.kind === "background_job" && cancelled.cancelled, true);
+  await assert.rejects(requestParentJob(async () => cancelled, "call-7", input.params));
+});
+
+test("an oversized job result is replaced by an error that fits the interaction cap", async () => {
+  const huge: ParentJobBroker = {
+    protocol: 1,
+    sessionId: "owner-session",
+    async execute() {
+      return { content: [{ type: "text", text: "x".repeat(JOB_INTERACTION_RESULT_BYTES) }] };
+    },
+  };
+  const answer = await answerBackgroundJob({
+    broker: huge,
+    identity,
+    input: {
+      kind: "background_job",
+      toolCallId: "call-8",
+      params: { action: "output", job_id: "job-000000000000000000000001" },
+    },
+  });
+  assert.equal(typeof (answer as any).error, "string");
+  assert.equal((answer as any).result, undefined);
+});
+
+test("a finished brokered job reaches its worker once, and a failed push is retried", async () => {
+  const completions = [
+    { jobId: "job-000000000000000000000001", state: "completed", message: "exit 0\nNo output." },
+  ];
+  let marked = 0;
+  const broker: ParentJobBroker = {
+    protocol: 1,
+    sessionId: "owner-session",
+    async execute() {
+      return { content: [] };
+    },
+    async undeliveredCompletions() {
+      return completions.filter((item) => item.jobId !== "delivered");
+    },
+    async markCompletionDelivered() {
+      marked += 1;
+      completions.length = 0;
+    },
+  };
+  const sent: unknown[] = [];
+  let refuse = true;
+  const send = async (update: unknown) => {
+    if (refuse) throw new Error("worker busy");
+    sent.push(update);
+  };
+  await assert.rejects(sweepBrokeredCompletions({ broker, identity, send }), /worker busy/);
+  assert.equal(marked, 0, "a failed push must not mark the job delivered");
+  refuse = false;
+  assert.equal(await sweepBrokeredCompletions({ broker, identity, send }), 1);
+  assert.equal(marked, 1);
+  assert.equal(sent.length, 1);
+  // A later sweep finds nothing left to announce.
+  assert.equal(await sweepBrokeredCompletions({ broker, identity, send }), 0);
+});
+
+test("Main finds a worker's pending job request in its status snapshot", () => {
+  const request = { kind: "background_job", action: "start", command: "sleep 1" };
+  const status = {
+    interactions: [
+      { id: "job-1", request },
+      { id: "ask-1", request: { kind: "question" } },
+    ],
+  };
+  assert.deepEqual(
+    pendingJobInteractions(status).map((item) => item.id),
+    ["job-1"],
+  );
+});
+
+test("a worker's job start carries the worker's pane to Main's broker", async () => {
+  const seen: Array<{ action: string; pane?: string }> = [];
+  const broker: ParentJobBroker = {
+    protocol: 1,
+    sessionId: "owner-session",
+    async execute(who, _callId, params) {
+      seen.push({ action: params.action, pane: who.placement?.paneId });
+      return { content: [{ type: "text", text: "ok" }] };
+    },
+  };
+  const placement = async () => ({
+    socketPath: "/tmp/tmux.sock",
+    sessionId: "$1",
+    windowId: "@1",
+    paneId: "%7",
+    panePid: 42,
+    paneStartToken: "42:token",
+  });
+  for (const params of [
+    { action: "start", command: "sleep 1" },
+    { action: "status", job_id: "job-000000000000000000000001" },
+  ])
+    await answerBackgroundJob({
+      broker,
+      identity,
+      placement,
+      input: { kind: "background_job", toolCallId: `call-${params.action}`, params },
+    });
+  assert.deepEqual(seen, [
+    { action: "start", pane: "%7" },
+    { action: "status", pane: undefined },
+  ]);
+});

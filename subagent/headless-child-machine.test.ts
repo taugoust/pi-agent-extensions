@@ -261,6 +261,55 @@ test("process-death settlement preserves report error precedence and shared live
   assert.equal(settled.state.workerAlive, false);
 });
 
+test("a worker's provider error reaches the parent as one short line", () => {
+  const providerError = "Codex error: Request blocked.\n  retry later " + "x".repeat(400);
+  const observed = run(base, {
+    type: "observation",
+    stopRequested: false,
+    runActive: false,
+    hasReport: true,
+    invalidReport: false,
+    assistantStopReason: "error",
+    assistantError: providerError,
+    cancelled: false,
+    verificationConfigured: false,
+    deliveredOutcome: false,
+    verificationPassed: false,
+  });
+  const exited = run(base, {
+    type: "process-death",
+    tombstoneMatches: false,
+    runActive: false,
+    reportRead: true,
+    report: "/report.json",
+    assistantStopReason: "error",
+    assistantError: providerError,
+    verificationConfigured: false,
+    cancelled: false,
+  });
+  for (const { state } of [observed, exited]) {
+    assert.equal(state.status, "failed");
+    assert.ok(state.error?.includes("Codex error: Request blocked."), state.error);
+    assert.ok(!state.error?.includes("\n"), state.error);
+    assert.ok(state.error!.length < 300, state.error);
+  }
+});
+
+test("an aborted run with a report error stays cancelled outside AgentSH", () => {
+  const exited = run(base, {
+    type: "process-death",
+    tombstoneMatches: false,
+    runActive: false,
+    reportRead: true,
+    report: "/report.json",
+    reportError: "Worker command authority unavailable at settlement",
+    assistantStopReason: "aborted",
+    verificationConfigured: false,
+    cancelled: false,
+  });
+  assert.equal(exited.state.status, "cancelled");
+});
+
 test("launch expiry and failure terminal and retry paths", () => {
   const expired = run(base, { type: "launch-expired", error: "deadline" });
   assert.equal(expired.state.status, "failed");

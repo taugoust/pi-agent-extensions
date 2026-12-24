@@ -36,8 +36,12 @@ Optional:x=>x,Array:items=>({items})};
   },
 });
 const { default: questionnaire } = await import("./index.ts");
-const { QUESTIONNAIRE_TIMEOUT_MS, QUESTIONNAIRE_TIMEOUT_REASON, withQuestionnaireTimeout } =
-  await import("./timeout.ts");
+const {
+  QUESTIONNAIRE_TIMEOUT_MS,
+  QUESTIONNAIRE_TIMEOUT_REASON,
+  SUPERVISED_QUESTIONNAIRE_TIMEOUT_MS,
+  withQuestionnaireTimeout,
+} = await import("./timeout.ts");
 const { createGoalQuestions, GOAL_QUESTION_RECORDER_KEY } =
   await import("../workflows/goal-questions.ts");
 const keys = [
@@ -196,6 +200,30 @@ test(
     assert.equal(f.abortCalls, 0, "late keys must not affect another turn");
   },
 );
+
+test("a terminal Main under AgentSH waits an hour like an approval", async (t) => {
+  const saved = { sup: process.env.PI_SUPERVISED, cap: process.env.AGENTSH_CHILD_CAPABILITY };
+  process.env.PI_SUPERVISED = "1";
+  delete process.env.AGENTSH_CHILD_CAPABILITY;
+  t.after(() => {
+    saved.sup === undefined
+      ? delete process.env.PI_SUPERVISED
+      : (process.env.PI_SUPERVISED = saved.sup);
+    if (saved.cap !== undefined) process.env.AGENTSH_CHILD_CAPABILITY = saved.cap;
+  });
+  const f = fixture(t);
+  const pending = f.execute();
+  let settled = false;
+  pending.then(() => {
+    settled = true;
+  });
+  await f.opened;
+  t.mock.timers.tick(QUESTIONNAIRE_TIMEOUT_MS);
+  await flush();
+  assert.equal(settled, false);
+  t.mock.timers.tick(SUPERVISED_QUESTIONNAIRE_TIMEOUT_MS - QUESTIONNAIRE_TIMEOUT_MS);
+  assertTimeout(await pending, f);
+});
 
 test("partial terminal answers are discarded on the single questionnaire deadline", async (t) => {
   const f = fixture(t);

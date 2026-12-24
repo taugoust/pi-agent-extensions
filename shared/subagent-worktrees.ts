@@ -776,6 +776,15 @@ export function descriptiveWorktreeBranch(
   const slug = branchSlug(subject);
   return prefix ? `${prefix}/${slug}` : slug;
 }
+/** The branch a Pi Auto Goal gets for its own worktree, from a short slug of its objective. */
+export function goalWorktreeBranch(objective: string): string {
+  // Pi Auto names a repository by its directory, which allows at most 64 characters.
+  const slug = branchSlug(conciseTaskSubject(objective))
+    .replace(/[^a-z0-9]+/g, "-")
+    .slice(0, 40)
+    .replace(/^-+|-+$/g, "");
+  return `goal/${slug || "work"}`;
+}
 function branchConflicts(existing: Iterable<string>, candidate: string) {
   for (const branch of existing)
     if (

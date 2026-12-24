@@ -133,18 +133,7 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     { id: "package", kind: "package", target: "npm install x" },
     { id: "skill", kind: "skillcheck", target: "skill" },
     { id: "unknown", kind: "mystery", target: "x" },
-    {
-      id: "draft-landing",
-      kind: "approval",
-      rule: "approve-restricted-draft-landing",
-      fields: { paths: [".gitattributes"], result_commit: "deadbeef" },
-    },
-    {
-      id: "draft-publication",
-      kind: "command",
-      rule: "approve-draft-publication",
-      target: "publish verified Draft",
-    },
+    { id: "other-approval", kind: "approval", rule: "approve-something-else", target: "x" },
   ];
   for (const approval of protectedRequests) assert.ok(neverAutoReason(approval));
   const classifiableRequests: ApprovalRequest[] = [
@@ -155,6 +144,19 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     { id: "sudo", kind: "command", target: "sudo install" },
     { id: "metadata", kind: "network", target: "169.254.169.254:80" },
     { id: "metadata-dns", kind: "dns", target: "metadata.google.internal" },
+    // The classifier judges Draft landing and publication from the user's own words.
+    {
+      id: "draft-landing",
+      kind: "approval",
+      rule: "approve-restricted-draft-landing",
+      fields: { paths: [".gitattributes"], result_commit: "deadbeef" },
+    },
+    {
+      id: "draft-publication",
+      kind: "approval",
+      rule: "approve-draft-publication",
+      target: "publish verified Draft",
+    },
   ];
   for (const approval of classifiableRequests) assert.equal(neverAutoReason(approval), undefined);
 
@@ -1504,6 +1506,19 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   assert.ok(validSandboxPreference("classifierPromptFile", null));
   for (const value of ["", " ", 1, true, [], {}])
     assert.ok(!validSandboxPreference("classifierPromptFile", value), JSON.stringify(value));
+}
+
+// --- a workspace that holds repositories, such as ~/Workspace ---------------------
+{
+  // Main runs in a non-git directory; its worker commits in a worktree of a repo in it.
+  const ctx: AutoApprovalContext = {
+    workspaceRoots: [temp],
+    requester: { kind: "subagent", cwd: wt, subagentId: "sub-1", ownWorktreeOnly: true },
+  };
+  for (const rel of ["objects/ab/cdef0123", "refs/heads/feat", "logs/refs/heads/feat"])
+    assert.ok(ruleApproval(file(join(repo, ".git", rel)), ctx), `${rel} is approved`);
+  for (const rel of ["refs/heads/main", "config", "hooks/pre-commit", "worktrees/other/index"])
+    assert.equal(ruleApproval(file(join(repo, ".git", rel)), ctx), undefined, `${rel} asks`);
 }
 
 console.log("sandbox auto-approval checks passed");

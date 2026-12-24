@@ -774,12 +774,30 @@ test(
     f.runtime.beginAgentRun(f.runtime.activeGoal.id, "automatic");
     await rejectUnchanged({});
     f.runtime.beginAgentRun(null, "manual");
-    for (const status of ["active", "blocked", "budget_limited", "usage_limited", "complete"]) {
+    for (const status of ["active", "budget_limited", "usage_limited", "complete"]) {
       f.runtime.activeGoal.status = status;
       await rejectUnchanged({});
     }
   },
 );
+test("the user can complete a verified blocked goal, but not from an automatic turn", async () => {
+  const f = fixture(),
+    created = f.create({ start: false });
+  f.update({ steps: [{ ...created.steps[0], status: "completed" }] });
+  f.runtime.activeGoal.status = "blocked";
+  f.runtime.beginAgentRun(f.runtime.activeGoal.id, "automatic");
+  await assert.rejects(manage(f, completionRequest(f)));
+  assert.equal(f.runtime.activeGoal.status, "blocked");
+  f.runtime.beginAgentRun(null, "manual");
+  try {
+    const result = await manage(f, completionRequest(f));
+    assert.equal(result.terminate, true);
+    assert.equal(f.runtime.activeGoal, undefined);
+    assert.equal(readGoalHistory(f.ctx)[0].status, "completed");
+  } finally {
+    f.runtime.clearCompletionStatusTimer();
+  }
+});
 test(
   "autonomous goal_complete still rejects paused goals without execution " + "authority",
   async () => {

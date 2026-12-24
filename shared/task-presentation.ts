@@ -37,7 +37,10 @@ export function taskListText(tasks: any[], includeIds = true, descendants: any[]
               `attempt ${task.attempt}`,
             ...(task.summary ? [`  ${uiText(task.summary, 220)}`] : []),
             ...(task.next_action ? [`  Next: ${uiText(task.next_action, 180)}`] : []),
-            ...(includeIds ? [`  ${task.task_id}`] : []),
+            // Foreground helper tasks carry taskId, not task_id. Omit the line when neither exists.
+            ...(includeIds && (task.task_id ?? task.taskId)
+              ? [`  ${task.task_id ?? task.taskId}`]
+              : []),
           ].join("\n"),
         )
         .join("\n\n");

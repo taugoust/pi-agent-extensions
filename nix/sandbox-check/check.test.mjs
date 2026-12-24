@@ -2311,6 +2311,58 @@ process.stdin.on("end", () => {
     await server.close();
   });
 
+  // Paseo lists every pending approval at once. The terminal shows one overlay at a time.
+  await check("Paseo receives every pending approval", async () => {
+    clearAgentSHEnv();
+    const command = (id) => ({
+      id,
+      kind: "command",
+      target: `sudo ${id}`,
+      fields: { command: `sudo ${id}` },
+    });
+    let approvals = [command("first-appr"), command("second-appr")];
+    const resolved = [];
+    const server = await withApprovalServer(async (request) => {
+      if (request.op === "list") return { ok: true, approvals };
+      if (request.op === "resolve") {
+        resolved.push(request.id);
+        approvals = approvals.filter((approval) => approval.id !== request.id);
+        return { ok: true };
+      }
+      return { ok: false, error: "unknown op" };
+    });
+    setAgentSHEnv(server.socketPath);
+    const answers = [];
+    globalThis.__piPaseoRemoteUiV1 = {
+      isConnected: () => true,
+      async select() {
+        throw new Error("mirrored approvals must use selectMirrored");
+      },
+      async selectMirrored(_title, options, localSelect) {
+        const local = new AbortController();
+        void localSelect(local.signal);
+        const answer = await new Promise((resolve) => answers.push(() => resolve(options[0])));
+        local.abort();
+        return answer;
+      },
+    };
+    const pi = createPi();
+    sandbox(pi);
+    const ctx = createContext({ customActions: [] });
+    try {
+      await startSession(pi, ctx);
+      await waitFor(() => answers.length === 2, "Paseo did not receive both approvals");
+      assert(ctx.customCalls.length === 1, "the terminal opened more than one approval overlay");
+      for (const answer of answers) answer();
+      await waitFor(() => resolved.length === 2, "both Paseo answers were not resolved");
+      assert(ctx.customCalls.length === 1, "an approval answered in Paseo opened in the terminal");
+    } finally {
+      delete globalThis.__piPaseoRemoteUiV1;
+      await shutdownSession(pi);
+      await server.close();
+    }
+  });
+
   // REST supervisor approvals use the same supervisor socket even when a central
   // event URL is present.
   await check("REST supervisor approvals with central event URL", async () => {
@@ -2702,6 +2754,76 @@ process.stdin.on("end", () => {
       await shutdownSession(pi);
       await supervisor.close();
       delete process.env.RECOVERY_CUSTOM_ENV;
+    }
+  });
+
+  // A child's first prompt can start while its supervisor attach is still in flight.
+  await check("REST subagent child waits for its attach before its first run", async () => {
+    clearAgentSHEnv();
+    process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
+    const sessionId = "sess-child-slow-attach";
+    const supervisor = await withRestSupervisor(async (request) => {
+      if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId) {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        return { id: sessionId, session_id: sessionId, workspace: "/workspace" };
+      }
+      if (request.url.startsWith("/api/v1/approvals"))
+        return { statusCode: 403, body: { error: "approvals endpoints require auth" } };
+      return { statusCode: 404, body: { error: "unexpected supervisor request", request } };
+    });
+    process.env.AGENTSH_SESSION_ID = sessionId;
+    process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+    const pi = createPi();
+    sandbox(pi);
+    let aborted = false;
+    const ctx = { ...createContext(), abort: () => (aborted = true) };
+    const previousExitCode = process.exitCode;
+    try {
+      const starting = startSession(pi, ctx);
+      for (const handler of pi.handlers.get("agent_start") ?? [])
+        await handler({ type: "agent_start" }, ctx);
+      await starting;
+      assert(!aborted && !process.exitCode, "child failed its run while still attaching");
+    } finally {
+      process.exitCode = previousExitCode;
+      await shutdownSession(pi);
+      await supervisor.close();
+    }
+  });
+
+  // The first prompt can start the run before this extension's session_start has run at all.
+  await check("REST subagent child run started before session_start waits for attach", async () => {
+    clearAgentSHEnv();
+    process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
+    const sessionId = "sess-child-early-run";
+    const supervisor = await withRestSupervisor(async (request) => {
+      if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId)
+        return { id: sessionId, session_id: sessionId, workspace: "/workspace" };
+      if (request.url.startsWith("/api/v1/approvals"))
+        return { statusCode: 403, body: { error: "approvals endpoints require auth" } };
+      return { statusCode: 404, body: { error: "unexpected supervisor request", request } };
+    });
+    process.env.AGENTSH_SESSION_ID = sessionId;
+    process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+    const pi = createPi();
+    sandbox(pi);
+    let aborted = false;
+    const ctx = { ...createContext(), abort: () => (aborted = true) };
+    const previousExitCode = process.exitCode;
+    try {
+      const running = Promise.all(
+        (pi.handlers.get("agent_start") ?? []).map((handler) =>
+          handler({ type: "agent_start" }, ctx),
+        ),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await startSession(pi, ctx);
+      await running;
+      assert(!aborted && !process.exitCode, "child failed a run that started before attach");
+    } finally {
+      process.exitCode = previousExitCode;
+      await shutdownSession(pi);
+      await supervisor.close();
     }
   });
 
@@ -4071,7 +4193,11 @@ process.stdin.on("end", () => {
 
     await subagentTool.execute(
       "inherit-model",
-      { task: "ok", acceptance: ["Configured default model is passed to the backend"] },
+      {
+        mode: "draft",
+        task: "ok",
+        acceptance: ["Configured default model is passed to the backend"],
+      },
       undefined,
       undefined,
       ctx,
@@ -4079,6 +4205,7 @@ process.stdin.on("end", () => {
     await subagentTool.execute(
       "explicit-model",
       {
+        mode: "draft",
         task: "ok",
         model: "google/gemini-pro",
         acceptance: ["Explicit model selection is preserved"],
@@ -4090,6 +4217,7 @@ process.stdin.on("end", () => {
     await subagentTool.execute(
       "parallel-model",
       {
+        mode: "draft",
         tasks: [
           { task: "one", acceptance: ["Default model is preserved"] },
           {
@@ -4106,6 +4234,7 @@ process.stdin.on("end", () => {
     await subagentTool.execute(
       "relative-single-cwd",
       {
+        mode: "draft",
         task: "ok",
         cwd: "rtl/package",
         acceptance: ["Relative working directory resolves against parent cwd"],
@@ -4117,6 +4246,7 @@ process.stdin.on("end", () => {
     await subagentTool.execute(
       "relative-parallel-cwd",
       {
+        mode: "draft",
         tasks: [
           { task: "one", acceptance: ["Parent cwd is preserved"] },
           {
@@ -4132,14 +4262,24 @@ process.stdin.on("end", () => {
     );
     await subagentTool.execute(
       "short-timeout",
-      { task: "ok", timeout_ms: 1234, acceptance: ["Short explicit timeout is forwarded"] },
+      {
+        mode: "draft",
+        task: "ok",
+        timeout_ms: 1234,
+        acceptance: ["Short explicit timeout is forwarded"],
+      },
       undefined,
       undefined,
       ctx,
     );
     await subagentTool.execute(
       "long-timeout",
-      { task: "ok", timeout_ms: 10800000, acceptance: ["Long explicit timeout is forwarded"] },
+      {
+        mode: "draft",
+        task: "ok",
+        timeout_ms: 10800000,
+        acceptance: ["Long explicit timeout is forwarded"],
+      },
       undefined,
       undefined,
       ctx,
@@ -4156,7 +4296,12 @@ process.stdin.on("end", () => {
     );
     await timeoutOptInTool.execute(
       "opt-in-timeout",
-      { task: "ok", timeout_ms: 1234, acceptance: ["Opt-in timeout is exposed and forwarded"] },
+      {
+        mode: "draft",
+        task: "ok",
+        timeout_ms: 1234,
+        acceptance: ["Opt-in timeout is exposed and forwarded"],
+      },
       undefined,
       undefined,
       ctx,
@@ -4241,6 +4386,7 @@ process.stdin.on("end", () => {
       await subagentTool.execute(
         "bound-routing",
         {
+          mode: "draft",
           task: "ok",
           acceptance: ["Private owning-session binding is available at helper startup"],
         },
@@ -5609,6 +5755,65 @@ process.stdin.on("end", () => {
     await supervisor.close();
   });
 
+  // A policy rule that blocks part of an approved command names itself in the tool result.
+  await check("AgentSH bash names a policy rule that blocked a started command", async () => {
+    clearAgentSHEnv();
+    const sessionId = "sess-exec-policy-block";
+    const supervisor = await withRestSupervisor(async (request) => {
+      if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId)
+        return { id: sessionId, session_id: sessionId, workspace: "/workspace" };
+      if (request.method === "GET" && request.url === "/api/v1/approvals") return [];
+      if (request.method === "POST" && request.url.endsWith("/tools/exec_bash"))
+        return {
+          ok: true,
+          result: {
+            command_id: "cmd-docker",
+            session_id: sessionId,
+            exit_code: 1,
+            stdout: "",
+            stderr: "permission denied while trying to connect to the docker API",
+            command_started: true,
+            outcome: {
+              command_started: true,
+              dispatch_state: "started",
+              failure_kind: "child_exit",
+              retryable: false,
+            },
+            exec_response: {
+              guidance: {
+                status: "blocked",
+                blocked: true,
+                policy_rule: "deny-container-sockets",
+                blocked_operation: "connect",
+                blocked_target: "/var/run/docker.sock",
+              },
+            },
+          },
+        };
+      return { statusCode: 404, body: { error: "unexpected supervisor request", request } };
+    });
+    process.env.AGENTSH_SESSION_ID = sessionId;
+    process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+    const pi = createPi();
+    sandbox(pi);
+    const ctx = createContext();
+    try {
+      await startSession(pi, ctx);
+      const result = await pi.tools
+        .get("bash")
+        .execute("docker-ps", { command: "docker ps" }, undefined, undefined, ctx);
+      const text = result.content[0].text;
+      assert(result.isError === true, "blocked command did not fail");
+      assert(
+        text.includes("deny-container-sockets") && text.includes("/var/run/docker.sock"),
+        "blocked command result did not name the rule and target: " + text,
+      );
+    } finally {
+      await shutdownSession(pi);
+      await supervisor.close();
+    }
+  });
+
   // AgentSH bash outcomes prefer promoted typed fields, retain old nested
   // errors, distinguish terminal classes, and do not confuse a real 127.
   await check("AgentSH bash outcomes", async () => {
@@ -6837,7 +7042,11 @@ process.stdin.on("end", () => {
     );
     const unsupportedResult = await subagentTool.execute(
       "domain-subagent",
-      { task: "unsupported", acceptance: ["Unsupported backend operation reports a domain error"] },
+      {
+        mode: "draft",
+        task: "unsupported",
+        acceptance: ["Unsupported backend operation reports a domain error"],
+      },
       undefined,
       undefined,
       ctx,
@@ -8500,7 +8709,7 @@ process.stdin.on("end", () => {
         await waitFor(
           () =>
             ctx.notifications.some(({ message }) =>
-              /approval already handled externally|approval handling failed/.test(message),
+              /closed elsewhere|approval handling failed/.test(message),
             ),
           "REST approval resolution did not settle",
         );
@@ -8511,7 +8720,7 @@ process.stdin.on("end", () => {
           assert(
             ctx.notifications.some(
               ({ message, level }) =>
-                level === "info" && /approval already handled externally/.test(message),
+                level === "info" && /closed elsewhere/.test(message),
             ),
             "missing approval was not reported as externally handled",
           );

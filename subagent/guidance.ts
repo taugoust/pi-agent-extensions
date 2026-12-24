@@ -1,5 +1,6 @@
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { step, type Event } from "./guidance-machine.ts";
+import { redactCommandLine } from "../shared/redact-command.ts";
 import { createServer, createConnection, type Server, type Socket } from "node:net";
 import {
   chmodSync,
@@ -987,6 +988,13 @@ export function requestGuidance(
   requestId = `guidance:${nonce()}`,
 ): Promise<GuidanceAnswer> {
   validateGuidanceInput(input);
+  // The coordinator, its journal and Paseo get the question without secrets a command carried.
+  if (input.kind === "guidance")
+    input = {
+      ...input,
+      prompt: redactCommandLine(input.prompt),
+      ...(input.context === undefined ? {} : { context: redactCommandLine(input.context) }),
+    };
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new Error("Guidance request cancelled"));

@@ -26,9 +26,9 @@ subagent_sources=(
 shared_sources=(
   tui-worker-protocol.ts readonly-job-ancestry.ts verification-worker.ts verification-worker.test.ts
   task-interactions.ts foreground-tasks.ts tool-presentation.ts worker-interrupt-machine.ts
-  agentsh-mode.ts background-job.ts job-reap-timeout.ts harness-readonly.ts
+  agentsh-mode.ts background-job.ts background-job-schema.ts job-reap-timeout.ts harness-readonly.ts
   worker-job-cleanup-machine.ts worker-job-cleanup-machine.test.ts
-  task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
+  task-presentation.ts watch-menu.ts redact-command.ts forge-token-values.ts approval-request.ts
   process-identity.mjs process-identity.d.mts process-identity.test.mjs
   quiet-state.ts idle-admission.ts extension-defaults.ts extension-config-manifest.json
   notification-limits.ts
@@ -37,7 +37,7 @@ shared_sources=(
   quiet-state-dispatch-machine.ts quiet-state-dispatch-machine.test.ts
   quiet-state-policy-machine.ts quiet-state-policy-machine.test.ts
   quiet-state-ack-machine.ts quiet-state-ack-machine.test.ts
-  status-line.ts worktree-lock.ts process-owner.ts process-owner-evidence.ts
+  status-line.ts worktree-lock.ts process-owner.ts process-owner-evidence.ts approval-prompts.ts
 )
 background_sources=(
   index.ts manager.ts cleanup-owner.ts cleanup-owner.test.ts publication.ts publication.test.ts

@@ -45,6 +45,13 @@ sources=(
   subagent/platform.ts
   subagent/platform.test.ts
   subagent/backend.ts
+  shared/background-job.ts
+  shared/background-job-schema.ts
+  shared/worker-job-cleanup-machine.ts
+  subagent/job-interaction.ts
+  subagent/job-interaction.test.ts
+  subagent/native-child-grants.ts
+  subagent/agentsh-child-launch.test.ts
   subagent/background.ts
   subagent/legacy-reap.test.ts
   subagent/control.ts
@@ -60,7 +67,10 @@ sources=(
   shared/watch-menu.ts
   shared/task-interactions.ts
   shared/quiet-state.ts
+  shared/approval-prompts.ts
   shared/status-line.ts
+  shared/redact-command.ts
+  shared/forge-token-values.ts
   shared/quiet-state-machine.ts
   shared/quiet-state-machine.test.ts
   shared/quiet-state-control-machine.ts
@@ -116,6 +126,13 @@ compileSources=(
   subagent/process-identity.test.ts
   subagent/platform.test.ts
   subagent/backend.ts
+  shared/background-job.ts
+  shared/background-job-schema.ts
+  shared/worker-job-cleanup-machine.ts
+  subagent/job-interaction.ts
+  subagent/job-interaction.test.ts
+  subagent/native-child-grants.ts
+  subagent/agentsh-child-launch.test.ts
   subagent/background.ts
   subagent/legacy-reap.test.ts
   subagent/control.ts
@@ -211,6 +228,8 @@ mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
 cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
 node --test "$workdir/out/subagent/permission-relay-machine.test.js"
+node --test "$workdir/out/subagent/agentsh-child-launch.test.js"
+node --test "$workdir/out/subagent/job-interaction.test.js"
 node --test "$workdir/out/shared/process-identity.test.mjs"
 node --test "$workdir/out/shared/subagent-permission-machine.test.js"
 node --test "$workdir/out/subagent/background-machine.test.js"
@@ -321,6 +340,9 @@ runtimeTests=(
   subagent/guidance.test.ts
   subagent/guidance-machine.test.ts
   subagent/guidance-handle.test.ts
+  subagent/guidance-render.test.ts
+  shared/task-presentation.test.ts
+  fetch/backend.test.ts
   subagent/verification-machine.test.ts
   subagent/verification-projection-machine.test.ts
   subagent/acceptance.test.ts

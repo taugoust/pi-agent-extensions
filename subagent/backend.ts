@@ -1,9 +1,11 @@
 import {
   agentSHRuntimeDisposition,
   classifyAgentSHStartup,
+  isAgentSHChildProcess,
   type AgentSHRuntimeState,
   type AgentSHStartupClassification,
 } from "../shared/agentsh-mode.js";
+import type { AgentSHNativeChild, AgentSHNativeChildRequest } from "../sandbox/api.ts";
 
 export type AdaptiveSupervisorState = AgentSHRuntimeState & {
   configured: boolean;
@@ -15,6 +17,7 @@ export type AdaptiveSupervisorState = AgentSHRuntimeState & {
 export type AdaptiveSubagentBridge = {
   getSupervisorState(): AdaptiveSupervisorState;
   subagentAdapter?: unknown;
+  mintNativeChild?: (request: AgentSHNativeChildRequest) => Promise<AgentSHNativeChild>;
 };
 
 export type AdaptiveSubagentBackend =
@@ -22,10 +25,20 @@ export type AdaptiveSubagentBackend =
   | { kind: "agentsh" }
   | { kind: "unavailable"; message: string };
 
+/**
+ * A plain launch (no operation, draft or action, foreground or background) that runs as a native
+ * worker under full AgentSH. Control forms keep their current backend. A managed re-entry has
+ * already had its backend chosen by the outer call, and it no longer carries `background`.
+ */
+export function plainNativeRequest(params: Record<string, unknown>, managed = false): boolean {
+  return !managed && !params.operation && nativeSubagentRequestSupported(params);
+}
+
 /** Select once at tool execution time. Never bypass a selected full AgentSH boundary. */
 export function selectSubagentBackend(
   bridge: AdaptiveSubagentBridge | undefined,
   startup: AgentSHStartupClassification = classifyAgentSHStartup(process.env),
+  plain = false,
 ): AdaptiveSubagentBackend {
   let state: AdaptiveSupervisorState | undefined;
   try {
@@ -45,6 +58,22 @@ export function selectSubagentBackend(
     typeof adapter.detailsFailed === "function" &&
     typeof adapter.renderCall === "function" &&
     typeof adapter.renderResult === "function";
+  // A child cannot mint a capability for its own workers, so nested launches keep the adapter.
+  // A Pi Auto VM host keeps its adapter path too, since its workers run inside the VM.
+  if (
+    disposition.kind === "full" &&
+    plain &&
+    !isAgentSHChildProcess() &&
+    process.env.PI_AUTO !== "1"
+  ) {
+    if (typeof bridge?.mintNativeChild === "function") return { kind: "native" };
+    return {
+      kind: "unavailable",
+      message:
+        "AgentSH is configured but its native child bridge is unavailable. " +
+        "Native fallback is disabled",
+    };
+  }
   if (disposition.kind === "full" && adapterValid) return { kind: "agentsh" };
   if (disposition.kind === "native" || disposition.kind === "guard-only") return { kind: "native" };
 

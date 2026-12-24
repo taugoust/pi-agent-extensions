@@ -27,3 +27,7 @@ export class Text {
   }
 }
 export class Markdown extends Text {}
+export function truncateToWidth(text, width) {
+  const value = String(text ?? "");
+  return width > 0 && value.length > width ? value.slice(0, width) : value;
+}

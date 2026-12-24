@@ -99,10 +99,47 @@ export function isAgentSHChildProcess(
   return value(env, "AGENTSH_CHILD_CAPABILITY") !== "";
 }
 
+/** Parent credentials. A native worker must never receive any of them. */
+export const AGENTSH_PARENT_CREDENTIAL_ENV = [
+  "AGENTSH_DETACHED_CONTROL_TOKEN",
+  "AGENTSH_DETACHED_EVENT_TOKEN",
+  "AGENTSH_SESSION_EVENT_TOKEN",
+  "AGENTSH_APPROVAL_UI_SOCKET",
+  "AGENTSH_PERMISSION_GATE_SOCKET",
+  "PI_SUBAGENT_PERMISSION_TOKEN",
+] as const;
+
+/**
+ * A native worker under full AgentSH must carry its supervisor identity and its own capability,
+ * and no parent credential. Without them the worker would start with no guard.
+ */
+export function agentSHChildLaunchComplete(env: Record<string, string | undefined> = process.env) {
+  return (
+    AGENTSH_PARENT_CREDENTIAL_ENV.every((name) => env[name] === undefined) &&
+    value(env, "AGENTSH_SESSION_SUPERVISOR") !== "" &&
+    value(env, "AGENTSH_SESSION_ID") !== "" &&
+    value(env, "AGENTSH_SESSION_SUPERVISOR_GENERATION") !== "" &&
+    value(env, "AGENTSH_SESSION_SUPERVISOR_INCARNATION") !== "" &&
+    value(env, "AGENTSH_CHILD_CAPABILITY") !== ""
+  );
+}
+
+const CHILD_RUN_FAILURE_KEY = "__paeAgentSHChildRunFailureV1";
+
+/**
+ * Take the cause of the current run's AgentSH failure once. The worker reports it with the run, so
+ * the parent shows a failed child and its cause instead of a cancelled one.
+ */
+export function takeAgentSHChildRunFailure(): string | undefined {
+  const cause = (globalThis as any)[CHILD_RUN_FAILURE_KEY];
+  delete (globalThis as any)[CHILD_RUN_FAILURE_KEY];
+  return typeof cause === "string" ? cause : undefined;
+}
+
 /**
  * Fail an AgentSH subagent run that cannot reach the parent's supervisor. A clean exit would let
  * the parent report the child's tool refusals as a normal result, so record a failing exit code
- * and stop the run. Returns false outside a subagent child.
+ * and the cause, and stop the run. Returns false outside a subagent child.
  */
 export function failAgentSHChildRun(
   reason: string,
@@ -111,6 +148,14 @@ export function failAgentSHChildRun(
 ): boolean {
   if (!isAgentSHChildProcess(env)) return false;
   process.exitCode = 1;
+  const detail =
+    reason
+      .trim()
+      .slice(0, 500)
+      .replace(/[.:;\s]+$/, "") || "its supervisor is unavailable";
+  (globalThis as any)[CHILD_RUN_FAILURE_KEY] =
+    `The subagent could not reach its AgentSH supervisor. ` +
+    `${detail.charAt(0).toUpperCase()}${detail.slice(1)}.`;
   try {
     process.stderr.write(`AgentSH subagent cannot reach its supervisor: ${reason}\n`);
   } catch {

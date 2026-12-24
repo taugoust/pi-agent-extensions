@@ -38,15 +38,17 @@ git config --local "branch.$branch.merge" "refs/heads/$branch"
    `repos`. Leave the token budget unset unless the user asks for a cap.
 2. Start the Goal from the owner Pi. Check the backend, model and repositories in status. They stay
    the same across Pause and Resume.
-3. Let the coordinator work. When it asks for publication, Pause the Goal.
-4. Run the `subagent` tool with `mode:"draft"`, the Goal's `draft_id` and `action:"review"`. Then
-   run it again with `action:"apply"`. Restricted paths need approval.
-5. Run it with `action:"publish"`. The user must approve the push and the PR. Publish returns the PR
-   URL.
-6. Register the PR with `goal_manage`, `scope:"saved"`, `action:"pr"`, the `goal_id` and `pr:<url>`.
-   Main follows the PR and its CI.
-7. Complete the Goal after the PR merged with green CI. Completion also checks that the VM and its
-   worktrees were cleaned up.
+3. Let the coordinator work. When its work is ready, it calls `goal_complete`. The owner then
+   reviews, applies and publishes the Draft in the background. It records each PR on the Goal. Main
+   sees one line per PR, such as `PR opened: <url>`.
+4. Approve the publish and any restricted-path apply when Pi asks. Approvals wait in the background,
+   and Main's chat keeps working meanwhile.
+5. Follow the PRs. A failing CI run or a review comment wakes the coordinator with the event text.
+   It fixes the work in a fresh VM, calls `goal_complete` again, and the owner republishes to the
+   same PR.
+6. Merge a PR yourself. Pi never merges for you.
+7. After every registered PR merged with green CI, the Goal completes on its own. Completion also
+   checks that the VM and its worktrees were cleaned up. Check the status if it does not complete.
 
 To continue after Resume, send a normal prompt to the running coordinator. Do not Resume twice.
 
@@ -56,9 +58,10 @@ To continue after Resume, send a normal prompt to the running coordinator. Do no
   Resume it. Usage and budget carry over.
 - **Model or network failed.** Keep the error. Pause the Goal, fix the cause and Resume it. Do not
   switch provider.
-- **Approval expired.** Request a fresh approval. An old answer cannot be reused.
-- **Push worked but the PR failed.** Run Publish again with a fresh approval. It reuses the existing
-  PR.
+- **Approval expired.** Landing stops with a line that names the step. Fix the cause, then ask the
+  coordinator to call `goal_complete` again. Old approval answers cannot be reused.
+- **Landing failed at publish.** The Goal and its Draft are kept. Fix the cause, then ask the
+  coordinator to call `goal_complete` again. It reuses the existing PR.
 - **VM crashed or its disk filled.** Check the status and the retained result. Discard the Draft
   only if losing the work is fine. Never delete VM files by hand.
 - **Owner Pi restarted.** Reopen the same session and check the status first. Pause before Resume.

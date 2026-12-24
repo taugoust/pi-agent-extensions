@@ -173,7 +173,7 @@ describe("knowledge-search extension lifecycle", () => {
     }
   });
 
-  it("fails closed without creating native indexes in full AgentSH mode", async () => {
+  it("fails closed with one notice and no native indexes in full AgentSH mode", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "knowledge-search-agentsh-"));
     const vault = path.join(root, "vault");
     const state = path.join(root, "state");
@@ -186,7 +186,17 @@ describe("knowledge-search extension lifecycle", () => {
         readSettings: () => settings([vault]),
         startup: classifyAgentSHStartup({ PI_SUPERVISED: "1" }),
       });
-      await start(pi, root);
+      const notices: string[] = [];
+      await pi.handlers.get("session_start")?.(
+        { reason: "startup" },
+        {
+          ...fakeContext(root),
+          hasUI: true,
+          ui: { notify: (_message: string, level: string) => notices.push(level), setStatus() {} },
+        },
+      );
+      // The user is told once why indexing is off.
+      assert.deepEqual(notices, ["warning"]);
       const result = await pi.tools.get("knowledge_search")!.execute("search", {
         query: "must not read source files",
       });

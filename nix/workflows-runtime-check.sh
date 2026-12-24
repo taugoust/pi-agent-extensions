@@ -58,6 +58,7 @@ tests=(
   workflows/delegated-goal-observation.test.ts
   workflows/saved-goal-notifications.test.ts
   workflows/saved-goal-tasks.test.ts
+  workflows/saved-goal-footer.test.ts
   workflows/goal-story.test.ts
   workflows/goal-story-machine.test.ts
   workflows/goal-planning.test.ts
@@ -78,6 +79,9 @@ tests=(
   workflows/goal/prompt-machine.test.ts
   workflows/goal/goal-wait-machine.test.ts
   workflows/goal/short-text.test.ts
+  workflows/goal/pi-auto-landing.test.ts
+  workflows/goal/presentation.test.ts
+  progress/progress-widget.test.ts
   workflows/goal/task-context.test.ts
   workflows/goal/tools-cleanup.test.ts
   workflows/goal/merged-pr-worktree.test.ts

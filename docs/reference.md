@@ -769,7 +769,8 @@ navigation.
 - One five-minute deadline for the entire questionnaire, including terminal, Paseo, headless-worker
   and Goal routes. Expiry dismisses pending interactions and returns only `Questionnaire timed out.`
   with no selected answers. It does not abort or pause the agent, select a recommendation, or add
-  instructions to stop.
+  instructions to stop. The terminal Main of a full AgentSH session waits one hour instead, like an
+  AgentSH approval. Workers, RPC hosts and unsupervised Pi keep five minutes.
 
 **Key bindings**:
 
@@ -1871,7 +1872,10 @@ When AgentSH advertises a command-lifetime scope, Pi also offers
 operations carrying the same top-level command ID, but is neither a session grant nor an override
 for hard policy denials. Command prompts retain exact-invocation/session denial but omit broader
 executable-wide or command-wide denial; exact grants precede executable-wide grants. File prompts
-retain all scoped allow choices without scoped denials. When a terminal Pi session is attached
+retain all scoped allow choices without scoped denials, except that a change to a repository's
+`.git/config` offers only that file for session. A directory tree grant covers every operation of
+the rule that asked under that tree. Its label reads "all file access"; guarded files such as
+`.git/config` and other rules still ask on their own. When a terminal Pi session is attached
 through a compatible Paseo bridge, the legacy and AgentSH-owned `permission-gate` selections and
 full AgentSH approval selections are rendered as Paseo permission cards while remaining actionable
 in the terminal. The first terminal or Paseo response wins and dismisses the other presentation.
@@ -1926,11 +1930,12 @@ categories, then narrow exceptions, then your intent before deciding. Each polic
 entire prompt. The instruction to answer with one tool call is appended in code.
 
 Turn it off with `autoApprovals: false` in `sandbox.json`, with `PI_AGENTSH_AUTO_APPROVALS=0`, or
-for the session with `/agentsh-auto off`. Each automatic answer shows a notification, reaches
-AgentSH with the reason `auto-approved in Pi (<source>): <reason>`, and is added to
-`<agentDir>/sandbox/auto-approvals.jsonl`. When AgentSH reports the requesting command, the record
-also has `origin` with its `command`, the first 64 `args` and `cwd`, each string cut to 512
-characters. `/agentsh-auto` lists recent ones.
+for the session with `/agentsh-auto off`. Each automatic answer reaches AgentSH with the reason
+`auto-approved in Pi (<source>): <reason>`, and is added to
+`<agentDir>/sandbox/auto-approvals.jsonl`. Approved commands, network and publication requests also
+show a notification. Approved file reads and file changes don't. When AgentSH reports the requesting
+command, the record also has `origin` with its `command`, the first 64 `args` and `cwd`, each string
+cut to 512 characters. `/agentsh-auto` lists recent ones.
 
 ```sh
 PI_AGENTSH_AUTO_APPROVALS=0                      # turn automatic approvals off (default: on)

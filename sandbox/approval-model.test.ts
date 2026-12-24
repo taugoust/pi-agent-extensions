@@ -3,10 +3,13 @@ import * as approvalModel from "./approval-model.js";
 import {
   approvalActor,
   approvalChoices,
+  approvalClosedNotice,
   approvalPresentation,
   approvalResolutionBody,
   approvalResolutionNeedsNotice,
+  approvalSummary,
   approvalTitle,
+  autoApprovalNotice,
   resolveChoice,
   type ApprovalChoice,
   type ApprovalRequest,
@@ -17,10 +20,13 @@ assert.deepEqual(Object.keys(approvalModel).sort(), [
   "LOCAL_APPROVAL_KINDS",
   "approvalActor",
   "approvalChoices",
+  "approvalClosedNotice",
   "approvalPresentation",
   "approvalResolutionBody",
   "approvalResolutionNeedsNotice",
+  "approvalSummary",
   "approvalTitle",
+  "autoApprovalNotice",
   "displayText",
   "isLocalApproval",
   "localApprovalSubject",
@@ -364,7 +370,13 @@ const choiceCases: Array<{
         "file-dir",
         "file-dir:/workspace/src",
       ],
-      ["Allow /** for session", "approve", "session", "file-tree", "file-tree:/"],
+      [
+        "Allow all file access under /** for session",
+        "approve",
+        "session",
+        "file-tree",
+        "file-tree:/",
+      ],
     ],
   },
 ];
@@ -374,6 +386,42 @@ for (const testCase of choiceCases) {
     choiceRows(approvalChoices(testCase.approval)),
     testCase.expected,
     testCase.name,
+  );
+}
+
+{
+  // A git config write offers this file only and reads by what it does.
+  const gitConfig = (path: string): ApprovalRequest => ({
+    id: "git-config",
+    kind: "file",
+    target: path,
+    message: "Agent wants to change the project's git config",
+    fields: {
+      operation: "rename",
+      scope_options: [
+        {
+          scope_kind: "command-run",
+          scope_key: "command-run:all-approvals",
+          scope_lifetime: "command",
+        },
+        { scope_kind: "file", scope_key: `file:${path}`, scope_path: path },
+        { scope_kind: "file-dir", scope_key: "file-dir:/repo/.git", scope_path: "/repo/.git/" },
+        { scope_kind: "file-tree", scope_key: "file-tree:/repo", scope_path: "/repo/" },
+      ],
+    },
+  });
+  const rows = (a: ApprovalRequest) =>
+    approvalChoices(a).map((choice) => [choice.decision, choice.scope_kind ?? null]);
+  assert.deepEqual(rows(gitConfig("/repo/.git/config")), [
+    ["deny", null],
+    ["approve", null],
+    ["approve", "command-run"],
+    ["approve", "file"],
+  ]);
+  assert.equal(rows(gitConfig("/repo/notes.txt")).length, 6);
+  assert.notEqual(
+    approvalPresentation(gitConfig("/repo/.git/config")).title,
+    approvalPresentation(gitConfig("/repo/notes.txt")).title,
   );
 }
 
@@ -695,6 +743,103 @@ for (const testCase of bodyCases) {
   assert(
     unsafeDetails.every((detail) => !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e]/u.test(detail)),
   );
+}
+
+// A package-wide command scope names the program, not its store path.
+{
+  const labels = approvalChoices({
+    id: "package-scope",
+    kind: "command",
+    target: "/nix/store/b532kbnryf5cnyzrvbwvrzw0qp14vq5y-git-2.56.1/bin/git",
+    fields: {
+      command: "/nix/store/b532kbnryf5cnyzrvbwvrzw0qp14vq5y-git-2.56.1/bin/git",
+      scope_options: [
+        {
+          scope_kind: "command",
+          scope_key: "command-executable:git",
+          scope_path: "/nix/store/b532kbnryf5cnyzrvbwvrzw0qp14vq5y-git-2.56.1",
+        },
+      ],
+    },
+  } as ApprovalRequest).map((choice) => choice.label);
+  assert.ok(labels.includes("Allow any git invocation for session"), labels.join(" | "));
+}
+
+// Notices name the request as the prompt does, not by its store path.
+{
+  const approval = {
+    id: "summary",
+    kind: "command",
+    target: "/nix/store/b532kbnryf5cnyzrvbwvrzw0qp14vq5y-git-2.56.1/bin/git",
+    fields: {
+      command: "/nix/store/b532kbnryf5cnyzrvbwvrzw0qp14vq5y-git-2.56.1/bin/git",
+      args: ["git", "push", "origin", "HEAD"],
+    },
+  } as ApprovalRequest;
+  const { title } = approvalPresentation(approval);
+  const summary = approvalSummary(approval);
+  assert.ok(summary.startsWith(title.replace(/\?$/, "")), summary);
+  assert.ok(summary.includes("git push origin HEAD"), summary);
+  assert.ok(!summary.includes("/nix/store"), summary);
+}
+
+// A generic approval is summarised by what AgentSH says it does.
+{
+  const summary = approvalSummary({
+    id: "publish",
+    kind: "approval",
+    rule: "approve-draft-publication",
+    target: "goal-repo (goal/notes)",
+    message: "Push Draft goal-repo result abc to github.com/o/r and open a PR into main?",
+  } as ApprovalRequest);
+  assert.ok(summary.startsWith("Push Draft goal-repo"), summary);
+  assert.ok(!summary.includes("Allow this operation"), summary);
+}
+
+// An auto-approved file read or file effect stays quiet. A command still gets one line.
+{
+  const read = { id: "r", kind: "file", target: "/home/u/.cache/nix/eval-cache-v5/x.sqlite" };
+  for (const operation of ["open", "stat", "write", "create", "delete", "symlink", "mkdir"])
+    assert.equal(autoApprovalNotice({ ...read, fields: { operation } }), undefined, operation);
+  const command = {
+    id: "c",
+    kind: "command",
+    target: "/bin/git",
+    fields: { command: "/bin/git", args: ["git", "push"] },
+  };
+  assert.ok(autoApprovalNotice(command as ApprovalRequest)?.includes("git push"));
+}
+
+// A secret in a command never reaches the prompt or a notice.
+{
+  const secret = "eC1hY2Nlc3MtdG9rZW46Z2hvX0FCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFla";
+  const push = {
+    id: "p",
+    kind: "command",
+    target: "/bin/git",
+    fields: {
+      command: "/bin/git",
+      args: ["git", "-c", `http.extraheader=AUTHORIZATION: basic ${secret}`, "push"],
+    },
+  } as ApprovalRequest;
+  const shown = [autoApprovalNotice(push), ...approvalPresentation(push).details].join("\n");
+  assert.ok(shown.includes("push"), shown);
+  assert.ok(!shown.includes(secret), shown);
+}
+
+// A closed approval names the request, not its id, and tells a timeout apart.
+{
+  const id = "0b6f1c2e-5d4a-4f7b-9c3e-1a2b3c4d5e6f";
+  const base = { id, kind: "network", target: "httpbin.org:443" };
+  const now = Date.parse("2026-12-24T12:00:00Z");
+  const expired = approvalClosedNotice({ ...base, expires_at: "2026-12-24T11:59:00Z" }, now);
+  const elsewhere = approvalClosedNotice({ ...base, expires_at: "2026-12-24T12:01:00Z" }, now);
+  for (const line of [expired, elsewhere]) {
+    assert.ok(!line.includes(id), line);
+    assert.ok(line.includes("httpbin.org:443"), line);
+  }
+  assert.notEqual(expired, elsewhere);
+  assert.equal(approvalClosedNotice(base, now), elsewhere);
 }
 
 console.log("sandbox approval model checks passed");

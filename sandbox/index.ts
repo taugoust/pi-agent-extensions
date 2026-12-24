@@ -32,6 +32,7 @@ import {
   appendAutoDecisionLog,
   approvalRequester,
   draftEgressContextFields,
+  goalEgressGoalId,
   autoDecisionOriginSummary,
   autoDecisionRecord,
   AutoApprover,
@@ -45,6 +46,10 @@ import {
 } from "./auto-approval-classifier.js";
 import { subagentRequestRoutingEnvironment } from "../shared/subagent-routing.ts";
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
+import { redactCommandLine } from "../shared/redact-command.ts";
+import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
+import { redactToolResult } from "../shared/redact-tool-result.ts";
+import { openApprovalPrompt } from "../shared/approval-prompts.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -85,11 +90,13 @@ import {
 } from "@mariozechner/pi-tui";
 import {
   approvalActor,
+  approvalSummary,
   approvalChoices,
+  approvalClosedNotice,
   approvalPresentation,
   approvalResolutionBody,
   approvalResolutionNeedsNotice,
-  approvalTitle,
+  autoApprovalNotice,
   resolveChoice,
   type ApprovalChoice,
   type ApprovalRequest,
@@ -102,6 +109,9 @@ import {
 } from "./command-output.js";
 import {
   execFailureText,
+  execPolicyDenial,
+  agentSHFailureHints,
+  networkHelperDown,
   normalizeExecResult,
   recognizedSemanticExecFailure,
   type ExecResult,
@@ -113,6 +123,12 @@ import {
   textFromResult,
 } from "./tool-result-presentation.js";
 import { detachedOperatorHeaders } from "./operator-auth.js";
+import { mintNativeChild, type NativeChildRemoteControl } from "./native-child.js";
+import {
+  createGoalEgressApproval,
+  revokeGoalEgressApproval,
+  type GoalEgressApprovalControl,
+} from "./goal-egress-approval.js";
 import { EGRESS_CONTROL_FILE_ENV, EgressControlApprovalClient } from "./egress-control.js";
 import {
   EGRESS_EVENTS_FILE_ENV,
@@ -188,6 +204,8 @@ import type {
   AgentSHExecutionTarget,
   AgentSHApprovalRequest,
   AgentSHApprovalRequestResult,
+  AgentSHNativeChild,
+  AgentSHNativeChildRequest,
   AgentSHPiAPI,
   AgentSHWatchReadGrant,
   AgentSHTransportAuthentication,
@@ -411,7 +429,11 @@ type SupervisorState = ApprovalState<ApprovalClient, AbortController> &
     sessionId: string;
     ownedSessionBinding?: OwnedSessionBinding;
     metadata?: SupervisorMetadata;
-    promptChain: Promise<void>;
+    /** The terminal shows one approval overlay at a time. The others wait here in order. */
+    terminalPromptQueue: Array<() => void>;
+    terminalPromptOpen?: boolean;
+    /** Redraws the open overlay, so its count of waiting approvals stays current. */
+    redrawTerminalPrompt?: () => void;
     client?: SupervisorClient;
     connectingClient?: SupervisorClient;
     approvalClient?: ApprovalClient;
@@ -424,6 +446,10 @@ type SupervisorState = ApprovalState<ApprovalClient, AbortController> &
     autoApprover?: AutoApprover;
     /** Session-only /agentsh-auto override of the autoApprovals setting. */
     autoOverride?: boolean;
+    /** Approval titles denied per Pi tool call, so the tool result can say why it failed. */
+    deniedByToolCall?: Map<string, string[]>;
+    /** Pending approval requests by id, so a closed one can still be named. */
+    approvalsById?: Map<string, ApprovalRequest>;
     /** Real cwd of AgentSH subagents by subagent_id, from subagent_child_start. */
     subagentCwds: Map<string, string>;
     /** Agent-authored task received with each trusted subagent_child_start event. */
@@ -439,6 +465,8 @@ const PROTOCOL_VERSION = 1;
 const RELOAD_RETAINED_CLIENTS_KEY = "__paeAgentSHReloadRetainedClientsV1";
 const CONNECT_TIMEOUT_MS = Number(sandboxSetting("PI_AGENTSH_CONNECT_TIMEOUT_MS") || "10000");
 const START_TIMEOUT_MS = Number(sandboxSetting("PI_AGENTSH_START_TIMEOUT_MS") || "30000");
+/** How long a subagent child's first run waits for its supervisor attach. */
+const CHILD_ATTACH_WAIT_MS = 30_000;
 const WATCH_RECONNECT_MS = Number(sandboxSetting("PI_AGENTSH_WATCH_RECONNECT_MS") || "1500");
 const SUPERVISOR_RECONNECT_TIMEOUT_MS = Number(
   sandboxSetting("PI_AGENTSH_RECONNECT_TIMEOUT_MS") || "30000",
@@ -1243,18 +1271,70 @@ function paseoRemoteSelect(
 }
 
 function showApprovalPrompt(
+  state: SupervisorState,
   ctx: ExtensionContext,
   approval: ApprovalRequest,
   choices: ApprovalChoice[],
   signal: AbortSignal,
+  turn: TerminalPromptTurn,
 ): Promise<string | undefined> {
   const presentation = approvalPresentation(approval);
   const title = [presentation.title, ...presentation.details].join("\n");
   const options = choices.map((candidate) => candidate.label);
   const localSelect = (localSignal: AbortSignal) =>
-    showTerminalApprovalPrompt(ctx, presentation, choices, localSignal);
+    ctx.mode === "tui"
+      ? terminalPromptTurn(state, localSignal, turn, () =>
+          showTerminalApprovalPrompt(ctx, presentation, choices, localSignal, state),
+        )
+      : showTerminalApprovalPrompt(ctx, presentation, choices, localSignal);
   const remoteChoice = paseoRemoteSelect(title, options, localSelect, signal);
   return remoteChoice ?? localSelect(signal);
+}
+
+/** Ends one approval's hold on the terminal, after its answer is resolved and reconciled. */
+type TerminalPromptTurn = { release?: () => void };
+
+/**
+ * Run one terminal approval overlay after the ones before it. Paseo and RPC hosts get every
+ * pending approval at once, but the terminal can show only one dialog. The terminal stays held
+ * until the approval is resolved, so a session grant can still cover the ones waiting.
+ */
+function terminalPromptTurn(
+  state: SupervisorState,
+  signal: AbortSignal,
+  turn: TerminalPromptTurn,
+  show: () => Promise<string | undefined>,
+): Promise<string | undefined> {
+  return new Promise((resolve, reject) => {
+    const queue = state.terminalPromptQueue;
+    const run = () => {
+      signal.removeEventListener("abort", drop);
+      state.terminalPromptOpen = true;
+      turn.release = () => {
+        turn.release = undefined;
+        state.terminalPromptOpen = false;
+        queue.shift()?.();
+        state.redrawTerminalPrompt?.();
+      };
+      try {
+        show().then(resolve, reject);
+      } catch (error) {
+        reject(error);
+      }
+    };
+    // An approval answered in Paseo or closed elsewhere leaves the queue without opening.
+    const drop = () => {
+      const index = queue.indexOf(run);
+      if (index < 0) return;
+      queue.splice(index, 1);
+      state.redrawTerminalPrompt?.();
+      resolve(undefined);
+    };
+    if (!state.terminalPromptOpen && !queue.length) return run();
+    queue.push(run);
+    signal.addEventListener("abort", drop, { once: true });
+    state.redrawTerminalPrompt?.();
+  });
 }
 
 function showTerminalApprovalPrompt(
@@ -1262,6 +1342,26 @@ function showTerminalApprovalPrompt(
   presentation: ReturnType<typeof approvalPresentation>,
   choices: ApprovalChoice[],
   signal: AbortSignal,
+  queue?: SupervisorState,
+): Promise<string | undefined> {
+  // An approval may wait an hour. Quiet-state must not hold unrelated results back for it.
+  const close = openApprovalPrompt();
+  let shown: Promise<string | undefined>;
+  try {
+    shown = openTerminalApprovalPrompt(ctx, presentation, choices, signal, queue);
+  } catch (error) {
+    close();
+    throw error;
+  }
+  return shown.finally(close);
+}
+
+function openTerminalApprovalPrompt(
+  ctx: ExtensionContext,
+  presentation: ReturnType<typeof approvalPresentation>,
+  choices: ApprovalChoice[],
+  signal: AbortSignal,
+  queue?: SupervisorState,
 ): Promise<string | undefined> {
   const title = [presentation.title, ...presentation.details].join("\n");
   const options = choices.map((candidate) => candidate.label);
@@ -1282,10 +1382,12 @@ function showTerminalApprovalPrompt(
       };
       const abort = () => done(undefined);
       signal.addEventListener("abort", abort, { once: true });
+      if (queue) queue.redrawTerminalPrompt = refresh;
 
       const component: Component & { dispose(): void } = {
         dispose() {
           signal.removeEventListener("abort", abort);
+          if (queue?.redrawTerminalPrompt === refresh) queue.redrawTerminalPrompt = undefined;
         },
         invalidate() {
           cachedLines = undefined;
@@ -1339,6 +1441,15 @@ function showTerminalApprovalPrompt(
             addWrapped(prefix, theme.fg(color, choices[i]?.label || ""));
           }
           lines.push("");
+          const waiting = queue?.terminalPromptQueue.length ?? 0;
+          if (waiting > 0)
+            addWrapped(
+              " ",
+              theme.fg(
+                "warning",
+                `${waiting} more ${waiting === 1 ? "approval" : "approvals"} waiting`,
+              ),
+            );
           addWrapped(" ", theme.fg("dim", "↑↓/j/k select • Enter choose • Esc deny"));
           lines.push(theme.fg("accent", "─".repeat(renderWidth)));
           cachedWidth = width;
@@ -1354,6 +1465,20 @@ function showTerminalApprovalPrompt(
       overlayOptions: { width: "100%", anchor: "bottom-center" },
     },
   );
+}
+
+function rememberDenial(
+  state: SupervisorState,
+  approval: ApprovalRequest,
+  resolution: ApprovalResolution,
+) {
+  const id = (approvalActor(approval) as { tool_call_id?: unknown } | undefined)?.tool_call_id;
+  if (resolution.decision !== "deny" || typeof id !== "string" || !id) return;
+  state.deniedByToolCall ??= new Map();
+  state.deniedByToolCall.set(id, [
+    ...(state.deniedByToolCall.get(id) ?? []),
+    approvalSummary(approval),
+  ]);
 }
 
 function setStatus(state: SupervisorState, ctx = state.ctx) {
@@ -1867,7 +1992,7 @@ function objectField(value: unknown): JsonObject | undefined {
 }
 
 function redactSensitiveText(value: string) {
-  return value
+  return redactCommandLine(value)
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/-]+=*/gi, "$1 [REDACTED]")
     .replace(
       /([?&](?:access_token|api[_-]?key|key|token|secret|signature|sig|password)=)[^&#\s]*/gi,
@@ -2865,6 +2990,15 @@ export class RestSupervisorClient {
     return metadata;
   }
 
+  /** Remote-subagent control. The parent's control token is sent here and never to a child. */
+  remoteSubagent(op: "prepare" | "activate" | "revoke", body: Record<string, unknown>) {
+    return this.request<Record<string, unknown>>(
+      "POST",
+      this.toolPath(`remote_subagent/${op}`),
+      body,
+    );
+  }
+
   async listApprovals() {
     const approvals = await this.request<ApprovalRequest[]>("GET", "/api/v1/approvals");
     if (!this.#sessionId) return approvals;
@@ -3598,14 +3732,18 @@ function approvalStep(
       case "abort":
         effect.token.abort();
         break;
-      case "external":
-        notify(state.ctx, `AgentSH approval already handled externally: ${effect.id}`, "info");
+      case "external": {
+        const approval = state.approvalsById?.get(effect.id) ?? { id: effect.id };
+        notify(state.ctx, approvalClosedNotice(approval), "info");
         break;
+      }
       case "status":
         setStatus(state);
         break;
     }
   }
+  for (const id of state.approvalsById?.keys() ?? [])
+    if (!state.pendingIds.has(id)) state.approvalsById!.delete(id);
   return result;
 }
 
@@ -3646,15 +3784,24 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
     hasUI: Boolean(ctx?.hasUI),
   });
   if (start.rejection) return;
+  const terminalTurn: TerminalPromptTurn = {};
   try {
     const choices = approvalChoices(approval);
     ringApprovalBell();
-    const choice = await showApprovalPrompt(ctx!, approval, choices, controller.signal);
+    const choice = await showApprovalPrompt(
+      state,
+      ctx!,
+      approval,
+      choices,
+      controller.signal,
+      terminalTurn,
+    );
     if (approvalStep(state, { type: "human-choice", aborted: controller.signal.aborted }).rejection)
       return;
     const resolution = resolveChoice(choices, choice);
     const approvalClient = approvalClientFor(state, approval.id);
     await approvalClient.resolveApproval(approval.id, resolution);
+    rememberDenial(state, approval, resolution);
     state.autoApprover?.recordUserResolution(
       approval,
       autoApprovalContext(state, approval),
@@ -3686,7 +3833,7 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
         ctx,
         `${approved ? "Approved" : "Denied"}${
           resolution.scope === "session" ? " for session" : ""
-        }: ${approvalTitle(approval)}`,
+        }: ${approvalSummary(approval)}`,
         approved ? "info" : "warning",
       );
     approvalStep(state, { type: "human-complete", id: approval.id });
@@ -3698,16 +3845,13 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
       error: asError(error).message,
     });
     if (failure.route === "external") {
-      notify(
-        ctx,
-        `AgentSH approval already handled externally: ${approvalTitle(approval)}`,
-        "info",
-      );
+      notify(ctx, approvalClosedNotice(approval), "info");
       return;
     }
     notify(ctx, `AgentSH approval handling failed: ${state.lastError}`, "error");
   } finally {
     approvalStep(state, { type: "human-finish", id: approval.id, token: controller });
+    terminalTurn.release?.();
   }
 }
 
@@ -3722,7 +3866,9 @@ function enqueueApproval(
     client: approvalClient,
     egress: approvalClient instanceof EgressControlApprovalClient,
   });
-  if (result.route === "auto") void autoApproveOrPrompt(state, approval);
+  if (result.route !== "auto") return;
+  (state.approvalsById ??= new Map()).set(approval.id, approval);
+  void autoApproveOrPrompt(state, approval);
 }
 
 function queuePrompt(state: SupervisorState, approval: ApprovalRequest) {
@@ -3734,9 +3880,8 @@ function queuePrompt(state: SupervisorState, approval: ApprovalRequest) {
     }).rejection
   )
     return;
-  state.promptChain = state.promptChain
-    .catch(() => undefined)
-    .then(() => promptApproval(state, approval));
+  // Every pending approval reaches Paseo at once. The terminal still shows them one at a time.
+  void promptApproval(state, approval).catch(() => undefined);
 }
 
 const AUTO_RECENT_LIMIT = 20;
@@ -3850,6 +3995,7 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
       aborted: controller.signal.aborted,
       decision,
       delegatedEgress: isDelegatedDraftEgressApproval(approval),
+      goalEgress: goalEgressGoalId(approval) !== undefined,
       unattended: unattendedWorkerEnabled(),
       hasUI: Boolean(ctx?.hasUI),
       kind: approval.kind || "",
@@ -3867,6 +4013,7 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
         approval.id,
         classified.resolution!,
       );
+      rememberDenial(state, approval, classified.resolution!);
     } catch (error) {
       resolutionError = error;
       outcome = missingApprovalError(error) ? "missing" : "error";
@@ -3881,13 +4028,12 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
       aborted: controller.signal.aborted,
     });
     switch (audited.route) {
-      case "approved":
-        notify(
-          ctx,
-          `Auto-approved: ${approvalTitle(approval)} (${decision.source}: ${decision.reason})`,
-          "info",
-        );
+      case "approved": {
+        // One short line for effects; the reason stays in the audit record.
+        const notice = autoApprovalNotice(approval);
+        if (notice) notify(ctx, notice, "info");
         break;
+      }
       case "denied":
         notify(
           ctx,
@@ -5009,6 +5155,27 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
     async spawnSubagent(params, options = {}) {
       return await requireClient(state).spawnSubagent(params, options);
     },
+    async mintNativeChild(request) {
+      return await mintNativeChild(
+        requireClient(state) as NativeChildRemoteControl,
+        request,
+        isAgentSHChild(),
+      );
+    },
+    async createGoalEgressApproval(goalId) {
+      return await createGoalEgressApproval(
+        requireClient(state) as unknown as GoalEgressApprovalControl,
+        goalId,
+        isAgentSHChild() || process.env.PI_AUTO === "1",
+      );
+    },
+    async revokeGoalEgressApproval(goalId) {
+      await revokeGoalEgressApproval(
+        requireClient(state) as unknown as GoalEgressApprovalControl,
+        goalId,
+        isAgentSHChild() || process.env.PI_AUTO === "1",
+      );
+    },
     async resolveApproval(approvalId, resolution) {
       return await requireApprovalClient(state).resolveApproval(approvalId, resolution);
     },
@@ -5083,6 +5250,7 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
 }
 
 export default function sandbox(pi: ExtensionAPI) {
+  registerForgeTokenRedactions();
   const exposeSubagentTimeout = modelMayOverrideSubagentTimeout();
   const startup = classifyAgentSHStartup(process.env);
   const state: SupervisorState = {
@@ -5094,7 +5262,7 @@ export default function sandbox(pi: ExtensionAPI) {
     source: "",
     socketPath: "",
     sessionId: "",
-    promptChain: Promise.resolve(),
+    terminalPromptQueue: [],
     lifecycleTail: Promise.resolve(),
     lifecycleBusy: false,
     subagentCwds: new Map(),
@@ -5389,11 +5557,12 @@ export default function sandbox(pi: ExtensionAPI) {
       }
       return;
     }
-    try {
-      await attachOrStart(state, ctx, { notifyOnSuccess: false });
-    } catch {
+    // A child's first prompt can arrive before its attach finishes; agent_start waits for it.
+    supervisorAttach = attachOrStart(state, ctx, { notifyOnSuccess: false }).catch(() => {
       // Status bar carries the error. Avoid startup notification spam.
-    }
+    });
+    markAttachBegun();
+    await supervisorAttach;
     try {
       await connectStandaloneEgressApprovals(ctx);
     } catch (error) {
@@ -5422,7 +5591,33 @@ export default function sandbox(pi: ExtensionAPI) {
       return undefined;
     return state.lastError || `supervisor is ${state.status || "inactive"}`;
   };
+  let supervisorAttach: Promise<void> | undefined;
+  // A child's first prompt can start its run before this extension's session_start has run.
+  let markAttachBegun: () => void = () => undefined;
+  const attachBegun = new Promise<void>((resolve) => (markAttachBegun = resolve));
+  const childAttachSettled = async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), CHILD_ATTACH_WAIT_MS);
+    });
+    try {
+      return await Promise.race([
+        attachBegun.then(() => supervisorAttach).then(() => true),
+        timedOut,
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   pi.on("agent_start", async (_event, ctx) => {
+    if (isAgentSHChildProcess() && !(await childAttachSettled())) {
+      failAgentSHChildRun(
+        `supervisor attach did not finish within ${CHILD_ATTACH_WAIT_MS / 1000} seconds`,
+        () => ctx.abort(),
+      );
+      return;
+    }
+    await supervisorAttach;
     const reason = childSupervisorUnavailable();
     if (reason) failAgentSHChildRun(reason, () => ctx.abort());
   });
@@ -5559,15 +5754,39 @@ export default function sandbox(pi: ExtensionAPI) {
           };
 
           if (failure || exitCode !== 0) {
-            const semantic = failure
-              ? execFailureText(failure, exitCode)
-              : `Command exited with code ${exitCode}`;
+            // The footer must not keep claiming network enforcement once its helper is gone.
+            if (failure && networkHelperDown(failure) && state.metadata) {
+              state.metadata.network_enforcement_live = false;
+              setStatus(state, ctx);
+            }
+            // Approval denials, then a policy rule that blocked part of a command that ran.
+            // The parent answers a subagent's approvals, so only AgentSH tells it of a denial.
+            const blocked =
+              failure?.commandStarted === false
+                ? undefined
+                : execPolicyDenial(result, { approvalDenied: isAgentSHChildProcess() });
+            const denied = [
+              ...(state.deniedByToolCall?.get(toolCallId) ?? []),
+              ...(blocked ? [blocked] : []),
+            ];
+            state.deniedByToolCall?.delete(toolCallId);
+            const semantic = [
+              failure ? execFailureText(failure, exitCode) : `Command exited with code ${exitCode}`,
+              ...agentSHFailureHints(finalText, params.command),
+              ...(denied.length
+                ? [
+                    `AgentSH denied: ${denied.join("; ")}. ` +
+                      "Don't retry it unchanged; work around it or report the denial.",
+                  ]
+                : []),
+            ].join("\n");
             return {
               content: [{ type: "text", text: `${finalText}\n\n${semantic}` }],
               details,
               isError: true,
             };
           }
+          state.deniedByToolCall?.delete(toolCallId);
           return { content: [{ type: "text", text: finalText }], details, isError: false };
         } catch (error) {
           if (error instanceof CommandExecutionTimeoutError) {
@@ -5929,9 +6148,11 @@ export default function sandbox(pi: ExtensionAPI) {
   if (globalThis.__AGENTSH_PI__) globalThis.__AGENTSH_PI__.subagentAdapter = agentSHSubagentAdapter;
 
   pi.on("tool_result", (event, ctx) => {
-    let content = event.content;
+    // Mask secrets in command output in every mode, before the session stores the result.
+    const redacted = redactToolResult(event);
+    let content = redacted?.content ?? event.content;
     let isError = event.isError;
-    let changed = false;
+    let changed = redacted !== undefined;
     if (unattendedDenialState) {
       pollUnattendedAudit(ctx);
       const localReason = event.isError
@@ -5976,7 +6197,10 @@ export default function sandbox(pi: ExtensionAPI) {
       const details = event.details as { backend?: string; failed?: boolean } | undefined;
       if (details?.backend === "agentsh" && details.failed === true) isError = true;
     }
-    return changed || isError !== event.isError ? { content, isError } : undefined;
+    if (!changed && isError === event.isError) return undefined;
+    return redacted && "structuredContent" in redacted
+      ? { content, isError, structuredContent: redacted.structuredContent }
+      : { content, isError };
   });
 
   pi.on("tool_execution_end", (event, ctx) => {

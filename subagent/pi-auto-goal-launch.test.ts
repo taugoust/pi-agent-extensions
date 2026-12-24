@@ -679,3 +679,90 @@ test("native Goal keeps its existing argv and creates no pi-auto state", async (
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a VM Goal launch routes its egress approvals to the parent until reap", async (t) => {
+  const wrapper = await wrapperPath();
+  if (!wrapper) return t.skip("No immutable pi-auto-worker executable is available in /nix/store");
+  const root = await mkdtemp(join(tmpdir(), "pi-auto-egress-route-"));
+  const originalAgentDir = process.env.PI_SUBAGENT_TEST_AGENT_DIR;
+  const originalStateDirectory = process.env.PI_AUTO_STATE_DIR;
+  const inherited = process.env.AGENTSH_HOST_EGRESS_APPROVAL_TOKEN;
+  process.env.PI_SUBAGENT_TEST_AGENT_DIR = join(root, "agent");
+  process.env.PI_TUI_WORKER_STATE_ROOT = join(root, "isolated-workers");
+  process.env.PI_AUTO_STATE_DIR = join(root, "pi-auto-state");
+  process.env.AGENTSH_HOST_EGRESS_APPROVAL_TOKEN = "inherited-parent-route";
+  try {
+    const token = "f".repeat(64);
+    const sessionId = "session-11111111-2222-4333-8444-555555555555";
+    const supervisor = "unix:///run/agentsh/main.sock";
+    const route = { goalId: assignment.entryId, token, sessionId, supervisor };
+
+    // pi-auto gets the route like a Draft does, with the token only in a private file.
+    const repository = await gitRepository(root);
+    const directory = join(root, "worker");
+    const { backend, calls, input } = await fakeBackend(repository);
+    input.directory = directory;
+    input.assignedGoal.piAutoWorkerBin = wrapper;
+    input.assignedGoal.repos = [repository];
+    input.piAutoOriginBindings = await buildPiAutoRepositoryBindings([repository]);
+    input.piAutoHostEgressApproval = route;
+    await backend.launch(input);
+    const credential = join(directory, "host-egress-approval.token");
+    assert.equal((await readFile(credential, "utf8")).trim(), token);
+    assert.equal((await stat(credential)).mode & 0o777, 0o600);
+    const command = calls.find((args) => args[0] === "new-window")!.join(" ");
+    assert.ok(!command.includes(token));
+    assert.ok(!command.includes("inherited-parent-route"));
+    assert.ok(command.includes(`'AGENTSH_HOST_EGRESS_APPROVAL_CREDENTIAL_FILE=${credential}'`));
+    assert.ok(command.includes(`'AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID=${sessionId}'`));
+    assert.ok(command.includes(`'AGENTSH_HOST_EGRESS_APPROVAL_SUPERVISOR=${supervisor}'`));
+    assert.match(command, /'-u' 'AGENTSH_HOST_EGRESS_APPROVAL_TOKEN'/);
+
+    // The manager creates the route at launch and revokes it when that attempt is reaped.
+    const log: string[] = [];
+    const manager: any = new TuiNativeManager(
+      join(root, "manager"),
+      () => "full",
+      () => true,
+      16,
+      undefined,
+      undefined,
+      undefined,
+      () => true,
+      undefined,
+      {
+        async create(goalId) {
+          log.push(`create:${goalId}`);
+          return { ...route, goalId };
+        },
+        async revoke(goalId) {
+          log.push(`revoke:${goalId}`);
+        },
+      },
+    );
+    const child = (childId: string) => ({
+      childId,
+      taskId: "subagent-task-111111111111111111111111",
+      attempt: childId.endsWith("a") ? 1 : 2,
+      state: "completed",
+      reaped: true,
+      spec: { assignedGoal: { ...assignment, backend: "pi-auto" } },
+    });
+    const group = { id: "subagent-job-111111111111111111111111", owner: "owner", children: [] };
+    assert.deepEqual(await manager.goalEgress.createFor(assignment.entryId, "child-b"), route);
+    // An older attempt's reap leaves the current attempt's route alone.
+    await manager.reapChild(group, child("child-a"));
+    assert.deepEqual(log, [`create:${assignment.entryId}`]);
+    await manager.reapChild(group, child("child-b"));
+    assert.deepEqual(log, [`create:${assignment.entryId}`, `revoke:${assignment.entryId}`]);
+  } finally {
+    if (originalAgentDir === undefined) delete process.env.PI_SUBAGENT_TEST_AGENT_DIR;
+    else process.env.PI_SUBAGENT_TEST_AGENT_DIR = originalAgentDir;
+    if (originalStateDirectory === undefined) delete process.env.PI_AUTO_STATE_DIR;
+    else process.env.PI_AUTO_STATE_DIR = originalStateDirectory;
+    if (inherited === undefined) delete process.env.AGENTSH_HOST_EGRESS_APPROVAL_TOKEN;
+    else process.env.AGENTSH_HOST_EGRESS_APPROVAL_TOKEN = inherited;
+    delete process.env.PI_TUI_WORKER_STATE_ROOT;
+    await rm(root, { recursive: true, force: true });
+  }
+});

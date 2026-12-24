@@ -18,18 +18,25 @@ registerHooks({
       "@earendil-works/pi-coding-agent": [
         "export const getAgentDir=()=>'/unused-goal-limits-test';",
         "export const buildSessionContext=()=>({messages:[]});",
+        "export const defineTool=tool=>tool;",
       ].join(" "),
       "@earendil-works/pi-ai": [
         "export const isContextOverflow=()=>false;",
         "export const isRetryableAssistantError=()=>false;",
         "export const StringEnum=values=>({enum:values});",
       ].join(" "),
-      "@earendil-works/pi-tui": "export const stripTerminalSequences=x=>x;",
-      typebox: "export const Type=new Proxy({}, {get:(_,type)=>(...args)=>({type,args})});",
+      "@earendil-works/pi-tui":
+        "export const stripTerminalSequences=x=>x; " +
+        "export class Text { constructor(t) { this.t = t; } }",
+      typebox:
+        "export const Type=new Proxy({}, " +
+        "{get:(_,type)=>(...args)=>({type,args,properties:args[0]})});",
     };
     if (specifier.endsWith("/shared/goal-progress.ts")) {
       const progressSeam = [
         "export const readGoalTasks=()=>[];",
+        "export const GOAL_MUTATION_EVENT='pi:goal-mutation';",
+        "export const GOAL_PROGRESS_EVENT='pi:goal-progress';",
         "export const writeProgress=()=>{",
         "if(globalThis.__goalLimitAllowProgress!==true)",
         "throw Error('Limit updates cannot write progress');",
@@ -528,4 +535,42 @@ test("clearing a running goal stops the current turn", () => {
   new GoalCommandController(f.runtime).clearGoal(f.ctx);
   assert.equal(f.runtime.activeGoal, undefined);
   assert.equal(f.aborts(), 1);
+});
+
+test("the model clearing its goal with goal_manage does not abort its own turn", async () => {
+  const f = fixture();
+  const { registerGoalManagement } = await import("./goal/model-control.ts");
+  const tools = new Map();
+  registerGoalManagement(
+    { ...f.pi, registerTool: (tool) => tools.set(tool.name, tool) },
+    f.runtime,
+    { kind: "native", protocol: "", startSupervisor: false },
+  );
+  f.runtime.agentRunOrigin = "user";
+  const result = await tools
+    .get("goal_manage")
+    .execute("clear-call", { action: "clear" }, undefined, undefined, f.ctx);
+  assert.equal(f.runtime.activeGoal, undefined);
+  assert.equal(f.aborts(), 0);
+  assert.notEqual(result.terminate, true);
+});
+
+test("an automatic turn that does nothing while a task is blocked stops continuing", () => {
+  const f = fixture();
+  const { runtime, ctx } = f;
+  runtime.activeGoal = {
+    ...runtime.activeGoal,
+    tasks: [
+      { id: "a", text: "Run it in a VM", status: "blocked" },
+      { id: "b", text: "Open a PR", status: "pending" },
+    ],
+  };
+  runtime.persistGoal(runtime.activeGoal);
+  runtime.beginAgentRun(runtime.activeGoal.id, "automatic");
+  f.handlers.get("agent_end")(
+    { messages: [{ role: "assistant", content: [{ type: "text", text: "Still blocked." }] }] },
+    ctx,
+  );
+  assert.equal(runtime.activeGoal.status, "blocked");
+  assert.equal(runtime.hasContinuationWorkForGoal(runtime.activeGoal.id), false);
 });

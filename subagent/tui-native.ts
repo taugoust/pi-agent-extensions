@@ -29,6 +29,7 @@ import {
   type LeaseEvent,
 } from "./native-owner-lease.ts";
 import {
+  launchModeDisposition,
   type Event as NativeLaunchEvent,
   type State as NativeLaunchState,
 } from "./native-launch-machine.ts";
@@ -149,6 +150,7 @@ function leaseDecision(state: LeaseState, event: LeaseEvent) {
 }
 import {
   LaunchFailedBeforeProcess,
+  LAUNCH_AUTHORITY_TIMEOUT_MS,
   LAUNCH_DEADLINE_MS,
   parentEpoch,
   doBegin,
@@ -166,6 +168,18 @@ import {
   type LaunchRecord,
 } from "./launch-record.ts";
 import { JobStore } from "../background-job/store.ts";
+import { resolveExecutable } from "../background-job/manager.ts";
+import { placementAt } from "../background-job/tmux.ts";
+import type { AgentSHNativeChild, AgentSHNativeChildRequest } from "../sandbox/api.ts";
+import { NativeChildGrants } from "./native-child-grants.ts";
+import { GoalEgressRoutes, type GoalEgressRouteBridge } from "./goal-egress-routes.ts";
+import {
+  answerBackgroundJob,
+  pendingJobInteractions,
+  sweepBrokeredCompletions,
+} from "./job-interaction.ts";
+import { parentJobBroker } from "../shared/background-job.ts";
+import type { TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
 import { TaskwarriorGoalBackend } from "../workflows/taskwarrior-goal-backend.ts";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
 import {
@@ -213,6 +227,7 @@ import {
   isDelegatedGoalNoEffectError,
 } from "../shared/delegated-goal-errors.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
+import { workerErrorText } from "./headless-child-machine.ts";
 import {
   WorktreeReapError,
   reapOwnedWorktrees,
@@ -685,7 +700,7 @@ type Group = {
   parentOwnerToken: string;
   operatorEnabled: boolean;
   launcher: string;
-  launchMode: "none" | "guard-only" | "pi-auto-controller";
+  launchMode: "none" | "guard-only" | "pi-auto-controller" | "agentsh-child";
   promotionPending?: boolean;
   reaping?: boolean;
   reapingOwner?: ReturnType<typeof processOwnerIdentity>;
@@ -843,6 +858,8 @@ function noticeSummary(child: Child): string | undefined {
     } catch {
       return undefined;
     }
+  // A failed worker with nothing to report names its cause.
+  if (!text && child.state === "failed") text = String(child.error ?? "").trim();
   if (!text) return undefined;
   if (text.length <= NOTICE_SUMMARY_CHARS) return text;
   return `${text.slice(0, NOTICE_SUMMARY_CHARS - 1)}…`;
@@ -1007,6 +1024,10 @@ export class TuiNativeManager {
     return (this.piAutoBackend ??= new PiAutoGoalBackend(this));
   }
   goalStopTimeoutMs = GOAL_STOP_TIMEOUT_MS;
+  /** How long a pending group may wait for parent authority that allows its launch. */
+  launchAuthorityTimeoutMs = LAUNCH_AUTHORITY_TIMEOUT_MS;
+  /** When each group's launch was first refused. Kept in memory so a restart waits afresh. */
+  private launchRefusedSince = new WeakMap<Group, number>();
   private groups = new Map<string, Group>();
   private groupDiskSnapshots = new WeakMap<Group, string>();
   private cancellingChildren = new Set<string>();
@@ -1072,7 +1093,11 @@ export class TuiNativeManager {
       records: Array<{ id: string; kind: "pane" | "observed" }>,
     ) => Promise<boolean>,
     piAutoControllerReady: () => boolean = () => false,
+    mintAgentSHChild?: (request: AgentSHNativeChildRequest) => Promise<AgentSHNativeChild>,
+    goalEgressRoutes?: GoalEgressRouteBridge,
   ) {
+    this.nativeChildren = new NativeChildGrants(mintAgentSHChild);
+    this.goalEgress = new GoalEgressRoutes(goalEgressRoutes);
     this.routingEnvironment = routingEnvironment;
     this.resolveRoleModel = resolveRoleModel;
     this.confirmAdoptedCleanup = confirmAdoptedCleanup;
@@ -1143,6 +1168,13 @@ export class TuiNativeManager {
   }
   disposition: () => Disposition;
   private ready: () => boolean;
+  private readonly nativeChildren: NativeChildGrants;
+  /** Host egress approval routes of the Pi Auto VM Goals this manager launched. */
+  readonly goalEgress: GoalEgressRoutes;
+  /** Brokered job answers by interaction ID, so a retried respond never starts a job twice. */
+  private readonly jobAnswers = new Map<string, Promise<TaskInteractionAnswer>>();
+  /** Workers whose brokered jobs are being serviced right now. */
+  private readonly brokeredJobsInFlight = new Set<string>();
   private launchReady(assignment?: ManagedGoalAssignment): boolean {
     return this.disposition() === "full" && assignment?.backend === "pi-auto"
       ? this.piAutoControllerReady()
@@ -1150,9 +1182,9 @@ export class TuiNativeManager {
   }
   private workerLaunchContract(assignment?: ManagedGoalAssignment) {
     const disposition = this.disposition();
-    if (disposition === "full")
+    if (disposition === "full" && assignment)
       return piAutoControllerLaunchContract(disposition, assignment, this.piAutoControllerReady());
-    return tuiWorkerLaunchContract(disposition);
+    return tuiWorkerLaunchContract(disposition, process.env, disposition === "full");
   }
   private restoreGroup(group: Group): void {
     const ownerLiveness = group.reapingOwner
@@ -3286,6 +3318,82 @@ export class TuiNativeManager {
     }
     return groups;
   }
+  private brokerIdentity(g: Group, c: Child) {
+    return {
+      sessionId: g.owner,
+      childId: c.taskId ?? c.childId,
+      cwd: c.spec.cwd,
+      delivery: "worker" as const,
+    };
+  }
+  /** Answer pending background_job requests and push finished jobs, off the observer's path. */
+  private serviceBrokeredJobs(g: Group, c: Child, m: TuiWorkerManifest): void {
+    const key = `${g.id}:${c.childId}`;
+    if (this.brokeredJobsInFlight.has(key)) return;
+    this.brokeredJobsInFlight.add(key);
+    void (async () => {
+      try {
+        await this.answerBackgroundJobs(g, c, m);
+        await sweepBrokeredCompletions({
+          broker: parentJobBroker(g.owner),
+          identity: this.brokerIdentity(g, c),
+          send: async (update) =>
+            this.workerAccepted(
+              await callTuiWorker(
+                m,
+                { operation: "job_completion", ...update },
+                { timeoutMs: OBSERVATION_TIMEOUT_MS },
+              ),
+            ),
+        });
+      } catch {
+        // The next observation retries the request or the completion.
+      } finally {
+        this.brokeredJobsInFlight.delete(key);
+      }
+    })();
+  }
+  private workerAccepted(response: unknown): unknown {
+    if (!(response as any)?.ok) throw new Error("Worker did not accept the brokered job update");
+    return response;
+  }
+  /** Answer the worker's pending background_job interactions through the owner's broker. */
+  private async answerBackgroundJobs(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
+    const status = await callTuiWorker(
+      m,
+      { operation: "status" },
+      { timeoutMs: OBSERVATION_TIMEOUT_MS },
+    );
+    for (const interaction of pendingJobInteractions(status.data)) {
+      let stored = this.jobAnswers.get(interaction.id);
+      if (!stored) {
+        stored = answerBackgroundJob({
+          broker: parentJobBroker(g.owner),
+          identity: this.brokerIdentity(g, c),
+          input: interaction.request,
+          placement: async () => {
+            if (!m.placement) throw new Error("Worker has no tmux pane for a background job");
+            const tmux = await resolveExecutable("tmux");
+            return await placementAt(tmux, m.placement.socketPath, m.placement.paneId);
+          },
+        });
+        this.jobAnswers.set(interaction.id, stored);
+      }
+      const answer = await stored;
+      try {
+        this.workerAccepted(
+          await callTuiWorker(
+            m,
+            { operation: "respond_interaction", interactionId: interaction.id, answer },
+            { timeoutMs: OBSERVATION_TIMEOUT_MS },
+          ),
+        );
+        this.jobAnswers.delete(interaction.id);
+      } catch {
+        // The stored answer is resent on the next observation. The job is not run again.
+      }
+    }
+  }
   private async reapChild(
     g: Group,
     c: Child,
@@ -3300,6 +3408,15 @@ export class TuiNativeManager {
     } = {},
     provenDeadGoalAttempt?: boolean,
   ): Promise<void> {
+    await this.nativeChildren.revoke(c.childId);
+    // Like its local jobs, a full-AgentSH worker's brokered jobs end with it. Without a broker
+    // the reap is refused rather than leaking them.
+    if (g.launchMode === "agentsh-child") {
+      const broker = parentJobBroker(g.owner);
+      if (!broker?.cancelChildJobs)
+        throw new Error("Parent job broker is unavailable. Brokered jobs were not cancelled");
+      await broker.cancelChildJobs(this.brokerIdentity(g, c));
+    }
     if (
       !lifecycleDecision({
         type: "reapChildAdmission",
@@ -3308,6 +3425,9 @@ export class TuiNativeManager {
       })
     )
       throw new Error(`Active child blocks reap: ${g.id}/${c.childId}`);
+    // A reaped VM Goal no longer routes egress approvals to this session.
+    if (c.spec.assignedGoal?.backend === "pi-auto")
+      await this.goalEgress.revokeFor(c.spec.assignedGoal.entryId, c.childId);
     const persistGroup = () => this.persistDeadOwnerGroup(g);
     if (options.cleanupWorktree && !c.cleanupWorktreeRequested) {
       c.cleanupWorktreeRequested = true;
@@ -4835,6 +4955,9 @@ export class TuiNativeManager {
         { timeoutMs: OBSERVATION_TIMEOUT_MS },
       );
       if (cancellationSuperseded()) return;
+      // A full-AgentSH tmux worker's brokered jobs are serviced on every observation, so a
+      // missed interaction_pending event cannot leave a request or a completion stranded.
+      if (m.launchMode === "agentsh-child") this.serviceBrokeredJobs(g, c, m);
       if (events.ok) {
         for (const event of (events.data as any)?.events ?? []) {
           if (event.workerEpoch !== m.workerEpoch) continue;
@@ -4921,6 +5044,16 @@ export class TuiNativeManager {
                     };
               if (this.notify && !this.notify(update)) break;
             }
+          }
+          // A Pi Auto coordinator's ready work goes to the owner's landing hook, not Main.
+          if (event.kind === "publication_ready" && c.spec.assignedGoal?.backend === "pi-auto") {
+            const landing = (globalThis as any).__paeGoalLandingV1;
+            landing?.publicationReady?.({
+              ownerSessionId: g.owner,
+              entryId: c.spec.assignedGoal.entryId,
+              childId: c.childId,
+              summary: String(event.data?.summary ?? ""),
+            });
           }
           // Completion is emitted from the current terminal snapshot below,
           // not historical settled events (which may precede a newer human turn).
@@ -5266,7 +5399,7 @@ export class TuiNativeManager {
         !this.launchReady(assignment) ||
         (g.launchMode === "pi-auto-controller"
           ? this.disposition() !== "full" || assignment.backend !== "pi-auto"
-          : this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native"))
+          : this.disposition() !== launchModeDisposition(g.launchMode))
       )
         throw new Error("Goal prompt authority changed. No new prompt was sent");
       const current = this.goalManifest(owner, ref, assignment.entryId);
@@ -5738,6 +5871,30 @@ export class TuiNativeManager {
             },
           },
         );
+        if (groupLaunchPolicy.decision === "scheduleGroup" || this.reapReserved || g.cancelled)
+          this.launchRefusedSince.delete(g);
+        else if (
+          g.launchMode === "agentsh-child" &&
+          g.children.some((c) => c.state === "pending")
+        ) {
+          // Parent authority that never allows an AgentSH child launch fails the group instead of
+          // leaving it pending without a notice.
+          const since = this.launchRefusedSince.get(g) ?? Date.now();
+          this.launchRefusedSince.set(g, since);
+          if (Date.now() - since >= this.launchAuthorityTimeoutMs) {
+            this.launchRefusedSince.delete(g);
+            for (const c of g.children) {
+              if (c.state !== "pending") continue;
+              setLaunchRecord(c, { rec: "failed", started: false, noEffect: true });
+              c.state = observationDecision(
+                { kind: "child", status: c.state },
+                { type: "unstartedLaunchPublished" },
+              ).state.status;
+              c.error =
+                "The worker never launched. The parent's authority did not allow its launch mode.";
+            }
+          }
+        }
         if (groupLaunchPolicy.decision === "scheduleGroup") {
           let running = g.children.filter(
             (c) => c.state === "running" || c.state === "launching" || c.state === "waiting",
@@ -5822,6 +5979,15 @@ export class TuiNativeManager {
               this.resolvedTask(c);
               this.save(g);
               launchRequested = true;
+              const agentSHChild =
+                contract.launchMode === "agentsh-child"
+                  ? await this.nativeChildren.mintFor(c.childId, c.spec.cwd)
+                  : undefined;
+              // A VM Goal's egress approvals reach this session like a Draft's do.
+              const hostEgressApproval =
+                c.spec.assignedGoal?.backend === "pi-auto"
+                  ? await this.goalEgress.createFor(c.spec.assignedGoal.entryId, c.childId)
+                  : undefined;
               const manifest = await this.tmux.launch({
                 directory: c.directory,
                 ownerSessionId: owner,
@@ -5845,6 +6011,7 @@ export class TuiNativeManager {
                 parentDisposition: this.disposition(),
                 launcher: g.launcher,
                 launchMode: g.launchMode,
+                agentSHChildEnvironment: agentSHChild?.env,
                 model: roleModel,
                 routingEnvironment: this.routingEnvironment(roleModel),
                 tools: c.spec.tools,
@@ -5864,6 +6031,7 @@ export class TuiNativeManager {
                 piAutoPriorResourceRecordPath: c.spec.piAutoPriorResourceRecordPath,
                 piAutoPriorManifestPath: c.spec.piAutoPriorManifestPath,
                 piAutoResumeRepositoryBindings: c.spec.piAutoResumeRepositoryBindings,
+                piAutoHostEgressApproval: hostEgressApproval,
                 worktreeIdentity: c.spec.worktreeInfo?.identity,
                 resumeSessionFile: c.resumeSessionFile,
                 operatorCapabilityHash: createHash("sha256")
@@ -9688,7 +9856,7 @@ export class TuiNativeManager {
                 : artifact.assistant?.stopReason === "toolUse" && snapshot.readyForPrompts === false
                   ? "Worker command authority unavailable"
                   : artifact.assistant?.stopReason === "error"
-                    ? "Worker reported an error"
+                    ? workerErrorText(artifact.assistant.errorMessage)
                     : undefined;
           child.state = child.error
             ? "failed"
@@ -10313,8 +10481,7 @@ export class TuiNativeManager {
         this.piAutoControllerReady();
       if (
         !piAutoController &&
-        (this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native") ||
-          !this.ready())
+        (this.disposition() !== launchModeDisposition(g.launchMode) || !this.ready())
       )
         throw new Error("Current authority does not permit native child prompts");
       if (c.pendingAcceptanceAmendment)

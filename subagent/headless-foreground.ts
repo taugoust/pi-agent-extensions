@@ -1,3 +1,6 @@
+import type { AgentSHNativeChild, AgentSHNativeChildRequest } from "../sandbox/api.ts";
+import { AGENTSH_PARENT_CREDENTIAL_ENV } from "../shared/agentsh-mode.ts";
+import { NativeChildGrants } from "./native-child-grants.ts";
 import { resultPage } from "./result-page.ts";
 import { step as deliveryStep, type State as DeliveryState } from "./headless-delivery-machine.ts";
 import {
@@ -243,7 +246,7 @@ type Group = {
   cancelled: boolean;
   guidanceYielded?: boolean;
   guidanceCompletion?: string;
-  launchMode: "none" | "guard-only";
+  launchMode: "none" | "guard-only" | "agentsh-child";
   launcher: string;
   children: Child[];
 };
@@ -550,6 +553,7 @@ export class HeadlessForegroundManager {
   private notify?: (update: QuietUpdate) => boolean;
   private routingEnvironment: (model?: string) => Record<string, string>;
   private resolveRoleModel: (model: string | undefined) => string | undefined;
+  private readonly nativeChildren: NativeChildGrants;
   constructor(
     root: string,
     disposition: () => Disposition,
@@ -558,7 +562,9 @@ export class HeadlessForegroundManager {
     notify?: (update: QuietUpdate) => boolean,
     routingEnvironment: (model?: string) => Record<string, string> = () => ({}),
     resolveRoleModel: (model: string | undefined) => string | undefined = (model) => model,
+    mintAgentSHChild?: (request: AgentSHNativeChildRequest) => Promise<AgentSHNativeChild>,
   ) {
+    this.nativeChildren = new NativeChildGrants(mintAgentSHChild);
     this.routingEnvironment = routingEnvironment;
     this.resolveRoleModel = resolveRoleModel;
     this.disposition = disposition;
@@ -946,7 +952,11 @@ export class HeadlessForegroundManager {
         type: "authorizeProcess",
         parentActive: !signal?.aborted && this.ready() && !this.closed,
       });
-      const contract = tuiWorkerLaunchContract(this.disposition());
+      const contract = tuiWorkerLaunchContract(
+        this.disposition(),
+        process.env,
+        this.disposition() === "full",
+      );
       const contractDecision = this.launchTransition(child, {
         type: "validateContract",
         committedLaunchMode: group.launchMode,
@@ -980,6 +990,10 @@ export class HeadlessForegroundManager {
       child.activityCwd = activityCwd;
       child.updatedAt = new Date().toISOString();
       this.persist(group);
+      const agentSHChild =
+        contract.launchMode === "agentsh-child"
+          ? await this.nativeChildren.mintFor(child.childId, cwd)
+          : undefined;
       protocol.authorize("locked");
       await writeFileSync(store.path("launch.lock"), "committed\n", { flag: "wx", mode: 0o600 });
       protocol.completed("locked");
@@ -1026,6 +1040,8 @@ export class HeadlessForegroundManager {
           ].join(","),
         );
       const childEnv: Record<string, string> = {
+        // Fresh child capability and supervisor identity only, under full AgentSH.
+        ...(agentSHChild?.env ?? {}),
         ...guidanceLaunchEnvironment({
           ownerSessionId: group.owner,
           taskId: child.taskId,
@@ -1073,6 +1089,7 @@ export class HeadlessForegroundManager {
         "PI_SESSION_ROUTING_OWNER_SESSION",
       ])
         delete env[key];
+      if (agentSHChild) for (const key of AGENTSH_PARENT_CREDENTIAL_ENV) delete env[key];
       for (const key of Object.keys(env)) if (key.startsWith("PI_PASEO_")) delete env[key];
       env.PI_PASEO_BRIDGE_NO_IMPORT = "1";
       Object.assign(env, childEnv);
@@ -1702,6 +1719,7 @@ export class HeadlessForegroundManager {
           report?.assistant?.stopReason === "error" || report?.assistant?.stopReason === "aborted"
             ? report.assistant.stopReason
             : undefined,
+        assistantError: report?.assistant?.errorMessage,
         cancelled: !!reportPath && group.cancelled,
         verificationConfigured: !!child.spec.verification?.length,
         deliveredOutcome: (outcome as any)?.state === "delivered",
@@ -1787,11 +1805,13 @@ export class HeadlessForegroundManager {
               reportRead: true,
               report: reportPath,
               reportError: typeof report?.error === "string" ? report.error : undefined,
+              agentSHRunFailure: report?.agentSHRunFailure === true,
               assistantStopReason:
                 report?.assistant?.stopReason === "error" ||
                 report?.assistant?.stopReason === "aborted"
                   ? report.assistant.stopReason
                   : undefined,
+              assistantError: report?.assistant?.errorMessage,
               outcome,
               contextTokens: report?.contextTokens,
               contextWindow: report?.contextWindow,
@@ -1982,7 +2002,11 @@ export class HeadlessForegroundManager {
         "Headless foreground manager is not active for this session or cleanup reserved",
       );
     }
-    const contract = tuiWorkerLaunchContract(this.disposition());
+    const contract = tuiWorkerLaunchContract(
+      this.disposition(),
+      process.env,
+      this.disposition() === "full",
+    );
     const group: Group = {
       version: 1,
       id: id("subagent-job"),
@@ -2715,6 +2739,7 @@ export class HeadlessForegroundManager {
     this.persist(group);
     for (const child of group.children) {
       if (onlyChild && child !== onlyChild) continue;
+      await this.nativeChildren.revoke(child.childId);
       this.bumpGeneration(child);
       if (child.launch?.rec === "launching") {
         const fenceDecision = this.launchTransition(child, { type: "cancelDecision" });
@@ -3015,6 +3040,7 @@ export class HeadlessForegroundManager {
       attempt: child.attempt,
       title: this.canonicalTitle(child),
       status: child.status,
+      outcome: (child.outcome as { state?: string } | undefined)?.state,
       createdAt: child.createdAt,
       updatedAt: child.updatedAt,
       pendingInteractions: pending,
@@ -3494,6 +3520,7 @@ export class HeadlessForegroundManager {
     initial: HeadlessWorkerManifest,
     options: { force?: true; reason?: string } = {},
   ): Promise<void> {
+    await this.nativeChildren.revoke(child.childId);
     const manifest = await this.ensureRuntimeIdentity(initial);
     const runtime = await this.runtimeState(manifest);
     const sealDecision = headlessControlStep(initialHeadlessControl(), {

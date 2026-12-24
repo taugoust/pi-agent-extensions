@@ -45,12 +45,16 @@ import { readGoalSessionActivity } from "./activity.js";
 import { manageSavedGoal } from "../saved-goal-control.ts";
 import type { ActiveGoal } from "./persistence.js";
 import { currentGoalQuestionHistory } from "../../shared/goal-question-journal.ts";
+import {
+  classifyAgentSHStartup,
+  type AgentSHStartupClassification,
+} from "../../shared/agentsh-mode.ts";
 
 const DESCRIPTION = [
   "Manage the current goal, or with scope saved, the saved goals of this session.",
   "Current goal actions: status, pause, resume, clear, update (objective, token_budget, " +
-    "remove_task_ids) and complete (paused goals only, with a summary). Use goal_reference for " +
-    "current-goal briefs.",
+    "remove_task_ids) and complete (paused or blocked goals only, with a summary). Use " +
+    "goal_reference for current-goal briefs.",
   "Saved goal actions: list, status, create (optional brief, steps, PR refs and repos), start, " +
     "resume, pause, clear, update (optional objective, brief, task_edits, remove_task_ids and " +
     "repos, or token_budget alone), pr (host-register/remove a Pi Auto PR) and complete " +
@@ -62,6 +66,11 @@ const DESCRIPTION = [
   "A call is rejected if the goal changed since you last saw it. The error shows the new state.",
   "Changing a goal needs a new instruction from the user.",
 ].join(" ");
+
+const FULL_AGENTSH_SAVED_GOAL_GUIDELINE =
+  "When the user asks for a Goal that ends in a PR, or a Pi Auto Goal in its own VM, create a " +
+  "saved goal with goal_manage scope saved, not a current goal in this checkout. Keep how or " +
+  "where the work runs out of the objective and state only the outcome.";
 
 const TaskId = Type.String({ minLength: 1, maxLength: 128 });
 const Parameters = Type.Object(
@@ -238,7 +247,11 @@ function savedGoalOutput(action: string, result: any): string {
 
 /** Current-scope controls share the single runtime record; saved-scope controls
  * dispatch to the authenticated parent's independent Goal registry. */
-export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
+export function registerGoalManagement(
+  pi: ExtensionAPI,
+  runtime: GoalRuntime,
+  startup: AgentSHStartupClassification = classifyAgentSHStartup(process.env),
+) {
   /** Reject fields that don't belong to a current-goal action. */
   function checkCurrentFields(params: Params) {
     const savedOnly =
@@ -296,10 +309,11 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
     ctx: ExtensionContext,
     signal?: AbortSignal,
   ) {
-    if (goal.status !== "paused")
+    // A blocked goal has no other way to finish. The checks below still apply.
+    if (goal.status !== "paused" && goal.status !== "blocked")
       throw new Error(
-        "Explicit completion requires a paused goal. Active autonomous completion uses " +
-          "goal_complete",
+        "Explicit completion requires a paused or blocked goal. Active autonomous completion " +
+          "uses goal_complete",
       );
     const validatedGoal = { ...goal };
     // The same merge gate as goal_complete: every recorded PR is merged with green CI.
@@ -328,7 +342,8 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
   function pauseOrClear(goal: ActiveGoal, action: "pause" | "clear", ctx: ExtensionContext) {
     const commands = new GoalCommandController(runtime);
     if (action === "pause") commands.pauseGoal(ctx);
-    else commands.clearGoal(ctx);
+    // The model asked for this, so aborting would end its own turn before it can reply.
+    else commands.clearGoal(ctx, { abortTurn: false });
     runtime.markGoalSeen();
     const message =
       action === "pause"
@@ -450,10 +465,12 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
           "in tasks.",
         "After a pause, blocker or safety limit, wait for the user to resume the goal. Task " +
           "updates never resume a goal.",
-        "To complete a verified paused goal when the user asks, use goal_manage complete with a " +
-          "summary. Don't resume it first.",
+        "To complete a verified paused or blocked goal when the user asks, use goal_manage " +
+          "complete with a summary. Don't resume it first.",
         "A running saved goal belongs to its coordinator, which completes it. Don't pause or " +
           "complete it yourself unless the user asks.",
+        // Under full AgentSH a saved Goal runs in Pi Auto with its own branch, VM and landing.
+        ...(startup.kind === "full" ? [FULL_AGENTSH_SAVED_GOAL_GUIDELINE] : []),
       ],
       parameters: Parameters,
       renderCall(args, theme) {
@@ -512,14 +529,17 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
     const placed = placeGoalTaskContext(
       event.messages,
       snapshots,
-      goal && { goalId: goal.id, content: goalContext(goal, readGoalTasks(ctx, goal)) },
+      goal && {
+        goalId: goal.id,
+        content: goalContext(goal, readGoalTasks(ctx, goal), runtime.hostOwnedPublication),
+      },
     );
     if (placed.snapshot) pi.appendEntry(GOAL_TASK_SNAPSHOT_ENTRY, placed.snapshot);
     return { messages: placed.messages as typeof event.messages };
   });
 }
 
-function goalContext(goal: ActiveGoal, tasks: unknown) {
+function goalContext(goal: ActiveGoal, tasks: unknown, hostOwnedPublication = false) {
   const data = {
     revision: goal.revision,
     status: goal.status,
@@ -532,13 +552,18 @@ function goalContext(goal: ActiveGoal, tasks: unknown) {
   };
   const guidance =
     goal.status === "active"
-      ? "Keep working toward the outcome. Don't call goal_complete while a required task is " +
-        "unfinished. If only delegated results or external work remain, arrange for them to " +
+      ? (hostOwnedPublication
+          ? "Keep working toward the outcome. When the work is committed and checked, call " +
+            "goal_complete: the owner publishes it and opens the PR, so those are not your tasks. "
+          : "Keep working toward the outcome. Don't call goal_complete while a required task is " +
+            "unfinished. ") +
+        "If only delegated results or external work remain, arrange for them to " +
         "notify you. Write a visible reply before goal_wait in the same assistant message and " +
         "do not call sibling tools. Ending a turn with only a progress update starts " +
         "another turn automatically. Having a child running is not by itself a reason to wait."
       : "The goal is not running. Only the user can resume it. If the user asks to complete a " +
-        "verified paused goal, use goal_manage complete with a summary. Don't resume it first.";
+        "verified paused or blocked goal, use goal_manage complete with a summary. Don't " +
+        "resume it first.";
   return (
     `Current goal data: ${JSON.stringify(data)}\nUpdate tasks with update_progress, sending ` +
     `only changed or new steps. Keep user-facing status text brief and plain. ${guidance}`

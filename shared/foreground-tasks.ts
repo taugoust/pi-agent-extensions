@@ -41,6 +41,8 @@ export type ForegroundTask = TaskTarget & {
   attempt: number;
   title: string;
   status: TaskStatus;
+  /** The worker's reported outcome state, such as delivered. Absent until it reports. */
+  outcome?: string;
   createdAt: string;
   updatedAt: string;
   pendingInteractions: number;
@@ -61,14 +63,18 @@ export type TaskQuestion = {
 };
 export type TaskInteractionInput =
   | { kind: "permission"; title: string; options: string[]; detail?: string }
-  | { kind: "questionnaire"; questions: TaskQuestion[] };
+  | { kind: "questionnaire"; questions: TaskQuestion[] }
+  // A tmux worker's background job, run on the owner's lane through its parent job broker.
+  | { kind: "background_job"; toolCallId: string; params: Record<string, unknown> };
 export type TaskInteractionAnswer =
   | { kind: "permission"; cancelled: boolean; value?: string }
   | {
       kind: "questionnaire";
       cancelled: boolean;
       answers: Array<{ id: string; value: string; wasCustom: boolean }>;
-    };
+    }
+  // Exactly one of result or error, unless cancelled.
+  | { kind: "background_job"; cancelled: boolean; result?: unknown; error?: string };
 export type TaskInteraction = {
   id: string;
   workerEpoch: string;

@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "@earendil-works/pi-ai";
-import { Text } from "@mariozechner/pi-tui";
+import { Text, truncateToWidth } from "@mariozechner/pi-tui";
 import {
   forwardGuidance,
   GuidanceBroker,
@@ -13,6 +13,7 @@ import {
 } from "./guidance.ts";
 import { upstreamGuidance } from "./guidance-worker.ts";
 import { recordGuidanceQuestion } from "../shared/goal-question-journal.ts";
+import { uiText } from "../shared/task-presentation.ts";
 
 const targetSchema = Type.Object(
   {
@@ -150,6 +151,27 @@ export function installGuidance(
       }
       const presentation = result.details?.guidance_presentation;
       if (!presentation) return new Text("Guidance result unavailable", 0, 0);
+      if (!options.expanded && presentation.operation !== "list") {
+        // One line in Main's chat. Ctrl+O shows the full answer. The worker payload is not changed.
+        const detail = uiText(
+          String(presentation.answer || presentation.question || "").replace(/\s+/g, " "),
+          80,
+        );
+        const labels: Record<string, string> = {
+          pending: "Pending",
+          answered: "Answered",
+          cancelled: "Cancelled",
+          unavailable: "Unavailable",
+        };
+        const label = labels[String(presentation.status)] ?? "Guidance";
+        const summary =
+          theme.fg("toolOutput", `${label}${detail ? ` · ${detail}` : ""}`) +
+          theme.fg("muted", " (Ctrl+O to expand)");
+        return {
+          render: (width: number) => [truncateToWidth(summary, width)],
+          invalidate() {},
+        };
+      }
       const line = (label: string, value: unknown) =>
         typeof value === "string" && value ? `${label}: ${value}` : "";
       let text = "";

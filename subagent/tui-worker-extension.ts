@@ -11,6 +11,7 @@ import {
   setWorkerTurnGeneration,
 } from "../shared/worker-interrupt-context.ts";
 import { admitHarnessWake } from "../shared/idle-admission.ts";
+import { redactCommandLine } from "../shared/redact-command.ts";
 import { TUI_WORKER_MANIFEST_ENV, type TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
 import { reapOwnedWorktrees } from "../shared/worktree-reap.ts";
@@ -38,6 +39,9 @@ import {
 } from "./outcome.ts";
 import { ModelInactivityWatch } from "./model-inactivity.ts";
 import { localJobController, type LocalJobController } from "../shared/background-job.ts";
+import { JobParameters } from "../shared/background-job-schema.ts";
+import { requestParentJob } from "./job-interaction.ts";
+import { agentSHChildLaunchComplete, takeAgentSHChildRunFailure } from "../shared/agentsh-mode.ts";
 import { readExtensionDefaults } from "../shared/extension-defaults.ts";
 import { configureGoalBackend, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
 
@@ -96,6 +100,20 @@ export function createGoalParentNotificationService(
   );
 }
 
+/** Pi Auto coordinators report ready work to the owner. Only the owner lands it. */
+export function createGoalPublicationService(
+  getWorker: () => TuiWorkerServer | undefined,
+  allowed: () => boolean,
+) {
+  return {
+    publicationReady(summary: string): boolean {
+      const worker = getWorker();
+      if (!worker || !allowed()) return false;
+      return worker.publicationReady(summary);
+    },
+  };
+}
+
 /** Explicit -e entry point, loaded inside the one interactive child Pi process. */
 /** A coordinator compacts once its context passes this many tokens. */
 const COORDINATOR_COMPACT_TOKENS = 150_000;
@@ -108,6 +126,12 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   const manifestPath = process.env[TUI_WORKER_MANIFEST_ENV];
   if (!manifestPath) return;
+  // Full-AgentSH workers fail closed rather than start with no guard.
+  if (
+    process.env.PI_TUI_WORKER_LAUNCH_MODE === "agentsh-child" &&
+    !agentSHChildLaunchComplete(process.env)
+  )
+    throw new Error("AgentSH child worker is missing its supervisor identity or capability");
   const launchManifest =
     process.env.PI_DEDICATED_GOAL_CHILD === "1"
       ? new TuiWorkerStore(dirname(manifestPath)).readManifest()
@@ -430,7 +454,9 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         manifest.launchMode === "pi-auto-controller" &&
         ctx.mode === "rpc" &&
         isPiAutoGoalManagedLaunch(manifest);
-      if (vmRpcLaunch && deferRpcStartup) {
+      // An AgentSH child must not take prompts before the sandbox, loaded after this
+      // extension, has attached to its supervisor. Its readiness waits for every handler.
+      if ((vmRpcLaunch || manifest.launchMode === "agentsh-child") && deferRpcStartup) {
         // session_start handlers are awaited in load order. Waiting here would
         // prevent a later sandbox handler from attaching its live transport.
         pendingRpcStartup = true;
@@ -572,6 +598,12 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           )
             return 0;
           return await controller.activeJobs();
+        },
+        deliverJobCompletion: async (update) => {
+          const controller = context && localJobController(context.sessionManager.getSessionId());
+          if (!controller?.deliverCompletion)
+            throw new Error("Child-local job controller unavailable for this session");
+          return await controller.deliverCompletion(update);
         },
         jobs: async (params, requestId) => {
           const controller = (globalThis as any).__paeLocalJobControllerV1;
@@ -823,6 +855,11 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         const notifyParent = createGoalParentNotificationService(() => worker, allowed);
         (globalThis as any).__paeGoalParentNotifyV1 = notifyParent;
       }
+      if (launchManifest?.assignedGoal?.backend === "pi-auto")
+        (globalThis as any).__paeGoalPublicationV1 = createGoalPublicationService(
+          () => worker,
+          allowed,
+        );
       if (nameStore && appliedName) await applyName(appliedName, "pi");
       if (nameStore) {
         nameWatch = setInterval(() => {
@@ -1162,6 +1199,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   });
   pi.on("agent_settled", async (_event, ctx) => {
     modelInactivity.end();
+    // A run that failed without its supervisor reports the cause, not a cancellation.
+    const runFailure = takeAgentSHChildRunFailure();
     if (!worker || failed || worker.sealed) return;
     try {
       const controller = (globalThis as any).__paeLocalJobControllerV1 as
@@ -1179,7 +1218,11 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         sessionFile: ctx.sessionManager.getSessionFile(),
         leafId: ctx.sessionManager.getLeafId(),
         assistant: lastAssistant ?? null,
-        ...(!allowed() ? { error: "Worker command authority unavailable at settlement" } : {}),
+        ...(!allowed()
+          ? { error: "Worker command authority unavailable at settlement" }
+          : runFailure
+            ? { error: runFailure, agentSHRunFailure: true }
+            : {}),
         contextTokens: ctx.getContextUsage()?.tokens,
         contextWindow: ctx.model?.contextWindow,
         timestamp: new Date().toISOString(),
@@ -1234,6 +1277,27 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     // After this settlement finishes, so the report is saved before the conversation shrinks.
     setTimeout(() => void current.compactWhenIdle(), 0);
   }
+  // Full-AgentSH tmux workers run background jobs on Main's lane, through the parent broker.
+  if (process.env.PI_TUI_WORKER_LAUNCH_MODE === "agentsh-child")
+    pi.registerTool({
+      name: "background_job",
+      label: "Parent-owned background job",
+      description:
+        "Start and observe durable jobs through the parent harness. Jobs remain visible to the " +
+        "parent and survive this child's exit. You may inspect/control only jobs belonging to " +
+        "this task. Use this instead of handwritten tmux runners.",
+      parameters: JobParameters,
+      async execute(toolCallId, params, signal) {
+        if (!worker || worker.manifest.execution === "rpc-headless")
+          throw new Error("Parent job broker is unavailable for this worker");
+        return await requestParentJob(
+          (input, interactionSignal) => worker!.requestInteraction(input, interactionSignal),
+          toolCallId,
+          params as Record<string, unknown>,
+          signal,
+        );
+      },
+    } as any);
   // Ordinary local tools: no parent RPC connection is required to retain these.
   pi.registerTool({
     name: "notify_parent",
@@ -1275,8 +1339,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         );
       notificationTimes.push(Date.now());
       const requires_guidance = params.requires_guidance === true;
+      // The parent and Paseo get the finding without secrets a command carried.
+      const message = redactCommandLine(params.message);
       const notification_id = worker.notification({
-        message: params.message,
+        message,
         requires_guidance,
         ...(params.wake_parent === true ? { wake_parent: true } : {}),
       });
@@ -1284,7 +1350,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         recordLegacyQuestion(
           currentGuidanceScope(),
           notification_id,
-          params.message,
+          message,
           context?.sessionManager.getSessionId(),
         );
       // Same receipt as the RPC path. Accepted means recorded, not delivered to or answered by the
@@ -1457,6 +1523,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       delete (globalThis as any).__piIdleContextParentV1;
     parentIdleCapability = undefined;
     delete (globalThis as any).__paeGoalParentNotifyV1;
+    delete (globalThis as any).__paeGoalPublicationV1;
     await worker?.close();
     worker = undefined;
   });

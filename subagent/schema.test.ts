@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
@@ -93,6 +93,29 @@ test("publish uses the supervised adapter and exact Draft identity", async () =>
   } finally {
     delete (globalThis as any).__AGENTSH_PI__;
   }
+});
+
+test("a foreground launch with verification is refused before any worker starts", async () => {
+  const result = await subagentTool().execute(
+    "foreground-verification-refusal",
+    {
+      task: "Edit the file",
+      acceptance: ["The file is edited"],
+      verification: [{ command: "true" }],
+    },
+    undefined,
+    undefined,
+    {
+      sessionManager: {
+        getSessionId: () => "foreground-verification-session",
+        getSessionFile: () => join(root, "foreground-verification.jsonl"),
+      },
+      cwd: process.cwd(),
+    },
+  );
+  assert.equal(result.isError, true);
+  assert.equal(result.details.accepted_delivery, false);
+  assert.deepEqual(await readdir(process.env.PI_TUI_WORKER_STATE_ROOT!).catch(() => []), []);
 });
 
 test("tasks and chain items still require a task and acceptance criteria", () => {

@@ -57,6 +57,8 @@ export type Event<Client, Token> =
       aborted: boolean;
       decision: AutoDecision;
       delegatedEgress: boolean;
+      /** Routed from a Pi Auto VM Goal. The user decides what the classifier does not approve. */
+      goalEgress?: boolean;
       unattended: boolean;
       hasUI: boolean;
       kind: string;
@@ -298,7 +300,7 @@ export function step<Client, Token>(
       const resolution =
         event.decision.action === "approve"
           ? "approve"
-          : event.delegatedEgress || standalone
+          : (event.delegatedEgress && !event.goalEgress) || standalone
             ? "deny"
             : undefined;
       next.approvalFlights.set(event.token, { ...flight, resolution, standalone });

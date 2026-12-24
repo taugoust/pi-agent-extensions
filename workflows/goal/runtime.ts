@@ -113,6 +113,7 @@ export type GoalStopRequest =
       reason: string;
     }
   | { kind: "retry_exhausted"; expectedGoalId: string; reason: string }
+  | { kind: "idle_blocked"; expectedGoalId: string; reason: string }
   | {
       kind: "tools_unavailable";
       expectedGoalId: string;
@@ -319,6 +320,8 @@ export class GoalRuntime {
   readonly prWatchers = new PrWatchers((ref, event) => this.handlePrEvent(ref, event));
   /** Told about PR events worth waking the goal for. Set by the goal_pr tool module. */
   onPrEvent?: (ctx: StatusContext | undefined, pr: GoalPr, event: PrEvent) => void;
+  /** Told when every PR of a blocked goal is merged. Set by the goal_pr tool module. */
+  onBlockedGoalPrsMerged?: (ctx: StatusContext | undefined) => void;
   retryMergedWorktrees?: (
     ctx: StatusContext,
     guard: () => void,
@@ -815,7 +818,13 @@ export class GoalRuntime {
     return false;
   }
 
-  /** Watch the open PRs of the goal while it waits, and nothing otherwise. */
+  /** Watch the PRs of a restored blocked goal. */
+  watchBlockedGoalPrs(ctx: StatusContext) {
+    this.prContext = ctx;
+    this.syncPrWatchers();
+  }
+
+  /** Watch the open PRs of the goal while it waits or is blocked, and nothing otherwise. */
   syncPrWatchers() {
     if (this.hostOwnedPublication) {
       this.prWatchers.stopAll();
@@ -827,7 +836,8 @@ export class GoalRuntime {
       goal: goal ? { id: goal.id, status: goal.status, waiting: goal.waiting } : undefined,
       workflowOwned: this.ownsWorkflow(goal),
     });
-    this.prWatchers.sync(decision.watching && goal ? openPrRefs(goal.prs) : []);
+    const watching = decision.watching || goal?.status === "blocked";
+    this.prWatchers.sync(watching && goal ? openPrRefs(goal.prs) : []);
   }
 
   applyHostPrEvent(ctx: StatusContext, ref: string, event: PrEvent) {
@@ -850,6 +860,12 @@ export class GoalRuntime {
         prs: goal.prs!.map((candidate) => (candidate.ref === ref ? next : candidate)),
       };
       this.persistGoal(this.activeGoal);
+    }
+    // A blocked goal never wakes the model. It can only complete once every PR is merged.
+    if (goal.status === "blocked") {
+      if (this.activeGoal?.prs?.every((candidate) => candidate.state === "merged"))
+        this.onBlockedGoalPrsMerged?.(this.prContext);
+      return;
     }
     if (isWakeEvent(event, pr, next)) this.onPrEvent?.(this.prContext, next ?? pr, event);
   }
@@ -984,6 +1000,8 @@ export class GoalRuntime {
     // Accounting is shell-observed data. Reapply the pure patch after its checkpoint.
     plan = stepGoalLifecycle(undefined, { ...event, now: Date.now() })!;
     const { goal, status, terminalReason } = plan;
+    // A blocked goal still watches its PRs, so their merge can complete it.
+    if (status === "blocked") this.prContext = ctx;
     this.activeGoal = transitionGoal(goal, status);
     if (terminalReason !== undefined) this.setTerminalReason(this.activeGoal.id, terminalReason);
     const stoppedGoal = this.activeGoal;
@@ -1128,6 +1146,27 @@ export class GoalRuntime {
     this.persistGoal(goal);
     this.updateStatus(ctx, goal);
     return decision.cause ? this.pauseGoalForSafety(ctx, decision.cause, false) : false;
+  }
+
+  /** An automatic turn that called no tool while a task is blocked has no work left. Stop
+   * continuing until the user or a wake event resumes the goal. */
+  blockIdleGoal(ctx: StatusContext, tasks: readonly { status: string }[]) {
+    const goal = this.activeGoal;
+    if (goal?.status !== "active" || goal.waiting) return false;
+    if (!tasks.some((task) => task.status === "blocked")) return false;
+    const stoppedGoal = this.stopActiveGoal(ctx, {
+      kind: "idle_blocked",
+      expectedGoalId: goal.id,
+      reason: "a task is blocked and the automatic turn did nothing",
+    });
+    if (!stoppedGoal) return false;
+    notifyTerminal(
+      ctx.ui,
+      "Goal blocked. A task is blocked and the last automatic turn did nothing. " +
+        "Run /goal resume to continue.",
+      "warning",
+    );
+    return true;
   }
 
   enforceAutomaticTurnLimit(ctx: StatusContext, abortTurn: boolean) {

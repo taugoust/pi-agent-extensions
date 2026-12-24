@@ -1,3 +1,7 @@
+import {
+  AGENTSH_PARENT_CREDENTIAL_ENV,
+  agentSHChildLaunchComplete,
+} from "../shared/agentsh-mode.ts";
 import { rootPromptEnvironment } from "../shared/root-prompt-relay.ts";
 import { LaunchFailedBeforeProcess } from "./launch-record.ts";
 import { LaunchCommitProtocol } from "./launch-commit.ts";
@@ -91,6 +95,29 @@ function workerStateEnvironment(): { remove: string[]; forward: Record<string, s
     },
   };
 }
+const AGENTSH_ENV_NAME = /^(PI_)?AGENTSH_[A-Za-z0-9_]*$/;
+// Credentials and the per-worker identity never come from Main's own AgentSH environment.
+const AGENTSH_ENV_NOT_FORWARDED =
+  /TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL|CAPABILITY|^AGENTSH_(SESSION|DETACHED)_/;
+
+/**
+ * Main's AgentSH configuration for a worker. The launch gate drops every AgentSH variable the
+ * tmux server holds, so a worker never runs with a stale or foreign value.
+ */
+export function workerAgentSHConfiguration(
+  env: NodeJS.ProcessEnv,
+  remove: readonly string[],
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(env).filter(
+      (entry): entry is [string, string] =>
+        entry[1] !== undefined &&
+        AGENTSH_ENV_NAME.test(entry[0]) &&
+        !AGENTSH_ENV_NOT_FORWARDED.test(entry[0]) &&
+        !remove.includes(entry[0]),
+    ),
+  );
+}
 const WORKER_STATUS_TIMEOUT_MS = 10_000;
 const WORKER_CONTROL_TOOLS = ["notify_parent", "task_outcome", "request_guidance", "guidance"];
 /** Pi Auto cold boot can exceed the native worker startup budget. */
@@ -108,6 +135,8 @@ export interface LaunchGate {
   ownerPid: number;
   command: string;
   maxPolls?: number;
+  /** Unset every AgentSH variable the pane inherited before the command runs. */
+  dropAgentSHEnvironment?: boolean;
 }
 
 /**
@@ -125,6 +154,10 @@ export function launchGateShell(gate: LaunchGate): string {
     `[ ! -e ${quote(gate.abort)} ] || exit 125; ` +
     `kill -0 ${gate.ownerPid} 2>/dev/null || exit 125; ` +
     `i=$((i+1)); [ "$i" -lt ${maxPolls} ] || exit 125; sleep 0.05; done; ` +
+    (gate.dropAgentSHEnvironment
+      ? `set -f; for w in $(export -p); do n=\${w%%=*}; case $n in *[!A-Za-z0-9_]*) ;; ` +
+        `AGENTSH_*|PI_AGENTSH_*) unset "$n";; esac; done; set +f; `
+      : "") +
     `exec ${gate.command}`
   );
 }
@@ -512,6 +545,8 @@ export type TuiWorkerLaunch = {
   piAutoPriorManifestPath?: string;
   piAutoResumeRepositoryBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
   piAutoOriginBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
+  /** Routes the VM Goal's host egress approvals to the parent session. */
+  piAutoHostEgressApproval?: import("../sandbox/api.ts").AgentSHGoalEgressApproval;
   ownerSessionId: string;
   taskId: string;
   groupId: string;
@@ -534,7 +569,9 @@ export type TuiWorkerLaunch = {
   /** Trusted actual parent runtime disposition, NOT a tool parameter. */
   parentDisposition: "native" | "guard-only" | "full" | "unavailable";
   launcher: string;
-  launchMode: "guard-only" | "none" | "pi-auto-controller";
+  launchMode: "guard-only" | "none" | "pi-auto-controller" | "agentsh-child";
+  /** Fresh child capability env for this launch under full AgentSH. No control token. */
+  agentSHChildEnvironment?: Record<string, string>;
   model?: string;
   /** Captured from the owning runtime, never accepted from model tool arguments. */
   routingEnvironment?: Record<string, string>;
@@ -551,20 +588,42 @@ export type TuiWorkerLaunch = {
   workerExtension?: string;
 };
 
-/** Capture from trusted extension runtime, not from model-supplied tool args. */
+/** The launch mode a plain native worker must carry for its parent disposition. */
+export function plainWorkerLaunchMode(
+  parentDisposition: TuiWorkerLaunch["parentDisposition"],
+): "guard-only" | "none" | "agentsh-child" | undefined {
+  if (parentDisposition === "guard-only") return "guard-only";
+  if (parentDisposition === "native") return "none";
+  if (parentDisposition === "full") return "agentsh-child";
+  return undefined;
+}
+
+/**
+ * Capture from trusted extension runtime, not from model-supplied tool args. Full AgentSH
+ * accepts only a launch that carries a freshly minted child capability. Guard-only and none
+ * keep their existing contract.
+ */
 export function tuiWorkerLaunchContract(
   parentDisposition: TuiWorkerLaunch["parentDisposition"],
   env: NodeJS.ProcessEnv = process.env,
-): { launcher: string; launchMode: "guard-only" | "none" } {
+  agentSHChild = false,
+): { launcher: string; launchMode: "guard-only" | "none" | "agentsh-child" } {
   const launcher = env.PI_TUI_WORKER_LAUNCHER;
+  if (!launcher || !isAbsolute(launcher))
+    throw new Error("Missing or mismatched trusted TUI worker launcher. Native fallback disabled");
+  if (parentDisposition === "full") {
+    if (!agentSHChild)
+      throw new Error(
+        "Full AgentSH workers need a fresh child capability. Native fallback disabled",
+      );
+    return { launcher, launchMode: "agentsh-child" };
+  }
   const launchMode = env.PI_TUI_WORKER_LAUNCH_MODE;
   if (
-    !launcher ||
-    !isAbsolute(launcher) ||
+    agentSHChild ||
     (launchMode !== "guard-only" && launchMode !== "none") ||
-    parentDisposition === "full" ||
     parentDisposition === "unavailable" ||
-    launchMode !== (parentDisposition === "guard-only" ? "guard-only" : "none")
+    launchMode !== plainWorkerLaunchMode(parentDisposition)
   ) {
     throw new Error("Missing or mismatched trusted TUI worker launcher. Native fallback disabled");
   }
@@ -591,6 +650,21 @@ export function piAutoControllerLaunchContract(
   if (!launcher || !isAbsolute(launcher))
     throw new Error("Missing trusted Pi Auto controller launcher. Native fallback disabled");
   return { launcher, launchMode: "pi-auto-controller" };
+}
+
+/** The worker's last log line, so a startup failure says why. Bounded and control-free. */
+async function lastLogLine(path: string): Promise<string | undefined> {
+  try {
+    const text = (await readFile(path, "utf8")).slice(-4096);
+    const line = text
+      .split("\n")
+      .map((value) => value.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim())
+      .filter(Boolean)
+      .at(-1);
+    return line?.slice(0, 300);
+  } catch {
+    return undefined;
+  }
 }
 
 export class TuiWorkerTmux {
@@ -855,8 +929,9 @@ export class TuiWorkerTmux {
           ? input.parentDisposition !== "full" ||
             input.assignedGoal?.backend !== "pi-auto" ||
             input.launcher !== process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER
-          : input.parentDisposition === "full" ||
-            input.launchMode !== (input.parentDisposition === "guard-only" ? "guard-only" : "none"))
+          : input.launchMode !== plainWorkerLaunchMode(input.parentDisposition) ||
+            (input.launchMode === "agentsh-child" &&
+              !agentSHChildLaunchComplete(input.agentSHChildEnvironment ?? {})))
       )
         throw new Error(
           "Worker launcher mode does not match parent authority. Native fallback disabled",
@@ -924,6 +999,7 @@ export class TuiWorkerTmux {
       let piAutoRepositoryBindings: LaunchCommit["piAutoRepositoryBindings"];
       let argv: string[];
       let systemPromptFile: string | undefined;
+      let hostEgressApprovalCredential: string | undefined;
       if (input.systemPrompt) {
         systemPromptFile = store.path("system-prompt.txt");
         await writeFile(systemPromptFile, input.systemPrompt, { flag: "wx", mode: 0o600 });
@@ -981,6 +1057,18 @@ export class TuiWorkerTmux {
         piAutoRepositoryBindings = resumeBindings ?? currentBindings;
         launchCwd = piAutoRepositoryBindings[0]!.repository;
         piAutoManifestPath = store.path("pi-auto-goal-manifest.json");
+        const route = input.piAutoHostEgressApproval;
+        if (route) {
+          if (route.goalId !== input.assignedGoal!.entryId)
+            throw new Error("Goal egress approval route belongs to another Goal");
+          // The token stays out of argv. pi-auto hands only this file's path to AgentSH.
+          hostEgressApprovalCredential = store.path("host-egress-approval.token");
+          await writeFile(hostEgressApprovalCredential, `${route.token}\n`, {
+            flag: "wx",
+            mode: 0o600,
+          });
+          await chmod(hostEgressApprovalCredential, 0o600);
+        }
         argv = [
           ...(input.launchMode === "pi-auto-controller" ? [launcher] : []),
           piAutoWorker,
@@ -1029,6 +1117,7 @@ export class TuiWorkerTmux {
         "PI_SESSION_ROUTING_OWNER_SESSION",
         "PI_DEDICATED_GOAL_BINDING",
       ];
+      if (input.launchMode === "agentsh-child") remove.push(...AGENTSH_PARENT_CREDENTIAL_ENV);
       const routing = input.routingEnvironment ?? {};
       if (
         Object.keys(routing).some(
@@ -1050,8 +1139,17 @@ export class TuiWorkerTmux {
         // Lets this worker's prompts reach the main session instead of its unwatched pane.
         ...rootPromptEnvironment(),
         ...routing,
+        // Fresh child capability and supervisor identity only. Its completeness was checked above.
+        ...(input.launchMode === "agentsh-child" ? input.agentSHChildEnvironment : {}),
         ...(piAutoStateDirectory ? { PI_AUTO_STATE_DIR: piAutoStateDirectory } : {}),
         ...(piAuto ? piAutoGoalHostConfigurationEnvironment(cwd) : {}),
+        ...(hostEgressApprovalCredential
+          ? {
+              AGENTSH_HOST_EGRESS_APPROVAL_CREDENTIAL_FILE: hostEgressApprovalCredential,
+              AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID: input.piAutoHostEgressApproval!.sessionId,
+              AGENTSH_HOST_EGRESS_APPROVAL_SUPERVISOR: input.piAutoHostEgressApproval!.supervisor,
+            }
+          : {}),
         [TUI_WORKER_MANIFEST_ENV]: manifestPath,
         PI_TUI_WORKER_LAUNCH_MODE: input.launchMode,
         PI_TUI_WORKER_LAUNCHER: launcher,
@@ -1074,11 +1172,18 @@ export class TuiWorkerTmux {
           TUI_WORKER_DISCOVERY_ENV.childId,
           "PI_AUTO_STATE_DIR",
           "AGENTSH_CONFIG",
+          // Only this launch's own route, never one inherited from the parent.
+          "AGENTSH_HOST_EGRESS_APPROVAL_TOKEN",
+          "AGENTSH_HOST_EGRESS_APPROVAL_CREDENTIAL_FILE",
+          "AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID",
+          "AGENTSH_HOST_EGRESS_APPROVAL_SUPERVISOR",
         );
+      // AgentSH settings come from Main, never from the tmux server's environment.
+      const launchEnv = { ...workerAgentSHConfiguration(process.env, remove), ...identityEnv };
       const command = [
         "env",
         ...remove.flatMap((name) => ["-u", name]),
-        ...Object.entries(identityEnv).map(([k, v]) => `${k}=${v}`),
+        ...Object.entries(launchEnv).map(([k, v]) => `${k}=${v}`),
         ...argv,
       ]
         .map(quote)
@@ -1097,6 +1202,7 @@ export class TuiWorkerTmux {
         abort,
         ownerPid: process.pid,
         command,
+        dropAgentSHEnvironment: true,
       });
       protocol.authorize("intentSaved");
       atomicPrivateJson(intentPath, {
@@ -1653,7 +1759,8 @@ export class TuiWorkerTmux {
         launchMode:
           manifest.launchMode === "guard-only" ||
           manifest.launchMode === "none" ||
-          manifest.launchMode === "pi-auto-controller"
+          manifest.launchMode === "pi-auto-controller" ||
+          manifest.launchMode === "agentsh-child"
             ? manifest.launchMode
             : "unknown",
       },
@@ -1663,7 +1770,10 @@ export class TuiWorkerTmux {
       ? `signal ${exit.exitSignal}`
       : `status ${exit.exitStatus ?? "unknown"}`;
     if (startupError) throw new Error(`Worker failed before control became ready. ${startupError}`);
-    throw new Error(`Worker exited before control became ready with ${detail}.`);
+    const lastLog = await lastLogLine(join(dirname(failurePath), "worker.log"));
+    throw new Error(
+      `Worker exited before control became ready with ${detail}.${lastLog ? ` ${lastLog}` : ""}`,
+    );
   }
   /** Records which startup condition was never met, then fails the launch. */
   private async failStartupTimeout(

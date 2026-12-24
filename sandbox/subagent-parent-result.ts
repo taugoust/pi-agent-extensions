@@ -2,6 +2,7 @@ import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import {
   extractRetainedSubagentReports,
   formatRemoteSubagentArtifactHints,
+  noVisibleResultCause,
   sanitizedFailureStderr,
   type RetainedSubagentReport,
 } from "../subagent/result-artifact.js";
@@ -324,8 +325,10 @@ function resultLine(result: any) {
           result?.stopReason ||
           "",
   ).trim();
-  const stderr = failed ? sanitizedFailureStderr(result?.stderr ?? result?.stderrTail) : "";
-  const text = [primary, stderr]
+  const rawStderr = result?.stderr ?? result?.stderrTail;
+  const cause = failed ? noVisibleResultCause(primary, rawStderr) : undefined;
+  const stderr = failed && !cause ? sanitizedFailureStderr(rawStderr) : "";
+  const text = [cause ?? primary, stderr]
     .filter(Boolean)
     .filter((line, index, lines) => lines.indexOf(line) === index)
     .join("\n")

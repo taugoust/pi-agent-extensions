@@ -2,6 +2,8 @@ import { step, type State, type Event } from "./arbitration-machine.ts";
 
 /** One deadline for the entire questionnaire, including every UI/forwarding route. */
 export const QUESTIONNAIRE_TIMEOUT_MS = 5 * 60 * 1000;
+/** A terminal Main under AgentSH waits as long as an AgentSH approval does. */
+export const SUPERVISED_QUESTIONNAIRE_TIMEOUT_MS = 60 * 60 * 1000;
 export const QUESTIONNAIRE_TIMEOUT_REASON = Symbol("questionnaire-timeout");
 
 export async function withQuestionnaireTimeout<T>(
@@ -9,6 +11,7 @@ export async function withQuestionnaireTimeout<T>(
   run: (signal: AbortSignal, humanCancellation: (value: T) => void) => Promise<T>,
   timedOut: () => T,
   aborted: () => T,
+  timeoutMs = QUESTIONNAIRE_TIMEOUT_MS,
 ): Promise<T> {
   const controller = new AbortController();
   let state: State = { kind: "deadline", phase: "created" };
@@ -27,7 +30,7 @@ export async function withQuestionnaireTimeout<T>(
       switch (effect.type) {
         case "arm-deadline":
           signal?.addEventListener("abort", abort, { once: true });
-          timer = setTimeout(() => dispatch({ type: "timeout" }), QUESTIONNAIRE_TIMEOUT_MS);
+          timer = setTimeout(() => dispatch({ type: "timeout" }), timeoutMs);
           break;
         case "run":
           // Observe synchronous throws as well as asynchronous transport failures.

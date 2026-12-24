@@ -70,7 +70,10 @@ function entry(item) {
     status: item.pistatus,
     ...(item.piprs ? { prs: JSON.parse(item.piprs) } : {}),
     ...(item.pistory ? { story: JSON.parse(item.pistory) } : {}),
-    ...(item.piauthorized ? { waiting: "Waiting for dependencies or schedule" } : {}),
+    // An authorized Goal that is ready only waits for the next launch tick, so it isn't waiting.
+    ...(item.piauthorized && !ready(item)
+      ? { waiting: "Waiting for dependencies or schedule" }
+      : {}),
   };
 }
 function serialize(value, previous, registryRevision, index) {
@@ -361,7 +364,9 @@ function run() {
           throw new Error("Another live Pi owns this Goal launch");
         if (next && ["goals.start", "goals.resume"].includes(next.action)) {
           if (item.pirunid && (!previous || JSON.stringify(previous) !== JSON.stringify(next)))
-            throw new Error("Goal run is already claimed");
+            throw new Error(
+              "This Goal is still claimed by an earlier run. Clear it to start over.",
+            );
           if (!ready(item)) throw new Error("Goal is not ready");
           item.pirunid = next.requestId;
         }
@@ -400,7 +405,8 @@ function run() {
     }
     case "authorize": {
       const item = owned(visible, input.request.expectedGoalId);
-      if (item.pirunid) throw new Error("Goal run is already claimed");
+      if (item.pirunid)
+        throw new Error("This Goal is still claimed by an earlier run. Clear it to start over.");
       if (entry(item).revision !== input.request.expectedEntryRevision)
         throw new Error("Goal changed");
       item.piauthorized = JSON.stringify({

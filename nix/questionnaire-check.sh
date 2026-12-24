@@ -15,6 +15,7 @@ mkdir -p "$srcdir/shared"
 cp "$src"/shared/foreground-tasks.ts "$srcdir/shared/foreground-tasks.ts"
 cp "$src"/shared/tool-presentation.ts "$srcdir/shared/tool-presentation.ts"
 cp "$src"/shared/goal-question-recorder.ts "$srcdir/shared/goal-question-recorder.ts"
+cp "$src"/shared/agentsh-mode.ts "$srcdir/shared/agentsh-mode.ts"
 
 expected_files=".pi/agent/defaults/issue.json .pi/agent/defaults/questionnaire.json \
 .pi/agent/defaults/quiet-state.json .pi/agent/extensions/issue .pi/agent/extensions/questionnaire \

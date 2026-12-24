@@ -198,6 +198,8 @@ export type DelegatedGoalRequest = {
   objective?: string;
   repos?: string[];
   pr?: string;
+  /** Owner-only: seal a Pi Auto coordinator for landing. Never set from Main's controls. */
+  landing?: true;
   remove?: boolean;
   brief?: string;
   text?: string;
@@ -504,7 +506,7 @@ export class DelegatedGoalRegistry {
       entry.piAuto = copy(
         cached?.child === JSON.stringify(entry.child)
           ? cached.view
-          : { draftId: null, checkedAt: null, vm: [], summary: "VM resource state is unknown." },
+          : { draftId: null, checkedAt: null, vm: [], summary: "VM state unknown." },
       );
     }
     return snapshot;
@@ -596,6 +598,7 @@ export class DelegatedGoalRegistry {
         type: "launch",
         action: request.action as "goals.start" | "goals.resume",
         entry,
+        landing: request.landing === true,
       });
     });
     this.lane = result.catch(() => {});
@@ -1226,9 +1229,9 @@ export class DelegatedGoalRegistry {
       case "goals.start":
         return this.start(entry, effect, r.repos);
       case "goals.resume":
-        return this.resume(entry, effect, r.repos);
+        return this.resume(entry, effect, r.repos, r.landing === true);
       case "goals.pause":
-        return this.pause(entry, effect);
+        return this.pause(entry, effect, r.landing === true);
       case "goals.answer":
         return this.answer(entry, r);
       case "goals.complete":
@@ -1339,8 +1342,9 @@ export class DelegatedGoalRegistry {
     entry: DelegatedGoalEntry,
     effect: EffectFence,
     repos?: string[],
+    landing = false,
   ): Promise<void> {
-    this.decide({ type: "launch", action: "goals.resume", entry });
+    this.decide({ type: "launch", action: "goals.resume", entry, landing });
     if (repos !== undefined && JSON.stringify(repos) !== JSON.stringify(entry.repos ?? []))
       throw new Error("Repository scope is pinned to the retained child attempt");
     if (entry.child?.backend === "pi-auto" && !this.executor.prepareResume)
@@ -1360,7 +1364,11 @@ export class DelegatedGoalRegistry {
     Object.assign(entry, result.entry);
   }
 
-  private async pause(entry: DelegatedGoalEntry, effect: EffectFence): Promise<void> {
+  private async pause(
+    entry: DelegatedGoalEntry,
+    effect: EffectFence,
+    landing = false,
+  ): Promise<void> {
     this.decide({ type: "pause", entry });
     await effect(async () => {
       const result = await this.executor.pause(copy(entry));
@@ -1371,6 +1379,7 @@ export class DelegatedGoalRegistry {
         type: "paused",
         entry,
         observedStatus: observed?.status,
+        landing,
       });
       if (!reduced.ok) throw new Error(reduced.reason);
       Object.assign(entry, reduced.entry);
@@ -1531,7 +1540,11 @@ export class DelegatedGoalRegistry {
   }
 
   private async registerHostPr(entry: DelegatedGoalEntry, r: DelegatedGoalRequest): Promise<void> {
-    if (!["paused", "budget_limited"].includes(entry.status) || entry.child?.backend !== "pi-auto")
+    // A sealed landing keeps the Goal active. Only its owner may register PRs then, and the
+    // executor's stop check below still proves the coordinator stopped.
+    const sealed = entry.status === "active" && r.landing === true;
+    const stopped = ["paused", "budget_limited"].includes(entry.status);
+    if ((!stopped && !sealed) || entry.child?.backend !== "pi-auto")
       throw new Error("Host PR controls require a stopped Pi Auto Goal");
     if (!this.executor.verifyStopped) throw new Error("Pi cannot check whether this Goal stopped");
     if (typeof r.pr !== "string" || !r.pr.trim() || r.pr.length > 512)

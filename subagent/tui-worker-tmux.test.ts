@@ -257,6 +257,33 @@ test(
   },
 );
 
+test("early worker exit names the worker's last log line", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-startup-log-"));
+  const backend = new TuiWorkerTmux();
+  const placement = { socketPath: "/fixture/tmux", paneId: "%42" };
+  (backend as any).inspect = async () => ({ dead: true, placement, panePid: 42 });
+  (backend as any).run = async () => "1|";
+  try {
+    await writeFile(
+      join(root, "worker.log"),
+      "pi-auto: Starting MicroVM Draft\npi-auto: Git Draft input preparation failed\n",
+    );
+    const manifest = {
+      sessionFile: join(root, "session.jsonl"),
+      workerEpoch: "epoch",
+      execution: "tmux",
+      presentation: "background",
+      launchMode: "pi-auto-controller",
+    } as TuiWorkerManifest;
+    await assert.rejects(
+      backend.waitReady(manifest, 100),
+      /status 1\. pi-auto: Git Draft input preparation failed$/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("early worker exit retains bounded safe startup diagnostics", async () => {
   const root = await mkdtemp(join(tmpdir(), "worker-startup-exit-"));
   const backend = new TuiWorkerTmux();
@@ -822,6 +849,145 @@ test("worker launch commands override stale roots and retain nested inheritance"
   }
 });
 
+test("worker AgentSH environment comes from Main, never from the tmux server", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-worker-agentsh-env-"));
+  const originalEnv = { ...process.env };
+  const quoteShell = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+  const agentSH = (env: NodeJS.ProcessEnv) =>
+    Object.fromEntries(Object.entries(env).filter(([name]) => /^(PI_)?AGENTSH_/.test(name)));
+  const launch = async (
+    callerEnv: NodeJS.ProcessEnv,
+    tmuxEnv: NodeJS.ProcessEnv,
+    childId: string,
+    full: boolean,
+  ): Promise<NodeJS.ProcessEnv> => {
+    for (const key of Object.keys(process.env)) delete process.env[key];
+    Object.assign(process.env, callerEnv);
+    const backend = new TuiWorkerTmux();
+    const commands: string[] = [];
+    const launcher = await realpath(process.execPath);
+    (backend as any).epoch = async () => "1:2";
+    (backend as any).locate = async (_socket: string, pane: string, nonce: string) => ({
+      socketPath: "/tmp/fake",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: pane,
+      ownershipNonce: nonce,
+    });
+    (backend as any).run = async (_socket: string, args: string[]) => {
+      if (args[0] === "new-window") {
+        commands.push(args[args.indexOf(";") - 1]);
+        return `%42 ${process.pid}`;
+      }
+      if (args[0] === "display-message") return String(process.pid);
+      return "";
+    };
+    const directory = join(root, childId);
+    await backend.launch({
+      directory,
+      ownerSessionId: "parent-session",
+      taskId: "task",
+      groupId: `subagent-job-${"1".repeat(24)}`,
+      childId,
+      attempt: 1,
+      cwd: root,
+      caller: {
+        socketPath: "/tmp/fake",
+        serverEpoch: "1:2",
+        sessionId: "$1",
+        windowId: "@1",
+        paneId: "%1",
+        ownershipNonce: "caller",
+      },
+      foreground: false,
+      parentDisposition: full ? "full" : "native",
+      launcher: process.execPath,
+      launchMode: full ? "agentsh-child" : "none",
+      ...(full
+        ? {
+            agentSHChildEnvironment: {
+              AGENTSH_SESSION_SUPERVISOR: "unix:///run/agentsh/main.sock",
+              AGENTSH_SESSION_ID: "main-session",
+              AGENTSH_SESSION_SUPERVISOR_GENERATION: "3",
+              AGENTSH_SESSION_SUPERVISOR_INCARNATION: "main-incarnation",
+              AGENTSH_CHILD_CAPABILITY: "c".repeat(43),
+            },
+          }
+        : {}),
+    });
+    // Run the whole gate shell, with the launcher swapped for an environment probe.
+    await writeFile(join(directory, "launch-ready"), "ready\n");
+    const shell = commands[0];
+    assert.ok(shell, "launch command must reach the tmux transport");
+    const launcherAt = shell.lastIndexOf(`${quoteShell(launcher)} '--session'`);
+    assert.ok(launcherAt > 0, "launch command retains its env prefix");
+    const probe =
+      shell.slice(0, launcherAt) +
+      `${quoteShell(process.execPath)} '-e' ` +
+      quoteShell("process.stdout.write(JSON.stringify(process.env))");
+    const result = spawnSync("/bin/sh", ["-c", probe], { env: tmuxEnv, encoding: "utf8" });
+    assert.equal(result.status, 0, JSON.stringify({ stderr: result.stderr, error: result.error }));
+    return JSON.parse(result.stdout) as NodeJS.ProcessEnv;
+  };
+  // A tmux server started by an older supervised Main.
+  const tmuxServer = {
+    PATH: originalEnv.PATH,
+    AGENTSH_SESSION_SUPERVISOR: "unix:///run/agentsh/old.sock",
+    AGENTSH_SESSION_ID: "old-session",
+    AGENTSH_SESSION_SUPERVISOR_GENERATION: "1",
+    AGENTSH_SESSION_SUPERVISOR_INCARNATION: "old-incarnation",
+    AGENTSH_SESSION_EVENT_URL: "http://old",
+    AGENTSH_CONFIG: "/old/agentsh.yaml",
+    PI_AGENTSH_POLICY: "old-policy",
+    PI_AGENTSH_WORKSPACE_MODE: "shadow",
+    PI_AGENTSH_UNATTENDED: "1",
+    PI_AGENTSH_TARGET_KIND: "ssh",
+  };
+  try {
+    // A pi-unsafe Main has no AgentSH environment, so its worker has none either.
+    const unsafe = await launch(
+      { HOME: "/home/user", PI_CODING_AGENT_DIR: "/agent" },
+      tmuxServer,
+      "subagent-child-333333333333333333333333",
+      false,
+    );
+    assert.deepEqual(agentSH(unsafe), {});
+
+    const main = {
+      HOME: "/home/user",
+      PI_CODING_AGENT_DIR: "/agent",
+      PI_SUPERVISED: "1",
+      AGENTSH_CONFIG: "/main/agentsh.yaml",
+      PI_AGENTSH_POLICY: "pi-supervised",
+      PI_AGENTSH_WORKSPACE_MODE: "direct",
+      PI_AGENTSH_TARGET_KIND: "local",
+      AGENTSH_DETACHED_CONTROL_TOKEN: "main-secret",
+    };
+    const supervised = await launch(
+      main,
+      tmuxServer,
+      "subagent-child-444444444444444444444444",
+      true,
+    );
+    assert.deepEqual(agentSH(supervised), {
+      AGENTSH_CONFIG: main.AGENTSH_CONFIG,
+      PI_AGENTSH_POLICY: main.PI_AGENTSH_POLICY,
+      PI_AGENTSH_WORKSPACE_MODE: main.PI_AGENTSH_WORKSPACE_MODE,
+      PI_AGENTSH_TARGET_KIND: main.PI_AGENTSH_TARGET_KIND,
+      AGENTSH_SESSION_SUPERVISOR: "unix:///run/agentsh/main.sock",
+      AGENTSH_SESSION_ID: "main-session",
+      AGENTSH_SESSION_SUPERVISOR_GENERATION: "3",
+      AGENTSH_SESSION_SUPERVISOR_INCARNATION: "main-incarnation",
+      AGENTSH_CHILD_CAPABILITY: "c".repeat(43),
+    });
+  } finally {
+    for (const key of Object.keys(process.env)) delete process.env[key];
+    Object.assign(process.env, originalEnv);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("launcher authority contract fails closed on missing/mismatched/full mode", () => {
   assert.throws(() => tuiWorkerLaunchContract("native", {}));
   const env = {
@@ -834,6 +1000,19 @@ test("launcher authority contract fails closed on missing/mismatched/full mode",
     tuiWorkerLaunchContract("full", { ...env, PI_TUI_WORKER_LAUNCH_MODE: "guard-only" }),
   );
   assert.throws(() => tuiWorkerLaunchContract("unavailable", env));
+});
+
+test("full AgentSH launches use the agentsh-child mode only with a fresh child", () => {
+  const env = { PI_TUI_WORKER_LAUNCHER: "/nix/store/example/bin/pi" };
+  assert.deepEqual(tuiWorkerLaunchContract("full", env, true), {
+    launcher: "/nix/store/example/bin/pi",
+    launchMode: "agentsh-child",
+  });
+  assert.throws(() => tuiWorkerLaunchContract("full", env, false), /fresh child capability/);
+  assert.throws(() =>
+    tuiWorkerLaunchContract("native", { ...env, PI_TUI_WORKER_LAUNCH_MODE: "none" }, true),
+  );
+  assert.throws(() => tuiWorkerLaunchContract("unavailable", env, true));
 });
 
 test("local authenticated full pi-auto controller admission stays backend-specific", () => {

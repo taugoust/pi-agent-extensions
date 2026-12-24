@@ -1,4 +1,5 @@
 import { posix as posixPath } from "node:path";
+import { redactCommandLine } from "../shared/redact-command.ts";
 
 type JsonObject = Record<string, unknown>;
 
@@ -168,6 +169,33 @@ export function approvalTitle(a: ApprovalRequest) {
   return `${kind}: ${target}`;
 }
 
+/** One short line naming what was asked, as the prompt shows it. */
+export function approvalSummary(a: ApprovalRequest) {
+  const { title, details } = approvalPresentation(a);
+  // A generic approval says what it does in AgentSH's message, after the target.
+  const generic = title === "Allow this operation?" && a.target ? details[1] : undefined;
+  const line = generic
+    ? generic.replace(/\?$/, "")
+    : [title.replace(/\?$/, ""), details[0]].filter(Boolean).join(": ");
+  return line.length > 160 ? `${line.slice(0, 159)}…` : line;
+}
+
+/** One line for a pending approval that closed without this Pi answering it. */
+export function approvalClosedNotice(a: ApprovalRequest, now = Date.now()) {
+  const expires = a.expires_at ? Date.parse(a.expires_at) : NaN;
+  return expires <= now
+    ? `No answer in time, denied: ${approvalSummary(a)}`
+    : `Answered or closed elsewhere: ${approvalSummary(a)}`;
+}
+
+// Auto-approved file reads and file effects stay in the decision log with no chat line. Commands,
+// network and publication still get one line each.
+export function autoApprovalNotice(a: ApprovalRequest): string | undefined {
+  const kind = (a.kind || "").trim().toLowerCase();
+  if (kind === "file") return undefined;
+  return `Auto-approved: ${approvalSummary(a)}`;
+}
+
 export function approvalActor(a: ApprovalRequest): ApprovalRequest["actor"] {
   if (a.actor && typeof a.actor === "object") return a.actor;
   const nested = a.fields?.actor;
@@ -246,10 +274,22 @@ function fileApprovalSubject(rule: string) {
   return "this file";
 }
 
+/** A change to a repository's own git config, which git makes by renaming config.lock. */
+function gitConfigChange(a: ApprovalRequest) {
+  if ((a.kind || "").trim().toLowerCase() !== "file") return false;
+  const path = a.target || stringField(a.fields?.path) || "";
+  const writes = ["write", "create", "rename", "delete"];
+  return (
+    /\/\.git\/config(?:\.lock)?$/.test(path) && writes.includes(approvalOperation(a).toLowerCase())
+  );
+}
+
 function displayExecutable(command: string) {
   const clean = command.trim();
   if (/^\/nix\/store\/[^/]+\/bin\/[^/]+$/.test(clean)) return posixPath.basename(clean);
-  return clean;
+  // A package scope such as /nix/store/<hash>-git-2.56.1 reads as "git".
+  const pkg = /^\/nix\/store\/[0-9a-z]{32}-([^/]+?)(-\d[^/]*)?$/.exec(clean);
+  return pkg ? pkg[1]! : clean;
 }
 
 function commandInvocation(a: ApprovalRequest) {
@@ -359,7 +399,9 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
   switch (kind) {
     case "file": {
       target = target || stringField(fields.path)?.trim() || "unknown path";
-      title = `${fileAction(approvalOperation(a))} ${fileApprovalSubject(a.rule || "")}?`;
+      title = gitConfigChange(a)
+        ? "Change this repository's git config?"
+        : `${fileAction(approvalOperation(a))} ${fileApprovalSubject(a.rule || "")}?`;
       // A symlink: AgentSH names the file it resolves to, which is what is actually opened.
       const linkTarget = displayText(stringField(fields.target_path) || "");
       details.push(linkTarget && linkTarget !== target ? `${target} -> ${linkTarget}` : target);
@@ -453,7 +495,8 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
       break;
   }
 
-  let message = isLocalApproval(a) ? undefined : meaningfulApprovalMessage(a, target);
+  let message =
+    isLocalApproval(a) || gitConfigChange(a) ? undefined : meaningfulApprovalMessage(a, target);
   // AgentSH appends the lease note to the message; the lease line above already says it.
   const leaseNote = stringField(fields.lease_note)?.trim();
   if (message && leaseNote) message = message.replace(leaseNote, "").trim() || undefined;
@@ -467,7 +510,8 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
       : requester,
   );
   if (actor) details.push(`Requested by ${actor}`);
-  return { title, details };
+  // Prompts, notices and Paseo never show a secret the request carries, such as a token.
+  return { title: redactCommandLine(title), details: details.map(redactCommandLine) };
 }
 
 function scopeFromObject(value: unknown): ApprovalResolution | undefined {
@@ -551,8 +595,9 @@ function sessionScopeLabel(
       return `${verb} this file for session`;
     case "file-dir":
       return `${verb} ${scopePathLabel(path, false)} for session (one level)`;
+    // AgentSH applies a tree grant to every operation of the rule that asked.
     case "file-tree":
-      return `${verb} ${scopePathLabel(path, true)} for session`;
+      return `${verb} all file access under ${scopePathLabel(path, true)} for session`;
     case "directory":
       return `${verb} ${scopePathLabel(path, option.scope_prefix === true)} for session${
         option.scope_prefix ? "" : " (one level)"
@@ -563,7 +608,9 @@ function sessionScopeLabel(
     case "network":
       return `${verb} this destination for session`;
     default:
-      return `${verb} for session${option.scope_label ? `: ${option.scope_label}` : ""}`;
+      return `${verb} for session${
+        option.scope_label ? `: ${redactCommandLine(option.scope_label)}` : ""
+      }`;
   }
 }
 
@@ -594,7 +641,11 @@ export function approvalChoices(approval: ApprovalRequest): ApprovalChoice[] {
   if (isLocalApproval(approval)) return [denyOnce, approveOnce];
   const options = sessionScopeOptions(approval);
   const commandRun = options.find(commandRunScope);
-  const sessionOptions = options.filter((option) => option.scope === "session");
+  // A git config change offers this file only, not every file under the repository.
+  const sessionOptions = options.filter(
+    (option) =>
+      option.scope === "session" && (!gitConfigChange(approval) || option.scope_kind === "file"),
+  );
   const networkDestination = sessionOptions.find((option) => option.scope_kind === "network");
   if (approval.kind?.trim().toLowerCase() === "network" && networkDestination) {
     const destination = networkDestination;

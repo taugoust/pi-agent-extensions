@@ -93,6 +93,11 @@ export type TuiWorkerAdapter = {
     params: import("../shared/tui-worker-protocol.ts").TuiWorkerJobParams,
     requestId: string,
   ): Promise<unknown>;
+  deliverJobCompletion?(update: {
+    jobId: string;
+    state: string;
+    message: string;
+  }): Promise<unknown>;
   activeJobs?(): Promise<number>;
   jobProgress?(): Promise<JobProgress[]>;
   cancelOwnedJobs?(): Promise<number>;
@@ -601,6 +606,12 @@ export class TuiWorkerServer {
     this.evidence({ type: "notification-recorded", dedupe });
     this.event("notification", { artifact });
     return `${this.manifest.groupId}:${this.manifest.childId}:${this.state.sequence}`;
+  }
+  /** A Pi Auto coordinator says its work is ready. The owner lands it. No Main message. */
+  publicationReady(summary: string): boolean {
+    if (this.sealed) return false;
+    this.event("publication_ready", { summary });
+    return true;
   }
   hasNotificationState(state: { key: string; revision: string }): boolean {
     return this.evidence({ type: "notification-known", identity: state }).effects.some(
@@ -1522,6 +1533,15 @@ export class TuiWorkerServer {
       });
     let data: unknown;
     switch (r.operation) {
+      case "job_completion":
+        if (!this.adapter.deliverJobCompletion)
+          return fail("unavailable", "Job completion delivery is unavailable");
+        data = await this.adapter.deliverJobCompletion({
+          jobId: r.jobId,
+          state: r.state,
+          message: r.message,
+        });
+        break;
       case "jobs":
         data = await this.adapter.jobs!(r.params, r.requestId);
         await this.observeJobResult(r.params.action, (data as any)?.details);
@@ -1872,7 +1892,11 @@ export class TuiWorkerServer {
       id,
       now: new Date().toISOString(),
       input,
-      available: !this.sealed && this.manifest.execution === "rpc-headless",
+      // Full-AgentSH tmux workers may ask only for background jobs, which Main runs.
+      available:
+        !this.sealed &&
+        (this.manifest.execution === "rpc-headless" ||
+          (input.kind === "background_job" && this.manifest.launchMode === "agentsh-child")),
     });
     if (!decision.ok) throw new Error(decision.error);
     const promise = new Promise<import("../shared/foreground-tasks.ts").TaskInteractionAnswer>(

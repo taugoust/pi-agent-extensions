@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import * as execResultModule from "./exec-result.js";
 import {
+  agentSHFailureHints,
+  execFailureText,
+  execPolicyDenial,
   normalizeExecResult,
   recognizedSemanticExecFailure,
   type ExecError,
@@ -10,7 +13,10 @@ import {
 } from "./exec-result.js";
 
 assert.deepEqual(Object.keys(execResultModule).sort(), [
+  "agentSHFailureHints",
   "execFailureText",
+  "execPolicyDenial",
+  "networkHelperDown",
   "normalizeExecResult",
   "recognizedSemanticExecFailure",
 ]);
@@ -250,6 +256,180 @@ const semanticCases: Array<{ name: string; result: Record<string, unknown>; expe
 
 for (const testCase of semanticCases) {
   assert.equal(recognizedSemanticExecFailure(testCase.result), testCase.expected, testCase.name);
+}
+
+// A missing network helper tells the agent what the user has to do.
+{
+  const text = execFailureText(
+    {
+      commandStarted: false,
+      failureKind: "pre_exec_enforcement",
+      message: "strict network enforcement is not ready; command was not executed: stat helper",
+    } as any,
+    127,
+  );
+  assert.ok(text.includes("pi-nethelper up"));
+  assert.ok(!text.includes("stat helper"));
+}
+
+// A unix socket connect denied by the default rule names the rule and the redacted socket path.
+{
+  const line = execPolicyDenial({
+    exitCode: 2,
+    stdout: "",
+    stderr: "Error connecting to agent: Permission denied",
+    exec_response: {
+      guidance: {
+        status: "blocked",
+        blocked: true,
+        policy_rule: "default-deny-unix",
+        blocked_operation: "connect",
+        blocked_target: "/run/user/1000/token=top-secret/ssh",
+      },
+    },
+  } as any);
+  assert.ok(line?.includes("default-deny-unix"));
+  assert.ok(line?.includes("/run/user/1000/"));
+  assert.ok(!line?.includes("top-secret"));
+}
+
+// A subagent learns from AgentSH that the parent denied its approval. A timeout isn't a denial.
+{
+  const blocked = (reason: string) => ({
+    exitCode: 126,
+    stdout: "",
+    stderr: "git: Permission denied",
+    exec_response: {
+      guidance: {
+        blocked: true,
+        retryable: true,
+        reason,
+        policy_rule: "approve-network-copy",
+        blocked_operation: "execve",
+        blocked_target: "/nix/store/x-git/bin/git",
+      },
+    },
+  });
+  const denied = blocked("blocked by policy (rule=approve-network-copy)");
+  assert.equal(execPolicyDenial(denied), undefined);
+  const line = execPolicyDenial(denied, { approvalDenied: true });
+  assert.ok(line?.includes("approve-network-copy") && line.includes("/nix/store/x-git/bin/git"));
+  const timedOut = blocked("nested execve approval timed out");
+  assert.equal(execPolicyDenial(timedOut, { approvalDenied: true }), undefined);
+}
+
+// A blocking rule's message says what to do instead. It stays on the one redacted line.
+{
+  const line = execPolicyDenial({
+    exitCode: 1,
+    stdout: "",
+    stderr: "",
+    exec_response: {
+      guidance: {
+        blocked: true,
+        policy_rule: "deny-gh-token-read",
+        blocked_operation: "open",
+        blocked_target: "/home/u/.config/gh/hosts.yml",
+      },
+      events: {
+        blocked_operations: [
+          {
+            policy: {
+              rule: "deny-gh-token-read",
+              message: "Use the normal credential helper (git push, gh)\ninstead. token=ghp_secret",
+            },
+          },
+        ],
+      },
+    },
+  });
+  assert.ok(line?.includes("Use the normal credential helper (git push, gh)"));
+  assert.ok(!line.includes("\n") && !line.includes("ghp_secret"));
+}
+
+// gdb, rr, strace and perf failures under AgentSH point to pi-unsafe. Other failures don't.
+{
+  for (const output of [
+    "warning: ptrace: Operation not permitted\nDuring startup program exited with code 127.",
+    "[FATAL src/Task.cc:3840:spawn() errno: EPERM] PTRACE_SEIZE failed for tid 38",
+    "PTRACE_TRACEME: Operation not permitted",
+    "No permission to enable task-clock event.",
+  ])
+    assert.equal(agentSHFailureHints(output).length, 1, output);
+  assert.deepEqual(agentSHFailureHints("cc: error: no input files"), []);
+}
+
+// An SSH agent, a PID outside the session and the tmux server each get their own hint.
+{
+  const hints = [
+    "Error connecting to agent: Permission denied",
+    "bash: line 1: kill: (4242) - No such process",
+    "error connecting to /tmp/tmux-1000/default (Permission denied)",
+  ].map((output) => agentSHFailureHints(output));
+  assert.ok(hints.every((hint) => hint.length === 1));
+  assert.equal(new Set(hints.flat()).size, 3);
+}
+
+// EPERM on a loopback connect points to a host_service rule. A refused connection doesn't.
+{
+  const hint = (output: string, command = "") => agentSHFailureHints(output, command).length;
+  assert.equal(hint("nc: connect to 127.0.0.1 port 8080 (tcp) failed: Operation not permitted"), 1);
+  assert.equal(
+    hint("nc: connect to localhost (::1) port 8080 (tcp) failed: Operation not permitted"),
+    1,
+  );
+  assert.equal(
+    hint("* connect to 127.0.0.1 port 8080 from 0.0.0.0 port 0 failed: Operation not permitted"),
+    1,
+  );
+  assert.equal(hint("connect EPERM 127.0.0.1:3000"), 1);
+  assert.equal(
+    hint(
+      "urllib.error.URLError: <urlopen error [Errno 1] Operation not permitted>",
+      "python3 -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8080/\")'",
+    ),
+    1,
+  );
+  assert.equal(hint("nc: connect to 127.0.0.1 port 1 (tcp) failed: Connection refused"), 0);
+  assert.equal(hint("nc: connect to 10.0.0.1 port 80 (tcp) failed: Operation not permitted"), 0);
+  assert.equal(
+    hint("PermissionError: [Errno 1] Operation not permitted: '/etc/x'", "python3 x.py"),
+    0,
+  );
+}
+
+// A loopback denial aimed at the Paseo daemon gets the Paseo hint, not the generic loopback one.
+{
+  const hint = (output: string, command: string) => agentSHFailureHints(output, command);
+  const loopback = hint("connect EPERM 127.0.0.1:8080", "curl http://127.0.0.1:8080/");
+  assert.equal(loopback.length, 1);
+  for (const [output, command] of [
+    ["Error: connect EPERM 127.0.0.1:6767", "paseo --host 127.0.0.1:6767 agent ls"],
+    ["Error: connect EPERM 127.0.0.1:6767", "paseo --host=localhost agent ls"],
+    ["Error: connect EPERM 127.0.0.1:6767", "paseo --host me@localhost:6767 ls"],
+    [
+      "curl: (7) Failed to connect to 127.0.0.1 port 6767 after 0 ms: Operation not permitted",
+      "curl -s http://127.0.0.1:6767/api/status",
+    ],
+  ] as const) {
+    const paseo = hint(output, command);
+    assert.equal(paseo.length, 1, command);
+    assert.notDeepEqual(paseo, loopback, command);
+  }
+  // The proxy refusal names no address, but it is still AgentSH's loopback denial.
+  assert.deepEqual(
+    hint(
+      "proxy refuses to connect to a local listener that this session does not own",
+      "curl http://localhost:8080/",
+    ),
+    loopback,
+  );
+  // A Paseo command without a loopback target, or a refused connection, gets no hint.
+  assert.deepEqual(hint("paseo 0.22.0", "paseo --version"), []);
+  assert.deepEqual(
+    hint("Error: connect ECONNREFUSED 127.0.0.1:6767", "paseo --host 127.0.0.1:6767 ls"),
+    [],
+  );
 }
 
 console.log("sandbox exec result checks passed");

@@ -25,6 +25,7 @@ import { defaultSavedGoalRepository, validateSavedGoalRepositories } from "./goa
 import { piAutoGoalWorkerBin } from "../shared/pi-auto-worker-bin.ts";
 import { TaskwarriorGoalBackend, type GoalManagement } from "./taskwarrior-goal-backend.ts";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
+import { goalDefaultsToPiAuto } from "./goal/experimental-settings.ts";
 import { goalSessionBranch } from "../shared/goal-session-state.ts";
 import {
   validateGoalManagement,
@@ -43,6 +44,8 @@ import {
 import { withinDiscoveryBudget, yieldDiscovery } from "./worktree/discovery-budget.ts";
 import { harnessReadOnlyRegistry } from "../shared/harness-readonly.ts";
 import { savedGoalPrNotificationToolCallId } from "./saved-goal-notifications.ts";
+import { SAVED_GOAL_STATUS_KEY, savedGoalFooterText } from "./saved-goal-footer.ts";
+import { setStatusIfChanged } from "../shared/status-line.ts";
 import { readGoalTasks, addGoalTask } from "../shared/goal-progress.ts";
 import { readGoalHistory } from "./goal/history.js";
 import type {
@@ -76,6 +79,11 @@ import {
   type PrEvent,
 } from "./goal/prs.ts";
 import { currentTokenTotal } from "./goal/accounting.js";
+import {
+  createLandingGate,
+  landPiAutoGoal,
+  type PiAutoLandingDeps,
+} from "./goal/pi-auto-landing.ts";
 import type { GoalCommandController } from "./goal/commands.js";
 
 function truncateServiceTextUtf8(text: string, maxBytes: number): string {
@@ -271,6 +279,20 @@ function bridgeGoals(snapshot: DelegatedGoals): DelegatedGoals {
   };
 }
 
+/** A Pi Auto coordinator reported ready work. The owner lands it in the background. */
+type PublicationReady = {
+  ownerSessionId: string;
+  entryId: string;
+  childId: string;
+  summary: string;
+};
+const publicationHooks = new Map<string, (update: PublicationReady) => void>();
+(globalThis as any).__paeGoalLandingV1 ??= {
+  publicationReady(update: PublicationReady) {
+    publicationHooks.get(update?.ownerSessionId)?.(update);
+  },
+};
+
 export function createWorkflowService(
   pi: ExtensionAPI,
   initialContext: ExtensionContext,
@@ -330,6 +352,16 @@ export function createWorkflowService(
       throw new Error("Goal request ID was reused");
     managementFingerprints.set(requestId, fingerprint);
     managementEdits.set(requestId, edit);
+  }
+  /** Footer for saved Goals running here. The registry's commits and refreshes signal changes. */
+  function publishSavedGoalFooter(entries: readonly DelegatedGoalEntry[]) {
+    if (closed) return;
+    // A footer failure must never fail a saved-Goal commit.
+    try {
+      setStatusIfChanged(ctx.ui, SAVED_GOAL_STATUS_KEY, savedGoalFooterText(entries));
+    } catch {
+      // The footer is presentation only. The next change publishes again.
+    }
   }
   const delegated = new DelegatedGoalRegistry(
     sessionId,
@@ -497,6 +529,7 @@ export function createWorkflowService(
     (state, request) => {
       current();
       delegatedStore.save(state, request ? managementEdits.get(request.requestId) : undefined);
+      publishSavedGoalFooter(state.entries);
     },
     delegatedStore.load(),
     {
@@ -514,6 +547,13 @@ export function createWorkflowService(
   >();
   async function mutateGoal(request: DelegatedGoalRequest) {
     current();
+    // Resuming starts a coordinator, which breaks the landing's PR registration.
+    if (
+      request.action === "goals.resume" &&
+      !(request as { landing?: boolean }).landing &&
+      landings.running(request.expectedGoalId!)
+    )
+      throw new Error("This Goal is publishing its PR. Resume it after the landing finishes.");
     if (["goals.start", "goals.resume"].includes(request.action)) {
       const fingerprint = JSON.stringify(Object.entries(request).sort());
       const previous = launches.get(request.requestId);
@@ -538,7 +578,29 @@ export function createWorkflowService(
     }
     if (["goals.pause", "goals.clear", "goals.complete"].includes(request.action))
       delegatedStore.cancel(request.expectedGoalId!);
-    return delegated.mutate(sessionId, request);
+    const result = await delegated.mutate(sessionId, request);
+    if (request.action === "goals.clear" || request.action === "goals.complete")
+      await removeFinishedClones(request);
+    return result;
+  }
+  /** The latest finished Goal whose own clone was kept, with its request ID. */
+  let keptCloneNote: { requestId: string; note: string } | undefined;
+  /** A cleared or completed Goal's own clones go, unless they hold unpushed or uncommitted work. */
+  async function removeFinishedClones(request: DelegatedGoalRequest) {
+    const entry = findDelegatedEntry(request.expectedGoalId);
+    if (!entry?.repos?.length || !["cleared", "complete"].includes(entry.status)) return;
+    const { removeFinishedGoalClones } = await import("./goal/own-branch.ts");
+    const kept = await removeFinishedGoalClones(
+      entry.repos,
+      [...(entry.hostPrs ?? []), ...(entry.prs ?? [])],
+      lifetime.signal,
+    ).catch(() => []);
+    if (!kept.length) return;
+    const note = kept
+      .map((path) => `Kept the Goal clone ${path} because it has unpushed or uncommitted work.`)
+      .join(" ");
+    keptCloneNote = { requestId: request.requestId, note };
+    notice = note;
   }
   const lifetime = new AbortController();
   const savedPrOwners = new Map<string, Set<string>>();
@@ -593,29 +655,48 @@ export function createWorkflowService(
               ).completeMergedWorktree(ctx, pr, entry.id, true, current, lifetime.signal)
             : undefined;
         current();
-        const notificationId = savedGoalPrNotificationToolCallId(
-          entry.id,
-          ref,
-          JSON.stringify([eventId, pr.state, pr.ci, pr.headSha ?? null]),
-        );
-        const parentMessage = truncateServiceTextUtf8(
-          [
-            `Pi Auto Goal ${entry.id}: PR ${ref} reported ${event.event}; host check ` +
-              `${pr.state}, CI ${pr.ci ?? "unknown"}. Review the saved Goal; ` +
-              "the worker was not resumed.",
-            worktreeResult,
-          ]
-            .filter(Boolean)
-            .join(" "),
-          900,
-        );
-        const { notifyParent } = await import("../shared/quiet-state.ts");
-        const notification = notifyParent(sessionId, entry.child.childId, notificationId, {
-          message: parentMessage,
-          requires_guidance: true,
-        });
-        if ((notification.details as any)?.accepted !== true)
-          throw new Error("Parent wake was not durably accepted");
+        // A merged landing completes the Goal, and an active coordinator handles other events.
+        // Main is woken only when neither happens.
+        const completed = event.event === "merged" && (await completeLandedGoal(entry.id));
+        if (completed && entry.repos) {
+          // The Goal's own clone goes once its work is merged. Anything else keeps it.
+          const { removeMergedGoalClones } = await import("./goal/own-branch.ts");
+          await removeMergedGoalClones(entry.repos, entry.hostPrs ?? [], lifetime.signal);
+          current();
+        }
+        let delivery = "";
+        if (!completed && entry.status === "active" && event.event !== "error") {
+          try {
+            await deliverPrEventToGoal(entry, ref, event);
+          } catch (error) {
+            delivery = `Its coordinator could not take the event: ${String(error).slice(0, 300)}`;
+          }
+        }
+        if (!completed && (delivery || entry.status !== "active" || event.event === "error")) {
+          const notificationId = savedGoalPrNotificationToolCallId(
+            entry.id,
+            ref,
+            JSON.stringify([eventId, pr.state, pr.ci, pr.headSha ?? null]),
+          );
+          const parentMessage = truncateServiceTextUtf8(
+            [
+              `Pi Auto Goal ${entry.id}: PR ${ref} reported ${event.event}; host check ` +
+                `${pr.state}, CI ${pr.ci ?? "unknown"}. Review the saved Goal.`,
+              delivery || "Its coordinator was not resumed.",
+              worktreeResult,
+            ]
+              .filter(Boolean)
+              .join(" "),
+            900,
+          );
+          const { notifyParent } = await import("../shared/quiet-state.ts");
+          const notification = notifyParent(sessionId, entry.child.childId, notificationId, {
+            message: parentMessage,
+            requires_guidance: true,
+          });
+          if ((notification.details as any)?.accepted !== true)
+            throw new Error("Parent wake was not durably accepted");
+        }
         pi.events.emit("workflows:saved-goal-pr-event", {
           entryId: entry.id,
           goalId: entry.id,
@@ -625,12 +706,6 @@ export function createWorkflowService(
           check: structuredClone(gate),
           ...(worktreeResult ? { worktree: worktreeResult } : {}),
         });
-        if (ctx.hasUI)
-          ctx.ui.notify(`Saved Goal ${entry.id} PR event: ${event.event} (${ref})`, "info");
-        if (entry.status === "active" && event.event !== "error") {
-          const executor = childExecutor();
-          await executor.prEvent?.(entry, ref, event);
-        }
       }
       const retry = savedPrRetryTimers.get(ref);
       if (retry) clearTimeout(retry);
@@ -714,6 +789,148 @@ export function createWorkflowService(
     void startReadyGoals();
   }, 5000);
   readyTimer.unref();
+  const landings = createLandingGate();
+  publicationHooks.set(sessionId, publicationReady);
+  function publicationReady(update: PublicationReady) {
+    if (closed || update.ownerSessionId !== sessionId) return;
+    const entry = findDelegatedEntry(update.entryId);
+    if (
+      !entry ||
+      entry.status !== "active" ||
+      entry.child?.backend !== "pi-auto" ||
+      entry.child.childId !== update.childId
+    )
+      return;
+    // Background landing. Main's tool calls and chat never wait for its approvals.
+    landings.start(entry.id, () => landPiAutoGoalEntry(entry.id));
+  }
+  async function freshSavedEntry(goalId: string) {
+    await delegated.refresh();
+    current();
+    const entry = findDelegatedEntry(goalId);
+    if (!entry) throw new Error("the saved Goal was not found");
+    return entry;
+  }
+  /** The same AgentSH Draft action that the subagent tool runs for mode=draft. */
+  async function runDraftAction(draftId: string, action: "review" | "apply" | "publish") {
+    const adapter = (globalThis as any).__AGENTSH_PI__?.subagentAdapter;
+    if (!adapter?.execute) throw new Error("AgentSH Draft actions are unavailable");
+    const result = await adapter.execute(
+      `pi-auto-landing-${randomUUID()}`,
+      { mode: "draft", draft_id: draftId, action },
+      lifetime.signal,
+      undefined,
+      ctx,
+    );
+    const text = (Array.isArray(result?.content) ? result.content : [])
+      .filter((part: any) => part?.type === "text" && typeof part.text === "string")
+      .map((part: any) => part.text)
+      .join("\n");
+    if (adapter.detailsFailed(result?.details)) throw new Error(text || `Draft ${action} failed`);
+    return text;
+  }
+  function notifyMain(line: string) {
+    try {
+      pi.sendMessage(
+        { customType: "goal-landing", content: line, display: true },
+        { deliverAs: "followUp", triggerTurn: false },
+      );
+    } catch (error) {
+      notice = `Goal landing message failed: ${String(error).slice(0, 300)}`;
+    }
+  }
+  /** Completes a landed Goal once every registered PR merged with green CI. Never merges. */
+  async function completeLandedGoal(goalId: string): Promise<boolean> {
+    const entry = findDelegatedEntry(goalId);
+    const prs = entry?.hostPrs ?? [];
+    if (
+      !entry ||
+      entry.child?.backend !== "pi-auto" ||
+      !["active", "paused"].includes(entry.status) ||
+      !prs.length ||
+      !prs.every((pr) => pr.state === "merged" && pr.ci === "green")
+    )
+      return false;
+    try {
+      const fresh = await freshSavedEntry(goalId);
+      await mutateGoal({
+        action: "goals.complete",
+        requestId: randomUUID(),
+        expectedGoalId: fresh.id,
+        expectedEntryRevision: fresh.revision,
+        summary: "The landed PRs merged with green CI and the Draft VM was cleaned up.",
+        landing: true,
+      } as DelegatedGoalRequest);
+      notifyMain(`Goal done: ${prs.map((pr) => pr.url).join(", ")} merged.`);
+      return true;
+    } catch (error) {
+      notice = `Saved Goal ${goalId} is not complete yet. ${String(error).slice(0, 300)}`;
+      return false;
+    }
+  }
+  /** An active Pi Auto Goal with no live coordinator gets a fresh one for this PR event. */
+  async function deliverPrEventToGoal(entry: SavedEntry, ref: string, event: PrEvent) {
+    const executor = childExecutor();
+    try {
+      await executor.prEvent?.(entry, ref, event);
+    } catch (error) {
+      if ((error as { code?: unknown } | undefined)?.code !== "no_live_goal_child") throw error;
+      const fresh = await freshSavedEntry(entry.id);
+      await mutateGoal({
+        action: "goals.resume",
+        requestId: randomUUID(),
+        expectedGoalId: fresh.id,
+        expectedEntryRevision: fresh.revision,
+        landing: true,
+      } as DelegatedGoalRequest);
+      await executor.prEvent?.(findDelegatedEntry(entry.id)!, ref, event);
+    }
+  }
+  async function landPiAutoGoalEntry(goalId: string): Promise<void> {
+    const landing: PiAutoLandingDeps = {
+      // Stops the coordinator and keeps the Goal active. Main's Pause control never sets this.
+      seal: async () => {
+        const entry = await freshSavedEntry(goalId);
+        await mutateGoal({
+          action: "goals.pause",
+          requestId: randomUUID(),
+          expectedGoalId: entry.id,
+          expectedEntryRevision: entry.revision,
+          landing: true,
+        } as DelegatedGoalRequest);
+        const sealed = await freshSavedEntry(goalId);
+        const view = await childExecutor().piAutoGoalView?.(sealed);
+        if (!view?.draftId) throw new Error("the Draft ID is unavailable");
+        return view.draftId;
+      },
+      review: async (draftId) => {
+        await runDraftAction(draftId, "review");
+      },
+      apply: async (draftId) => {
+        await runDraftAction(draftId, "apply");
+      },
+      publish: (draftId) => runDraftAction(draftId, "publish"),
+      registerPr: async (url) => {
+        const entry = await freshSavedEntry(goalId);
+        const ref = parsePrRef(url).ref;
+        const known = (entry.hostPrs ?? []).some((pr) => pr.ref === ref);
+        await mutateGoal({
+          action: "goals.pr",
+          requestId: randomUUID(),
+          expectedGoalId: entry.id,
+          expectedEntryRevision: entry.revision,
+          pr: url,
+          landing: true,
+        } as DelegatedGoalRequest);
+        // Watch the new PR now, so its merge completes the Goal without a status call.
+        syncSavedPrWatchers();
+        return !known;
+      },
+      notify: notifyMain,
+      objective: findDelegatedEntry(goalId)?.text,
+    };
+    await landPiAutoGoal(landing);
+  }
   let worktreeCache:
     | {
         rows: any[];
@@ -819,6 +1036,7 @@ export function createWorkflowService(
         current();
         await delegated.refresh();
         current();
+        publishSavedGoalFooter(delegated.snapshot().entries);
       } catch {
         // Presentation reads keep the durable cache when child observation fails.
       }
@@ -1379,7 +1597,7 @@ export function createWorkflowService(
     if (["goals.start", "goals.resume"].includes(r.action)) {
       const piAuto = entry?.child
         ? entry.child.backend === "pi-auto"
-        : runtime.settings.experimental?.piAutoCoordinator === true;
+        : goalDefaultsToPiAuto(runtime.settings.experimental);
       if (piAuto) piAutoWorkerExecutable(entry);
       const unavailable = executionUnavailableReason(entry);
       if (unavailable) throw new Error(unavailable);
@@ -1403,7 +1621,7 @@ export function createWorkflowService(
     if (["goals.start", "goals.resume"].includes(r.action)) {
       const piAuto = entry?.child
         ? entry.child.backend === "pi-auto"
-        : runtime.settings.experimental?.piAutoCoordinator === true;
+        : goalDefaultsToPiAuto(runtime.settings.experimental);
       if (piAuto) {
         piAutoWorkerExecutable(entry);
         let repos = entry?.repos;
@@ -1995,7 +2213,7 @@ export function createWorkflowService(
     };
   }
   // The saved-goal revisions the model last saw. A mutation is rejected when
-  // its goal changed since then; the rejection shows the new state.
+  // its goal changed since then. The rejection names the goal and its new status.
   const seenSavedRevisions = new Map<string, number>();
   const seenSaved = (view: { id: string; revision: number }) => {
     seenSavedRevisions.set(view.id, view.revision);
@@ -2004,10 +2222,10 @@ export function createWorkflowService(
   function rejectIfChangedSinceSeen(action: string, entry: SavedEntry | undefined) {
     const seen = entry && seenSavedRevisions.get(entry.id);
     if (!entry || seen === undefined || seen === entry.revision) return;
-    const view = seenSaved(savedGoalView(entry, false));
+    seenSaved(entry);
     throw new Error(
-      `Saved goal ${action} rejected: the goal changed since you last saw it ` +
-        `(now: ${JSON.stringify(view)}). Check it still applies and call again`,
+      `Saved Goal ${entry.id} changed since you last saw it, so ${action} was not applied. ` +
+        `It is now ${entry.status}. Check it still applies and call again.`,
     );
   }
   /** UI command only: no saved-tool action or generic workflow mutation exposes this. */
@@ -2132,6 +2350,7 @@ export function createWorkflowService(
     await delegated.refresh();
     current();
     syncSavedPrWatchers();
+    publishSavedGoalFooter(delegated.snapshot().entries);
     signal?.throwIfAborted();
     if (params.action === "status") {
       await delegated.refreshPiAutoGoalView(params.goal_id!);
@@ -2189,7 +2408,7 @@ export function createWorkflowService(
       scopedRepos = await validateSavedGoalRepositories(scopedRepos, signal);
     const piAutoForRequest = entry?.child
       ? entry.child.backend === "pi-auto"
-      : runtime.settings.experimental?.piAutoCoordinator === true;
+      : goalDefaultsToPiAuto(runtime.settings.experimental);
     if ((params.action === "start" || params.action === "resume") && piAutoForRequest)
       piAutoWorkerExecutable(entry);
     if (create && piAutoForRequest && scopedRepos === undefined) {
@@ -2246,6 +2465,12 @@ export function createWorkflowService(
       // Fresh authorization was supplied through the registered model tool,
       // not a fabricated UI-dialog response. All registry/executor fences,
       // durable intent, exact child identity and stop proofs are shared.
+      if (create && piAutoForRequest && scopedRepos !== undefined) {
+        const { piAutoGoalRepositories } = await import("./goal/own-branch.ts");
+        scopedRepos = await piAutoGoalRepositories(scopedRepos, params.objective!, signal);
+        current();
+        fence.check();
+      }
       if (params.management) {
         stageManagement(params.request_id!, { id: entry?.id, change: params.management });
       }
@@ -2302,7 +2527,12 @@ export function createWorkflowService(
       current();
       syncSavedPrWatchers();
       const id = create ? result.entries.at(-1)!.id : params.goal_id!;
-      return { scope: "saved", goal: seenSaved(savedGoalView(findDelegatedEntry(id)!)) };
+      const note = keptCloneNote?.requestId === params.request_id ? keptCloneNote.note : undefined;
+      return {
+        scope: "saved",
+        goal: seenSaved(savedGoalView(findDelegatedEntry(id)!)),
+        ...(note ? { note } : {}),
+      };
     } finally {
       managementEdits.delete(params.request_id!);
       if (toolMutation === fence) toolMutation = undefined;
@@ -2424,6 +2654,7 @@ export function createWorkflowService(
       ...launchScope,
     };
   }
+  publishSavedGoalFooter(delegated.snapshot().entries);
   void delegated
     .refresh()
     .then(syncSavedPrWatchers)
@@ -2521,7 +2752,7 @@ export function createWorkflowService(
       }
     },
     forgetLegacyGoalFromHumanUi,
-    piAutoCoordinatorEnabled: () => runtime.settings.experimental?.piAutoCoordinator === true,
+    piAutoCoordinatorEnabled: () => goalDefaultsToPiAuto(runtime.settings.experimental),
     startReadyGoals,
     hasOperation: () => !!operation || !!toolMutation || startingReady,
     refreshContext(next: ExtensionContext) {
@@ -2541,6 +2772,7 @@ export function createWorkflowService(
     dispose() {
       if (closed) return;
       closed = true;
+      if (publicationHooks.get(sessionId) === publicationReady) publicationHooks.delete(sessionId);
       savedPrWatchers.stopAll();
       savedPrOwners.clear();
       for (const timer of savedPrRetryTimers.values()) clearTimeout(timer);

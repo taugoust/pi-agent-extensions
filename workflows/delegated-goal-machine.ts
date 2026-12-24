@@ -104,9 +104,21 @@ export type Event =
     }
   | { type: "admit"; request: DelegatedGoalRequest; entry?: DelegatedGoalEntry }
   | { type: "revision"; request: DelegatedGoalRequest; entry: DelegatedGoalEntry | undefined }
-  | { type: "launch"; action: "goals.start" | "goals.resume"; entry: DelegatedGoalEntry }
+  | {
+      type: "launch";
+      action: "goals.start" | "goals.resume";
+      entry: DelegatedGoalEntry;
+      /** Owner relaunch of an active landed Goal for a PR event. */
+      landing?: boolean;
+    }
   | { type: "pause"; entry: DelegatedGoalEntry }
-  | { type: "paused"; entry: DelegatedGoalEntry; observedStatus?: GoalStatus }
+  | {
+      type: "paused";
+      entry: DelegatedGoalEntry;
+      observedStatus?: GoalStatus;
+      /** A sealed landing stops the coordinator but keeps the Goal active. */
+      landing?: boolean;
+    }
   | {
       type: "launched";
       action: "goals.start" | "goals.resume";
@@ -448,15 +460,18 @@ export function step(state: State, event: Event): Result {
             !state.intents.some((item) => item.intent.entryId === event.entryId),
         };
       case "launch-reconcile-plan": {
-        const intent = event.entry
-          ? state.intents.find((item) => item.intent.entryId === event.entry!.id)?.intent
+        const item = event.entry
+          ? state.intents.find((candidate) => candidate.intent.entryId === event.entry!.id)
           : undefined;
+        const intent = item?.intent;
         if (!event.entry || !intent || !["goals.start", "goals.resume"].includes(intent.action))
           return { ok: true, state, launchPlan: { type: "none" } };
         if (event.entry.status === "active")
           return { ok: true, state, launchPlan: { type: "none", intent } };
         if (!event.entry.child) {
-          const canProveAbsent = intent.writerEpoch !== event.runtimeEpoch && event.canVerifyAbsent;
+          // An unresolved intent's call has returned, so this runtime can prove absence too.
+          const settled = intent.writerEpoch !== event.runtimeEpoch || item!.phase === "unresolved";
+          const canProveAbsent = settled && event.canVerifyAbsent;
           return {
             ok: true,
             state,
@@ -572,7 +587,9 @@ export function step(state: State, event: Event): Result {
         entry.status =
           event.observedStatus && event.observedStatus !== "active"
             ? event.observedStatus
-            : "paused";
+            : event.landing
+              ? "active"
+              : "paused";
         if (entry.status === "complete") entry.waiting = null;
         return { ok: true, state, entry };
       }
@@ -610,9 +627,12 @@ export function step(state: State, event: Event): Result {
       }
       case "launch": {
         const entry = event.entry;
-        if (event.action === "goals.start" && (entry.status !== "paused" || entry.child))
-          return reject("Start requires an unstarted paused goal");
-        if (event.action === "goals.resume" && (entry.status === "active" || !entry.child))
+        if (event.action === "goals.start" && entry.child)
+          return reject("This Goal was started before. Resume it instead of starting it again");
+        if (event.action === "goals.start" && entry.status !== "paused")
+          return reject("Only a paused Goal can be started");
+        const resumable = event.landing ? entry.status === "active" : entry.status !== "active";
+        if (event.action === "goals.resume" && (!resumable || !entry.child))
           return reject("Resume requires an inactive linked goal");
         if (["complete", "cleared"].includes(entry.status)) return reject("Goal is terminal");
         if (

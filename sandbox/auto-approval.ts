@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { userInfo } from "node:os";
 import { posix as posixPath } from "node:path";
-import { redactCommandLine } from "../shared/redact-command.ts";
+import { redactArgs, redactCommandLine, redactStrings } from "../shared/redact-command.ts";
 import { step, type Event, type State } from "./classifier-machine.js";
 import {
   approvalTranscript,
@@ -40,9 +40,13 @@ import {
 // Requests that go to the user without a model call.
 // ---------------------------------------------------------------------------
 
-/** Approval kinds and harness rules that always remain human-only. */
+/** Approval kinds that always remain human-only. */
 const NEVER_AUTO_KINDS = new Set(["policy_overlay", "skillcheck", "package"]);
-const NEVER_AUTO_RULES = new Set(["approve-restricted-draft-landing", "approve-draft-publication"]);
+/** Draft landing and publication arrive as kind "approval". The classifier judges them too. */
+const DRAFT_ACTION_RULES = new Set([
+  "approve-restricted-draft-landing",
+  "approve-draft-publication",
+]);
 
 /** Kinds the classifier may judge. Anything else goes to the user. */
 const CLASSIFIABLE_KINDS = new Set([
@@ -83,6 +87,22 @@ export function draftEgressContextFields(approval: ApprovalRequest) {
   return { draft_session_id: draftSessionId, guest_kind: guestKind };
 }
 
+/**
+ * The Goal whose Pi Auto VM sent this routed egress request, if any. AgentSH names the Goal in
+ * the actor and derives the delegation's request from it. A spawn_subagent Draft has neither.
+ */
+export function goalEgressGoalId(approval: ApprovalRequest): string | undefined {
+  if (!draftEgressContextFields(approval)) return undefined;
+  const actor = approval.origin?.actor;
+  const goalId =
+    actor && typeof actor === "object" && !Array.isArray(actor)
+      ? text((actor as JsonObject).goal_id)
+      : undefined;
+  return goalId && text(approval.fields?.subagent_request) === `goal-${goalId}`
+    ? goalId
+    : undefined;
+}
+
 function approvalPath(approval: ApprovalRequest) {
   return text(approval.fields?.path) || text(approval.target);
 }
@@ -102,9 +122,8 @@ export function neverAutoReason(approval: ApprovalRequest): string | undefined {
   const kind = (approval.kind || "").trim().toLowerCase();
   const rule = (approval.rule || "").trim();
   if (rule.toLowerCase().startsWith("base-")) return `base policy rule ${rule}`;
-  if (NEVER_AUTO_RULES.has(rule.toLowerCase()))
-    return `harness-level approval rule ${rule} goes to the user`;
   if (NEVER_AUTO_KINDS.has(kind)) return `${kind} approvals go to the user`;
+  if (kind === "approval" && DRAFT_ACTION_RULES.has(rule.toLowerCase())) return undefined;
   if (!CLASSIFIABLE_KINDS.has(kind)) return `unsupported approval kind ${kind || "(none)"}`;
 
   return undefined;
@@ -313,9 +332,26 @@ type RuleApproval = { reason: string; resolution: ApprovalResolution };
 
 function sessionCheckouts(fs: AutoApprovalFs, roots: string[]) {
   const checkouts: GitCheckout[] = [];
+  const add = (checkout: GitCheckout | undefined) => {
+    if (checkout && !checkouts.some((c) => c.root === checkout.root)) checkouts.push(checkout);
+  };
   for (const root of roots) {
     const checkout = findGitCheckout(fs, root);
-    if (checkout && !checkouts.some((c) => c.root === checkout.root)) checkouts.push(checkout);
+    if (checkout) {
+      add(checkout);
+      continue;
+    }
+    // A workspace such as ~/Workspace that holds repositories: count the checkouts directly in it.
+    let names: string[] = [];
+    try {
+      names = fs.readdir(root);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const child = posixPath.join(root, name);
+      if (fs.kind(posixPath.join(child, ".git")) !== undefined) add(findGitCheckout(fs, child));
+    }
   }
   return checkouts;
 }
@@ -510,7 +546,8 @@ export function classifierRequest(
     item.truncated ||= Boolean(source?.truncated);
   });
   const draftEgress = draftEgressContextFields(approval);
-  return {
+  // The request, origin and transcript can all carry a command line with a token in it.
+  return redactStrings({
     request: {
       kind: (approval.kind || "").trim(),
       ...(draftEgress || {}),
@@ -542,7 +579,7 @@ export function classifierRequest(
     recent_tool_calls: transcript.recent_tool_calls,
     subagent_task: transcript.subagent_task,
     ...(transcript.subagent_context ? { subagent_context: transcript.subagent_context } : {}),
-  };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -915,13 +952,13 @@ function auditOrigin(approval: ApprovalRequest): AutoDecisionOrigin | undefined 
   const origin = originOf(approval);
   if (!origin) return undefined;
   const command = text(origin.command);
-  const args = stringList(origin.args)
-    .slice(0, ARGS_LIMIT)
-    .map((arg) => boundedText(arg));
+  const args = redactArgs(stringList(origin.args).slice(0, ARGS_LIMIT)).map((arg) =>
+    boundedText(arg),
+  );
   const cwd = text(origin.cwd);
   if (!command && !args.length && !cwd) return undefined;
   return {
-    ...(command ? { command: boundedText(command) } : {}),
+    ...(command ? { command: boundedText(redactCommandLine(command)) } : {}),
     ...(args.length ? { args } : {}),
     ...(cwd ? { cwd: boundedText(cwd) } : {}),
   };
@@ -949,7 +986,7 @@ export function autoDecisionRecord(
     approval_id: approval.id,
     kind: approval.kind,
     rule: approval.rule,
-    target: approval.target || text(approval.fields?.path),
+    target: redactStrings(approval.target || text(approval.fields?.path)),
     source: decision.source,
     decision: decision.action,
     reason: decision.reason,

@@ -199,8 +199,7 @@ test("Goal display bounds do not truncate Go checks or discard a valid Draft ID"
   assert.deepEqual(maximum.vm, rows);
   assert.ok(maximum.summary.length <= 4000);
   assert.equal(maximum.summary.includes(rows[0].key), false);
-  assert.ok(maximum.summary.includes("334"));
-  assert.ok(maximum.summary.includes("333"));
+  assert.equal(maximum.summary, "VM running.");
   const valid = rows;
   for (const invalid of [
     [...valid, { kind: "vm_launch", key: "extra", status: "unknown" }],

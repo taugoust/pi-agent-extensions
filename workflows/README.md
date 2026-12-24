@@ -409,9 +409,9 @@ unresolved blockers cannot be bypassed.
 
 The model never supplies revisions, request IDs or authorization flags. The service remembers the
 revision of each saved goal the model last saw (from list, status or its own calls) and rejects a
-mutation if the goal changed since; the error shows the new state, so a deliberate retry goes
-through. The tool call ID is the registry request ID, and the current registry/entry revisions fill
-the registry's own fences.
+mutation if the goal changed since; the error names the goal and its new status, which counts as
+seen, so a deliberate retry goes through. The tool call ID is the registry request ID, and the
+current registry/entry revisions fill the registry's own fences.
 
 Mutations require a new user instruction, not automatic continuation. They reuse the existing
 serialized/idempotent registry, durable intent and native child executor, including execution
@@ -514,9 +514,9 @@ objective/scope updates additionally need a new user instruction: automatic Goal
 limits, replace a goal or resume themselves. Task-only updates never resume a stopped goal. Omitted
 token budgets on creation mean unlimited; omitted budgets on updates preserve the current policy.
 
-When the user explicitly asks to complete a **paused** goal whose outcome is already verified, use
-`goal_manage action:complete` directly—do not resume it or create an active Goal contract merely to
-complete it. Supply a nonempty verification summary:
+When the user explicitly asks to complete a **paused** or **blocked** goal whose outcome is already
+verified, use `goal_manage action:complete` directly—do not resume it or create an active Goal
+contract merely to complete it. Supply a nonempty verification summary:
 
 ```json
 {
@@ -526,12 +526,13 @@ complete it. Supply a nonempty verification summary:
 ```
 
 Every required task must already be `completed`; missing, contradictory or oversized summaries and
-stale/foreign controls are rejected. This action accepts paused goals only, not active, blocked or
-terminal states. It archives the real summary and checklist, preserves usage recorded before pause,
-clears the current goal and its continuation/wait state, and terminates without starting a model
-turn or acquiring autonomous execution authority. Dedicated children still cannot mutate
-`goal_manage` lifecycle state. Active autonomous completion remains `goal_complete` with its
-existing active-contract/ownership safeguards.
+stale/foreign controls are rejected. Every recorded PR must be merged with green CI. This action
+accepts paused and blocked goals only, not active, limited or terminal states. It archives the real
+summary and checklist, preserves usage recorded before pause, clears the current goal and its
+continuation/wait state, and terminates without starting a model turn or acquiring autonomous
+execution authority. Dedicated children still cannot mutate `goal_manage` lifecycle state. Active
+autonomous completion remains `goal_complete` with its existing active-contract/ownership
+safeguards.
 
 ### Goal tool transcript presentation
 
@@ -611,6 +612,9 @@ A goal records the pull or merge requests it produced with `goal_pr({ pr: "host/
 - **Waiting:** while the goal waits, the runtime runs one `forge-pr watch` per open PR. Reviews,
   comments, pushes, CI results, merges and closes wake the goal with a `goal-pr-event` message and
   update the stored PR state. Watchers stop when the wait ends and restart after a reload.
+- **Blocked:** a blocked current goal keeps watching its open PRs but is never woken. When every
+  recorded PR is merged, the host reruns the merge gate and completes the goal if all its tasks are
+  completed. Otherwise it stays blocked.
 - **Worktrees:** when a PR merges, the coordinator's worktree for its branch is completed with the
   reason `PR merged: <url>` and cleaned up with the usual safeguards.
 - **Parent and Paseo:** a coordinator reports its PRs to the parent's saved goal (`prs`), which the
@@ -685,13 +689,15 @@ No token budget is applied unless the user explicitly supplies one with `/goal -
 `goal_manage.token_budget`; explicit budgets are positive integers capped at one million. Manual
 settings in `<getAgentDir()>/pi-goal.json` can change the response/no-progress limits, and the
 confirmation shows the effective values. Trusted-extension managed-run RPC remains disabled by
-default.
+default. Regardless of limits, an automatic turn that calls no tool while a checklist task is
+blocked marks the current goal blocked, so it waits for the user or a wake event.
 
 `programs.pi.extensions.workflows.goal.experimental.piAutoCoordinator` (default `false`) runs new
-saved Goal coordinators in a Pi Auto VM. A Pi Auto worker cannot complete its Goal or open PRs. The
-owner pauses the Goal, applies and publishes the Draft, registers the PR with `action:"pr"` and
-completes the Goal after the PR merged. See [Pi Auto Goals](pi-auto-daily.md) for setup, daily use
-and recovery.
+saved Goal coordinators in a Pi Auto VM. Fully AgentSH-supervised sessions use Pi Auto for new Goals
+by default, because native Goals cannot run under supervision. A Pi Auto worker cannot complete its
+Goal or open PRs. The owner pauses the Goal, applies and publishes the Draft, registers the PR with
+`action:"pr"` and completes the Goal after the PR merged. See [Pi Auto Goals](pi-auto-daily.md) for
+setup, daily use and recovery.
 
 Goal uses the session's selected model, thinking, active tools and existing permission policy. It
 does not switch models or bypass the idle guard. Starting/updating/resuming requires Pi to be idle
@@ -702,8 +708,8 @@ interrupts an active wait before model work; it never resumes an explicitly paus
 non-Goal custom messages (including admitted completion/guidance), explicit Resume, or an optional
 safety deadline can also wake a wait. Routine progress does not wake the model. Autonomous finishing
 requires the copied `goal_complete` evidence contract; explicit user-requested completion of a
-verified paused goal uses `goal_manage complete` as described above. Ordinary text does not count as
-completion.
+verified paused or blocked goal uses `goal_manage complete` as described above. Ordinary text does
+not count as completion.
 
 These are not dollar caps. The final request can exceed a token budget and may complete the goal in
 that same response; otherwise exhaustion stops continuation. Initial/manual tool loops, compaction

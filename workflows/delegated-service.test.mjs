@@ -1,7 +1,16 @@
 import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -34,8 +43,24 @@ const seams = {
     "export function createGoal(){throw Error('parent execution forbidden')};export function " +
     "transitionGoal(){throw Error('parent execution forbidden')}",
   "./goal/accounting.js": "export function currentTokenTotal(){return 0}",
+  // Merged worktree cleanup has its own tests. This Goal has no host worktree to clean.
+  "./goal/pr-tool.ts": "export async function completeMergedWorktree(){return undefined}",
+  // Parent wake-up needs a live hub. Tests only need the accepted receipt.
+  "../shared/quiet-state.ts":
+    "export function notifyParent(...args){(globalThis.__testParentWakes??=[]).push(args);" +
+    "return {details:{accepted:true}}}",
 };
 registerHooks({
+  // Worktree settings read the extension config manifest as a plain JSON import.
+  load(url, context, nextLoad) {
+    if (url.endsWith("/shared/extension-config-manifest.json"))
+      return {
+        shortCircuit: true,
+        format: "module",
+        source: `export default ${readFileSync(new URL(url), "utf8")}`,
+      };
+    return nextLoad(url, context);
+  },
   resolve(specifier, context, nextResolve) {
     if (
       context.parentURL?.endsWith("/workflows/delegated-child.ts") &&
@@ -54,6 +79,22 @@ registerHooks({
         url: `data:text/javascript,${encodeURIComponent(seams[specifier])}`,
         shortCircuit: true,
       };
+    // The Goal own-branch code reaches real helpers that only need Pi's agent dir.
+    if (
+      specifier === "@earendil-works/pi-coding-agent" &&
+      /\/(subagent-worktrees|extension-defaults|worktree\/settings)\.ts$/.test(
+        context.parentURL ?? "",
+      )
+    )
+      return {
+        url: `data:text/javascript,${encodeURIComponent(
+          "export const getAgentDir=()=>process.env.PI_CODING_AGENT_DIR;",
+        )}`,
+        shortCircuit: true,
+      };
+    // Worktree settings import TypeScript siblings by their .js name.
+    if (specifier === "../../shared/extension-defaults.js")
+      return nextResolve(specifier.replace(/\.js$/, ".ts"), context);
     return nextResolve(specifier, context);
   },
 });
@@ -283,7 +324,7 @@ test("saved Goal views and requested snapshots expose selected host VM diagnosti
       }),
     },
   });
-  assert.ok(invalidTime.text.includes("VM check time is unknown."));
+  assert.ok(!invalidTime.text.includes("checked at"));
   const list = await service.manageSavedGoal({ scope: "saved", action: "list" }, f.ctx);
   assert.deepEqual(list.goals[0].piAuto, view);
   assert.equal(inspections, 2);
@@ -297,9 +338,9 @@ test("saved Goal views and requested snapshots expose selected host VM diagnosti
       },
     });
     assert.equal(display.isError, false);
-    assert.ok(display.text.includes(view.draftId));
-    assert.ok(display.text.includes(view.summary));
-    assert.ok(display.text.includes(new Date(view.checkedAt).toISOString()));
+    // One VM line: its state and the Draft, without the check time.
+    assert.ok(display.text.includes(`${view.summary} Draft ${view.draftId}.`));
+    assert.ok(!display.text.includes(new Date(view.checkedAt).toISOString()));
   }
   const snapshot = await service.handle(snapshotRequest);
   assert.equal(inspections, 2);
@@ -980,6 +1021,45 @@ test("saved PR cleanup reads exact Taskwarrior provenance without changing it", 
   assert.equal(service.savedGoalPrCleanupRevision(binding), undefined);
 });
 
+test("a stale saved-Goal rejection names the Goal without dumping its record", async (t) => {
+  const f = discoveryFixture(t, false);
+  const created = await f.service.manageSavedGoal(
+    { scope: "saved", action: "create", objective: "Reject stale", request_id: "create-stale" },
+    f.ctx,
+  );
+  const id = created.goal.id;
+  await f.service.manageSavedGoal({ scope: "saved", action: "status", goal_id: id }, f.ctx);
+  const backend = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+  const state = backend.load();
+  const entry = state.entries.find((item) => item.id === id);
+  entry.revision++;
+  state.revision++;
+  entry.repos = [f.root];
+  entry.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pinned/bin/pi-auto-worker",
+    repos: [f.root],
+    taskId: "task:stale",
+    childId: "child:stale",
+    jobId: "job:stale",
+    attempt: 1,
+  };
+  backend.save(state);
+  await f.snapshot();
+  await assert.rejects(
+    f.service.manageSavedGoal(
+      { scope: "saved", action: "resume", goal_id: id, request_id: "resume-stale" },
+      f.ctx,
+    ),
+    (error) => {
+      assert.ok(error.message.includes(id));
+      assert.ok(!error.message.includes("/nix/store"));
+      assert.ok(!error.message.includes("{"));
+      return true;
+    },
+  );
+});
+
 test("Taskwarrior question history is read-only in status and bridge snapshots", async (t) => {
   const f = discoveryFixture(t, false);
   const created = await f.service.manageSavedGoal(
@@ -1253,6 +1333,500 @@ function stubForgePr(t, root, result) {
     else process.env.PI_FORGE_PR_BIN = previous;
   });
 }
+
+test("a pi-auto ready signal lands in the background and shows Main one line per PR", async (t) => {
+  const { f, store, entry, pr, actions, messages, service, land } = await readyLandingFixture(
+    t,
+    "create-landing",
+    { state: "merged", ci: "green", head: "b".repeat(40) },
+  );
+  await land();
+  assert.deepEqual(actions, ["review", "apply", "publish"]);
+  assert.deepEqual(messages, [`PR opened: ${pr.url}`]);
+  const landed = store.load().entries.find((value) => value.id === entry.id);
+  assert.deepEqual(
+    landed.hostPrs.map((value) => value.ref),
+    [pr.ref],
+  );
+  // Landing seals the coordinator but keeps the Goal active.
+  assert.equal(landed.status, "active");
+  // A later ready signal republishes to the same PR. It adds no PR line and no second record.
+  globalThis.__paeGoalLandingV1.publicationReady({
+    ownerSessionId: f.sessionId,
+    entryId: entry.id,
+    childId: "child-1",
+    summary: "Fixed after review",
+  });
+  for (let i = 0; i < 400 && actions.length < 6; i++) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(actions, ["review", "apply", "publish", "review", "apply", "publish"]);
+  assert.deepEqual(messages, [`PR opened: ${pr.url}`]);
+  assert.equal(store.load().entries.find((value) => value.id === entry.id).hostPrs.length, 1);
+  // Main's own PR control still needs a stopped Goal. Only the landing flag may use an active one.
+  await assert.rejects(
+    service.manageSavedGoal(
+      {
+        scope: "saved",
+        action: "pr",
+        goal_id: entry.id,
+        pr: pr.url,
+        request_id: "main-pr-on-active",
+      },
+      f.ctx,
+    ),
+  );
+});
+
+/** A landed-ready pi-auto Goal and a service whose Draft publish runs `onPublish` first. */
+async function readyLandingFixture(t, name, forgeResult, onPublish = async () => {}) {
+  const f = discoveryFixture(t, false);
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("git", ["init", "--quiet", f.root]);
+  const created = await f.service.manageSavedGoal(
+    { scope: "saved", action: "create", objective: "Land the ready work", request_id: name },
+    f.ctx,
+  );
+  f.service.dispose();
+  const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+  const state = store.load();
+  const entry = state.entries.find((value) => value.id === created.goal.id);
+  const repos = [f.root];
+  // Resume checks that the worker is a real Nix store executable. Node is one here.
+  const piAutoWorkerBin = realpathSync(process.execPath);
+  entry.revision++;
+  state.revision++;
+  entry.status = "active";
+  entry.repos = repos;
+  entry.originBindings = [
+    {
+      name: "demo",
+      repository: f.root,
+      assigned_branch: "feature",
+      baseline_commit: "a".repeat(40),
+      forgeRepository: "github.com/acme/demo",
+    },
+  ];
+  entry.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin,
+    repos,
+    taskId: "task",
+    childId: "child-1",
+    jobId: "job-1",
+    attempt: 1,
+  };
+  store.save(state, { id: entry.id, change: { repos } });
+  const draftId = "session-12345678-1234-4234-9234-123456789abc";
+  const pr = { ref: "github.com/acme/demo#42", url: "https://github.com/acme/demo/pull/42" };
+  stubForgePr(t, f.root, { verdict: "ok", pr: pr.url, branch: "feature", ...forgeResult });
+  const executor = globalThis.__paeDelegatedGoalExecutorV1;
+  executor.verifyStopped = async () => {};
+  executor.verifyPublishedPr = async () => {};
+  executor.requiredPrs = async () => [
+    { forgeRepository: "github.com/acme/demo", branch: "feature", headSha: forgeResult.head },
+  ];
+  executor.piAutoGoalView = async () => ({ draftId });
+  const actions = [];
+  const messages = [];
+  globalThis.__AGENTSH_PI__ = {
+    subagentAdapter: {
+      async execute(_id, params) {
+        assert.equal(params.mode, "draft");
+        assert.equal(params.draft_id, draftId);
+        actions.push(params.action);
+        if (params.action !== "publish") return { content: [{ type: "text", text: "Applied" }] };
+        await onPublish(service, entry.id, f);
+        return { content: [{ type: "text", text: `Pushed\nPull request: ${pr.url}\n` }] };
+      },
+      detailsFailed: () => false,
+    },
+  };
+  t.after(() => delete globalThis.__AGENTSH_PI__);
+  const service = createWorkflowService(
+    {
+      appendEntry() {
+        throw Error("No parent message");
+      },
+      events: { emit() {} },
+      sendMessage(message) {
+        messages.push(message.content);
+      },
+    },
+    f.ctx,
+    f.runtime,
+    {},
+    { get: () => ({}) },
+    () => false,
+  );
+  t.after(() => service.dispose());
+  await service.manageSavedGoal({ scope: "saved", action: "status", goal_id: entry.id }, f.ctx);
+  const land = async () => {
+    globalThis.__paeGoalLandingV1.publicationReady({
+      ownerSessionId: f.sessionId,
+      entryId: entry.id,
+      childId: "child-1",
+      summary: "Work is ready",
+    });
+    for (let i = 0; i < 400 && messages.length === 0; i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+  return { f, store, entry, pr, executor, actions, messages, service, land, piAutoWorkerBin };
+}
+
+test("Resume is refused while a saved Goal publishes its PR", async (t) => {
+  const head = "b".repeat(40);
+  let resumes = 0;
+  let resumeError;
+  const fixture = await readyLandingFixture(
+    t,
+    "create-resume-landing",
+    { state: "open", ci: "pending", head },
+    async (service, goalId, f) => {
+      // The sealed coordinator reads as paused. Main's model sees that and resumes the Goal.
+      globalThis.__testChildObservation = () => ({ status: "paused", executionStopped: true });
+      await service.manageSavedGoal({ scope: "saved", action: "status", goal_id: goalId }, f.ctx);
+      try {
+        await service.manageSavedGoal(
+          { scope: "saved", action: "resume", goal_id: goalId, request_id: "resume-landing" },
+          f.ctx,
+        );
+      } catch (error) {
+        resumeError = error;
+      }
+    },
+  );
+  const { executor, store, entry, pr, piAutoWorkerBin, f } = fixture;
+  executor.prepareResume = async () => ({});
+  executor.resume = async () => {
+    resumes++;
+    return {
+      taskId: "task",
+      childId: "child-2",
+      jobId: "job-2",
+      attempt: 2,
+      backend: "pi-auto",
+      piAutoWorkerBin,
+      repos: [f.root],
+    };
+  };
+  t.after(() => {
+    delete executor.prepareResume;
+    delete executor.resume;
+  });
+  await fixture.land();
+  assert.ok(resumeError, "Resume is refused while the Goal is landing");
+  assert.equal(resumes, 0);
+  assert.deepEqual(fixture.actions, ["review", "apply", "publish"]);
+  assert.deepEqual(fixture.messages, [`PR opened: ${pr.url}`]);
+  const landed = store.load().entries.find((value) => value.id === entry.id);
+  assert.deepEqual(
+    landed.hostPrs.map((value) => value.ref),
+    [pr.ref],
+  );
+});
+
+test("A PR registered by a landing is watched so its merge completes the Goal", async (t) => {
+  const head = "b".repeat(40);
+  const { PrWatchers } = await import("./goal/prs.ts");
+  const started = [];
+  let watcher;
+  t.mock.method(PrWatchers.prototype, "start", function (ref) {
+    started.push(ref);
+    watcher = this;
+  });
+  const fixture = await readyLandingFixture(t, "create-watch-landing", {
+    state: "open",
+    ci: "pending",
+    head,
+  });
+  const { executor, store, entry, pr, f } = fixture;
+  let cleanups = 0;
+  executor.verifyCleanup = async () => {
+    cleanups++;
+  };
+  executor.verifyCompletion = async () => ({ requiresPrs: true, requiredPrs: [] });
+  executor.prEvent = async () => ({});
+  t.after(() => {
+    delete executor.prEvent;
+    delete executor.verifyCleanup;
+    delete executor.verifyCompletion;
+  });
+  await fixture.land();
+  assert.deepEqual(fixture.messages, [`PR opened: ${pr.url}`]);
+  // No status call in between. Registering the PR started its watcher.
+  assert.deepEqual(started, [pr.ref]);
+  stubForgePr(t, f.root, {
+    verdict: "ok",
+    pr: pr.url,
+    state: "merged",
+    branch: "feature",
+    ci: "green",
+    head,
+  });
+  watcher.onEvent(pr.ref, { event: "merged" });
+  for (let i = 0; i < 400 && fixture.messages.length < 2; i++)
+    await new Promise((r) => setTimeout(r, 10));
+  assert.equal(store.load().entries.find((value) => value.id === entry.id).status, "complete");
+  assert.equal(cleanups, 1);
+});
+
+test("a PR event on a landed Goal relaunches one coordinator with that event", async (t) => {
+  const f = discoveryFixture(t, false);
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("git", ["init", "--quiet", f.root]);
+  const created = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Fix the failing check",
+      request_id: "create-relaunch",
+    },
+    f.ctx,
+  );
+  f.service.dispose();
+  const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+  const state = store.load();
+  const entry = state.entries.find((value) => value.id === created.goal.id);
+  const repos = [f.root];
+  const piAutoWorkerBin = "/nix/store/pi-auto-worker/bin/pi-auto-worker";
+  const draftId = "session-12345678-1234-4234-9234-123456789abc";
+  const ref = "github.com/acme/demo#42";
+  const head = "b".repeat(40);
+  entry.revision++;
+  state.revision++;
+  // The landed Goal is active with its coordinator sealed and no live worker.
+  entry.status = "active";
+  entry.repos = repos;
+  entry.originBindings = [
+    {
+      name: "demo",
+      repository: f.root,
+      assigned_branch: "feature",
+      baseline_commit: "a".repeat(40),
+      forgeRepository: "github.com/acme/demo",
+    },
+  ];
+  entry.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin,
+    repos,
+    taskId: "task",
+    childId: "child-1",
+    jobId: "job-1",
+    attempt: 1,
+  };
+  entry.hostPrs = [
+    {
+      ref,
+      url: "https://github.com/acme/demo/pull/42",
+      branch: "feature",
+      state: "open",
+      ci: "failed",
+      head,
+      checkedAt: 1,
+    },
+  ];
+  store.save(state, { id: entry.id, change: { repos } });
+  stubForgePr(t, f.root, {
+    verdict: "ok",
+    pr: "https://github.com/acme/demo/pull/42",
+    state: "open",
+    branch: "feature",
+    ci: "failed",
+    head,
+  });
+  const { PrWatchers } = await import("./goal/prs.ts");
+  let watcher;
+  t.mock.method(PrWatchers.prototype, "start", function () {
+    watcher = this;
+  });
+  const executor = globalThis.__paeDelegatedGoalExecutorV1;
+  const events = [];
+  let resumes = 0;
+  let preparations = 0;
+  executor.verifyStopped = async () => {};
+  executor.piAutoGoalView = async () => ({ draftId });
+  executor.prepareResume = async () => {
+    preparations++;
+    return {};
+  };
+  executor.resume = async () => {
+    resumes++;
+    return {
+      taskId: "task",
+      childId: "child-2",
+      jobId: "job-2",
+      attempt: 2,
+      backend: "pi-auto",
+      piAutoWorkerBin,
+      repos,
+    };
+  };
+  executor.prEvent = async (_entry, prRef, event) => {
+    events.push({ prRef, event: event.event });
+    // The first delivery finds no live coordinator. The relaunch makes the second succeed.
+    if (resumes === 0)
+      throw Object.assign(new Error("no running child"), { code: "no_live_goal_child" });
+    return {};
+  };
+  t.after(() => {
+    delete executor.prepareResume;
+    delete executor.resume;
+    delete executor.prEvent;
+  });
+  const service = createWorkflowService(
+    {
+      appendEntry() {
+        throw Error("No parent message");
+      },
+      events: { emit() {} },
+    },
+    f.ctx,
+    f.runtime,
+    {},
+    { get: () => ({}) },
+    () => false,
+  );
+  t.after(() => service.dispose());
+  await service.manageSavedGoal({ scope: "saved", action: "status", goal_id: entry.id }, f.ctx);
+  assert.ok(watcher, "the open PR is watched");
+  watcher.onEvent(ref, { event: "ci-failed" });
+  for (let i = 0; i < 400 && events.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(resumes, 1, "one fresh coordinator is launched");
+  assert.equal(preparations, 1);
+  assert.deepEqual(events, [
+    { prRef: ref, event: "ci-failed" },
+    { prRef: ref, event: "ci-failed" },
+  ]);
+  const relaunched = store.load().entries.find((value) => value.id === entry.id);
+  assert.equal(relaunched.status, "active");
+  assert.equal(relaunched.child.attempt, 2);
+});
+
+for (const status of ["active", "paused"])
+  test(`a ${status} landed Goal completes once its PRs merge green, never merging`, async (t) => {
+    const f = discoveryFixture(t, false);
+    const { execFileSync } = await import("node:child_process");
+    execFileSync("git", ["init", "--quiet", f.root]);
+    const created = await f.service.manageSavedGoal(
+      { scope: "saved", action: "create", objective: "Land and finish", request_id: "create-auto" },
+      f.ctx,
+    );
+    f.service.dispose();
+    const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+    const state = store.load();
+    const entry = state.entries.find((value) => value.id === created.goal.id);
+    const repos = [f.root];
+    const piAutoWorkerBin = "/nix/store/pi-auto-worker/bin/pi-auto-worker";
+    const head = "b".repeat(40);
+    const refs = ["github.com/acme/demo#42", "github.com/acme/demo#43"];
+    entry.revision++;
+    state.revision++;
+    entry.status = status;
+    entry.repos = repos;
+    entry.originBindings = [
+      {
+        name: "demo",
+        repository: f.root,
+        assigned_branch: "feature",
+        baseline_commit: "a".repeat(40),
+        forgeRepository: "github.com/acme/demo",
+      },
+    ];
+    entry.child = {
+      backend: "pi-auto",
+      piAutoWorkerBin,
+      repos,
+      taskId: "task",
+      childId: "child-1",
+      jobId: "job-1",
+      attempt: 1,
+    };
+    entry.hostPrs = refs.map((ref, index) => ({
+      ref,
+      url: `https://github.com/acme/demo/pull/${42 + index}`,
+      branch: "feature",
+      state: "open",
+      ci: "pending",
+      head,
+      checkedAt: 1,
+    }));
+    store.save(state, { id: entry.id, change: { repos } });
+    stubForgePr(t, f.root, {
+      verdict: "ok",
+      pr: "https://github.com/acme/demo/pull/42",
+      state: "merged",
+      branch: "feature",
+      ci: "green",
+      head,
+    });
+    const { PrWatchers } = await import("./goal/prs.ts");
+    let watcher;
+    t.mock.method(PrWatchers.prototype, "start", function () {
+      watcher = this;
+    });
+    const executor = globalThis.__paeDelegatedGoalExecutorV1;
+    let cleanups = 0;
+    const prEvents = [];
+    executor.verifyStopped = async () => {};
+    executor.verifyCleanup = async () => {
+      cleanups++;
+    };
+    executor.verifyCompletion = async () => ({ requiresPrs: true, requiredPrs: [] });
+    executor.verifyPublishedPr = async () => {};
+    executor.prEvent = async (_entry, ref, event) => {
+      prEvents.push({ ref, event: event.event });
+      return {};
+    };
+    t.after(() => {
+      delete executor.prEvent;
+      delete executor.verifyCleanup;
+      delete executor.verifyCompletion;
+    });
+    globalThis.__testMainMessages = [];
+    t.after(() => delete globalThis.__testMainMessages);
+    const service = createWorkflowService(
+      {
+        appendEntry() {
+          throw Error("No parent message");
+        },
+        events: { emit() {} },
+        sendMessage(message) {
+          globalThis.__testMainMessages.push(message.content);
+        },
+      },
+      f.ctx,
+      f.runtime,
+      {},
+      { get: () => ({}) },
+      () => false,
+    );
+    t.after(() => service.dispose());
+    await service.manageSavedGoal({ scope: "saved", action: "status", goal_id: entry.id }, f.ctx);
+    globalThis.__testParentWakes = [];
+    t.after(() => delete globalThis.__testParentWakes);
+    watcher.onEvent(refs[1], { event: "merged" });
+    for (let i = 0; i < 400 && prEvents.length + globalThis.__testParentWakes.length < 1; i++)
+      await new Promise((r) => setTimeout(r, 10));
+    // One PR merged is not enough. The other is still open, so the Goal keeps its status.
+    assert.equal(store.load().entries.find((value) => value.id === entry.id).status, status);
+    assert.equal(cleanups, 0);
+    const wakes = globalThis.__testParentWakes.length;
+    watcher.onEvent(refs[0], { event: "merged" });
+    for (let i = 0; i < 400 && globalThis.__testMainMessages.length < 1; i++)
+      await new Promise((r) => setTimeout(r, 10));
+    const done = store.load().entries.find((value) => value.id === entry.id);
+    assert.equal(done.status, "complete");
+    assert.equal(cleanups, 1, "the completion gate verified cleanup");
+    assert.deepEqual(
+      done.hostPrs.map((value) => value.state),
+      ["merged", "merged"],
+    );
+    assert.equal(globalThis.__testMainMessages.length, 1);
+    for (const pr of done.hostPrs) assert.ok(globalThis.__testMainMessages[0].includes(pr.url));
+    // The completed Goal needs nothing from Main.
+    assert.equal(globalThis.__testParentWakes.length, wakes);
+  });
 
 test("host PR revision races retry once without changing the authorized Goal scope", async (t) => {
   for (const change of [
@@ -3201,6 +3775,45 @@ test("a restarted parent settles a Goal start that never launched a child (#707)
   assert.deepEqual(store.loadIntent(), []);
 });
 
+test("a Goal whose start failed before any child ran can be started again", async (t) => {
+  const f = discoveryFixture(t, false);
+  const executor = globalThis.__paeDelegatedGoalExecutorV1;
+  const start = executor.start;
+  let failures = 1;
+  executor.start = async (entry) => {
+    if (failures-- > 0) throw new Error("Coordinator failed to launch");
+    return start(entry);
+  };
+  const verified = [];
+  executor.verifyLaunchAbsent = async (entry) => {
+    verified.push(entry.id);
+  };
+  const created = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Start after a failed launch",
+      steps: [{ text: "Do the work", status: "pending" }],
+      request_id: "create-failed-start",
+    },
+    f.ctx,
+  );
+  const id = created.goal.id;
+  await assert.rejects(
+    f.service.manageSavedGoal(
+      { scope: "saved", action: "start", goal_id: id, request_id: "failed-start" },
+      f.ctx,
+    ),
+  );
+  const retried = await f.service.manageSavedGoal(
+    { scope: "saved", action: "start", goal_id: id, request_id: "retried-start" },
+    f.ctx,
+  );
+  assert.equal(retried.goal.status, "active");
+  assert.deepEqual(verified, [id], "the retry must prove the failed launch left no child");
+  assert.equal(f.starts(), 1);
+});
+
 if (process.env.TASK_BINARY)
   test("Taskwarrior tools queue and claim once before calling the run interface", async (t) => {
     const taskData = mkdtempSync(join(tmpdir(), "workflow-taskwarrior-"));
@@ -3392,4 +4005,200 @@ test("workflow views omit private stop proofs but keep registry evidence", async
   const view = await f.snapshot();
   assert.equal(view.delegatedGoals.entries[0].status, "paused");
   assert.equal(Object.hasOwn(view.delegatedGoals.entries[0], "stopProof"), false);
+});
+
+test("new Goals pick Pi Auto under full supervision without the setting", (t) => {
+  const agentSHKeys = [
+    "PI_SUPERVISED",
+    "PI_AUTO",
+    "PI_AGENTSH_ENABLE",
+    "PI_AGENTSH_MOCK_SUPERVISOR",
+    "PI_AGENTSH_READ_MODE",
+    "PI_AGENTSH_REMOTE",
+    "AGENTSH_SESSION_SUPERVISOR",
+    "AGENTSH_CHILD_CAPABILITY",
+    "AGENTSH_PERMISSION_GATE_SOCKET",
+    "AGENTSH_APPROVAL_UI_SOCKET",
+  ];
+  const saved = Object.fromEntries(agentSHKeys.map((key) => [key, process.env[key]]));
+  for (const key of agentSHKeys) delete process.env[key];
+  t.after(() => {
+    for (const key of agentSHKeys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  });
+  const f = discoveryFixture(t, false);
+  // Unsupervised (pi-unsafe) sessions keep native Goals while the setting is off.
+  assert.equal(f.service.piAutoCoordinatorEnabled(), false);
+  process.env.PI_SUPERVISED = "1";
+  assert.equal(f.service.piAutoCoordinatorEnabled(), true);
+  delete process.env.PI_SUPERVISED;
+  f.runtime.settings.experimental = { piAutoCoordinator: true };
+  assert.equal(f.service.piAutoCoordinatorEnabled(), true);
+});
+
+async function ownBranchFixture(t, branch, upstream) {
+  const { execFileSync } = await import("node:child_process");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "workflow-own-branch-")));
+  const agent = join(root, "agent");
+  const repo = join(root, "source");
+  const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+  execFileSync("git", ["init", "--quiet", "-b", "main", repo]);
+  git("config", "user.email", "fixture@example.invalid");
+  git("config", "user.name", "Fixture");
+  writeFileSync(join(repo, "NOTES.md"), "notes\n");
+  writeFileSync(join(repo, ".gitignore"), "ignored.txt\n");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "fixture");
+  git("remote", "add", "origin", "https://github.com/example/fixture.git");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  if (branch !== "main") git("checkout", "--quiet", "-b", branch);
+  git("config", `branch.${branch}.remote`, "origin");
+  git("config", `branch.${branch}.merge`, `refs/heads/${upstream}`);
+  git("config", "remote.origin.pushurl", "git@github.com:example/fixture.git");
+  // Uncommitted and ignored files stay in the user's checkout.
+  writeFileSync(join(repo, "NOTES.md"), "local edit\n");
+  writeFileSync(join(repo, "ignored.txt"), "local only\n");
+  mkdirSync(agent);
+  writeFileSync(
+    join(agent, "pi-worktree.json"),
+    JSON.stringify({ worktreeRoot: join(root, "trees") }),
+  );
+  const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  t.after(() => {
+    if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const f = discoveryFixture(t, false);
+  f.runtime.settings.experimental = { piAutoCoordinator: true };
+  const before = { head: git("rev-parse", "HEAD"), status: git("status", "--porcelain") };
+  const created = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Add a line to NOTES.md and open a PR",
+      repos: [repo],
+      request_id: randomUUID(),
+    },
+    f.ctx,
+  );
+  return { f, root, repo, git, before, created };
+}
+
+test("a Pi Auto Goal on the default branch runs on its own goal branch", async (t) => {
+  const { f, root, repo, git, before, created } = await ownBranchFixture(t, "main", "main");
+  const [path] = created.goal.repos;
+  const { execFileSync } = await import("node:child_process");
+  const inClone = (...args) =>
+    execFileSync("git", ["-C", path, ...args], { encoding: "utf8" }).trim();
+  const branch = inClone("branch", "--show-current");
+  assert.match(branch, /^goal\/add-a-line-to-notes-md/);
+  assert.ok(branch.length <= "goal/".length + 40);
+  assert.equal(path, join(root, "trees", "source", branch.replaceAll("/", "-")));
+  // An ordinary clone, since autonomous Drafts refuse linked worktrees.
+  assert.equal(
+    inClone("rev-parse", "--path-format=absolute", "--git-dir"),
+    inClone("rev-parse", "--path-format=absolute", "--git-common-dir"),
+  );
+  assert.equal(inClone("rev-parse", "--path-format=absolute", "--git-dir"), join(path, ".git"));
+  assert.equal(
+    inClone("for-each-ref", "--format=%(refname)", "refs/heads"),
+    `refs/heads/${branch}`,
+  );
+  assert.equal(inClone("config", `branch.${branch}.remote`), "origin");
+  assert.equal(inClone("config", `branch.${branch}.merge`), `refs/heads/${branch}`);
+  assert.equal(inClone("remote", "get-url", "origin"), git("remote", "get-url", "origin"));
+  assert.equal(
+    inClone("remote", "get-url", "--push", "origin"),
+    git("remote", "get-url", "--push", "origin"),
+  );
+  assert.equal(inClone("symbolic-ref", "refs/remotes/origin/HEAD"), "refs/remotes/origin/main");
+  assert.equal(inClone("rev-parse", "HEAD"), before.head);
+  // Clean, with no untracked or ignored files.
+  assert.equal(inClone("status", "--porcelain", "--ignored", "--untracked-files=all"), "");
+  // The user's checkout, branch and uncommitted work are untouched.
+  assert.equal(git("branch", "--show-current"), "main");
+  assert.equal(git("for-each-ref", "--format=%(refname)", "refs/heads"), "refs/heads/main");
+  assert.equal(git("rev-parse", "HEAD"), before.head);
+  assert.equal(git("status", "--porcelain"), before.status);
+  assert.equal(git("config", "branch.main.merge"), "refs/heads/main");
+  // Another Goal with the same objective gets a readable suffix.
+  const second = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Add a line to NOTES.md and open a PR",
+      repos: [repo],
+      request_id: randomUUID(),
+    },
+    f.ctx,
+  );
+  assert.equal(second.goal.repos[0], `${path}-2`);
+  // After the merge only a clean clone whose head is the merged PR head is removed.
+  const { removeMergedGoalClones } = await import("./goal/own-branch.ts");
+  const merged = (head) => [{ ref: "x", url: "x", branch, head, state: "merged", ci: "green" }];
+  await removeMergedGoalClones([repo, path], merged("0".repeat(40)));
+  assert.ok(existsSync(path));
+  writeFileSync(join(path, "ignored.txt"), "left behind\n");
+  await removeMergedGoalClones([repo, path], merged(before.head));
+  assert.ok(existsSync(path));
+  rmSync(join(path, "ignored.txt"));
+  await removeMergedGoalClones([repo, path], merged(before.head));
+  assert.equal(existsSync(path), false);
+  assert.equal(git("status", "--porcelain"), before.status);
+});
+
+test("a Pi Auto Goal on a feature branch with its own upstream keeps that checkout", async (t) => {
+  const { repo, git, before, created } = await ownBranchFixture(t, "feature", "feature");
+  assert.deepEqual(created.goal.repos, [repo]);
+  assert.equal(git("worktree", "list", "--porcelain").match(/^worktree /gm).length, 1);
+  assert.equal(git("status", "--porcelain"), before.status);
+});
+
+test("clearing a Pi Auto Goal removes its clean clone and keeps one with local work", async (t) => {
+  const { f, repo, created } = await ownBranchFixture(t, "main", "main");
+  const [path] = created.goal.repos;
+  const second = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Keep local work",
+      repos: [repo],
+      request_id: randomUUID(),
+    },
+    f.ctx,
+  );
+  const [kept] = second.goal.repos;
+  const { execFileSync } = await import("node:child_process");
+  writeFileSync(join(kept, "NEW.md"), "local\n");
+  execFileSync("git", ["-C", kept, "add", "NEW.md"]);
+  execFileSync("git", [
+    "-C",
+    kept,
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@t",
+    "commit",
+    "-qm",
+    "x",
+  ]);
+  const clear = (goal) =>
+    f.service.manageSavedGoal(
+      { scope: "saved", action: "clear", goal_id: goal.id, request_id: randomUUID() },
+      f.ctx,
+    );
+  const cleared = await clear(created.goal);
+  assert.equal(cleared.goal.status, "cleared");
+  assert.equal(existsSync(path), false);
+  assert.equal(cleared.note, undefined);
+  const notCleaned = await clear(second.goal);
+  assert.equal(notCleaned.goal.status, "cleared");
+  assert.ok(existsSync(join(kept, "NEW.md")));
+  assert.ok(notCleaned.note.includes(kept));
+  assert.ok(existsSync(repo));
 });

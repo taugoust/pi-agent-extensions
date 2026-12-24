@@ -55,7 +55,8 @@ export async function processStartToken(
   return readProcessStartToken(pid, options);
 }
 
-async function placementAt(
+/** The live placement of a known tmux pane, for jobs started on a worker's behalf. */
+export async function placementAt(
   tmux: string,
   socketPath: string,
   paneId: string,

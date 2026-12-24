@@ -3,6 +3,15 @@ import type { TaskInteractionAnswer, TaskInteractionInput } from "./foreground-t
 /** Shared validation for authenticated worker interactions, independent of transport. */
 export function validInteractionInput(input: any): input is TaskInteractionInput {
   if (!input || Buffer.byteLength(JSON.stringify(input)) > 24 * 1024) return false;
+  if (input.kind === "background_job")
+    return (
+      typeof input.toolCallId === "string" &&
+      input.toolCallId.length > 0 &&
+      Buffer.byteLength(input.toolCallId) <= 256 &&
+      !!input.params &&
+      typeof input.params === "object" &&
+      !Array.isArray(input.params)
+    );
   if (input.kind === "permission")
     return (
       typeof input.title === "string" &&
@@ -84,6 +93,13 @@ export function validInteractionAnswer(
   answer: any,
 ): answer is TaskInteractionAnswer {
   if (!answer || typeof answer.cancelled !== "boolean" || answer.kind !== input?.kind) return false;
+  if (input.kind === "background_job") {
+    if (answer.cancelled) return answer.result === undefined && answer.error === undefined;
+    return (
+      (answer.result === undefined) !== (answer.error === undefined) &&
+      (answer.error === undefined || typeof answer.error === "string")
+    );
+  }
   if (input.kind === "permission")
     return answer.cancelled
       ? answer.value === undefined

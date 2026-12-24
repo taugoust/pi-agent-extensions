@@ -304,6 +304,23 @@ test("idle-only cancellation refuses unresolved worker interactions", async () =
   });
 });
 
+test("a worker waiting on a background job request keeps a readable state", async () => {
+  await fixture({}, async (_server, store, manifest) => {
+    store.writeState({
+      ...store.readState(),
+      interactions: [
+        {
+          id: "job:pending",
+          workerEpoch: manifest.workerEpoch,
+          createdAt: new Date().toISOString(),
+          request: { kind: "background_job", toolCallId: "call", params: { action: "list" } },
+        },
+      ],
+    } as any);
+    assert.equal(store.readState().interactions?.length, 1);
+  });
+});
+
 test("finished Goal cleanup passes its narrow waiting-worker allowance", async () => {
   let received: unknown;
   await fixture(

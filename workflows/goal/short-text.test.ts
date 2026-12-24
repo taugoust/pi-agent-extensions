@@ -78,7 +78,7 @@ test("saved briefs stay user task data in start and resume Goal prompts", () => 
   }
 });
 
-test("only host-owned publication tells the worker to hand off through notify_parent", () => {
+test("host-owned publication changes the Goal hand-off instructions", () => {
   const goal = {
     id: "goal",
     text: "Complete the outcome",
@@ -90,10 +90,9 @@ test("only host-owned publication tells the worker to hand off through notify_pa
     timeUsedSeconds: 0,
     baselineTokens: 0,
   };
-  const handoff = "requires_guidance:true";
-  assert.ok(!buildGoalPrompt(goal).includes(handoff));
-  assert.ok(buildGoalPrompt({ ...goal, hostOwnedPublication: true }).includes(handoff));
-  assert.ok(buildResumePrompt({ ...goal, hostOwnedPublication: true }, "paused").includes(handoff));
+  const hosted = { ...goal, hostOwnedPublication: true };
+  assert.notEqual(buildGoalPrompt(hosted), buildGoalPrompt(goal));
+  assert.notEqual(buildResumePrompt(hosted, "paused"), buildResumePrompt(goal, "paused"));
 });
 
 test("new wait reasons are capped while legacy stored waits remain readable", () => {

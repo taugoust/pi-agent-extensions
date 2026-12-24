@@ -17,6 +17,7 @@ import {
   TuiNativeManager,
 } from "./tui-native.ts";
 import { nativeTuiStateRoot } from "./state-root.ts";
+import { agentSHGoalEgressRouteBridge } from "./goal-egress-routes.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { OCCUPIED_OWNER_ERROR } from "./headless-owner-machine.ts";
 import { installGuidance } from "./guidance-extension.ts";
@@ -75,9 +76,11 @@ import {
   SUBAGENT_PERMISSION_TOKEN_ENV,
   type SubagentPermissionAuthority,
 } from "../shared/subagent-permission.js";
+import type { AgentSHNativeChild, AgentSHNativeChildRequest } from "../sandbox/api.ts";
 import {
   adaptiveDispositionError,
   nativeSubagentRequestSupported,
+  plainNativeRequest,
   selectSubagentBackend,
   type AdaptiveSubagentBridge,
 } from "./backend.js";
@@ -218,6 +221,7 @@ import { MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
 import { mergeModeDeliveries, modeDeliveryNotice } from "./operator-mode.ts";
 import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goals.ts";
 import { checkPr, type GoalPr } from "../workflows/goal/prs.ts";
+import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
 
 type Mode = "single" | "parallel" | "chain";
 
@@ -402,6 +406,14 @@ type AgentSHBridge = AdaptiveSubagentBridge & {
 
 function agentSHBridge(): AgentSHBridge | undefined {
   return (globalThis as any).__AGENTSH_PI__ as AgentSHBridge | undefined;
+}
+
+/** Full AgentSH only. A native worker gets a fresh child capability for this launch. */
+function mintAgentSHNativeChild(request: AgentSHNativeChildRequest): Promise<AgentSHNativeChild> {
+  const bridge = agentSHBridge();
+  if (typeof bridge?.mintNativeChild !== "function")
+    throw new Error("AgentSH native child bridge is unavailable. Native fallback disabled");
+  return bridge.mintNativeChild(request);
 }
 
 function bridgeSupervisorState(bridge: AgentSHBridge | undefined): AgentSHRuntimeState | undefined {
@@ -2714,7 +2726,7 @@ function subagentParams() {
         pattern: "^(shared|draft)$",
         description:
           "Launch/Draft disposition only, never with operation: execution isolation. " +
-          "Omitted/shared uses AgentSH when configured, otherwise a native child. " +
+          "Omitted/shared runs as a native child, under AgentSH when configured. " +
           "draft requires AgentSH.",
       }),
     ),
@@ -2966,6 +2978,7 @@ function dropHeadlessTools(spec: any): void {
 }
 
 export default function (pi: ExtensionAPI) {
+  registerForgeTokenRedactions();
   configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   registerSubagentRoutingControls(pi);
   const quietState = installQuietState(pi);
@@ -3065,6 +3078,8 @@ export default function (pi: ExtensionAPI) {
           try {
             return (
               nativeDisposition() === "native" ||
+              (nativeDisposition() === "full" &&
+                typeof agentSHBridge()?.mintNativeChild === "function") ||
               currentSubagentPermissionAuthority()?.active === true
             );
           } catch {
@@ -3081,6 +3096,7 @@ export default function (pi: ExtensionAPI) {
             ctx,
             readInheritedSessionRoutingProfile(ctx),
           ),
+        mintAgentSHNativeChild,
       );
       headlessActivation = Promise.resolve(manager.activate(stableSessionId(ctx)))
         .then(async () => {
@@ -3110,6 +3126,8 @@ export default function (pi: ExtensionAPI) {
           try {
             return (
               nativeDisposition() === "native" ||
+              (nativeDisposition() === "full" &&
+                typeof agentSHBridge()?.mintNativeChild === "function") ||
               currentSubagentPermissionAuthority()?.active === true
             );
           } catch {
@@ -3135,6 +3153,8 @@ export default function (pi: ExtensionAPI) {
           );
         },
         hasLocalAuthenticatedFullBridge,
+        mintAgentSHNativeChild,
+        agentSHGoalEgressRouteBridge(agentSHBridge),
       );
       manager.activate(
         stableSessionId(ctx),
@@ -4822,6 +4842,12 @@ export default function (pi: ExtensionAPI) {
 
     async execute(toolCallId, params: any, signal, onUpdate, ctx) {
       const internalManagedExecution = params[INTERNAL_MANAGED_EXECUTION] === true;
+      const backendFor = (request: any) =>
+        selectSubagentBackend(
+          agentSHBridge(),
+          agentSHStartup,
+          plainNativeRequest(request, internalManagedExecution),
+        );
       const internalChildIdentities = Array.isArray(params[INTERNAL_CHILD_IDENTITIES])
         ? (params[INTERNAL_CHILD_IDENTITIES] as SubagentChildIdentity[])
         : undefined;
@@ -4932,7 +4958,7 @@ export default function (pi: ExtensionAPI) {
           launch.background !== true &&
           !launch.action &&
           launch.mode !== "draft" &&
-          selectSubagentBackend(agentSHBridge(), agentSHStartup).kind === "native";
+          backendFor(launch).kind === "native";
         if (!internalManagedExecution) {
           const toolsFromProfile = launchSpecs(params).map(usesProfileTools);
           params = await resolveSubagentProfiles(params, ctx);
@@ -4944,10 +4970,7 @@ export default function (pi: ExtensionAPI) {
         }
         // AgentSH's legacy protocol omits --tools for an empty list, which
         // would turn an explicit zero-tool profile into backend defaults.
-        if (
-          namedProfile &&
-          selectSubagentBackend(agentSHBridge(), agentSHStartup).kind === "agentsh"
-        ) {
+        if (namedProfile && backendFor(params).kind === "agentsh") {
           const specs = params.tasks ?? params.chain ?? [params];
           if (specs.some((spec: any) => Array.isArray(spec.tools) && spec.tools.length === 0))
             throw new Error(
@@ -5638,7 +5661,7 @@ export default function (pi: ExtensionAPI) {
           params.action ||
           params.mode === "draft" ||
           process.platform !== "linux" ||
-          selectSubagentBackend(agentSHBridge(), agentSHStartup).kind !== "native"
+          backendFor(params).kind !== "native"
         )
           throw new Error(
             "Worktree launch is supported by native Linux workers only. No backend " +
@@ -5667,20 +5690,30 @@ export default function (pi: ExtensionAPI) {
         ...(params.tasks ?? []),
         ...(params.chain ?? []),
       ].some((spec: any) => spec.verification?.length);
-      if (
-        configuredVerification &&
-        (process.platform !== "linux" ||
-          selectSubagentBackend(agentSHBridge(), agentSHStartup).kind !== "native" ||
-          params.action ||
-          params.mode === "draft")
-      ) {
+      const verificationUnsupported =
+        process.platform !== "linux" ||
+        backendFor(params).kind !== "native" ||
+        params.action ||
+        params.mode === "draft";
+      // Foreground native launches run headless, which has no verification controller.
+      const foregroundHeadless =
+        !verificationUnsupported &&
+        !internalManagedExecution &&
+        !params.operation &&
+        params.background !== true;
+      if (configuredVerification && (verificationUnsupported || foregroundHeadless)) {
         return {
           content: [
             {
               type: "text",
-              text:
-                "Runtime verification unavailable on this execution backend. " +
-                "configured gates prevent accepted delivery. No command was launched.",
+              // Draft mode needs AgentSH, so this names the cause without changing other text.
+              text: foregroundHeadless
+                ? "Verification gates run only in background workers. Set background=true. " +
+                  "No command was launched."
+                : params.mode === "draft"
+                  ? "Draft subagents can't run verification gates. No command was launched."
+                  : "Runtime verification unavailable on this execution backend. " +
+                    "configured gates prevent accepted delivery. No command was launched.",
             },
           ],
           isError: true,
@@ -5690,7 +5723,7 @@ export default function (pi: ExtensionAPI) {
       if (params.verification !== undefined && (params.tasks || params.chain))
         throw new Error("Configure verification on each task/chain item, not on the group");
       if (process.platform === "linux") {
-        const selected = selectSubagentBackend(agentSHBridge(), agentSHStartup);
+        const selected = backendFor(params);
         if (selected.kind === "unavailable") throw new Error(selected.message);
         if (selected.kind === "native") {
           if (!nativeSubagentRequestSupported(params))
@@ -5779,7 +5812,7 @@ export default function (pi: ExtensionAPI) {
           );
         }
         const bridge = agentSHBridge();
-        const backend = selectSubagentBackend(bridge, agentSHStartup);
+        const backend = backendFor(params);
         if (backend.kind === "unavailable") throw new Error(backend.message);
         if (backend.kind === "agentsh" && permissionSelection?.selected) {
           throw new Error(
@@ -5886,7 +5919,7 @@ export default function (pi: ExtensionAPI) {
         );
       }
       const bridge = agentSHBridge();
-      const backend = selectSubagentBackend(bridge, agentSHStartup);
+      const backend = backendFor(params);
       if (backend.kind === "unavailable") throw new Error(backend.message);
       if (backend.kind === "agentsh" && permissionSelection?.selected) {
         throw new Error(

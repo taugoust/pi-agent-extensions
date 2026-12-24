@@ -175,12 +175,24 @@ export async function runPiAutoClearProof(
     !/^[a-f0-9]{32}$/.test(nonce)
   )
     fail();
-  const { stdout } = await exec(executable, ["--goal-clear-proof", manifestPath, nonce], {
-    env: { ...process.env, PI_AUTO_STATE_DIR: stateDirectory },
-    timeout: 30_000,
-    maxBuffer: 8 * 1024 * 1024,
-    encoding: "utf8",
-  });
+  let stdout: string;
+  try {
+    ({ stdout } = await exec(executable, ["--goal-clear-proof", manifestPath, nonce], {
+      env: { ...process.env, PI_AUTO_STATE_DIR: stateDirectory },
+      timeout: 30_000,
+      maxBuffer: 8 * 1024 * 1024,
+      encoding: "utf8",
+    }));
+  } catch (error) {
+    // Name the helper's own reason, not the command line Node puts in the error.
+    const stderr = String((error as { stderr?: unknown }).stderr ?? "");
+    const reason = stderr
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .at(-1);
+    throw new Error(`Pi couldn't prove the Goal's VM resources are gone: ${reason || "no reason"}`);
+  }
   return JSON.parse(stdout);
 }
 export function unverifiedPiAutoResourceRows(bytes: Buffer): unknown[] {

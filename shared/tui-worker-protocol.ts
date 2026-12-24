@@ -45,7 +45,7 @@ type TuiWorkerManifestBase = {
   controlToken: string;
   /** Separate operator channel verifies this hash; generic control never does. */
   operatorCapabilityHash?: string;
-  launchMode?: "guard-only" | "none" | "pi-auto-controller";
+  launchMode?: "guard-only" | "none" | "pi-auto-controller" | "agentsh-child";
   foregroundOwner?: { pid: number; token: string };
   acceptance?: string[];
   acceptanceRevision?: number;
@@ -217,7 +217,9 @@ export type TuiWorkerOperation =
       operation: "idle_decision";
       decisionRequestId: string;
       choice: "ignore" | "compact" | "cancel";
-    };
+    }
+  /** Main's completion for a job it runs for this worker. Delivered like a local completion. */
+  | { operation: "job_completion"; jobId: string; state: string; message: string };
 
 export type TuiWorkerRequest = TuiWorkerIdentity &
   TuiWorkerOperation & {
@@ -277,7 +279,8 @@ export type TuiWorkerEvent = {
     | "idle_decision_cancelled"
     | "idle_decision_skipped"
     | "conversation_tool_start"
-    | "conversation_tool_end";
+    | "conversation_tool_end"
+    | "publication_ready";
   data?: unknown;
 };
 
@@ -365,6 +368,7 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
     rebind_guidance: ["binding"],
     respond_interaction: ["interactionId", "answer"],
     idle_decision: ["decisionRequestId", "choice"],
+    job_completion: ["jobId", "state", "message"],
   };
   const operation = text(data.operation, 32);
   if (!Object.hasOwn(fields, operation)) throw new Error("Unknown worker operation");
@@ -441,6 +445,12 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
       return { ...identity, operation, placement: parseTuiWorkerPlacement(data.placement) };
     case "rebind_guidance":
       return { ...identity, operation, binding: parseGuidanceBinding(data.binding) };
+    case "job_completion": {
+      const jobId = text(data.jobId, 64, /^job-[0-9a-f]{24}$/);
+      const state = text(data.state, 32);
+      const message = text(data.message, 8192);
+      return { ...identity, operation, jobId, state, message };
+    }
     case "idle_decision": {
       const decisionRequestId = text(data.decisionRequestId, 128, /^idle:[a-f0-9]{32}$/);
       const choice = data.choice;
@@ -453,7 +463,7 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
       const answer = data.answer as any;
       if (
         !answer ||
-        !["permission", "questionnaire"].includes(answer.kind) ||
+        !["permission", "questionnaire", "background_job"].includes(answer.kind) ||
         typeof answer.cancelled !== "boolean" ||
         Buffer.byteLength(JSON.stringify(answer)) > 24 * 1024
       )

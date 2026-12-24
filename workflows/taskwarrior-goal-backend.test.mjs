@@ -372,3 +372,15 @@ test("NFS data paths are refused before creating directories", () => {
   assert.throws(() => localGoalDirectory(target, () => 0x6969));
   assert.equal(existsSync(target), false);
 });
+
+test("an authorized Goal waits only while dependencies or schedule hold it", async () => {
+  const f = fixture();
+  const first = await f.create("First");
+  const second = await f.create("Second");
+  f.backend.edit(second.id, { depends: [first.id] });
+  assert.equal(f.backend.authorize(startRequest(first), f.root), true);
+  assert.equal(f.backend.authorize(startRequest(second), f.root), false);
+  const entries = new Map(f.backend.load().entries.map((entry) => [entry.id, entry]));
+  assert.ok(!entries.get(first.id).waiting);
+  assert.ok(entries.get(second.id).waiting);
+});

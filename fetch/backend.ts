@@ -7,6 +7,7 @@ import {
   type AgentSHStartupClassification,
 } from "../shared/agentsh-mode.js";
 import type { AgentSHPiAPI } from "../sandbox/api.js";
+import { agentSHFailureHints, execPolicyDenial } from "../sandbox/exec-result.js";
 
 export type FetchBackendSelection =
   | { kind: "native" }
@@ -98,6 +99,24 @@ function parseHeaderBlocks(text: string): {
     headers[name] = headers[name] ? `${headers[name]}, ${value}` : value;
   }
   return { status, statusText: match[2]?.trim() || STATUS_CODES[status] || "", headers };
+}
+
+/** The policy denial of a fetch, named by its operation and target. */
+function fetchDenial(result: unknown, url: string): string | undefined {
+  const denial = execPolicyDenial(result as any);
+  if (!denial) return undefined;
+  const guidance = (result as any).exec_response?.guidance ?? (result as any).guidance;
+  if (guidance?.blocked_operation !== "connect") return `AgentSH denied: ${denial}`;
+  let target = url;
+  let scheme = "HTTP";
+  try {
+    const parsed = new URL(url);
+    target = parsed.host;
+    scheme = parsed.protocol === "https:" ? "HTTPS" : "HTTP";
+  } catch {
+    /* keep the raw URL */
+  }
+  return `AgentSH denied: Connect over ${scheme}: ${target}`;
 }
 
 export async function executeAgentSHFetch(
@@ -216,6 +235,9 @@ ${finalStatus}`;
     },
     { signal: request.signal },
   );
+  // A proxy denial comes before any metadata, so name it instead of the metadata mismatch.
+  const denial = fetchDenial(result, request.url);
+  if (denial) throw new Error(denial);
   const stderr = String(result.stderr || "");
   const marker = stderr.lastIndexOf(token);
   if (marker < 0) throw new Error("AgentSH curl response metadata was missing or truncated");
@@ -238,20 +260,23 @@ ${finalStatus}`;
   const curlError = Buffer.from(fields[6] || "", "base64")
     .toString("utf8")
     .trim();
-  const parsed = parseHeaderBlocks(headerText);
-  if (parsed.status !== reportedStatus)
-    throw new Error("AgentSH curl status metadata did not match the final response headers");
   const tooLarge = bodyLength > request.maxBodyBytes;
   if (tooLarge && outputPath)
     throw new Error(
       `Response exceeded maxBodyBytes (${request.maxBodyBytes}). Output file was not replaced`,
     );
+  // Check the transfer before the headers. A refused or denied connection has no headers to parse.
   if (curlStatus !== 0 && !(curlStatus === 23 && tooLarge)) {
+    const hints = agentSHFailureHints(`${curlError}\n${stderr.slice(0, marker)}`, request.url);
     throw new Error(
       `AgentSH curl failed with code ${curlStatus}` +
-        `${curlError ? `: ${curlError.slice(0, 500)}` : ""}`,
+        `${curlError ? `: ${curlError.slice(0, 500)}` : ""}` +
+        hints.map((hint) => `\n${hint}`).join(""),
     );
   }
+  const parsed = parseHeaderBlocks(headerText);
+  if (parsed.status !== reportedStatus)
+    throw new Error("AgentSH curl status metadata did not match the final response headers");
   const exitCode = Number(result.exitCode ?? result.exit_code ?? 0);
   const allowedHTTPExit = exitCode === 66 && (parsed.status < 200 || parsed.status >= 300);
   if ((result as any).stderr_truncated === true || (result as any).stderrTruncated === true)
