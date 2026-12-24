@@ -5,7 +5,6 @@ import { agentSHChildLaunchComplete, classifyAgentSHStartup } from "../shared/ag
 import { plainNativeRequest, selectSubagentBackend } from "./backend.ts";
 import { NativeChildGrants } from "./native-child-grants.ts";
 
-const LAUNCHER = "/nix/store/0000-pi-worker-launcher/bin/launcher";
 const CAPABILITY = "c".repeat(43);
 const SUPERVISOR = {
   AGENTSH_SESSION_SUPERVISOR: "/run/agentsh/session.sock",
@@ -15,16 +14,34 @@ const SUPERVISOR = {
 };
 const childEnv = { ...SUPERVISOR, AGENTSH_CHILD_CAPABILITY: CAPABILITY };
 
-function grant(id: string, log: string[], options: { failRevoke?: boolean } = {}) {
+function grant(id: string, log: string[]) {
   return {
     cwd: "/home/user/project",
     env: childEnv,
     async revoke() {
       log.push(`revoke:${id}`);
-      if (options.failRevoke) throw new Error("AgentSH unreachable");
     },
   } satisfies AgentSHNativeChild;
 }
+
+const bridge = {
+  subagentAdapter: {
+    execute: () => undefined,
+    detailsFailed: () => false,
+    renderCall: () => undefined,
+    renderResult: () => undefined,
+  },
+  mintNativeChild: async (_request: AgentSHNativeChildRequest) => grant("x", []),
+  getSupervisorState: () => ({
+    configured: true,
+    active: true,
+    protocol: "rest" as const,
+    status: "connected",
+    source: "agentsh-env",
+    socketPath: "/run/agentsh/session.sock",
+    sessionId: "session-0123",
+  }),
+};
 
 test("plain requests are the only ones that run as native workers under full AgentSH", () => {
   assert.equal(plainNativeRequest({ task: "x" }), true);
@@ -40,25 +57,6 @@ test("plain requests are the only ones that run as native workers under full Age
 test("full AgentSH selects native for plain launches and keeps the adapter for drafts", () => {
   const startup = classifyAgentSHStartup(SUPERVISOR);
   assert.equal(startup.kind, "full");
-  const adapter = {
-    execute: () => undefined,
-    detailsFailed: () => false,
-    renderCall: () => undefined,
-    renderResult: () => undefined,
-  };
-  const bridge = {
-    subagentAdapter: adapter,
-    mintNativeChild: async (_request: AgentSHNativeChildRequest) => grant("x", []),
-    getSupervisorState: () => ({
-      configured: true,
-      active: true,
-      protocol: "rest" as const,
-      status: "connected",
-      source: "agentsh-env",
-      socketPath: "/run/agentsh/session.sock",
-      sessionId: "session-0123",
-    }),
-  };
   assert.equal(selectSubagentBackend(bridge, startup, true).kind, "native");
   assert.equal(selectSubagentBackend(bridge, startup, false).kind, "agentsh");
   assert.equal(
@@ -69,24 +67,6 @@ test("full AgentSH selects native for plain launches and keeps the adapter for d
 
 test("a Pi Auto VM host under full AgentSH keeps the adapter for plain launches", () => {
   const startup = classifyAgentSHStartup({ ...SUPERVISOR, PI_AUTO: "1" });
-  const bridge = {
-    subagentAdapter: {
-      execute: () => undefined,
-      detailsFailed: () => false,
-      renderCall: () => undefined,
-      renderResult: () => undefined,
-    },
-    mintNativeChild: async () => grant("x", []),
-    getSupervisorState: () => ({
-      configured: true,
-      active: true,
-      protocol: "rest" as const,
-      status: "connected",
-      source: "agentsh-env",
-      socketPath: "/run/agentsh/session.sock",
-      sessionId: "session-0123",
-    }),
-  };
   const previous = process.env.PI_AUTO;
   process.env.PI_AUTO = "1";
   try {
@@ -99,24 +79,6 @@ test("a Pi Auto VM host under full AgentSH keeps the adapter for plain launches"
 
 test("a child process under full AgentSH keeps the adapter, since it cannot mint", () => {
   const startup = classifyAgentSHStartup(childEnv);
-  const bridge = {
-    subagentAdapter: {
-      execute: () => undefined,
-      detailsFailed: () => false,
-      renderCall: () => undefined,
-      renderResult: () => undefined,
-    },
-    mintNativeChild: async () => grant("x", []),
-    getSupervisorState: () => ({
-      configured: true,
-      active: true,
-      protocol: "rest" as const,
-      status: "connected",
-      source: "agentsh-env",
-      socketPath: "/run/agentsh/session.sock",
-      sessionId: "session-0123",
-    }),
-  };
   const previous = process.env.AGENTSH_CHILD_CAPABILITY;
   process.env.AGENTSH_CHILD_CAPABILITY = CAPABILITY;
   try {
