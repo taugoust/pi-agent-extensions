@@ -5690,20 +5690,27 @@ export default function (pi: ExtensionAPI) {
         ...(params.tasks ?? []),
         ...(params.chain ?? []),
       ].some((spec: any) => spec.verification?.length);
-      if (
-        configuredVerification &&
-        (process.platform !== "linux" ||
-          backendFor(params).kind !== "native" ||
-          params.action ||
-          params.mode === "draft")
-      ) {
+      const verificationUnsupported =
+        process.platform !== "linux" ||
+        backendFor(params).kind !== "native" ||
+        params.action ||
+        params.mode === "draft";
+      // Foreground native launches run headless, which has no verification controller.
+      const foregroundHeadless =
+        !verificationUnsupported &&
+        !internalManagedExecution &&
+        !params.operation &&
+        params.background !== true;
+      if (configuredVerification && (verificationUnsupported || foregroundHeadless)) {
         return {
           content: [
             {
               type: "text",
               // Draft mode needs AgentSH, so this names the cause without changing other text.
-              text:
-                params.mode === "draft"
+              text: foregroundHeadless
+                ? "Verification gates run only in background workers. Set background=true. " +
+                  "No command was launched."
+                : params.mode === "draft"
                   ? "Draft subagents can't run verification gates. No command was launched."
                   : "Runtime verification unavailable on this execution backend. " +
                     "configured gates prevent accepted delivery. No command was launched.",
