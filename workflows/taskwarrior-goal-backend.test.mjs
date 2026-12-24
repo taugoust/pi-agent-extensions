@@ -372,26 +372,3 @@ test("NFS data paths are refused before creating directories", () => {
   assert.throws(() => localGoalDirectory(target, () => 0x6969));
   assert.equal(existsSync(target), false);
 });
-
-test("An unconfigured extension reads Goal checkpoints from the workflows defaults", async () => {
-  const f = fixture();
-  const { mkdirSync, rmSync, writeFileSync } = await import("node:fs");
-  const agentDir = process.env.PI_CODING_AGENT_DIR;
-  mkdirSync(join(agentDir, "defaults"), { recursive: true });
-  writeFileSync(
-    join(agentDir, "defaults", "workflows.json"),
-    JSON.stringify({ goals: { taskData: f.settings.taskData } }),
-  );
-  const branch = [];
-  const pi = {
-    appendEntry: (customType, data) => branch.push({ type: "custom", customType, data }),
-  };
-  configureGoalBackend(f.settings);
-  appendGoalCheckpoint(pi, "goal-state", { goal: { id: "goal", status: "active" } });
-  configureGoalBackend(undefined);
-  try {
-    assert.equal(goalSessionBranch({ getBranch: () => branch }).at(-1).data.goal.id, "goal");
-  } finally {
-    rmSync(join(agentDir, "defaults", "workflows.json"));
-  }
-});
