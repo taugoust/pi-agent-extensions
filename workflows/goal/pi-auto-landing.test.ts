@@ -79,8 +79,26 @@ test("a failed step keeps the Goal: one actionable line, no publish and no disca
   assert.equal(result.failedStep, "apply");
   assert.deepEqual(calls, ["seal", "review draft-1"]);
   assert.equal(lines.length, 1);
-  assert.match(lines[0]!, /^Landing stopped at apply because restricted path needs approval\./);
+  assert.match(lines[0]!, /^Landing failed at apply: restricted path needs approval\./);
   assert.ok(!calls.some((call) => call.startsWith("discard")));
+});
+
+test("a failed Draft action shows pi-auto's error, not its JSON result", async () => {
+  const result = JSON.stringify({
+    schema_version: 1,
+    status: "failed",
+    final: "Exact Draft ID: draft-1\n\nDraft publish failed.",
+    summary: "Pi Auto Apply notice.\npi-auto: no forge token for github.com",
+  });
+  const { deps, lines } = harness({
+    publish: async () => {
+      throw new Error(result);
+    },
+  });
+  await landPiAutoGoal(deps);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /^Landing failed at publish: pi-auto: no forge token for github\.com\./);
+  assert.ok(!lines[0]!.includes("{"));
 });
 
 test("a publish without a PR URL is one actionable line and records nothing", async () => {
@@ -89,7 +107,7 @@ test("a publish without a PR URL is one actionable line and records nothing", as
   assert.equal(result.failedStep, "publish");
   assert.ok(!calls.some((call) => call.startsWith("register")));
   assert.equal(lines.length, 1);
-  assert.match(lines[0]!, /^Landing stopped at publish/);
+  assert.match(lines[0]!, /^Landing failed at publish/);
 });
 
 test("an approval that stays pending does not settle the caller until answered", async () => {

@@ -41,17 +41,22 @@ export function parsePublishedPrUrls(output: string): string[] {
   return urls;
 }
 
+/** A Draft action failure is a JSON result; its summary's last line is pi-auto's own error. */
 function reasonText(error: unknown): string {
-  const text = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ").trim();
+  let text = error instanceof Error ? error.message : String(error);
+  try {
+    const summary = JSON.parse(text)?.summary;
+    if (typeof summary === "string") text = summary.trim().split("\n").at(-1) ?? "";
+  } catch {
+    // Not a Draft action result.
+  }
+  text = text.replace(/\s+/g, " ").replace(/\.$/, "").trim();
   return (text || "unknown error").slice(0, MAX_REASON_LENGTH);
 }
 
 function stepFailure(step: PiAutoLandingStep, error: unknown): string {
-  return (
-    `Landing stopped at ${step} because ${reasonText(error)}. ` +
-    "The Goal and its Draft are kept. Fix the cause, then ask the coordinator to call " +
-    "goal_complete again."
-  );
+  const reason = reasonText(error);
+  return `Landing failed at ${step}: ${reason}. Goal and Draft kept; resume the Goal to retry.`;
 }
 
 /** Land the coordinator's ready work: seal, review, apply, publish, then record each PR. */
@@ -66,10 +71,7 @@ export async function landPiAutoGoal(deps: PiAutoLandingDeps): Promise<PiAutoLan
     step = "publish";
     const urls = parsePublishedPrUrls(await deps.publish(draftId));
     if (!urls.length) {
-      deps.notify(
-        "Landing stopped at publish because the publish reported no PR. " +
-          "The Goal and its Draft are kept. Check the Goal status.",
-      );
+      deps.notify(stepFailure("publish", "no PR was reported"));
       return { landed: false, prs: [], failedStep: "publish" };
     }
     step = "register";
