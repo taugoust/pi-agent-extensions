@@ -1,6 +1,7 @@
 import { readExtensionDefaults } from "./extension-defaults.js";
 import { setStatusIfChanged } from "./status-line.ts";
 import { redactCommandLine } from "./redact-command.ts";
+import { approvalPromptOpen } from "./approval-prompts.ts";
 import {
   MAX_QUIET_STATE_BATCH_BYTES,
   MAX_QUIET_STATE_UPDATE_BYTES,
@@ -1933,7 +1934,8 @@ export function installQuietState(
   pi.on("session_compact_failed", endCompaction);
   pi.on("ui_prompt_start", async (_event, ctx) => {
     const hub = ownedHub(ctx);
-    if (!hub) return;
+    // An AgentSH approval can stay open for an hour, so results keep flowing while it waits.
+    if (!hub || approvalPromptOpen()) return;
     transition(hub, { type: "ui-observed", active: true });
     clearTimers(hub);
     refreshStatus(hub);

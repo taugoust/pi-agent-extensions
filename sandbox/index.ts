@@ -48,6 +48,7 @@ import { subagentRequestRoutingEnvironment } from "../shared/subagent-routing.ts
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { redactCommandLine } from "../shared/redact-command.ts";
 import { redactToolResult } from "../shared/redact-tool-result.ts";
+import { openApprovalPrompt } from "../shared/approval-prompts.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -1335,6 +1336,25 @@ function terminalPromptTurn(
 }
 
 function showTerminalApprovalPrompt(
+  ctx: ExtensionContext,
+  presentation: ReturnType<typeof approvalPresentation>,
+  choices: ApprovalChoice[],
+  signal: AbortSignal,
+  queue?: SupervisorState,
+): Promise<string | undefined> {
+  // An approval may wait an hour. Quiet-state must not hold unrelated results back for it.
+  const close = openApprovalPrompt();
+  let shown: Promise<string | undefined>;
+  try {
+    shown = openTerminalApprovalPrompt(ctx, presentation, choices, signal, queue);
+  } catch (error) {
+    close();
+    throw error;
+  }
+  return shown.finally(close);
+}
+
+function openTerminalApprovalPrompt(
   ctx: ExtensionContext,
   presentation: ReturnType<typeof approvalPresentation>,
   choices: ApprovalChoice[],

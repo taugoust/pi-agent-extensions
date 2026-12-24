@@ -67,6 +67,7 @@ sources=(
   shared/watch-menu.ts
   shared/task-interactions.ts
   shared/quiet-state.ts
+  shared/approval-prompts.ts
   shared/status-line.ts
   shared/redact-command.ts
   shared/quiet-state-machine.ts

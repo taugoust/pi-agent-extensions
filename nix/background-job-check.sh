@@ -37,7 +37,7 @@ shared_sources=(
   quiet-state-dispatch-machine.ts quiet-state-dispatch-machine.test.ts
   quiet-state-policy-machine.ts quiet-state-policy-machine.test.ts
   quiet-state-ack-machine.ts quiet-state-ack-machine.test.ts
-  status-line.ts worktree-lock.ts process-owner.ts process-owner-evidence.ts
+  status-line.ts worktree-lock.ts process-owner.ts process-owner-evidence.ts approval-prompts.ts
 )
 background_sources=(
   index.ts manager.ts cleanup-owner.ts cleanup-owner.test.ts publication.ts publication.test.ts

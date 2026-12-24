@@ -8,6 +8,7 @@ import {
   releaseHeldWakes,
   WATCH_ALERT_PREFIX,
 } from "./quiet-state.js";
+import { openApprovalPrompt } from "./approval-prompts.js";
 
 const pause = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 let entries: any[] = [];
@@ -903,13 +904,21 @@ assert.equal(manyUpdates(), 26);
 await many.emit("ui_prompt_end");
 await pause(100);
 assert.equal(manyUpdates(), 27);
+// An AgentSH approval can wait an hour, so it doesn't hold an unrelated result back.
+const closeApproval = openApprovalPrompt();
+await many.emit("ui_prompt_start");
+manyQuiet.enqueue(ctx, { kind: "subagent", id: "approval-wait", completion: true });
+await pause(100);
+assert.equal(manyUpdates(), 28, "an open approval held an unrelated result");
+await many.emit("ui_prompt_end");
+closeApproval();
 await many.commands.get("harness-state").handler("disable", ctx);
 assert.equal(
   manyQuiet.enqueue(ctx, { kind: "subagent", id: "disabled-completion", completion: true }),
   false,
 );
 await pause(30);
-assert.equal(manyUpdates(), 27, "explicit disable did not suppress completion");
+assert.equal(manyUpdates(), 28, "explicit disable did not suppress completion");
 await many.emit("session_shutdown", { reason: "quit" });
 // Shell completion uses the same safe delivery path, but backend-specific instructions.
 entries = [];
