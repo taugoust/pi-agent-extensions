@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as execResultModule from "./exec-result.js";
 import {
-  debuggerBlockedHint,
+  agentSHFailureHints,
   execFailureText,
   execPolicyDenial,
   normalizeExecResult,
@@ -13,7 +13,7 @@ import {
 } from "./exec-result.js";
 
 assert.deepEqual(Object.keys(execResultModule).sort(), [
-  "debuggerBlockedHint",
+  "agentSHFailureHints",
   "execFailureText",
   "execPolicyDenial",
   "networkHelperDown",
@@ -355,8 +355,19 @@ for (const testCase of semanticCases) {
     "PTRACE_TRACEME: Operation not permitted",
     "No permission to enable task-clock event.",
   ])
-    assert.ok(debuggerBlockedHint(output), output);
-  assert.equal(debuggerBlockedHint("cc: error: no input files"), undefined);
+    assert.equal(agentSHFailureHints(output).length, 1, output);
+  assert.deepEqual(agentSHFailureHints("cc: error: no input files"), []);
+}
+
+// An SSH agent, a PID outside the session and the tmux server each get their own hint.
+{
+  const hints = [
+    "Error connecting to agent: Permission denied",
+    "bash: line 1: kill: (4242) - No such process",
+    "error connecting to /tmp/tmux-1000/default (Permission denied)",
+  ].map((output) => agentSHFailureHints(output));
+  assert.ok(hints.every((hint) => hint.length === 1));
+  assert.equal(new Set(hints.flat()).size, 3);
 }
 
 console.log("sandbox exec result checks passed");

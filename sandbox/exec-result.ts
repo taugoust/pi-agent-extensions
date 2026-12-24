@@ -281,14 +281,29 @@ function blockedRuleMessage(result: ExecResult, rule: unknown): string | undefin
     .replace(/[.\s]+$/, "");
 }
 
-const DEBUGGER_BLOCKED =
-  /ptrace: Operation not permitted|PTRACE_SEIZE failed|PTRACE_TRACEME|No permission to enable/;
+/** Failures AgentSH causes on purpose, by their error text, with what to do instead. */
+const AGENTSH_FAILURE_HINTS: ReadonlyArray<[RegExp, string]> = [
+  [
+    /ptrace: Operation not permitted|PTRACE_SEIZE failed|PTRACE_TRACEME|No permission to enable/,
+    "ptrace, rr and perf are blocked under AgentSH. Use pi-unsafe for debugging.",
+  ],
+  [
+    /Error connecting to agent: Permission denied/,
+    "pi uses the SSH agent it found at start. Restart pi to pick up a new agent.",
+  ],
+  [
+    /\bkill: .*No such process/,
+    "Commands only see this session's processes. Use background_job to stop jobs.",
+  ],
+  [
+    /error connecting to \/tmp\/tmux-/,
+    "The tmux server is blocked under AgentSH. Use background_job instead.",
+  ],
+];
 
-/** A hint for a debugger or profiler that failed because AgentSH blocks ptrace and perf. */
-export function debuggerBlockedHint(output: string): string | undefined {
-  return DEBUGGER_BLOCKED.test(output)
-    ? "ptrace, rr and perf are blocked under AgentSH. Use pi-unsafe for debugging."
-    : undefined;
+/** One line for each failure in a command's output that AgentSH caused on purpose. */
+export function agentSHFailureHints(output: string): string[] {
+  return AGENTSH_FAILURE_HINTS.filter(([pattern]) => pattern.test(output)).map(([, hint]) => hint);
 }
 
 /** True when AgentSH refused a command because its network helper is gone. */
