@@ -257,6 +257,33 @@ test(
   },
 );
 
+test("early worker exit names the worker's last log line", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-startup-log-"));
+  const backend = new TuiWorkerTmux();
+  const placement = { socketPath: "/fixture/tmux", paneId: "%42" };
+  (backend as any).inspect = async () => ({ dead: true, placement, panePid: 42 });
+  (backend as any).run = async () => "1|";
+  try {
+    await writeFile(
+      join(root, "worker.log"),
+      "pi-auto: Starting MicroVM Draft\npi-auto: Git Draft input preparation failed\n",
+    );
+    const manifest = {
+      sessionFile: join(root, "session.jsonl"),
+      workerEpoch: "epoch",
+      execution: "tmux",
+      presentation: "background",
+      launchMode: "pi-auto-controller",
+    } as TuiWorkerManifest;
+    await assert.rejects(
+      backend.waitReady(manifest, 100),
+      /status 1\. pi-auto: Git Draft input preparation failed$/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("early worker exit retains bounded safe startup diagnostics", async () => {
   const root = await mkdtemp(join(tmpdir(), "worker-startup-exit-"));
   const backend = new TuiWorkerTmux();

@@ -621,6 +621,21 @@ export function piAutoControllerLaunchContract(
   return { launcher, launchMode: "pi-auto-controller" };
 }
 
+/** The worker's last log line, so a startup failure says why. Bounded and control-free. */
+async function lastLogLine(path: string): Promise<string | undefined> {
+  try {
+    const text = (await readFile(path, "utf8")).slice(-4096);
+    const line = text
+      .split("\n")
+      .map((value) => value.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim())
+      .filter(Boolean)
+      .at(-1);
+    return line?.slice(0, 300);
+  } catch {
+    return undefined;
+  }
+}
+
 export class TuiWorkerTmux {
   readonly executable: string;
   private readonly workerStatusTimeoutMs = WORKER_STATUS_TIMEOUT_MS;
@@ -1696,7 +1711,10 @@ export class TuiWorkerTmux {
       ? `signal ${exit.exitSignal}`
       : `status ${exit.exitStatus ?? "unknown"}`;
     if (startupError) throw new Error(`Worker failed before control became ready. ${startupError}`);
-    throw new Error(`Worker exited before control became ready with ${detail}.`);
+    const lastLog = await lastLogLine(join(dirname(failurePath), "worker.log"));
+    throw new Error(
+      `Worker exited before control became ready with ${detail}.${lastLog ? ` ${lastLog}` : ""}`,
+    );
   }
   /** Records which startup condition was never met, then fails the launch. */
   private async failStartupTimeout(
