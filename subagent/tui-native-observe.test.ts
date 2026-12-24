@@ -3238,6 +3238,121 @@ test("native refresh coalesces callers behind one slow scan", async () => {
   }
 });
 
+/** Rejects when work takes longer than ms. */
+function within<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`No answer within ${ms} ms`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+test("list, tasks and status answer from the last known state behind a slow worker", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-stale-read-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const child: any = {
+    childId: `subagent-child-${"b".repeat(24)}`,
+    taskId: `subagent-task-${"c".repeat(24)}`,
+    directory: join(root, "workers", "a".repeat(24)),
+    state: "running",
+    spec: { task: "work" },
+    started: true,
+    notifiedSequence: 0,
+    operatorCapability: "f".repeat(64),
+  };
+  const group: any = {
+    id: `subagent-job-${"a".repeat(24)}`,
+    owner: "parent",
+    background: true,
+    mode: "single",
+    launchMode: "none",
+    children: [child],
+  };
+  manager.owner = "parent";
+  manager.groups.set(group.id, group);
+  // A slow worker holds the shared refresh and the observation of descendant workers.
+  manager.refreshFlight = new Promise(() => {});
+  manager.observeDescendants = () => new Promise(() => {});
+  try {
+    for (const params of [
+      { operation: "list" },
+      { operation: "tasks" },
+      { operation: "status", job_id: group.id },
+    ]) {
+      const result = await within(manager.operation(params, "parent"), 2000);
+      assert.equal(result.details.group?.job_id ?? result.details.groups[0].job_id, group.id);
+      assert.equal(result.details.stale_view, true);
+    }
+  } finally {
+    manager.refreshFlight = undefined;
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a launch commits while other workers' refresh holds the shared queue", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-launch-queue-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const priorLauncher = process.env.PI_TUI_WORKER_LAUNCHER;
+  const priorMode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
+  process.env.PI_TUI_WORKER_LAUNCHER = "/nix/store/test/bin/pi";
+  process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
+  manager.refresh = async () => {}; // Never launch real workers.
+  manager.activate("owner");
+  manager.tmux.resolveCaller = async () => ({
+    socketPath: "/unused",
+    serverEpoch: "1:2",
+    sessionId: "$1",
+    windowId: "@1",
+    paneId: "%1",
+  });
+  // A slow refresh of other workers holds the shared serial queue.
+  const held = Promise.withResolvers<void>();
+  manager.queue = held.promise;
+  try {
+    const result = await within(
+      manager.launch({ background: true, task: "Independent work" }, "owner", root),
+      2000,
+    );
+    assert.ok(manager.groups.get(result.details.job_id));
+    // A launch whose request was cancelled before commit adds nothing.
+    const controller = new AbortController();
+    const blocked = Promise.withResolvers<void>();
+    manager.launchQueue = blocked.promise;
+    const cancelled = manager.launch(
+      { background: true, task: "Cancelled work" },
+      "owner",
+      root,
+      controller.signal,
+    );
+    const groups = manager.groups.size;
+    controller.abort();
+    blocked.resolve();
+    await assert.rejects(cancelled);
+    assert.equal(manager.groups.size, groups);
+  } finally {
+    held.resolve();
+    if (priorLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
+    else process.env.PI_TUI_WORKER_LAUNCHER = priorLauncher;
+    if (priorMode === undefined) delete process.env.PI_TUI_WORKER_LAUNCH_MODE;
+    else process.env.PI_TUI_WORKER_LAUNCH_MODE = priorMode;
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("managed Goal completion cancel preserves delivery and refuses job exit wakes", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-completed-goal-cancel-"));
   const directory = join(root, "workers", "a".repeat(24));

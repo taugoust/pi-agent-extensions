@@ -212,6 +212,41 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
   }
 }
 
+/** Pause, resume and clear act on the Goal as it is now, whatever changed since it was read. */
+export const SAVED_LIFECYCLE_ACTIONS: readonly string[] = ["pause", "resume", "clear"];
+
+type EditedGoal = Pick<
+  DelegatedGoalEntry,
+  "text" | "brief" | "repos" | "tasks" | "tokenBudget" | "continuationLimits"
+>;
+/**
+ * True when an update changes a field that someone else changed between `seen` and `now`.
+ * Task status changes, which a coordinator makes all the time, never conflict with an edit.
+ */
+export function savedEditConflict(
+  params: SavedGoalControl,
+  seen: Readonly<EditedGoal>,
+  now: Readonly<EditedGoal>,
+): boolean {
+  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  if (params.objective !== undefined && seen.text !== now.text) return true;
+  if (params.brief !== undefined && !same(seen.brief, now.brief)) return true;
+  if (params.repos !== undefined && !same(seen.repos, now.repos)) return true;
+  if (
+    params.token_budget !== undefined &&
+    (!same(seen.tokenBudget, now.tokenBudget) ||
+      !same(seen.continuationLimits, now.continuationLimits))
+  )
+    return true;
+  const seenText = new Map(seen.tasks.map((task) => [task.id, task.text]));
+  const nowText = new Map(now.tasks.map((task) => [task.id, task.text]));
+  const touched = [
+    ...(params.task_edits ?? []).flatMap((edit) => [edit.id, edit.before_task_id]),
+    ...(params.remove_task_ids ?? []),
+  ].filter((id): id is string => typeof id === "string");
+  return touched.some((id) => seenText.has(id) && seenText.get(id) !== nowText.get(id));
+}
+
 /** Reuse the existing revision-fenced limits route; never rewrite usage or child identity. */
 export function savedGoalBudgetUpdate(
   params: SavedGoalControl,

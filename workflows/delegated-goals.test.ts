@@ -1193,7 +1193,8 @@ test("session, stale revision, idempotency, and in-flight serialization guards",
   assert.equal(f.launches(), 1);
   await assert.rejects(f.registry.mutate("foreign", request));
   await assert.rejects(f.registry.mutate("parent", { ...request, action: "goals.pause" }));
-  await assert.rejects(f.act(entry, "goals.pause"));
+  // A content edit from an old revision is still refused. Pause and clear are not (#896).
+  await assert.rejects(f.act(entry, "goals.edit", { objective: "stale" }));
   await assert.rejects(
     f.registry.mutate("parent", {
       action: "goals.create",
@@ -1212,11 +1213,37 @@ test("session, stale revision, idempotency, and in-flight serialization guards",
   const pause = f.act(active, "goals.pause");
   await Promise.resolve();
   await Promise.resolve();
-  const stale = f.act(active, "goals.clear");
+  const later = f.act(active, "goals.clear");
   finish();
   await pause;
-  await assert.rejects(stale);
-  assert.equal(f.registry.snapshot().entries[0].status, "paused");
+  // The clear was queued behind the pause with the old revision. It still applies.
+  await later;
+  assert.equal(f.registry.snapshot().entries[0].status, "cleared");
+});
+
+test("pause and clear apply after the coordinator changed the Goal (#896)", async () => {
+  const f = fixture();
+  await f.create("busy coordinator", "Brief");
+  const created = f.registry.snapshot().entries[0];
+  await f.act(created, "goals.tasks", { taskEdits: [{ text: "first" }, { text: "second" }] });
+  const seen = f.registry.snapshot().entries[0];
+  await f.act(seen, "goals.start");
+  // The coordinator keeps updating task statuses after the caller read the Goal.
+  for (const status of ["in_progress", "completed"] as const) {
+    f.executor.observe = async (entry) => ({
+      status: "active",
+      tasks: entry.tasks.map((task) => ({ ...task, status })),
+    });
+    await f.registry.refresh();
+  }
+  delete f.executor.observe;
+  assert.ok(f.registry.snapshot().entries[0].revision > seen.revision + 1);
+  const paused = await f.act(seen, "goals.pause");
+  assert.equal(paused.entries[0]!.status, "paused");
+  const cleared = await f.act(seen, "goals.clear");
+  assert.equal(cleared.entries[0]!.status, "cleared");
+  // A content edit from the same old revision is refused, so edits keep their guard.
+  await assert.rejects(f.act(seen, "goals.edit", { objective: "stale" }));
 });
 
 test(
@@ -2719,7 +2746,8 @@ test(
     const second = clear("clear-two");
     const result = await first;
     assert.equal(result.entries[0]!.status, "cleared");
-    await assert.rejects(second, /revision/);
+    // The second Clear finds the Goal already cleared. It consumes no second proof.
+    await assert.rejects(second);
     assert.equal(proofs, 1);
     assert.equal(journal, null);
     assert.equal(registry.snapshot().entries[0]!.status, "cleared");

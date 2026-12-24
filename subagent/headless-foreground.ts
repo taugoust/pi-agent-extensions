@@ -2030,7 +2030,14 @@ export class HeadlessForegroundManager {
       if (!admission.ok) {
         if (admission.reason === "limit")
           throw new Error(`Foreground task concurrency limit reached (${this.groupLimit})`);
-        throw new Error("Launch cancelled before commit");
+        const cause = signal?.aborted
+          ? "The launch request was cancelled."
+          : this.closed
+            ? "This Pi session is shutting down."
+            : this.reapReserved
+              ? "Subagent cleanup is in progress."
+              : "The subagent session changed.";
+        throw new Error(`Launch cancelled before commit. ${cause}`);
       }
       try {
         await provisionWorktrees(

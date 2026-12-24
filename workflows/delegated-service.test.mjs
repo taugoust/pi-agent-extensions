@@ -1799,6 +1799,68 @@ test(
   },
 );
 
+test("saved controls apply while the coordinator updates its checklist (#896)", async (t) => {
+  const f = discoveryFixture(t, false);
+  const control = (p) =>
+    f.service.manageSavedGoal({ scope: "saved", request_id: randomUUID(), ...p }, f.ctx);
+  const created = await control({
+    action: "create",
+    objective: "Busy coordinator",
+    brief: "Original brief",
+    steps: [
+      { text: "first", status: "pending" },
+      { text: "second", status: "pending" },
+    ],
+  });
+  const other = await control({ action: "create", objective: "Unrelated Goal" });
+  const id = created.goal.id;
+  const steered = [];
+  globalThis.__paeDelegatedGoalExecutorV1.steer = async (_entry, message) => {
+    steered.push(message);
+  };
+  await control({ action: "start", goal_id: id });
+  let taskStatus = "pending";
+  globalThis.__testChildObservation = (entry) => ({
+    status: "active",
+    tasks: entry.tasks.map((task) => ({ ...task, status: taskStatus })),
+  });
+  const seen = await control({ action: "status", goal_id: id });
+  // The coordinator updates its checklist. Reading another Goal observes the change without
+  // showing it to the model.
+  const revisionNow = async () =>
+    (await f.snapshot()).delegatedGoals.entries.find((entry) => entry.id === id).revision;
+  for (const status of ["in_progress", "completed"]) {
+    taskStatus = status;
+    await control({ action: "status", goal_id: other.goal.id });
+  }
+  assert.ok((await revisionNow()) > seen.goal.revision);
+  // An edit of fields nobody else changed applies.
+  const edited = await control({
+    action: "update",
+    goal_id: id,
+    brief: "Revised brief",
+    task_edits: [{ id: seen.goal.tasks[0].id, text: "first, revised" }],
+  });
+  assert.equal(edited.goal.brief, "Revised brief");
+  assert.equal(edited.goal.tasks[0].text, "first, revised");
+  assert.ok(steered.length > 0, "the running coordinator hears about the edit");
+  // Someone else changes the brief. An edit of the brief from the older view is refused.
+  const current = (await f.snapshot()).delegatedGoals.entries.find((entry) => entry.id === id);
+  await f.send({
+    action: "goals.tasks",
+    expectedGoalId: id,
+    expectedEntryRevision: current.revision,
+    brief: "Brief from the Work tab",
+  });
+  await assert.rejects(control({ action: "update", goal_id: id, brief: "Overwrite" }));
+  // Pause applies even though the model's view is old.
+  taskStatus = "pending";
+  await control({ action: "status", goal_id: other.goal.id });
+  delete globalThis.__testChildObservation;
+  const paused = await control({ action: "pause", goal_id: id });
+  assert.equal(paused.goal.status, "paused");
+});
+
 test(
   "direct saved-Goal controls preserve user, automatic-run, owner, revision and field " + "fences",
   async (t) => {
@@ -1934,32 +1996,47 @@ test(
     );
     assert.equal(removal.goal.status, original.status);
     assert.equal(f.starts(), 0);
-    // A change the model hasn't seen rejects its next call; the rejection shows the change, so a
-    // retry goes through.
+    // A change the model hasn't seen only rejects an edit of the same task. Adding a task
+    // doesn't conflict with a task someone else added (#896).
     await f.send({
       action: "goals.add_task",
       expectedGoalId: e.id,
       expectedEntryRevision: removal.goal.revision,
       text: "Added by the user",
     });
+    const appended = await control({
+      action: "update",
+      goal_id: e.id,
+      request_id: "unseen-edit",
+      task_edits: [{ text: "Model edit" }],
+    });
+    assert.deepEqual(appended.goal.tasks.map((task) => task.text).slice(-2), [
+      "Added by the user",
+      "Model edit",
+    ]);
+    const userTask = appended.goal.tasks.at(-2);
+    const latest = (await f.snapshot()).delegatedGoals.entries.find((goal) => goal.id === e.id);
+    await f.send({
+      action: "goals.tasks",
+      expectedGoalId: e.id,
+      expectedEntryRevision: latest.revision,
+      taskEdits: [{ id: userTask.id, text: "Renamed by the user" }],
+    });
     await assert.rejects(
       control({
         action: "update",
         goal_id: e.id,
-        request_id: "unseen-edit",
-        task_edits: [{ text: "Model edit" }],
+        request_id: "conflicting-edit",
+        task_edits: [{ id: userTask.id, text: "Renamed by the model" }],
       }),
     );
     const retried = await control({
       action: "update",
       goal_id: e.id,
       request_id: "seen-edit",
-      task_edits: [{ text: "Model edit" }],
+      task_edits: [{ id: userTask.id, text: "Renamed by the model" }],
     });
-    assert.deepEqual(retried.goal.tasks.map((task) => task.text).slice(-2), [
-      "Added by the user",
-      "Model edit",
-    ]);
+    assert.equal(retried.goal.tasks.at(-2).text, "Renamed by the model");
   },
 );
 

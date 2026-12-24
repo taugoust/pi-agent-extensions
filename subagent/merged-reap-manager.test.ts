@@ -295,31 +295,20 @@ test("finished dead workers can reap after one checkout was removed by hand", as
       await options.beforeRemove?.();
     };
     git(["worktree", "remove", checkout], record.repo);
-    const reapRoot = () => f.manager.reapChild(f.group, f.child);
+    const reapPeer = () => f.manager.reapChild(f.group, peer);
+    // The peer works in its own checkout. Its state doesn't hold the root's reap (#896).
     peer.state = "running";
-    await assert.rejects(reapRoot(), Error);
-    assert.equal(f.child.reaped, false, "running worker with missing checkout blocks reap");
-    peer.state = "completed";
-    for (const evidence of ["alive", "unknown"] as const) {
-      peerProcess = evidence;
-      await assert.rejects(reapRoot(), Error);
-      assert.equal(f.child.reaped, false, `${evidence} process evidence blocks reap`);
-    }
-    peerProcess = "dead";
-    await symlink(f.checkout, checkout);
-    await assert.rejects(reapRoot(), Error);
-    await rm(checkout);
-    await symlink(join(f.root, "absent"), checkout);
-    await assert.rejects(reapRoot(), Error);
-    await rm(checkout);
-    await mkdir(checkout);
-    await assert.rejects(reapRoot(), Error);
-    await rm(checkout, { recursive: true });
-    await reapRoot();
+    peerProcess = "alive";
+    await f.manager.reapChild(f.group, f.child);
     assert.equal(f.child.reaped, true);
     assert.equal(peer.reaped, false);
     assert.deepEqual(f.child.worktreeCleanup.removed, [f.checkout]);
-    await f.manager.reapChild(f.group, peer);
+    // The peer's own reap still refuses while it runs.
+    await assert.rejects(reapPeer(), Error);
+    assert.equal(peer.reaped, false, "running worker with missing checkout blocks its reap");
+    peer.state = "completed";
+    peerProcess = "dead";
+    await reapPeer();
     assert.equal(peer.reaped, true);
     assert.deepEqual(peer.worktreeCleanup.removed, [checkout]);
     assert.deepEqual(peer.worktreeCleanup.remaining, []);
