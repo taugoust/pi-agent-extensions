@@ -70,7 +70,10 @@ function entry(item) {
     status: item.pistatus,
     ...(item.piprs ? { prs: JSON.parse(item.piprs) } : {}),
     ...(item.pistory ? { story: JSON.parse(item.pistory) } : {}),
-    ...(item.piauthorized ? { waiting: "Waiting for dependencies or schedule" } : {}),
+    // An authorized Goal that is ready only waits for the next launch tick, so it isn't waiting.
+    ...(item.piauthorized && !ready(item)
+      ? { waiting: "Waiting for dependencies or schedule" }
+      : {}),
   };
 }
 function serialize(value, previous, registryRevision, index) {
