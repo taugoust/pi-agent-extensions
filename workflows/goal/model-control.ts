@@ -241,8 +241,7 @@ function savedGoalOutput(action: string, result: any): string {
   const goalId = result.goal.id;
   const message =
     `Goal paused. To start it, use goal_manage with scope:"saved", ` +
-    `action:"start", goal_id:"${goalId}". Tell the user in one line that the Goal is ready ` +
-    `and they can say start; leave out tool names and IDs.`;
+    `action:"start", goal_id:"${goalId}".`;
   return JSON.stringify({ ...result, message });
 }
 
