@@ -426,7 +426,11 @@ type SupervisorState = ApprovalState<ApprovalClient, AbortController> &
     sessionId: string;
     ownedSessionBinding?: OwnedSessionBinding;
     metadata?: SupervisorMetadata;
-    promptChain: Promise<void>;
+    /** The terminal shows one approval overlay at a time. The others wait here in order. */
+    terminalPromptQueue: Array<() => void>;
+    terminalPromptOpen?: boolean;
+    /** Redraws the open overlay, so its count of waiting approvals stays current. */
+    redrawTerminalPrompt?: () => void;
     client?: SupervisorClient;
     connectingClient?: SupervisorClient;
     approvalClient?: ApprovalClient;
@@ -1264,18 +1268,70 @@ function paseoRemoteSelect(
 }
 
 function showApprovalPrompt(
+  state: SupervisorState,
   ctx: ExtensionContext,
   approval: ApprovalRequest,
   choices: ApprovalChoice[],
   signal: AbortSignal,
+  turn: TerminalPromptTurn,
 ): Promise<string | undefined> {
   const presentation = approvalPresentation(approval);
   const title = [presentation.title, ...presentation.details].join("\n");
   const options = choices.map((candidate) => candidate.label);
   const localSelect = (localSignal: AbortSignal) =>
-    showTerminalApprovalPrompt(ctx, presentation, choices, localSignal);
+    ctx.mode === "tui"
+      ? terminalPromptTurn(state, localSignal, turn, () =>
+          showTerminalApprovalPrompt(ctx, presentation, choices, localSignal, state),
+        )
+      : showTerminalApprovalPrompt(ctx, presentation, choices, localSignal);
   const remoteChoice = paseoRemoteSelect(title, options, localSelect, signal);
   return remoteChoice ?? localSelect(signal);
+}
+
+/** Ends one approval's hold on the terminal, after its answer is resolved and reconciled. */
+type TerminalPromptTurn = { release?: () => void };
+
+/**
+ * Run one terminal approval overlay after the ones before it. Paseo and RPC hosts get every
+ * pending approval at once, but the terminal can show only one dialog. The terminal stays held
+ * until the approval is resolved, so a session grant can still cover the ones waiting.
+ */
+function terminalPromptTurn(
+  state: SupervisorState,
+  signal: AbortSignal,
+  turn: TerminalPromptTurn,
+  show: () => Promise<string | undefined>,
+): Promise<string | undefined> {
+  return new Promise((resolve, reject) => {
+    const queue = state.terminalPromptQueue;
+    const run = () => {
+      signal.removeEventListener("abort", drop);
+      state.terminalPromptOpen = true;
+      turn.release = () => {
+        turn.release = undefined;
+        state.terminalPromptOpen = false;
+        queue.shift()?.();
+        state.redrawTerminalPrompt?.();
+      };
+      try {
+        show().then(resolve, reject);
+      } catch (error) {
+        reject(error);
+      }
+    };
+    // An approval answered in Paseo or closed elsewhere leaves the queue without opening.
+    const drop = () => {
+      const index = queue.indexOf(run);
+      if (index < 0) return;
+      queue.splice(index, 1);
+      state.redrawTerminalPrompt?.();
+      resolve(undefined);
+    };
+    if (!state.terminalPromptOpen && !queue.length) return run();
+    queue.push(run);
+    signal.addEventListener("abort", drop, { once: true });
+    state.redrawTerminalPrompt?.();
+  });
 }
 
 function showTerminalApprovalPrompt(
@@ -1283,6 +1339,7 @@ function showTerminalApprovalPrompt(
   presentation: ReturnType<typeof approvalPresentation>,
   choices: ApprovalChoice[],
   signal: AbortSignal,
+  queue?: SupervisorState,
 ): Promise<string | undefined> {
   const title = [presentation.title, ...presentation.details].join("\n");
   const options = choices.map((candidate) => candidate.label);
@@ -1303,10 +1360,12 @@ function showTerminalApprovalPrompt(
       };
       const abort = () => done(undefined);
       signal.addEventListener("abort", abort, { once: true });
+      if (queue) queue.redrawTerminalPrompt = refresh;
 
       const component: Component & { dispose(): void } = {
         dispose() {
           signal.removeEventListener("abort", abort);
+          if (queue?.redrawTerminalPrompt === refresh) queue.redrawTerminalPrompt = undefined;
         },
         invalidate() {
           cachedLines = undefined;
@@ -1360,6 +1419,15 @@ function showTerminalApprovalPrompt(
             addWrapped(prefix, theme.fg(color, choices[i]?.label || ""));
           }
           lines.push("");
+          const waiting = queue?.terminalPromptQueue.length ?? 0;
+          if (waiting > 0)
+            addWrapped(
+              " ",
+              theme.fg(
+                "warning",
+                `${waiting} more ${waiting === 1 ? "approval" : "approvals"} waiting`,
+              ),
+            );
           addWrapped(" ", theme.fg("dim", "↑↓/j/k select • Enter choose • Esc deny"));
           lines.push(theme.fg("accent", "─".repeat(renderWidth)));
           cachedWidth = width;
@@ -3694,10 +3762,18 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
     hasUI: Boolean(ctx?.hasUI),
   });
   if (start.rejection) return;
+  const terminalTurn: TerminalPromptTurn = {};
   try {
     const choices = approvalChoices(approval);
     ringApprovalBell();
-    const choice = await showApprovalPrompt(ctx!, approval, choices, controller.signal);
+    const choice = await showApprovalPrompt(
+      state,
+      ctx!,
+      approval,
+      choices,
+      controller.signal,
+      terminalTurn,
+    );
     if (approvalStep(state, { type: "human-choice", aborted: controller.signal.aborted }).rejection)
       return;
     const resolution = resolveChoice(choices, choice);
@@ -3753,6 +3829,7 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
     notify(ctx, `AgentSH approval handling failed: ${state.lastError}`, "error");
   } finally {
     approvalStep(state, { type: "human-finish", id: approval.id, token: controller });
+    terminalTurn.release?.();
   }
 }
 
@@ -3781,9 +3858,8 @@ function queuePrompt(state: SupervisorState, approval: ApprovalRequest) {
     }).rejection
   )
     return;
-  state.promptChain = state.promptChain
-    .catch(() => undefined)
-    .then(() => promptApproval(state, approval));
+  // Every pending approval reaches Paseo at once. The terminal still shows them one at a time.
+  void promptApproval(state, approval).catch(() => undefined);
 }
 
 const AUTO_RECENT_LIMIT = 20;
@@ -5163,7 +5239,7 @@ export default function sandbox(pi: ExtensionAPI) {
     source: "",
     socketPath: "",
     sessionId: "",
-    promptChain: Promise.resolve(),
+    terminalPromptQueue: [],
     lifecycleTail: Promise.resolve(),
     lifecycleBusy: false,
     subagentCwds: new Map(),

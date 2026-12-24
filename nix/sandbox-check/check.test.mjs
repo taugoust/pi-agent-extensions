@@ -2311,6 +2311,58 @@ process.stdin.on("end", () => {
     await server.close();
   });
 
+  // Paseo lists every pending approval at once. The terminal shows one overlay at a time.
+  await check("Paseo receives every pending approval", async () => {
+    clearAgentSHEnv();
+    const command = (id) => ({
+      id,
+      kind: "command",
+      target: `sudo ${id}`,
+      fields: { command: `sudo ${id}` },
+    });
+    let approvals = [command("first-appr"), command("second-appr")];
+    const resolved = [];
+    const server = await withApprovalServer(async (request) => {
+      if (request.op === "list") return { ok: true, approvals };
+      if (request.op === "resolve") {
+        resolved.push(request.id);
+        approvals = approvals.filter((approval) => approval.id !== request.id);
+        return { ok: true };
+      }
+      return { ok: false, error: "unknown op" };
+    });
+    setAgentSHEnv(server.socketPath);
+    const answers = [];
+    globalThis.__piPaseoRemoteUiV1 = {
+      isConnected: () => true,
+      async select() {
+        throw new Error("mirrored approvals must use selectMirrored");
+      },
+      async selectMirrored(_title, options, localSelect) {
+        const local = new AbortController();
+        void localSelect(local.signal);
+        const answer = await new Promise((resolve) => answers.push(() => resolve(options[0])));
+        local.abort();
+        return answer;
+      },
+    };
+    const pi = createPi();
+    sandbox(pi);
+    const ctx = createContext({ customActions: [] });
+    try {
+      await startSession(pi, ctx);
+      await waitFor(() => answers.length === 2, "Paseo did not receive both approvals");
+      assert(ctx.customCalls.length === 1, "the terminal opened more than one approval overlay");
+      for (const answer of answers) answer();
+      await waitFor(() => resolved.length === 2, "both Paseo answers were not resolved");
+      assert(ctx.customCalls.length === 1, "an approval answered in Paseo opened in the terminal");
+    } finally {
+      delete globalThis.__piPaseoRemoteUiV1;
+      await shutdownSession(pi);
+      await server.close();
+    }
+  });
+
   // REST supervisor approvals use the same supervisor socket even when a central
   // event URL is present.
   await check("REST supervisor approvals with central event URL", async () => {
