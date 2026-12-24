@@ -199,7 +199,9 @@ export function step(_state: State, event: Event): Result {
           ? f.disposition === "guard-only"
           : f.launchMode === "pi-auto-controller"
             ? f.disposition === "full" && f.piAutoController === true
-            : f.disposition === "native");
+            : f.launchMode === "agentsh-child"
+              ? f.disposition === "full"
+              : f.disposition === "native");
       break;
     case "sendPromptsAfterStart":
       accepted =
@@ -340,7 +342,9 @@ export function step(_state: State, event: Event): Result {
           ? f.disposition === "guard-only"
           : f.launchMode === "pi-auto-controller"
             ? f.disposition === "full" && f.piAutoController === true
-            : f.disposition === "native")
+            : f.launchMode === "agentsh-child"
+              ? f.disposition === "full"
+              : f.disposition === "native")
           ? "scheduleGroup"
           : "skipGroup",
     };

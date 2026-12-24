@@ -105,6 +105,7 @@ test("unstarted relaunch requires proof that launch had no effect", () => {
 test("initial prompt requires a ready manager and matching disposition", () => {
   const ready = { ready: true, launchMode: "guard-only", disposition: "guard-only" };
   allowed("startPrompt", ready);
+  allowed("startPrompt", { ...ready, launchMode: "agentsh-child", disposition: "full" });
   assert.equal(
     step({}, { type: "authorize", action: "startPrompt", facts: ready }).decision,
     "prompt",
@@ -207,6 +208,10 @@ test("refresh group launch gate requires capacity lease, readiness and launcher 
     }),
     "scheduleGroup",
   );
+  // A native worker under a full-AgentSH Main launches with its own child capability.
+  const child = { reapReserved: false, canceled: false, ready: true, launchMode: "agentsh-child" };
+  assert.equal(decide({ ...child, disposition: "full" }), "scheduleGroup");
+  assert.equal(decide({ ...child, disposition: "native" }), "skipGroup");
   for (const facts of [
     { reapReserved: true, canceled: false, ready: true, launchMode: "none", disposition: "native" },
     { reapReserved: false, canceled: true, ready: true, launchMode: "none", disposition: "native" },
