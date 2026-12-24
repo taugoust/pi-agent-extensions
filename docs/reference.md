@@ -769,7 +769,8 @@ navigation.
 - One five-minute deadline for the entire questionnaire, including terminal, Paseo, headless-worker
   and Goal routes. Expiry dismisses pending interactions and returns only `Questionnaire timed out.`
   with no selected answers. It does not abort or pause the agent, select a recommendation, or add
-  instructions to stop.
+  instructions to stop. The terminal Main of a full AgentSH session waits one hour instead, like an
+  AgentSH approval. Workers, RPC hosts and unsupervised Pi keep five minutes.
 
 **Key bindings**:
 

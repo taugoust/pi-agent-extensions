@@ -16,7 +16,13 @@ import {
 } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { answerQuestionnaireInPaseo } from "./paseo.js";
-import { QUESTIONNAIRE_TIMEOUT_REASON, withQuestionnaireTimeout } from "./timeout.ts";
+import {
+  QUESTIONNAIRE_TIMEOUT_MS,
+  QUESTIONNAIRE_TIMEOUT_REASON,
+  SUPERVISED_QUESTIONNAIRE_TIMEOUT_MS,
+  withQuestionnaireTimeout,
+} from "./timeout.ts";
+import { classifyAgentSHStartup, isAgentSHChildProcess } from "../shared/agentsh-mode.ts";
 import { workerInteractionsService } from "../shared/foreground-tasks.ts";
 import { GOAL_QUESTION_RECORDER_KEY } from "../shared/goal-question-recorder.ts";
 
@@ -805,6 +811,14 @@ export default function questionnaire(
         },
         () => timeoutResult(questions),
         () => errorResult("Error: Questionnaire aborted", questions),
+        // The terminal Main of an AgentSH session waits like an approval does. Workers, RPC
+        // hosts and unsupervised Pi keep the shorter deadline.
+        ctx.mode !== "rpc" &&
+          classifyAgentSHStartup().kind === "full" &&
+          !isAgentSHChildProcess() &&
+          !workerInteractionsService("questionnaire")
+          ? SUPERVISED_QUESTIONNAIRE_TIMEOUT_MS
+          : QUESTIONNAIRE_TIMEOUT_MS,
       );
     },
 
