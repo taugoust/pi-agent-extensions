@@ -398,4 +398,38 @@ for (const testCase of semanticCases) {
   );
 }
 
+// A loopback denial aimed at the Paseo daemon gets the Paseo hint, not the generic loopback one.
+{
+  const hint = (output: string, command: string) => agentSHFailureHints(output, command);
+  const loopback = hint("connect EPERM 127.0.0.1:8080", "curl http://127.0.0.1:8080/");
+  assert.equal(loopback.length, 1);
+  for (const [output, command] of [
+    ["Error: connect EPERM 127.0.0.1:6767", "paseo --host 127.0.0.1:6767 agent ls"],
+    ["Error: connect EPERM 127.0.0.1:6767", "paseo --host=localhost agent ls"],
+    ["Error: connect EPERM 127.0.0.1:6767", "paseo --host me@localhost:6767 ls"],
+    [
+      "curl: (7) Failed to connect to 127.0.0.1 port 6767 after 0 ms: Operation not permitted",
+      "curl -s http://127.0.0.1:6767/api/status",
+    ],
+  ] as const) {
+    const paseo = hint(output, command);
+    assert.equal(paseo.length, 1, command);
+    assert.notDeepEqual(paseo, loopback, command);
+  }
+  // The proxy refusal names no address, but it is still AgentSH's loopback denial.
+  assert.deepEqual(
+    hint(
+      "proxy refuses to connect to a local listener that this session does not own",
+      "curl http://localhost:8080/",
+    ),
+    loopback,
+  );
+  // A Paseo command without a loopback target, or a refused connection, gets no hint.
+  assert.deepEqual(hint("paseo 0.22.0", "paseo --version"), []);
+  assert.deepEqual(
+    hint("Error: connect ECONNREFUSED 127.0.0.1:6767", "paseo --host 127.0.0.1:6767 ls"),
+    [],
+  );
+}
+
 console.log("sandbox exec result checks passed");

@@ -310,13 +310,32 @@ const LOOPBACK_EPERM = new RegExp(
   "i",
 );
 const LOOPBACK_ADDRESS = new RegExp(LOOPBACK, "i");
+// AgentSH's own words when a fetch or curl proxy refuses a listener it doesn't own.
+const LOOPBACK_PROXY_REFUSAL = /refuses to connect to a local listener/;
 const LOOPBACK_HINT =
   "Direct localhost connections are blocked under pi-supervised. " +
   "Ask the user for a host_service rule.";
+const PASEO_HINT = "Controlling Paseo needs pi-unsafe.";
+
+/** The Paseo daemon's default port, and the port of PASEO_HOST when the session sets one. */
+function paseoPorts(): string[] {
+  const configured = /:(\d{2,5})\s*$/.exec(process.env.PASEO_HOST ?? "")?.[1];
+  return configured ? ["6767", configured] : ["6767"];
+}
+
+/** A `paseo` CLI call with a loopback --host, or a loopback connect to the daemon's port. */
+function paseoTargeted(command: string) {
+  const ports = paseoPorts().join("|");
+  const portConnect = new RegExp(`${LOOPBACK}(?::|\\s+)(?:${ports})\\b`, "i");
+  const cli = /(?:^|[\s;&|(`])paseo(?:\s|$)/.test(command);
+  const host = `['"]?(?:[^\\s@'"]+@)?${LOOPBACK}`;
+  const loopbackHost = new RegExp(`--host[=\\s]+${host}|PASEO_HOST=${host}`, "i");
+  return portConnect.test(command) || (cli && loopbackHost.test(command));
+}
 
 /** Python's EPERM names no address, so the command or output must name a loopback one. */
 function loopbackDenied(output: string, command: string) {
-  if (LOOPBACK_EPERM.test(output)) return true;
+  if (LOOPBACK_EPERM.test(output) || LOOPBACK_PROXY_REFUSAL.test(output)) return true;
   return (
     /\[Errno 1\] Operation not permitted/.test(output) &&
     LOOPBACK_ADDRESS.test(`${command}\n${output}`)
@@ -329,9 +348,10 @@ function loopbackDenied(output: string, command: string) {
  */
 export function agentSHFailureHints(output: string, command = ""): string[] {
   const hints = AGENTSH_FAILURE_HINTS.filter(([pattern]) => pattern.test(output));
+  const loopback = loopbackDenied(output, command);
   return [
     ...hints.map(([, hint]) => hint),
-    ...(loopbackDenied(output, command) ? [LOOPBACK_HINT] : []),
+    ...(loopback ? [paseoTargeted(command) ? PASEO_HINT : LOOPBACK_HINT] : []),
   ];
 }
 
