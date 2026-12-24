@@ -693,7 +693,7 @@ export class PiAutoGoalBackend {
       draftId: null,
       checkedAt: checkedAt(),
       vm: [],
-      summary: "VM resource state is unknown.",
+      summary: "VM state unknown.",
     });
     try {
       const launch = this.piAutoGoalState(owner, child, entryId);
@@ -768,12 +768,11 @@ export class PiAutoGoalBackend {
         draftId,
         checkedAt: checkedAt(),
         vm,
-        summary: vm.length
-          ? "Go VM resource checks. " +
-            `${vm.filter((item) => item.status === "present").length} present, ` +
-            `${vm.filter((item) => item.status === "gone").length} gone, ` +
-            `${vm.filter((item) => item.status === "unknown").length} unknown.`
-          : "VM resource state is unknown.",
+        summary: vm.some((item) => item.status === "present")
+          ? "VM running."
+          : vm.length && vm.every((item) => item.status === "gone")
+            ? "VM stopped."
+            : "VM state unknown.",
       };
     } catch {
       // Do not leak runner errors, unverified rows or a successor's Draft identity.

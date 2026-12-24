@@ -506,7 +506,7 @@ export class DelegatedGoalRegistry {
       entry.piAuto = copy(
         cached?.child === JSON.stringify(entry.child)
           ? cached.view
-          : { draftId: null, checkedAt: null, vm: [], summary: "VM resource state is unknown." },
+          : { draftId: null, checkedAt: null, vm: [], summary: "VM state unknown." },
       );
     }
     return snapshot;

@@ -92,17 +92,8 @@ function shortObjective(objective: string): string {
 
 function piAutoLines(goal: GoalSummary): string[] {
   if (!goal.piAuto) return [];
-  const { draftId, checkedAt, summary } = goal.piAuto;
-  return [
-    draftId ? `Draft ${draftId}.` : "Draft identity is unknown.",
-    summary,
-    typeof checkedAt !== "number" ||
-    !Number.isSafeInteger(checkedAt) ||
-    checkedAt < 0 ||
-    checkedAt > 8_640_000_000_000_000
-      ? "VM check time is unknown."
-      : `VM resources checked at ${new Date(checkedAt).toISOString()}.`,
-  ];
+  const { draftId, summary } = goal.piAuto;
+  return [draftId ? `${summary} Draft ${draftId}.` : summary];
 }
 
 function savedGoalsText(goals: GoalSummary[]): string {

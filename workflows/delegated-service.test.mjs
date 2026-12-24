@@ -301,9 +301,9 @@ test("saved Goal views and requested snapshots expose selected host VM diagnosti
       },
     });
     assert.equal(display.isError, false);
-    assert.ok(display.text.includes(view.draftId));
-    assert.ok(display.text.includes(view.summary));
-    assert.ok(display.text.includes(new Date(view.checkedAt).toISOString()));
+    // One VM line: its state and the Draft, without the check time.
+    assert.ok(display.text.includes(`${view.summary} Draft ${view.draftId}.`));
+    assert.ok(!display.text.includes(new Date(view.checkedAt).toISOString()));
   }
   const snapshot = await service.handle(snapshotRequest);
   assert.equal(inspections, 2);
