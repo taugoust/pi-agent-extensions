@@ -95,6 +95,29 @@ function workerStateEnvironment(): { remove: string[]; forward: Record<string, s
     },
   };
 }
+const AGENTSH_ENV_NAME = /^(PI_)?AGENTSH_[A-Za-z0-9_]*$/;
+// Credentials and the per-worker identity never come from Main's own AgentSH environment.
+const AGENTSH_ENV_NOT_FORWARDED =
+  /TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL|CAPABILITY|^AGENTSH_(SESSION|DETACHED)_/;
+
+/**
+ * Main's AgentSH configuration for a worker. The launch gate drops every AgentSH variable the
+ * tmux server holds, so a worker never runs with a stale or foreign value.
+ */
+export function workerAgentSHConfiguration(
+  env: NodeJS.ProcessEnv,
+  remove: readonly string[],
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(env).filter(
+      (entry): entry is [string, string] =>
+        entry[1] !== undefined &&
+        AGENTSH_ENV_NAME.test(entry[0]) &&
+        !AGENTSH_ENV_NOT_FORWARDED.test(entry[0]) &&
+        !remove.includes(entry[0]),
+    ),
+  );
+}
 const WORKER_STATUS_TIMEOUT_MS = 10_000;
 const WORKER_CONTROL_TOOLS = ["notify_parent", "task_outcome", "request_guidance", "guidance"];
 /** Pi Auto cold boot can exceed the native worker startup budget. */
@@ -112,6 +135,8 @@ export interface LaunchGate {
   ownerPid: number;
   command: string;
   maxPolls?: number;
+  /** Unset every AgentSH variable the pane inherited before the command runs. */
+  dropAgentSHEnvironment?: boolean;
 }
 
 /**
@@ -129,6 +154,10 @@ export function launchGateShell(gate: LaunchGate): string {
     `[ ! -e ${quote(gate.abort)} ] || exit 125; ` +
     `kill -0 ${gate.ownerPid} 2>/dev/null || exit 125; ` +
     `i=$((i+1)); [ "$i" -lt ${maxPolls} ] || exit 125; sleep 0.05; done; ` +
+    (gate.dropAgentSHEnvironment
+      ? `set -f; for w in $(export -p); do n=\${w%%=*}; case $n in *[!A-Za-z0-9_]*) ;; ` +
+        `AGENTSH_*|PI_AGENTSH_*) unset "$n";; esac; done; set +f; `
+      : "") +
     `exec ${gate.command}`
   );
 }
@@ -1149,10 +1178,12 @@ export class TuiWorkerTmux {
           "AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID",
           "AGENTSH_HOST_EGRESS_APPROVAL_SUPERVISOR",
         );
+      // AgentSH settings come from Main, never from the tmux server's environment.
+      const launchEnv = { ...workerAgentSHConfiguration(process.env, remove), ...identityEnv };
       const command = [
         "env",
         ...remove.flatMap((name) => ["-u", name]),
-        ...Object.entries(identityEnv).map(([k, v]) => `${k}=${v}`),
+        ...Object.entries(launchEnv).map(([k, v]) => `${k}=${v}`),
         ...argv,
       ]
         .map(quote)
@@ -1171,6 +1202,7 @@ export class TuiWorkerTmux {
         abort,
         ownerPid: process.pid,
         command,
+        dropAgentSHEnvironment: true,
       });
       protocol.authorize("intentSaved");
       atomicPrivateJson(intentPath, {
