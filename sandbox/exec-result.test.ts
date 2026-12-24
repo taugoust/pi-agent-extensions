@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import * as execResultModule from "./exec-result.js";
 import {
+  debuggerBlockedHint,
   execFailureText,
   execPolicyDenial,
   normalizeExecResult,
@@ -12,6 +13,7 @@ import {
 } from "./exec-result.js";
 
 assert.deepEqual(Object.keys(execResultModule).sort(), [
+  "debuggerBlockedHint",
   "execFailureText",
   "execPolicyDenial",
   "networkHelperDown",
@@ -343,6 +345,18 @@ for (const testCase of semanticCases) {
   });
   assert.ok(line?.includes("Use the normal credential helper (git push, gh)"));
   assert.ok(!line.includes("\n") && !line.includes("ghp_secret"));
+}
+
+// gdb, rr, strace and perf failures under AgentSH point to pi-unsafe. Other failures don't.
+{
+  for (const output of [
+    "warning: ptrace: Operation not permitted\nDuring startup program exited with code 127.",
+    "[FATAL src/Task.cc:3840:spawn() errno: EPERM] PTRACE_SEIZE failed for tid 38",
+    "PTRACE_TRACEME: Operation not permitted",
+    "No permission to enable task-clock event.",
+  ])
+    assert.ok(debuggerBlockedHint(output), output);
+  assert.equal(debuggerBlockedHint("cc: error: no input files"), undefined);
 }
 
 console.log("sandbox exec result checks passed");

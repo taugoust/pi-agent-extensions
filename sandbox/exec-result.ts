@@ -281,6 +281,16 @@ function blockedRuleMessage(result: ExecResult, rule: unknown): string | undefin
     .replace(/[.\s]+$/, "");
 }
 
+const DEBUGGER_BLOCKED =
+  /ptrace: Operation not permitted|PTRACE_SEIZE failed|PTRACE_TRACEME|No permission to enable/;
+
+/** A hint for a debugger or profiler that failed because AgentSH blocks ptrace and perf. */
+export function debuggerBlockedHint(output: string): string | undefined {
+  return DEBUGGER_BLOCKED.test(output)
+    ? "ptrace, rr and perf are blocked under AgentSH. Use pi-unsafe for debugging."
+    : undefined;
+}
+
 /** True when AgentSH refused a command because its network helper is gone. */
 export function networkHelperDown(failure: NormalizedExecFailure) {
   return (

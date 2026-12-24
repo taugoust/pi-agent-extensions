@@ -109,6 +109,7 @@ import {
 import {
   execFailureText,
   execPolicyDenial,
+  debuggerBlockedHint,
   networkHelperDown,
   normalizeExecResult,
   recognizedSemanticExecFailure,
@@ -5767,8 +5768,10 @@ export default function sandbox(pi: ExtensionAPI) {
               ...(blocked ? [blocked] : []),
             ];
             state.deniedByToolCall?.delete(toolCallId);
+            const debuggerHint = debuggerBlockedHint(finalText);
             const semantic = [
               failure ? execFailureText(failure, exitCode) : `Command exited with code ${exitCode}`,
+              ...(debuggerHint ? [debuggerHint] : []),
               ...(denied.length
                 ? [
                     `AgentSH denied: ${denied.join("; ")}. ` +
