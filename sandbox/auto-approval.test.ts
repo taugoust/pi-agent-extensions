@@ -1508,4 +1508,17 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     assert.ok(!validSandboxPreference("classifierPromptFile", value), JSON.stringify(value));
 }
 
+// --- a workspace that holds repositories, such as ~/Workspace ---------------------
+{
+  // Main runs in a non-git directory; its worker commits in a worktree of a repo in it.
+  const ctx: AutoApprovalContext = {
+    workspaceRoots: [temp],
+    requester: { kind: "subagent", cwd: wt, subagentId: "sub-1", ownWorktreeOnly: true },
+  };
+  for (const rel of ["objects/ab/cdef0123", "refs/heads/feat", "logs/refs/heads/feat"])
+    assert.ok(ruleApproval(file(join(repo, ".git", rel)), ctx), `${rel} is approved`);
+  for (const rel of ["refs/heads/main", "config", "hooks/pre-commit", "worktrees/other/index"])
+    assert.equal(ruleApproval(file(join(repo, ".git", rel)), ctx), undefined, `${rel} asks`);
+}
+
 console.log("sandbox auto-approval checks passed");

@@ -316,9 +316,26 @@ type RuleApproval = { reason: string; resolution: ApprovalResolution };
 
 function sessionCheckouts(fs: AutoApprovalFs, roots: string[]) {
   const checkouts: GitCheckout[] = [];
+  const add = (checkout: GitCheckout | undefined) => {
+    if (checkout && !checkouts.some((c) => c.root === checkout.root)) checkouts.push(checkout);
+  };
   for (const root of roots) {
     const checkout = findGitCheckout(fs, root);
-    if (checkout && !checkouts.some((c) => c.root === checkout.root)) checkouts.push(checkout);
+    if (checkout) {
+      add(checkout);
+      continue;
+    }
+    // A workspace such as ~/Workspace that holds repositories: count the checkouts directly in it.
+    let names: string[] = [];
+    try {
+      names = fs.readdir(root);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const child = posixPath.join(root, name);
+      if (fs.kind(posixPath.join(child, ".git")) !== undefined) add(findGitCheckout(fs, child));
+    }
   }
   return checkouts;
 }
