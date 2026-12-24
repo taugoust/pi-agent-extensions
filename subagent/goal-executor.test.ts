@@ -65,6 +65,28 @@ const entry = (id: string): DelegatedGoalEntry => ({
   waiting: null,
 });
 
+test("a live Goal edit is not reported delivered when no coordinator is bound", async () => {
+  const goal = { ...entry("vm-steer"), status: "active" as const };
+  goal.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pinned/bin/pi-auto-worker",
+    repos: ["/repo"],
+    taskId: "task",
+    childId: "child",
+    jobId: "job",
+    attempt: 1,
+  };
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "runtime",
+    launch: async () => assert.fail("an edit must not launch"),
+    recover: async () => null,
+  });
+  await assert.rejects(executor.steer(goal, "Heads up, a task was added"));
+  // A paused Goal takes the edit on Resume, so there is nothing to deliver.
+  await executor.steer({ ...goal, status: "paused" }, "Heads up, a task was added");
+});
+
 test("VM display does not recover, observe or control a stopped Goal", async () => {
   const goal = entry("vm-display");
   goal.child = {
