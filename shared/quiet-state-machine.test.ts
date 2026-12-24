@@ -560,6 +560,12 @@ test("fit-batch respects count and byte limits in input order", () => {
     batchBytes: [1, 6000, 6001, 1],
   });
   assert.deepEqual(oversized.items, values.slice(0, 2));
+  const alone = step(state(), {
+    type: "fit-batch",
+    items: values.slice(0, 2),
+    batchBytes: [7000, 7001],
+  });
+  assert.deepEqual(alone.items, values.slice(0, 1), "a large first wake must still go out");
   assert.deepEqual(
     step(state(), { type: "fit-batch", items: values, batchBytes: [] }).items,
     values.slice(0, 16),
@@ -670,7 +676,7 @@ test("guidance batches rotate fairly and honor admission and control gates", () 
   assertPriorUnchanged(mixed, snapshot(mixed));
 });
 
-test("guidance batches bound items and bytes and report oversized payloads", () => {
+test("guidance batches bound items and bytes and send oversized payloads alone", () => {
   const values = Array.from({ length: 18 }, (_, index) =>
     item(
       `g-${index}`,
@@ -703,15 +709,19 @@ test("guidance batches bound items and bytes and report oversized payloads", () 
     admission: false,
     prefixBytes: { structured: 0, legacy: 0 },
   });
-  assert.deepEqual(result.items, [small]);
-  assert.deepEqual(result.oversizedKeys, [huge.key]);
+  assert.deepEqual(result.items, [huge]);
+  const later = step(state([small, huge]), {
+    type: "guidance-batch",
+    admission: false,
+    prefixBytes: { structured: 0, legacy: 0 },
+  });
+  assert.deepEqual(later.items, [small], "an oversized payload never joins a batch");
   const prefixOversized = step(state([small]), {
     type: "guidance-batch",
     admission: false,
     prefixBytes: { structured: 6000, legacy: 6000 },
   });
-  assert.deepEqual(prefixOversized.items, []);
-  assert.deepEqual(prefixOversized.oversizedKeys, [small.key]);
+  assert.deepEqual(prefixOversized.items, [small]);
 });
 
 test("authenticated guidance identities remain distinct when keys differ", () => {
