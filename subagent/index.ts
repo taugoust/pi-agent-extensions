@@ -4840,6 +4840,12 @@ export default function (pi: ExtensionAPI) {
 
     async execute(toolCallId, params: any, signal, onUpdate, ctx) {
       const internalManagedExecution = params[INTERNAL_MANAGED_EXECUTION] === true;
+      const backendFor = (request: any) =>
+        selectSubagentBackend(
+          agentSHBridge(),
+          agentSHStartup,
+          plainNativeRequest(request, internalManagedExecution),
+        );
       const internalChildIdentities = Array.isArray(params[INTERNAL_CHILD_IDENTITIES])
         ? (params[INTERNAL_CHILD_IDENTITIES] as SubagentChildIdentity[])
         : undefined;
@@ -4950,11 +4956,7 @@ export default function (pi: ExtensionAPI) {
           launch.background !== true &&
           !launch.action &&
           launch.mode !== "draft" &&
-          selectSubagentBackend(
-            agentSHBridge(),
-            agentSHStartup,
-            plainNativeRequest(launch, internalManagedExecution),
-          ).kind === "native";
+          backendFor(launch).kind === "native";
         if (!internalManagedExecution) {
           const toolsFromProfile = launchSpecs(params).map(usesProfileTools);
           params = await resolveSubagentProfiles(params, ctx);
@@ -4966,14 +4968,7 @@ export default function (pi: ExtensionAPI) {
         }
         // AgentSH's legacy protocol omits --tools for an empty list, which
         // would turn an explicit zero-tool profile into backend defaults.
-        if (
-          namedProfile &&
-          selectSubagentBackend(
-            agentSHBridge(),
-            agentSHStartup,
-            plainNativeRequest(params, internalManagedExecution),
-          ).kind === "agentsh"
-        ) {
+        if (namedProfile && backendFor(params).kind === "agentsh") {
           const specs = params.tasks ?? params.chain ?? [params];
           if (specs.some((spec: any) => Array.isArray(spec.tools) && spec.tools.length === 0))
             throw new Error(
@@ -5664,11 +5659,7 @@ export default function (pi: ExtensionAPI) {
           params.action ||
           params.mode === "draft" ||
           process.platform !== "linux" ||
-          selectSubagentBackend(
-            agentSHBridge(),
-            agentSHStartup,
-            plainNativeRequest(params, internalManagedExecution),
-          ).kind !== "native"
+          backendFor(params).kind !== "native"
         )
           throw new Error(
             "Worktree launch is supported by native Linux workers only. No backend " +
@@ -5700,11 +5691,7 @@ export default function (pi: ExtensionAPI) {
       if (
         configuredVerification &&
         (process.platform !== "linux" ||
-          selectSubagentBackend(
-            agentSHBridge(),
-            agentSHStartup,
-            plainNativeRequest(params, internalManagedExecution),
-          ).kind !== "native" ||
+          backendFor(params).kind !== "native" ||
           params.action ||
           params.mode === "draft")
       ) {
@@ -5727,11 +5714,7 @@ export default function (pi: ExtensionAPI) {
       if (params.verification !== undefined && (params.tasks || params.chain))
         throw new Error("Configure verification on each task/chain item, not on the group");
       if (process.platform === "linux") {
-        const selected = selectSubagentBackend(
-          agentSHBridge(),
-          agentSHStartup,
-          plainNativeRequest(params, internalManagedExecution),
-        );
+        const selected = backendFor(params);
         if (selected.kind === "unavailable") throw new Error(selected.message);
         if (selected.kind === "native") {
           if (!nativeSubagentRequestSupported(params))
@@ -5820,11 +5803,7 @@ export default function (pi: ExtensionAPI) {
           );
         }
         const bridge = agentSHBridge();
-        const backend = selectSubagentBackend(
-          bridge,
-          agentSHStartup,
-          plainNativeRequest(params, internalManagedExecution),
-        );
+        const backend = backendFor(params);
         if (backend.kind === "unavailable") throw new Error(backend.message);
         if (backend.kind === "agentsh" && permissionSelection?.selected) {
           throw new Error(
@@ -5931,11 +5910,7 @@ export default function (pi: ExtensionAPI) {
         );
       }
       const bridge = agentSHBridge();
-      const backend = selectSubagentBackend(
-        bridge,
-        agentSHStartup,
-        plainNativeRequest(params, internalManagedExecution),
-      );
+      const backend = backendFor(params);
       if (backend.kind === "unavailable") throw new Error(backend.message);
       if (backend.kind === "agentsh" && permissionSelection?.selected) {
         throw new Error(
