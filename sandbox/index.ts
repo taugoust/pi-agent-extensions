@@ -47,6 +47,7 @@ import {
 import { subagentRequestRoutingEnvironment } from "../shared/subagent-routing.ts";
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { redactCommandLine } from "../shared/redact-command.ts";
+import { redactToolResult } from "../shared/redact-tool-result.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -6044,9 +6045,11 @@ export default function sandbox(pi: ExtensionAPI) {
   if (globalThis.__AGENTSH_PI__) globalThis.__AGENTSH_PI__.subagentAdapter = agentSHSubagentAdapter;
 
   pi.on("tool_result", (event, ctx) => {
-    let content = event.content;
+    // Mask secrets in command output in every mode, before the session stores the result.
+    const redacted = redactToolResult(event);
+    let content = redacted?.content ?? event.content;
     let isError = event.isError;
-    let changed = false;
+    let changed = redacted !== undefined;
     if (unattendedDenialState) {
       pollUnattendedAudit(ctx);
       const localReason = event.isError
@@ -6091,7 +6094,10 @@ export default function sandbox(pi: ExtensionAPI) {
       const details = event.details as { backend?: string; failed?: boolean } | undefined;
       if (details?.backend === "agentsh" && details.failed === true) isError = true;
     }
-    return changed || isError !== event.isError ? { content, isError } : undefined;
+    if (!changed && isError === event.isError) return undefined;
+    return redacted && "structuredContent" in redacted
+      ? { content, isError, structuredContent: redacted.structuredContent }
+      : { content, isError };
   });
 
   pi.on("tool_execution_end", (event, ctx) => {
