@@ -370,7 +370,13 @@ const choiceCases: Array<{
         "file-dir",
         "file-dir:/workspace/src",
       ],
-      ["Allow /** for session", "approve", "session", "file-tree", "file-tree:/"],
+      [
+        "Allow all file access under /** for session",
+        "approve",
+        "session",
+        "file-tree",
+        "file-tree:/",
+      ],
     ],
   },
 ];

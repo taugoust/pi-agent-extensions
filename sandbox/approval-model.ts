@@ -595,8 +595,9 @@ function sessionScopeLabel(
       return `${verb} this file for session`;
     case "file-dir":
       return `${verb} ${scopePathLabel(path, false)} for session (one level)`;
+    // AgentSH applies a tree grant to every operation of the rule that asked.
     case "file-tree":
-      return `${verb} ${scopePathLabel(path, true)} for session`;
+      return `${verb} all file access under ${scopePathLabel(path, true)} for session`;
     case "directory":
       return `${verb} ${scopePathLabel(path, option.scope_prefix === true)} for session${
         option.scope_prefix ? "" : " (one level)"

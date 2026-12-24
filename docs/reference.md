@@ -1872,16 +1872,18 @@ operations carrying the same top-level command ID, but is neither a session gran
 for hard policy denials. Command prompts retain exact-invocation/session denial but omit broader
 executable-wide or command-wide denial; exact grants precede executable-wide grants. File prompts
 retain all scoped allow choices without scoped denials, except that a change to a repository's
-`.git/config` offers only that file for session. When a terminal Pi session is attached through a
-compatible Paseo bridge, the legacy and AgentSH-owned `permission-gate` selections and full AgentSH
-approval selections are rendered as Paseo permission cards while remaining actionable in the
-terminal. The first terminal or Paseo response wins and dismisses the other presentation. Paseo
-transports only the selected label; `sandbox` maps it back to the original AgentSH approval ID and
-exact scope metadata before asking AgentSH to resolve it. A bridge disconnect or response failure
-denies the request, while sessions without an attached bridge retain their normal terminal UI. In
-native Pi RPC mode, the extension uses Pi's standard selectable UI rather than the TUI-only custom
-overlay. When a path is a symlink, the file prompt names the file it resolves to as `path -> target`
-(AgentSH's `target_path`).
+`.git/config` offers only that file for session. A directory tree grant covers every operation of
+the rule that asked under that tree. Its label reads "all file access"; guarded files such as
+`.git/config` and other rules still ask on their own. When a terminal Pi session is attached
+through a compatible Paseo bridge, the legacy and AgentSH-owned `permission-gate` selections and
+full AgentSH approval selections are rendered as Paseo permission cards while remaining actionable
+in the terminal. The first terminal or Paseo response wins and dismisses the other presentation.
+Paseo transports only the selected label; `sandbox` maps it back to the original AgentSH approval ID
+and exact scope metadata before asking AgentSH to resolve it. A bridge disconnect or response
+failure denies the request, while sessions without an attached bridge retain their normal terminal
+UI. In native Pi RPC mode, the extension uses Pi's standard selectable UI rather than the TUI-only
+custom overlay. When a path is a symlink, the file prompt names the file it resolves to as
+`path -> target` (AgentSH's `target_path`).
 
 Automatic approvals: before it shows an approval prompt, Pi tries to approve the request once by
 itself. If it can't, you get the prompt as before.
