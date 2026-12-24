@@ -130,12 +130,12 @@ export function privateDirectory(path: string, create = false): string {
   for (;;) {
     const info = lstatSync(cursor);
     if (!info.isDirectory() || info.isSymbolicLink())
-      throw new Error("Worker directory must not contain symlinks");
+      throw new Error(`Worker directory ${absolute} must not contain symlinks`);
     if (
       cursor === absolute &&
       ((info.mode & 0o077) !== 0 || (process.getuid && info.uid !== process.getuid()))
     ) {
-      throw new Error("Worker directory must be private and owned by this user");
+      throw new Error(`Worker directory ${absolute} must be yours and private (chmod 700)`);
     }
     const parent = dirname(cursor);
     if (parent === cursor) break;
