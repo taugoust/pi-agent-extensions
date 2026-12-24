@@ -46,6 +46,7 @@ import {
   type SupervisedLaunch,
 } from "./manager.ts";
 import { normalizeByteRead, releaseReadLease } from "./supervised-read.mjs";
+import { executionCwd } from "./record-cwd.ts";
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { reapExpiredRetrieved } from "./retention.ts";
 import { JobStore } from "./store.ts";
@@ -678,7 +679,7 @@ function statusLine(record: JobRecord): string {
 function recordText(record: JobRecord): string {
   return [
     recordLine(record),
-    `cwd: ${sanitizeOutput(record.metadata.cwd)}`,
+    `cwd: ${sanitizeOutput(executionCwd(record))}`,
     `command: ${preview(record.metadata.command, 200)}`,
     ...(record.metadata.supervised
       ? [`supervised: AgentSH session ${sanitizeOutput(record.metadata.supervised.sessionId)}`]
