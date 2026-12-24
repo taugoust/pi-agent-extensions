@@ -45,6 +45,10 @@ import { readGoalSessionActivity } from "./activity.js";
 import { manageSavedGoal } from "../saved-goal-control.ts";
 import type { ActiveGoal } from "./persistence.js";
 import { currentGoalQuestionHistory } from "../../shared/goal-question-journal.ts";
+import {
+  classifyAgentSHStartup,
+  type AgentSHStartupClassification,
+} from "../../shared/agentsh-mode.ts";
 
 const DESCRIPTION = [
   "Manage the current goal, or with scope saved, the saved goals of this session.",
@@ -62,6 +66,11 @@ const DESCRIPTION = [
   "A call is rejected if the goal changed since you last saw it. The error shows the new state.",
   "Changing a goal needs a new instruction from the user.",
 ].join(" ");
+
+const FULL_AGENTSH_SAVED_GOAL_GUIDELINE =
+  "When the user asks for a Goal that ends in a PR, or a Pi Auto Goal in its own VM, create a " +
+  "saved goal with goal_manage scope saved, not a current goal in this checkout. Keep how or " +
+  "where the work runs out of the objective and state only the outcome.";
 
 const TaskId = Type.String({ minLength: 1, maxLength: 128 });
 const Parameters = Type.Object(
@@ -239,7 +248,11 @@ function savedGoalOutput(action: string, result: any): string {
 
 /** Current-scope controls share the single runtime record; saved-scope controls
  * dispatch to the authenticated parent's independent Goal registry. */
-export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
+export function registerGoalManagement(
+  pi: ExtensionAPI,
+  runtime: GoalRuntime,
+  startup: AgentSHStartupClassification = classifyAgentSHStartup(process.env),
+) {
   /** Reject fields that don't belong to a current-goal action. */
   function checkCurrentFields(params: Params) {
     const savedOnly =
@@ -456,6 +469,8 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
           "complete with a summary. Don't resume it first.",
         "A running saved goal belongs to its coordinator, which completes it. Don't pause or " +
           "complete it yourself unless the user asks.",
+        // Under full AgentSH a saved Goal runs in Pi Auto with its own branch, VM and landing.
+        ...(startup.kind === "full" ? [FULL_AGENTSH_SAVED_GOAL_GUIDELINE] : []),
       ],
       parameters: Parameters,
       renderCall(args, theme) {

@@ -395,3 +395,23 @@ test("saved goal results retain structured revisions and private display fields"
     delete globalThis.__paeWorkflowsV1;
   }
 });
+test("goal_manage steers toward saved Goals only under full AgentSH", async () => {
+  const { classifyAgentSHStartup } = await jiti.import(join(sourceRoot, "shared/agentsh-mode.ts"));
+  const guidelines = (env) => {
+    let tool;
+    const pi = { registerTool: (t) => (tool = t), on() {}, events: new EventEmitter() };
+    registerGoalManagement(pi, new GoalRuntime(pi), classifyAgentSHStartup(env));
+    return tool.promptGuidelines;
+  };
+  const native = guidelines({});
+  const guardOnly = guidelines({ AGENTSH_PERMISSION_GATE_SOCKET: "/guard" });
+  const full = guidelines({ PI_SUPERVISED: "1" });
+  assert.deepEqual(guardOnly, native);
+  assert.ok(full.length > native.length);
+  assert.deepEqual(
+    full.filter((line) => native.includes(line)),
+    native,
+  );
+  const extra = full.filter((line) => !native.includes(line));
+  assert.ok(extra.some((line) => line.includes("goal_manage") && line.includes("saved")));
+});
