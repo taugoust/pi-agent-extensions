@@ -377,9 +377,7 @@ export function supervisedLaunch(
   // A child's requests carry its capability, and AgentSH keeps background lanes for the parent.
   if (isAgentSHChildProcess())
     throw new Error(
-      "Background jobs are unavailable in AgentSH subagents. Run it in the foreground " +
-        "(bash allows up to the command timeout), or end your run asking the parent to " +
-        "start it as a background job",
+      "Background jobs are unavailable in AgentSH subagents. Ask the parent to run it",
     );
   const state = api.getSupervisorState();
   if (state.protocol !== "rest" || !state.active) {
