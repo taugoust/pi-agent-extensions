@@ -65,7 +65,6 @@ import { processStartToken } from "./tmux.ts";
 import { SystemdBackend } from "./systemd.ts";
 import type { JobMetadata, JobRecord } from "./types.ts";
 import {
-  jobCompletionUpdate,
   JOB_BROKER_KEY,
   LOCAL_JOB_CONTROLLER_KEY,
   JobParameters,
@@ -1571,7 +1570,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
           throw new Error("Local job controller session is unavailable");
         if (!deliveredWorkerCompletions.has(update.jobId)) {
           deliveredWorkerCompletions.add(update.jobId);
-          quietState.enqueue(ctx, jobCompletionUpdate(update));
+          // Shown the same way as a local job's completion.
+          quietState.enqueue(ctx, {
+            kind: "job",
+            id: update.jobId,
+            state: update.state,
+            completion: true,
+            message: update.message,
+          });
         }
         return { delivered: true };
       },

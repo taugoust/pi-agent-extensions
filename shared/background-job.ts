@@ -356,14 +356,3 @@ export function validateJobParams(p: JobParams): void {
     }
   }
 }
-
-/** The quiet-state update a worker shows for a brokered job, the same as a local completion. */
-export function jobCompletionUpdate(update: { jobId: string; state: string; message: string }) {
-  return {
-    kind: "job" as const,
-    id: update.jobId,
-    state: update.state,
-    completion: true,
-    message: update.message,
-  };
-}

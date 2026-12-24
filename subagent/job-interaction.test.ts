@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { jobCompletionUpdate, type ParentJobBroker } from "../shared/background-job.ts";
+import { type ParentJobBroker } from "../shared/background-job.ts";
 import { validInteractionAnswer, validInteractionInput } from "../shared/task-interactions.ts";
 import {
   answerBackgroundJob,
@@ -179,23 +179,6 @@ test("a finished brokered job reaches its worker once, and a failed push is retr
   assert.equal(sent.length, 1);
   // A later sweep finds nothing left to announce.
   assert.equal(await sweepBrokeredCompletions({ broker, identity, send }), 0);
-});
-
-test("the worker shows a brokered completion the way it shows a local one", () => {
-  assert.deepEqual(
-    jobCompletionUpdate({
-      jobId: "job-000000000000000000000001",
-      state: "completed",
-      message: "exit 0",
-    }),
-    {
-      kind: "job",
-      id: "job-000000000000000000000001",
-      state: "completed",
-      completion: true,
-      message: "exit 0",
-    },
-  );
 });
 
 test("Main finds a worker's pending job request in its status snapshot", () => {
