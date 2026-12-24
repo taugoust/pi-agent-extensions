@@ -86,6 +86,7 @@ export type Facts = {
   undecidedLaunch?: boolean;
   processDead?: boolean;
   readyForPrompts?: boolean;
+  piAutoController?: boolean;
 };
 export type Event =
   | { type: "authorize"; action: Action; facts: Facts }
@@ -155,6 +156,20 @@ export type Result =
   | { accepted: false; reason: string };
 
 /** Pure authorization for native launch and startup decisions. The shell supplies observations. */
+/** The parent disposition a committed plain launch mode needs. Other modes need native. */
+const LAUNCH_MODE_DISPOSITION: Record<string, string> = {
+  "guard-only": "guard-only",
+  "agentsh-child": "full",
+};
+export function launchModeDisposition(launchMode: string | undefined): string {
+  return LAUNCH_MODE_DISPOSITION[launchMode ?? ""] ?? "native";
+}
+function launchModeAllowed(f: Facts): boolean {
+  return f.launchMode === "pi-auto-controller"
+    ? f.disposition === "full" && f.piAutoController === true
+    : f.disposition === launchModeDisposition(f.launchMode);
+}
+
 export function step(_state: State, event: Event): Result {
   if (event.type === "scheduleCandidate") {
     const f = event.facts;
@@ -191,17 +206,7 @@ export function step(_state: State, event: Event): Result {
       accepted = !!f.noEffect;
       break;
     case "startPrompt":
-      accepted =
-        !f.closed &&
-        !f.canceled &&
-        !!f.ready &&
-        (f.launchMode === "guard-only"
-          ? f.disposition === "guard-only"
-          : f.launchMode === "pi-auto-controller"
-            ? f.disposition === "full" && f.piAutoController === true
-            : f.launchMode === "agentsh-child"
-              ? f.disposition === "full"
-              : f.disposition === "native");
+      accepted = !f.closed && !f.canceled && !!f.ready && launchModeAllowed(f);
       break;
     case "sendPromptsAfterStart":
       accepted =
@@ -211,13 +216,7 @@ export function step(_state: State, event: Event): Result {
         !f.reaped &&
         !f.exited &&
         !!f.ready &&
-        (f.launchMode === "guard-only"
-          ? f.disposition === "guard-only"
-          : f.launchMode === "pi-auto-controller"
-            ? f.disposition === "full" && f.piAutoController === true
-            : f.launchMode === "agentsh-child"
-              ? f.disposition === "full"
-              : f.disposition === "native");
+        launchModeAllowed(f);
       break;
     case "sendPromptsAfterStartWrapper":
       accepted = true;
@@ -337,16 +336,7 @@ export function step(_state: State, event: Event): Result {
     return {
       accepted: true,
       decision:
-        !f.reapReserved &&
-        !f.canceled &&
-        f.ready &&
-        (f.launchMode === "guard-only"
-          ? f.disposition === "guard-only"
-          : f.launchMode === "pi-auto-controller"
-            ? f.disposition === "full" && f.piAutoController === true
-            : f.launchMode === "agentsh-child"
-              ? f.disposition === "full"
-              : f.disposition === "native")
+        !f.reapReserved && !f.canceled && f.ready && launchModeAllowed(f)
           ? "scheduleGroup"
           : "skipGroup",
     };

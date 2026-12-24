@@ -29,6 +29,7 @@ import {
   type LeaseEvent,
 } from "./native-owner-lease.ts";
 import {
+  launchModeDisposition,
   type Event as NativeLaunchEvent,
   type State as NativeLaunchState,
 } from "./native-launch-machine.ts";
@@ -1014,12 +1015,6 @@ function unfinishedWorktree(c: Child): boolean {
     (state === "partial" || state === "blocked" || state === "checkpointed")
   );
 }
-/** The disposition a plain native group must still have for its committed launch mode. */
-function nativeGroupDisposition(launchMode: string): "guard-only" | "full" | "native" {
-  if (launchMode === "guard-only") return "guard-only";
-  return launchMode === "agentsh-child" ? "full" : "native";
-}
-
 export class TuiNativeManager {
   readonly root: string;
   readonly tmux = new TuiWorkerTmux();
@@ -5404,7 +5399,7 @@ export class TuiNativeManager {
         !this.launchReady(assignment) ||
         (g.launchMode === "pi-auto-controller"
           ? this.disposition() !== "full" || assignment.backend !== "pi-auto"
-          : this.disposition() !== nativeGroupDisposition(g.launchMode))
+          : this.disposition() !== launchModeDisposition(g.launchMode))
       )
         throw new Error("Goal prompt authority changed. No new prompt was sent");
       const current = this.goalManifest(owner, ref, assignment.entryId);
@@ -10486,7 +10481,7 @@ export class TuiNativeManager {
         this.piAutoControllerReady();
       if (
         !piAutoController &&
-        (this.disposition() !== nativeGroupDisposition(g.launchMode) || !this.ready())
+        (this.disposition() !== launchModeDisposition(g.launchMode) || !this.ready())
       )
         throw new Error("Current authority does not permit native child prompts");
       if (c.pendingAcceptanceAmendment)
