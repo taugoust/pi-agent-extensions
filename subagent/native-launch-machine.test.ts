@@ -173,6 +173,7 @@ test("after-start dispatch requires active manager and matching disposition", ()
     disposition: "native",
   };
   allowed("sendPromptsAfterStart", ready);
+  allowed("sendPromptsAfterStart", { ...ready, launchMode: "agentsh-child", disposition: "full" });
   for (const facts of [
     { ...ready, closed: true },
     { ...ready, reaping: true },
