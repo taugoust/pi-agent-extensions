@@ -49,8 +49,8 @@ import { currentGoalQuestionHistory } from "../../shared/goal-question-journal.t
 const DESCRIPTION = [
   "Manage the current goal, or with scope saved, the saved goals of this session.",
   "Current goal actions: status, pause, resume, clear, update (objective, token_budget, " +
-    "remove_task_ids) and complete (paused goals only, with a summary). Use goal_reference for " +
-    "current-goal briefs.",
+    "remove_task_ids) and complete (paused or blocked goals only, with a summary). Use " +
+    "goal_reference for current-goal briefs.",
   "Saved goal actions: list, status, create (optional brief, steps, PR refs and repos), start, " +
     "resume, pause, clear, update (optional objective, brief, task_edits, remove_task_ids and " +
     "repos, or token_budget alone), pr (host-register/remove a Pi Auto PR) and complete " +
@@ -297,10 +297,11 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
     ctx: ExtensionContext,
     signal?: AbortSignal,
   ) {
-    if (goal.status !== "paused")
+    // A blocked goal has no other way to finish. The checks below still apply.
+    if (goal.status !== "paused" && goal.status !== "blocked")
       throw new Error(
-        "Explicit completion requires a paused goal. Active autonomous completion uses " +
-          "goal_complete",
+        "Explicit completion requires a paused or blocked goal. Active autonomous completion " +
+          "uses goal_complete",
       );
     const validatedGoal = { ...goal };
     // The same merge gate as goal_complete: every recorded PR is merged with green CI.
@@ -451,8 +452,8 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
           "in tasks.",
         "After a pause, blocker or safety limit, wait for the user to resume the goal. Task " +
           "updates never resume a goal.",
-        "To complete a verified paused goal when the user asks, use goal_manage complete with a " +
-          "summary. Don't resume it first.",
+        "To complete a verified paused or blocked goal when the user asks, use goal_manage " +
+          "complete with a summary. Don't resume it first.",
         "A running saved goal belongs to its coordinator, which completes it. Don't pause or " +
           "complete it yourself unless the user asks.",
       ],
@@ -546,7 +547,8 @@ function goalContext(goal: ActiveGoal, tasks: unknown, hostOwnedPublication = fa
         "do not call sibling tools. Ending a turn with only a progress update starts " +
         "another turn automatically. Having a child running is not by itself a reason to wait."
       : "The goal is not running. Only the user can resume it. If the user asks to complete a " +
-        "verified paused goal, use goal_manage complete with a summary. Don't resume it first.";
+        "verified paused or blocked goal, use goal_manage complete with a summary. Don't " +
+        "resume it first.";
   return (
     `Current goal data: ${JSON.stringify(data)}\nUpdate tasks with update_progress, sending ` +
     `only changed or new steps. Keep user-facing status text brief and plain. ${guidance}`

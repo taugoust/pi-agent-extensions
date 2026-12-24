@@ -514,9 +514,9 @@ objective/scope updates additionally need a new user instruction: automatic Goal
 limits, replace a goal or resume themselves. Task-only updates never resume a stopped goal. Omitted
 token budgets on creation mean unlimited; omitted budgets on updates preserve the current policy.
 
-When the user explicitly asks to complete a **paused** goal whose outcome is already verified, use
-`goal_manage action:complete` directly—do not resume it or create an active Goal contract merely to
-complete it. Supply a nonempty verification summary:
+When the user explicitly asks to complete a **paused** or **blocked** goal whose outcome is already
+verified, use `goal_manage action:complete` directly—do not resume it or create an active Goal
+contract merely to complete it. Supply a nonempty verification summary:
 
 ```json
 {
@@ -526,12 +526,13 @@ complete it. Supply a nonempty verification summary:
 ```
 
 Every required task must already be `completed`; missing, contradictory or oversized summaries and
-stale/foreign controls are rejected. This action accepts paused goals only, not active, blocked or
-terminal states. It archives the real summary and checklist, preserves usage recorded before pause,
-clears the current goal and its continuation/wait state, and terminates without starting a model
-turn or acquiring autonomous execution authority. Dedicated children still cannot mutate
-`goal_manage` lifecycle state. Active autonomous completion remains `goal_complete` with its
-existing active-contract/ownership safeguards.
+stale/foreign controls are rejected. Every recorded PR must be merged with green CI. This action
+accepts paused and blocked goals only, not active, limited or terminal states. It archives the real
+summary and checklist, preserves usage recorded before pause, clears the current goal and its
+continuation/wait state, and terminates without starting a model turn or acquiring autonomous
+execution authority. Dedicated children still cannot mutate `goal_manage` lifecycle state. Active
+autonomous completion remains `goal_complete` with its existing active-contract/ownership
+safeguards.
 
 ### Goal tool transcript presentation
 
@@ -704,8 +705,8 @@ interrupts an active wait before model work; it never resumes an explicitly paus
 non-Goal custom messages (including admitted completion/guidance), explicit Resume, or an optional
 safety deadline can also wake a wait. Routine progress does not wake the model. Autonomous finishing
 requires the copied `goal_complete` evidence contract; explicit user-requested completion of a
-verified paused goal uses `goal_manage complete` as described above. Ordinary text does not count as
-completion.
+verified paused or blocked goal uses `goal_manage complete` as described above. Ordinary text does
+not count as completion.
 
 These are not dollar caps. The final request can exceed a token budget and may complete the goal in
 that same response; otherwise exhaustion stops continuation. Initial/manual tool loops, compaction
