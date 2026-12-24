@@ -5703,6 +5703,65 @@ process.stdin.on("end", () => {
     await supervisor.close();
   });
 
+  // A policy rule that blocks part of an approved command names itself in the tool result.
+  await check("AgentSH bash names a policy rule that blocked a started command", async () => {
+    clearAgentSHEnv();
+    const sessionId = "sess-exec-policy-block";
+    const supervisor = await withRestSupervisor(async (request) => {
+      if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId)
+        return { id: sessionId, session_id: sessionId, workspace: "/workspace" };
+      if (request.method === "GET" && request.url === "/api/v1/approvals") return [];
+      if (request.method === "POST" && request.url.endsWith("/tools/exec_bash"))
+        return {
+          ok: true,
+          result: {
+            command_id: "cmd-docker",
+            session_id: sessionId,
+            exit_code: 1,
+            stdout: "",
+            stderr: "permission denied while trying to connect to the docker API",
+            command_started: true,
+            outcome: {
+              command_started: true,
+              dispatch_state: "started",
+              failure_kind: "child_exit",
+              retryable: false,
+            },
+            exec_response: {
+              guidance: {
+                status: "blocked",
+                blocked: true,
+                policy_rule: "deny-container-sockets",
+                blocked_operation: "connect",
+                blocked_target: "/var/run/docker.sock",
+              },
+            },
+          },
+        };
+      return { statusCode: 404, body: { error: "unexpected supervisor request", request } };
+    });
+    process.env.AGENTSH_SESSION_ID = sessionId;
+    process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+    const pi = createPi();
+    sandbox(pi);
+    const ctx = createContext();
+    try {
+      await startSession(pi, ctx);
+      const result = await pi.tools
+        .get("bash")
+        .execute("docker-ps", { command: "docker ps" }, undefined, undefined, ctx);
+      const text = result.content[0].text;
+      assert(result.isError === true, "blocked command did not fail");
+      assert(
+        text.includes("deny-container-sockets") && text.includes("/var/run/docker.sock"),
+        "blocked command result did not name the rule and target: " + text,
+      );
+    } finally {
+      await shutdownSession(pi);
+      await supervisor.close();
+    }
+  });
+
   // AgentSH bash outcomes prefer promoted typed fields, retain old nested
   // errors, distinguish terminal classes, and do not confuse a real 127.
   await check("AgentSH bash outcomes", async () => {

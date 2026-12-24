@@ -238,6 +238,22 @@ export function recognizedSemanticExecFailure(result: JsonObject) {
 
 const NETWORK_HELPER_DOWN = /strict network enforcement is not ready|nethelper/i;
 
+/**
+ * What an AgentSH policy rule denied while a command ran, from the exec response's guidance.
+ * An approval-related block is retryable and the approval prompt already names it.
+ */
+export function execPolicyDenial(result: ExecResult): string | undefined {
+  const guidance =
+    objectField(objectField(result.exec_response)?.guidance) ?? objectField(result.guidance);
+  if (guidance?.blocked !== true || guidance.retryable === true) return undefined;
+  const what = [guidance.blocked_operation, guidance.blocked_target]
+    .map((value) => safeExecText(value, 240))
+    .filter(Boolean)
+    .join(" ");
+  const rule = safeExecText(guidance.policy_rule, 240);
+  return `${what || "an operation"}${rule ? ` (rule ${rule})` : ""}`;
+}
+
 /** True when AgentSH refused a command because its network helper is gone. */
 export function networkHelperDown(failure: NormalizedExecFailure) {
   return (

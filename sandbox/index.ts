@@ -105,6 +105,7 @@ import {
 } from "./command-output.js";
 import {
   execFailureText,
+  execPolicyDenial,
   networkHelperDown,
   normalizeExecResult,
   recognizedSemanticExecFailure,
@@ -5653,11 +5654,17 @@ export default function sandbox(pi: ExtensionAPI) {
               state.metadata.network_enforcement_live = false;
               setStatus(state, ctx);
             }
-            const denied = state.deniedByToolCall?.get(toolCallId);
+            // Approval denials, then a policy rule that blocked part of a command that ran.
+            const blocked =
+              failure?.commandStarted === false ? undefined : execPolicyDenial(result);
+            const denied = [
+              ...(state.deniedByToolCall?.get(toolCallId) ?? []),
+              ...(blocked ? [blocked] : []),
+            ];
             state.deniedByToolCall?.delete(toolCallId);
             const semantic = [
               failure ? execFailureText(failure, exitCode) : `Command exited with code ${exitCode}`,
-              ...(denied?.length
+              ...(denied.length
                 ? [
                     `AgentSH denied: ${denied.join("; ")}. ` +
                       "Don't retry it unchanged; work around it or report the denial.",

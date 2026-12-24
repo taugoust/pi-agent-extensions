@@ -12,6 +12,7 @@ import {
 
 assert.deepEqual(Object.keys(execResultModule).sort(), [
   "execFailureText",
+  "execPolicyDenial",
   "networkHelperDown",
   "normalizeExecResult",
   "recognizedSemanticExecFailure",
