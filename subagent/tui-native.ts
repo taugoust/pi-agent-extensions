@@ -685,7 +685,7 @@ type Group = {
   parentOwnerToken: string;
   operatorEnabled: boolean;
   launcher: string;
-  launchMode: "none" | "guard-only" | "pi-auto-controller";
+  launchMode: "none" | "guard-only" | "pi-auto-controller" | "agentsh-child";
   promotionPending?: boolean;
   reaping?: boolean;
   reapingOwner?: ReturnType<typeof processOwnerIdentity>;

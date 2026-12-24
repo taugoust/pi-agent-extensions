@@ -388,7 +388,8 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
     m.launchMode !== undefined &&
     m.launchMode !== "guard-only" &&
     m.launchMode !== "none" &&
-    m.launchMode !== "pi-auto-controller"
+    m.launchMode !== "pi-auto-controller" &&
+    m.launchMode !== "agentsh-child"
   )
     throw new Error("Invalid launch mode");
   if (

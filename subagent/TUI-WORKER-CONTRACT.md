@@ -140,8 +140,15 @@ bounded to 32 writes/30 seconds).
 
 `PI_TUI_WORKER_LAUNCHER` must resolve to an executable immutable `/nix/store/` path.
 `PI_TUI_WORKER_LAUNCH_MODE=guard-only|none` must match the actual parent disposition. Missing,
-mismatched, unavailable or full-supervisor dispositions fail closed. Pending launches re-resolve the
-current launcher environment rather than trusting a retained executable path.
+mismatched or unavailable dispositions fail closed. Pending launches re-resolve the current launcher
+environment rather than trusting a retained executable path.
+
+Under full AgentSH a plain native worker uses launch mode `agentsh-child`. The contract accepts it
+only for a launch that carries a freshly minted child capability. The env carries the supervisor
+socket, session, generation, incarnation and `AGENTSH_CHILD_CAPABILITY`. It never carries the
+parent's control token or approval credentials, which the launcher removes. A worker that starts in
+this mode without its complete supervisor identity refuses to load. Reap or cancel revokes the
+capability.
 
 The guarded launcher starts a fresh `agentsh permission-gate run -- rawPi` for each child. Parent
 relay credentials are removed. Children use their own gate/local extensions; prompts/tools remain

@@ -38,6 +38,7 @@ import {
 } from "./outcome.ts";
 import { ModelInactivityWatch } from "./model-inactivity.ts";
 import { localJobController, type LocalJobController } from "../shared/background-job.ts";
+import { agentSHChildLaunchComplete } from "../shared/agentsh-mode.ts";
 import { readExtensionDefaults } from "../shared/extension-defaults.ts";
 import { configureGoalBackend, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
 
@@ -122,6 +123,12 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   const manifestPath = process.env[TUI_WORKER_MANIFEST_ENV];
   if (!manifestPath) return;
+  // Full-AgentSH workers fail closed rather than start with no guard.
+  if (
+    process.env.PI_TUI_WORKER_LAUNCH_MODE === "agentsh-child" &&
+    !agentSHChildLaunchComplete(process.env)
+  )
+    throw new Error("AgentSH child worker is missing its supervisor identity or capability");
   const launchManifest =
     process.env.PI_DEDICATED_GOAL_CHILD === "1"
       ? new TuiWorkerStore(dirname(manifestPath)).readManifest()

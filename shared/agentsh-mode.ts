@@ -99,6 +99,31 @@ export function isAgentSHChildProcess(
   return value(env, "AGENTSH_CHILD_CAPABILITY") !== "";
 }
 
+/** Parent credentials. A native worker must never receive any of them. */
+export const AGENTSH_PARENT_CREDENTIAL_ENV = [
+  "AGENTSH_DETACHED_CONTROL_TOKEN",
+  "AGENTSH_DETACHED_EVENT_TOKEN",
+  "AGENTSH_SESSION_EVENT_TOKEN",
+  "AGENTSH_APPROVAL_UI_SOCKET",
+  "AGENTSH_PERMISSION_GATE_SOCKET",
+  "PI_SUBAGENT_PERMISSION_TOKEN",
+] as const;
+
+/**
+ * A native worker under full AgentSH must carry its supervisor identity and its own capability,
+ * and no parent credential. Without them the worker would start with no guard.
+ */
+export function agentSHChildLaunchComplete(env: Record<string, string | undefined> = process.env) {
+  return (
+    AGENTSH_PARENT_CREDENTIAL_ENV.every((name) => env[name] === undefined) &&
+    value(env, "AGENTSH_SESSION_SUPERVISOR") !== "" &&
+    value(env, "AGENTSH_SESSION_ID") !== "" &&
+    value(env, "AGENTSH_SESSION_SUPERVISOR_GENERATION") !== "" &&
+    value(env, "AGENTSH_SESSION_SUPERVISOR_INCARNATION") !== "" &&
+    value(env, "AGENTSH_CHILD_CAPABILITY") !== ""
+  );
+}
+
 /**
  * Fail an AgentSH subagent run that cannot reach the parent's supervisor. A clean exit would let
  * the parent report the child's tool refusals as a normal result, so record a failing exit code

@@ -1,3 +1,7 @@
+import {
+  AGENTSH_PARENT_CREDENTIAL_ENV,
+  agentSHChildLaunchComplete,
+} from "../shared/agentsh-mode.ts";
 import { rootPromptEnvironment } from "../shared/root-prompt-relay.ts";
 import { LaunchFailedBeforeProcess } from "./launch-record.ts";
 import { LaunchCommitProtocol } from "./launch-commit.ts";
@@ -534,7 +538,9 @@ export type TuiWorkerLaunch = {
   /** Trusted actual parent runtime disposition, NOT a tool parameter. */
   parentDisposition: "native" | "guard-only" | "full" | "unavailable";
   launcher: string;
-  launchMode: "guard-only" | "none" | "pi-auto-controller";
+  launchMode: "guard-only" | "none" | "pi-auto-controller" | "agentsh-child";
+  /** Fresh child capability env minted for this launch under full AgentSH. Never the control token. */
+  agentSHChildEnvironment?: Record<string, string>;
   model?: string;
   /** Captured from the owning runtime, never accepted from model tool arguments. */
   routingEnvironment?: Record<string, string>;
@@ -551,20 +557,42 @@ export type TuiWorkerLaunch = {
   workerExtension?: string;
 };
 
-/** Capture from trusted extension runtime, not from model-supplied tool args. */
+/** The launch mode a plain native worker must carry for its parent disposition. */
+export function plainWorkerLaunchMode(
+  parentDisposition: TuiWorkerLaunch["parentDisposition"],
+): "guard-only" | "none" | "agentsh-child" | undefined {
+  if (parentDisposition === "guard-only") return "guard-only";
+  if (parentDisposition === "native") return "none";
+  if (parentDisposition === "full") return "agentsh-child";
+  return undefined;
+}
+
+/**
+ * Capture from trusted extension runtime, not from model-supplied tool args. Full AgentSH
+ * accepts only a launch that carries a freshly minted child capability. Guard-only and none
+ * keep their existing contract.
+ */
 export function tuiWorkerLaunchContract(
   parentDisposition: TuiWorkerLaunch["parentDisposition"],
   env: NodeJS.ProcessEnv = process.env,
-): { launcher: string; launchMode: "guard-only" | "none" } {
+  agentSHChild = false,
+): { launcher: string; launchMode: "guard-only" | "none" | "agentsh-child" } {
   const launcher = env.PI_TUI_WORKER_LAUNCHER;
+  if (!launcher || !isAbsolute(launcher))
+    throw new Error("Missing or mismatched trusted TUI worker launcher. Native fallback disabled");
+  if (parentDisposition === "full") {
+    if (!agentSHChild)
+      throw new Error(
+        "Full AgentSH workers need a fresh child capability. Native fallback disabled",
+      );
+    return { launcher, launchMode: "agentsh-child" };
+  }
   const launchMode = env.PI_TUI_WORKER_LAUNCH_MODE;
   if (
-    !launcher ||
-    !isAbsolute(launcher) ||
+    agentSHChild ||
     (launchMode !== "guard-only" && launchMode !== "none") ||
-    parentDisposition === "full" ||
     parentDisposition === "unavailable" ||
-    launchMode !== (parentDisposition === "guard-only" ? "guard-only" : "none")
+    launchMode !== plainWorkerLaunchMode(parentDisposition)
   ) {
     throw new Error("Missing or mismatched trusted TUI worker launcher. Native fallback disabled");
   }
@@ -855,8 +883,9 @@ export class TuiWorkerTmux {
           ? input.parentDisposition !== "full" ||
             input.assignedGoal?.backend !== "pi-auto" ||
             input.launcher !== process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER
-          : input.parentDisposition === "full" ||
-            input.launchMode !== (input.parentDisposition === "guard-only" ? "guard-only" : "none"))
+          : input.launchMode !== plainWorkerLaunchMode(input.parentDisposition) ||
+            (input.launchMode === "agentsh-child" &&
+              !agentSHChildLaunchComplete(input.agentSHChildEnvironment ?? {})))
       )
         throw new Error(
           "Worker launcher mode does not match parent authority. Native fallback disabled",
@@ -1029,6 +1058,7 @@ export class TuiWorkerTmux {
         "PI_SESSION_ROUTING_OWNER_SESSION",
         "PI_DEDICATED_GOAL_BINDING",
       ];
+      if (input.launchMode === "agentsh-child") remove.push(...AGENTSH_PARENT_CREDENTIAL_ENV);
       const routing = input.routingEnvironment ?? {};
       if (
         Object.keys(routing).some(
@@ -1050,6 +1080,8 @@ export class TuiWorkerTmux {
         // Lets this worker's prompts reach the main session instead of its unwatched pane.
         ...rootPromptEnvironment(),
         ...routing,
+        // Fresh child capability and supervisor identity only. Its completeness was checked above.
+        ...(input.launchMode === "agentsh-child" ? input.agentSHChildEnvironment : {}),
         ...(piAutoStateDirectory ? { PI_AUTO_STATE_DIR: piAutoStateDirectory } : {}),
         ...(piAuto ? piAutoGoalHostConfigurationEnvironment(cwd) : {}),
         [TUI_WORKER_MANIFEST_ENV]: manifestPath,
@@ -1653,7 +1685,8 @@ export class TuiWorkerTmux {
         launchMode:
           manifest.launchMode === "guard-only" ||
           manifest.launchMode === "none" ||
-          manifest.launchMode === "pi-auto-controller"
+          manifest.launchMode === "pi-auto-controller" ||
+          manifest.launchMode === "agentsh-child"
             ? manifest.launchMode
             : "unknown",
       },
