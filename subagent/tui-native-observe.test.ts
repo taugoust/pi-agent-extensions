@@ -4141,12 +4141,11 @@ test("stalled-only job waits surface nonterminal evidence to the parent", async 
   }
 });
 
-test("a background group its parent can never launch fails with a notice", async () => {
+async function unlaunchableGroup(disposition: "native" | "full", launchMode: string) {
   const root = await mkdtemp(join(tmpdir(), "pi-unlaunchable-"));
-  // The group was committed for a native parent, and this parent now runs under full AgentSH.
   const manager: any = new TuiNativeManager(
     root,
-    () => "full",
+    () => disposition,
     () => true,
     16,
   );
@@ -4173,7 +4172,7 @@ test("a background group its parent can never launch fails with a notice", async
     owner: "parent",
     background: true,
     mode: "single",
-    launchMode: "none",
+    launchMode,
     caller: placement,
     children: [child],
   };
@@ -4191,6 +4190,15 @@ test("a background group its parent can never launch fails with a notice", async
   };
   manager.groups.set(group.id, group);
   manager.owner = group.owner;
+  return { root, manager, child, group, notifications, launches: () => launches };
+}
+
+test("an AgentSH child group its parent can never launch fails with a notice", async () => {
+  // The group was committed under AgentSH, and this parent now runs natively.
+  const { root, manager, child, group, notifications, launches } = await unlaunchableGroup(
+    "native",
+    "agentsh-child",
+  );
   try {
     await manager.refresh("parent");
     assert.equal(child.state, "pending", "a refused launch fails only after its timeout");
@@ -4198,13 +4206,26 @@ test("a background group its parent can never launch fails with a notice", async
     manager.launchAuthorityTimeoutMs = 0;
     await manager.refresh("parent");
     assert.equal(child.state, "failed");
-    assert.equal(launches, 0);
+    assert.equal(launches(), 0);
     const completion = notifications.find((u) => u.completion && u.child_id === child.childId);
     assert.ok(completion, "the parent was not told the worker failed");
     assert.equal(completion.state, "failed");
     assert.equal(completion.job_id, group.id);
     assert.equal(typeof completion.message, "string");
     assert.ok(completion.message.length > 0, "the failure notice has no cause");
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a refused group that is not an AgentSH child stays pending", async () => {
+  const { root, manager, child, notifications } = await unlaunchableGroup("full", "none");
+  try {
+    manager.launchAuthorityTimeoutMs = 0;
+    await manager.refresh("parent");
+    assert.equal(child.state, "pending");
+    assert.equal(notifications.filter((u) => u.completion).length, 0);
   } finally {
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });

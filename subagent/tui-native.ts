@@ -5877,9 +5877,12 @@ export class TuiNativeManager {
         );
         if (groupLaunchPolicy.decision === "scheduleGroup" || this.reapReserved || g.cancelled)
           this.launchRefusedSince.delete(g);
-        else if (g.children.some((c) => c.state === "pending")) {
-          // Parent authority that never allows the launch fails the group instead of leaving it
-          // pending without a notice.
+        else if (
+          g.launchMode === "agentsh-child" &&
+          g.children.some((c) => c.state === "pending")
+        ) {
+          // Parent authority that never allows an AgentSH child launch fails the group instead of
+          // leaving it pending without a notice.
           const since = this.launchRefusedSince.get(g) ?? Date.now();
           this.launchRefusedSince.set(g, since);
           if (Date.now() - since >= this.launchAuthorityTimeoutMs) {
