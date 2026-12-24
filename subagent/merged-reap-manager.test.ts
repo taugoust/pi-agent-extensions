@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, realpath, rm, stat, statfs, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  statfs,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -209,6 +219,112 @@ test("explicit default manager reap refuses a dirty owned root without force", a
       Error,
     );
     await assertDirtyRootRetained(f);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("finished dead workers can reap after one checkout was removed by hand", async () => {
+  const f = await dirtyRootFixture();
+  try {
+    await rm(join(f.checkout, changedName));
+    const record = (await ownedWorktree(owner, taskId))!;
+    const checkout = join(f.root, "peer-checkout");
+    const branch = "pi/missing-peer";
+    git(["worktree", "add", "-b", branch, checkout], record.repo);
+    const adminDir = await realpath(
+      git(["rev-parse", "--path-format=absolute", "--git-dir"], checkout),
+    );
+    const admin = await stat(adminDir);
+    const adminFs = await statfs(adminDir);
+    const tree = await stat(checkout);
+    const treeFs = await statfs(checkout);
+    const peer = {
+      ...f.child,
+      taskId: `subagent-task-${"f".repeat(24)}`,
+      childId: `subagent-child-${"f".repeat(24)}`,
+      directory: join(f.root, "workers", "f".repeat(24)),
+      spec: { task: "missing peer", cwd: checkout, cleanupWorktreesOnReap: true },
+      activityCwd: checkout,
+      started: true,
+    };
+    await saveOwnedWorktree({
+      ...record,
+      taskId: peer.taskId,
+      childId: peer.childId,
+      path: checkout,
+      cwd: checkout,
+      branch,
+      physicalIdentity: {
+        dev: String(admin.dev),
+        ino: String(admin.ino),
+        birthtimeMs: String(admin.birthtimeMs),
+        fsType: String(adminFs.type),
+        gitDir: adminDir,
+      },
+      checkoutIdentity: {
+        dev: String(tree.dev),
+        ino: String(tree.ino),
+        birthtimeMs: String(tree.birthtimeMs),
+        fsType: String(treeFs.type),
+      },
+    });
+    f.child.activityCwd = f.checkout;
+    f.child.started = true;
+    f.child.spec = { task: "root", cwd: f.checkout, cleanupWorktreesOnReap: true };
+    f.group.children.push(peer);
+    f.manager.save(f.group);
+    delete f.manager.worktreeReapActivity;
+    f.manager.descendantGroups = () => [];
+    f.manager.manifest = (c: any) => ({
+      ownerSessionId: owner,
+      groupId: f.group.id,
+      taskId: c.taskId,
+      childId: c.childId,
+      attempt: c.attempt,
+      activityCwd: c.activityCwd,
+      cleanupWorktreesOnReap: true,
+    });
+    let peerProcess: "dead" | "alive" | "unknown" = "dead";
+    f.manager.tmux.inspect = async (m: any) => {
+      if (m.childId === peer.childId && peerProcess === "unknown")
+        throw new Error("Runtime evidence unavailable");
+      return { dead: m.childId !== peer.childId || peerProcess === "dead" };
+    };
+    f.manager.tmux.reap = async (_m: any, _timeout: any, options: any) => {
+      await options.beforeRemove?.();
+    };
+    git(["worktree", "remove", checkout], record.repo);
+    const reapRoot = () => f.manager.reapChild(f.group, f.child);
+    peer.state = "running";
+    await assert.rejects(reapRoot(), Error);
+    assert.equal(f.child.reaped, false, "running worker with missing checkout blocks reap");
+    peer.state = "completed";
+    for (const evidence of ["alive", "unknown"] as const) {
+      peerProcess = evidence;
+      await assert.rejects(reapRoot(), Error);
+      assert.equal(f.child.reaped, false, `${evidence} process evidence blocks reap`);
+    }
+    peerProcess = "dead";
+    await symlink(f.checkout, checkout);
+    await assert.rejects(reapRoot(), Error);
+    await rm(checkout);
+    await symlink(join(f.root, "absent"), checkout);
+    await assert.rejects(reapRoot(), Error);
+    await rm(checkout);
+    await mkdir(checkout);
+    await assert.rejects(reapRoot(), Error);
+    await rm(checkout, { recursive: true });
+    await reapRoot();
+    assert.equal(f.child.reaped, true);
+    assert.equal(peer.reaped, false);
+    assert.deepEqual(f.child.worktreeCleanup.removed, [f.checkout]);
+    await f.manager.reapChild(f.group, peer);
+    assert.equal(peer.reaped, true);
+    assert.deepEqual(peer.worktreeCleanup.removed, [checkout]);
+    assert.deepEqual(peer.worktreeCleanup.remaining, []);
+    assert.equal((await ownedWorktree(owner, peer.taskId))!.reap!.phase, "cleaned");
+    await assert.rejects(stat(checkout), { code: "ENOENT" });
   } finally {
     await f.cleanup();
   }

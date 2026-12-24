@@ -8983,6 +8983,15 @@ export class TuiNativeManager {
               `${group.owner}/${group.id}/${child.childId}`,
           );
         }
+        // A removed checkout is not activity once this finished attempt is provably dead.
+        // A redirected ancestor or unresolved symlink is still an identity failure.
+        if (
+          !physicalCwd.exists &&
+          physicalCwd.path === activityCwd &&
+          !active(child) &&
+          (await this.processGone(child))
+        )
+          continue;
         if (!physicalCwd.exists || physicalCwd.path !== activityCwd)
           throw new Error(
             `Managed worker physical checkout identity is unavailable for ` +

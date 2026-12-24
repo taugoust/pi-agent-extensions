@@ -4135,6 +4135,16 @@ export class HeadlessForegroundManager {
               `for ${group.owner}/${group.id}/${child.childId}`,
           );
         }
+        // Only fresh runtime-death evidence can make a finished missing checkout inactive.
+        // Missing launch evidence and redirected paths still fail closed.
+        if (
+          !physicalCwd.exists &&
+          physicalCwd.path === activityCwd &&
+          !active(child) &&
+          manifest &&
+          (await inventory.runtimeState(manifest)) === "dead"
+        )
+          continue;
         if (!physicalCwd.exists || physicalCwd.path !== activityCwd)
           throw new Error(
             `Managed foreground physical checkout identity is unavailable ` +
