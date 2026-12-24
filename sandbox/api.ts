@@ -340,6 +340,21 @@ export type AgentSHDirenvAPI = {
   refreshDirenv(options: DirenvRefreshOptions): Promise<DirenvRefreshResult>;
 };
 
+/** One native worker launched by this parent Pi under full AgentSH. */
+export type AgentSHNativeChildRequest = {
+  subagentId: string;
+  requestId: string;
+  depth: number;
+  cwd: string;
+};
+
+/** Child env carries only the capability and supervisor identity, never the control token. */
+export type AgentSHNativeChild = {
+  cwd: string;
+  env: Record<string, string>;
+  revoke(): Promise<void>;
+};
+
 export type AgentSHSubagentAdapter = {
   execute(
     toolCallId: string,
@@ -374,6 +389,8 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
   writeFile(path: string, content: string, options?: AgentSHWriteFileOptions): Promise<unknown>;
   editFile(path: string, edits: AgentSHEdit[], options?: AgentSHEditFileOptions): Promise<unknown>;
   spawnSubagent(params: JsonObject, options?: AgentSHSpawnSubagentOptions): Promise<unknown>;
+  /** Full AgentSH only. Prepare and activate a fresh child capability for a native worker. */
+  mintNativeChild(request: AgentSHNativeChildRequest): Promise<AgentSHNativeChild>;
   subagentAdapter?: AgentSHSubagentAdapter;
   resolveApproval(approvalId: string, resolution: AgentSHApprovalResolution): Promise<unknown>;
   /** Ask AgentSH for a pane or process approval and wait for the answer. */

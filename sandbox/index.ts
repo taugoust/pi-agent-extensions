@@ -113,6 +113,7 @@ import {
   textFromResult,
 } from "./tool-result-presentation.js";
 import { detachedOperatorHeaders } from "./operator-auth.js";
+import { mintNativeChild, type NativeChildRemoteControl } from "./native-child.js";
 import { EGRESS_CONTROL_FILE_ENV, EgressControlApprovalClient } from "./egress-control.js";
 import {
   EGRESS_EVENTS_FILE_ENV,
@@ -188,6 +189,8 @@ import type {
   AgentSHExecutionTarget,
   AgentSHApprovalRequest,
   AgentSHApprovalRequestResult,
+  AgentSHNativeChild,
+  AgentSHNativeChildRequest,
   AgentSHPiAPI,
   AgentSHWatchReadGrant,
   AgentSHTransportAuthentication,
@@ -2865,6 +2868,15 @@ export class RestSupervisorClient {
     return metadata;
   }
 
+  /** Remote-subagent control. The parent's control token is sent here and never to a child. */
+  remoteSubagent(op: "prepare" | "activate" | "revoke", body: Record<string, unknown>) {
+    return this.request<Record<string, unknown>>(
+      "POST",
+      this.toolPath(`remote_subagent/${op}`),
+      body,
+    );
+  }
+
   async listApprovals() {
     const approvals = await this.request<ApprovalRequest[]>("GET", "/api/v1/approvals");
     if (!this.#sessionId) return approvals;
@@ -5008,6 +5020,13 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
     },
     async spawnSubagent(params, options = {}) {
       return await requireClient(state).spawnSubagent(params, options);
+    },
+    async mintNativeChild(request) {
+      return await mintNativeChild(
+        requireClient(state) as NativeChildRemoteControl,
+        request,
+        isAgentSHChild(),
+      );
     },
     async resolveApproval(approvalId, resolution) {
       return await requireApprovalClient(state).resolveApproval(approvalId, resolution);
