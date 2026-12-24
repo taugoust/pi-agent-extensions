@@ -90,9 +90,11 @@ function shortObjective(objective: string): string {
   return line.length > 100 ? `${line.slice(0, 99)}…` : line;
 }
 
-function piAutoLines(goal: GoalSummary): string[] {
+function piAutoLines(goal: GoalSummary, launched = false): string[] {
   if (!goal.piAuto) return [];
-  const { draftId, summary } = goal.piAuto;
+  const { draftId, checkedAt } = goal.piAuto;
+  // A Goal that was just started or resumed has no VM check yet. Its VM is starting.
+  const summary = launched && checkedAt === null ? "VM starting." : goal.piAuto.summary;
   return [draftId ? `${summary} Draft ${draftId}.` : summary];
 }
 
@@ -149,7 +151,12 @@ export function normalizeGoalManageDisplay(
     const brief = current ? metadata.brief : record(details?.goal)?.brief;
     const lines = [
       `Objective: ${objective}`,
-      ...(goal ? [progressLine(goal), ...piAutoLines(goal)] : []),
+      ...(goal
+        ? [
+            progressLine(goal),
+            ...piAutoLines(goal, metadata?.action === "start" || metadata?.action === "resume"),
+          ]
+        : []),
     ];
     if (expanded && typeof brief === "string" && brief.trim()) lines.push(`Brief:\n${brief}`);
     return { text: lines.join("\n"), isError: false };
