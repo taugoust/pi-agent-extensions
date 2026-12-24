@@ -1,5 +1,6 @@
 import { readExtensionDefaults } from "./extension-defaults.js";
 import { setStatusIfChanged } from "./status-line.ts";
+import { redactCommandLine } from "./redact-command.ts";
 import {
   MAX_QUIET_STATE_BATCH_BYTES,
   MAX_QUIET_STATE_UPDATE_BYTES,
@@ -2145,7 +2146,7 @@ export function notifyParent(
     kind: "notification",
     id,
     child_id: childId,
-    message: params.message.trim(),
+    message: redactCommandLine(params.message.trim()),
     requires_guidance: params.requires_guidance === true,
   };
   const entries = (hub.ctx.sessionManager.getBranch?.() ?? []).filter(

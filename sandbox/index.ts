@@ -46,6 +46,7 @@ import {
 } from "./auto-approval-classifier.js";
 import { subagentRequestRoutingEnvironment } from "../shared/subagent-routing.ts";
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
+import { redactCommandLine } from "../shared/redact-command.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -1900,7 +1901,7 @@ function objectField(value: unknown): JsonObject | undefined {
 }
 
 function redactSensitiveText(value: string) {
-  return value
+  return redactCommandLine(value)
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/-]+=*/gi, "$1 [REDACTED]")
     .replace(
       /([?&](?:access_token|api[_-]?key|key|token|secret|signature|sig|password)=)[^&#\s]*/gi,

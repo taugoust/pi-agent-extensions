@@ -511,7 +511,7 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
   );
   if (actor) details.push(`Requested by ${actor}`);
   // Prompts, notices and Paseo never show a secret the request carries, such as a token.
-  return { title, details: details.map(redactCommandLine) };
+  return { title: redactCommandLine(title), details: details.map(redactCommandLine) };
 }
 
 function scopeFromObject(value: unknown): ApprovalResolution | undefined {
@@ -607,7 +607,9 @@ function sessionScopeLabel(
     case "network":
       return `${verb} this destination for session`;
     default:
-      return `${verb} for session${option.scope_label ? `: ${option.scope_label}` : ""}`;
+      return `${verb} for session${
+        option.scope_label ? `: ${redactCommandLine(option.scope_label)}` : ""
+      }`;
   }
 }
 

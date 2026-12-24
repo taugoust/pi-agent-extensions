@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { userInfo } from "node:os";
 import { posix as posixPath } from "node:path";
-import { redactCommandLine } from "../shared/redact-command.ts";
+import { redactArgs, redactCommandLine, redactStrings } from "../shared/redact-command.ts";
 import { step, type Event, type State } from "./classifier-machine.js";
 import {
   approvalTranscript,
@@ -546,7 +546,8 @@ export function classifierRequest(
     item.truncated ||= Boolean(source?.truncated);
   });
   const draftEgress = draftEgressContextFields(approval);
-  return {
+  // The request, origin and transcript can all carry a command line with a token in it.
+  return redactStrings({
     request: {
       kind: (approval.kind || "").trim(),
       ...(draftEgress || {}),
@@ -578,7 +579,7 @@ export function classifierRequest(
     recent_tool_calls: transcript.recent_tool_calls,
     subagent_task: transcript.subagent_task,
     ...(transcript.subagent_context ? { subagent_context: transcript.subagent_context } : {}),
-  };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -951,13 +952,13 @@ function auditOrigin(approval: ApprovalRequest): AutoDecisionOrigin | undefined 
   const origin = originOf(approval);
   if (!origin) return undefined;
   const command = text(origin.command);
-  const args = stringList(origin.args)
-    .slice(0, ARGS_LIMIT)
-    .map((arg) => boundedText(arg));
+  const args = redactArgs(stringList(origin.args).slice(0, ARGS_LIMIT)).map((arg) =>
+    boundedText(arg),
+  );
   const cwd = text(origin.cwd);
   if (!command && !args.length && !cwd) return undefined;
   return {
-    ...(command ? { command: boundedText(command) } : {}),
+    ...(command ? { command: boundedText(redactCommandLine(command)) } : {}),
     ...(args.length ? { args } : {}),
     ...(cwd ? { cwd: boundedText(cwd) } : {}),
   };
@@ -985,7 +986,7 @@ export function autoDecisionRecord(
     approval_id: approval.id,
     kind: approval.kind,
     rule: approval.rule,
-    target: approval.target || text(approval.fields?.path),
+    target: redactStrings(approval.target || text(approval.fields?.path)),
     source: decision.source,
     decision: decision.action,
     reason: decision.reason,

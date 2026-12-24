@@ -11,6 +11,7 @@ import {
   setWorkerTurnGeneration,
 } from "../shared/worker-interrupt-context.ts";
 import { admitHarnessWake } from "../shared/idle-admission.ts";
+import { redactCommandLine } from "../shared/redact-command.ts";
 import { TUI_WORKER_MANIFEST_ENV, type TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
 import { reapOwnedWorktrees } from "../shared/worktree-reap.ts";
@@ -1338,8 +1339,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         );
       notificationTimes.push(Date.now());
       const requires_guidance = params.requires_guidance === true;
+      // The parent and Paseo get the finding without secrets a command carried.
+      const message = redactCommandLine(params.message);
       const notification_id = worker.notification({
-        message: params.message,
+        message,
         requires_guidance,
         ...(params.wake_parent === true ? { wake_parent: true } : {}),
       });
@@ -1347,7 +1350,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         recordLegacyQuestion(
           currentGuidanceScope(),
           notification_id,
-          params.message,
+          message,
           context?.sessionManager.getSessionId(),
         );
       // Same receipt as the RPC path. Accepted means recorded, not delivered to or answered by the

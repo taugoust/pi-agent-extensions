@@ -12,6 +12,8 @@ const TOKEN_FORMATS = [
   String.raw`sk-[A-Za-z0-9_-]{16,}`,
   String.raw`xox[abprs]-[A-Za-z0-9-]{10,}`,
   String.raw`AKIA[0-9A-Z]{16}`,
+  // base64 of "x-access-token:", the start of a GitHub basic auth credential
+  String.raw`eC1hY2Nlc3MtdG9rZW46[A-Za-z0-9+/]+`,
 ];
 
 const RULES: Array<[RegExp, string]> = [
@@ -24,7 +26,8 @@ const RULES: Array<[RegExp, string]> = [
   [/(^|\s)-p(?=\S)\S+/g, "$1-p***"],
   // NAME_TOKEN=value environment assignments and key=value pairs
   [new RegExp(`(^|[\\s"'])(${SECRET_NAME})=\\S+`, "gi"), "$1$2=***"],
-  // Authorization headers and well-known token formats
+  // Authorization headers, with or without a scheme, and well-known token formats
+  [/(\b(?:proxy-)?authorization:\s*(?:(?:bearer|basic|token)\s*)?)[^\s"',;]+/gi, "$1***"],
   [/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***"],
   [new RegExp(String.raw`\b(?:${TOKEN_FORMATS.join("|")})\b`, "g"), "***"],
 ];
@@ -33,4 +36,29 @@ export function redactCommandLine(text: string): string {
   let result = text;
   for (const [pattern, replacement] of RULES) result = result.replace(pattern, replacement);
   return result;
+}
+
+const SECRET_FLAG = new RegExp(`^${SECRET_OPTION}$`, "i");
+
+/** Hide secrets in an argv list, including the value after a separate `--token` argument. */
+export function redactArgs(args: readonly string[]): string[] {
+  return args.map((arg, index) =>
+    index > 0 && SECRET_FLAG.test(args[index - 1]!) && !arg.startsWith("-")
+      ? "***"
+      : redactCommandLine(arg),
+  );
+}
+
+/** Hide secrets in every string of a JSON-like value. String arrays are read as argv lists. */
+export function redactStrings<T>(value: T): T {
+  if (typeof value === "string") return redactCommandLine(value) as T;
+  if (Array.isArray(value))
+    return (
+      value.every((item) => typeof item === "string") ? redactArgs(value) : value.map(redactStrings)
+    ) as T;
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, redactStrings(item)]),
+    ) as T;
+  return value;
 }

@@ -68,6 +68,7 @@ sources=(
   shared/task-interactions.ts
   shared/quiet-state.ts
   shared/status-line.ts
+  shared/redact-command.ts
   shared/quiet-state-machine.ts
   shared/quiet-state-machine.test.ts
   shared/quiet-state-control-machine.ts
