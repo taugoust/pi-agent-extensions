@@ -59,7 +59,13 @@ export function selectSubagentBackend(
     typeof adapter.renderCall === "function" &&
     typeof adapter.renderResult === "function";
   // A child cannot mint a capability for its own workers, so nested launches keep the adapter.
-  if (disposition.kind === "full" && plain && !isAgentSHChildProcess()) {
+  // A Pi Auto VM host keeps its adapter path too, since its workers run inside the VM.
+  if (
+    disposition.kind === "full" &&
+    plain &&
+    !isAgentSHChildProcess() &&
+    process.env.PI_AUTO !== "1"
+  ) {
     if (typeof bridge?.mintNativeChild === "function") return { kind: "native" };
     return {
       kind: "unavailable",

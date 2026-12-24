@@ -4071,7 +4071,11 @@ process.stdin.on("end", () => {
 
     await subagentTool.execute(
       "inherit-model",
-      { task: "ok", acceptance: ["Configured default model is passed to the backend"] },
+      {
+        mode: "draft",
+        task: "ok",
+        acceptance: ["Configured default model is passed to the backend"],
+      },
       undefined,
       undefined,
       ctx,
@@ -4079,6 +4083,7 @@ process.stdin.on("end", () => {
     await subagentTool.execute(
       "explicit-model",
       {
+        mode: "draft",
         task: "ok",
         model: "google/gemini-pro",
         acceptance: ["Explicit model selection is preserved"],
@@ -4090,6 +4095,7 @@ process.stdin.on("end", () => {
     await subagentTool.execute(
       "parallel-model",
       {
+        mode: "draft",
         tasks: [
           { task: "one", acceptance: ["Default model is preserved"] },
           {
@@ -4106,6 +4112,7 @@ process.stdin.on("end", () => {
     await subagentTool.execute(
       "relative-single-cwd",
       {
+        mode: "draft",
         task: "ok",
         cwd: "rtl/package",
         acceptance: ["Relative working directory resolves against parent cwd"],
@@ -4117,6 +4124,7 @@ process.stdin.on("end", () => {
     await subagentTool.execute(
       "relative-parallel-cwd",
       {
+        mode: "draft",
         tasks: [
           { task: "one", acceptance: ["Parent cwd is preserved"] },
           {
@@ -4132,14 +4140,24 @@ process.stdin.on("end", () => {
     );
     await subagentTool.execute(
       "short-timeout",
-      { task: "ok", timeout_ms: 1234, acceptance: ["Short explicit timeout is forwarded"] },
+      {
+        mode: "draft",
+        task: "ok",
+        timeout_ms: 1234,
+        acceptance: ["Short explicit timeout is forwarded"],
+      },
       undefined,
       undefined,
       ctx,
     );
     await subagentTool.execute(
       "long-timeout",
-      { task: "ok", timeout_ms: 10800000, acceptance: ["Long explicit timeout is forwarded"] },
+      {
+        mode: "draft",
+        task: "ok",
+        timeout_ms: 10800000,
+        acceptance: ["Long explicit timeout is forwarded"],
+      },
       undefined,
       undefined,
       ctx,
@@ -4156,7 +4174,12 @@ process.stdin.on("end", () => {
     );
     await timeoutOptInTool.execute(
       "opt-in-timeout",
-      { task: "ok", timeout_ms: 1234, acceptance: ["Opt-in timeout is exposed and forwarded"] },
+      {
+        mode: "draft",
+        task: "ok",
+        timeout_ms: 1234,
+        acceptance: ["Opt-in timeout is exposed and forwarded"],
+      },
       undefined,
       undefined,
       ctx,
@@ -4241,6 +4264,7 @@ process.stdin.on("end", () => {
       await subagentTool.execute(
         "bound-routing",
         {
+          mode: "draft",
           task: "ok",
           acceptance: ["Private owning-session binding is available at helper startup"],
         },
@@ -5037,7 +5061,7 @@ process.stdin.on("end", () => {
     const updates = [];
     const toolResult = await subagentTool.execute(
       "stream-utf8",
-      { task: "utf8", acceptance: ["Streaming retains valid UTF-8 text"] },
+      { mode: "draft", task: "utf8", acceptance: ["Streaming retains valid UTF-8 text"] },
       undefined,
       (update) => updates.push(update),
       ctx,
@@ -5091,7 +5115,11 @@ process.stdin.on("end", () => {
 
     const artifactToolResult = await subagentTool.execute(
       "stream-artifact",
-      { task: "artifact-overflow", acceptance: ["Oversized output is retained in an artifact"] },
+      {
+        mode: "draft",
+        task: "artifact-overflow",
+        acceptance: ["Oversized output is retained in an artifact"],
+      },
       undefined,
       undefined,
       ctx,
@@ -5122,6 +5150,7 @@ process.stdin.on("end", () => {
     const backgroundStart = await subagentTool.execute(
       "background-artifact",
       {
+        mode: "draft",
         task: "artifact-overflow",
         background: true,
         acceptance: ["Background output is retained in a paginated artifact"],
@@ -5236,6 +5265,7 @@ process.stdin.on("end", () => {
     const failedToolResult = await subagentTool.execute(
       "stream-failure",
       {
+        mode: "draft",
         task: "typed-failure",
         acceptance: ["Typed backend failure is reported without claiming delivery"],
       },
@@ -5259,6 +5289,7 @@ process.stdin.on("end", () => {
     const typedTimeoutResult = await subagentTool.execute(
       "stream-typed-timeout",
       {
+        mode: "draft",
         task: "typed-timeout",
         timeout_ms: 40,
         acceptance: ["Typed timeout remains distinct from delivery"],
@@ -5301,6 +5332,7 @@ process.stdin.on("end", () => {
     const clientTimeoutResult = await subagentTool.execute(
       "stream-client-timeout",
       {
+        mode: "draft",
         tasks: [
           { task: "completed", acceptance: ["Completed sibling result is retained"] },
           { task: "client-timeout", acceptance: ["Timed-out sibling remains distinguishable"] },
@@ -5344,6 +5376,7 @@ process.stdin.on("end", () => {
     const dishonestToolUseResult = await subagentTool.execute(
       "stream-dishonest-tool-use",
       {
+        mode: "draft",
         task: "dishonest-tool-use",
         acceptance: ["Unsettled tool-use output cannot claim completion"],
       },
@@ -5372,6 +5405,7 @@ process.stdin.on("end", () => {
     const ordinalResult = await subagentTool.execute(
       "stream-ordinal-duplicates",
       {
+        mode: "draft",
         tasks: [
           { task: "ordinal-duplicate", acceptance: ["First ordinal retains its identity"] },
           { task: "ordinal-duplicate", acceptance: ["Second ordinal retains its identity"] },
@@ -5404,7 +5438,11 @@ process.stdin.on("end", () => {
 
     const partialTransportResult = await subagentTool.execute(
       "stream-partial-transport",
-      { task: "partial-transport", acceptance: ["Partial transport retains completed output"] },
+      {
+        mode: "draft",
+        task: "partial-transport",
+        acceptance: ["Partial transport retains completed output"],
+      },
       undefined,
       undefined,
       ctx,
@@ -5440,6 +5478,7 @@ process.stdin.on("end", () => {
     const cancelledToolResult = await subagentTool.execute(
       "stream-cancel",
       {
+        mode: "draft",
         tasks: [
           { task: "cancel-stream", acceptance: ["Completed output survives sibling cancellation"] },
           { task: "wait-for-cancel", acceptance: ["Cancellation terminates the pending sibling"] },
@@ -6837,7 +6876,11 @@ process.stdin.on("end", () => {
     );
     const unsupportedResult = await subagentTool.execute(
       "domain-subagent",
-      { task: "unsupported", acceptance: ["Unsupported backend operation reports a domain error"] },
+      {
+        mode: "draft",
+        task: "unsupported",
+        acceptance: ["Unsupported backend operation reports a domain error"],
+      },
       undefined,
       undefined,
       ctx,
