@@ -44,24 +44,39 @@ export function parsePublishedPrUrls(output: string): string[] {
 /** A Draft action failure is a JSON result; its summary's last line is pi-auto's own error. */
 const FAILURE = /\b(refused|denied|fatal|error|failed|could not|cannot|unable|rejected)\b/i;
 
-function reasonText(error: unknown): string {
-  let text = error instanceof Error ? error.message : String(error);
-  // The Draft action result is one JSON line, possibly followed by other output.
+/** The cause comes first; pi-auto's closing "retry …" lines only restate it. */
+function failureLine(lines: string[]): string | undefined {
+  return lines.find((l) => FAILURE.test(l) && !/\bretry pi-auto\b/.test(l));
+}
+
+/** The summary lines of the Draft action result, a JSON line possibly followed by other output. */
+function summaryLines(text: string): string[] | undefined {
   for (const line of text.split("\n")) {
     try {
       const summary = JSON.parse(line)?.summary;
-      if (typeof summary !== "string") continue;
-      // The cause comes first; pi-auto's closing "retry …" lines only restate it.
-      const lines = summary.trim().split("\n");
-      text =
-        lines.find((l) => FAILURE.test(l) && !/\bretry pi-auto\b/.test(l)) ?? lines.at(-1) ?? "";
-      break;
+      if (typeof summary === "string") return summary.trim().split("\n");
     } catch {
       // Not the Draft action result.
     }
   }
+  return undefined;
+}
+
+function shortReason(text: string): string {
   text = text.replace(/\s+/g, " ").replace(/\.$/, "").trim();
   return (text || "unknown error").slice(0, MAX_REASON_LENGTH);
+}
+
+function reasonText(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  const lines = summaryLines(text);
+  return shortReason(lines ? (failureLine(lines) ?? lines.at(-1) ?? "") : text);
+}
+
+/** Why a publish printed no PR, such as a denied push. Falls back when the output has nothing. */
+function noPrReason(output: string): string {
+  const cause = failureLine(summaryLines(output) ?? output.split(/\r?\n/));
+  return shortReason(cause ?? "no PR was reported");
 }
 
 function stepFailure(step: PiAutoLandingStep, error: unknown): string {
@@ -79,9 +94,10 @@ export async function landPiAutoGoal(deps: PiAutoLandingDeps): Promise<PiAutoLan
     step = "apply";
     await deps.apply(draftId);
     step = "publish";
-    const urls = parsePublishedPrUrls(await deps.publish(draftId));
+    const output = await deps.publish(draftId);
+    const urls = parsePublishedPrUrls(output);
     if (!urls.length) {
-      deps.notify(stepFailure("publish", "no PR was reported"));
+      deps.notify(stepFailure("publish", noPrReason(output)));
       return { landed: false, prs: [], failedStep: "publish" };
     }
     step = "register";

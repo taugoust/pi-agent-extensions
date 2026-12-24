@@ -130,6 +130,22 @@ test("a publish without a PR URL is one actionable line and records nothing", as
   assert.match(lines[0]!, /^Landing failed at publish/);
 });
 
+test("a publish without a PR names the denial from its output", async () => {
+  const output = JSON.stringify({
+    status: "completed",
+    summary: [
+      "pi-auto: Applied · repo",
+      "Push to origin denied by the user.",
+      "pi-auto: one or more repositories could not be published; retry pi-auto publish",
+    ].join("\n"),
+  });
+  const { deps, lines } = harness({}, `${output}\n`);
+  const result = await landPiAutoGoal(deps);
+  assert.equal(result.failedStep, "publish");
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0]!.includes("Push to origin denied by the user"));
+});
+
 test("an approval that stays pending does not settle the caller until answered", async () => {
   let approve!: () => void;
   const approved = new Promise<void>((resolve) => (approve = resolve));
