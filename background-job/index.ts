@@ -20,7 +20,6 @@ import { pinRuntimePath } from "./runtime-path.ts";
 import { isAbsolute, join, dirname, resolve } from "node:path";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { completionMessage, quietRunningHint, selectLines } from "./output-hints.ts";
-import { jobCompletionUpdate } from "../subagent/job-interaction.ts";
 import { step as completionStep } from "./completion-removal-machine.mjs";
 import { initialDeliveryState } from "./completion-delivery-machine.mjs";
 import { readNativeVerificationManifest } from "../shared/verification-worker.ts";
@@ -66,6 +65,7 @@ import { processStartToken } from "./tmux.ts";
 import { SystemdBackend } from "./systemd.ts";
 import type { JobMetadata, JobRecord } from "./types.ts";
 import {
+  jobCompletionUpdate,
   JOB_BROKER_KEY,
   LOCAL_JOB_CONTROLLER_KEY,
   JobParameters,

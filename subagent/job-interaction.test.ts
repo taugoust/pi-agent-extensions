@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ParentJobBroker } from "../shared/background-job.ts";
+import { jobCompletionUpdate, type ParentJobBroker } from "../shared/background-job.ts";
 import { validInteractionAnswer, validInteractionInput } from "../shared/task-interactions.ts";
 import {
   answerBackgroundJob,
   cancelBrokeredJobs,
   InteractionAnswers,
   JOB_INTERACTION_RESULT_BYTES,
-  jobCompletionUpdate,
   requestParentJob,
   sweepBrokeredCompletions,
   type InteractionRequest,

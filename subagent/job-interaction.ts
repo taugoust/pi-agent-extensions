@@ -1,5 +1,6 @@
 import type { TaskInteractionAnswer, TaskInteractionInput } from "../shared/foreground-tasks.ts";
 import {
+  jobCompletionUpdate,
   validateJobParams,
   type JobParams,
   type ParentJobBroker,
@@ -119,17 +120,6 @@ export class InteractionAnswers {
   has(id: string): boolean {
     return this.#answers.has(id);
   }
-}
-
-/** The quiet-state update a worker shows for a brokered job, the same as a local completion. */
-export function jobCompletionUpdate(update: { jobId: string; state: string; message: string }) {
-  return {
-    kind: "job" as const,
-    id: update.jobId,
-    state: update.state,
-    completion: true,
-    message: update.message,
-  };
 }
 
 /**
