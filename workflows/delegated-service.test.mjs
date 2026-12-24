@@ -34,6 +34,8 @@ const seams = {
     "export function createGoal(){throw Error('parent execution forbidden')};export function " +
     "transitionGoal(){throw Error('parent execution forbidden')}",
   "./goal/accounting.js": "export function currentTokenTotal(){return 0}",
+  // Merged worktree cleanup has its own tests. This Goal has no host worktree to clean.
+  "./goal/pr-tool.ts": "export async function completeMergedWorktree(){return undefined}",
   // Parent wake-up needs a live hub. Tests only need the accepted receipt.
   "../shared/quiet-state.ts": "export function notifyParent(){return {details:{accepted:true}}}",
 };
@@ -1519,6 +1521,123 @@ test("a PR event on an active landed Goal relaunches one fresh coordinator with 
   const relaunched = store.load().entries.find((value) => value.id === entry.id);
   assert.equal(relaunched.status, "active");
   assert.equal(relaunched.child.attempt, 2);
+});
+
+test("a landed Goal completes once every PR merged with green CI, and never merges", async (t) => {
+  const f = discoveryFixture(t, false);
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("git", ["init", "--quiet", f.root]);
+  const created = await f.service.manageSavedGoal(
+    { scope: "saved", action: "create", objective: "Land and finish", request_id: "create-auto" },
+    f.ctx,
+  );
+  f.service.dispose();
+  const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+  const state = store.load();
+  const entry = state.entries.find((value) => value.id === created.goal.id);
+  const repos = [f.root];
+  const piAutoWorkerBin = "/nix/store/pi-auto-worker/bin/pi-auto-worker";
+  const head = "b".repeat(40);
+  const refs = ["github.com/acme/demo#42", "github.com/acme/demo#43"];
+  entry.revision++;
+  state.revision++;
+  entry.status = "active";
+  entry.repos = repos;
+  entry.originBindings = [
+    {
+      name: "demo",
+      repository: f.root,
+      assigned_branch: "feature",
+      baseline_commit: "a".repeat(40),
+      forgeRepository: "github.com/acme/demo",
+    },
+  ];
+  entry.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin,
+    repos,
+    taskId: "task",
+    childId: "child-1",
+    jobId: "job-1",
+    attempt: 1,
+  };
+  entry.hostPrs = refs.map((ref, index) => ({
+    ref,
+    url: `https://github.com/acme/demo/pull/${42 + index}`,
+    branch: "feature",
+    state: "open",
+    ci: "pending",
+    head,
+    checkedAt: 1,
+  }));
+  store.save(state, { id: entry.id, change: { repos } });
+  stubForgePr(t, f.root, {
+    verdict: "ok",
+    pr: "https://github.com/acme/demo/pull/42",
+    state: "merged",
+    branch: "feature",
+    ci: "green",
+    head,
+  });
+  const { PrWatchers } = await import("./goal/prs.ts");
+  let watcher;
+  t.mock.method(PrWatchers.prototype, "start", function () {
+    watcher = this;
+  });
+  const executor = globalThis.__paeDelegatedGoalExecutorV1;
+  let cleanups = 0;
+  const prEvents = [];
+  executor.verifyStopped = async () => {};
+  executor.verifyCleanup = async () => {
+    cleanups++;
+  };
+  executor.verifyCompletion = async () => ({ requiresPrs: true, requiredPrs: [] });
+  executor.verifyPublishedPr = async () => {};
+  executor.prEvent = async (_entry, ref, event) => {
+    prEvents.push({ ref, event: event.event });
+    return {};
+  };
+  t.after(() => {
+    delete executor.prEvent;
+    delete executor.verifyCleanup;
+    delete executor.verifyCompletion;
+  });
+  globalThis.__testMainMessages = [];
+  t.after(() => delete globalThis.__testMainMessages);
+  const service = createWorkflowService(
+    {
+      appendEntry() {
+        throw Error("No parent message");
+      },
+      events: { emit() {} },
+      sendMessage(message) {
+        globalThis.__testMainMessages.push(message.content);
+      },
+    },
+    f.ctx,
+    f.runtime,
+    {},
+    { get: () => ({}) },
+    () => false,
+  );
+  t.after(() => service.dispose());
+  await service.manageSavedGoal({ scope: "saved", action: "status", goal_id: entry.id }, f.ctx);
+  watcher.onEvent(refs[1], { event: "merged" });
+  for (let i = 0; i < 400 && prEvents.length < 1; i++) await new Promise((r) => setTimeout(r, 10));
+  // One PR merged is not enough. The other is still open, so the Goal stays active.
+  assert.equal(store.load().entries.find((value) => value.id === entry.id).status, "active");
+  assert.equal(cleanups, 0);
+  watcher.onEvent(refs[0], { event: "merged" });
+  for (let i = 0; i < 400 && globalThis.__testMainMessages.length < 1; i++)
+    await new Promise((r) => setTimeout(r, 10));
+  const done = store.load().entries.find((value) => value.id === entry.id);
+  assert.equal(done.status, "complete");
+  assert.equal(cleanups, 1, "the completion gate verified cleanup");
+  assert.deepEqual(
+    done.hostPrs.map((value) => value.state),
+    ["merged", "merged"],
+  );
+  assert.equal(globalThis.__testMainMessages.length, 1);
 });
 
 test("host PR revision races retry once without changing the authorized Goal scope", async (t) => {

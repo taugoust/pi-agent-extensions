@@ -646,7 +646,8 @@ export function createWorkflowService(
         });
         if (ctx.hasUI)
           ctx.ui.notify(`Saved Goal ${entry.id} PR event: ${event.event} (${ref})`, "info");
-        if (entry.status === "active" && event.event !== "error")
+        const completed = event.event === "merged" && (await completeLandedGoal(entry.id));
+        if (!completed && entry.status === "active" && event.event !== "error")
           await deliverPrEventToGoal(entry, ref, event);
       }
       const retry = savedPrRetryTimers.get(ref);
@@ -779,6 +780,35 @@ export function createWorkflowService(
       );
     } catch (error) {
       notice = `Goal landing message failed: ${String(error).slice(0, 300)}`;
+    }
+  }
+  /** Completes a landed Goal once every registered PR merged with green CI. Never merges. */
+  async function completeLandedGoal(goalId: string): Promise<boolean> {
+    const entry = findDelegatedEntry(goalId);
+    const prs = entry?.hostPrs ?? [];
+    if (
+      !entry ||
+      entry.child?.backend !== "pi-auto" ||
+      entry.status !== "active" ||
+      !prs.length ||
+      !prs.every((pr) => pr.state === "merged" && pr.ci === "green")
+    )
+      return false;
+    try {
+      const fresh = await freshSavedEntry(goalId);
+      await mutateGoal({
+        action: "goals.complete",
+        requestId: randomUUID(),
+        expectedGoalId: fresh.id,
+        expectedEntryRevision: fresh.revision,
+        summary: "The landed PRs merged with green CI and the Draft VM was cleaned up.",
+        landing: true,
+      } as DelegatedGoalRequest);
+      notifyMain(`Saved Goal ${goalId} completed after its PRs merged with green CI.`);
+      return true;
+    } catch (error) {
+      notice = `Saved Goal ${goalId} is not complete yet. ${String(error).slice(0, 300)}`;
+      return false;
     }
   }
   /** An active Pi Auto Goal with no live coordinator gets a fresh one for this PR event. */

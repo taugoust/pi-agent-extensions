@@ -119,7 +119,10 @@ const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
   ["goals.resume", ["repos", "landing"]],
   ["goals.pause", ["landing"]],
   ["goals.pr", ["pr", "remove", "landing"]],
-  ["goals.complete", ["user_authorized", "summary", "taskEvidence", "userOverride", "checkedPrs"]],
+  [
+    "goals.complete",
+    ["user_authorized", "summary", "taskEvidence", "userOverride", "checkedPrs", "landing"],
+  ],
   ["goals.reference", ["reviewTitle", "reviewTarget", "reviewRole"]],
   ["goals.answer", ["questionId", "questionRevision", "workerEpoch", "answer"]],
 ]);

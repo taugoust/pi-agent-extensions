@@ -202,14 +202,16 @@ export function control(event: ControlEvent): ControlResult {
       break;
     case "completion-prepare": {
       const r = event.request;
-      if (entry.status === "active")
+      // Only the owner completes a landed Pi Auto Goal, after its PRs merged with green CI.
+      const landed = r.landing === true && entry.child?.backend === "pi-auto";
+      if (entry.status === "active" && !landed)
         throw new Error(
           r.userOverride === true
             ? "Pause the goal before marking it complete"
             : "The coordinator is still working on this goal and completes it itself.\n" +
                 "Wait for its completion notice. Pause the goal only if the user asks.",
         );
-      if (r.user_authorized !== true)
+      if (r.user_authorized !== true && !landed)
         throw new Error("Parent completion requires fresh explicit user authorization");
       const summary = typeof r.summary === "string" ? r.summary.trim() : "";
       const rejection = completionSummaryRejection(summary);
