@@ -8,7 +8,7 @@ import {
   readFileSync,
   statfsSync,
 } from "node:fs";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { homedir } from "node:os";
 
 export type GoalBackendSettings = {
   taskData: string;
@@ -26,8 +26,9 @@ export function configureGoalBackend(settings: Partial<GoalBackendSettings> | un
 
 function workflowsGoalDefaults(): Partial<GoalBackendSettings> | undefined {
   try {
-    return JSON.parse(readFileSync(join(getAgentDir(), "defaults", "workflows.json"), "utf8"))
-      .goals;
+    // Pi's agent dir, without importing Pi: this module also runs in plain Node checks.
+    const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+    return JSON.parse(readFileSync(join(agentDir, "defaults", "workflows.json"), "utf8")).goals;
   } catch {
     return undefined;
   }
