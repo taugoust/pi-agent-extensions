@@ -117,7 +117,8 @@ const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
   ["goals.tasks", ["taskEdits", "removeTaskIds", "repos", "brief", "objective"]],
   ["goals.start", ["repos"]],
   ["goals.resume", ["repos"]],
-  ["goals.pr", ["pr", "remove"]],
+  ["goals.pause", ["landing"]],
+  ["goals.pr", ["pr", "remove", "landing"]],
   ["goals.complete", ["user_authorized", "summary", "taskEvidence", "userOverride", "checkedPrs"]],
   ["goals.reference", ["reviewTitle", "reviewTarget", "reviewRole"]],
   ["goals.answer", ["questionId", "questionRevision", "workerEpoch", "answer"]],
@@ -237,6 +238,8 @@ export function validateRequestFields(request: DelegatedGoalRequest): void {
   const allowed = allowedRequestFields(request.action);
   if (Object.keys(request).some((key) => !allowed.includes(key)))
     throw new Error("Unknown delegated goal request fields");
+  if (request.landing !== undefined && request.landing !== true)
+    throw new Error("Delegated goal landing flag must be true");
 }
 
 export function createEntry(
@@ -435,7 +438,9 @@ export function applyEntryEvent(
     request.action === "goals.pause"
       ? entry.status === "complete"
         ? "completed"
-        : "paused"
+        : request.landing
+          ? "edited"
+          : "paused"
       : EVENT_KINDS.get(request.action);
   if (!kind) throw new Error("Unknown delegated goal event kind");
   let text: string;
@@ -456,6 +461,9 @@ export function applyEntryEvent(
       break;
     case "goals.add_task":
       text = `Task added: ${request.text?.trim()}`;
+      break;
+    case "goals.pause":
+      text = request.landing ? "Sealed ready work for owner landing" : `Goal ${kind}`;
       break;
     case "goals.pr":
       text =

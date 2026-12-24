@@ -1369,6 +1369,21 @@ test("a pi-auto ready signal lands in the background and shows Main one line per
     landed.hostPrs.map((value) => value.ref),
     [pr.ref],
   );
+  // Landing seals the coordinator but keeps the Goal active.
+  assert.equal(landed.status, "active");
+  // Main's own PR control still needs a stopped Goal. Only the landing flag may use an active one.
+  await assert.rejects(
+    service.manageSavedGoal(
+      {
+        scope: "saved",
+        action: "pr",
+        goal_id: entry.id,
+        pr: pr.url,
+        request_id: "main-pr-on-active",
+      },
+      f.ctx,
+    ),
+  );
 });
 
 test("host PR revision races retry once without changing the authorized Goal scope", async (t) => {

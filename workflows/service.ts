@@ -785,7 +785,7 @@ export function createWorkflowService(
   }
   async function landPiAutoGoalEntry(goalId: string): Promise<void> {
     const landing: PiAutoLandingDeps = {
-      // Interim seal: the user Pause control. Replaced by the internal seal-for-landing step.
+      // Stops the coordinator and keeps the Goal active. Main's Pause control never sets this.
       seal: async () => {
         const entry = await freshSavedEntry(goalId);
         await mutateGoal({
@@ -793,6 +793,7 @@ export function createWorkflowService(
           requestId: randomUUID(),
           expectedGoalId: entry.id,
           expectedEntryRevision: entry.revision,
+          landing: true,
         } as DelegatedGoalRequest);
         const sealed = await freshSavedEntry(goalId);
         const view = await childExecutor().piAutoGoalView?.(sealed);
@@ -816,6 +817,7 @@ export function createWorkflowService(
           expectedGoalId: entry.id,
           expectedEntryRevision: entry.revision,
           pr: url,
+          landing: true,
         } as DelegatedGoalRequest);
         return !known;
       },

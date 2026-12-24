@@ -106,7 +106,13 @@ export type Event =
   | { type: "revision"; request: DelegatedGoalRequest; entry: DelegatedGoalEntry | undefined }
   | { type: "launch"; action: "goals.start" | "goals.resume"; entry: DelegatedGoalEntry }
   | { type: "pause"; entry: DelegatedGoalEntry }
-  | { type: "paused"; entry: DelegatedGoalEntry; observedStatus?: GoalStatus }
+  | {
+      type: "paused";
+      entry: DelegatedGoalEntry;
+      observedStatus?: GoalStatus;
+      /** A sealed landing stops the coordinator but keeps the Goal active. */
+      landing?: boolean;
+    }
   | {
       type: "launched";
       action: "goals.start" | "goals.resume";
@@ -572,7 +578,9 @@ export function step(state: State, event: Event): Result {
         entry.status =
           event.observedStatus && event.observedStatus !== "active"
             ? event.observedStatus
-            : "paused";
+            : event.landing
+              ? "active"
+              : "paused";
         if (entry.status === "complete") entry.waiting = null;
         return { ok: true, state, entry };
       }
