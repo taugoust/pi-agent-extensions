@@ -42,6 +42,8 @@ export function parsePublishedPrUrls(output: string): string[] {
 }
 
 /** A Draft action failure is a JSON result; its summary's last line is pi-auto's own error. */
+const FAILURE = /\b(refused|denied|fatal|error|failed|could not|cannot|unable|rejected)\b/i;
+
 function reasonText(error: unknown): string {
   let text = error instanceof Error ? error.message : String(error);
   // The Draft action result is one JSON line, possibly followed by other output.
@@ -49,7 +51,10 @@ function reasonText(error: unknown): string {
     try {
       const summary = JSON.parse(line)?.summary;
       if (typeof summary !== "string") continue;
-      text = summary.trim().split("\n").at(-1) ?? "";
+      // The cause comes first; pi-auto's closing "retry …" lines only restate it.
+      const lines = summary.trim().split("\n");
+      text =
+        lines.find((l) => FAILURE.test(l) && !/\bretry pi-auto\b/.test(l)) ?? lines.at(-1) ?? "";
       break;
     } catch {
       // Not the Draft action result.

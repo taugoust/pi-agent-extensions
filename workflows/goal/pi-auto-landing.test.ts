@@ -101,6 +101,26 @@ test("a failed Draft action shows pi-auto's error, not its JSON result", async (
   assert.ok(!lines[0]!.includes("{"));
 });
 
+test("a failed publish names its cause, not pi-auto's closing retry line", async () => {
+  const result = JSON.stringify({
+    status: "failed",
+    summary: [
+      "pi-auto: Applied · repo",
+      "git@github.com: Permission denied (publickey).",
+      "fatal: Could not read from remote repository.",
+      "pi-auto: repo was applied but publication is incomplete; retry pi-auto publish",
+      "pi-auto: one or more repositories could not be published; retry pi-auto publish",
+    ].join("\n"),
+  });
+  const { deps, lines } = harness({
+    publish: async () => {
+      throw new Error(result);
+    },
+  });
+  await landPiAutoGoal(deps);
+  assert.match(lines[0]!, /^Landing failed at publish: git@github\.com: Permission denied/);
+});
+
 test("a publish without a PR URL is one actionable line and records nothing", async () => {
   const { deps, calls, lines } = harness({}, "pushed, no PR printed\n");
   const result = await landPiAutoGoal(deps);
