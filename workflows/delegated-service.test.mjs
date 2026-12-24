@@ -3,6 +3,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -3864,6 +3865,7 @@ async function ownBranchFixture(t, branch, upstream) {
   git("config", "user.email", "fixture@example.invalid");
   git("config", "user.name", "Fixture");
   writeFileSync(join(repo, "NOTES.md"), "notes\n");
+  writeFileSync(join(repo, ".gitignore"), "ignored.txt\n");
   git("add", ".");
   git("commit", "--quiet", "-m", "fixture");
   git("remote", "add", "origin", "https://github.com/example/fixture.git");
@@ -3872,8 +3874,10 @@ async function ownBranchFixture(t, branch, upstream) {
   if (branch !== "main") git("checkout", "--quiet", "-b", branch);
   git("config", `branch.${branch}.remote`, "origin");
   git("config", `branch.${branch}.merge`, `refs/heads/${upstream}`);
-  // Uncommitted work stays in the user's checkout.
+  git("config", "remote.origin.pushurl", "git@github.com:example/fixture.git");
+  // Uncommitted and ignored files stay in the user's checkout.
   writeFileSync(join(repo, "NOTES.md"), "local edit\n");
+  writeFileSync(join(repo, "ignored.txt"), "local only\n");
   mkdirSync(agent);
   writeFileSync(
     join(agent, "pi-worktree.json"),
@@ -3906,26 +3910,39 @@ test("a Pi Auto Goal on the default branch runs on its own goal branch", async (
   const { f, root, repo, git, before, created } = await ownBranchFixture(t, "main", "main");
   const [path] = created.goal.repos;
   const { execFileSync } = await import("node:child_process");
-  const inTree = (...args) =>
+  const inClone = (...args) =>
     execFileSync("git", ["-C", path, ...args], { encoding: "utf8" }).trim();
-  const branch = inTree("branch", "--show-current");
-  assert.match(branch, /^goal\/add-a-line-to-notes/);
+  const branch = inClone("branch", "--show-current");
+  assert.match(branch, /^goal\/add-a-line-to-notes-md/);
+  assert.ok(branch.length <= "goal/".length + 40);
   assert.equal(path, join(root, "trees", "source", branch.replaceAll("/", "-")));
-  assert.equal(inTree("config", `branch.${branch}.remote`), "origin");
-  assert.equal(inTree("config", `branch.${branch}.merge`), `refs/heads/${branch}`);
-  assert.equal(inTree("rev-parse", "HEAD"), before.head);
-  assert.equal(inTree("status", "--porcelain"), "");
+  // An ordinary clone, since autonomous Drafts refuse linked worktrees.
+  assert.equal(
+    inClone("rev-parse", "--path-format=absolute", "--git-dir"),
+    inClone("rev-parse", "--path-format=absolute", "--git-common-dir"),
+  );
+  assert.equal(inClone("rev-parse", "--path-format=absolute", "--git-dir"), join(path, ".git"));
+  assert.equal(
+    inClone("for-each-ref", "--format=%(refname)", "refs/heads"),
+    `refs/heads/${branch}`,
+  );
+  assert.equal(inClone("config", `branch.${branch}.remote`), "origin");
+  assert.equal(inClone("config", `branch.${branch}.merge`), `refs/heads/${branch}`);
+  assert.equal(inClone("remote", "get-url", "origin"), git("remote", "get-url", "origin"));
+  assert.equal(
+    inClone("remote", "get-url", "--push", "origin"),
+    git("remote", "get-url", "--push", "origin"),
+  );
+  assert.equal(inClone("symbolic-ref", "refs/remotes/origin/HEAD"), "refs/remotes/origin/main");
+  assert.equal(inClone("rev-parse", "HEAD"), before.head);
+  // Clean, with no untracked or ignored files.
+  assert.equal(inClone("status", "--porcelain", "--ignored", "--untracked-files=all"), "");
   // The user's checkout, branch and uncommitted work are untouched.
   assert.equal(git("branch", "--show-current"), "main");
+  assert.equal(git("for-each-ref", "--format=%(refname)", "refs/heads"), "refs/heads/main");
   assert.equal(git("rev-parse", "HEAD"), before.head);
   assert.equal(git("status", "--porcelain"), before.status);
   assert.equal(git("config", "branch.main.merge"), "refs/heads/main");
-  // The worktree is an owned harness worktree, so a merged PR can complete it.
-  const { ownedWorktrees } = await import("../shared/subagent-worktrees.ts");
-  const [record] = await ownedWorktrees(f.sessionId);
-  assert.equal(record.path, path);
-  assert.equal(record.branch, branch);
-  assert.equal(record.released, true);
   // Another Goal with the same objective gets a readable suffix.
   const second = await f.service.manageSavedGoal(
     {
@@ -3938,6 +3955,18 @@ test("a Pi Auto Goal on the default branch runs on its own goal branch", async (
     f.ctx,
   );
   assert.equal(second.goal.repos[0], `${path}-2`);
+  // After the merge only a clean clone whose head is the merged PR head is removed.
+  const { removeMergedGoalClones } = await import("./goal/own-branch.ts");
+  const merged = (head) => [{ ref: "x", url: "x", branch, head, state: "merged", ci: "green" }];
+  await removeMergedGoalClones([repo, path], merged("0".repeat(40)));
+  assert.ok(existsSync(path));
+  writeFileSync(join(path, "ignored.txt"), "left behind\n");
+  await removeMergedGoalClones([repo, path], merged(before.head));
+  assert.ok(existsSync(path));
+  rmSync(join(path, "ignored.txt"));
+  await removeMergedGoalClones([repo, path], merged(before.head));
+  assert.equal(existsSync(path), false);
+  assert.equal(git("status", "--porcelain"), before.status);
 });
 
 test("a Pi Auto Goal on a feature branch with its own upstream keeps that checkout", async (t) => {

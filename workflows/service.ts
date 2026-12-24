@@ -616,6 +616,12 @@ export function createWorkflowService(
         // A merged landing completes the Goal, and an active coordinator handles other events.
         // Main is woken only when neither happens.
         const completed = event.event === "merged" && (await completeLandedGoal(entry.id));
+        if (completed && entry.repos) {
+          // The Goal's own clone goes once its work is merged. Anything else keeps it.
+          const { removeMergedGoalClones } = await import("./goal/own-branch.ts");
+          await removeMergedGoalClones(entry.repos, entry.hostPrs ?? [], lifetime.signal);
+          current();
+        }
         let delivery = "";
         if (!completed && entry.status === "active" && event.event !== "error") {
           try {
@@ -2414,12 +2420,7 @@ export function createWorkflowService(
       // durable intent, exact child identity and stop proofs are shared.
       if (create && piAutoForRequest && scopedRepos !== undefined) {
         const { piAutoGoalRepositories } = await import("./goal/own-branch.ts");
-        scopedRepos = await piAutoGoalRepositories(
-          scopedRepos,
-          params.objective!,
-          sessionId,
-          signal,
-        );
+        scopedRepos = await piAutoGoalRepositories(scopedRepos, params.objective!, signal);
         current();
         fence.check();
       }

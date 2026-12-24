@@ -780,8 +780,9 @@ export function descriptiveWorktreeBranch(
 export function goalWorktreeBranch(objective: string): string {
   // Pi Auto names a repository by its directory, which allows at most 64 characters.
   const slug = branchSlug(conciseTaskSubject(objective))
-    .slice(0, 48)
-    .replace(/[.-]+$/, "");
+    .replace(/[^a-z0-9]+/g, "-")
+    .slice(0, 40)
+    .replace(/^-+|-+$/g, "");
   return `goal/${slug || "work"}`;
 }
 function branchConflicts(existing: Iterable<string>, candidate: string) {
