@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import {
   agentSHRuntimeDisposition,
   classifyAgentSHStartup,
+  isAgentSHChildProcess,
   type AgentSHRuntimeState,
   type AgentSHStartupClassification,
 } from "../shared/agentsh-mode.js";
@@ -68,6 +70,42 @@ export function adaptiveDispositionError(params: Record<string, unknown>): strin
   if ((hasAction || hasDraftID) && params.mode !== "draft")
     return "Draft disposition requires mode=draft";
   return undefined;
+}
+
+/** True when cwd is inside a Git work tree. Any failure, including a missing Git, is false. */
+export function insideGitWorkTree(cwd: string, signal?: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["-C", cwd, "rev-parse", "--is-inside-work-tree"],
+      { timeout: 10_000, signal, windowsHide: true },
+      (error, stdout) => resolve(!error && String(stdout).trim() === "true"),
+    );
+  });
+}
+
+/**
+ * Under full AgentSH supervision, a plain launch without mode runs as a Draft in a Git repository
+ * and in the shared lane outside one. Worktree and verification launches keep their current paths,
+ * and an AgentSH child keeps its shared lane.
+ */
+export async function supervisedDefaultMode(
+  params: any,
+  startup: AgentSHStartupClassification,
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<any> {
+  if (startup.kind !== "full" || isAgentSHChildProcess()) return params;
+  if (params.mode !== undefined || params.operation || params.action || params.draft_id)
+    return params;
+  const specs = [
+    params,
+    ...(Array.isArray(params.tasks) ? params.tasks : []),
+    ...(Array.isArray(params.chain) ? params.chain : []),
+  ];
+  if (specs.some((spec) => spec?.worktree !== undefined || spec?.verification !== undefined))
+    return params;
+  return { ...params, mode: (await insideGitWorkTree(cwd, signal)) ? "draft" : "shared" };
 }
 
 export function nativeSubagentRequestSupported(params: Record<string, unknown>): boolean {
