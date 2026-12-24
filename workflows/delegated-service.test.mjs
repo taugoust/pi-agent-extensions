@@ -3644,6 +3644,45 @@ test("a restarted parent settles a Goal start that never launched a child (#707)
   assert.deepEqual(store.loadIntent(), []);
 });
 
+test("a Goal whose start failed before any child ran can be started again", async (t) => {
+  const f = discoveryFixture(t, false);
+  const executor = globalThis.__paeDelegatedGoalExecutorV1;
+  const start = executor.start;
+  let failures = 1;
+  executor.start = async (entry) => {
+    if (failures-- > 0) throw new Error("Coordinator failed to launch");
+    return start(entry);
+  };
+  const verified = [];
+  executor.verifyLaunchAbsent = async (entry) => {
+    verified.push(entry.id);
+  };
+  const created = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Start after a failed launch",
+      steps: [{ text: "Do the work", status: "pending" }],
+      request_id: "create-failed-start",
+    },
+    f.ctx,
+  );
+  const id = created.goal.id;
+  await assert.rejects(
+    f.service.manageSavedGoal(
+      { scope: "saved", action: "start", goal_id: id, request_id: "failed-start" },
+      f.ctx,
+    ),
+  );
+  const retried = await f.service.manageSavedGoal(
+    { scope: "saved", action: "start", goal_id: id, request_id: "retried-start" },
+    f.ctx,
+  );
+  assert.equal(retried.goal.status, "active");
+  assert.deepEqual(verified, [id], "the retry must prove the failed launch left no child");
+  assert.equal(f.starts(), 1);
+});
+
 if (process.env.TASK_BINARY)
   test("Taskwarrior tools queue and claim once before calling the run interface", async (t) => {
     const taskData = mkdtempSync(join(tmpdir(), "workflow-taskwarrior-"));

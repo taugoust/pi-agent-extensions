@@ -460,15 +460,18 @@ export function step(state: State, event: Event): Result {
             !state.intents.some((item) => item.intent.entryId === event.entryId),
         };
       case "launch-reconcile-plan": {
-        const intent = event.entry
-          ? state.intents.find((item) => item.intent.entryId === event.entry!.id)?.intent
+        const item = event.entry
+          ? state.intents.find((candidate) => candidate.intent.entryId === event.entry!.id)
           : undefined;
+        const intent = item?.intent;
         if (!event.entry || !intent || !["goals.start", "goals.resume"].includes(intent.action))
           return { ok: true, state, launchPlan: { type: "none" } };
         if (event.entry.status === "active")
           return { ok: true, state, launchPlan: { type: "none", intent } };
         if (!event.entry.child) {
-          const canProveAbsent = intent.writerEpoch !== event.runtimeEpoch && event.canVerifyAbsent;
+          // An unresolved intent's call has returned, so this runtime can prove absence too.
+          const settled = intent.writerEpoch !== event.runtimeEpoch || item!.phase === "unresolved";
+          const canProveAbsent = settled && event.canVerifyAbsent;
           return {
             ok: true,
             state,
