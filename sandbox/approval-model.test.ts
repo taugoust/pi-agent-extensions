@@ -697,4 +697,24 @@ for (const testCase of bodyCases) {
   );
 }
 
+// A package-wide command scope names the program, not its store path.
+{
+  const labels = approvalChoices({
+    id: "package-scope",
+    kind: "command",
+    target: "/nix/store/b532kbnryf5cnyzrvbwvrzw0qp14vq5y-git-2.56.1/bin/git",
+    fields: {
+      command: "/nix/store/b532kbnryf5cnyzrvbwvrzw0qp14vq5y-git-2.56.1/bin/git",
+      scope_options: [
+        {
+          scope_kind: "command",
+          scope_key: "command-executable:git",
+          scope_path: "/nix/store/b532kbnryf5cnyzrvbwvrzw0qp14vq5y-git-2.56.1",
+        },
+      ],
+    },
+  } as ApprovalRequest).map((choice) => choice.label);
+  assert.ok(labels.includes("Allow any git invocation for session"), labels.join(" | "));
+}
+
 console.log("sandbox approval model checks passed");

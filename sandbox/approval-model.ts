@@ -249,7 +249,9 @@ function fileApprovalSubject(rule: string) {
 function displayExecutable(command: string) {
   const clean = command.trim();
   if (/^\/nix\/store\/[^/]+\/bin\/[^/]+$/.test(clean)) return posixPath.basename(clean);
-  return clean;
+  // A package scope such as /nix/store/<hash>-git-2.56.1 reads as "git".
+  const pkg = /^\/nix\/store\/[0-9a-z]{32}-([^/]+?)(-\d[^/]*)?$/.exec(clean);
+  return pkg ? pkg[1]! : clean;
 }
 
 function commandInvocation(a: ApprovalRequest) {
