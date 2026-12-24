@@ -179,6 +179,14 @@ export function approvalSummary(a: ApprovalRequest) {
   return line.length > 160 ? `${line.slice(0, 159)}…` : line;
 }
 
+/** One line for a pending approval that closed without this Pi answering it. */
+export function approvalClosedNotice(a: ApprovalRequest, now = Date.now()) {
+  const expires = a.expires_at ? Date.parse(a.expires_at) : NaN;
+  return expires <= now
+    ? `No answer in time, denied: ${approvalSummary(a)}`
+    : `Answered or closed elsewhere: ${approvalSummary(a)}`;
+}
+
 // Auto-approved reads and metadata checks are routine; only effects get a line.
 export function autoApprovalNotice(a: ApprovalRequest): string | undefined {
   const quiet = ["open", "read", "stat", "access", "list", "readlink"];

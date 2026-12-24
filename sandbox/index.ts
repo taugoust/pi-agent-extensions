@@ -88,10 +88,10 @@ import {
   approvalActor,
   approvalSummary,
   approvalChoices,
+  approvalClosedNotice,
   approvalPresentation,
   approvalResolutionBody,
   approvalResolutionNeedsNotice,
-  approvalTitle,
   autoApprovalNotice,
   resolveChoice,
   type ApprovalChoice,
@@ -439,6 +439,8 @@ type SupervisorState = ApprovalState<ApprovalClient, AbortController> &
     autoOverride?: boolean;
     /** Approval titles denied per Pi tool call, so the tool result can say why it failed. */
     deniedByToolCall?: Map<string, string[]>;
+    /** Pending approval requests by id, so a closed one can still be named. */
+    approvalsById?: Map<string, ApprovalRequest>;
     /** Real cwd of AgentSH subagents by subagent_id, from subagent_child_start. */
     subagentCwds: Map<string, string>;
     /** Agent-authored task received with each trusted subagent_child_start event. */
@@ -3638,14 +3640,18 @@ function approvalStep(
       case "abort":
         effect.token.abort();
         break;
-      case "external":
-        notify(state.ctx, `AgentSH approval already handled externally: ${effect.id}`, "info");
+      case "external": {
+        const approval = state.approvalsById?.get(effect.id) ?? { id: effect.id };
+        notify(state.ctx, approvalClosedNotice(approval), "info");
         break;
+      }
       case "status":
         setStatus(state);
         break;
     }
   }
+  for (const id of state.approvalsById?.keys() ?? [])
+    if (!state.pendingIds.has(id)) state.approvalsById!.delete(id);
   return result;
 }
 
@@ -3739,11 +3745,7 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
       error: asError(error).message,
     });
     if (failure.route === "external") {
-      notify(
-        ctx,
-        `AgentSH approval already handled externally: ${approvalTitle(approval)}`,
-        "info",
-      );
+      notify(ctx, approvalClosedNotice(approval), "info");
       return;
     }
     notify(ctx, `AgentSH approval handling failed: ${state.lastError}`, "error");
@@ -3763,7 +3765,9 @@ function enqueueApproval(
     client: approvalClient,
     egress: approvalClient instanceof EgressControlApprovalClient,
   });
-  if (result.route === "auto") void autoApproveOrPrompt(state, approval);
+  if (result.route !== "auto") return;
+  (state.approvalsById ??= new Map()).set(approval.id, approval);
+  void autoApproveOrPrompt(state, approval);
 }
 
 function queuePrompt(state: SupervisorState, approval: ApprovalRequest) {

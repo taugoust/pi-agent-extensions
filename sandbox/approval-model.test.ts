@@ -3,6 +3,7 @@ import * as approvalModel from "./approval-model.js";
 import {
   approvalActor,
   approvalChoices,
+  approvalClosedNotice,
   approvalPresentation,
   approvalResolutionBody,
   approvalResolutionNeedsNotice,
@@ -19,6 +20,7 @@ assert.deepEqual(Object.keys(approvalModel).sort(), [
   "LOCAL_APPROVAL_KINDS",
   "approvalActor",
   "approvalChoices",
+  "approvalClosedNotice",
   "approvalPresentation",
   "approvalResolutionBody",
   "approvalResolutionNeedsNotice",
@@ -802,6 +804,21 @@ for (const testCase of bodyCases) {
     fields: { command: "/bin/git", args: ["git", "push"] },
   };
   assert.ok(autoApprovalNotice(command as ApprovalRequest)?.includes("git push"));
+}
+
+// A closed approval names the request, not its id, and tells a timeout apart.
+{
+  const id = "0b6f1c2e-5d4a-4f7b-9c3e-1a2b3c4d5e6f";
+  const base = { id, kind: "network", target: "httpbin.org:443" };
+  const now = Date.parse("2026-12-24T12:00:00Z");
+  const expired = approvalClosedNotice({ ...base, expires_at: "2026-12-24T11:59:00Z" }, now);
+  const elsewhere = approvalClosedNotice({ ...base, expires_at: "2026-12-24T12:01:00Z" }, now);
+  for (const line of [expired, elsewhere]) {
+    assert.ok(!line.includes(id), line);
+    assert.ok(line.includes("httpbin.org:443"), line);
+  }
+  assert.notEqual(expired, elsewhere);
+  assert.equal(approvalClosedNotice(base, now), elsewhere);
 }
 
 console.log("sandbox approval model checks passed");
