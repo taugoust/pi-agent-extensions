@@ -1805,6 +1805,7 @@ export class HeadlessForegroundManager {
               reportRead: true,
               report: reportPath,
               reportError: typeof report?.error === "string" ? report.error : undefined,
+              agentSHRunFailure: report?.agentSHRunFailure === true,
               assistantStopReason:
                 report?.assistant?.stopReason === "error" ||
                 report?.assistant?.stopReason === "aborted"

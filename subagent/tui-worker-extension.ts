@@ -1221,7 +1221,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         ...(!allowed()
           ? { error: "Worker command authority unavailable at settlement" }
           : runFailure
-            ? { error: runFailure }
+            ? { error: runFailure, agentSHRunFailure: true }
             : {}),
         contextTokens: ctx.getContextUsage()?.tokens,
         contextWindow: ctx.model?.contextWindow,

@@ -295,6 +295,21 @@ test("a worker's provider error reaches the parent as one short line", () => {
   }
 });
 
+test("an aborted run with a report error stays cancelled outside AgentSH", () => {
+  const exited = run(base, {
+    type: "process-death",
+    tombstoneMatches: false,
+    runActive: false,
+    reportRead: true,
+    report: "/report.json",
+    reportError: "Worker command authority unavailable at settlement",
+    assistantStopReason: "aborted",
+    verificationConfigured: false,
+    cancelled: false,
+  });
+  assert.equal(exited.state.status, "cancelled");
+});
+
 test("launch expiry and failure terminal and retry paths", () => {
   const expired = run(base, { type: "launch-expired", error: "deadline" });
   assert.equal(expired.state.status, "failed");

@@ -1418,6 +1418,7 @@ test("a run that loses its AgentSH supervisor settles as a failure with its caus
     const base: HeadlessChildState = { status: "running", started: true };
     const facts = {
       reportError: report.error,
+      agentSHRunFailure: report.agentSHRunFailure,
       assistantStopReason: "aborted" as const,
       cancelled: false,
       verificationConfigured: false,

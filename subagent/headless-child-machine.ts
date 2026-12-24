@@ -103,6 +103,8 @@ export type Event =
       settlementError?: string;
       report?: string;
       reportError?: string;
+      /** The report's error is the worker losing its AgentSH supervisor. */
+      agentSHRunFailure?: boolean;
       assistantStopReason?: "error" | "aborted";
       /** The worker's last assistant error text, when its run ended in error. */
       assistantError?: string;
@@ -335,10 +337,10 @@ export function step(state: State, event: Event): Result {
         error = workerErrorText(event.assistantError);
       if (event.verificationConfigured)
         error = "Runtime verification unavailable in headless execution. Accepted delivery blocked";
-      // A worker that reports its own failure failed, even when its run ended aborted.
+      // A worker that lost its AgentSH supervisor failed, even when its run ended aborted.
       const status = event.settlementError
         ? "lost"
-        : !event.cancelled && event.reportError !== undefined
+        : !event.cancelled && event.agentSHRunFailure && event.reportError !== undefined
           ? "failed"
           : event.assistantStopReason === "aborted" || event.cancelled
             ? "cancelled"
