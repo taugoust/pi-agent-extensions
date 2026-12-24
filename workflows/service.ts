@@ -646,10 +646,8 @@ export function createWorkflowService(
         });
         if (ctx.hasUI)
           ctx.ui.notify(`Saved Goal ${entry.id} PR event: ${event.event} (${ref})`, "info");
-        if (entry.status === "active" && event.event !== "error") {
-          const executor = childExecutor();
-          await executor.prEvent?.(entry, ref, event);
-        }
+        if (entry.status === "active" && event.event !== "error")
+          await deliverPrEventToGoal(entry, ref, event);
       }
       const retry = savedPrRetryTimers.get(ref);
       if (retry) clearTimeout(retry);
@@ -781,6 +779,24 @@ export function createWorkflowService(
       );
     } catch (error) {
       notice = `Goal landing message failed: ${String(error).slice(0, 300)}`;
+    }
+  }
+  /** An active Pi Auto Goal with no live coordinator gets a fresh one for this PR event. */
+  async function deliverPrEventToGoal(entry: SavedEntry, ref: string, event: PrEvent) {
+    const executor = childExecutor();
+    try {
+      await executor.prEvent?.(entry, ref, event);
+    } catch (error) {
+      if ((error as { code?: unknown } | undefined)?.code !== "no_live_goal_child") throw error;
+      const fresh = await freshSavedEntry(entry.id);
+      await mutateGoal({
+        action: "goals.resume",
+        requestId: randomUUID(),
+        expectedGoalId: fresh.id,
+        expectedEntryRevision: fresh.revision,
+        landing: true,
+      } as DelegatedGoalRequest);
+      await executor.prEvent?.(findDelegatedEntry(entry.id)!, ref, event);
     }
   }
   async function landPiAutoGoalEntry(goalId: string): Promise<void> {

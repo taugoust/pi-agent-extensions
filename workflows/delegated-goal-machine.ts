@@ -104,7 +104,13 @@ export type Event =
     }
   | { type: "admit"; request: DelegatedGoalRequest; entry?: DelegatedGoalEntry }
   | { type: "revision"; request: DelegatedGoalRequest; entry: DelegatedGoalEntry | undefined }
-  | { type: "launch"; action: "goals.start" | "goals.resume"; entry: DelegatedGoalEntry }
+  | {
+      type: "launch";
+      action: "goals.start" | "goals.resume";
+      entry: DelegatedGoalEntry;
+      /** Owner relaunch of an active landed Goal for a PR event. */
+      landing?: boolean;
+    }
   | { type: "pause"; entry: DelegatedGoalEntry }
   | {
       type: "paused";
@@ -620,7 +626,8 @@ export function step(state: State, event: Event): Result {
         const entry = event.entry;
         if (event.action === "goals.start" && (entry.status !== "paused" || entry.child))
           return reject("Start requires an unstarted paused goal");
-        if (event.action === "goals.resume" && (entry.status === "active" || !entry.child))
+        const resumable = event.landing ? entry.status === "active" : entry.status !== "active";
+        if (event.action === "goals.resume" && (!resumable || !entry.child))
           return reject("Resume requires an inactive linked goal");
         if (["complete", "cleared"].includes(entry.status)) return reject("Goal is terminal");
         if (

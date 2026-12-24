@@ -58,6 +58,14 @@ export async function resumeRestoredGoal(
   return await resume();
 }
 
+/** An active Pi Auto Goal has no running coordinator. The owner may relaunch it for a PR event. */
+export class NoLiveGoalChildError extends Error {
+  readonly code = "no_live_goal_child";
+  constructor() {
+    super("This Pi Auto Goal has no running child to receive PR events");
+  }
+}
+
 export type GoalChildHandle = {
   /** Identity is verified by the ordinary manager, not a separate parent RPC run. */
   managed?: true;
@@ -665,8 +673,10 @@ export function createDelegatedGoalExecutor(options: {
     prEvent: (entry: Readonly<DelegatedGoalEntry>, ref: string, event: PrEvent) =>
       serialize(async () => {
         await recover(entry);
+        if (!bindings.has(entry.id) || bindings.get(entry.id)!.stopped)
+          throw new NoLiveGoalChildError();
         const b = binding(entry);
-        if (b.stopped || !b.handle.prEvent)
+        if (!b.handle.prEvent)
           throw new Error("This Pi Auto Goal has no running child to receive PR events");
         const observed = validate(
           await b.handle.prEvent(ref, structuredClone(event), b.goalId, b.last.activationId!),

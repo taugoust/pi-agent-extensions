@@ -34,6 +34,8 @@ const seams = {
     "export function createGoal(){throw Error('parent execution forbidden')};export function " +
     "transitionGoal(){throw Error('parent execution forbidden')}",
   "./goal/accounting.js": "export function currentTokenTotal(){return 0}",
+  // Parent wake-up needs a live hub. Tests only need the accepted receipt.
+  "../shared/quiet-state.ts": "export function notifyParent(){return {details:{accepted:true}}}",
 };
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -1384,6 +1386,139 @@ test("a pi-auto ready signal lands in the background and shows Main one line per
       f.ctx,
     ),
   );
+});
+
+test("a PR event on an active landed Goal relaunches one fresh coordinator with that event", async (t) => {
+  const f = discoveryFixture(t, false);
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("git", ["init", "--quiet", f.root]);
+  const created = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Fix the failing check",
+      request_id: "create-relaunch",
+    },
+    f.ctx,
+  );
+  f.service.dispose();
+  const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+  const state = store.load();
+  const entry = state.entries.find((value) => value.id === created.goal.id);
+  const repos = [f.root];
+  const piAutoWorkerBin = "/nix/store/pi-auto-worker/bin/pi-auto-worker";
+  const draftId = "session-12345678-1234-4234-9234-123456789abc";
+  const ref = "github.com/acme/demo#42";
+  const head = "b".repeat(40);
+  entry.revision++;
+  state.revision++;
+  // The landed Goal is active with its coordinator sealed and no live worker.
+  entry.status = "active";
+  entry.repos = repos;
+  entry.originBindings = [
+    {
+      name: "demo",
+      repository: f.root,
+      assigned_branch: "feature",
+      baseline_commit: "a".repeat(40),
+      forgeRepository: "github.com/acme/demo",
+    },
+  ];
+  entry.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin,
+    repos,
+    taskId: "task",
+    childId: "child-1",
+    jobId: "job-1",
+    attempt: 1,
+  };
+  entry.hostPrs = [
+    {
+      ref,
+      url: "https://github.com/acme/demo/pull/42",
+      branch: "feature",
+      state: "open",
+      ci: "failed",
+      head,
+      checkedAt: 1,
+    },
+  ];
+  store.save(state, { id: entry.id, change: { repos } });
+  stubForgePr(t, f.root, {
+    verdict: "ok",
+    pr: "https://github.com/acme/demo/pull/42",
+    state: "open",
+    branch: "feature",
+    ci: "failed",
+    head,
+  });
+  const { PrWatchers } = await import("./goal/prs.ts");
+  let watcher;
+  t.mock.method(PrWatchers.prototype, "start", function () {
+    watcher = this;
+  });
+  const executor = globalThis.__paeDelegatedGoalExecutorV1;
+  const events = [];
+  let resumes = 0;
+  let preparations = 0;
+  executor.verifyStopped = async () => {};
+  executor.piAutoGoalView = async () => ({ draftId });
+  executor.prepareResume = async () => {
+    preparations++;
+    return {};
+  };
+  executor.resume = async () => {
+    resumes++;
+    return {
+      taskId: "task",
+      childId: "child-2",
+      jobId: "job-2",
+      attempt: 2,
+      backend: "pi-auto",
+      piAutoWorkerBin,
+      repos,
+    };
+  };
+  executor.prEvent = async (_entry, prRef, event) => {
+    events.push({ prRef, event: event.event });
+    // The first delivery finds no live coordinator. The relaunch makes the second succeed.
+    if (resumes === 0)
+      throw Object.assign(new Error("no running child"), { code: "no_live_goal_child" });
+    return {};
+  };
+  t.after(() => {
+    delete executor.prepareResume;
+    delete executor.resume;
+    delete executor.prEvent;
+  });
+  const service = createWorkflowService(
+    {
+      appendEntry() {
+        throw Error("No parent message");
+      },
+      events: { emit() {} },
+    },
+    f.ctx,
+    f.runtime,
+    {},
+    { get: () => ({}) },
+    () => false,
+  );
+  t.after(() => service.dispose());
+  await service.manageSavedGoal({ scope: "saved", action: "status", goal_id: entry.id }, f.ctx);
+  assert.ok(watcher, "the open PR is watched");
+  watcher.onEvent(ref, { event: "ci-failed" });
+  for (let i = 0; i < 400 && events.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(resumes, 1, "one fresh coordinator is launched");
+  assert.equal(preparations, 1);
+  assert.deepEqual(events, [
+    { prRef: ref, event: "ci-failed" },
+    { prRef: ref, event: "ci-failed" },
+  ]);
+  const relaunched = store.load().entries.find((value) => value.id === entry.id);
+  assert.equal(relaunched.status, "active");
+  assert.equal(relaunched.child.attempt, 2);
 });
 
 test("host PR revision races retry once without changing the authorized Goal scope", async (t) => {

@@ -116,7 +116,7 @@ const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
   ["goals.add_task", ["text"]],
   ["goals.tasks", ["taskEdits", "removeTaskIds", "repos", "brief", "objective"]],
   ["goals.start", ["repos"]],
-  ["goals.resume", ["repos"]],
+  ["goals.resume", ["repos", "landing"]],
   ["goals.pause", ["landing"]],
   ["goals.pr", ["pr", "remove", "landing"]],
   ["goals.complete", ["user_authorized", "summary", "taskEvidence", "userOverride", "checkedPrs"]],

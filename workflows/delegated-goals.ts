@@ -598,6 +598,7 @@ export class DelegatedGoalRegistry {
         type: "launch",
         action: request.action as "goals.start" | "goals.resume",
         entry,
+        landing: request.landing === true,
       });
     });
     this.lane = result.catch(() => {});
@@ -1228,7 +1229,7 @@ export class DelegatedGoalRegistry {
       case "goals.start":
         return this.start(entry, effect, r.repos);
       case "goals.resume":
-        return this.resume(entry, effect, r.repos);
+        return this.resume(entry, effect, r.repos, r.landing === true);
       case "goals.pause":
         return this.pause(entry, effect, r.landing === true);
       case "goals.answer":
@@ -1341,8 +1342,9 @@ export class DelegatedGoalRegistry {
     entry: DelegatedGoalEntry,
     effect: EffectFence,
     repos?: string[],
+    landing = false,
   ): Promise<void> {
-    this.decide({ type: "launch", action: "goals.resume", entry });
+    this.decide({ type: "launch", action: "goals.resume", entry, landing });
     if (repos !== undefined && JSON.stringify(repos) !== JSON.stringify(entry.repos ?? []))
       throw new Error("Repository scope is pinned to the retained child attempt");
     if (entry.child?.backend === "pi-auto" && !this.executor.prepareResume)
