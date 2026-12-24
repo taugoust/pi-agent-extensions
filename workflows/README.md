@@ -688,10 +688,11 @@ confirmation shows the effective values. Trusted-extension managed-run RPC remai
 default.
 
 `programs.pi.extensions.workflows.goal.experimental.piAutoCoordinator` (default `false`) runs new
-saved Goal coordinators in a Pi Auto VM. A Pi Auto worker cannot complete its Goal or open PRs. The
-owner pauses the Goal, applies and publishes the Draft, registers the PR with `action:"pr"` and
-completes the Goal after the PR merged. See [Pi Auto Goals](pi-auto-daily.md) for setup, daily use
-and recovery.
+saved Goal coordinators in a Pi Auto VM. Fully AgentSH-supervised sessions use Pi Auto for new Goals
+by default, because native Goals cannot run under supervision. A Pi Auto worker cannot complete its
+Goal or open PRs. The owner pauses the Goal, applies and publishes the Draft, registers the PR with
+`action:"pr"` and completes the Goal after the PR merged. See [Pi Auto Goals](pi-auto-daily.md) for
+setup, daily use and recovery.
 
 Goal uses the session's selected model, thinking, active tools and existing permission policy. It
 does not switch models or bypass the idle guard. Starting/updating/resuming requires Pi to be idle

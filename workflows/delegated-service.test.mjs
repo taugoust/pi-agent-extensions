@@ -3791,3 +3791,34 @@ test("workflow views omit private stop proofs but keep registry evidence", async
   assert.equal(view.delegatedGoals.entries[0].status, "paused");
   assert.equal(Object.hasOwn(view.delegatedGoals.entries[0], "stopProof"), false);
 });
+
+test("new Goals pick Pi Auto under full supervision without the setting", (t) => {
+  const agentSHKeys = [
+    "PI_SUPERVISED",
+    "PI_AUTO",
+    "PI_AGENTSH_ENABLE",
+    "PI_AGENTSH_MOCK_SUPERVISOR",
+    "PI_AGENTSH_READ_MODE",
+    "PI_AGENTSH_REMOTE",
+    "AGENTSH_SESSION_SUPERVISOR",
+    "AGENTSH_CHILD_CAPABILITY",
+    "AGENTSH_PERMISSION_GATE_SOCKET",
+    "AGENTSH_APPROVAL_UI_SOCKET",
+  ];
+  const saved = Object.fromEntries(agentSHKeys.map((key) => [key, process.env[key]]));
+  for (const key of agentSHKeys) delete process.env[key];
+  t.after(() => {
+    for (const key of agentSHKeys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  });
+  const f = discoveryFixture(t, false);
+  // Unsupervised (pi-unsafe) sessions keep native Goals while the setting is off.
+  assert.equal(f.service.piAutoCoordinatorEnabled(), false);
+  process.env.PI_SUPERVISED = "1";
+  assert.equal(f.service.piAutoCoordinatorEnabled(), true);
+  delete process.env.PI_SUPERVISED;
+  f.runtime.settings.experimental = { piAutoCoordinator: true };
+  assert.equal(f.service.piAutoCoordinatorEnabled(), true);
+});

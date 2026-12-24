@@ -25,6 +25,7 @@ import { defaultSavedGoalRepository, validateSavedGoalRepositories } from "./goa
 import { piAutoGoalWorkerBin } from "../shared/pi-auto-worker-bin.ts";
 import { TaskwarriorGoalBackend, type GoalManagement } from "./taskwarrior-goal-backend.ts";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
+import { goalDefaultsToPiAuto } from "./goal/experimental-settings.ts";
 import { goalSessionBranch } from "../shared/goal-session-state.ts";
 import {
   validateGoalManagement,
@@ -1536,7 +1537,7 @@ export function createWorkflowService(
     if (["goals.start", "goals.resume"].includes(r.action)) {
       const piAuto = entry?.child
         ? entry.child.backend === "pi-auto"
-        : runtime.settings.experimental?.piAutoCoordinator === true;
+        : goalDefaultsToPiAuto(runtime.settings.experimental);
       if (piAuto) piAutoWorkerExecutable(entry);
       const unavailable = executionUnavailableReason(entry);
       if (unavailable) throw new Error(unavailable);
@@ -1560,7 +1561,7 @@ export function createWorkflowService(
     if (["goals.start", "goals.resume"].includes(r.action)) {
       const piAuto = entry?.child
         ? entry.child.backend === "pi-auto"
-        : runtime.settings.experimental?.piAutoCoordinator === true;
+        : goalDefaultsToPiAuto(runtime.settings.experimental);
       if (piAuto) {
         piAutoWorkerExecutable(entry);
         let repos = entry?.repos;
@@ -2346,7 +2347,7 @@ export function createWorkflowService(
       scopedRepos = await validateSavedGoalRepositories(scopedRepos, signal);
     const piAutoForRequest = entry?.child
       ? entry.child.backend === "pi-auto"
-      : runtime.settings.experimental?.piAutoCoordinator === true;
+      : goalDefaultsToPiAuto(runtime.settings.experimental);
     if ((params.action === "start" || params.action === "resume") && piAutoForRequest)
       piAutoWorkerExecutable(entry);
     if (create && piAutoForRequest && scopedRepos === undefined) {
@@ -2678,7 +2679,7 @@ export function createWorkflowService(
       }
     },
     forgetLegacyGoalFromHumanUi,
-    piAutoCoordinatorEnabled: () => runtime.settings.experimental?.piAutoCoordinator === true,
+    piAutoCoordinatorEnabled: () => goalDefaultsToPiAuto(runtime.settings.experimental),
     startReadyGoals,
     hasOperation: () => !!operation || !!toolMutation || startingReady,
     refreshContext(next: ExtensionContext) {
