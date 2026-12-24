@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 import goal from "./goal/goal.js";
 import worktree from "./worktree/worktree.js";
 import {
@@ -35,6 +36,12 @@ export default function workflows(
     __paeWorkflowsV1?: ReturnType<typeof createWorkflowService>;
     __paeDelegatedChildGoalV1?: ReturnType<typeof createDelegatedChildGoalService>;
   };
+  // Landing results are one plain line, without the custom message header.
+  pi.registerMessageRenderer?.("goal-landing", (message: any, { outputPad }: any, theme: any) => {
+    const text = typeof message.content === "string" ? message.content : "";
+    const color = text.startsWith("Landing failed") ? "warning" : "success";
+    return new Text(theme.fg(color, text), outputPad, 0);
+  });
   let goalState: ReturnType<typeof goal>;
   let disposeMutations: (() => void) | undefined;
   let pendingPermissions = 0;
