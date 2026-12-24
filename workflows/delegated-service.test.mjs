@@ -79,6 +79,19 @@ registerHooks({
         url: `data:text/javascript,${encodeURIComponent(seams[specifier])}`,
         shortCircuit: true,
       };
+    // The Goal own-branch code reaches real helpers that only need Pi's agent dir.
+    if (
+      specifier === "@earendil-works/pi-coding-agent" &&
+      /\/(subagent-worktrees|extension-defaults|worktree\/settings)\.ts$/.test(
+        context.parentURL ?? "",
+      )
+    )
+      return {
+        url: `data:text/javascript,${encodeURIComponent(
+          "export const getAgentDir=()=>process.env.PI_CODING_AGENT_DIR;",
+        )}`,
+        shortCircuit: true,
+      };
     // Worktree settings import TypeScript siblings by their .js name.
     if (specifier === "../../shared/extension-defaults.js")
       return nextResolve(specifier.replace(/\.js$/, ".ts"), context);
@@ -1426,7 +1439,7 @@ test("a pi-auto ready signal lands in the background and shows Main one line per
   );
 });
 
-test("a PR event on an active landed Goal relaunches one fresh coordinator with that event", async (t) => {
+test("a PR event on a landed Goal relaunches one coordinator with that event", async (t) => {
   const f = discoveryFixture(t, false);
   const { execFileSync } = await import("node:child_process");
   execFileSync("git", ["init", "--quiet", f.root]);
@@ -1560,7 +1573,7 @@ test("a PR event on an active landed Goal relaunches one fresh coordinator with 
 });
 
 for (const status of ["active", "paused"])
-  test(`a ${status} landed Goal completes once its PRs merge green, and never merges`, async (t) => {
+  test(`a ${status} landed Goal completes once its PRs merge green, never merging`, async (t) => {
     const f = discoveryFixture(t, false);
     const { execFileSync } = await import("node:child_process");
     execFileSync("git", ["init", "--quiet", f.root]);
