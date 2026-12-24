@@ -263,7 +263,22 @@ export function execPolicyDenial(
     .filter(Boolean)
     .join(" ");
   const rule = safeExecText(guidance.policy_rule, 240);
-  return `${what || "an operation"}${rule ? ` (rule ${rule})` : ""}`;
+  const message = blockedRuleMessage(result, guidance.policy_rule);
+  const line = `${what || "an operation"}${rule ? ` (rule ${rule})` : ""}`;
+  return message ? `${line}. ${message}` : line;
+}
+
+/** The blocking rule's own message, which says what to do instead. Redacted, on one line. */
+function blockedRuleMessage(result: ExecResult, rule: unknown): string | undefined {
+  const events =
+    objectField(objectField(result.exec_response)?.events) ?? objectField(result.events);
+  const blocked = Array.isArray(events?.blocked_operations) ? events.blocked_operations : [];
+  // AgentSH's guidance describes the first blocked operation.
+  const policy = objectField(objectField(blocked[0])?.policy);
+  if (!policy || (rule !== undefined && policy.rule !== rule)) return undefined;
+  return safeExecText(policy.message, 300)
+    ?.replace(/\s+/g, " ")
+    .replace(/[.\s]+$/, "");
 }
 
 /** True when AgentSH refused a command because its network helper is gone. */

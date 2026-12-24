@@ -316,4 +316,33 @@ for (const testCase of semanticCases) {
   assert.equal(execPolicyDenial(timedOut, { approvalDenied: true }), undefined);
 }
 
+// A blocking rule's message says what to do instead. It stays on the one redacted line.
+{
+  const line = execPolicyDenial({
+    exitCode: 1,
+    stdout: "",
+    stderr: "",
+    exec_response: {
+      guidance: {
+        blocked: true,
+        policy_rule: "deny-gh-token-read",
+        blocked_operation: "open",
+        blocked_target: "/home/u/.config/gh/hosts.yml",
+      },
+      events: {
+        blocked_operations: [
+          {
+            policy: {
+              rule: "deny-gh-token-read",
+              message: "Use the normal credential helper (git push, gh)\ninstead. token=ghp_secret",
+            },
+          },
+        ],
+      },
+    },
+  });
+  assert.ok(line?.includes("Use the normal credential helper (git push, gh)"));
+  assert.ok(!line.includes("\n") && !line.includes("ghp_secret"));
+}
+
 console.log("sandbox exec result checks passed");
