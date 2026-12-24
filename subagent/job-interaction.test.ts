@@ -266,3 +266,37 @@ test("Main finds a worker's pending job request in its status snapshot", () => {
     ["job-1"],
   );
 });
+
+test("a worker's job start carries the worker's pane to Main's broker", async () => {
+  const seen: Array<{ action: string; pane?: string }> = [];
+  const broker: ParentJobBroker = {
+    protocol: 1,
+    sessionId: "owner-session",
+    async execute(who, _callId, params) {
+      seen.push({ action: params.action, pane: who.placement?.paneId });
+      return { content: [{ type: "text", text: "ok" }] };
+    },
+  };
+  const placement = async () => ({
+    socketPath: "/tmp/tmux.sock",
+    sessionId: "$1",
+    windowId: "@1",
+    paneId: "%7",
+    panePid: 42,
+    paneStartToken: "42:token",
+  });
+  for (const params of [
+    { action: "start", command: "sleep 1" },
+    { action: "status", job_id: "job-000000000000000000000001" },
+  ])
+    await answerBackgroundJob({
+      broker,
+      identity,
+      placement,
+      input: { kind: "background_job", toolCallId: `call-${params.action}`, params },
+    });
+  assert.deepEqual(seen, [
+    { action: "start", pane: "%7" },
+    { action: "status", pane: undefined },
+  ]);
+});

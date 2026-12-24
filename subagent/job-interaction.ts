@@ -3,6 +3,7 @@ import {
   jobCompletionUpdate,
   validateJobParams,
   type JobParams,
+  type JobPlacement,
   type ParentJobBroker,
   type ParentJobIdentity,
 } from "../shared/background-job.ts";
@@ -60,8 +61,11 @@ export async function answerBackgroundJob(options: {
   identity: ParentJobIdentity;
   input: TaskInteractionInput;
   signal?: AbortSignal;
+  /** The requesting worker's pane; a started job opens next to it. */
+  placement?: () => Promise<JobPlacement>;
 }): Promise<TaskInteractionAnswer> {
-  const { broker, identity, input, signal } = options;
+  const { broker, input, signal } = options;
+  let identity = options.identity;
   if (input.kind !== "background_job") return { kind: "background_job", cancelled: true };
   if (signal?.aborted) return { kind: "background_job", cancelled: true };
   if (!broker)
@@ -74,6 +78,8 @@ export async function answerBackgroundJob(options: {
   try {
     assertWorkerJobAction(input.params);
     validateJobParams(input.params as JobParams);
+    if ((input.params as JobParams).action === "start" && options.placement)
+      identity = { ...identity, placement: await options.placement() };
     const result = await broker.execute(
       identity,
       input.toolCallId,

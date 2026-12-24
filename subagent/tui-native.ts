@@ -167,6 +167,8 @@ import {
   type LaunchRecord,
 } from "./launch-record.ts";
 import { JobStore } from "../background-job/store.ts";
+import { resolveExecutable } from "../background-job/manager.ts";
+import { placementAt } from "../background-job/tmux.ts";
 import type { AgentSHNativeChild, AgentSHNativeChildRequest } from "../sandbox/api.ts";
 import { NativeChildGrants } from "./native-child-grants.ts";
 import {
@@ -3371,6 +3373,11 @@ export class TuiNativeManager {
           broker: parentJobBroker(g.owner),
           identity: this.brokerIdentity(g, c),
           input: interaction.request,
+          placement: async () => {
+            if (!m.placement) throw new Error("Worker has no tmux pane for a background job");
+            const tmux = await resolveExecutable("tmux");
+            return await placementAt(tmux, m.placement.socketPath, m.placement.paneId);
+          },
         }),
       );
       try {
