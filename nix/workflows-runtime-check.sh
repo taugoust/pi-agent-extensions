@@ -58,6 +58,7 @@ tests=(
   workflows/delegated-goal-observation.test.ts
   workflows/saved-goal-notifications.test.ts
   workflows/saved-goal-tasks.test.ts
+  workflows/saved-goal-footer.test.ts
   workflows/goal-story.test.ts
   workflows/goal-story-machine.test.ts
   workflows/goal-planning.test.ts

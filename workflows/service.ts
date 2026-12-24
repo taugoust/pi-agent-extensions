@@ -44,6 +44,8 @@ import {
 import { withinDiscoveryBudget, yieldDiscovery } from "./worktree/discovery-budget.ts";
 import { harnessReadOnlyRegistry } from "../shared/harness-readonly.ts";
 import { savedGoalPrNotificationToolCallId } from "./saved-goal-notifications.ts";
+import { SAVED_GOAL_STATUS_KEY, savedGoalFooterText } from "./saved-goal-footer.ts";
+import { setStatusIfChanged } from "../shared/status-line.ts";
 import { readGoalTasks, addGoalTask } from "../shared/goal-progress.ts";
 import { readGoalHistory } from "./goal/history.js";
 import type {
@@ -351,6 +353,16 @@ export function createWorkflowService(
     managementFingerprints.set(requestId, fingerprint);
     managementEdits.set(requestId, edit);
   }
+  /** Footer for saved Goals running here. The registry's commits and refreshes signal changes. */
+  function publishSavedGoalFooter(entries: readonly DelegatedGoalEntry[]) {
+    if (closed) return;
+    // A footer failure must never fail a saved-Goal commit.
+    try {
+      setStatusIfChanged(ctx.ui, SAVED_GOAL_STATUS_KEY, savedGoalFooterText(entries));
+    } catch {
+      // The footer is presentation only. The next change publishes again.
+    }
+  }
   const delegated = new DelegatedGoalRegistry(
     sessionId,
     {
@@ -517,6 +529,7 @@ export function createWorkflowService(
     (state, request) => {
       current();
       delegatedStore.save(state, request ? managementEdits.get(request.requestId) : undefined);
+      publishSavedGoalFooter(state.entries);
     },
     delegatedStore.load(),
     {
@@ -1023,6 +1036,7 @@ export function createWorkflowService(
         current();
         await delegated.refresh();
         current();
+        publishSavedGoalFooter(delegated.snapshot().entries);
       } catch {
         // Presentation reads keep the durable cache when child observation fails.
       }
@@ -2336,6 +2350,7 @@ export function createWorkflowService(
     await delegated.refresh();
     current();
     syncSavedPrWatchers();
+    publishSavedGoalFooter(delegated.snapshot().entries);
     signal?.throwIfAborted();
     if (params.action === "status") {
       await delegated.refreshPiAutoGoalView(params.goal_id!);
@@ -2639,6 +2654,7 @@ export function createWorkflowService(
       ...launchScope,
     };
   }
+  publishSavedGoalFooter(delegated.snapshot().entries);
   void delegated
     .refresh()
     .then(syncSavedPrWatchers)
