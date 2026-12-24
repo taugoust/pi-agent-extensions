@@ -1,5 +1,14 @@
 import { dirname, join, resolve } from "node:path";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, statfsSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statfsSync,
+} from "node:fs";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 export type GoalBackendSettings = {
   taskData: string;
@@ -15,8 +24,19 @@ export function configureGoalBackend(settings: Partial<GoalBackendSettings> | un
   configured = settings;
 }
 
+function workflowsGoalDefaults(): Partial<GoalBackendSettings> | undefined {
+  try {
+    return JSON.parse(readFileSync(join(getAgentDir(), "defaults", "workflows.json"), "utf8"))
+      .goals;
+  } catch {
+    return undefined;
+  }
+}
+
 export function goalBackendSettings(): GoalBackendSettings {
-  const goals = configured;
+  // Extensions get their own module instance, so one that never configured this
+  // (such as progress) reads the same workflows defaults instead of a fixed path.
+  const goals = configured ?? workflowsGoalDefaults();
   return {
     taskData: goals?.taskData ?? join("/var/tmp", `pi-goals-${process.getuid!()}`, "taskwarrior"),
     taskBinary: goals?.taskBinary ?? "task",
