@@ -381,6 +381,42 @@ for (const testCase of choiceCases) {
   );
 }
 
+{
+  // A git config write offers this file only and reads by what it does.
+  const gitConfig = (path: string): ApprovalRequest => ({
+    id: "git-config",
+    kind: "file",
+    target: path,
+    message: "Agent wants to change the project's git config",
+    fields: {
+      operation: "rename",
+      scope_options: [
+        {
+          scope_kind: "command-run",
+          scope_key: "command-run:all-approvals",
+          scope_lifetime: "command",
+        },
+        { scope_kind: "file", scope_key: `file:${path}`, scope_path: path },
+        { scope_kind: "file-dir", scope_key: "file-dir:/repo/.git", scope_path: "/repo/.git/" },
+        { scope_kind: "file-tree", scope_key: "file-tree:/repo", scope_path: "/repo/" },
+      ],
+    },
+  });
+  const rows = (a: ApprovalRequest) =>
+    approvalChoices(a).map((choice) => [choice.decision, choice.scope_kind ?? null]);
+  assert.deepEqual(rows(gitConfig("/repo/.git/config")), [
+    ["deny", null],
+    ["approve", null],
+    ["approve", "command-run"],
+    ["approve", "file"],
+  ]);
+  assert.equal(rows(gitConfig("/repo/notes.txt")).length, 6);
+  assert.notEqual(
+    approvalPresentation(gitConfig("/repo/.git/config")).title,
+    approvalPresentation(gitConfig("/repo/notes.txt")).title,
+  );
+}
+
 const selectedChoices: ApprovalChoice[] = [
   { label: "Deny once", decision: "deny", scope: "once", reason: "denied in parent Pi" },
   {

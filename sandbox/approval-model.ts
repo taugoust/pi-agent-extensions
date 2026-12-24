@@ -265,6 +265,16 @@ function fileApprovalSubject(rule: string) {
   return "this file";
 }
 
+/** A change to a repository's own git config, which git makes by renaming config.lock. */
+function gitConfigChange(a: ApprovalRequest) {
+  if ((a.kind || "").trim().toLowerCase() !== "file") return false;
+  const path = a.target || stringField(a.fields?.path) || "";
+  const writes = ["write", "create", "rename", "delete"];
+  return (
+    /\/\.git\/config(?:\.lock)?$/.test(path) && writes.includes(approvalOperation(a).toLowerCase())
+  );
+}
+
 function displayExecutable(command: string) {
   const clean = command.trim();
   if (/^\/nix\/store\/[^/]+\/bin\/[^/]+$/.test(clean)) return posixPath.basename(clean);
@@ -380,7 +390,9 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
   switch (kind) {
     case "file": {
       target = target || stringField(fields.path)?.trim() || "unknown path";
-      title = `${fileAction(approvalOperation(a))} ${fileApprovalSubject(a.rule || "")}?`;
+      title = gitConfigChange(a)
+        ? "Change this repository's git config?"
+        : `${fileAction(approvalOperation(a))} ${fileApprovalSubject(a.rule || "")}?`;
       // A symlink: AgentSH names the file it resolves to, which is what is actually opened.
       const linkTarget = displayText(stringField(fields.target_path) || "");
       details.push(linkTarget && linkTarget !== target ? `${target} -> ${linkTarget}` : target);
@@ -474,7 +486,8 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
       break;
   }
 
-  let message = isLocalApproval(a) ? undefined : meaningfulApprovalMessage(a, target);
+  let message =
+    isLocalApproval(a) || gitConfigChange(a) ? undefined : meaningfulApprovalMessage(a, target);
   // AgentSH appends the lease note to the message; the lease line above already says it.
   const leaseNote = stringField(fields.lease_note)?.trim();
   if (message && leaseNote) message = message.replace(leaseNote, "").trim() || undefined;
@@ -615,7 +628,11 @@ export function approvalChoices(approval: ApprovalRequest): ApprovalChoice[] {
   if (isLocalApproval(approval)) return [denyOnce, approveOnce];
   const options = sessionScopeOptions(approval);
   const commandRun = options.find(commandRunScope);
-  const sessionOptions = options.filter((option) => option.scope === "session");
+  // A git config change offers this file only, not every file under the repository.
+  const sessionOptions = options.filter(
+    (option) =>
+      option.scope === "session" && (!gitConfigChange(approval) || option.scope_kind === "file"),
+  );
   const networkDestination = sessionOptions.find((option) => option.scope_kind === "network");
   if (approval.kind?.trim().toLowerCase() === "network" && networkDestination) {
     const destination = networkDestination;
