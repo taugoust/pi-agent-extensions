@@ -7,6 +7,7 @@ import {
   cancelBrokeredJobs,
   InteractionAnswers,
   JOB_INTERACTION_RESULT_BYTES,
+  pendingJobInteractions,
   requestParentJob,
   sweepBrokeredCompletions,
   type InteractionRequest,
@@ -249,5 +250,19 @@ test("reap cancels the worker's brokered jobs and refuses without a broker", asy
   await assert.rejects(
     cancelBrokeredJobs({ broker: undefined, identity }),
     /Brokered jobs were not cancelled/,
+  );
+});
+
+test("Main finds a worker's pending job request in its status snapshot", () => {
+  const request = { kind: "background_job", action: "start", command: "sleep 1" };
+  const status = {
+    interactions: [
+      { id: "job-1", request },
+      { id: "ask-1", request: { kind: "question" } },
+    ],
+  };
+  assert.deepEqual(
+    pendingJobInteractions(status).map((item) => item.id),
+    ["job-1"],
   );
 });

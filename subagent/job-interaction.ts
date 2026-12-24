@@ -96,6 +96,14 @@ export async function answerBackgroundJob(options: {
   }
 }
 
+/** Unanswered background_job requests in a worker status snapshot (`interactions` is a list). */
+export function pendingJobInteractions(status: unknown): any[] {
+  const items = (status as { interactions?: unknown } | undefined)?.interactions;
+  return (Array.isArray(items) ? items : []).filter(
+    (item: any) => !item?.answer && item?.request?.kind === "background_job",
+  );
+}
+
 /**
  * Answers already produced for pending interactions, by interaction ID. A retried
  * respond_interaction reuses the stored answer, so the broker runs each request only once.

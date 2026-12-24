@@ -173,6 +173,7 @@ import {
   answerBackgroundJob,
   cancelBrokeredJobs,
   InteractionAnswers,
+  pendingJobInteractions,
   sweepBrokeredCompletions,
 } from "./job-interaction.ts";
 import { parentJobBroker } from "../shared/background-job.ts";
@@ -3363,9 +3364,7 @@ export class TuiNativeManager {
         timeoutMs: OBSERVATION_TIMEOUT_MS,
       },
     );
-    const pending = ((status.data as any)?.interactions?.interactions ?? []).filter(
-      (item: any) => !item.answer && item.request?.kind === "background_job",
-    );
+    const pending = pendingJobInteractions(status.data);
     for (const interaction of pending) {
       const answer = await this.jobAnswers.answer(interaction.id, () =>
         answerBackgroundJob({
