@@ -173,7 +173,7 @@ describe("knowledge-search extension lifecycle", () => {
     }
   });
 
-  it("fails closed without creating native indexes in full AgentSH mode", async () => {
+  it("fails closed with one notice and no native indexes in full AgentSH mode", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "knowledge-search-agentsh-"));
     const vault = path.join(root, "vault");
     const state = path.join(root, "state");
@@ -186,44 +186,22 @@ describe("knowledge-search extension lifecycle", () => {
         readSettings: () => settings([vault]),
         startup: classifyAgentSHStartup({ PI_SUPERVISED: "1" }),
       });
-      await start(pi, root);
+      const notices: string[] = [];
+      await pi.handlers.get("session_start")?.(
+        { reason: "startup" },
+        {
+          ...fakeContext(root),
+          hasUI: true,
+          ui: { notify: (_message: string, level: string) => notices.push(level), setStatus() {} },
+        },
+      );
+      // The user is told once why indexing is off.
+      assert.deepEqual(notices, ["warning"]);
       const result = await pi.tools.get("knowledge_search")!.execute("search", {
         query: "must not read source files",
       });
       assert.deepEqual(result.details, {});
       await assert.rejects(fs.stat(path.join(state, "pi", "knowledge-search")), { code: "ENOENT" });
-    } finally {
-      await pi.handlers.get("session_shutdown")?.({}, fakeContext(root));
-      if (priorState === undefined) delete process.env.XDG_STATE_HOME;
-      else process.env.XDG_STATE_HOME = priorState;
-      await fs.rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it("tells the user once why indexing is off in full AgentSH mode", async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), "knowledge-search-notice-"));
-    const vault = path.join(root, "vault");
-    const priorState = process.env.XDG_STATE_HOME;
-    process.env.XDG_STATE_HOME = path.join(root, "state");
-    await fs.mkdir(vault);
-    const notices: { message: string; level: string }[] = [];
-    const ctx = {
-      ...fakeContext(root),
-      hasUI: true,
-      ui: {
-        notify: (message: string, level: string) => notices.push({ message, level }),
-        setStatus() {},
-      },
-    };
-    const pi = makePi();
-    try {
-      registerKnowledgeSearchExtension((pi as FakePi & { api: unknown }).api as ExtensionAPI, {
-        readSettings: () => settings([vault]),
-        startup: classifyAgentSHStartup({ PI_SUPERVISED: "1" }),
-      });
-      await pi.handlers.get("session_start")?.({ reason: "startup" }, ctx);
-      assert.equal(notices.length, 1);
-      assert.equal(notices[0]?.level, "warning");
     } finally {
       await pi.handlers.get("session_shutdown")?.({}, fakeContext(root));
       if (priorState === undefined) delete process.env.XDG_STATE_HOME;
