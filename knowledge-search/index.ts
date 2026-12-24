@@ -177,7 +177,8 @@ export function registerKnowledgeSearchExtension(
     if (unavailableForFullAgentSH()) {
       if (ctx.hasUI && currentConfig.dirs.length > 0) {
         ctx.ui.notify(
-          "knowledge-search is disabled in full AgentSH mode. Native indexing is blocked.",
+          "knowledge-search is off in full AgentSH mode. Native indexing would read files " +
+            "outside the sandbox, so it is blocked for security.",
           "warning",
         );
       }

@@ -200,6 +200,38 @@ describe("knowledge-search extension lifecycle", () => {
     }
   });
 
+  it("tells the user once why indexing is off in full AgentSH mode", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "knowledge-search-notice-"));
+    const vault = path.join(root, "vault");
+    const priorState = process.env.XDG_STATE_HOME;
+    process.env.XDG_STATE_HOME = path.join(root, "state");
+    await fs.mkdir(vault);
+    const notices: { message: string; level: string }[] = [];
+    const ctx = {
+      ...fakeContext(root),
+      hasUI: true,
+      ui: {
+        notify: (message: string, level: string) => notices.push({ message, level }),
+        setStatus() {},
+      },
+    };
+    const pi = makePi();
+    try {
+      registerKnowledgeSearchExtension((pi as FakePi & { api: unknown }).api as ExtensionAPI, {
+        readSettings: () => settings([vault]),
+        startup: classifyAgentSHStartup({ PI_SUPERVISED: "1" }),
+      });
+      await pi.handlers.get("session_start")?.({ reason: "startup" }, ctx);
+      assert.equal(notices.length, 1);
+      assert.equal(notices[0]?.level, "warning");
+    } finally {
+      await pi.handlers.get("session_shutdown")?.({}, fakeContext(root));
+      if (priorState === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = priorState;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("deduplicates concurrent initialization and synchronization", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "knowledge-search-race-"));
     const vault = path.join(root, "vault");
