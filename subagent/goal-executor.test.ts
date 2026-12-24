@@ -85,6 +85,8 @@ test("a live Goal edit is not reported delivered when no coordinator is bound", 
   await assert.rejects(executor.steer(goal, "Heads up, a task was added"));
   // A paused Goal takes the edit on Resume, so there is nothing to deliver.
   await executor.steer({ ...goal, status: "paused" }, "Heads up, a task was added");
+  // A native Goal keeps returning quietly, as before.
+  await executor.steer({ ...goal, child: { ...goal.child, backend: "native" } }, "Heads up");
 });
 
 test("VM display does not recover, observe or control a stopped Goal", async () => {

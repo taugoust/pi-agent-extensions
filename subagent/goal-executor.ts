@@ -700,13 +700,15 @@ export function createDelegatedGoalExecutor(options: {
       serialize(async () => {
         if (entry.status !== "active" || !entry.child) return;
         await recover(entry);
-        // An active Goal whose coordinator is not reachable here must not look updated.
         const b = bindings.has(entry.id) ? binding(entry) : undefined;
-        if (!b || b.stopped)
+        if (!b || b.stopped) {
+          if (entry.child.backend !== "pi-auto") return;
+          // An active Pi Auto Goal whose coordinator is not reachable here must not look updated.
           throw new Error(
             "The Goal change was saved, but its coordinator was not told. " +
               "It is not running in this session. It sees the change when the Goal resumes",
           );
+        }
         if (!b.handle.prompt)
           throw new Error("Worker does not support live Goal updates. Reload required");
         await b.handle.prompt(message);
