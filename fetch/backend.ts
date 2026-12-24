@@ -7,6 +7,7 @@ import {
   type AgentSHStartupClassification,
 } from "../shared/agentsh-mode.js";
 import type { AgentSHPiAPI } from "../sandbox/api.js";
+import { agentSHFailureHints } from "../sandbox/exec-result.js";
 
 export type FetchBackendSelection =
   | { kind: "native" }
@@ -238,20 +239,23 @@ ${finalStatus}`;
   const curlError = Buffer.from(fields[6] || "", "base64")
     .toString("utf8")
     .trim();
-  const parsed = parseHeaderBlocks(headerText);
-  if (parsed.status !== reportedStatus)
-    throw new Error("AgentSH curl status metadata did not match the final response headers");
   const tooLarge = bodyLength > request.maxBodyBytes;
   if (tooLarge && outputPath)
     throw new Error(
       `Response exceeded maxBodyBytes (${request.maxBodyBytes}). Output file was not replaced`,
     );
+  // Check the transfer before the headers. A refused or denied connection has no headers to parse.
   if (curlStatus !== 0 && !(curlStatus === 23 && tooLarge)) {
+    const hints = agentSHFailureHints(`${curlError}\n${stderr.slice(0, marker)}`, request.url);
     throw new Error(
       `AgentSH curl failed with code ${curlStatus}` +
-        `${curlError ? `: ${curlError.slice(0, 500)}` : ""}`,
+        `${curlError ? `: ${curlError.slice(0, 500)}` : ""}` +
+        hints.map((hint) => `\n${hint}`).join(""),
     );
   }
+  const parsed = parseHeaderBlocks(headerText);
+  if (parsed.status !== reportedStatus)
+    throw new Error("AgentSH curl status metadata did not match the final response headers");
   const exitCode = Number(result.exitCode ?? result.exit_code ?? 0);
   const allowedHTTPExit = exitCode === 66 && (parsed.status < 200 || parsed.status >= 300);
   if ((result as any).stderr_truncated === true || (result as any).stderrTruncated === true)
