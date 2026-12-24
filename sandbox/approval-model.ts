@@ -168,6 +168,13 @@ export function approvalTitle(a: ApprovalRequest) {
   return `${kind}: ${target}`;
 }
 
+/** One short line naming what was asked, as the prompt shows it. */
+export function approvalSummary(a: ApprovalRequest) {
+  const { title, details } = approvalPresentation(a);
+  const line = [title.replace(/\?$/, ""), details[0]].filter(Boolean).join(": ");
+  return line.length > 160 ? `${line.slice(0, 159)}…` : line;
+}
+
 export function approvalActor(a: ApprovalRequest): ApprovalRequest["actor"] {
   if (a.actor && typeof a.actor === "object") return a.actor;
   const nested = a.fields?.actor;

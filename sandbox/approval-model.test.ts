@@ -6,6 +6,7 @@ import {
   approvalPresentation,
   approvalResolutionBody,
   approvalResolutionNeedsNotice,
+  approvalSummary,
   approvalTitle,
   resolveChoice,
   type ApprovalChoice,
@@ -20,6 +21,7 @@ assert.deepEqual(Object.keys(approvalModel).sort(), [
   "approvalPresentation",
   "approvalResolutionBody",
   "approvalResolutionNeedsNotice",
+  "approvalSummary",
   "approvalTitle",
   "displayText",
   "isLocalApproval",
@@ -715,6 +717,24 @@ for (const testCase of bodyCases) {
     },
   } as ApprovalRequest).map((choice) => choice.label);
   assert.ok(labels.includes("Allow any git invocation for session"), labels.join(" | "));
+}
+
+// Notices name the request as the prompt does, not by its store path.
+{
+  const approval = {
+    id: "summary",
+    kind: "command",
+    target: "/nix/store/b532kbnryf5cnyzrvbwvrzw0qp14vq5y-git-2.56.1/bin/git",
+    fields: {
+      command: "/nix/store/b532kbnryf5cnyzrvbwvrzw0qp14vq5y-git-2.56.1/bin/git",
+      args: ["git", "push", "origin", "HEAD"],
+    },
+  } as ApprovalRequest;
+  const { title } = approvalPresentation(approval);
+  const summary = approvalSummary(approval);
+  assert.ok(summary.startsWith(title.replace(/\?$/, "")), summary);
+  assert.ok(summary.includes("git push origin HEAD"), summary);
+  assert.ok(!summary.includes("/nix/store"), summary);
 }
 
 console.log("sandbox approval model checks passed");

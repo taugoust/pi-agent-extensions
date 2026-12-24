@@ -85,6 +85,7 @@ import {
 } from "@mariozechner/pi-tui";
 import {
   approvalActor,
+  approvalSummary,
   approvalChoices,
   approvalPresentation,
   approvalResolutionBody,
@@ -1372,7 +1373,7 @@ function rememberDenial(
   state.deniedByToolCall ??= new Map();
   state.deniedByToolCall.set(id, [
     ...(state.deniedByToolCall.get(id) ?? []),
-    approvalTitle(approval),
+    approvalSummary(approval),
   ]);
 }
 
@@ -3716,7 +3717,7 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
         ctx,
         `${approved ? "Approved" : "Denied"}${
           resolution.scope === "session" ? " for session" : ""
-        }: ${approvalTitle(approval)}`,
+        }: ${approvalSummary(approval)}`,
         approved ? "info" : "warning",
       );
     approvalStep(state, { type: "human-complete", id: approval.id });
@@ -3914,7 +3915,7 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
     switch (audited.route) {
       case "approved":
         // One short line; the reason stays in the audit record.
-        notify(ctx, `Auto-approved: ${approvalTitle(approval).slice(0, 120)}`, "info");
+        notify(ctx, `Auto-approved: ${approvalSummary(approval)}`, "info");
         break;
       case "denied":
         notify(
