@@ -41,6 +41,8 @@ export type ForegroundTask = TaskTarget & {
   attempt: number;
   title: string;
   status: TaskStatus;
+  /** The worker's reported outcome state, such as delivered. Absent until it reports. */
+  outcome?: string;
   createdAt: string;
   updatedAt: string;
   pendingInteractions: number;

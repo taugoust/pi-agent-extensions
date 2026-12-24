@@ -3040,6 +3040,7 @@ export class HeadlessForegroundManager {
       attempt: child.attempt,
       title: this.canonicalTitle(child),
       status: child.status,
+      outcome: (child.outcome as { state?: string } | undefined)?.state,
       createdAt: child.createdAt,
       updatedAt: child.updatedAt,
       pendingInteractions: pending,
