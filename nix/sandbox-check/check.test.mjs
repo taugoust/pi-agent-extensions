@@ -8657,7 +8657,7 @@ process.stdin.on("end", () => {
         await waitFor(
           () =>
             ctx.notifications.some(({ message }) =>
-              /approval already handled externally|approval handling failed/.test(message),
+              /closed elsewhere|approval handling failed/.test(message),
             ),
           "REST approval resolution did not settle",
         );
@@ -8668,7 +8668,7 @@ process.stdin.on("end", () => {
           assert(
             ctx.notifications.some(
               ({ message, level }) =>
-                level === "info" && /approval already handled externally/.test(message),
+                level === "info" && /closed elsewhere/.test(message),
             ),
             "missing approval was not reported as externally handled",
           );
