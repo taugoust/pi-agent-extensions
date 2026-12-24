@@ -40,9 +40,13 @@ import {
 // Requests that go to the user without a model call.
 // ---------------------------------------------------------------------------
 
-/** Approval kinds and harness rules that always remain human-only. */
+/** Approval kinds that always remain human-only. */
 const NEVER_AUTO_KINDS = new Set(["policy_overlay", "skillcheck", "package"]);
-const NEVER_AUTO_RULES = new Set(["approve-restricted-draft-landing", "approve-draft-publication"]);
+/** Draft landing and publication arrive as kind "approval". The classifier judges them too. */
+const DRAFT_ACTION_RULES = new Set([
+  "approve-restricted-draft-landing",
+  "approve-draft-publication",
+]);
 
 /** Kinds the classifier may judge. Anything else goes to the user. */
 const CLASSIFIABLE_KINDS = new Set([
@@ -102,9 +106,8 @@ export function neverAutoReason(approval: ApprovalRequest): string | undefined {
   const kind = (approval.kind || "").trim().toLowerCase();
   const rule = (approval.rule || "").trim();
   if (rule.toLowerCase().startsWith("base-")) return `base policy rule ${rule}`;
-  if (NEVER_AUTO_RULES.has(rule.toLowerCase()))
-    return `harness-level approval rule ${rule} goes to the user`;
   if (NEVER_AUTO_KINDS.has(kind)) return `${kind} approvals go to the user`;
+  if (kind === "approval" && DRAFT_ACTION_RULES.has(rule.toLowerCase())) return undefined;
   if (!CLASSIFIABLE_KINDS.has(kind)) return `unsupported approval kind ${kind || "(none)"}`;
 
   return undefined;
