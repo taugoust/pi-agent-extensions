@@ -534,6 +534,13 @@ export function createWorkflowService(
   >();
   async function mutateGoal(request: DelegatedGoalRequest) {
     current();
+    // Resuming starts a coordinator, which breaks the landing's PR registration.
+    if (
+      request.action === "goals.resume" &&
+      !(request as { landing?: boolean }).landing &&
+      landings.running(request.expectedGoalId!)
+    )
+      throw new Error("This Goal is publishing its PR. Resume it after the landing finishes.");
     if (["goals.start", "goals.resume"].includes(request.action)) {
       const fingerprint = JSON.stringify(Object.entries(request).sort());
       const previous = launches.get(request.requestId);

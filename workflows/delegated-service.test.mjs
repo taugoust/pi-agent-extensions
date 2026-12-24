@@ -1478,6 +1478,152 @@ test("a pi-auto ready signal lands in the background and shows Main one line per
   );
 });
 
+/** A landed-ready pi-auto Goal and a service whose Draft publish runs `onPublish` first. */
+async function readyLandingFixture(t, name, forgeResult, onPublish = async () => {}) {
+  const f = discoveryFixture(t, false);
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("git", ["init", "--quiet", f.root]);
+  const created = await f.service.manageSavedGoal(
+    { scope: "saved", action: "create", objective: "Land the ready work", request_id: name },
+    f.ctx,
+  );
+  f.service.dispose();
+  const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+  const state = store.load();
+  const entry = state.entries.find((value) => value.id === created.goal.id);
+  const repos = [f.root];
+  // Resume checks that the worker is a real Nix store executable. Node is one here.
+  const piAutoWorkerBin = realpathSync(process.execPath);
+  entry.revision++;
+  state.revision++;
+  entry.status = "active";
+  entry.repos = repos;
+  entry.originBindings = [
+    {
+      name: "demo",
+      repository: f.root,
+      assigned_branch: "feature",
+      baseline_commit: "a".repeat(40),
+      forgeRepository: "github.com/acme/demo",
+    },
+  ];
+  entry.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin,
+    repos,
+    taskId: "task",
+    childId: "child-1",
+    jobId: "job-1",
+    attempt: 1,
+  };
+  store.save(state, { id: entry.id, change: { repos } });
+  const draftId = "session-12345678-1234-4234-9234-123456789abc";
+  const pr = { ref: "github.com/acme/demo#42", url: "https://github.com/acme/demo/pull/42" };
+  stubForgePr(t, f.root, { verdict: "ok", pr: pr.url, branch: "feature", ...forgeResult });
+  const executor = globalThis.__paeDelegatedGoalExecutorV1;
+  executor.verifyStopped = async () => {};
+  executor.verifyPublishedPr = async () => {};
+  executor.requiredPrs = async () => [
+    { forgeRepository: "github.com/acme/demo", branch: "feature", headSha: forgeResult.head },
+  ];
+  executor.piAutoGoalView = async () => ({ draftId });
+  const actions = [];
+  const messages = [];
+  globalThis.__AGENTSH_PI__ = {
+    subagentAdapter: {
+      async execute(_id, params) {
+        actions.push(params.action);
+        if (params.action !== "publish") return { content: [{ type: "text", text: "Applied" }] };
+        await onPublish(service, entry.id, f);
+        return { content: [{ type: "text", text: `Pushed\nPull request: ${pr.url}\n` }] };
+      },
+      detailsFailed: () => false,
+    },
+  };
+  t.after(() => delete globalThis.__AGENTSH_PI__);
+  const service = createWorkflowService(
+    {
+      appendEntry() {
+        throw Error("No parent message");
+      },
+      events: { emit() {} },
+      sendMessage(message) {
+        messages.push(message.content);
+      },
+    },
+    f.ctx,
+    f.runtime,
+    {},
+    { get: () => ({}) },
+    () => false,
+  );
+  t.after(() => service.dispose());
+  await service.manageSavedGoal({ scope: "saved", action: "status", goal_id: entry.id }, f.ctx);
+  const land = async () => {
+    globalThis.__paeGoalLandingV1.publicationReady({
+      ownerSessionId: f.sessionId,
+      entryId: entry.id,
+      childId: "child-1",
+      summary: "Work is ready",
+    });
+    for (let i = 0; i < 400 && messages.length === 0; i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+  return { f, store, entry, pr, executor, actions, messages, service, land, piAutoWorkerBin };
+}
+
+test("Resume is refused while a saved Goal publishes its PR", async (t) => {
+  const head = "b".repeat(40);
+  let resumes = 0;
+  let resumeError;
+  const fixture = await readyLandingFixture(
+    t,
+    "create-resume-landing",
+    { state: "open", ci: "pending", head },
+    async (service, goalId, f) => {
+      // The sealed coordinator reads as paused. Main's model sees that and resumes the Goal.
+      globalThis.__testChildObservation = () => ({ status: "paused", executionStopped: true });
+      await service.manageSavedGoal({ scope: "saved", action: "status", goal_id: goalId }, f.ctx);
+      try {
+        await service.manageSavedGoal(
+          { scope: "saved", action: "resume", goal_id: goalId, request_id: "resume-landing" },
+          f.ctx,
+        );
+      } catch (error) {
+        resumeError = error;
+      }
+    },
+  );
+  const { executor, store, entry, pr, piAutoWorkerBin, f } = fixture;
+  executor.prepareResume = async () => ({});
+  executor.resume = async () => {
+    resumes++;
+    return {
+      taskId: "task",
+      childId: "child-2",
+      jobId: "job-2",
+      attempt: 2,
+      backend: "pi-auto",
+      piAutoWorkerBin,
+      repos: [f.root],
+    };
+  };
+  t.after(() => {
+    delete executor.prepareResume;
+    delete executor.resume;
+  });
+  await fixture.land();
+  assert.ok(resumeError, "Resume is refused while the Goal is landing");
+  assert.equal(resumes, 0);
+  assert.deepEqual(fixture.actions, ["review", "apply", "publish"]);
+  assert.deepEqual(fixture.messages, [`PR opened: ${pr.url}`]);
+  const landed = store.load().entries.find((value) => value.id === entry.id);
+  assert.deepEqual(
+    landed.hostPrs.map((value) => value.ref),
+    [pr.ref],
+  );
+});
+
 test("a PR event on a landed Goal relaunches one coordinator with that event", async (t) => {
   const f = discoveryFixture(t, false);
   const { execFileSync } = await import("node:child_process");
