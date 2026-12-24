@@ -291,4 +291,29 @@ for (const testCase of semanticCases) {
   assert.ok(!line?.includes("top-secret"));
 }
 
+// A subagent learns from AgentSH that the parent denied its approval. A timeout isn't a denial.
+{
+  const blocked = (reason: string) => ({
+    exitCode: 126,
+    stdout: "",
+    stderr: "git: Permission denied",
+    exec_response: {
+      guidance: {
+        blocked: true,
+        retryable: true,
+        reason,
+        policy_rule: "approve-network-copy",
+        blocked_operation: "execve",
+        blocked_target: "/nix/store/x-git/bin/git",
+      },
+    },
+  });
+  const denied = blocked("blocked by policy (rule=approve-network-copy)");
+  assert.equal(execPolicyDenial(denied), undefined);
+  const line = execPolicyDenial(denied, { approvalDenied: true });
+  assert.ok(line?.includes("approve-network-copy") && line.includes("/nix/store/x-git/bin/git"));
+  const timedOut = blocked("nested execve approval timed out");
+  assert.equal(execPolicyDenial(timedOut, { approvalDenied: true }), undefined);
+}
+
 console.log("sandbox exec result checks passed");

@@ -5757,8 +5757,11 @@ export default function sandbox(pi: ExtensionAPI) {
               setStatus(state, ctx);
             }
             // Approval denials, then a policy rule that blocked part of a command that ran.
+            // The parent answers a subagent's approvals, so only AgentSH tells it of a denial.
             const blocked =
-              failure?.commandStarted === false ? undefined : execPolicyDenial(result);
+              failure?.commandStarted === false
+                ? undefined
+                : execPolicyDenial(result, { approvalDenied: isAgentSHChildProcess() });
             const denied = [
               ...(state.deniedByToolCall?.get(toolCallId) ?? []),
               ...(blocked ? [blocked] : []),

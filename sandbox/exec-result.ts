@@ -244,10 +244,20 @@ const NETWORK_HELPER_DOWN = /strict network enforcement is not ready|nethelper/i
  * What an AgentSH policy rule denied while a command ran, from the exec response's guidance.
  * An approval-related block is retryable and the approval prompt already names it.
  */
-export function execPolicyDenial(result: ExecResult): string | undefined {
+/**
+ * The operation a policy rule or a denied approval blocked, for the denial line. An approval block
+ * is retryable, because someone may still allow it. In a subagent the parent answered it already,
+ * so `approvalDenied` names it too, unless the approval only timed out.
+ */
+export function execPolicyDenial(
+  result: ExecResult,
+  { approvalDenied = false }: { approvalDenied?: boolean } = {},
+): string | undefined {
   const guidance =
     objectField(objectField(result.exec_response)?.guidance) ?? objectField(result.guidance);
-  if (guidance?.blocked !== true || guidance.retryable === true) return undefined;
+  if (guidance?.blocked !== true) return undefined;
+  const timedOut = /timed out/i.test(String(guidance.reason ?? ""));
+  if (guidance.retryable === true && (!approvalDenied || timedOut)) return undefined;
   const what = [guidance.blocked_operation, guidance.blocked_target]
     .map((value) => safeExecText(value, 240))
     .filter(Boolean)
