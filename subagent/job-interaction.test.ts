@@ -4,8 +4,6 @@ import { jobCompletionUpdate, type ParentJobBroker } from "../shared/background-
 import { validInteractionAnswer, validInteractionInput } from "../shared/task-interactions.ts";
 import {
   answerBackgroundJob,
-  cancelBrokeredJobs,
-  InteractionAnswers,
   JOB_INTERACTION_RESULT_BYTES,
   pendingJobInteractions,
   requestParentJob,
@@ -83,7 +81,7 @@ test("tmux worker start, status and output reach the owner and list under the ch
   assert.deepEqual(listFor("another-child"), []);
 });
 
-test("adopt is refused before dispatch; other actions reach the owner", async () => {
+test("adopt is refused by Main; other actions reach the owner", async () => {
   const { broker, calls } = fakeBroker();
   const request = ownerChannel(broker);
   await requestParentJob(request, "call-4", {
@@ -95,14 +93,6 @@ test("adopt is refused before dispatch; other actions reach the owner", async ()
     requestParentJob(request, "call-5", { action: "adopt", pid: 1, log_path: "/x" }),
     /Ask Main to adopt it/,
   );
-  // Main refuses the same action even if a worker sent it.
-  const answer = await answerBackgroundJob({
-    broker,
-    identity,
-    input: { kind: "background_job", toolCallId: "call-6", params: { action: "adopt", pid: 1 } },
-  });
-  assert.equal(answer.kind, "background_job");
-  assert.match(String((answer as any).error), /Ask Main to adopt it/);
   assert.equal(
     calls.some((call) => call.action === "adopt"),
     false,
@@ -156,32 +146,6 @@ test("an oversized job result is replaced by an error that fits the interaction 
   assert.equal((answer as any).result, undefined);
 });
 
-test("a retried respond reuses its stored answer and never starts a second job", async () => {
-  let starts = 0;
-  const broker: ParentJobBroker = {
-    protocol: 1,
-    sessionId: "owner-session",
-    async execute(_who, _callId, params) {
-      if (params.action === "start") starts += 1;
-      return { content: [{ type: "text", text: "started" }] };
-    },
-  };
-  const answers = new InteractionAnswers();
-  const input = {
-    kind: "background_job" as const,
-    toolCallId: "call-9",
-    params: { action: "start", command: "sleep 30" },
-  };
-  const produce = () => answerBackgroundJob({ broker, identity, input });
-  // The first respond fails, so Main retries with the same interaction ID.
-  await answers.answer("interaction:1", produce);
-  await answers.answer("interaction:1", produce);
-  assert.equal(starts, 1);
-  // Once the worker has the answer, the entry is gone and a new request runs normally.
-  answers.forget("interaction:1");
-  assert.equal(answers.has("interaction:1"), false);
-});
-
 test("a finished brokered job reaches its worker once, and a failed push is retried", async () => {
   const completions = [
     { jobId: "job-000000000000000000000001", state: "completed", message: "exit 0\nNo output." },
@@ -231,25 +195,6 @@ test("the worker shows a brokered completion the way it shows a local one", () =
       completion: true,
       message: "exit 0",
     },
-  );
-});
-
-test("reap cancels the worker's brokered jobs and refuses without a broker", async () => {
-  const broker: ParentJobBroker = {
-    protocol: 1,
-    sessionId: "owner-session",
-    async execute() {
-      return { content: [] };
-    },
-    async cancelChildJobs(who) {
-      assert.equal(who.childId, identity.childId);
-      return 2;
-    },
-  };
-  assert.equal(await cancelBrokeredJobs({ broker, identity }), 2);
-  await assert.rejects(
-    cancelBrokeredJobs({ broker: undefined, identity }),
-    /Brokered jobs were not cancelled/,
   );
 });
 

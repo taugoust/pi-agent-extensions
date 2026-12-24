@@ -1,6 +1,5 @@
 import type { TaskInteractionAnswer, TaskInteractionInput } from "../shared/foreground-tasks.ts";
 import {
-  jobCompletionUpdate,
   validateJobParams,
   type JobParams,
   type JobPlacement,
@@ -37,8 +36,7 @@ export async function requestParentJob(
   params: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<{ content: unknown[]; details?: unknown }> {
-  assertWorkerJobAction(params);
-  validateJobParams(params as JobParams);
+  // Main checks the action and its params before it runs anything.
   if (signal?.aborted) throw new Error("Job request cancelled before dispatch");
   const answer = await request({ kind: "background_job", toolCallId, params }, signal);
   if (answer.kind !== "background_job") throw new Error("Invalid parent job response");
@@ -111,35 +109,6 @@ export function pendingJobInteractions(status: unknown): any[] {
 }
 
 /**
- * Answers already produced for pending interactions, by interaction ID. A retried
- * respond_interaction reuses the stored answer, so the broker runs each request only once.
- */
-export class InteractionAnswers {
-  readonly #answers = new Map<string, Promise<TaskInteractionAnswer>>();
-
-  answer(
-    id: string,
-    produce: () => Promise<TaskInteractionAnswer>,
-  ): Promise<TaskInteractionAnswer> {
-    let answer = this.#answers.get(id);
-    if (!answer) {
-      answer = produce();
-      this.#answers.set(id, answer);
-    }
-    return answer;
-  }
-
-  /** Forget an answer once the worker has received it. */
-  forget(id: string): void {
-    this.#answers.delete(id);
-  }
-
-  has(id: string): boolean {
-    return this.#answers.has(id);
-  }
-}
-
-/**
  * Main side. Send each finished job of this worker to it once. A job is marked delivered only
  * after the worker accepts it, so a failed push is retried on the next observation.
  */
@@ -157,18 +126,4 @@ export async function sweepBrokeredCompletions(options: {
     delivered += 1;
   }
   return delivered;
-}
-
-/**
- * Main side, on worker reap. Cancel the worker's still-active brokered jobs. Like a local job,
- * they cannot outlive their worker. Without a broker the reap is refused rather than leaking them.
- */
-export async function cancelBrokeredJobs(options: {
-  broker: ParentJobBroker | undefined;
-  identity: ParentJobIdentity;
-}): Promise<number> {
-  const { broker, identity } = options;
-  if (!broker?.cancelChildJobs)
-    throw new Error("Parent job broker is unavailable. Brokered jobs were not cancelled");
-  return await broker.cancelChildJobs(identity);
 }

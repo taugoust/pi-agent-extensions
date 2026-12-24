@@ -174,12 +174,11 @@ import { NativeChildGrants } from "./native-child-grants.ts";
 import { GoalEgressRoutes, type GoalEgressRouteBridge } from "./goal-egress-routes.ts";
 import {
   answerBackgroundJob,
-  cancelBrokeredJobs,
-  InteractionAnswers,
   pendingJobInteractions,
   sweepBrokeredCompletions,
 } from "./job-interaction.ts";
 import { parentJobBroker } from "../shared/background-job.ts";
+import type { TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
 import { TaskwarriorGoalBackend } from "../workflows/taskwarrior-goal-backend.ts";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
 import {
@@ -1178,7 +1177,7 @@ export class TuiNativeManager {
   /** Host egress approval routes of the Pi Auto VM Goals this manager launched. */
   readonly goalEgress: GoalEgressRoutes;
   /** Brokered job answers by interaction ID, so a retried respond never starts a job twice. */
-  private readonly jobAnswers = new InteractionAnswers();
+  private readonly jobAnswers = new Map<string, Promise<TaskInteractionAnswer>>();
   /** Workers whose brokered jobs are being serviced right now. */
   private readonly brokeredJobsInFlight = new Set<string>();
   private launchReady(assignment?: ManagedGoalAssignment): boolean {
@@ -3368,14 +3367,12 @@ export class TuiNativeManager {
     const status = await callTuiWorker(
       m,
       { operation: "status" },
-      {
-        timeoutMs: OBSERVATION_TIMEOUT_MS,
-      },
+      { timeoutMs: OBSERVATION_TIMEOUT_MS },
     );
-    const pending = pendingJobInteractions(status.data);
-    for (const interaction of pending) {
-      const answer = await this.jobAnswers.answer(interaction.id, () =>
-        answerBackgroundJob({
+    for (const interaction of pendingJobInteractions(status.data)) {
+      let stored = this.jobAnswers.get(interaction.id);
+      if (!stored) {
+        stored = answerBackgroundJob({
           broker: parentJobBroker(g.owner),
           identity: this.brokerIdentity(g, c),
           input: interaction.request,
@@ -3384,8 +3381,10 @@ export class TuiNativeManager {
             const tmux = await resolveExecutable("tmux");
             return await placementAt(tmux, m.placement.socketPath, m.placement.paneId);
           },
-        }),
-      );
+        });
+        this.jobAnswers.set(interaction.id, stored);
+      }
+      const answer = await stored;
       try {
         this.workerAccepted(
           await callTuiWorker(
@@ -3394,7 +3393,7 @@ export class TuiNativeManager {
             { timeoutMs: OBSERVATION_TIMEOUT_MS },
           ),
         );
-        this.jobAnswers.forget(interaction.id);
+        this.jobAnswers.delete(interaction.id);
       } catch {
         // The stored answer is resent on the next observation. The job is not run again.
       }
@@ -3415,12 +3414,14 @@ export class TuiNativeManager {
     provenDeadGoalAttempt?: boolean,
   ): Promise<void> {
     await this.nativeChildren.revoke(c.childId);
-    // Like its local jobs, a full-AgentSH worker's brokered jobs end with it.
-    if (g.launchMode === "agentsh-child")
-      await cancelBrokeredJobs({
-        broker: parentJobBroker(g.owner),
-        identity: this.brokerIdentity(g, c),
-      });
+    // Like its local jobs, a full-AgentSH worker's brokered jobs end with it. Without a broker
+    // the reap is refused rather than leaking them.
+    if (g.launchMode === "agentsh-child") {
+      const broker = parentJobBroker(g.owner);
+      if (!broker?.cancelChildJobs)
+        throw new Error("Parent job broker is unavailable. Brokered jobs were not cancelled");
+      await broker.cancelChildJobs(this.brokerIdentity(g, c));
+    }
     if (
       !lifecycleDecision({
         type: "reapChildAdmission",
