@@ -210,6 +210,20 @@ export function sanitizedFailureStderr(stderr: unknown, maximumBytes = 4 * 1024)
   return [utf8Head(first, headBytes), utf8Tail(last, tailBytes)].filter(Boolean).join("\n");
 }
 
+/** AgentSH's error for a child that printed nothing. The cause is then in the child's stderr. */
+const NO_VISIBLE_RESULT = "child output contained no visible result";
+
+/**
+ * One line naming why a child that printed nothing failed: the first stderr line that is not a
+ * progress or fallback notice. Only AgentSH reports this case.
+ */
+export function noVisibleResultCause(error: unknown, stderr: unknown): string | undefined {
+  if (typeof error !== "string" || error.trim() !== NO_VISIBLE_RESULT) return undefined;
+  return sanitizedFailureStderr(stderr)
+    .split("\n")
+    .find((line) => line && !/; using |^pi-auto: Starting /.test(line));
+}
+
 function failureDetails(result: any): string {
   const exitCode = result?.exitCode ?? result?.exit_code;
   const stopReason = String(result?.stopReason ?? result?.stop_reason ?? "").toLowerCase();
@@ -277,9 +291,13 @@ export function extractRetainedSubagentReports(source: unknown): RetainedSubagen
         ? [`RPC diagnostics: ${JSON.stringify(result.rpcDiagnostics)}`]
         : []),
     ].join("\n");
+    const cause = noVisibleResultCause(rawText, result?.stderr);
     const text =
-      cleanText([metadata, rawText, failureDetails(result)].filter(Boolean).join("\n\n")) ||
-      "(no visible terminal report)";
+      cleanText(
+        [metadata, cause ?? rawText, cause ? "" : failureDetails(result)]
+          .filter(Boolean)
+          .join("\n\n"),
+      ) || "(no visible terminal report)";
     const visibleBytes = Buffer.byteLength(text, "utf8");
     const rawBytes = Buffer.byteLength(String(rawText), "utf8");
     const declaredTotal = Number(result?.final_total_bytes ?? result?.finalTotalBytes);

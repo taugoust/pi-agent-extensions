@@ -5712,9 +5712,12 @@ export default function (pi: ExtensionAPI) {
           content: [
             {
               type: "text",
+              // Draft mode needs AgentSH, so this names the cause without changing other text.
               text:
-                "Runtime verification unavailable on this execution backend. " +
-                "configured gates prevent accepted delivery. No command was launched.",
+                params.mode === "draft"
+                  ? "Draft subagents can't run verification gates. No command was launched."
+                  : "Runtime verification unavailable on this execution backend. " +
+                    "configured gates prevent accepted delivery. No command was launched.",
             },
           ],
           isError: true,

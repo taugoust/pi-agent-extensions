@@ -184,3 +184,22 @@ test("typed result projection preserves human pages and paging details without r
   }
   assert.equal(pages.join(""), text);
 });
+
+test("a child with no visible result reports the one stderr line naming the cause", () => {
+  const stderr = [
+    "pi-auto: configured persistent AgentSH nethelper is unavailable; using a temporary helper",
+    "pi-auto: Starting MicroVM Draft · /repo",
+    "read config: open /etc/agentsh/config.yaml: no such file or directory",
+    "pi-auto-worker: pi-auto did not return an exact Draft identity",
+  ].join("\n");
+  const report = (final: string) =>
+    extractRetainedSubagentReports({
+      results: [{ label: "draft", final, failed: true, exitCode: 1, stderr }],
+    })[0].text;
+  assert.equal(
+    report("child output contained no visible result"),
+    "read config: open /etc/agentsh/config.yaml: no such file or directory",
+  );
+  // Other failures keep their text and the full stderr.
+  assert.ok(report("Worker failed").includes("did not return an exact Draft identity"));
+});
