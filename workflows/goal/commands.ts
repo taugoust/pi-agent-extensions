@@ -465,7 +465,8 @@ export class GoalCommandController {
     notifyTerminal(ctx.ui, `Goal resumed from waiting: ${waitingGoal.text}`, "info");
   }
 
-  clearGoal(ctx: StatusContext) {
+  /** abortTurn is false when the model itself cleared the goal, so its own turn can reply. */
+  clearGoal(ctx: StatusContext, { abortTurn = true }: { abortTurn?: boolean } = {}) {
     const clearPlan = step(undefined, {
       type: "admission",
       event: {
@@ -494,7 +495,7 @@ export class GoalCommandController {
     if (!clearPlan.accepted || clearPlan.action !== "clear-active") return;
     this.runtime.clearActiveGoal(ctx);
     // Like pause, stop the turn so the model does not keep working on the cleared goal.
-    abortCurrentTurn(ctx);
+    if (abortTurn) abortCurrentTurn(ctx);
     notifyTerminal(ctx.ui, "Goal cleared and retained in history. Not marked complete.", "info");
   }
 

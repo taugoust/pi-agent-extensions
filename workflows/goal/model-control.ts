@@ -342,7 +342,8 @@ export function registerGoalManagement(
   function pauseOrClear(goal: ActiveGoal, action: "pause" | "clear", ctx: ExtensionContext) {
     const commands = new GoalCommandController(runtime);
     if (action === "pause") commands.pauseGoal(ctx);
-    else commands.clearGoal(ctx);
+    // The model asked for this, so aborting would end its own turn before it can reply.
+    else commands.clearGoal(ctx, { abortTurn: false });
     runtime.markGoalSeen();
     const message =
       action === "pause"
