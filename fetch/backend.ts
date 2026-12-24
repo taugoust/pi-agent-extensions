@@ -7,7 +7,7 @@ import {
   type AgentSHStartupClassification,
 } from "../shared/agentsh-mode.js";
 import type { AgentSHPiAPI } from "../sandbox/api.js";
-import { agentSHFailureHints } from "../sandbox/exec-result.js";
+import { agentSHFailureHints, execPolicyDenial } from "../sandbox/exec-result.js";
 
 export type FetchBackendSelection =
   | { kind: "native" }
@@ -99,6 +99,24 @@ function parseHeaderBlocks(text: string): {
     headers[name] = headers[name] ? `${headers[name]}, ${value}` : value;
   }
   return { status, statusText: match[2]?.trim() || STATUS_CODES[status] || "", headers };
+}
+
+/** The policy denial of a fetch, named by its operation and target. */
+function fetchDenial(result: unknown, url: string): string | undefined {
+  const denial = execPolicyDenial(result as any);
+  if (!denial) return undefined;
+  const guidance = (result as any).exec_response?.guidance ?? (result as any).guidance;
+  if (guidance?.blocked_operation !== "connect") return `AgentSH denied: ${denial}`;
+  let target = url;
+  let scheme = "HTTP";
+  try {
+    const parsed = new URL(url);
+    target = parsed.host;
+    scheme = parsed.protocol === "https:" ? "HTTPS" : "HTTP";
+  } catch {
+    /* keep the raw URL */
+  }
+  return `AgentSH denied: Connect over ${scheme}: ${target}`;
 }
 
 export async function executeAgentSHFetch(
@@ -217,6 +235,9 @@ ${finalStatus}`;
     },
     { signal: request.signal },
   );
+  // A proxy denial comes before any metadata, so name it instead of the metadata mismatch.
+  const denial = fetchDenial(result, request.url);
+  if (denial) throw new Error(denial);
   const stderr = String(result.stderr || "");
   const marker = stderr.lastIndexOf(token);
   if (marker < 0) throw new Error("AgentSH curl response metadata was missing or truncated");
