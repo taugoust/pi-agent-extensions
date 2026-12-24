@@ -2707,6 +2707,40 @@ process.stdin.on("end", () => {
 
   // A subagent child that cannot reach the supervisor must fail its run instead of letting the
   // model report refused tools as a normal result.
+  // A child's first prompt can start while its supervisor attach is still in flight.
+  await check("REST subagent child waits for its attach before its first run", async () => {
+    clearAgentSHEnv();
+    process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
+    const sessionId = "sess-child-slow-attach";
+    const supervisor = await withRestSupervisor(async (request) => {
+      if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId) {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        return { id: sessionId, session_id: sessionId, workspace: "/workspace" };
+      }
+      if (request.url.startsWith("/api/v1/approvals"))
+        return { statusCode: 403, body: { error: "approvals endpoints require auth" } };
+      return { statusCode: 404, body: { error: "unexpected supervisor request", request } };
+    });
+    process.env.AGENTSH_SESSION_ID = sessionId;
+    process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+    const pi = createPi();
+    sandbox(pi);
+    let aborted = false;
+    const ctx = { ...createContext(), abort: () => (aborted = true) };
+    const previousExitCode = process.exitCode;
+    try {
+      const starting = startSession(pi, ctx);
+      for (const handler of pi.handlers.get("agent_start") ?? [])
+        await handler({ type: "agent_start" }, ctx);
+      await starting;
+      assert(!aborted && !process.exitCode, "child failed its run while still attaching");
+    } finally {
+      process.exitCode = previousExitCode;
+      await shutdownSession(pi);
+      await supervisor.close();
+    }
+  });
+
   await check("REST subagent child without supervisor fails its run", async () => {
     clearAgentSHEnv();
     process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;

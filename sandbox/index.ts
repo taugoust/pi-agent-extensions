@@ -5428,11 +5428,11 @@ export default function sandbox(pi: ExtensionAPI) {
       }
       return;
     }
-    try {
-      await attachOrStart(state, ctx, { notifyOnSuccess: false });
-    } catch {
+    // A child's first prompt can arrive before its attach finishes; agent_start waits for it.
+    supervisorAttach = attachOrStart(state, ctx, { notifyOnSuccess: false }).catch(() => {
       // Status bar carries the error. Avoid startup notification spam.
-    }
+    });
+    await supervisorAttach;
     try {
       await connectStandaloneEgressApprovals(ctx);
     } catch (error) {
@@ -5461,7 +5461,9 @@ export default function sandbox(pi: ExtensionAPI) {
       return undefined;
     return state.lastError || `supervisor is ${state.status || "inactive"}`;
   };
+  let supervisorAttach: Promise<void> | undefined;
   pi.on("agent_start", async (_event, ctx) => {
+    await supervisorAttach;
     const reason = childSupervisorUnavailable();
     if (reason) failAgentSHChildRun(reason, () => ctx.abort());
   });
