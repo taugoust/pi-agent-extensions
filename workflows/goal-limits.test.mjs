@@ -529,3 +529,23 @@ test("clearing a running goal stops the current turn", () => {
   assert.equal(f.runtime.activeGoal, undefined);
   assert.equal(f.aborts(), 1);
 });
+
+test("an automatic turn that does nothing while a task is blocked stops continuing", () => {
+  const f = fixture();
+  const { runtime, ctx } = f;
+  runtime.activeGoal = {
+    ...runtime.activeGoal,
+    tasks: [
+      { id: "a", text: "Run it in a VM", status: "blocked" },
+      { id: "b", text: "Open a PR", status: "pending" },
+    ],
+  };
+  runtime.persistGoal(runtime.activeGoal);
+  runtime.beginAgentRun(runtime.activeGoal.id, "automatic");
+  f.handlers.get("agent_end")(
+    { messages: [{ role: "assistant", content: [{ type: "text", text: "Still blocked." }] }] },
+    ctx,
+  );
+  assert.equal(runtime.activeGoal.status, "blocked");
+  assert.equal(runtime.hasContinuationWorkForGoal(runtime.activeGoal.id), false);
+});

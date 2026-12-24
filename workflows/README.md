@@ -685,7 +685,8 @@ No token budget is applied unless the user explicitly supplies one with `/goal -
 `goal_manage.token_budget`; explicit budgets are positive integers capped at one million. Manual
 settings in `<getAgentDir()>/pi-goal.json` can change the response/no-progress limits, and the
 confirmation shows the effective values. Trusted-extension managed-run RPC remains disabled by
-default.
+default. Regardless of limits, an automatic turn that calls no tool while a checklist task is
+blocked marks the current goal blocked, so it waits for the user or a wake event.
 
 `programs.pi.extensions.workflows.goal.experimental.piAutoCoordinator` (default `false`) runs new
 saved Goal coordinators in a Pi Auto VM. Fully AgentSH-supervised sessions use Pi Auto for new Goals

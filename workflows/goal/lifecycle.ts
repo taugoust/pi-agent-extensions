@@ -818,17 +818,19 @@ export function registerGoalLifecycle(
       runtime.pauseGoalForUnavailableTools(ctx);
       return;
     }
+    const toolAttempted = run.toolAttempted || hasAssistantToolCall(event.messages);
     if (
       run.origin === "automatic" &&
-      runtime.recordAutomaticRunProgress(
-        ctx,
-        goalId,
-        event.messages,
-        run.toolAttempted || hasAssistantToolCall(event.messages),
-      )
+      runtime.recordAutomaticRunProgress(ctx, goalId, event.messages, toolAttempted)
     ) {
       return;
     }
+    if (
+      run.origin === "automatic" &&
+      !toolAttempted &&
+      runtime.blockIdleGoal(ctx, runtime.activeGoal!.tasks ?? [])
+    )
+      return;
 
     runtime.persistGoal(runtime.activeGoal);
     runtime.updateStatus(ctx, runtime.activeGoal);

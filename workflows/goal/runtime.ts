@@ -113,6 +113,7 @@ export type GoalStopRequest =
       reason: string;
     }
   | { kind: "retry_exhausted"; expectedGoalId: string; reason: string }
+  | { kind: "idle_blocked"; expectedGoalId: string; reason: string }
   | {
       kind: "tools_unavailable";
       expectedGoalId: string;
@@ -1128,6 +1129,27 @@ export class GoalRuntime {
     this.persistGoal(goal);
     this.updateStatus(ctx, goal);
     return decision.cause ? this.pauseGoalForSafety(ctx, decision.cause, false) : false;
+  }
+
+  /** An automatic turn that called no tool while a task is blocked has no work left. Stop
+   * continuing until the user or a wake event resumes the goal. */
+  blockIdleGoal(ctx: StatusContext, tasks: readonly { status: string }[]) {
+    const goal = this.activeGoal;
+    if (goal?.status !== "active" || goal.waiting) return false;
+    if (!tasks.some((task) => task.status === "blocked")) return false;
+    const stoppedGoal = this.stopActiveGoal(ctx, {
+      kind: "idle_blocked",
+      expectedGoalId: goal.id,
+      reason: "a task is blocked and the automatic turn did nothing",
+    });
+    if (!stoppedGoal) return false;
+    notifyTerminal(
+      ctx.ui,
+      "Goal blocked. A task is blocked and the last automatic turn did nothing. " +
+        "Run /goal resume to continue.",
+      "warning",
+    );
+    return true;
   }
 
   enforceAutomaticTurnLimit(ctx: StatusContext, abortTurn: boolean) {

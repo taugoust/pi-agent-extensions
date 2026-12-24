@@ -337,6 +337,7 @@ export function step(inputState: unknown, event: Event): unknown {
           terminalReason = request.reason;
           break;
         case "retry_exhausted":
+        case "idle_blocked":
           effects = ["recovery", "cancel", "budget", "block"];
           status = "blocked";
           terminalReason = request.reason;
