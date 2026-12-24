@@ -2620,6 +2620,28 @@ test(
         undefined,
         "missing checkout inside target blocks cleanup",
       );
+      child.status = "completed";
+      child.workerAlive = false;
+      for (const runtime of ["alive", "unknown", "dead"]) {
+        legacyRuntime = runtime;
+        manager.persist(group);
+        if (runtime === "dead")
+          assert.equal(await manager.worktreeReapActivity("activity-caller", checkout), false);
+        else await assert.rejects(manager.worktreeReapActivity("activity-caller", checkout), Error);
+      }
+      child.status = "running";
+      manager.persist(group);
+      await assert.rejects(manager.worktreeReapActivity("activity-caller", checkout), Error);
+      child.status = "completed";
+      const missingCheckout = child.activityCwd;
+      await symlink(retarget, missingCheckout);
+      manager.persist(group);
+      await assert.rejects(manager.worktreeReapActivity("activity-caller", checkout), Error);
+      await unlink(missingCheckout);
+      await symlink(join(root, "absent"), missingCheckout);
+      await assert.rejects(manager.worktreeReapActivity("activity-caller", checkout), Error);
+      await unlink(missingCheckout);
+      legacyRuntime = "unknown";
       child.spec.cwd = join(root, "removed-worktree");
       child.status = "reaped";
       child.reaped = true;
