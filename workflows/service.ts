@@ -558,7 +558,29 @@ export function createWorkflowService(
     }
     if (["goals.pause", "goals.clear", "goals.complete"].includes(request.action))
       delegatedStore.cancel(request.expectedGoalId!);
-    return delegated.mutate(sessionId, request);
+    const result = await delegated.mutate(sessionId, request);
+    if (request.action === "goals.clear" || request.action === "goals.complete")
+      await removeFinishedClones(request);
+    return result;
+  }
+  /** The latest finished Goal whose own clone was kept, with its request ID. */
+  let keptCloneNote: { requestId: string; note: string } | undefined;
+  /** A cleared or completed Goal's own clones go, unless they hold unpushed or uncommitted work. */
+  async function removeFinishedClones(request: DelegatedGoalRequest) {
+    const entry = findDelegatedEntry(request.expectedGoalId);
+    if (!entry?.repos?.length || !["cleared", "complete"].includes(entry.status)) return;
+    const { removeFinishedGoalClones } = await import("./goal/own-branch.ts");
+    const kept = await removeFinishedGoalClones(
+      entry.repos,
+      [...(entry.hostPrs ?? []), ...(entry.prs ?? [])],
+      lifetime.signal,
+    ).catch(() => []);
+    if (!kept.length) return;
+    const note = kept
+      .map((path) => `Kept the Goal clone ${path} because it has unpushed or uncommitted work.`)
+      .join(" ");
+    keptCloneNote = { requestId: request.requestId, note };
+    notice = note;
   }
   const lifetime = new AbortController();
   const savedPrOwners = new Map<string, Set<string>>();
@@ -2480,7 +2502,12 @@ export function createWorkflowService(
       current();
       syncSavedPrWatchers();
       const id = create ? result.entries.at(-1)!.id : params.goal_id!;
-      return { scope: "saved", goal: seenSaved(savedGoalView(findDelegatedEntry(id)!)) };
+      const note = keptCloneNote?.requestId === params.request_id ? keptCloneNote.note : undefined;
+      return {
+        scope: "saved",
+        goal: seenSaved(savedGoalView(findDelegatedEntry(id)!)),
+        ...(note ? { note } : {}),
+      };
     } finally {
       managementEdits.delete(params.request_id!);
       if (toolMutation === fence) toolMutation = undefined;

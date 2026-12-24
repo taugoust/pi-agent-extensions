@@ -4066,3 +4066,47 @@ test("a Pi Auto Goal on a feature branch with its own upstream keeps that checko
   assert.equal(git("worktree", "list", "--porcelain").match(/^worktree /gm).length, 1);
   assert.equal(git("status", "--porcelain"), before.status);
 });
+
+test("clearing a Pi Auto Goal removes its clean clone and keeps one with local work", async (t) => {
+  const { f, repo, created } = await ownBranchFixture(t, "main", "main");
+  const [path] = created.goal.repos;
+  const second = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Keep local work",
+      repos: [repo],
+      request_id: randomUUID(),
+    },
+    f.ctx,
+  );
+  const [kept] = second.goal.repos;
+  const { execFileSync } = await import("node:child_process");
+  writeFileSync(join(kept, "NEW.md"), "local\n");
+  execFileSync("git", ["-C", kept, "add", "NEW.md"]);
+  execFileSync("git", [
+    "-C",
+    kept,
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@t",
+    "commit",
+    "-qm",
+    "x",
+  ]);
+  const clear = (goal) =>
+    f.service.manageSavedGoal(
+      { scope: "saved", action: "clear", goal_id: goal.id, request_id: randomUUID() },
+      f.ctx,
+    );
+  const cleared = await clear(created.goal);
+  assert.equal(cleared.goal.status, "cleared");
+  assert.equal(existsSync(path), false);
+  assert.equal(cleared.note, undefined);
+  const notCleaned = await clear(second.goal);
+  assert.equal(notCleaned.goal.status, "cleared");
+  assert.ok(existsSync(join(kept, "NEW.md")));
+  assert.ok(notCleaned.note.includes(kept));
+  assert.ok(existsSync(repo));
+});

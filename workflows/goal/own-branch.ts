@@ -146,6 +146,31 @@ export async function piAutoGoalRepositories(
   return result;
 }
 
+/** The goal branch and head of a clone this module made, when it holds nothing else. */
+async function cleanGoalClone(path: string, signal?: AbortSignal) {
+  const git = (...args: string[]) => gitValue(args, path, signal);
+  const branch = await git("config", "--get", MARKER);
+  if (!branch || (await git("symbolic-ref", "--short", "-q", "HEAD")) !== branch) return;
+  // An ordinary clone only. A linked worktree shares its repository with others.
+  const gitDir = await git("rev-parse", "--path-format=absolute", "--git-dir");
+  if (!gitDir || gitDir !== (await git("rev-parse", "--path-format=absolute", "--git-common-dir")))
+    return;
+  if (gitDir !== `${path}/.git`) return;
+  if (await git("status", "--porcelain", "--ignored", "--untracked-files=all")) return;
+  const refs = lines(await git("for-each-ref", "--format=%(refname)", "refs/heads", "refs/stash"));
+  if (refs.join("\n") !== `refs/heads/${branch}`) return;
+  const head = await git("rev-parse", "HEAD");
+  return head ? { branch, head } : undefined;
+}
+
+/** The clone's head is the head of a merged PR from its goal branch. */
+function mergedHead(prs: GoalPr[], clone: { branch: string; head: string }) {
+  return prs.some(
+    (pr) =>
+      pr.state === "merged" && pr.branch === clone.branch && (pr.head ?? pr.headSha) === clone.head,
+  );
+}
+
 /**
  * Remove the Goal clones whose work is merged. A clone stays unless it is one this module made,
  * is on its goal branch with nothing else in it, and its head is in a merged PR.
@@ -157,32 +182,41 @@ export async function removeMergedGoalClones(
 ): Promise<void> {
   for (const path of repos) {
     try {
-      const git = (...args: string[]) => gitValue(args, path, signal);
-      const branch = await git("config", "--get", MARKER);
-      if (!branch || (await git("symbolic-ref", "--short", "-q", "HEAD")) !== branch) continue;
-      // An ordinary clone only. A linked worktree shares its repository with others.
-      const gitDir = await git("rev-parse", "--path-format=absolute", "--git-dir");
-      if (
-        !gitDir ||
-        gitDir !== (await git("rev-parse", "--path-format=absolute", "--git-common-dir"))
-      )
-        continue;
-      if (gitDir !== `${path}/.git`) continue;
-      if (await git("status", "--porcelain", "--ignored", "--untracked-files=all")) continue;
-      if (
-        lines(await git("for-each-ref", "--format=%(refname)", "refs/heads", "refs/stash")).join(
-          "\n",
-        ) !== `refs/heads/${branch}`
-      )
-        continue;
-      const head = await git("rev-parse", "HEAD");
-      const merged = prs.some(
-        (pr) => pr.state === "merged" && pr.branch === branch && (pr.head ?? pr.headSha) === head,
-      );
-      if (!merged) continue;
-      await fs.rm(path, { recursive: true });
+      const clone = await cleanGoalClone(path, signal);
+      if (clone && mergedHead(prs, clone)) await fs.rm(path, { recursive: true });
     } catch {
       // A clone that can't be checked is kept.
     }
   }
+}
+
+/**
+ * Remove the Goal clones of a cleared or completed Goal. A clone this module made goes when it
+ * has no uncommitted changes and every commit is on a remote or in a merged PR. Returns the
+ * clones it kept.
+ */
+export async function removeFinishedGoalClones(
+  repos: string[],
+  prs: GoalPr[],
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const kept: string[] = [];
+  for (const path of repos) {
+    try {
+      if (!(await gitValue(["config", "--get", MARKER], path, signal))) continue;
+      const clone = await cleanGoalClone(path, signal);
+      const unpushed = await worktreeGit(
+        ["rev-list", "-n", "1", "HEAD", "--not", "--remotes"],
+        path,
+        signal,
+      );
+      if (clone && (mergedHead(prs, clone) || !unpushed.trim()))
+        await fs.rm(path, { recursive: true });
+      else kept.push(path);
+    } catch {
+      // A clone that can't be checked is kept.
+      kept.push(path);
+    }
+  }
+  return kept;
 }
