@@ -47,6 +47,7 @@ import {
 import { subagentRequestRoutingEnvironment } from "../shared/subagent-routing.ts";
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { redactCommandLine } from "../shared/redact-command.ts";
+import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
 import { redactToolResult } from "../shared/redact-tool-result.ts";
 import { openApprovalPrompt } from "../shared/approval-prompts.ts";
 import { spawn } from "node:child_process";
@@ -5249,6 +5250,7 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
 }
 
 export default function sandbox(pi: ExtensionAPI) {
+  registerForgeTokenRedactions();
   const exposeSubagentTimeout = modelMayOverrideSubagentTimeout();
   const startup = classifyAgentSHStartup(process.env);
   const state: SupervisorState = {

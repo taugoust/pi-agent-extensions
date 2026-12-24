@@ -221,6 +221,7 @@ import { MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
 import { mergeModeDeliveries, modeDeliveryNotice } from "./operator-mode.ts";
 import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goals.ts";
 import { checkPr, type GoalPr } from "../workflows/goal/prs.ts";
+import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
 
 type Mode = "single" | "parallel" | "chain";
 
@@ -2977,6 +2978,7 @@ function dropHeadlessTools(spec: any): void {
 }
 
 export default function (pi: ExtensionAPI) {
+  registerForgeTokenRedactions();
   configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   registerSubagentRoutingControls(pi);
   const quietState = installQuietState(pi);

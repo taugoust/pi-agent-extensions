@@ -11,10 +11,12 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { createBtwService } from "./service";
+import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
 
 type CommandHandler = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
 
 export default function btw(pi: ExtensionAPI) {
+  registerForgeTokenRedactions();
   let service: ReturnType<typeof createBtwService> | undefined;
   let terminal: Promise<CommandHandler> | undefined;
   let generation = 0;

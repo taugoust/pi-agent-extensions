@@ -28,7 +28,7 @@ shared_sources=(
   task-interactions.ts foreground-tasks.ts tool-presentation.ts worker-interrupt-machine.ts
   agentsh-mode.ts background-job.ts background-job-schema.ts job-reap-timeout.ts harness-readonly.ts
   worker-job-cleanup-machine.ts worker-job-cleanup-machine.test.ts
-  task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
+  task-presentation.ts watch-menu.ts redact-command.ts forge-token-values.ts approval-request.ts
   process-identity.mjs process-identity.d.mts process-identity.test.mjs
   quiet-state.ts idle-admission.ts extension-defaults.ts extension-config-manifest.json
   notification-limits.ts

@@ -17,6 +17,7 @@ import {
   privateEvidenceDirectory as privateDirectory,
 } from "../shared/readonly-job-ancestry.ts";
 import { pinRuntimePath } from "./runtime-path.ts";
+import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
 import { isAbsolute, join, dirname, resolve } from "node:path";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { completionMessage, quietRunningHint, selectLines } from "./output-hints.ts";
@@ -802,6 +803,7 @@ function toolResult(text: string, details: Record<string, unknown>, isError = fa
 }
 
 export default function backgroundJob(pi: ExtensionAPI) {
+  registerForgeTokenRedactions();
   if (process.platform !== "linux") return;
   const startup = classifyAgentSHStartup(process.env);
   let managerPromise: Promise<BackgroundJobManager> | undefined;

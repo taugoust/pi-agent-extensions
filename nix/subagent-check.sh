@@ -70,6 +70,7 @@ sources=(
   shared/approval-prompts.ts
   shared/status-line.ts
   shared/redact-command.ts
+  shared/forge-token-values.ts
   shared/quiet-state-machine.ts
   shared/quiet-state-machine.test.ts
   shared/quiet-state-control-machine.ts
