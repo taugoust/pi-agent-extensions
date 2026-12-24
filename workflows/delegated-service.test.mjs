@@ -1335,115 +1335,14 @@ function stubForgePr(t, root, result) {
 }
 
 test("a pi-auto ready signal lands in the background and shows Main one line per PR", async (t) => {
-  const f = discoveryFixture(t, false);
-  const { execFileSync } = await import("node:child_process");
-  execFileSync("git", ["init", "--quiet", f.root]);
-  const created = await f.service.manageSavedGoal(
-    {
-      scope: "saved",
-      action: "create",
-      objective: "Land the ready work",
-      request_id: "create-landing",
-    },
-    f.ctx,
+  const { f, store, entry, pr, actions, messages, service, land } = await readyLandingFixture(
+    t,
+    "create-landing",
+    { state: "merged", ci: "green", head: "b".repeat(40) },
   );
-  f.service.dispose();
-  const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
-  const state = store.load();
-  const entry = state.entries.find((value) => value.id === created.goal.id);
-  entry.revision++;
-  state.revision++;
-  entry.status = "active";
-  entry.repos = [f.root];
-  entry.originBindings = [
-    {
-      name: "demo",
-      repository: f.root,
-      assigned_branch: "feature",
-      baseline_commit: "a".repeat(40),
-      forgeRepository: "github.com/acme/demo",
-    },
-  ];
-  entry.child = {
-    backend: "pi-auto",
-    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
-    repos: entry.repos,
-    taskId: "task",
-    childId: "child-1",
-    jobId: "job-1",
-    attempt: 1,
-  };
-  store.save(state, { id: entry.id, change: { repos: entry.repos } });
-  const draftId = "session-12345678-1234-4234-9234-123456789abc";
-  const pr = {
-    ref: "github.com/acme/demo#42",
-    url: "https://github.com/acme/demo/pull/42",
-    branch: "feature",
-    state: "merged",
-    ci: "green",
-    head: "b".repeat(40),
-    checkedAt: 1,
-  };
-  stubForgePr(t, f.root, {
-    verdict: "ok",
-    pr: pr.url,
-    state: "merged",
-    branch: "feature",
-    ci: "green",
-    head: pr.head,
-  });
-  const executor = globalThis.__paeDelegatedGoalExecutorV1;
-  executor.verifyStopped = async () => {};
-  executor.verifyPublishedPr = async () => {};
-  executor.requiredPrs = async () => [
-    { forgeRepository: "github.com/acme/demo", branch: "feature", headSha: pr.head },
-  ];
-  executor.piAutoGoalView = async () => ({ draftId });
-  const actions = [];
-  globalThis.__AGENTSH_PI__ = {
-    subagentAdapter: {
-      async execute(_id, params) {
-        assert.equal(params.mode, "draft");
-        assert.equal(params.draft_id, draftId);
-        actions.push(params.action);
-        const text = params.action === "publish" ? `Pushed\nPull request: ${pr.url}\n` : "Applied";
-        return { content: [{ type: "text", text }], details: {} };
-      },
-      detailsFailed: () => false,
-    },
-  };
-  globalThis.__testMainMessages = [];
-  t.after(() => {
-    delete globalThis.__AGENTSH_PI__;
-    delete globalThis.__testMainMessages;
-  });
-  const service = createWorkflowService(
-    {
-      appendEntry() {
-        throw Error("No parent message");
-      },
-      sendMessage(message) {
-        globalThis.__testMainMessages.push(message.content);
-      },
-    },
-    f.ctx,
-    f.runtime,
-    {},
-    { get: () => ({}) },
-    () => false,
-  );
-  t.after(() => service.dispose());
-  await service.manageSavedGoal({ scope: "saved", action: "status", goal_id: entry.id }, f.ctx);
-  globalThis.__paeGoalLandingV1.publicationReady({
-    ownerSessionId: f.sessionId,
-    entryId: entry.id,
-    childId: "child-1",
-    summary: "Work is ready",
-  });
-  for (let i = 0; i < 400 && globalThis.__testMainMessages.length === 0; i++)
-    await new Promise((resolve) => setTimeout(resolve, 10));
+  await land();
   assert.deepEqual(actions, ["review", "apply", "publish"]);
-  assert.deepEqual(globalThis.__testMainMessages, [`PR opened: ${pr.url}`]);
+  assert.deepEqual(messages, [`PR opened: ${pr.url}`]);
   const landed = store.load().entries.find((value) => value.id === entry.id);
   assert.deepEqual(
     landed.hostPrs.map((value) => value.ref),
@@ -1461,7 +1360,7 @@ test("a pi-auto ready signal lands in the background and shows Main one line per
   for (let i = 0; i < 400 && actions.length < 6; i++) await new Promise((r) => setTimeout(r, 10));
   await new Promise((r) => setTimeout(r, 50));
   assert.deepEqual(actions, ["review", "apply", "publish", "review", "apply", "publish"]);
-  assert.deepEqual(globalThis.__testMainMessages, [`PR opened: ${pr.url}`]);
+  assert.deepEqual(messages, [`PR opened: ${pr.url}`]);
   assert.equal(store.load().entries.find((value) => value.id === entry.id).hostPrs.length, 1);
   // Main's own PR control still needs a stopped Goal. Only the landing flag may use an active one.
   await assert.rejects(
@@ -1532,6 +1431,8 @@ async function readyLandingFixture(t, name, forgeResult, onPublish = async () =>
   globalThis.__AGENTSH_PI__ = {
     subagentAdapter: {
       async execute(_id, params) {
+        assert.equal(params.mode, "draft");
+        assert.equal(params.draft_id, draftId);
         actions.push(params.action);
         if (params.action !== "publish") return { content: [{ type: "text", text: "Applied" }] };
         await onPublish(service, entry.id, f);
