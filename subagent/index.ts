@@ -79,7 +79,6 @@ import {
   adaptiveDispositionError,
   nativeSubagentRequestSupported,
   selectSubagentBackend,
-  supervisedDefaultMode,
   type AdaptiveSubagentBridge,
 } from "./backend.js";
 import {
@@ -2716,8 +2715,7 @@ function subagentParams() {
         description:
           "Launch/Draft disposition only, never with operation: execution isolation. " +
           "Omitted/shared uses AgentSH when configured, otherwise a native child. " +
-          "Under full supervision, omitted means draft in a Git repo and shared outside one, " +
-          "unless worktree or verification is set. draft requires AgentSH.",
+          "draft requires AgentSH.",
       }),
     ),
     action: Type.Optional(
@@ -4771,8 +4769,6 @@ export default function (pi: ExtensionAPI) {
         (backgroundJobStartAvailable()
           ? " and background=true."
           : ". Background launch is unavailable on this platform."),
-      "Under full AgentSH supervision, a launch without mode runs as a Draft in a Git repo and " +
-        "shared outside one.",
       "Control: set operation (profiles, list, tasks, status, output, result, prompt, " +
         "resume, cancel, reap, verify, yield, promote, idle_decision) with the job_id, " +
         "child_id or task_id it targets.",
@@ -5629,8 +5625,6 @@ export default function (pi: ExtensionAPI) {
       }
 
       params = applyAutomaticWorktreePolicy(params, stableSessionId(ctx));
-      const modeCwd = typeof params.cwd === "string" ? path.resolve(ctx.cwd, params.cwd) : ctx.cwd;
-      params = await supervisedDefaultMode(params, agentSHStartup, modeCwd, signal);
       validateBackgroundLaunch(params);
       const requestedWorktrees =
         (params.worktree !== undefined && params.worktree !== false) ||
