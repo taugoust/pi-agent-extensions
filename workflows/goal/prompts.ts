@@ -145,9 +145,13 @@ function goalModeRules(goalLabel: string, goal: GoalPromptContext) {
       "many small turns. If a tool fails, try a reasonable alternative.",
     "- Save strict checks for real boundaries such as approvals, landing, publishing and " +
       "merging. Elsewhere a passing test or command is enough.",
-    `- Call goal_complete only when every requirement of ${goalLabel} has a result showing ` +
-      `it is met, such as test output, PR state or files, and no required work remains. Go ` +
-      `through the requirements once before completing.`,
+    goal.hostOwnedPublication
+      ? "- When the work is committed and checked, call goal_complete with a short summary, " +
+        "then goal_wait alone. The owner applies and publishes it and opens the PR. Publishing, " +
+        "opening and merging PRs are not your tasks, even when the objective names them."
+      : `- Call goal_complete only when every requirement of ${goalLabel} has a result showing ` +
+        `it is met, such as test output, PR state or files, and no required work remains. Go ` +
+        `through the requirements once before completing.`,
     "- Call goal_blocked only when the same blocker has recurred for at least three goal turns " +
       "in a row and needs user or external action. Hard, slow, uncertain, unclear or " +
       "recoverable work is not blocked. After a resume, count three new turns.",
@@ -169,8 +173,6 @@ function goalModeRules(goalLabel: string, goal: GoalPromptContext) {
   if (goal.hostOwnedPublication) {
     rules.push(
       "- You cannot complete this Goal or open PRs. The owner lands it and completes it later.",
-      "- When the work is ready, call goal_complete with a short summary. The owner applies, " +
-        "publishes and opens the PR. Then call goal_wait alone.",
       "- PR events wake you with their text. Fix the work, then call goal_complete again. The " +
         "next publish updates the same PR.",
     );

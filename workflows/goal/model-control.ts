@@ -513,14 +513,17 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
     const placed = placeGoalTaskContext(
       event.messages,
       snapshots,
-      goal && { goalId: goal.id, content: goalContext(goal, readGoalTasks(ctx, goal)) },
+      goal && {
+        goalId: goal.id,
+        content: goalContext(goal, readGoalTasks(ctx, goal), runtime.hostOwnedPublication),
+      },
     );
     if (placed.snapshot) pi.appendEntry(GOAL_TASK_SNAPSHOT_ENTRY, placed.snapshot);
     return { messages: placed.messages as typeof event.messages };
   });
 }
 
-function goalContext(goal: ActiveGoal, tasks: unknown) {
+function goalContext(goal: ActiveGoal, tasks: unknown, hostOwnedPublication = false) {
   const data = {
     revision: goal.revision,
     status: goal.status,
@@ -533,8 +536,12 @@ function goalContext(goal: ActiveGoal, tasks: unknown) {
   };
   const guidance =
     goal.status === "active"
-      ? "Keep working toward the outcome. Don't call goal_complete while a required task is " +
-        "unfinished. If only delegated results or external work remain, arrange for them to " +
+      ? (hostOwnedPublication
+          ? "Keep working toward the outcome. When the work is committed and checked, call " +
+            "goal_complete: the owner publishes it and opens the PR, so those are not your tasks. "
+          : "Keep working toward the outcome. Don't call goal_complete while a required task is " +
+            "unfinished. ") +
+        "If only delegated results or external work remain, arrange for them to " +
         "notify you. Write a visible reply before goal_wait in the same assistant message and " +
         "do not call sibling tools. Ending a turn with only a progress update starts " +
         "another turn automatically. Having a child running is not by itself a reason to wait."

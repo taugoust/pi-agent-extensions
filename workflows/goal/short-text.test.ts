@@ -94,6 +94,8 @@ test("only host-owned publication tells the worker to hand off through goal_comp
   assert.ok(!buildGoalPrompt(goal).includes(handoff));
   assert.ok(buildGoalPrompt({ ...goal, hostOwnedPublication: true }).includes(handoff));
   assert.ok(buildResumePrompt({ ...goal, hostOwnedPublication: true }, "paused").includes(handoff));
+  // A VM coordinator's own "open a PR" task must not hold back its hand-off.
+  assert.ok(!buildGoalPrompt({ ...goal, hostOwnedPublication: true }).includes("no required work"));
 });
 
 test("new wait reasons are capped while legacy stored waits remain readable", () => {
