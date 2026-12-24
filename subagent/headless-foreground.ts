@@ -1719,6 +1719,7 @@ export class HeadlessForegroundManager {
           report?.assistant?.stopReason === "error" || report?.assistant?.stopReason === "aborted"
             ? report.assistant.stopReason
             : undefined,
+        assistantError: report?.assistant?.errorMessage,
         cancelled: !!reportPath && group.cancelled,
         verificationConfigured: !!child.spec.verification?.length,
         deliveredOutcome: (outcome as any)?.state === "delivered",
@@ -1809,6 +1810,7 @@ export class HeadlessForegroundManager {
                 report?.assistant?.stopReason === "aborted"
                   ? report.assistant.stopReason
                   : undefined,
+              assistantError: report?.assistant?.errorMessage,
               outcome,
               contextTokens: report?.contextTokens,
               contextWindow: report?.contextWindow,

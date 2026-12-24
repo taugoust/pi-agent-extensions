@@ -227,6 +227,7 @@ import {
   isDelegatedGoalNoEffectError,
 } from "../shared/delegated-goal-errors.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
+import { workerErrorText } from "./headless-child-machine.ts";
 import {
   WorktreeReapError,
   reapOwnedWorktrees,
@@ -9856,7 +9857,7 @@ export class TuiNativeManager {
                 : artifact.assistant?.stopReason === "toolUse" && snapshot.readyForPrompts === false
                   ? "Worker command authority unavailable"
                   : artifact.assistant?.stopReason === "error"
-                    ? "Worker reported an error"
+                    ? workerErrorText(artifact.assistant.errorMessage)
                     : undefined;
           child.state = child.error
             ? "failed"

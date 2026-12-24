@@ -1,3 +1,10 @@
+/** The worker's own error, such as the provider's, as one short line for the parent. */
+export function workerErrorText(message?: unknown): string {
+  const text = typeof message === "string" ? message.replace(/\s+/g, " ").trim() : "";
+  if (!text) return "Worker reported an error";
+  return `Worker reported an error. ${text.length > 200 ? `${text.slice(0, 199)}…` : text}`;
+}
+
 export type Status =
   | "pending"
   | "running"
@@ -77,6 +84,8 @@ export type Event =
       invalidReport: boolean;
       reportError?: string;
       assistantStopReason?: "error" | "aborted";
+      /** The worker's last assistant error text, when its run ended in error. */
+      assistantError?: string;
       cancelled: boolean;
       verificationConfigured: boolean;
       deliveredOutcome: boolean;
@@ -95,6 +104,8 @@ export type Event =
       report?: string;
       reportError?: string;
       assistantStopReason?: "error" | "aborted";
+      /** The worker's last assistant error text, when its run ended in error. */
+      assistantError?: string;
       verificationConfigured: boolean;
       cancelled: boolean;
       outcome?: unknown;
@@ -276,7 +287,7 @@ export function step(state: State, event: Event): Result {
         error = event.reportError;
         status = "failed";
       } else if (event.assistantStopReason === "error") {
-        error = "Worker reported an error";
+        error = workerErrorText(event.assistantError);
         status = "failed";
       } else if (event.assistantStopReason === "aborted" || event.cancelled) {
         status = "cancelled";
@@ -321,7 +332,7 @@ export function step(state: State, event: Event): Result {
         );
       let error = event.reportError;
       if (error === undefined && event.assistantStopReason === "error")
-        error = "Worker reported an error";
+        error = workerErrorText(event.assistantError);
       if (event.verificationConfigured)
         error = "Runtime verification unavailable in headless execution. Accepted delivery blocked";
       // A worker that reports its own failure failed, even when its run ended aborted.
