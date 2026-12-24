@@ -683,3 +683,49 @@ test("watchers stop when the goal stops waiting", async () => {
   assert.deepEqual(f.runtime.prWatchers.watching(), []);
   f.dispose();
 });
+
+test("a blocked goal completes without waking when all its PRs merge green", async () => {
+  const f = fixture();
+  try {
+    f.create();
+    forge(21, { verdict: "pending", state: "open" });
+    await f.call("goal_pr", { pr: "github.com/o/r#21" });
+    forge(21, { verdict: "ok", state: "merged", ci: "green" }, [{ event: "merged", pr: "u" }]);
+    const goalId = f.runtime.activeGoal.id;
+    f.runtime.stopActiveGoal(f.ctx, {
+      kind: "blocker_report",
+      expectedGoalId: goalId,
+      reason: "x",
+    });
+    for (let i = 0; i < 100 && f.runtime.activeGoal; i++) await delay(20);
+    assert.equal(f.runtime.activeGoal, undefined);
+    const completed = loadGoalStateFromSession(f.ctx);
+    assert.equal(completed.goal, undefined);
+    assert.deepEqual(f.runtime.prWatchers.watching(), []);
+    assert.equal(f.messages.filter(([m]) => m.customType === "goal-pr-event").length, 0);
+  } finally {
+    f.runtime.clearCompletionStatusTimer();
+    f.dispose();
+  }
+});
+
+test("a blocked goal watches its open PRs until it is cleared", async () => {
+  const f = fixture();
+  try {
+    f.create();
+    forge(22, { verdict: "pending", state: "open" });
+    await f.call("goal_pr", { pr: "github.com/o/r#22" });
+    const goalId = f.runtime.activeGoal.id;
+    f.runtime.stopActiveGoal(f.ctx, {
+      kind: "blocker_report",
+      expectedGoalId: goalId,
+      reason: "x",
+    });
+    assert.equal(f.runtime.activeGoal.status, "blocked");
+    assert.deepEqual(f.runtime.prWatchers.watching(), ["github.com/o/r#22"]);
+    f.runtime.clearActiveGoal(f.ctx, "goal cleared");
+    assert.deepEqual(f.runtime.prWatchers.watching(), []);
+  } finally {
+    f.dispose();
+  }
+});

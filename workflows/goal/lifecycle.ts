@@ -252,6 +252,7 @@ export function registerGoalLifecycle(
       runtime.persistGoal(runtime.activeGoal);
       runtime.ensureInactiveGoalContextContract(ctx);
       runtime.updateStatus(ctx, runtime.activeGoal);
+      runtime.watchBlockedGoalPrs(ctx);
     } else {
       runtime.ensureInactiveGoalContextContract(ctx);
       ctx.ui.setStatus(STATUS_KEY, undefined);

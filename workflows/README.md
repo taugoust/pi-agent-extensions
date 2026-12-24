@@ -612,6 +612,9 @@ A goal records the pull or merge requests it produced with `goal_pr({ pr: "host/
 - **Waiting:** while the goal waits, the runtime runs one `forge-pr watch` per open PR. Reviews,
   comments, pushes, CI results, merges and closes wake the goal with a `goal-pr-event` message and
   update the stored PR state. Watchers stop when the wait ends and restart after a reload.
+- **Blocked:** a blocked current goal keeps watching its open PRs but is never woken. When every
+  recorded PR is merged, the host reruns the merge gate and completes the goal if all its tasks are
+  completed. Otherwise it stays blocked.
 - **Worktrees:** when a PR merges, the coordinator's worktree for its branch is completed with the
   reason `PR merged: <url>` and cleaned up with the usual safeguards.
 - **Parent and Paseo:** a coordinator reports its PRs to the parent's saved goal (`prs`), which the
