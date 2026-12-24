@@ -1375,6 +1375,18 @@ test("a pi-auto ready signal lands in the background and shows Main one line per
   );
   // Landing seals the coordinator but keeps the Goal active.
   assert.equal(landed.status, "active");
+  // A later ready signal republishes to the same PR. It adds no PR line and no second record.
+  globalThis.__paeGoalLandingV1.publicationReady({
+    ownerSessionId: f.sessionId,
+    entryId: entry.id,
+    childId: "child-1",
+    summary: "Fixed after review",
+  });
+  for (let i = 0; i < 400 && actions.length < 6; i++) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(actions, ["review", "apply", "publish", "review", "apply", "publish"]);
+  assert.deepEqual(globalThis.__testMainMessages, [`PR opened: ${pr.url}`]);
+  assert.equal(store.load().entries.find((value) => value.id === entry.id).hostPrs.length, 1);
   // Main's own PR control still needs a stopped Goal. Only the landing flag may use an active one.
   await assert.rejects(
     service.manageSavedGoal(
