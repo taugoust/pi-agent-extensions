@@ -914,6 +914,7 @@ export function createWorkflowService(
         return !known;
       },
       notify: notifyMain,
+      objective: findDelegatedEntry(goalId)?.text,
     };
     await landPiAutoGoal(landing);
   }

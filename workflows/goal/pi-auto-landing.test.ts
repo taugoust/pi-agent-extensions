@@ -211,3 +211,14 @@ test("only well-formed PR lines from publish output are recorded, in order", () 
     [ONE, TWO],
   );
 });
+
+test("a failed landing names its Goal, so Main can tell landings apart", async () => {
+  const { deps, lines } = harness(
+    { objective: "Verify the parser fix in PR 14\nMore detail" },
+    "no PR printed\n",
+  );
+  await landPiAutoGoal(deps);
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0]!.includes("Verify the parser fix in PR 14"));
+  assert.ok(!lines[0]!.includes("More detail"));
+});

@@ -18,6 +18,8 @@ export interface PiAutoLandingDeps {
   registerPr(url: string): Promise<boolean>;
   /** Show one short line to Main. */
   notify(line: string): void;
+  /** The Goal's objective. A failure line names it, so Main can tell landings apart. */
+  objective?: string;
 }
 
 export interface PiAutoLandingResult {
@@ -79,9 +81,19 @@ function noPrReason(output: string): string {
   return shortReason(cause ?? "no PR was reported");
 }
 
-function stepFailure(step: PiAutoLandingStep, error: unknown): string {
+/** The first line of an objective, short enough for one notice line. */
+function goalName(objective: string | undefined): string {
+  const line = (objective ?? "").trim().split("\n")[0]!.trim();
+  if (!line) return "";
+  return ` for "${line.length > 80 ? `${line.slice(0, 79)}…` : line}"`;
+}
+
+function stepFailure(step: PiAutoLandingStep, error: unknown, objective?: string): string {
   const reason = reasonText(error);
-  return `Landing failed at ${step}: ${reason}. Goal and Draft kept; resume the Goal to retry.`;
+  return (
+    `Landing${goalName(objective)} failed at ${step}: ${reason}. ` +
+    `Goal and Draft kept; resume the Goal to retry.`
+  );
 }
 
 /** Land the coordinator's ready work: seal, review, apply, publish, then record each PR. */
@@ -97,7 +109,7 @@ export async function landPiAutoGoal(deps: PiAutoLandingDeps): Promise<PiAutoLan
     const output = await deps.publish(draftId);
     const urls = parsePublishedPrUrls(output);
     if (!urls.length) {
-      deps.notify(stepFailure("publish", noPrReason(output)));
+      deps.notify(stepFailure("publish", noPrReason(output), deps.objective));
       return { landed: false, prs: [], failedStep: "publish" };
     }
     step = "register";
@@ -109,7 +121,7 @@ export async function landPiAutoGoal(deps: PiAutoLandingDeps): Promise<PiAutoLan
     }
     return { landed: true, prs };
   } catch (error) {
-    deps.notify(stepFailure(step, error));
+    deps.notify(stepFailure(step, error, deps.objective));
     return { landed: false, prs: [], failedStep: step };
   }
 }
