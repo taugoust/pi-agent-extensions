@@ -613,29 +613,42 @@ export function createWorkflowService(
               ).completeMergedWorktree(ctx, pr, entry.id, true, current, lifetime.signal)
             : undefined;
         current();
-        const notificationId = savedGoalPrNotificationToolCallId(
-          entry.id,
-          ref,
-          JSON.stringify([eventId, pr.state, pr.ci, pr.headSha ?? null]),
-        );
-        const parentMessage = truncateServiceTextUtf8(
-          [
-            `Pi Auto Goal ${entry.id}: PR ${ref} reported ${event.event}; host check ` +
-              `${pr.state}, CI ${pr.ci ?? "unknown"}. Review the saved Goal; ` +
-              "the worker was not resumed.",
-            worktreeResult,
-          ]
-            .filter(Boolean)
-            .join(" "),
-          900,
-        );
-        const { notifyParent } = await import("../shared/quiet-state.ts");
-        const notification = notifyParent(sessionId, entry.child.childId, notificationId, {
-          message: parentMessage,
-          requires_guidance: true,
-        });
-        if ((notification.details as any)?.accepted !== true)
-          throw new Error("Parent wake was not durably accepted");
+        // A merged landing completes the Goal, and an active coordinator handles other events.
+        // Main is woken only when neither happens.
+        const completed = event.event === "merged" && (await completeLandedGoal(entry.id));
+        let delivery = "";
+        if (!completed && entry.status === "active" && event.event !== "error") {
+          try {
+            await deliverPrEventToGoal(entry, ref, event);
+          } catch (error) {
+            delivery = `Its coordinator could not take the event: ${String(error).slice(0, 300)}`;
+          }
+        }
+        if (!completed && (delivery || entry.status !== "active" || event.event === "error")) {
+          const notificationId = savedGoalPrNotificationToolCallId(
+            entry.id,
+            ref,
+            JSON.stringify([eventId, pr.state, pr.ci, pr.headSha ?? null]),
+          );
+          const parentMessage = truncateServiceTextUtf8(
+            [
+              `Pi Auto Goal ${entry.id}: PR ${ref} reported ${event.event}; host check ` +
+                `${pr.state}, CI ${pr.ci ?? "unknown"}. Review the saved Goal.`,
+              delivery || "Its coordinator was not resumed.",
+              worktreeResult,
+            ]
+              .filter(Boolean)
+              .join(" "),
+            900,
+          );
+          const { notifyParent } = await import("../shared/quiet-state.ts");
+          const notification = notifyParent(sessionId, entry.child.childId, notificationId, {
+            message: parentMessage,
+            requires_guidance: true,
+          });
+          if ((notification.details as any)?.accepted !== true)
+            throw new Error("Parent wake was not durably accepted");
+        }
         pi.events.emit("workflows:saved-goal-pr-event", {
           entryId: entry.id,
           goalId: entry.id,
@@ -645,11 +658,6 @@ export function createWorkflowService(
           check: structuredClone(gate),
           ...(worktreeResult ? { worktree: worktreeResult } : {}),
         });
-        if (ctx.hasUI)
-          ctx.ui.notify(`Saved Goal ${entry.id} PR event: ${event.event} (${ref})`, "info");
-        const completed = event.event === "merged" && (await completeLandedGoal(entry.id));
-        if (!completed && entry.status === "active" && event.event !== "error")
-          await deliverPrEventToGoal(entry, ref, event);
       }
       const retry = savedPrRetryTimers.get(ref);
       if (retry) clearTimeout(retry);
@@ -790,7 +798,7 @@ export function createWorkflowService(
     if (
       !entry ||
       entry.child?.backend !== "pi-auto" ||
-      entry.status !== "active" ||
+      !["active", "paused"].includes(entry.status) ||
       !prs.length ||
       !prs.every((pr) => pr.state === "merged" && pr.ci === "green")
     )
@@ -805,7 +813,7 @@ export function createWorkflowService(
         summary: "The landed PRs merged with green CI and the Draft VM was cleaned up.",
         landing: true,
       } as DelegatedGoalRequest);
-      notifyMain(`Saved Goal ${goalId} completed after its PRs merged with green CI.`);
+      notifyMain(`Goal done: ${prs.map((pr) => pr.url).join(", ")} merged.`);
       return true;
     } catch (error) {
       notice = `Saved Goal ${goalId} is not complete yet. ${String(error).slice(0, 300)}`;
