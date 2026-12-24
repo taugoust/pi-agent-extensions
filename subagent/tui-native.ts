@@ -149,6 +149,7 @@ function leaseDecision(state: LeaseState, event: LeaseEvent) {
 }
 import {
   LaunchFailedBeforeProcess,
+  LAUNCH_AUTHORITY_TIMEOUT_MS,
   LAUNCH_DEADLINE_MS,
   parentEpoch,
   doBegin,
@@ -852,6 +853,8 @@ function noticeSummary(child: Child): string | undefined {
     } catch {
       return undefined;
     }
+  // A failed worker with nothing to report names its cause.
+  if (!text && child.state === "failed") text = String(child.error ?? "").trim();
   if (!text) return undefined;
   if (text.length <= NOTICE_SUMMARY_CHARS) return text;
   return `${text.slice(0, NOTICE_SUMMARY_CHARS - 1)}…`;
@@ -1022,6 +1025,10 @@ export class TuiNativeManager {
     return (this.piAutoBackend ??= new PiAutoGoalBackend(this));
   }
   goalStopTimeoutMs = GOAL_STOP_TIMEOUT_MS;
+  /** How long a pending group may wait for parent authority that allows its launch. */
+  launchAuthorityTimeoutMs = LAUNCH_AUTHORITY_TIMEOUT_MS;
+  /** When each group's launch was first refused. Kept in memory so a restart waits afresh. */
+  private launchRefusedSince = new WeakMap<Group, number>();
   private groups = new Map<string, Group>();
   private groupDiskSnapshots = new WeakMap<Group, string>();
   private cancellingChildren = new Set<string>();
@@ -5853,6 +5860,27 @@ export class TuiNativeManager {
             },
           },
         );
+        if (groupLaunchPolicy.decision === "scheduleGroup" || this.reapReserved || g.cancelled)
+          this.launchRefusedSince.delete(g);
+        else if (g.children.some((c) => c.state === "pending")) {
+          // Parent authority that never allows the launch fails the group instead of leaving it
+          // pending without a notice.
+          const since = this.launchRefusedSince.get(g) ?? Date.now();
+          this.launchRefusedSince.set(g, since);
+          if (Date.now() - since >= this.launchAuthorityTimeoutMs) {
+            this.launchRefusedSince.delete(g);
+            for (const c of g.children) {
+              if (c.state !== "pending") continue;
+              setLaunchRecord(c, { rec: "failed", started: false, noEffect: true });
+              c.state = observationDecision(
+                { kind: "child", status: c.state },
+                { type: "unstartedLaunchPublished" },
+              ).state.status;
+              c.error =
+                "The worker never launched. The parent's authority did not allow its launch mode.";
+            }
+          }
+        }
         if (groupLaunchPolicy.decision === "scheduleGroup") {
           let running = g.children.filter(
             (c) => c.state === "running" || c.state === "launching" || c.state === "waiting",

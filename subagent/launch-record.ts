@@ -22,6 +22,8 @@ export type {
 
 export const LAUNCH_DEADLINE_MS = 30_000;
 export const HEADLESS_LAUNCH_DEADLINE_MS = 45_000;
+/** A pending native group waits this long for parent authority that allows its launch. */
+export const LAUNCH_AUTHORITY_TIMEOUT_MS = 120_000;
 
 export function parentEpoch(): string {
   const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
