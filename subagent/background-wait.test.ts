@@ -1066,6 +1066,8 @@ async function agentSHIdentityCheck() {
       "identity-background",
       {
         background: true,
+        // Draft is the AgentSH adapter's form. A plain launch now runs as a native worker.
+        mode: "draft",
         tasks: [
           {
             task: "duplicate source task",

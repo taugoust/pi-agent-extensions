@@ -3123,6 +3123,8 @@ export default function (pi: ExtensionAPI) {
           try {
             return (
               nativeDisposition() === "native" ||
+              (nativeDisposition() === "full" &&
+                typeof agentSHBridge()?.mintNativeChild === "function") ||
               currentSubagentPermissionAuthority()?.active === true
             );
           } catch {
@@ -3148,6 +3150,7 @@ export default function (pi: ExtensionAPI) {
           );
         },
         hasLocalAuthenticatedFullBridge,
+        mintAgentSHNativeChild,
       );
       manager.activate(
         stableSessionId(ctx),

@@ -166,6 +166,8 @@ import {
   type LaunchRecord,
 } from "./launch-record.ts";
 import { JobStore } from "../background-job/store.ts";
+import type { AgentSHNativeChild, AgentSHNativeChildRequest } from "../sandbox/api.ts";
+import { NativeChildGrants } from "./native-child-grants.ts";
 import { TaskwarriorGoalBackend } from "../workflows/taskwarrior-goal-backend.ts";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
 import {
@@ -998,6 +1000,12 @@ function unfinishedWorktree(c: Child): boolean {
     (state === "partial" || state === "blocked" || state === "checkpointed")
   );
 }
+/** The disposition a plain native group must still have for its committed launch mode. */
+function nativeGroupDisposition(launchMode: string): "guard-only" | "full" | "native" {
+  if (launchMode === "guard-only") return "guard-only";
+  return launchMode === "agentsh-child" ? "full" : "native";
+}
+
 export class TuiNativeManager {
   readonly root: string;
   readonly tmux = new TuiWorkerTmux();
@@ -1072,7 +1080,9 @@ export class TuiNativeManager {
       records: Array<{ id: string; kind: "pane" | "observed" }>,
     ) => Promise<boolean>,
     piAutoControllerReady: () => boolean = () => false,
+    mintAgentSHChild?: (request: AgentSHNativeChildRequest) => Promise<AgentSHNativeChild>,
   ) {
+    this.nativeChildren = new NativeChildGrants(mintAgentSHChild);
     this.routingEnvironment = routingEnvironment;
     this.resolveRoleModel = resolveRoleModel;
     this.confirmAdoptedCleanup = confirmAdoptedCleanup;
@@ -1143,6 +1153,7 @@ export class TuiNativeManager {
   }
   disposition: () => Disposition;
   private ready: () => boolean;
+  private readonly nativeChildren: NativeChildGrants;
   private launchReady(assignment?: ManagedGoalAssignment): boolean {
     return this.disposition() === "full" && assignment?.backend === "pi-auto"
       ? this.piAutoControllerReady()
@@ -1150,9 +1161,9 @@ export class TuiNativeManager {
   }
   private workerLaunchContract(assignment?: ManagedGoalAssignment) {
     const disposition = this.disposition();
-    if (disposition === "full")
+    if (disposition === "full" && assignment)
       return piAutoControllerLaunchContract(disposition, assignment, this.piAutoControllerReady());
-    return tuiWorkerLaunchContract(disposition);
+    return tuiWorkerLaunchContract(disposition, process.env, disposition === "full");
   }
   private restoreGroup(group: Group): void {
     const ownerLiveness = group.reapingOwner
@@ -3300,6 +3311,7 @@ export class TuiNativeManager {
     } = {},
     provenDeadGoalAttempt?: boolean,
   ): Promise<void> {
+    await this.nativeChildren.revoke(c.childId);
     if (
       !lifecycleDecision({
         type: "reapChildAdmission",
@@ -5276,7 +5288,7 @@ export class TuiNativeManager {
         !this.launchReady(assignment) ||
         (g.launchMode === "pi-auto-controller"
           ? this.disposition() !== "full" || assignment.backend !== "pi-auto"
-          : this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native"))
+          : this.disposition() !== nativeGroupDisposition(g.launchMode))
       )
         throw new Error("Goal prompt authority changed. No new prompt was sent");
       const current = this.goalManifest(owner, ref, assignment.entryId);
@@ -5832,6 +5844,10 @@ export class TuiNativeManager {
               this.resolvedTask(c);
               this.save(g);
               launchRequested = true;
+              const agentSHChild =
+                contract.launchMode === "agentsh-child"
+                  ? await this.nativeChildren.mintFor(c.childId, c.spec.cwd)
+                  : undefined;
               const manifest = await this.tmux.launch({
                 directory: c.directory,
                 ownerSessionId: owner,
@@ -5855,6 +5871,7 @@ export class TuiNativeManager {
                 parentDisposition: this.disposition(),
                 launcher: g.launcher,
                 launchMode: g.launchMode,
+                agentSHChildEnvironment: agentSHChild?.env,
                 model: roleModel,
                 routingEnvironment: this.routingEnvironment(roleModel),
                 tools: c.spec.tools,
@@ -10323,8 +10340,7 @@ export class TuiNativeManager {
         this.piAutoControllerReady();
       if (
         !piAutoController &&
-        (this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native") ||
-          !this.ready())
+        (this.disposition() !== nativeGroupDisposition(g.launchMode) || !this.ready())
       )
         throw new Error("Current authority does not permit native child prompts");
       if (c.pendingAcceptanceAmendment)

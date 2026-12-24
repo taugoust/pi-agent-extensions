@@ -26,17 +26,12 @@ export type AdaptiveSubagentBackend =
   | { kind: "unavailable"; message: string };
 
 /**
- * A plain launch (no operation, draft or action, and not background) that runs as a native worker
- * under full AgentSH. Background and control forms keep their current backend. A managed re-entry
- * has already had its backend chosen by the outer call, and it no longer carries `background`.
+ * A plain launch (no operation, draft or action, foreground or background) that runs as a native
+ * worker under full AgentSH. Control forms keep their current backend. A managed re-entry has
+ * already had its backend chosen by the outer call, and it no longer carries `background`.
  */
 export function plainNativeRequest(params: Record<string, unknown>, managed = false): boolean {
-  return (
-    !managed &&
-    !params.operation &&
-    nativeSubagentRequestSupported(params) &&
-    params.background !== true
-  );
+  return !managed && !params.operation && nativeSubagentRequestSupported(params);
 }
 
 /** Select once at tool execution time. Never bypass a selected full AgentSH boundary. */

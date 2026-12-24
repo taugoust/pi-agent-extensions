@@ -1030,6 +1030,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   pi.on("tool_call", (event: any) => {
     if (worker?.manifest.execution === "rpc-headless" && event.toolName === "subagent")
       return { block: true, reason: "Foreground helpers cannot delegate to further subagents" };
+    if (worker?.manifest.launchMode === "agentsh-child" && event.toolName === "background_job")
+      return {
+        block: true,
+        reason:
+          "Parent-owned background jobs are not yet available to AgentSH child workers. " +
+          "Local jobs would bypass AgentSH",
+      };
     if (worker?.manifest.execution === "rpc-headless" && event.toolName === "background_job")
       return {
         block: true,
