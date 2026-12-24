@@ -47,6 +47,7 @@ import {
 } from "./manager.ts";
 import { normalizeByteRead, releaseReadLease } from "./supervised-read.mjs";
 import { executionCwd } from "./record-cwd.ts";
+import { claimWithBrokered } from "./brokered-claim.ts";
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { reapExpiredRetrieved } from "./retention.ts";
 import { JobStore } from "./store.ts";
@@ -886,7 +887,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
       ctx.sessionManager.getSessionFile?.(),
     );
   };
-  const quietState = installQuietState(pi, 1000, claimJobDelivery);
+  const quietState = installQuietState(
+    pi,
+    1000,
+    claimWithBrokered(deliveredWorkerCompletions, claimJobDelivery),
+  );
 
   const readonlyManager = async () => {
     if (managerPromise) return managerPromise;
