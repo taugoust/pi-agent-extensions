@@ -3,6 +3,7 @@ module worktreeGuards {
   import state.* from "./state"
   import queries.* from "./queries"
   import worktrees.* from "./worktrees"
+  import attempts.* from "./attempts"
 
   var s: S
 
@@ -18,6 +19,25 @@ module worktreeGuards {
       .put(borrower, noAttempt.with("phase", Stopped).with("owner", ByAttempt(creator))))
     .with("trees", initialState.trees.set("w1", checkout))
     .with("prs", initialState.prs.set("p1", { state: PrMerged, head: 1, green: true }))
+
+  // #869. Independent stopped co-tenants may reap in either order. The first reap
+  // retains the shared checkout. Its ordinary removal guard opens only after the last reap.
+  action initIdlePeers = s' = initialState
+    .with("attempts", initialState.attempts
+      .put(creator, noAttempt.with("phase", Stopped).with("owner", Root))
+      .put(borrower, noAttempt.with("phase", Stopped).with("owner", Root)))
+    .with("trees", initialState.trees.set("w1", checkout.with("attached", Set(creator, borrower))))
+    .with("prs", initialState.prs.set("p1", { state: PrMerged, head: 1, green: true }))
+
+  action reapCreator = all { canReap(s, creator), s' = doReap(s, creator) }
+  action reapPeer = all { canReap(s, borrower), s' = doReap(s, borrower) }
+
+  run idleCoTenantsReapWithoutRemovingSharedTreeTest =
+    initIdlePeers.expect(canReap(s, creator) and canReap(s, borrower))
+      .then(reapCreator)
+      .expect(phaseOf(s, creator) == Reaped and not(canRemoveStart(s, "w1")))
+      .then(reapPeer)
+      .expect(phaseOf(s, borrower) == Reaped and canRemoveStart(s, "w1"))
 
   run reapedCreatorStillChecksBorrowerTest =
     init.expect(

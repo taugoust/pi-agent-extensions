@@ -219,6 +219,7 @@ import {
   type ReapIdentity,
   type ReapReport,
 } from "../shared/worktree-reap.ts";
+import { worktreeHasActiveUsers } from "../shared/worktree-completion-host.ts";
 import { guidanceRebinding, pendingGuidance, guidanceChildScope } from "./guidance.ts";
 import { recordLegacyAnswer } from "../shared/goal-question-journal.ts";
 import { nativeResultReport } from "./result-report.ts";
@@ -3624,6 +3625,7 @@ export class TuiNativeManager {
       ]),
     );
     const activityByPath = new Map<string, boolean>();
+    const idlePeerPaths = new Set<string>();
     const headSnapshots = new Map<string, string | null>();
     const justReaped = {
       ownerSessionId: g.owner,
@@ -3635,10 +3637,20 @@ export class TuiNativeManager {
       relevantRecords(await ownedWorktrees()).map((record) => record.path),
     )) {
       headSnapshots.set(path, this.worktreeHead(path));
-      const activity = await this.worktreeReapActivity(g.owner, path, justReaped, [g, ...nested]);
+      const idlePeers = new Set<string>();
+      const activity = await this.worktreeReapActivity(
+        g.owner,
+        path,
+        justReaped,
+        [g, ...nested],
+        idlePeers,
+      );
+      if (idlePeers.size) idlePeerPaths.add(path);
       activityByPath.set(
         path,
-        activity || (await foreground.worktreeReapActivity(g.owner, path, justReaped)),
+        activity ||
+          (await foreground.worktreeReapActivity(g.owner, path, justReaped)) ||
+          (idlePeers.size > 0 && (await worktreeHasActiveUsers(path))),
       );
     }
     if (!sameSnapshot(recordSnapshot(await ownedWorktrees()), initialInventory))
@@ -3683,6 +3695,7 @@ export class TuiNativeManager {
           cwd: process.cwd(),
           isIdle: () => !active(c) || this.idleFinishedWaiter(c, options.allowFinishedWaiters),
           hasPendingMessages: () => false,
+          managedWorktreeIdlePeers: async (path) => idlePeerPaths.has(path),
           managedWorktreeActivity: async (path) => {
             const currentRecords = relevantRecords(await ownedWorktrees());
             if (!sameSnapshot(recordSnapshot(currentRecords), initialInventory))
@@ -8800,7 +8813,10 @@ export class TuiNativeManager {
     path: string,
     justReaped?: { ownerSessionId: string; taskId: string; childId: string; attempt: number },
     extraGroups: readonly Group[] = [],
+    idlePeers?: Set<string>,
   ): Promise<boolean> {
+    if (idlePeers && !justReaped)
+      throw new Error("Idle peer retention requires an authenticated worker reap");
     if ((!justReaped && this.owner !== owner) || (!this.reapReserved && !justReaped))
       throw new Error("Worktree cleanup requires the owning subagent reservation");
     if (justReaped) this.refreshGroupIndex();
@@ -8851,7 +8867,12 @@ export class TuiNativeManager {
       )
     )
       throw new Error("Recently reaped managed worker identity is unavailable");
-    return this.inspectWorktreeActivity(targetPath, justReaped ? [justReaped] : [], extraGroups);
+    return this.inspectWorktreeActivity(
+      targetPath,
+      justReaped ? [justReaped] : [],
+      extraGroups,
+      idlePeers,
+    );
   }
   /**
    * Read-only activity gate for provisioning; exemptions are authenticated
@@ -8867,6 +8888,7 @@ export class TuiNativeManager {
     targetPath: string,
     supervisors: AttemptIdentity[],
     extraGroups: readonly Group[] = [],
+    idlePeers?: Set<string>,
   ): Promise<boolean> {
     const groups = new Map(
       [...this.groups.values(), ...extraGroups].map((group) => [group.id, group]),
@@ -8972,6 +8994,15 @@ export class TuiNativeManager {
             `Managed worker activity is unavailable for ` +
               `${group.owner}/${group.id}/${child.childId}: ${child.observationError}`,
           );
+        if (
+          idlePeers &&
+          !active(child) &&
+          child.reaped !== true &&
+          (await this.processGone(child))
+        ) {
+          idlePeers.add(child.childId);
+          continue;
+        }
         if (child.reaped !== true || active(child)) return true;
       }
     return false;

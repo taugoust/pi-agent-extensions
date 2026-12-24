@@ -46,6 +46,7 @@ export type Event =
     }
   | { type: "removed"; record: OwnedWorktree }
   | { type: "retained-root"; record: OwnedWorktree; reason: string; exists: boolean }
+  | { type: "idle-peer-root"; record: OwnedWorktree; inspection: CompletionInspection }
   | { type: "default-safety"; record: OwnedWorktree }
   | {
       type: "missing-target-inspection";
@@ -390,6 +391,25 @@ export function step(state: State, event: Event): Result {
     remainingWorktrees: [...state.report.remainingWorktrees],
   };
   const next = { ...state, report };
+  if (event.type === "idle-peer-root") {
+    // Retention permits the worker reap, not unsafe checkout cleanup. Keep every removal
+    // guard, including independent process activity, dirty files and borrower attachments.
+    const guard = step(state, {
+      type: "removal-guard",
+      record: event.record,
+      inspection: event.inspection,
+      root: true,
+      branchOid: event.inspection.branchOid ?? "",
+      branchIdentity: event.inspection.branchIdentity,
+    });
+    if (!guard.ok) return guard;
+    return step(state, {
+      type: "retained-root",
+      record: event.record,
+      reason: "Finished workers still share this worktree. Retry guarded cleanup after their reap.",
+      exists: event.inspection.worktreeExists,
+    });
+  }
   if (event.type === "retained-root") {
     if (
       !state.request.root ||

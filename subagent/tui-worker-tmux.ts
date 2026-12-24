@@ -627,9 +627,18 @@ export class TuiWorkerTmux {
     return await this.locate(socket, env.TMUX_PANE!, randomBytes(32).toString("hex"));
   }
   private async epoch(socket: string): Promise<string> {
-    const pid = Number(await this.run(socket, ["display-message", "-p", "#{pid}"]));
-    if (!Number.isSafeInteger(pid) || pid < 1) throw new Error("Invalid tmux server PID");
-    return await processIdentity(pid);
+    for (let attempt = 0; ; attempt++) {
+      const reply = await this.run(socket, ["display-message", "-p", "#{pid}"]);
+      const pid = Number(reply);
+      // Retry missing/malformed replies, never a valid but different server identity.
+      if (/^[1-9][0-9]*$/.test(reply) && Number.isSafeInteger(pid))
+        return await processIdentity(pid);
+      if (attempt >= PANE_REPLY_RETRIES)
+        throw new Error(
+          "Tmux server did not answer with its process identity. Retry the operation.",
+        );
+      await pause(PANE_REPLY_RETRY_MS);
+    }
   }
   private async locate(
     socketPath: string,

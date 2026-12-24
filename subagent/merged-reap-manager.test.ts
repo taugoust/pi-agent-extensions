@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, realpath, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { TuiNativeManager } from "./tui-native.ts";
-import { saveOwnedWorktree } from "../shared/subagent-worktrees.ts";
+import { ownedWorktree, saveOwnedWorktree } from "../shared/subagent-worktrees.ts";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 
 const owner = "merged-reap-manager-owner";
@@ -209,6 +209,96 @@ test("explicit default manager reap refuses a dirty owned root without force", a
       Error,
     );
     await assertDirtyRootRetained(f);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("finished co-tenants retain their tree until guarded cleanup", async () => {
+  const f = await dirtyRootFixture();
+  const peer = {
+    ...f.child,
+    taskId: `subagent-task-${"f".repeat(24)}`,
+    childId: `subagent-child-${"f".repeat(24)}`,
+    directory: join(f.root, "workers", "f".repeat(24)),
+    spec: { task: "co-tenant", cwd: f.checkout },
+    activityCwd: f.checkout,
+    started: true,
+  };
+  f.child.activityCwd = f.checkout;
+  f.child.started = true;
+  f.child.spec = { task: "root", cwd: f.checkout, cleanupWorktreesOnReap: true };
+  f.group.children.push(peer);
+  f.manager.save(f.group);
+  delete f.manager.worktreeReapActivity;
+  // These two independent attempts have no descendant owner sessions.
+  f.manager.descendantGroups = () => [];
+  f.manager.manifest = (c: any) => ({
+    ownerSessionId: owner,
+    groupId: f.group.id,
+    taskId: c.taskId,
+    childId: c.childId,
+    attempt: c.attempt,
+    activityCwd: f.checkout,
+    workerEpoch: c.childId,
+  });
+  let peerAlive = false;
+  f.manager.tmux.inspect = async (m: any) => ({ dead: !(peerAlive && m.childId === peer.childId) });
+  f.manager.tmux.reap = async (_m: any, _timeout: any, options: any) => {
+    await options.beforeRemove?.();
+  };
+  const reapRoot = () => f.manager.reapChild(f.group, f.child);
+  try {
+    await assert.rejects(reapRoot(), Error);
+    assert.equal(f.child.reaped, false, "dirty files still refuse reap");
+    await rm(join(f.checkout, changedName));
+    peer.state = "running";
+    await assert.rejects(reapRoot(), Error);
+    assert.equal(f.child.reaped, false);
+    peer.state = "completed";
+    peerAlive = true;
+    await assert.rejects(reapRoot(), Error);
+    assert.equal(f.child.reaped, false, "a finished peer with a live runtime still blocks");
+    peerAlive = false;
+    const user = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      cwd: f.checkout,
+      stdio: "ignore",
+    });
+    await new Promise<void>((resolve, reject) => {
+      user.once("spawn", resolve);
+      user.once("error", reject);
+    });
+    try {
+      await assert.rejects(reapRoot(), Error);
+      assert.equal(f.child.reaped, false, "an independent live process still blocks");
+    } finally {
+      const closed = new Promise((resolve) => user.once("close", resolve));
+      user.kill();
+      await closed;
+    }
+    const record = (await ownedWorktree(owner, taskId))!;
+    await saveOwnedWorktree({
+      ...record,
+      borrowers: [
+        { ownerSessionId: owner, taskId: peer.taskId, childId: peer.childId, released: false },
+      ],
+    });
+    await assert.rejects(reapRoot(), Error);
+    assert.equal(f.child.reaped, false, "an unreleased borrower still blocks");
+    await saveOwnedWorktree(record);
+    await reapRoot();
+    assert.equal(f.child.reaped, true);
+    assert.equal(peer.reaped, false);
+    assert.ok((await stat(f.checkout)).isDirectory());
+    assert.equal(f.child.worktreeCleanup.removed.length, 0);
+    assert.equal(f.child.worktreeCleanup.retainedWorktrees[0].path, f.checkout);
+    await f.manager.reapChild(f.group, peer);
+    assert.equal(peer.reaped, true);
+    // The last co-tenant leaves the retained root to its exact owner. Its ordinary guarded
+    // retry now removes the tree without a force audit or any special deletion bypass.
+    await reapRoot();
+    await assert.rejects(stat(f.checkout), { code: "ENOENT" });
+    assert.deepEqual(f.child.worktreeCleanup.removed, [f.checkout]);
   } finally {
     await f.cleanup();
   }
