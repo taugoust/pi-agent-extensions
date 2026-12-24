@@ -370,4 +370,32 @@ for (const testCase of semanticCases) {
   assert.equal(new Set(hints.flat()).size, 3);
 }
 
+// EPERM on a loopback connect points to a host_service rule. A refused connection doesn't.
+{
+  const hint = (output: string, command = "") => agentSHFailureHints(output, command).length;
+  assert.equal(hint("nc: connect to 127.0.0.1 port 8080 (tcp) failed: Operation not permitted"), 1);
+  assert.equal(
+    hint("nc: connect to localhost (::1) port 8080 (tcp) failed: Operation not permitted"),
+    1,
+  );
+  assert.equal(
+    hint("* connect to 127.0.0.1 port 8080 from 0.0.0.0 port 0 failed: Operation not permitted"),
+    1,
+  );
+  assert.equal(hint("connect EPERM 127.0.0.1:3000"), 1);
+  assert.equal(
+    hint(
+      "urllib.error.URLError: <urlopen error [Errno 1] Operation not permitted>",
+      "python3 -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8080/\")'",
+    ),
+    1,
+  );
+  assert.equal(hint("nc: connect to 127.0.0.1 port 1 (tcp) failed: Connection refused"), 0);
+  assert.equal(hint("nc: connect to 10.0.0.1 port 80 (tcp) failed: Operation not permitted"), 0);
+  assert.equal(
+    hint("PermissionError: [Errno 1] Operation not permitted: '/etc/x'", "python3 x.py"),
+    0,
+  );
+}
+
 console.log("sandbox exec result checks passed");

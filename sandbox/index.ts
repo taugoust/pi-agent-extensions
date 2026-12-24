@@ -5770,7 +5770,7 @@ export default function sandbox(pi: ExtensionAPI) {
             state.deniedByToolCall?.delete(toolCallId);
             const semantic = [
               failure ? execFailureText(failure, exitCode) : `Command exited with code ${exitCode}`,
-              ...agentSHFailureHints(finalText),
+              ...agentSHFailureHints(finalText, params.command),
               ...(denied.length
                 ? [
                     `AgentSH denied: ${denied.join("; ")}. ` +

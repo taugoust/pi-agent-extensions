@@ -301,9 +301,38 @@ const AGENTSH_FAILURE_HINTS: ReadonlyArray<[RegExp, string]> = [
   ],
 ];
 
-/** One line for each failure in a command's output that AgentSH caused on purpose. */
-export function agentSHFailureHints(output: string): string[] {
-  return AGENTSH_FAILURE_HINTS.filter(([pattern]) => pattern.test(output)).map(([, hint]) => hint);
+const LOOPBACK = String.raw`(?:localhost|127(?:\.\d{1,3}){3}|(?<![\w:])::1(?![\w:]))`;
+// EPERM on a connect to a loopback address, as nc, curl -v, Go and Node print it. Connection
+// refused is a closed port, not AgentSH.
+const LOOPBACK_EPERM = new RegExp(
+  String.raw`(?:connect to|connect fail for|dial tcp) \[?${LOOPBACK}.*operation not permitted|` +
+    String.raw`connect EPERM \[?${LOOPBACK}`,
+  "i",
+);
+const LOOPBACK_ADDRESS = new RegExp(LOOPBACK, "i");
+const LOOPBACK_HINT =
+  "Direct localhost connections are blocked under pi-supervised. " +
+  "Ask the user for a host_service rule.";
+
+/** Python's EPERM names no address, so the command or output must name a loopback one. */
+function loopbackDenied(output: string, command: string) {
+  if (LOOPBACK_EPERM.test(output)) return true;
+  return (
+    /\[Errno 1\] Operation not permitted/.test(output) &&
+    LOOPBACK_ADDRESS.test(`${command}\n${output}`)
+  );
+}
+
+/**
+ * One line for each failure in a command's output that AgentSH caused on purpose. The error texts
+ * are matched in the output only, so a command that searches for them gets no hint.
+ */
+export function agentSHFailureHints(output: string, command = ""): string[] {
+  const hints = AGENTSH_FAILURE_HINTS.filter(([pattern]) => pattern.test(output));
+  return [
+    ...hints.map(([, hint]) => hint),
+    ...(loopbackDenied(output, command) ? [LOOPBACK_HINT] : []),
+  ];
 }
 
 /** True when AgentSH refused a command because its network helper is gone. */
