@@ -1367,7 +1367,7 @@ function rememberDenial(
   approval: ApprovalRequest,
   resolution: ApprovalResolution,
 ) {
-  const id = (approval.actor as { tool_call_id?: unknown } | undefined)?.tool_call_id;
+  const id = (approvalActor(approval) as { tool_call_id?: unknown } | undefined)?.tool_call_id;
   if (resolution.decision !== "deny" || typeof id !== "string" || !id) return;
   state.deniedByToolCall ??= new Map();
   state.deniedByToolCall.set(id, [
