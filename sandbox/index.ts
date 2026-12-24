@@ -91,6 +91,7 @@ import {
   approvalResolutionBody,
   approvalResolutionNeedsNotice,
   approvalTitle,
+  autoApprovalNotice,
   resolveChoice,
   type ApprovalChoice,
   type ApprovalRequest,
@@ -3913,10 +3914,12 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
       aborted: controller.signal.aborted,
     });
     switch (audited.route) {
-      case "approved":
-        // One short line; the reason stays in the audit record.
-        notify(ctx, `Auto-approved: ${approvalSummary(approval)}`, "info");
+      case "approved": {
+        // One short line for effects; the reason stays in the audit record.
+        const notice = autoApprovalNotice(approval);
+        if (notice) notify(ctx, notice, "info");
         break;
+      }
       case "denied":
         notify(
           ctx,

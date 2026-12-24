@@ -8,6 +8,7 @@ import {
   approvalResolutionNeedsNotice,
   approvalSummary,
   approvalTitle,
+  autoApprovalNotice,
   resolveChoice,
   type ApprovalChoice,
   type ApprovalRequest,
@@ -23,6 +24,7 @@ assert.deepEqual(Object.keys(approvalModel).sort(), [
   "approvalResolutionNeedsNotice",
   "approvalSummary",
   "approvalTitle",
+  "autoApprovalNotice",
   "displayText",
   "isLocalApproval",
   "localApprovalSubject",
@@ -748,6 +750,22 @@ for (const testCase of bodyCases) {
   } as ApprovalRequest);
   assert.ok(summary.startsWith("Push Draft goal-repo"), summary);
   assert.ok(!summary.includes("Allow this operation"), summary);
+}
+
+// An auto-approved read stays quiet; an auto-approved effect gets one line.
+{
+  const read = { id: "r", kind: "file", target: "/home/u/.nix-profile/bin/python._pth" };
+  assert.equal(autoApprovalNotice({ ...read, fields: { operation: "open" } }), undefined);
+  assert.equal(autoApprovalNotice({ ...read, fields: { operation: "stat" } }), undefined);
+  const write = autoApprovalNotice({ ...read, fields: { operation: "write" } });
+  assert.ok(write?.includes("python._pth"), write);
+  const command = {
+    id: "c",
+    kind: "command",
+    target: "/bin/git",
+    fields: { command: "/bin/git", args: ["git", "push"] },
+  };
+  assert.ok(autoApprovalNotice(command as ApprovalRequest)?.includes("git push"));
 }
 
 console.log("sandbox approval model checks passed");

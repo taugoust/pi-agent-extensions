@@ -179,6 +179,14 @@ export function approvalSummary(a: ApprovalRequest) {
   return line.length > 160 ? `${line.slice(0, 159)}…` : line;
 }
 
+// Auto-approved reads and metadata checks are routine; only effects get a line.
+export function autoApprovalNotice(a: ApprovalRequest): string | undefined {
+  const quiet = ["open", "read", "stat", "access", "list", "readlink"];
+  const kind = (a.kind || "").trim().toLowerCase();
+  if (kind === "file" && quiet.includes(approvalOperation(a).toLowerCase())) return undefined;
+  return `Auto-approved: ${approvalSummary(a)}`;
+}
+
 export function approvalActor(a: ApprovalRequest): ApprovalRequest["actor"] {
   if (a.actor && typeof a.actor === "object") return a.actor;
   const nested = a.fields?.actor;
