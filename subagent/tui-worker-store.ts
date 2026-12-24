@@ -643,7 +643,7 @@ export class TuiWorkerStore {
             typeof item.workerEpoch !== "string" ||
             item.workerEpoch !== this.readManifest().workerEpoch ||
             !item.request ||
-            !["permission", "questionnaire"].includes(item.request.kind),
+            !["permission", "questionnaire", "background_job"].includes(item.request.kind),
         ))
     )
       throw new Error("Invalid worker interactions");
