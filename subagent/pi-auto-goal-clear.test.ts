@@ -10,6 +10,7 @@ import {
   CLEAR_PROOF_MISMATCH,
   piAutoResourceRecordInspectArgs,
   readPiAutoClearSnapshot,
+  runPiAutoClearProof,
   unverifiedPiAutoResourceRows,
   verifyPiAutoClearProof,
   type PiAutoClearExpected,
@@ -430,5 +431,25 @@ test("clear snapshot is read-only and rejects unsafe aliases or mode", async () 
     assert.throws(() => readPiAutoClearSnapshot(file));
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a failed clear proof reports the helper's reason, not its command line", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "clear-proof-"));
+  try {
+    const helper = process.execPath; // A store binary that rejects the proof flag on stderr.
+    if (!helper.startsWith("/nix/store/")) return;
+    const manifest = join(dir, "manifest.json");
+    const nonce = "a".repeat(32);
+    await assert.rejects(
+      runPiAutoClearProof(helper, manifest, dir, nonce),
+      (error: Error) =>
+        error.message.includes("--goal-clear-proof") &&
+        !error.message.includes(manifest) &&
+        !error.message.includes(nonce) &&
+        !error.message.includes("\n"),
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
