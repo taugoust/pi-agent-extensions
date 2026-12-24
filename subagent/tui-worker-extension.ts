@@ -37,7 +37,12 @@ import {
   validateTaskOutcome,
 } from "./outcome.ts";
 import { ModelInactivityWatch } from "./model-inactivity.ts";
-import { localJobController, type LocalJobController } from "../shared/background-job.ts";
+import {
+  JobParameters,
+  localJobController,
+  type LocalJobController,
+} from "../shared/background-job.ts";
+import { requestParentJob } from "./job-interaction.ts";
 import { agentSHChildLaunchComplete } from "../shared/agentsh-mode.ts";
 import { readExtensionDefaults } from "../shared/extension-defaults.ts";
 import { configureGoalBackend, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
@@ -1030,13 +1035,6 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   pi.on("tool_call", (event: any) => {
     if (worker?.manifest.execution === "rpc-headless" && event.toolName === "subagent")
       return { block: true, reason: "Foreground helpers cannot delegate to further subagents" };
-    if (worker?.manifest.launchMode === "agentsh-child" && event.toolName === "background_job")
-      return {
-        block: true,
-        reason:
-          "Parent-owned background jobs are not yet available to AgentSH child workers. " +
-          "Local jobs would bypass AgentSH",
-      };
     if (worker?.manifest.execution === "rpc-headless" && event.toolName === "background_job")
       return {
         block: true,
@@ -1267,6 +1265,27 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     // After this settlement finishes, so the report is saved before the conversation shrinks.
     setTimeout(() => void current.compactWhenIdle(), 0);
   }
+  // Full-AgentSH tmux workers run background jobs on Main's lane, through the parent broker.
+  if (process.env.PI_TUI_WORKER_LAUNCH_MODE === "agentsh-child")
+    pi.registerTool({
+      name: "background_job",
+      label: "Parent-owned background job",
+      description:
+        "Start and observe durable jobs through the parent harness. Jobs remain visible to the " +
+        "parent and survive this child's exit. You may inspect/control only jobs belonging to " +
+        "this task. Use this instead of handwritten tmux runners.",
+      parameters: JobParameters,
+      async execute(toolCallId, params, signal) {
+        if (!worker || worker.manifest.execution === "rpc-headless")
+          throw new Error("Parent job broker is unavailable for this worker");
+        return await requestParentJob(
+          (input, interactionSignal) => worker!.requestInteraction(input, interactionSignal),
+          toolCallId,
+          params as Record<string, unknown>,
+          signal,
+        );
+      },
+    } as any);
   // Ordinary local tools: no parent RPC connection is required to retain these.
   pi.registerTool({
     name: "notify_parent",

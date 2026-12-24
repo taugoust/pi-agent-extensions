@@ -454,7 +454,7 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
       const answer = data.answer as any;
       if (
         !answer ||
-        !["permission", "questionnaire"].includes(answer.kind) ||
+        !["permission", "questionnaire", "background_job"].includes(answer.kind) ||
         typeof answer.cancelled !== "boolean" ||
         Buffer.byteLength(JSON.stringify(answer)) > 24 * 1024
       )

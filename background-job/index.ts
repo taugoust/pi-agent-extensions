@@ -2181,7 +2181,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
       return new Text(text, 0, 0);
     },
   };
-  pi.registerTool(jobTool);
+  // Full-AgentSH tmux workers reach Main's broker through their own background_job tool, and
+  // their local controller stays only for cleanup. Other workers keep this tool unchanged.
+  if (process.env.PI_TUI_WORKER_LAUNCH_MODE !== "agentsh-child") pi.registerTool(jobTool);
   let watchUiOpen = false;
   pi.registerCommand("watches", {
     description: "Review and acknowledge build alerts, or stop watching without stopping builds",

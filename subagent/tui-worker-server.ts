@@ -1878,7 +1878,11 @@ export class TuiWorkerServer {
       id,
       now: new Date().toISOString(),
       input,
-      available: !this.sealed && this.manifest.execution === "rpc-headless",
+      // Full-AgentSH tmux workers may ask only for background jobs, which Main runs.
+      available:
+        !this.sealed &&
+        (this.manifest.execution === "rpc-headless" ||
+          (input.kind === "background_job" && this.manifest.launchMode === "agentsh-child")),
     });
     if (!decision.ok) throw new Error(decision.error);
     const promise = new Promise<import("../shared/foreground-tasks.ts").TaskInteractionAnswer>(
