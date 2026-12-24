@@ -76,6 +76,11 @@ import {
   type PrEvent,
 } from "./goal/prs.ts";
 import { currentTokenTotal } from "./goal/accounting.js";
+import {
+  createLandingGate,
+  landPiAutoGoal,
+  type PiAutoLandingDeps,
+} from "./goal/pi-auto-landing.ts";
 import type { GoalCommandController } from "./goal/commands.js";
 
 function truncateServiceTextUtf8(text: string, maxBytes: number): string {
@@ -270,6 +275,20 @@ function bridgeGoals(snapshot: DelegatedGoals): DelegatedGoals {
     ),
   };
 }
+
+/** A Pi Auto coordinator reported ready work. The owner lands it in the background. */
+type PublicationReady = {
+  ownerSessionId: string;
+  entryId: string;
+  childId: string;
+  summary: string;
+};
+const publicationHooks = new Map<string, (update: PublicationReady) => void>();
+(globalThis as any).__paeGoalLandingV1 ??= {
+  publicationReady(update: PublicationReady) {
+    publicationHooks.get(update?.ownerSessionId)?.(update);
+  },
+};
 
 export function createWorkflowService(
   pi: ExtensionAPI,
@@ -714,6 +733,96 @@ export function createWorkflowService(
     void startReadyGoals();
   }, 5000);
   readyTimer.unref();
+  const landings = createLandingGate();
+  publicationHooks.set(sessionId, publicationReady);
+  function publicationReady(update: PublicationReady) {
+    if (closed || update.ownerSessionId !== sessionId) return;
+    const entry = findDelegatedEntry(update.entryId);
+    if (
+      !entry ||
+      entry.status !== "active" ||
+      entry.child?.backend !== "pi-auto" ||
+      entry.child.childId !== update.childId
+    )
+      return;
+    // Background landing. Main's tool calls and chat never wait for its approvals.
+    landings.start(entry.id, () => landPiAutoGoalEntry(entry.id));
+  }
+  async function freshSavedEntry(goalId: string) {
+    await delegated.refresh();
+    current();
+    const entry = findDelegatedEntry(goalId);
+    if (!entry) throw new Error("the saved Goal was not found");
+    return entry;
+  }
+  /** The same AgentSH Draft action that the subagent tool runs for mode=draft. */
+  async function runDraftAction(draftId: string, action: "review" | "apply" | "publish") {
+    const adapter = (globalThis as any).__AGENTSH_PI__?.subagentAdapter;
+    if (!adapter?.execute) throw new Error("AgentSH Draft actions are unavailable");
+    const result = await adapter.execute(
+      `pi-auto-landing-${randomUUID()}`,
+      { mode: "draft", draft_id: draftId, action },
+      lifetime.signal,
+      undefined,
+      ctx,
+    );
+    const text = (Array.isArray(result?.content) ? result.content : [])
+      .filter((part: any) => part?.type === "text" && typeof part.text === "string")
+      .map((part: any) => part.text)
+      .join("\n");
+    if (adapter.detailsFailed(result?.details)) throw new Error(text || `Draft ${action} failed`);
+    return text;
+  }
+  function notifyMain(line: string) {
+    try {
+      pi.sendMessage(
+        { customType: "goal-landing", content: line, display: true },
+        { deliverAs: "followUp", triggerTurn: false },
+      );
+    } catch (error) {
+      notice = `Goal landing message failed: ${String(error).slice(0, 300)}`;
+    }
+  }
+  async function landPiAutoGoalEntry(goalId: string): Promise<void> {
+    const landing: PiAutoLandingDeps = {
+      // Interim seal: the user Pause control. Replaced by the internal seal-for-landing step.
+      seal: async () => {
+        const entry = await freshSavedEntry(goalId);
+        await mutateGoal({
+          action: "goals.pause",
+          requestId: randomUUID(),
+          expectedGoalId: entry.id,
+          expectedEntryRevision: entry.revision,
+        } as DelegatedGoalRequest);
+        const sealed = await freshSavedEntry(goalId);
+        const view = await childExecutor().piAutoGoalView?.(sealed);
+        if (!view?.draftId) throw new Error("the Draft ID is unavailable");
+        return view.draftId;
+      },
+      review: async (draftId) => {
+        await runDraftAction(draftId, "review");
+      },
+      apply: async (draftId) => {
+        await runDraftAction(draftId, "apply");
+      },
+      publish: (draftId) => runDraftAction(draftId, "publish"),
+      registerPr: async (url) => {
+        const entry = await freshSavedEntry(goalId);
+        const ref = parsePrRef(url).ref;
+        const known = (entry.hostPrs ?? []).some((pr) => pr.ref === ref);
+        await mutateGoal({
+          action: "goals.pr",
+          requestId: randomUUID(),
+          expectedGoalId: entry.id,
+          expectedEntryRevision: entry.revision,
+          pr: url,
+        } as DelegatedGoalRequest);
+        return !known;
+      },
+      notify: notifyMain,
+    };
+    await landPiAutoGoal(landing);
+  }
   let worktreeCache:
     | {
         rows: any[];
@@ -2541,6 +2650,7 @@ export function createWorkflowService(
     dispose() {
       if (closed) return;
       closed = true;
+      if (publicationHooks.get(sessionId) === publicationReady) publicationHooks.delete(sessionId);
       savedPrWatchers.stopAll();
       savedPrOwners.clear();
       for (const timer of savedPrRetryTimers.values()) clearTimeout(timer);
