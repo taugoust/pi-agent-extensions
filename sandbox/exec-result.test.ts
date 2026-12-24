@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import * as execResultModule from "./exec-result.js";
 import {
   execFailureText,
+  execPolicyDenial,
   normalizeExecResult,
   recognizedSemanticExecFailure,
   type ExecError,
@@ -267,6 +268,27 @@ for (const testCase of semanticCases) {
   );
   assert.ok(text.includes("pi-nethelper up"));
   assert.ok(!text.includes("stat helper"));
+}
+
+// A unix socket connect denied by the default rule names the rule and the redacted socket path.
+{
+  const line = execPolicyDenial({
+    exitCode: 2,
+    stdout: "",
+    stderr: "Error connecting to agent: Permission denied",
+    exec_response: {
+      guidance: {
+        status: "blocked",
+        blocked: true,
+        policy_rule: "default-deny-unix",
+        blocked_operation: "connect",
+        blocked_target: "/run/user/1000/token=top-secret/ssh",
+      },
+    },
+  } as any);
+  assert.ok(line?.includes("default-deny-unix"));
+  assert.ok(line?.includes("/run/user/1000/"));
+  assert.ok(!line?.includes("top-secret"));
 }
 
 console.log("sandbox exec result checks passed");
