@@ -1,4 +1,5 @@
 import { posix as posixPath } from "node:path";
+import { redactCommandLine } from "../shared/redact-command.ts";
 
 type JsonObject = Record<string, unknown>;
 
@@ -509,7 +510,8 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
       : requester,
   );
   if (actor) details.push(`Requested by ${actor}`);
-  return { title, details };
+  // Prompts, notices and Paseo never show a secret the request carries, such as a token.
+  return { title, details: details.map(redactCommandLine) };
 }
 
 function scopeFromObject(value: unknown): ApprovalResolution | undefined {

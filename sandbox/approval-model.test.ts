@@ -806,6 +806,23 @@ for (const testCase of bodyCases) {
   assert.ok(autoApprovalNotice(command as ApprovalRequest)?.includes("git push"));
 }
 
+// A secret in a command never reaches the prompt or a notice.
+{
+  const secret = "eC1hY2Nlc3MtdG9rZW46Z2hvX0FCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFla";
+  const push = {
+    id: "p",
+    kind: "command",
+    target: "/bin/git",
+    fields: {
+      command: "/bin/git",
+      args: ["git", "-c", `http.extraheader=AUTHORIZATION: basic ${secret}`, "push"],
+    },
+  } as ApprovalRequest;
+  const shown = [autoApprovalNotice(push), ...approvalPresentation(push).details].join("\n");
+  assert.ok(shown.includes("push"), shown);
+  assert.ok(!shown.includes(secret), shown);
+}
+
 // A closed approval names the request, not its id, and tells a timeout apart.
 {
   const id = "0b6f1c2e-5d4a-4f7b-9c3e-1a2b3c4d5e6f";
