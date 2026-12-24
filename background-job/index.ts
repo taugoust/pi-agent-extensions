@@ -65,6 +65,7 @@ import { processStartToken } from "./tmux.ts";
 import { SystemdBackend } from "./systemd.ts";
 import type { JobMetadata, JobRecord } from "./types.ts";
 import {
+  jobCompletionUpdate,
   JOB_BROKER_KEY,
   LOCAL_JOB_CONTROLLER_KEY,
   JobParameters,
@@ -813,6 +814,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
   let deliveryState = initialDeliveryState();
   let runningReminderArmed = false;
   let broker: ParentJobBroker | undefined;
+  /** Children whose jobs are announced to the worker lane rather than to Main. */
+  const workerLaneChildren = new Set<string>();
+  /** Completions already delivered to a tmux worker, so a retried push is harmless. */
+  const deliveredWorkerCompletions = new Set<string>();
   let localController: LocalJobController | undefined;
   const readonlyJobsByContext = new WeakMap<object, HarnessReadOnlyJobs>();
   const reapReservation = new ReapReservation();
@@ -916,6 +921,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
     record: JobRecord,
   ): Promise<void> => {
     const id = record.metadata.id;
+    // A tmux worker's brokered job is announced to that worker, not to Main's quiet state.
+    if (record.metadata.childId && workerLaneChildren.has(record.metadata.childId)) return;
     const candidate = {
       type: "completion-candidate" as const,
       sessionId: sessionId(ctx),
@@ -1310,6 +1317,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
           throw new Error("Parent job authority is unavailable for this session");
         if (!/^subagent-(?:child|task)-[0-9a-f]{24}$/.test(identity.childId))
           throw new Error("Invalid delegated job owner");
+        if (identity.delivery === "worker") workerLaneChildren.add(identity.childId);
         const delegatedCallId = `child-job-${createHash("sha256")
           .update(identity.childId + "\0" + callId)
           .digest("hex")}`;
@@ -1327,6 +1335,51 @@ export default function backgroundJob(pi: ExtensionAPI) {
           undefined,
           { cwd: identity.cwd, hasUI: false, sessionManager: { getSessionId: () => owner } } as any,
         );
+      },
+      // A tmux worker's brokered jobs stay on Main's lane. Main lists, announces and cancels them.
+      async undeliveredCompletions(identity) {
+        if (sessionContext?.sessionManager.getSessionId() !== owner || identity.sessionId !== owner)
+          throw new Error("Parent job authority is unavailable for this session");
+        const service = await manager();
+        const records = await service.sessionInventory(owner);
+        const done: Array<{ jobId: string; state: string; message: string }> = [];
+        for (const record of records) {
+          if (record.metadata.childId !== identity.childId || !record.result) continue;
+          if (await service.store.isNotified(record.metadata.id)) continue;
+          let output = "";
+          try {
+            output = sanitizeOutput(
+              readFileSync(service.store.path(record.metadata.id, "output.log"), "utf8"),
+            );
+          } catch {
+            /* No log is reported as no output. */
+          }
+          done.push({
+            jobId: record.metadata.id,
+            state: record.status,
+            message: completionMessage(record.result, output),
+          });
+        }
+        return done;
+      },
+      async markCompletionDelivered(identity, jobId) {
+        if (sessionContext?.sessionManager.getSessionId() !== owner || identity.sessionId !== owner)
+          throw new Error("Parent job authority is unavailable for this session");
+        const service = await manager();
+        assertOwned(await service.get(jobId), owner, identity.childId);
+        await service.store.markNotified(jobId);
+      },
+      async cancelChildJobs(identity) {
+        if (sessionContext?.sessionManager.getSessionId() !== owner || identity.sessionId !== owner)
+          throw new Error("Parent job authority is unavailable for this session");
+        const service = await manager();
+        let cancelled = 0;
+        for (const record of await service.sessionInventory(owner)) {
+          if (record.metadata.childId !== identity.childId || record.result) continue;
+          await service.cancel(record.metadata.id);
+          cancelled += 1;
+        }
+        return cancelled;
       },
     };
     (globalThis as any)[JOB_BROKER_KEY] = broker;
@@ -1507,6 +1560,15 @@ export default function backgroundJob(pi: ExtensionAPI) {
           status: record.status,
           stall: record.stall,
         }));
+      },
+      async deliverCompletion(update: { jobId: string; state: string; message: string }) {
+        if (sessionContext !== ctx || ctx.sessionManager.getSessionId() !== owner)
+          throw new Error("Local job controller session is unavailable");
+        if (!deliveredWorkerCompletions.has(update.jobId)) {
+          deliveredWorkerCompletions.add(update.jobId);
+          quietState.enqueue(ctx, jobCompletionUpdate(update));
+        }
+        return { delivered: true };
       },
       async activeJobs() {
         if (sessionContext !== ctx || ctx.sessionManager.getSessionId() !== owner)
@@ -2181,7 +2243,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
       return new Text(text, 0, 0);
     },
   };
-  pi.registerTool(jobTool);
+  // Full-AgentSH tmux workers reach Main's broker through their own background_job tool, and
+  // their local controller stays only for cleanup. Other workers keep this tool unchanged.
+  if (process.env.PI_TUI_WORKER_LAUNCH_MODE !== "agentsh-child") pi.registerTool(jobTool);
   let watchUiOpen = false;
   pi.registerCommand("watches", {
     description: "Review and acknowledge build alerts, or stop watching without stopping builds",

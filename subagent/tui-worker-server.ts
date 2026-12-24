@@ -93,6 +93,11 @@ export type TuiWorkerAdapter = {
     params: import("../shared/tui-worker-protocol.ts").TuiWorkerJobParams,
     requestId: string,
   ): Promise<unknown>;
+  deliverJobCompletion?(update: {
+    jobId: string;
+    state: string;
+    message: string;
+  }): Promise<unknown>;
   activeJobs?(): Promise<number>;
   jobProgress?(): Promise<JobProgress[]>;
   cancelOwnedJobs?(): Promise<number>;
@@ -1528,6 +1533,15 @@ export class TuiWorkerServer {
       });
     let data: unknown;
     switch (r.operation) {
+      case "job_completion":
+        if (!this.adapter.deliverJobCompletion)
+          return fail("unavailable", "Job completion delivery is unavailable");
+        data = await this.adapter.deliverJobCompletion({
+          jobId: r.jobId,
+          state: r.state,
+          message: r.message,
+        });
+        break;
       case "jobs":
         data = await this.adapter.jobs!(r.params, r.requestId);
         await this.observeJobResult(r.params.action, (data as any)?.details);
@@ -1878,7 +1892,11 @@ export class TuiWorkerServer {
       id,
       now: new Date().toISOString(),
       input,
-      available: !this.sealed && this.manifest.execution === "rpc-headless",
+      // Full-AgentSH tmux workers may ask only for background jobs, which Main runs.
+      available:
+        !this.sealed &&
+        (this.manifest.execution === "rpc-headless" ||
+          (input.kind === "background_job" && this.manifest.launchMode === "agentsh-child")),
     });
     if (!decision.ok) throw new Error(decision.error);
     const promise = new Promise<import("../shared/foreground-tasks.ts").TaskInteractionAnswer>(

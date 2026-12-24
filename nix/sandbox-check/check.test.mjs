@@ -4071,7 +4071,11 @@ process.stdin.on("end", () => {
 
     await subagentTool.execute(
       "inherit-model",
-      { task: "ok", acceptance: ["Configured default model is passed to the backend"] },
+      {
+        mode: "draft",
+        task: "ok",
+        acceptance: ["Configured default model is passed to the backend"],
+      },
       undefined,
       undefined,
       ctx,
@@ -4079,6 +4083,7 @@ process.stdin.on("end", () => {
     await subagentTool.execute(
       "explicit-model",
       {
+        mode: "draft",
         task: "ok",
         model: "google/gemini-pro",
         acceptance: ["Explicit model selection is preserved"],
@@ -4090,6 +4095,7 @@ process.stdin.on("end", () => {
     await subagentTool.execute(
       "parallel-model",
       {
+        mode: "draft",
         tasks: [
           { task: "one", acceptance: ["Default model is preserved"] },
           {
@@ -4106,6 +4112,7 @@ process.stdin.on("end", () => {
     await subagentTool.execute(
       "relative-single-cwd",
       {
+        mode: "draft",
         task: "ok",
         cwd: "rtl/package",
         acceptance: ["Relative working directory resolves against parent cwd"],
@@ -4117,6 +4124,7 @@ process.stdin.on("end", () => {
     await subagentTool.execute(
       "relative-parallel-cwd",
       {
+        mode: "draft",
         tasks: [
           { task: "one", acceptance: ["Parent cwd is preserved"] },
           {
@@ -4132,14 +4140,24 @@ process.stdin.on("end", () => {
     );
     await subagentTool.execute(
       "short-timeout",
-      { task: "ok", timeout_ms: 1234, acceptance: ["Short explicit timeout is forwarded"] },
+      {
+        mode: "draft",
+        task: "ok",
+        timeout_ms: 1234,
+        acceptance: ["Short explicit timeout is forwarded"],
+      },
       undefined,
       undefined,
       ctx,
     );
     await subagentTool.execute(
       "long-timeout",
-      { task: "ok", timeout_ms: 10800000, acceptance: ["Long explicit timeout is forwarded"] },
+      {
+        mode: "draft",
+        task: "ok",
+        timeout_ms: 10800000,
+        acceptance: ["Long explicit timeout is forwarded"],
+      },
       undefined,
       undefined,
       ctx,
@@ -4156,7 +4174,12 @@ process.stdin.on("end", () => {
     );
     await timeoutOptInTool.execute(
       "opt-in-timeout",
-      { task: "ok", timeout_ms: 1234, acceptance: ["Opt-in timeout is exposed and forwarded"] },
+      {
+        mode: "draft",
+        task: "ok",
+        timeout_ms: 1234,
+        acceptance: ["Opt-in timeout is exposed and forwarded"],
+      },
       undefined,
       undefined,
       ctx,
@@ -4241,6 +4264,7 @@ process.stdin.on("end", () => {
       await subagentTool.execute(
         "bound-routing",
         {
+          mode: "draft",
           task: "ok",
           acceptance: ["Private owning-session binding is available at helper startup"],
         },
@@ -6837,7 +6861,11 @@ process.stdin.on("end", () => {
     );
     const unsupportedResult = await subagentTool.execute(
       "domain-subagent",
-      { task: "unsupported", acceptance: ["Unsupported backend operation reports a domain error"] },
+      {
+        mode: "draft",
+        task: "unsupported",
+        acceptance: ["Unsupported backend operation reports a domain error"],
+      },
       undefined,
       undefined,
       ctx,

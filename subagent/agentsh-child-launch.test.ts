@@ -30,9 +30,11 @@ test("plain requests are the only ones that run as native workers under full Age
   assert.equal(plainNativeRequest({ task: "x" }), true);
   assert.equal(plainNativeRequest({ task: "x", mode: "shared" }), true);
   assert.equal(plainNativeRequest({ task: "x", mode: "draft" }), false);
-  assert.equal(plainNativeRequest({ task: "x", background: true }), false);
+  assert.equal(plainNativeRequest({ task: "x", background: true }), true);
   assert.equal(plainNativeRequest({ operation: "list" }), false);
   assert.equal(plainNativeRequest({ action: "promote", draft_id: "d" }), false);
+  // A managed background re-entry has lost `background`, but its outer call chose the adapter.
+  assert.equal(plainNativeRequest({ task: "x" }, true), false);
 });
 
 test("full AgentSH selects native for plain launches and keeps the adapter for drafts", () => {
@@ -63,6 +65,36 @@ test("full AgentSH selects native for plain launches and keeps the adapter for d
     selectSubagentBackend({ ...bridge, mintNativeChild: undefined }, startup, true).kind,
     "unavailable",
   );
+});
+
+test("a Pi Auto VM host under full AgentSH keeps the adapter for plain launches", () => {
+  const startup = classifyAgentSHStartup({ ...SUPERVISOR, PI_AUTO: "1" });
+  const bridge = {
+    subagentAdapter: {
+      execute: () => undefined,
+      detailsFailed: () => false,
+      renderCall: () => undefined,
+      renderResult: () => undefined,
+    },
+    mintNativeChild: async () => grant("x", []),
+    getSupervisorState: () => ({
+      configured: true,
+      active: true,
+      protocol: "rest" as const,
+      status: "connected",
+      source: "agentsh-env",
+      socketPath: "/run/agentsh/session.sock",
+      sessionId: "session-0123",
+    }),
+  };
+  const previous = process.env.PI_AUTO;
+  process.env.PI_AUTO = "1";
+  try {
+    assert.equal(selectSubagentBackend(bridge, startup, true).kind, "agentsh");
+  } finally {
+    if (previous === undefined) delete process.env.PI_AUTO;
+    else process.env.PI_AUTO = previous;
+  }
 });
 
 test("a child process under full AgentSH keeps the adapter, since it cannot mint", () => {

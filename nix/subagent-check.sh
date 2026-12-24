@@ -45,6 +45,10 @@ sources=(
   subagent/platform.ts
   subagent/platform.test.ts
   subagent/backend.ts
+  shared/background-job.ts
+  shared/worker-job-cleanup-machine.ts
+  subagent/job-interaction.ts
+  subagent/job-interaction.test.ts
   subagent/native-child-grants.ts
   subagent/agentsh-child-launch.test.ts
   subagent/background.ts
@@ -118,6 +122,10 @@ compileSources=(
   subagent/process-identity.test.ts
   subagent/platform.test.ts
   subagent/backend.ts
+  shared/background-job.ts
+  shared/worker-job-cleanup-machine.ts
+  subagent/job-interaction.ts
+  subagent/job-interaction.test.ts
   subagent/native-child-grants.ts
   subagent/agentsh-child-launch.test.ts
   subagent/background.ts
@@ -216,6 +224,7 @@ cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
 node --test "$workdir/out/subagent/permission-relay-machine.test.js"
 node --test "$workdir/out/subagent/agentsh-child-launch.test.js"
+node --test "$workdir/out/subagent/job-interaction.test.js"
 node --test "$workdir/out/shared/process-identity.test.mjs"
 node --test "$workdir/out/shared/subagent-permission-machine.test.js"
 node --test "$workdir/out/subagent/background-machine.test.js"
