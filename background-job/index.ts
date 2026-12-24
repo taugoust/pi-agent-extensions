@@ -67,13 +67,13 @@ import type { JobMetadata, JobRecord } from "./types.ts";
 import {
   JOB_BROKER_KEY,
   LOCAL_JOB_CONTROLLER_KEY,
-  JobParameters,
   validateJobParams,
   type JobParams,
   type JobPlacement,
   type ParentJobBroker,
   type LocalJobController,
 } from "../shared/background-job.ts";
+import { JobParameters } from "../shared/background-job-schema.ts";
 import {
   HARNESS_READONLY_KEY,
   HARNESS_READONLY_PROTOCOL,

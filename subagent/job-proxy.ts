@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
-import { JobParameters, JOB_REQUEST_TITLE, validateJobParams } from "../shared/background-job.js";
+import { JOB_REQUEST_TITLE, validateJobParams } from "../shared/background-job.js";
+import { JobParameters } from "../shared/background-job-schema.js";
 
 export default function parentOwnedJobs(pi: ExtensionAPI) {
   if (process.platform !== "linux") return;

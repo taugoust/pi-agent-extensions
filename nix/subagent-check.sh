@@ -46,6 +46,7 @@ sources=(
   subagent/platform.test.ts
   subagent/backend.ts
   shared/background-job.ts
+  shared/background-job-schema.ts
   shared/worker-job-cleanup-machine.ts
   subagent/job-interaction.ts
   subagent/job-interaction.test.ts
@@ -123,6 +124,7 @@ compileSources=(
   subagent/platform.test.ts
   subagent/backend.ts
   shared/background-job.ts
+  shared/background-job-schema.ts
   shared/worker-job-cleanup-machine.ts
   subagent/job-interaction.ts
   subagent/job-interaction.test.ts

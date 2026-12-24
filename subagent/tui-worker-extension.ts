@@ -37,11 +37,8 @@ import {
   validateTaskOutcome,
 } from "./outcome.ts";
 import { ModelInactivityWatch } from "./model-inactivity.ts";
-import {
-  JobParameters,
-  localJobController,
-  type LocalJobController,
-} from "../shared/background-job.ts";
+import { localJobController, type LocalJobController } from "../shared/background-job.ts";
+import { JobParameters } from "../shared/background-job-schema.ts";
 import { requestParentJob } from "./job-interaction.ts";
 import { agentSHChildLaunchComplete, takeAgentSHChildRunFailure } from "../shared/agentsh-mode.ts";
 import { readExtensionDefaults } from "../shared/extension-defaults.ts";
