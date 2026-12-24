@@ -1624,6 +1624,51 @@ test("Resume is refused while a saved Goal publishes its PR", async (t) => {
   );
 });
 
+test("A PR registered by a landing is watched so its merge completes the Goal", async (t) => {
+  const head = "b".repeat(40);
+  const { PrWatchers } = await import("./goal/prs.ts");
+  const started = [];
+  let watcher;
+  t.mock.method(PrWatchers.prototype, "start", function (ref) {
+    started.push(ref);
+    watcher = this;
+  });
+  const fixture = await readyLandingFixture(t, "create-watch-landing", {
+    state: "open",
+    ci: "pending",
+    head,
+  });
+  const { executor, store, entry, pr, f } = fixture;
+  let cleanups = 0;
+  executor.verifyCleanup = async () => {
+    cleanups++;
+  };
+  executor.verifyCompletion = async () => ({ requiresPrs: true, requiredPrs: [] });
+  executor.prEvent = async () => ({});
+  t.after(() => {
+    delete executor.prEvent;
+    delete executor.verifyCleanup;
+    delete executor.verifyCompletion;
+  });
+  await fixture.land();
+  assert.deepEqual(fixture.messages, [`PR opened: ${pr.url}`]);
+  // No status call in between. Registering the PR started its watcher.
+  assert.deepEqual(started, [pr.ref]);
+  stubForgePr(t, f.root, {
+    verdict: "ok",
+    pr: pr.url,
+    state: "merged",
+    branch: "feature",
+    ci: "green",
+    head,
+  });
+  watcher.onEvent(pr.ref, { event: "merged" });
+  for (let i = 0; i < 400 && fixture.messages.length < 2; i++)
+    await new Promise((r) => setTimeout(r, 10));
+  assert.equal(store.load().entries.find((value) => value.id === entry.id).status, "complete");
+  assert.equal(cleanups, 1);
+});
+
 test("a PR event on a landed Goal relaunches one coordinator with that event", async (t) => {
   const f = discoveryFixture(t, false);
   const { execFileSync } = await import("node:child_process");

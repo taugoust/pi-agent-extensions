@@ -909,6 +909,8 @@ export function createWorkflowService(
           pr: url,
           landing: true,
         } as DelegatedGoalRequest);
+        // Watch the new PR now, so its merge completes the Goal without a status call.
+        syncSavedPrWatchers();
         return !known;
       },
       notify: notifyMain,
