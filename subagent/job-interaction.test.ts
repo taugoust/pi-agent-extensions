@@ -82,7 +82,7 @@ test("tmux worker start, status and output reach the owner and list under the ch
   assert.deepEqual(listFor("another-child"), []);
 });
 
-test("cancel is supported and other actions are refused before dispatch", async () => {
+test("adopt is refused before dispatch; other actions reach the owner", async () => {
   const { broker, calls } = fakeBroker();
   const request = ownerChannel(broker);
   await requestParentJob(request, "call-4", {
@@ -91,19 +91,19 @@ test("cancel is supported and other actions are refused before dispatch", async 
   });
   assert.equal(calls.at(-1)?.action, "cancel");
   await assert.rejects(
-    requestParentJob(request, "call-5", { action: "list" }),
-    /may only start, status, output or cancel/,
+    requestParentJob(request, "call-5", { action: "adopt", pid: 1, log_path: "/x" }),
+    /Ask Main to adopt it/,
   );
   // Main refuses the same action even if a worker sent it.
   const answer = await answerBackgroundJob({
     broker,
     identity,
-    input: { kind: "background_job", toolCallId: "call-6", params: { action: "list" } },
+    input: { kind: "background_job", toolCallId: "call-6", params: { action: "adopt", pid: 1 } },
   });
   assert.equal(answer.kind, "background_job");
-  assert.match(String((answer as any).error), /may only start, status, output or cancel/);
+  assert.match(String((answer as any).error), /Ask Main to adopt it/);
   assert.equal(
-    calls.some((call) => call.action === "list"),
+    calls.some((call) => call.action === "adopt"),
     false,
   );
 });

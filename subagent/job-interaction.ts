@@ -10,12 +10,15 @@ import {
 /** Largest job result that fits in one owner answer, below the 24 KiB interaction cap. */
 export const JOB_INTERACTION_RESULT_BYTES = 20 * 1024;
 
-/** The only background_job actions a tmux worker may request through its owner. */
-export const WORKER_JOB_ACTIONS = ["start", "status", "output", "cancel"] as const;
-
+/**
+ * Every background_job action a tmux worker may request through its owner. Adopt is refused: it
+ * attaches to panes or processes the worker does not own.
+ */
 function assertWorkerJobAction(params: Record<string, unknown>): void {
-  if (!WORKER_JOB_ACTIONS.includes(params.action as (typeof WORKER_JOB_ACTIONS)[number]))
-    throw new Error("Tmux workers may only start, status, output or cancel background jobs");
+  if (params.action === "adopt")
+    throw new Error(
+      "Adopt attaches to panes or processes outside this worker. Ask Main to adopt it.",
+    );
 }
 
 export type InteractionRequest = (
@@ -33,8 +36,8 @@ export async function requestParentJob(
   params: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<{ content: unknown[]; details?: unknown }> {
-  validateJobParams(params as JobParams);
   assertWorkerJobAction(params);
+  validateJobParams(params as JobParams);
   if (signal?.aborted) throw new Error("Job request cancelled before dispatch");
   const answer = await request({ kind: "background_job", toolCallId, params }, signal);
   if (answer.kind !== "background_job") throw new Error("Invalid parent job response");
@@ -69,8 +72,8 @@ export async function answerBackgroundJob(options: {
         "Parent job broker is unavailable during reload/session shutdown. Retry after it is active",
     };
   try {
-    validateJobParams(input.params as JobParams);
     assertWorkerJobAction(input.params);
+    validateJobParams(input.params as JobParams);
     const result = await broker.execute(
       identity,
       input.toolCallId,
