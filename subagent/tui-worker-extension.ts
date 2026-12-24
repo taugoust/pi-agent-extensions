@@ -43,7 +43,7 @@ import {
   type LocalJobController,
 } from "../shared/background-job.ts";
 import { requestParentJob } from "./job-interaction.ts";
-import { agentSHChildLaunchComplete } from "../shared/agentsh-mode.ts";
+import { agentSHChildLaunchComplete, takeAgentSHChildRunFailure } from "../shared/agentsh-mode.ts";
 import { readExtensionDefaults } from "../shared/extension-defaults.ts";
 import { configureGoalBackend, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
 
@@ -1199,6 +1199,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   });
   pi.on("agent_settled", async (_event, ctx) => {
     modelInactivity.end();
+    // A run that failed without its supervisor reports the cause, not a cancellation.
+    const runFailure = takeAgentSHChildRunFailure();
     if (!worker || failed || worker.sealed) return;
     try {
       const controller = (globalThis as any).__paeLocalJobControllerV1 as
@@ -1216,7 +1218,11 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         sessionFile: ctx.sessionManager.getSessionFile(),
         leafId: ctx.sessionManager.getLeafId(),
         assistant: lastAssistant ?? null,
-        ...(!allowed() ? { error: "Worker command authority unavailable at settlement" } : {}),
+        ...(!allowed()
+          ? { error: "Worker command authority unavailable at settlement" }
+          : runFailure
+            ? { error: runFailure }
+            : {}),
         contextTokens: ctx.getContextUsage()?.tokens,
         contextWindow: ctx.model?.contextWindow,
         timestamp: new Date().toISOString(),

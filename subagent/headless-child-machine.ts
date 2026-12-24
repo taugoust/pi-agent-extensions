@@ -324,15 +324,18 @@ export function step(state: State, event: Event): Result {
         error = "Worker reported an error";
       if (event.verificationConfigured)
         error = "Runtime verification unavailable in headless execution. Accepted delivery blocked";
+      // A worker that reports its own failure failed, even when its run ended aborted.
       const status = event.settlementError
         ? "lost"
-        : event.assistantStopReason === "aborted" || event.cancelled
-          ? "cancelled"
-          : error
-            ? "failed"
-            : event.report
-              ? "completed"
-              : "lost";
+        : !event.cancelled && event.reportError !== undefined
+          ? "failed"
+          : event.assistantStopReason === "aborted" || event.cancelled
+            ? "cancelled"
+            : error
+              ? "failed"
+              : event.report
+                ? "completed"
+                : "lost";
       return accept(
         deadState(state, {
           status,
