@@ -45,6 +45,8 @@ sources=(
   subagent/platform.ts
   subagent/platform.test.ts
   subagent/backend.ts
+  subagent/native-child-grants.ts
+  subagent/agentsh-child-launch.test.ts
   subagent/background.ts
   subagent/legacy-reap.test.ts
   subagent/control.ts
@@ -116,6 +118,8 @@ compileSources=(
   subagent/process-identity.test.ts
   subagent/platform.test.ts
   subagent/backend.ts
+  subagent/native-child-grants.ts
+  subagent/agentsh-child-launch.test.ts
   subagent/background.ts
   subagent/legacy-reap.test.ts
   subagent/control.ts
@@ -211,6 +215,7 @@ mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
 cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
 node --test "$workdir/out/subagent/permission-relay-machine.test.js"
+node --test "$workdir/out/subagent/agentsh-child-launch.test.js"
 node --test "$workdir/out/shared/process-identity.test.mjs"
 node --test "$workdir/out/shared/subagent-permission-machine.test.js"
 node --test "$workdir/out/subagent/background-machine.test.js"

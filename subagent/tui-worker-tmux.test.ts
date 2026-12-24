@@ -836,6 +836,19 @@ test("launcher authority contract fails closed on missing/mismatched/full mode",
   assert.throws(() => tuiWorkerLaunchContract("unavailable", env));
 });
 
+test("full AgentSH launches use the agentsh-child mode only with a fresh child", () => {
+  const env = { PI_TUI_WORKER_LAUNCHER: "/nix/store/example/bin/pi" };
+  assert.deepEqual(tuiWorkerLaunchContract("full", env, true), {
+    launcher: "/nix/store/example/bin/pi",
+    launchMode: "agentsh-child",
+  });
+  assert.throws(() => tuiWorkerLaunchContract("full", env, false), /fresh child capability/);
+  assert.throws(() =>
+    tuiWorkerLaunchContract("native", { ...env, PI_TUI_WORKER_LAUNCH_MODE: "none" }, true),
+  );
+  assert.throws(() => tuiWorkerLaunchContract("unavailable", env, true));
+});
+
 test("local authenticated full pi-auto controller admission stays backend-specific", () => {
   const base = {
     entryId: "11111111-1111-4111-8111-111111111111",

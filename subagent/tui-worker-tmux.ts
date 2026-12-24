@@ -539,7 +539,7 @@ export type TuiWorkerLaunch = {
   parentDisposition: "native" | "guard-only" | "full" | "unavailable";
   launcher: string;
   launchMode: "guard-only" | "none" | "pi-auto-controller" | "agentsh-child";
-  /** Fresh child capability env minted for this launch under full AgentSH. Never the control token. */
+  /** Fresh child capability env for this launch under full AgentSH. No control token. */
   agentSHChildEnvironment?: Record<string, string>;
   model?: string;
   /** Captured from the owning runtime, never accepted from model tool arguments. */

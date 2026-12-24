@@ -4,7 +4,6 @@ import type { AgentSHNativeChild, AgentSHNativeChildRequest } from "../sandbox/a
 import { agentSHChildLaunchComplete, classifyAgentSHStartup } from "../shared/agentsh-mode.ts";
 import { plainNativeRequest, selectSubagentBackend } from "./backend.ts";
 import { NativeChildGrants } from "./native-child-grants.ts";
-import { tuiWorkerLaunchContract } from "./tui-worker-tmux.ts";
 
 const LAUNCHER = "/nix/store/0000-pi-worker-launcher/bin/launcher";
 const CAPABILITY = "c".repeat(43);
@@ -96,47 +95,10 @@ test("a child process under full AgentSH keeps the adapter, since it cannot mint
   }
 });
 
-test("pi-unsafe without AgentSH keeps the native backend and its launch contract", () => {
+test("pi-unsafe without AgentSH keeps the native backend", () => {
   const startup = classifyAgentSHStartup({});
   assert.equal(startup.kind, "native");
   assert.equal(selectSubagentBackend(undefined, startup, true).kind, "native");
-  assert.deepEqual(
-    tuiWorkerLaunchContract("native", {
-      PI_TUI_WORKER_LAUNCHER: LAUNCHER,
-      PI_TUI_WORKER_LAUNCH_MODE: "none",
-    }),
-    { launcher: LAUNCHER, launchMode: "none" },
-  );
-  assert.deepEqual(
-    tuiWorkerLaunchContract("guard-only", {
-      PI_TUI_WORKER_LAUNCHER: LAUNCHER,
-      PI_TUI_WORKER_LAUNCH_MODE: "guard-only",
-    }),
-    { launcher: LAUNCHER, launchMode: "guard-only" },
-  );
-  assert.throws(() =>
-    tuiWorkerLaunchContract("native", {
-      PI_TUI_WORKER_LAUNCHER: LAUNCHER,
-      PI_TUI_WORKER_LAUNCH_MODE: "guard-only",
-    }),
-  );
-  assert.throws(() =>
-    tuiWorkerLaunchContract(
-      "native",
-      { PI_TUI_WORKER_LAUNCHER: LAUNCHER, PI_TUI_WORKER_LAUNCH_MODE: "none" },
-      true,
-    ),
-  );
-});
-
-test("full AgentSH needs a fresh child to get the agentsh-child launch mode", () => {
-  const env = { PI_TUI_WORKER_LAUNCHER: LAUNCHER };
-  assert.deepEqual(tuiWorkerLaunchContract("full", env, true), {
-    launcher: LAUNCHER,
-    launchMode: "agentsh-child",
-  });
-  assert.throws(() => tuiWorkerLaunchContract("full", env, false), /fresh child capability/);
-  assert.throws(() => tuiWorkerLaunchContract("unavailable", env, true));
 });
 
 test("a native child carries its supervisor and capability but never a parent credential", () => {
