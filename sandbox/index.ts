@@ -3894,11 +3894,8 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
     });
     switch (audited.route) {
       case "approved":
-        notify(
-          ctx,
-          `Auto-approved: ${approvalTitle(approval)} (${decision.source}: ${decision.reason})`,
-          "info",
-        );
+        // One short line; the reason stays in the audit record.
+        notify(ctx, `Auto-approved: ${approvalTitle(approval).slice(0, 120)}`, "info");
         break;
       case "denied":
         notify(
