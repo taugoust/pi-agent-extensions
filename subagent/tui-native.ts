@@ -171,6 +171,7 @@ import { resolveExecutable } from "../background-job/manager.ts";
 import { placementAt } from "../background-job/tmux.ts";
 import type { AgentSHNativeChild, AgentSHNativeChildRequest } from "../sandbox/api.ts";
 import { NativeChildGrants } from "./native-child-grants.ts";
+import { GoalEgressRoutes, type GoalEgressRouteBridge } from "./goal-egress-routes.ts";
 import {
   answerBackgroundJob,
   cancelBrokeredJobs,
@@ -1098,8 +1099,10 @@ export class TuiNativeManager {
     ) => Promise<boolean>,
     piAutoControllerReady: () => boolean = () => false,
     mintAgentSHChild?: (request: AgentSHNativeChildRequest) => Promise<AgentSHNativeChild>,
+    goalEgressRoutes?: GoalEgressRouteBridge,
   ) {
     this.nativeChildren = new NativeChildGrants(mintAgentSHChild);
+    this.goalEgress = new GoalEgressRoutes(goalEgressRoutes);
     this.routingEnvironment = routingEnvironment;
     this.resolveRoleModel = resolveRoleModel;
     this.confirmAdoptedCleanup = confirmAdoptedCleanup;
@@ -1171,6 +1174,8 @@ export class TuiNativeManager {
   disposition: () => Disposition;
   private ready: () => boolean;
   private readonly nativeChildren: NativeChildGrants;
+  /** Host egress approval routes of the Pi Auto VM Goals this manager launched. */
+  readonly goalEgress: GoalEgressRoutes;
   /** Brokered job answers by interaction ID, so a retried respond never starts a job twice. */
   private readonly jobAnswers = new InteractionAnswers();
   /** Workers whose brokered jobs are being serviced right now. */
@@ -3423,6 +3428,9 @@ export class TuiNativeManager {
       })
     )
       throw new Error(`Active child blocks reap: ${g.id}/${c.childId}`);
+    // A reaped VM Goal no longer routes egress approvals to this session.
+    if (c.spec.assignedGoal?.backend === "pi-auto")
+      await this.goalEgress.revokeFor(c.spec.assignedGoal.entryId, c.childId);
     const persistGroup = () => this.persistDeadOwnerGroup(g);
     if (options.cleanupWorktree && !c.cleanupWorktreeRequested) {
       c.cleanupWorktreeRequested = true;
@@ -5975,6 +5983,11 @@ export class TuiNativeManager {
                 contract.launchMode === "agentsh-child"
                   ? await this.nativeChildren.mintFor(c.childId, c.spec.cwd)
                   : undefined;
+              // A VM Goal's egress approvals reach this session like a Draft's do.
+              const hostEgressApproval =
+                c.spec.assignedGoal?.backend === "pi-auto"
+                  ? await this.goalEgress.createFor(c.spec.assignedGoal.entryId, c.childId)
+                  : undefined;
               const manifest = await this.tmux.launch({
                 directory: c.directory,
                 ownerSessionId: owner,
@@ -6018,6 +6031,7 @@ export class TuiNativeManager {
                 piAutoPriorResourceRecordPath: c.spec.piAutoPriorResourceRecordPath,
                 piAutoPriorManifestPath: c.spec.piAutoPriorManifestPath,
                 piAutoResumeRepositoryBindings: c.spec.piAutoResumeRepositoryBindings,
+                piAutoHostEgressApproval: hostEgressApproval,
                 worktreeIdentity: c.spec.worktreeInfo?.identity,
                 resumeSessionFile: c.resumeSessionFile,
                 operatorCapabilityHash: createHash("sha256")

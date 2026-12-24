@@ -355,6 +355,15 @@ export type AgentSHNativeChild = {
   revoke(): Promise<void>;
 };
 
+/** A Pi Auto VM Goal's route for its host egress approvals to this session. */
+export type AgentSHGoalEgressApproval = {
+  goalId: string;
+  /** The routing token. Pass it in a private file, never in argv or a guest environment. */
+  token: string;
+  sessionId: string;
+  supervisor: string;
+};
+
 export type AgentSHSubagentAdapter = {
   execute(
     toolCallId: string,
@@ -392,6 +401,13 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
   /** Full AgentSH only. Prepare and activate a fresh child capability for a native worker. */
   mintNativeChild(request: AgentSHNativeChildRequest): Promise<AgentSHNativeChild>;
   subagentAdapter?: AgentSHSubagentAdapter;
+  /**
+   * Full AgentSH top-level frontend only. Route a Pi Auto VM Goal's egress approvals to this
+   * session. Undefined when this AgentSH has no such endpoint.
+   */
+  createGoalEgressApproval?(goalId: string): Promise<AgentSHGoalEgressApproval | undefined>;
+  /** End a Goal's egress approval route. A missing route is already revoked. */
+  revokeGoalEgressApproval?(goalId: string): Promise<void>;
   resolveApproval(approvalId: string, resolution: AgentSHApprovalResolution): Promise<unknown>;
   /** Ask AgentSH for a pane or process approval and wait for the answer. */
   requestApproval(

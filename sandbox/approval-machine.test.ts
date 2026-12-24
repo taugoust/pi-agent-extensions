@@ -8,7 +8,7 @@ import {
   type State,
   type Status,
 } from "./approval-machine.js";
-import type { AutoDecision } from "./auto-approval.js";
+import { goalEgressGoalId, type AutoDecision } from "./auto-approval.js";
 
 type Identity = { name: string };
 type Machine = State<Identity, Identity>;
@@ -378,6 +378,32 @@ test("classifier denial routing requires delegated context or all standalone wor
   });
   assert.equal(approval.route, "approve");
   assert.equal(approval.resolution, approved.resolution);
+});
+
+test("an unapproved Goal-routed egress request waits for the user", () => {
+  const routed = {
+    id: "a",
+    kind: "network",
+    fields: {
+      draft_session_id: "session-11111111-2222-4333-8444-555555555555",
+      guest_kind: "network",
+      subagent_request: "goal-g1",
+    },
+    origin: { actor: { kind: "parent", goal_id: "g1" } },
+  };
+  assert.equal(goalEgressGoalId(routed), "g1");
+  // A spawn_subagent Draft keeps its immediate denial.
+  const draft = { ...routed, fields: { ...routed.fields, subagent_request: "req-1" } };
+  assert.equal(goalEgressGoalId(draft), undefined);
+  assert.equal(goalEgressGoalId({ ...routed, origin: {} }), undefined);
+
+  const asked = classify(auto(), { decision: ask, delegatedEgress: true, goalEgress: true });
+  assert.equal(asked.route, "ask");
+  assert.equal(asked.resolution, undefined);
+  assert.equal(asked.state.pendingCount, 1);
+  assert.equal(run(asked.state, { type: "auto-finish", id: "a", token }).route, "queue");
+  const approval = classify(auto(), { delegatedEgress: true, goalEgress: true });
+  assert.equal(approval.route, "approve");
 });
 
 test("auto success, missing and error preserve fail-closed denial", () => {

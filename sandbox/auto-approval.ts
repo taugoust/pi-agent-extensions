@@ -87,6 +87,22 @@ export function draftEgressContextFields(approval: ApprovalRequest) {
   return { draft_session_id: draftSessionId, guest_kind: guestKind };
 }
 
+/**
+ * The Goal whose Pi Auto VM sent this routed egress request, if any. AgentSH names the Goal in
+ * the actor and derives the delegation's request from it. A spawn_subagent Draft has neither.
+ */
+export function goalEgressGoalId(approval: ApprovalRequest): string | undefined {
+  if (!draftEgressContextFields(approval)) return undefined;
+  const actor = approval.origin?.actor;
+  const goalId =
+    actor && typeof actor === "object" && !Array.isArray(actor)
+      ? text((actor as JsonObject).goal_id)
+      : undefined;
+  return goalId && text(approval.fields?.subagent_request) === `goal-${goalId}`
+    ? goalId
+    : undefined;
+}
+
 function approvalPath(approval: ApprovalRequest) {
   return text(approval.fields?.path) || text(approval.target);
 }

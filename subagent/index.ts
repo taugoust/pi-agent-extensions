@@ -17,6 +17,7 @@ import {
   TuiNativeManager,
 } from "./tui-native.ts";
 import { nativeTuiStateRoot } from "./state-root.ts";
+import { agentSHGoalEgressRouteBridge } from "./goal-egress-routes.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { OCCUPIED_OWNER_ERROR } from "./headless-owner-machine.ts";
 import { installGuidance } from "./guidance-extension.ts";
@@ -3151,6 +3152,7 @@ export default function (pi: ExtensionAPI) {
         },
         hasLocalAuthenticatedFullBridge,
         mintAgentSHNativeChild,
+        agentSHGoalEgressRouteBridge(agentSHBridge),
       );
       manager.activate(
         stableSessionId(ctx),

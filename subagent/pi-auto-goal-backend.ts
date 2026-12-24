@@ -514,6 +514,8 @@ export class PiAutoGoalBackend {
   async verifyGoalCleanup(owner: string, child: DelegatedGoalChild, entryId: string) {
     await this.manager.verifyGoalStopped(owner, child, entryId);
     await this.verifyPiAutoHostCleanup(owner, child, entryId);
+    // The stopped VM no longer needs its egress approval route.
+    await this.manager.goalEgress?.revokeFor(entryId, child.childId);
     const launch = await this.readPiAutoGoalStatus(owner, child, entryId);
     const kind = verifyPiAutoGoalStopped(
       launch.manifest,
@@ -676,6 +678,7 @@ export class PiAutoGoalBackend {
     });
     this.manager.goalManifest(owner, child, entry.id, true);
     await this.verifyPiAutoHostCleanup(owner, child, entry.id);
+    await this.manager.goalEgress?.revokeFor(entry.id, child.childId);
   }
   /** Read-only display of the retained Draft and Go's current VM resource checks.
    * Logical stop, reap and receipt lifecycle flags never become physical VM claims.
@@ -936,6 +939,7 @@ export class PiAutoGoalBackend {
     if (!this.manager.lifecycleContext(owner, undefined, false))
       throw new Error("Managed Goal owner context changed");
     if (!entryId) throw new Error("Choose a saved Goal to forget");
+    await this.manager.goalEgress?.revokeFor(entryId);
   }
   /** A Pi Auto Goal is stopped only when its worker reports the VM stopped. */
   async verifyVmStopped(

@@ -516,6 +516,8 @@ export type TuiWorkerLaunch = {
   piAutoPriorManifestPath?: string;
   piAutoResumeRepositoryBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
   piAutoOriginBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
+  /** Routes the VM Goal's host egress approvals to the parent session. */
+  piAutoHostEgressApproval?: import("../sandbox/api.ts").AgentSHGoalEgressApproval;
   ownerSessionId: string;
   taskId: string;
   groupId: string;
@@ -968,6 +970,7 @@ export class TuiWorkerTmux {
       let piAutoRepositoryBindings: LaunchCommit["piAutoRepositoryBindings"];
       let argv: string[];
       let systemPromptFile: string | undefined;
+      let hostEgressApprovalCredential: string | undefined;
       if (input.systemPrompt) {
         systemPromptFile = store.path("system-prompt.txt");
         await writeFile(systemPromptFile, input.systemPrompt, { flag: "wx", mode: 0o600 });
@@ -1025,6 +1028,18 @@ export class TuiWorkerTmux {
         piAutoRepositoryBindings = resumeBindings ?? currentBindings;
         launchCwd = piAutoRepositoryBindings[0]!.repository;
         piAutoManifestPath = store.path("pi-auto-goal-manifest.json");
+        const route = input.piAutoHostEgressApproval;
+        if (route) {
+          if (route.goalId !== input.assignedGoal!.entryId)
+            throw new Error("Goal egress approval route belongs to another Goal");
+          // The token stays out of argv. pi-auto hands only this file's path to AgentSH.
+          hostEgressApprovalCredential = store.path("host-egress-approval.token");
+          await writeFile(hostEgressApprovalCredential, `${route.token}\n`, {
+            flag: "wx",
+            mode: 0o600,
+          });
+          await chmod(hostEgressApprovalCredential, 0o600);
+        }
         argv = [
           ...(input.launchMode === "pi-auto-controller" ? [launcher] : []),
           piAutoWorker,
@@ -1099,6 +1114,13 @@ export class TuiWorkerTmux {
         ...(input.launchMode === "agentsh-child" ? input.agentSHChildEnvironment : {}),
         ...(piAutoStateDirectory ? { PI_AUTO_STATE_DIR: piAutoStateDirectory } : {}),
         ...(piAuto ? piAutoGoalHostConfigurationEnvironment(cwd) : {}),
+        ...(hostEgressApprovalCredential
+          ? {
+              AGENTSH_HOST_EGRESS_APPROVAL_CREDENTIAL_FILE: hostEgressApprovalCredential,
+              AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID: input.piAutoHostEgressApproval!.sessionId,
+              AGENTSH_HOST_EGRESS_APPROVAL_SUPERVISOR: input.piAutoHostEgressApproval!.supervisor,
+            }
+          : {}),
         [TUI_WORKER_MANIFEST_ENV]: manifestPath,
         PI_TUI_WORKER_LAUNCH_MODE: input.launchMode,
         PI_TUI_WORKER_LAUNCHER: launcher,
@@ -1121,6 +1143,11 @@ export class TuiWorkerTmux {
           TUI_WORKER_DISCOVERY_ENV.childId,
           "PI_AUTO_STATE_DIR",
           "AGENTSH_CONFIG",
+          // Only this launch's own route, never one inherited from the parent.
+          "AGENTSH_HOST_EGRESS_APPROVAL_TOKEN",
+          "AGENTSH_HOST_EGRESS_APPROVAL_CREDENTIAL_FILE",
+          "AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID",
+          "AGENTSH_HOST_EGRESS_APPROVAL_SUPERVISOR",
         );
       const command = [
         "env",

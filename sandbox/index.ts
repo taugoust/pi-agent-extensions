@@ -32,6 +32,7 @@ import {
   appendAutoDecisionLog,
   approvalRequester,
   draftEgressContextFields,
+  goalEgressGoalId,
   autoDecisionOriginSummary,
   autoDecisionRecord,
   AutoApprover,
@@ -117,6 +118,11 @@ import {
 } from "./tool-result-presentation.js";
 import { detachedOperatorHeaders } from "./operator-auth.js";
 import { mintNativeChild, type NativeChildRemoteControl } from "./native-child.js";
+import {
+  createGoalEgressApproval,
+  revokeGoalEgressApproval,
+  type GoalEgressApprovalControl,
+} from "./goal-egress-approval.js";
 import { EGRESS_CONTROL_FILE_ENV, EgressControlApprovalClient } from "./egress-control.js";
 import {
   EGRESS_EVENTS_FILE_ENV,
@@ -3882,6 +3888,7 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
       aborted: controller.signal.aborted,
       decision,
       delegatedEgress: isDelegatedDraftEgressApproval(approval),
+      goalEgress: goalEgressGoalId(approval) !== undefined,
       unattended: unattendedWorkerEnabled(),
       hasUI: Boolean(ctx?.hasUI),
       kind: approval.kind || "",
@@ -5046,6 +5053,20 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
         requireClient(state) as NativeChildRemoteControl,
         request,
         isAgentSHChild(),
+      );
+    },
+    async createGoalEgressApproval(goalId) {
+      return await createGoalEgressApproval(
+        requireClient(state) as unknown as GoalEgressApprovalControl,
+        goalId,
+        isAgentSHChild() || process.env.PI_AUTO === "1",
+      );
+    },
+    async revokeGoalEgressApproval(goalId) {
+      await revokeGoalEgressApproval(
+        requireClient(state) as unknown as GoalEgressApprovalControl,
+        goalId,
+        isAgentSHChild() || process.env.PI_AUTO === "1",
       );
     },
     async resolveApproval(approvalId, resolution) {
