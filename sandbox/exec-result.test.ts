@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import * as execResultModule from "./exec-result.js";
 import {
+  execFailureText,
   normalizeExecResult,
   recognizedSemanticExecFailure,
   type ExecError,
@@ -11,6 +12,7 @@ import {
 
 assert.deepEqual(Object.keys(execResultModule).sort(), [
   "execFailureText",
+  "networkHelperDown",
   "normalizeExecResult",
   "recognizedSemanticExecFailure",
 ]);
@@ -250,6 +252,20 @@ const semanticCases: Array<{ name: string; result: Record<string, unknown>; expe
 
 for (const testCase of semanticCases) {
   assert.equal(recognizedSemanticExecFailure(testCase.result), testCase.expected, testCase.name);
+}
+
+// A missing network helper tells the agent what the user has to do.
+{
+  const text = execFailureText(
+    {
+      commandStarted: false,
+      failureKind: "pre_exec_enforcement",
+      message: "strict network enforcement is not ready; command was not executed: stat helper",
+    } as any,
+    127,
+  );
+  assert.ok(text.includes("pi-nethelper up"));
+  assert.ok(!text.includes("stat helper"));
 }
 
 console.log("sandbox exec result checks passed");

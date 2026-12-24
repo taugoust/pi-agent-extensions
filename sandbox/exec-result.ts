@@ -236,6 +236,17 @@ export function recognizedSemanticExecFailure(result: JsonObject) {
   );
 }
 
+const NETWORK_HELPER_DOWN = /strict network enforcement is not ready|nethelper/i;
+
+/** True when AgentSH refused a command because its network helper is gone. */
+export function networkHelperDown(failure: NormalizedExecFailure) {
+  return (
+    failure.failureKind === "pre_exec_enforcement" &&
+    failure.commandStarted !== true &&
+    NETWORK_HELPER_DOWN.test(`${failure.code ?? ""} ${failure.message ?? ""}`)
+  );
+}
+
 export function execFailureText(failure: NormalizedExecFailure, exitCode: number) {
   const message = failure.message || failure.code || "AgentSH refused the command";
   switch (failure.failureKind) {
@@ -255,14 +266,17 @@ export function execFailureText(failure: NormalizedExecFailure, exitCode: number
     case "policy_or_approval_denial":
       return (
         `Command was not executed: AgentSH policy or approval denied it. ${message} ` +
-        `Retrying the command asks the user for approval when policy allows it.`
+        `Don't retry it unchanged; work around it or report the denial.`
       );
     case "pre_exec_enforcement":
       return failure.commandStarted === true
         ? `Command started, but AgentSH enforcement cleanup failed. ` +
             `Side effects may have occurred and the command must not be replayed ` +
             `automatically. ${message}`
-        : `Command was not executed: AgentSH pre-execution/helper enforcement failed. ${message}`;
+        : networkHelperDown(failure)
+          ? "Command was not executed: the AgentSH network helper is not running. " +
+            "Ask the user to run `pi-nethelper up`, then restart pi."
+          : `Command was not executed: AgentSH pre-execution/helper enforcement failed. ${message}`;
     case "post_start_cleanup":
       return (
         `Command started, but AgentSH cleanup failed. Side effects may have occurred ` +

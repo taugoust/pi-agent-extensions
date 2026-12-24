@@ -102,6 +102,7 @@ import {
 } from "./command-output.js";
 import {
   execFailureText,
+  networkHelperDown,
   normalizeExecResult,
   recognizedSemanticExecFailure,
   type ExecResult,
@@ -5575,6 +5576,11 @@ export default function sandbox(pi: ExtensionAPI) {
           };
 
           if (failure || exitCode !== 0) {
+            // The footer must not keep claiming network enforcement once its helper is gone.
+            if (failure && networkHelperDown(failure) && state.metadata) {
+              state.metadata.network_enforcement_live = false;
+              setStatus(state, ctx);
+            }
             const semantic = failure
               ? execFailureText(failure, exitCode)
               : `Command exited with code ${exitCode}`;
