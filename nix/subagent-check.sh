@@ -341,6 +341,8 @@ runtimeTests=(
   subagent/guidance-machine.test.ts
   subagent/guidance-handle.test.ts
   subagent/guidance-render.test.ts
+  shared/task-presentation.test.ts
+  fetch/backend.test.ts
   subagent/verification-machine.test.ts
   subagent/verification-projection-machine.test.ts
   subagent/acceptance.test.ts
