@@ -17,6 +17,7 @@ import { showProgressSettings } from "./progress-settings-ui.js";
 import {
   allProgressCompleted,
   cloneProgressSteps,
+  currentProgressGoal,
   leadingSummaryEpoch,
   PROGRESS_DETAILS_VERSION,
   PROGRESS_RESTORED_BOUNDARY_ENTRY_TYPE,
@@ -68,6 +69,7 @@ export default function progressWidgetExtension(
     | { sessionManager: ExtensionContext["sessionManager"]; clear(): void }
     | undefined;
   let steps: ProgressStep[] = [];
+  let goalPaused = false;
   let settings = cloneDefaultSettings();
   let restoredBoundary: { summaryEpoch: string; content: string } | undefined;
   let settingsController = new AbortController();
@@ -95,7 +97,9 @@ export default function progressWidgetExtension(
 
   const publish = (ctx: ExtensionContext): void => {
     if (!ownsSession(ctx) || !ctx.hasUI) return;
-    if (!settings.enabled || steps.length === 0 || widgetHidden) {
+    // A paused Goal isn't running, so the terminal doesn't show its tasks as live progress.
+    const pausedInTerminal = goalPaused && ctx.mode !== "rpc";
+    if (!settings.enabled || steps.length === 0 || widgetHidden || pausedInTerminal) {
       setWidgetIfChanged(ctx.ui, WIDGET_KEY, undefined);
       return;
     }
@@ -408,6 +412,7 @@ export default function progressWidgetExtension(
   const restoreBranchState = (ctx: ExtensionContext): void => {
     const branch = goalSessionBranch(ctx.sessionManager);
     steps = reconstructProgress(branch);
+    goalPaused = currentProgressGoal(branch)?.status === "paused";
     restoredBoundary = reconstructRestoredProgressBoundary(branch);
   };
 
@@ -515,6 +520,7 @@ export default function progressWidgetExtension(
     cancelCompletionSummary();
     if (activeWidgetOwner?.sessionManager === ctx.sessionManager) clearActiveWidget();
     steps = [];
+    goalPaused = false;
     settings = cloneDefaultSettings();
     restoredBoundary = undefined;
     widgetHidden = false;

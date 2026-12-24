@@ -80,6 +80,7 @@ tests=(
   workflows/goal/short-text.test.ts
   workflows/goal/pi-auto-landing.test.ts
   workflows/goal/presentation.test.ts
+  progress/progress-widget.test.ts
   workflows/goal/task-context.test.ts
   workflows/goal/tools-cleanup.test.ts
   workflows/goal/merged-pr-worktree.test.ts
