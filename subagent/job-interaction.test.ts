@@ -4,8 +4,12 @@ import type { ParentJobBroker } from "../shared/background-job.ts";
 import { validInteractionAnswer, validInteractionInput } from "../shared/task-interactions.ts";
 import {
   answerBackgroundJob,
+  cancelBrokeredJobs,
+  InteractionAnswers,
   JOB_INTERACTION_RESULT_BYTES,
+  jobCompletionUpdate,
   requestParentJob,
+  sweepBrokeredCompletions,
   type InteractionRequest,
 } from "./job-interaction.ts";
 
@@ -150,4 +154,101 @@ test("an oversized job result is replaced by an error that fits the interaction 
   });
   assert.match(String((answer as any).error), /interaction limit/);
   assert.equal((answer as any).result, undefined);
+});
+
+test("a retried respond reuses its stored answer and never starts a second job", async () => {
+  let starts = 0;
+  const broker: ParentJobBroker = {
+    protocol: 1,
+    sessionId: "owner-session",
+    async execute(_who, _callId, params) {
+      if (params.action === "start") starts += 1;
+      return { content: [{ type: "text", text: "started" }] };
+    },
+  };
+  const answers = new InteractionAnswers();
+  const input = {
+    kind: "background_job" as const,
+    toolCallId: "call-9",
+    params: { action: "start", command: "sleep 30" },
+  };
+  const produce = () => answerBackgroundJob({ broker, identity, input });
+  // The first respond fails, so Main retries with the same interaction ID.
+  await answers.answer("interaction:1", produce);
+  await answers.answer("interaction:1", produce);
+  assert.equal(starts, 1);
+  // Once the worker has the answer, the entry is gone and a new request runs normally.
+  answers.forget("interaction:1");
+  assert.equal(answers.has("interaction:1"), false);
+});
+
+test("a finished brokered job reaches its worker once, and a failed push is retried", async () => {
+  const completions = [
+    { jobId: "job-000000000000000000000001", state: "completed", message: "exit 0\nNo output." },
+  ];
+  let marked = 0;
+  const broker: ParentJobBroker = {
+    protocol: 1,
+    sessionId: "owner-session",
+    async execute() {
+      return { content: [] };
+    },
+    async undeliveredCompletions() {
+      return completions.filter((item) => item.jobId !== "delivered");
+    },
+    async markCompletionDelivered() {
+      marked += 1;
+      completions.length = 0;
+    },
+  };
+  const sent: unknown[] = [];
+  let refuse = true;
+  const send = async (update: unknown) => {
+    if (refuse) throw new Error("worker busy");
+    sent.push(update);
+  };
+  await assert.rejects(sweepBrokeredCompletions({ broker, identity, send }), /worker busy/);
+  assert.equal(marked, 0, "a failed push must not mark the job delivered");
+  refuse = false;
+  assert.equal(await sweepBrokeredCompletions({ broker, identity, send }), 1);
+  assert.equal(marked, 1);
+  assert.equal(sent.length, 1);
+  // A later sweep finds nothing left to announce.
+  assert.equal(await sweepBrokeredCompletions({ broker, identity, send }), 0);
+});
+
+test("the worker shows a brokered completion the way it shows a local one", () => {
+  assert.deepEqual(
+    jobCompletionUpdate({
+      jobId: "job-000000000000000000000001",
+      state: "completed",
+      message: "exit 0",
+    }),
+    {
+      kind: "job",
+      id: "job-000000000000000000000001",
+      state: "completed",
+      completion: true,
+      message: "exit 0",
+    },
+  );
+});
+
+test("reap cancels the worker's brokered jobs and refuses without a broker", async () => {
+  const broker: ParentJobBroker = {
+    protocol: 1,
+    sessionId: "owner-session",
+    async execute() {
+      return { content: [] };
+    },
+    async cancelChildJobs(who) {
+      assert.equal(who.childId, identity.childId);
+      return 2;
+    },
+  };
+  assert.equal(await cancelBrokeredJobs({ broker, identity }), 2);
+  await assert.rejects(
+    cancelBrokeredJobs({ broker: undefined, identity }),
+    /Brokered jobs were not cancelled/,
+  );
 });

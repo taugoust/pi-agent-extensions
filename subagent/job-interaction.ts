@@ -91,3 +91,77 @@ export async function answerBackgroundJob(options: {
     };
   }
 }
+
+/**
+ * Answers already produced for pending interactions, by interaction ID. A retried
+ * respond_interaction reuses the stored answer, so the broker runs each request only once.
+ */
+export class InteractionAnswers {
+  readonly #answers = new Map<string, Promise<TaskInteractionAnswer>>();
+
+  answer(
+    id: string,
+    produce: () => Promise<TaskInteractionAnswer>,
+  ): Promise<TaskInteractionAnswer> {
+    let answer = this.#answers.get(id);
+    if (!answer) {
+      answer = produce();
+      this.#answers.set(id, answer);
+    }
+    return answer;
+  }
+
+  /** Forget an answer once the worker has received it. */
+  forget(id: string): void {
+    this.#answers.delete(id);
+  }
+
+  has(id: string): boolean {
+    return this.#answers.has(id);
+  }
+}
+
+/** The quiet-state update a worker shows for a brokered job, the same as a local completion. */
+export function jobCompletionUpdate(update: { jobId: string; state: string; message: string }) {
+  return {
+    kind: "job" as const,
+    id: update.jobId,
+    state: update.state,
+    completion: true,
+    message: update.message,
+  };
+}
+
+/**
+ * Main side. Send each finished job of this worker to it once. A job is marked delivered only
+ * after the worker accepts it, so a failed push is retried on the next observation.
+ */
+export async function sweepBrokeredCompletions(options: {
+  broker: ParentJobBroker | undefined;
+  identity: ParentJobIdentity;
+  send: (update: { jobId: string; state: string; message: string }) => Promise<unknown>;
+}): Promise<number> {
+  const { broker, identity, send } = options;
+  if (!broker?.undeliveredCompletions || !broker.markCompletionDelivered) return 0;
+  let delivered = 0;
+  for (const completion of await broker.undeliveredCompletions(identity)) {
+    await send(completion);
+    await broker.markCompletionDelivered(identity, completion.jobId);
+    delivered += 1;
+  }
+  return delivered;
+}
+
+/**
+ * Main side, on worker reap. Cancel the worker's still-active brokered jobs. Like a local job,
+ * they cannot outlive their worker. Without a broker the reap is refused rather than leaking them.
+ */
+export async function cancelBrokeredJobs(options: {
+  broker: ParentJobBroker | undefined;
+  identity: ParentJobIdentity;
+}): Promise<number> {
+  const { broker, identity } = options;
+  if (!broker?.cancelChildJobs)
+    throw new Error("Parent job broker is unavailable. Brokered jobs were not cancelled");
+  return await broker.cancelChildJobs(identity);
+}

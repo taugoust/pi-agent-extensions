@@ -168,7 +168,12 @@ import {
 import { JobStore } from "../background-job/store.ts";
 import type { AgentSHNativeChild, AgentSHNativeChildRequest } from "../sandbox/api.ts";
 import { NativeChildGrants } from "./native-child-grants.ts";
-import { answerBackgroundJob } from "./job-interaction.ts";
+import {
+  answerBackgroundJob,
+  cancelBrokeredJobs,
+  InteractionAnswers,
+  sweepBrokeredCompletions,
+} from "./job-interaction.ts";
 import { parentJobBroker } from "../shared/background-job.ts";
 import { TaskwarriorGoalBackend } from "../workflows/taskwarrior-goal-backend.ts";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
@@ -1156,8 +1161,10 @@ export class TuiNativeManager {
   disposition: () => Disposition;
   private ready: () => boolean;
   private readonly nativeChildren: NativeChildGrants;
-  /** Background-job interactions Main is already answering, by interaction ID. */
-  private readonly jobAnswersInFlight = new Set<string>();
+  /** Brokered job answers by interaction ID, so a retried respond never starts a job twice. */
+  private readonly jobAnswers = new InteractionAnswers();
+  /** Workers whose brokered jobs are being serviced right now. */
+  private readonly brokeredJobsInFlight = new Set<string>();
   private launchReady(assignment?: ManagedGoalAssignment): boolean {
     return this.disposition() === "full" && assignment?.backend === "pi-auto"
       ? this.piAutoControllerReady()
@@ -3301,50 +3308,78 @@ export class TuiNativeManager {
     }
     return groups;
   }
-  /**
-   * Answer a full-AgentSH tmux worker's pending background_job interactions. Main runs each one
-   * through the owner's parent broker, tagged with the worker, and answers over
-   * respond_interaction.
-   */
-  private answerBackgroundJobs(g: Group, c: Child, m: TuiWorkerManifest): void {
+  private brokerIdentity(g: Group, c: Child) {
+    return {
+      sessionId: g.owner,
+      childId: c.taskId ?? c.childId,
+      cwd: c.spec.cwd,
+      delivery: "worker" as const,
+    };
+  }
+  /** Answer pending background_job requests and push finished jobs, off the observer's path. */
+  private serviceBrokeredJobs(g: Group, c: Child, m: TuiWorkerManifest): void {
+    const key = `${g.id}:${c.childId}`;
+    if (this.brokeredJobsInFlight.has(key)) return;
+    this.brokeredJobsInFlight.add(key);
     void (async () => {
-      const status = await callTuiWorker(
-        m,
-        { operation: "status" },
-        {
-          timeoutMs: OBSERVATION_TIMEOUT_MS,
-        },
+      try {
+        await this.answerBackgroundJobs(g, c, m);
+        await sweepBrokeredCompletions({
+          broker: parentJobBroker(g.owner),
+          identity: this.brokerIdentity(g, c),
+          send: async (update) =>
+            this.workerAccepted(
+              await callTuiWorker(
+                m,
+                { operation: "job_completion", ...update },
+                { timeoutMs: OBSERVATION_TIMEOUT_MS },
+              ),
+            ),
+        });
+      } catch {
+        // The next observation retries the request or the completion.
+      } finally {
+        this.brokeredJobsInFlight.delete(key);
+      }
+    })();
+  }
+  private workerAccepted(response: unknown): unknown {
+    if (!(response as any)?.ok) throw new Error("Worker did not accept the brokered job update");
+    return response;
+  }
+  /** Answer the worker's pending background_job interactions through the owner's broker. */
+  private async answerBackgroundJobs(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
+    const status = await callTuiWorker(
+      m,
+      { operation: "status" },
+      {
+        timeoutMs: OBSERVATION_TIMEOUT_MS,
+      },
+    );
+    const pending = ((status.data as any)?.interactions?.interactions ?? []).filter(
+      (item: any) => !item.answer && item.request?.kind === "background_job",
+    );
+    for (const interaction of pending) {
+      const answer = await this.jobAnswers.answer(interaction.id, () =>
+        answerBackgroundJob({
+          broker: parentJobBroker(g.owner),
+          identity: this.brokerIdentity(g, c),
+          input: interaction.request,
+        }),
       );
-      const pending = ((status.data as any)?.interactions?.interactions ?? []).filter(
-        (item: any) =>
-          !item.answer &&
-          item.request?.kind === "background_job" &&
-          !this.jobAnswersInFlight.has(item.id),
-      );
-      for (const interaction of pending) {
-        this.jobAnswersInFlight.add(interaction.id);
-        try {
-          const answer = await answerBackgroundJob({
-            broker: parentJobBroker(g.owner),
-            identity: { sessionId: g.owner, childId: c.taskId ?? c.childId, cwd: c.spec.cwd },
-            input: interaction.request,
-          });
+      try {
+        this.workerAccepted(
           await callTuiWorker(
             m,
-            {
-              operation: "respond_interaction",
-              interactionId: interaction.id,
-              answer,
-            },
+            { operation: "respond_interaction", interactionId: interaction.id, answer },
             { timeoutMs: OBSERVATION_TIMEOUT_MS },
-          );
-        } catch {
-          // The worker keeps its pending request. The next observation retries it.
-        } finally {
-          this.jobAnswersInFlight.delete(interaction.id);
-        }
+          ),
+        );
+        this.jobAnswers.forget(interaction.id);
+      } catch {
+        // The stored answer is resent on the next observation. The job is not run again.
       }
-    })().catch(() => undefined);
+    }
   }
   private async reapChild(
     g: Group,
@@ -3361,6 +3396,12 @@ export class TuiNativeManager {
     provenDeadGoalAttempt?: boolean,
   ): Promise<void> {
     await this.nativeChildren.revoke(c.childId);
+    // Like its local jobs, a full-AgentSH worker's brokered jobs end with it.
+    if (g.launchMode === "agentsh-child")
+      await cancelBrokeredJobs({
+        broker: parentJobBroker(g.owner),
+        identity: this.brokerIdentity(g, c),
+      });
     if (
       !lifecycleDecision({
         type: "reapChildAdmission",
@@ -4896,14 +4937,9 @@ export class TuiNativeManager {
         { timeoutMs: OBSERVATION_TIMEOUT_MS },
       );
       if (cancellationSuperseded()) return;
-      if (
-        events.ok &&
-        ((events.data as any)?.events ?? []).some(
-          (event: any) =>
-            event.kind === "interaction_pending" && event.data?.kind === "background_job",
-        )
-      )
-        this.answerBackgroundJobs(g, c, m);
+      // A full-AgentSH tmux worker's brokered jobs are serviced on every observation, so a
+      // missed interaction_pending event cannot leave a request or a completion stranded.
+      if (m.launchMode === "agentsh-child") this.serviceBrokeredJobs(g, c, m);
       if (events.ok) {
         for (const event of (events.data as any)?.events ?? []) {
           if (event.workerEpoch !== m.workerEpoch) continue;

@@ -68,6 +68,8 @@ export function countOwnedActiveJobs(
 export type LocalJobController = {
   protocol: 1;
   sessionId: string;
+  /** Worker side: show a brokered job's completion as a local job completion would be shown. */
+  deliverCompletion?(update: { jobId: string; state: string; message: string }): Promise<unknown>;
   execute(callId: string, params: TuiWorkerJobParams, signal?: AbortSignal): Promise<any>;
   activeJobs?(): Promise<number>;
   jobProgress?(): Promise<import("../background-job/progress.ts").JobProgress[]>;
@@ -143,6 +145,8 @@ export type ParentJobIdentity = {
   childId: string;
   cwd: string;
   placement?: JobPlacement;
+  /** A full-AgentSH tmux worker: completions go to the worker, not to Main. */
+  delivery?: "worker";
 };
 export type ParentJobBroker = {
   protocol: 1;
@@ -154,6 +158,13 @@ export type ParentJobBroker = {
     signal?: AbortSignal,
     authorize?: (command: string, cwd: string) => Promise<void>,
   ): Promise<any>;
+  /** Terminal jobs of this child whose completion the worker has not received yet. */
+  undeliveredCompletions?(
+    identity: ParentJobIdentity,
+  ): Promise<Array<{ jobId: string; state: string; message: string }>>;
+  markCompletionDelivered?(identity: ParentJobIdentity, jobId: string): Promise<void>;
+  /** Cancel this child's still-active jobs. Returns how many were cancelled. */
+  cancelChildJobs?(identity: ParentJobIdentity): Promise<number>;
 };
 export function parentJobBroker(sessionId: string): ParentJobBroker | undefined {
   const broker = (globalThis as any)[JOB_BROKER_KEY] as ParentJobBroker | undefined;

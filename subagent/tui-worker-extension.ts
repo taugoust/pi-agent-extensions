@@ -599,6 +599,12 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
             return 0;
           return await controller.activeJobs();
         },
+        deliverJobCompletion: async (update) => {
+          const controller = context && localJobController(context.sessionManager.getSessionId());
+          if (!controller?.deliverCompletion)
+            throw new Error("Child-local job controller unavailable for this session");
+          return await controller.deliverCompletion(update);
+        },
         jobs: async (params, requestId) => {
           const controller = (globalThis as any).__paeLocalJobControllerV1;
           if (

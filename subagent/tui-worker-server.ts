@@ -93,6 +93,11 @@ export type TuiWorkerAdapter = {
     params: import("../shared/tui-worker-protocol.ts").TuiWorkerJobParams,
     requestId: string,
   ): Promise<unknown>;
+  deliverJobCompletion?(update: {
+    jobId: string;
+    state: string;
+    message: string;
+  }): Promise<unknown>;
   activeJobs?(): Promise<number>;
   jobProgress?(): Promise<JobProgress[]>;
   cancelOwnedJobs?(): Promise<number>;
@@ -1528,6 +1533,15 @@ export class TuiWorkerServer {
       });
     let data: unknown;
     switch (r.operation) {
+      case "job_completion":
+        if (!this.adapter.deliverJobCompletion)
+          return fail("unavailable", "Job completion delivery is unavailable");
+        data = await this.adapter.deliverJobCompletion({
+          jobId: r.jobId,
+          state: r.state,
+          message: r.message,
+        });
+        break;
       case "jobs":
         data = await this.adapter.jobs!(r.params, r.requestId);
         await this.observeJobResult(r.params.action, (data as any)?.details);
