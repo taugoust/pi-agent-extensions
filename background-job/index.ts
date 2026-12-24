@@ -46,8 +46,6 @@ import {
   type SupervisedLaunch,
 } from "./manager.ts";
 import { normalizeByteRead, releaseReadLease } from "./supervised-read.mjs";
-import { executionCwd } from "./record-cwd.ts";
-import { claimWithBrokered } from "./brokered-claim.ts";
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { reapExpiredRetrieved } from "./retention.ts";
 import { JobStore } from "./store.ts";
@@ -678,7 +676,8 @@ function statusLine(record: JobRecord): string {
 function recordText(record: JobRecord): string {
   return [
     recordLine(record),
-    `cwd: ${sanitizeOutput(executionCwd(record))}`,
+    // A supervised job runs in its AgentSH session's cwd, such as a VM Goal's Draft workspace.
+    `cwd: ${sanitizeOutput(record.metadata.supervised?.cwd || record.metadata.cwd)}`,
     `command: ${preview(record.metadata.command, 200)}`,
     ...(record.metadata.supervised
       ? [`supervised: AgentSH session ${sanitizeOutput(record.metadata.supervised.sessionId)}`]
@@ -888,7 +887,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
   const quietState = installQuietState(
     pi,
     1000,
-    claimWithBrokered(deliveredWorkerCompletions, claimJobDelivery),
+    // A worker's brokered job lives in Main's store, where its completion reads as delivered.
+    // Main pushed it once, so the worker sends it.
+    (ctx, id) => (deliveredWorkerCompletions.has(id) ? "send" : claimJobDelivery(ctx, id)),
   );
 
   const readonlyManager = async () => {
