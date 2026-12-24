@@ -28,7 +28,8 @@ const RULES: Array<[RegExp, string]> = [
   [new RegExp(`(^|[\\s"'])(${SECRET_NAME})=\\S+`, "gi"), "$1$2=***"],
   // Authorization headers, with or without a scheme, and well-known token formats
   [/(\b(?:proxy-)?authorization:\s*(?:(?:bearer|basic|token)\s*)?)[^\s"',;]+/gi, "$1***"],
-  [/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***"],
+  // A digit tells a credential from prose such as "Basic authentication"
+  [/\b(Bearer|Basic|token)\s+(?=[A-Za-z._~+/=-]*\d)[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***"],
   [new RegExp(String.raw`\b(?:${TOKEN_FORMATS.join("|")})\b`, "g"), "***"],
 ];
 
