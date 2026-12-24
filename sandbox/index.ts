@@ -428,6 +428,8 @@ type SupervisorState = ApprovalState<ApprovalClient, AbortController> &
     autoApprover?: AutoApprover;
     /** Session-only /agentsh-auto override of the autoApprovals setting. */
     autoOverride?: boolean;
+    /** Approval titles denied per Pi tool call, so the tool result can say why it failed. */
+    deniedByToolCall?: Map<string, string[]>;
     /** Real cwd of AgentSH subagents by subagent_id, from subagent_child_start. */
     subagentCwds: Map<string, string>;
     /** Agent-authored task received with each trusted subagent_child_start event. */
@@ -1358,6 +1360,20 @@ function showTerminalApprovalPrompt(
       overlayOptions: { width: "100%", anchor: "bottom-center" },
     },
   );
+}
+
+function rememberDenial(
+  state: SupervisorState,
+  approval: ApprovalRequest,
+  resolution: ApprovalResolution,
+) {
+  const id = (approval.actor as { tool_call_id?: unknown } | undefined)?.tool_call_id;
+  if (resolution.decision !== "deny" || typeof id !== "string" || !id) return;
+  state.deniedByToolCall ??= new Map();
+  state.deniedByToolCall.set(id, [
+    ...(state.deniedByToolCall.get(id) ?? []),
+    approvalTitle(approval),
+  ]);
 }
 
 function setStatus(state: SupervisorState, ctx = state.ctx) {
@@ -3668,6 +3684,7 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
     const resolution = resolveChoice(choices, choice);
     const approvalClient = approvalClientFor(state, approval.id);
     await approvalClient.resolveApproval(approval.id, resolution);
+    rememberDenial(state, approval, resolution);
     state.autoApprover?.recordUserResolution(
       approval,
       autoApprovalContext(state, approval),
@@ -3880,6 +3897,7 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
         approval.id,
         classified.resolution!,
       );
+      rememberDenial(state, approval, classified.resolution!);
     } catch (error) {
       resolutionError = error;
       outcome = missingApprovalError(error) ? "missing" : "error";
@@ -5581,15 +5599,24 @@ export default function sandbox(pi: ExtensionAPI) {
               state.metadata.network_enforcement_live = false;
               setStatus(state, ctx);
             }
-            const semantic = failure
-              ? execFailureText(failure, exitCode)
-              : `Command exited with code ${exitCode}`;
+            const denied = state.deniedByToolCall?.get(toolCallId);
+            state.deniedByToolCall?.delete(toolCallId);
+            const semantic = [
+              failure ? execFailureText(failure, exitCode) : `Command exited with code ${exitCode}`,
+              ...(denied?.length
+                ? [
+                    `AgentSH denied: ${denied.join("; ")}. ` +
+                      "Don't retry it unchanged; work around it or report the denial.",
+                  ]
+                : []),
+            ].join("\n");
             return {
               content: [{ type: "text", text: `${finalText}\n\n${semantic}` }],
               details,
               isError: true,
             };
           }
+          state.deniedByToolCall?.delete(toolCallId);
           return { content: [{ type: "text", text: finalText }], details, isError: false };
         } catch (error) {
           if (error instanceof CommandExecutionTimeoutError) {
