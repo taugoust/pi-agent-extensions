@@ -171,7 +171,11 @@ export function approvalTitle(a: ApprovalRequest) {
 /** One short line naming what was asked, as the prompt shows it. */
 export function approvalSummary(a: ApprovalRequest) {
   const { title, details } = approvalPresentation(a);
-  const line = [title.replace(/\?$/, ""), details[0]].filter(Boolean).join(": ");
+  // A generic approval says what it does in AgentSH's message, after the target.
+  const generic = title === "Allow this operation?" && a.target ? details[1] : undefined;
+  const line = generic
+    ? generic.replace(/\?$/, "")
+    : [title.replace(/\?$/, ""), details[0]].filter(Boolean).join(": ");
   return line.length > 160 ? `${line.slice(0, 159)}…` : line;
 }
 

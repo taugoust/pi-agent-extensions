@@ -737,4 +737,17 @@ for (const testCase of bodyCases) {
   assert.ok(!summary.includes("/nix/store"), summary);
 }
 
+// A generic approval is summarised by what AgentSH says it does.
+{
+  const summary = approvalSummary({
+    id: "publish",
+    kind: "approval",
+    rule: "approve-draft-publication",
+    target: "goal-repo (goal/notes)",
+    message: "Push Draft goal-repo result abc to github.com/o/r and open a PR into main?",
+  } as ApprovalRequest);
+  assert.ok(summary.startsWith("Push Draft goal-repo"), summary);
+  assert.ok(!summary.includes("Allow this operation"), summary);
+}
+
 console.log("sandbox approval model checks passed");
