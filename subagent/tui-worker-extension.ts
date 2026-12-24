@@ -96,6 +96,20 @@ export function createGoalParentNotificationService(
   );
 }
 
+/** Pi Auto coordinators report ready work to the owner. Only the owner lands it. */
+export function createGoalPublicationService(
+  getWorker: () => TuiWorkerServer | undefined,
+  allowed: () => boolean,
+) {
+  return {
+    publicationReady(summary: string): boolean {
+      const worker = getWorker();
+      if (!worker || !allowed()) return false;
+      return worker.publicationReady(summary);
+    },
+  };
+}
+
 /** Explicit -e entry point, loaded inside the one interactive child Pi process. */
 /** A coordinator compacts once its context passes this many tokens. */
 const COORDINATOR_COMPACT_TOKENS = 150_000;
@@ -823,6 +837,11 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         const notifyParent = createGoalParentNotificationService(() => worker, allowed);
         (globalThis as any).__paeGoalParentNotifyV1 = notifyParent;
       }
+      if (launchManifest?.assignedGoal?.backend === "pi-auto")
+        (globalThis as any).__paeGoalPublicationV1 = createGoalPublicationService(
+          () => worker,
+          allowed,
+        );
       if (nameStore && appliedName) await applyName(appliedName, "pi");
       if (nameStore) {
         nameWatch = setInterval(() => {
@@ -1457,6 +1476,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       delete (globalThis as any).__piIdleContextParentV1;
     parentIdleCapability = undefined;
     delete (globalThis as any).__paeGoalParentNotifyV1;
+    delete (globalThis as any).__paeGoalPublicationV1;
     await worker?.close();
     worker = undefined;
   });

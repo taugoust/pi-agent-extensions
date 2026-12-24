@@ -4922,6 +4922,16 @@ export class TuiNativeManager {
               if (this.notify && !this.notify(update)) break;
             }
           }
+          // A Pi Auto coordinator's ready work goes to the owner's landing hook, not Main.
+          if (event.kind === "publication_ready" && c.spec.assignedGoal?.backend === "pi-auto") {
+            const landing = (globalThis as any).__paeGoalLandingV1;
+            landing?.publicationReady?.({
+              ownerSessionId: g.owner,
+              entryId: c.spec.assignedGoal.entryId,
+              childId: c.childId,
+              summary: String(event.data?.summary ?? ""),
+            });
+          }
           // Completion is emitted from the current terminal snapshot below,
           // not historical settled events (which may precede a newer human turn).
           c.notifiedSequence = Math.max(c.notifiedSequence, event.sequence);

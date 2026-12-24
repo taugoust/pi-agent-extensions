@@ -130,6 +130,16 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
       });
 
       if (runtime.hostOwnedPublication) {
+        // The owner lands ready work in the background, so Main takes no step.
+        // Never set accepted here. This result is not a completion proof.
+        if (publicationReadyForOwner(summary)) {
+          const ready =
+            "Ready. The owner will apply, publish and record the PRs. Call goal_wait alone.";
+          return {
+            content: toolContent(ready),
+            details: completionDetails(goal, requestedGoalId, summary),
+          };
+        }
         const rejection =
           "The owner completes this Goal. When the work is ready, ask the parent to apply and " +
           "publish it with notify_parent and requires_guidance:true. Then call goal_wait alone.";
@@ -534,6 +544,12 @@ export function goalCompletionMarkdown(result: GoalCompletionRenderResult) {
 
 export function renderGoalCompletion(result: GoalCompletionRenderResult) {
   return new Markdown(goalCompletionMarkdown(result), 0, 0, getMarkdownTheme());
+}
+
+/** The owner's ready signal, when this coordinator is wired to its owner. */
+function publicationReadyForOwner(summary: string): boolean {
+  const service = (globalThis as any).__paeGoalPublicationV1;
+  return service?.publicationReady?.(summary) === true;
 }
 
 function toolContent(text: string) {

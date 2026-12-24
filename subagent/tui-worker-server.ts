@@ -602,6 +602,12 @@ export class TuiWorkerServer {
     this.event("notification", { artifact });
     return `${this.manifest.groupId}:${this.manifest.childId}:${this.state.sequence}`;
   }
+  /** A Pi Auto coordinator says its work is ready. The owner lands it. No Main message. */
+  publicationReady(summary: string): boolean {
+    if (this.sealed) return false;
+    this.event("publication_ready", { summary });
+    return true;
+  }
   hasNotificationState(state: { key: string; revision: string }): boolean {
     return this.evidence({ type: "notification-known", identity: state }).effects.some(
       (effect) => effect.type === "boolean" && effect.value,

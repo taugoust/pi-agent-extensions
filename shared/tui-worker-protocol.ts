@@ -277,7 +277,8 @@ export type TuiWorkerEvent = {
     | "idle_decision_cancelled"
     | "idle_decision_skipped"
     | "conversation_tool_start"
-    | "conversation_tool_end";
+    | "conversation_tool_end"
+    | "publication_ready";
   data?: unknown;
 };
 
