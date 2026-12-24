@@ -2412,6 +2412,17 @@ export function createWorkflowService(
       // Fresh authorization was supplied through the registered model tool,
       // not a fabricated UI-dialog response. All registry/executor fences,
       // durable intent, exact child identity and stop proofs are shared.
+      if (create && piAutoForRequest && scopedRepos !== undefined) {
+        const { piAutoGoalRepositories } = await import("./goal/own-branch.ts");
+        scopedRepos = await piAutoGoalRepositories(
+          scopedRepos,
+          params.objective!,
+          sessionId,
+          signal,
+        );
+        current();
+        fence.check();
+      }
       if (params.management) {
         stageManagement(params.request_id!, { id: entry?.id, change: params.management });
       }

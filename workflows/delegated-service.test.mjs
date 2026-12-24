@@ -1,7 +1,15 @@
 import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -42,6 +50,16 @@ const seams = {
     "return {details:{accepted:true}}}",
 };
 registerHooks({
+  // Worktree settings read the extension config manifest as a plain JSON import.
+  load(url, context, nextLoad) {
+    if (url.endsWith("/shared/extension-config-manifest.json"))
+      return {
+        shortCircuit: true,
+        format: "module",
+        source: `export default ${readFileSync(new URL(url), "utf8")}`,
+      };
+    return nextLoad(url, context);
+  },
   resolve(specifier, context, nextResolve) {
     if (
       context.parentURL?.endsWith("/workflows/delegated-child.ts") &&
@@ -60,6 +78,9 @@ registerHooks({
         url: `data:text/javascript,${encodeURIComponent(seams[specifier])}`,
         shortCircuit: true,
       };
+    // Worktree settings import TypeScript siblings by their .js name.
+    if (specifier === "../../shared/extension-defaults.js")
+      return nextResolve(specifier.replace(/\.js$/, ".ts"), context);
     return nextResolve(specifier, context);
   },
 });
@@ -3831,4 +3852,97 @@ test("new Goals pick Pi Auto under full supervision without the setting", (t) =>
   delete process.env.PI_SUPERVISED;
   f.runtime.settings.experimental = { piAutoCoordinator: true };
   assert.equal(f.service.piAutoCoordinatorEnabled(), true);
+});
+
+async function ownBranchFixture(t, branch, upstream) {
+  const { execFileSync } = await import("node:child_process");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "workflow-own-branch-")));
+  const agent = join(root, "agent");
+  const repo = join(root, "source");
+  const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+  execFileSync("git", ["init", "--quiet", "-b", "main", repo]);
+  git("config", "user.email", "fixture@example.invalid");
+  git("config", "user.name", "Fixture");
+  writeFileSync(join(repo, "NOTES.md"), "notes\n");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "fixture");
+  git("remote", "add", "origin", "https://github.com/example/fixture.git");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  if (branch !== "main") git("checkout", "--quiet", "-b", branch);
+  git("config", `branch.${branch}.remote`, "origin");
+  git("config", `branch.${branch}.merge`, `refs/heads/${upstream}`);
+  // Uncommitted work stays in the user's checkout.
+  writeFileSync(join(repo, "NOTES.md"), "local edit\n");
+  mkdirSync(agent);
+  writeFileSync(
+    join(agent, "pi-worktree.json"),
+    JSON.stringify({ worktreeRoot: join(root, "trees") }),
+  );
+  const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  t.after(() => {
+    if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const f = discoveryFixture(t, false);
+  f.runtime.settings.experimental = { piAutoCoordinator: true };
+  const before = { head: git("rev-parse", "HEAD"), status: git("status", "--porcelain") };
+  const created = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Add a line to NOTES.md and open a PR",
+      repos: [repo],
+      request_id: randomUUID(),
+    },
+    f.ctx,
+  );
+  return { f, root, repo, git, before, created };
+}
+
+test("a Pi Auto Goal on the default branch runs on its own goal branch", async (t) => {
+  const { f, root, repo, git, before, created } = await ownBranchFixture(t, "main", "main");
+  const [path] = created.goal.repos;
+  const { execFileSync } = await import("node:child_process");
+  const inTree = (...args) =>
+    execFileSync("git", ["-C", path, ...args], { encoding: "utf8" }).trim();
+  const branch = inTree("branch", "--show-current");
+  assert.match(branch, /^goal\/add-a-line-to-notes/);
+  assert.equal(path, join(root, "trees", "source", branch.replaceAll("/", "-")));
+  assert.equal(inTree("config", `branch.${branch}.remote`), "origin");
+  assert.equal(inTree("config", `branch.${branch}.merge`), `refs/heads/${branch}`);
+  assert.equal(inTree("rev-parse", "HEAD"), before.head);
+  assert.equal(inTree("status", "--porcelain"), "");
+  // The user's checkout, branch and uncommitted work are untouched.
+  assert.equal(git("branch", "--show-current"), "main");
+  assert.equal(git("rev-parse", "HEAD"), before.head);
+  assert.equal(git("status", "--porcelain"), before.status);
+  assert.equal(git("config", "branch.main.merge"), "refs/heads/main");
+  // The worktree is an owned harness worktree, so a merged PR can complete it.
+  const { ownedWorktrees } = await import("../shared/subagent-worktrees.ts");
+  const [record] = await ownedWorktrees(f.sessionId);
+  assert.equal(record.path, path);
+  assert.equal(record.branch, branch);
+  assert.equal(record.released, true);
+  // Another Goal with the same objective gets a readable suffix.
+  const second = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Add a line to NOTES.md and open a PR",
+      repos: [repo],
+      request_id: randomUUID(),
+    },
+    f.ctx,
+  );
+  assert.equal(second.goal.repos[0], `${path}-2`);
+});
+
+test("a Pi Auto Goal on a feature branch with its own upstream keeps that checkout", async (t) => {
+  const { repo, git, before, created } = await ownBranchFixture(t, "feature", "feature");
+  assert.deepEqual(created.goal.repos, [repo]);
+  assert.equal(git("worktree", "list", "--porcelain").match(/^worktree /gm).length, 1);
+  assert.equal(git("status", "--porcelain"), before.status);
 });
