@@ -5061,7 +5061,7 @@ process.stdin.on("end", () => {
     const updates = [];
     const toolResult = await subagentTool.execute(
       "stream-utf8",
-      { mode: "draft", task: "utf8", acceptance: ["Streaming retains valid UTF-8 text"] },
+      { task: "utf8", acceptance: ["Streaming retains valid UTF-8 text"] },
       undefined,
       (update) => updates.push(update),
       ctx,
@@ -5115,11 +5115,7 @@ process.stdin.on("end", () => {
 
     const artifactToolResult = await subagentTool.execute(
       "stream-artifact",
-      {
-        mode: "draft",
-        task: "artifact-overflow",
-        acceptance: ["Oversized output is retained in an artifact"],
-      },
+      { task: "artifact-overflow", acceptance: ["Oversized output is retained in an artifact"] },
       undefined,
       undefined,
       ctx,
@@ -5150,7 +5146,6 @@ process.stdin.on("end", () => {
     const backgroundStart = await subagentTool.execute(
       "background-artifact",
       {
-        mode: "draft",
         task: "artifact-overflow",
         background: true,
         acceptance: ["Background output is retained in a paginated artifact"],
@@ -5265,7 +5260,6 @@ process.stdin.on("end", () => {
     const failedToolResult = await subagentTool.execute(
       "stream-failure",
       {
-        mode: "draft",
         task: "typed-failure",
         acceptance: ["Typed backend failure is reported without claiming delivery"],
       },
@@ -5289,7 +5283,6 @@ process.stdin.on("end", () => {
     const typedTimeoutResult = await subagentTool.execute(
       "stream-typed-timeout",
       {
-        mode: "draft",
         task: "typed-timeout",
         timeout_ms: 40,
         acceptance: ["Typed timeout remains distinct from delivery"],
@@ -5332,7 +5325,6 @@ process.stdin.on("end", () => {
     const clientTimeoutResult = await subagentTool.execute(
       "stream-client-timeout",
       {
-        mode: "draft",
         tasks: [
           { task: "completed", acceptance: ["Completed sibling result is retained"] },
           { task: "client-timeout", acceptance: ["Timed-out sibling remains distinguishable"] },
@@ -5376,7 +5368,6 @@ process.stdin.on("end", () => {
     const dishonestToolUseResult = await subagentTool.execute(
       "stream-dishonest-tool-use",
       {
-        mode: "draft",
         task: "dishonest-tool-use",
         acceptance: ["Unsettled tool-use output cannot claim completion"],
       },
@@ -5405,7 +5396,6 @@ process.stdin.on("end", () => {
     const ordinalResult = await subagentTool.execute(
       "stream-ordinal-duplicates",
       {
-        mode: "draft",
         tasks: [
           { task: "ordinal-duplicate", acceptance: ["First ordinal retains its identity"] },
           { task: "ordinal-duplicate", acceptance: ["Second ordinal retains its identity"] },
@@ -5438,11 +5428,7 @@ process.stdin.on("end", () => {
 
     const partialTransportResult = await subagentTool.execute(
       "stream-partial-transport",
-      {
-        mode: "draft",
-        task: "partial-transport",
-        acceptance: ["Partial transport retains completed output"],
-      },
+      { task: "partial-transport", acceptance: ["Partial transport retains completed output"] },
       undefined,
       undefined,
       ctx,
@@ -5478,7 +5464,6 @@ process.stdin.on("end", () => {
     const cancelledToolResult = await subagentTool.execute(
       "stream-cancel",
       {
-        mode: "draft",
         tasks: [
           { task: "cancel-stream", acceptance: ["Completed output survives sibling cancellation"] },
           { task: "wait-for-cancel", acceptance: ["Cancellation terminates the pending sibling"] },
