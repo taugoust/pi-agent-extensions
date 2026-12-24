@@ -4945,8 +4945,11 @@ export default function (pi: ExtensionAPI) {
           launch.background !== true &&
           !launch.action &&
           launch.mode !== "draft" &&
-          selectSubagentBackend(agentSHBridge(), agentSHStartup, plainNativeRequest(launch))
-            .kind === "native";
+          selectSubagentBackend(
+            agentSHBridge(),
+            agentSHStartup,
+            plainNativeRequest(launch, internalManagedExecution),
+          ).kind === "native";
         if (!internalManagedExecution) {
           const toolsFromProfile = launchSpecs(params).map(usesProfileTools);
           params = await resolveSubagentProfiles(params, ctx);
@@ -4960,8 +4963,11 @@ export default function (pi: ExtensionAPI) {
         // would turn an explicit zero-tool profile into backend defaults.
         if (
           namedProfile &&
-          selectSubagentBackend(agentSHBridge(), agentSHStartup, plainNativeRequest(params))
-            .kind === "agentsh"
+          selectSubagentBackend(
+            agentSHBridge(),
+            agentSHStartup,
+            plainNativeRequest(params, internalManagedExecution),
+          ).kind === "agentsh"
         ) {
           const specs = params.tasks ?? params.chain ?? [params];
           if (specs.some((spec: any) => Array.isArray(spec.tools) && spec.tools.length === 0))
@@ -5653,8 +5659,11 @@ export default function (pi: ExtensionAPI) {
           params.action ||
           params.mode === "draft" ||
           process.platform !== "linux" ||
-          selectSubagentBackend(agentSHBridge(), agentSHStartup, plainNativeRequest(params))
-            .kind !== "native"
+          selectSubagentBackend(
+            agentSHBridge(),
+            agentSHStartup,
+            plainNativeRequest(params, internalManagedExecution),
+          ).kind !== "native"
         )
           throw new Error(
             "Worktree launch is supported by native Linux workers only. No backend " +
@@ -5686,8 +5695,11 @@ export default function (pi: ExtensionAPI) {
       if (
         configuredVerification &&
         (process.platform !== "linux" ||
-          selectSubagentBackend(agentSHBridge(), agentSHStartup, plainNativeRequest(params))
-            .kind !== "native" ||
+          selectSubagentBackend(
+            agentSHBridge(),
+            agentSHStartup,
+            plainNativeRequest(params, internalManagedExecution),
+          ).kind !== "native" ||
           params.action ||
           params.mode === "draft")
       ) {
@@ -5710,7 +5722,7 @@ export default function (pi: ExtensionAPI) {
         const selected = selectSubagentBackend(
           agentSHBridge(),
           agentSHStartup,
-          plainNativeRequest(params),
+          plainNativeRequest(params, internalManagedExecution),
         );
         if (selected.kind === "unavailable") throw new Error(selected.message);
         if (selected.kind === "native") {
@@ -5800,7 +5812,11 @@ export default function (pi: ExtensionAPI) {
           );
         }
         const bridge = agentSHBridge();
-        const backend = selectSubagentBackend(bridge, agentSHStartup, plainNativeRequest(params));
+        const backend = selectSubagentBackend(
+          bridge,
+          agentSHStartup,
+          plainNativeRequest(params, internalManagedExecution),
+        );
         if (backend.kind === "unavailable") throw new Error(backend.message);
         if (backend.kind === "agentsh" && permissionSelection?.selected) {
           throw new Error(
@@ -5907,7 +5923,11 @@ export default function (pi: ExtensionAPI) {
         );
       }
       const bridge = agentSHBridge();
-      const backend = selectSubagentBackend(bridge, agentSHStartup, plainNativeRequest(params));
+      const backend = selectSubagentBackend(
+        bridge,
+        agentSHStartup,
+        plainNativeRequest(params, internalManagedExecution),
+      );
       if (backend.kind === "unavailable") throw new Error(backend.message);
       if (backend.kind === "agentsh" && permissionSelection?.selected) {
         throw new Error(

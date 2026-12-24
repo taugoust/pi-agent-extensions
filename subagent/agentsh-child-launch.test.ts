@@ -33,6 +33,8 @@ test("plain requests are the only ones that run as native workers under full Age
   assert.equal(plainNativeRequest({ task: "x", background: true }), false);
   assert.equal(plainNativeRequest({ operation: "list" }), false);
   assert.equal(plainNativeRequest({ action: "promote", draft_id: "d" }), false);
+  // A managed background re-entry has lost `background`, but its outer call chose the adapter.
+  assert.equal(plainNativeRequest({ task: "x" }, true), false);
 });
 
 test("full AgentSH selects native for plain launches and keeps the adapter for drafts", () => {

@@ -27,10 +27,16 @@ export type AdaptiveSubagentBackend =
 
 /**
  * A plain launch (no operation, draft or action, and not background) that runs as a native worker
- * under full AgentSH. Background and control forms keep their current backend.
+ * under full AgentSH. Background and control forms keep their current backend. A managed re-entry
+ * has already had its backend chosen by the outer call, and it no longer carries `background`.
  */
-export function plainNativeRequest(params: Record<string, unknown>): boolean {
-  return !params.operation && nativeSubagentRequestSupported(params) && params.background !== true;
+export function plainNativeRequest(params: Record<string, unknown>, managed = false): boolean {
+  return (
+    !managed &&
+    !params.operation &&
+    nativeSubagentRequestSupported(params) &&
+    params.background !== true
+  );
 }
 
 /** Select once at tool execution time. Never bypass a selected full AgentSH boundary. */
@@ -63,7 +69,8 @@ export function selectSubagentBackend(
     return {
       kind: "unavailable",
       message:
-        "AgentSH is configured but its native child bridge is unavailable. Native fallback is disabled",
+        "AgentSH is configured but its native child bridge is unavailable. " +
+        "Native fallback is disabled",
     };
   }
   if (disposition.kind === "full" && adapterValid) return { kind: "agentsh" };
