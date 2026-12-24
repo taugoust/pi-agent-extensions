@@ -2705,8 +2705,6 @@ process.stdin.on("end", () => {
     }
   });
 
-  // A subagent child that cannot reach the supervisor must fail its run instead of letting the
-  // model report refused tools as a normal result.
   // A child's first prompt can start while its supervisor attach is still in flight.
   await check("REST subagent child waits for its attach before its first run", async () => {
     clearAgentSHEnv();
@@ -2777,6 +2775,8 @@ process.stdin.on("end", () => {
     }
   });
 
+  // A subagent child that cannot reach the supervisor must fail its run instead of letting the
+  // model report refused tools as a normal result.
   await check("REST subagent child without supervisor fails its run", async () => {
     clearAgentSHEnv();
     process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
