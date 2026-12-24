@@ -92,7 +92,7 @@ test("a failed Draft action shows pi-auto's error, not its JSON result", async (
   });
   const { deps, lines } = harness({
     publish: async () => {
-      throw new Error(result);
+      throw new Error(`${result}\nDraft session-1 kept.`);
     },
   });
   await landPiAutoGoal(deps);

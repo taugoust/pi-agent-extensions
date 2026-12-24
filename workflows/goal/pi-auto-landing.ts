@@ -44,11 +44,16 @@ export function parsePublishedPrUrls(output: string): string[] {
 /** A Draft action failure is a JSON result; its summary's last line is pi-auto's own error. */
 function reasonText(error: unknown): string {
   let text = error instanceof Error ? error.message : String(error);
-  try {
-    const summary = JSON.parse(text)?.summary;
-    if (typeof summary === "string") text = summary.trim().split("\n").at(-1) ?? "";
-  } catch {
-    // Not a Draft action result.
+  // The Draft action result is one JSON line, possibly followed by other output.
+  for (const line of text.split("\n")) {
+    try {
+      const summary = JSON.parse(line)?.summary;
+      if (typeof summary !== "string") continue;
+      text = summary.trim().split("\n").at(-1) ?? "";
+      break;
+    } catch {
+      // Not the Draft action result.
+    }
   }
   text = text.replace(/\s+/g, " ").replace(/\.$/, "").trim();
   return (text || "unknown error").slice(0, MAX_REASON_LENGTH);
