@@ -624,8 +624,10 @@ export function step(state: State, event: Event): Result {
       }
       case "launch": {
         const entry = event.entry;
-        if (event.action === "goals.start" && (entry.status !== "paused" || entry.child))
-          return reject("Start requires an unstarted paused goal");
+        if (event.action === "goals.start" && entry.child)
+          return reject("This Goal was started before. Resume it instead of starting it again");
+        if (event.action === "goals.start" && entry.status !== "paused")
+          return reject("Only a paused Goal can be started");
         const resumable = event.landing ? entry.status === "active" : entry.status !== "active";
         if (event.action === "goals.resume" && (!resumable || !entry.child))
           return reject("Resume requires an inactive linked goal");

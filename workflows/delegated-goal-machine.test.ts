@@ -177,6 +177,21 @@ test("pause receipts preserve independently stopped outcomes", () => {
     assert.equal(active.waiting, "wake");
   }
 });
+test("start of a once-started Goal is refused with its own reason", () => {
+  const state = initialState();
+  const linked = { ...entry, child: { taskId: "t", childId: "c", jobId: "j", attempt: 1 } };
+  const restarted = step(state, { type: "launch", action: "goals.start", entry: linked });
+  const active = step(state, {
+    type: "launch",
+    action: "goals.start",
+    entry: { ...entry, status: "active" },
+  });
+  assert.equal(restarted.ok, false);
+  assert.equal(active.ok, false);
+  if (restarted.ok || active.ok) throw new Error("Accepted");
+  assert.notEqual(restarted.reason, active.reason);
+  assert.equal(step(state, { type: "launch", action: "goals.resume", entry: linked }).ok, true);
+});
 test("revision authority and launch guards", () => {
   const state = initialState();
   accepted(state, { type: "revision", request, entry });
