@@ -2167,7 +2167,7 @@ export function createWorkflowService(
     };
   }
   // The saved-goal revisions the model last saw. A mutation is rejected when
-  // its goal changed since then; the rejection shows the new state.
+  // its goal changed since then. The rejection names the goal and its new status.
   const seenSavedRevisions = new Map<string, number>();
   const seenSaved = (view: { id: string; revision: number }) => {
     seenSavedRevisions.set(view.id, view.revision);
@@ -2176,10 +2176,10 @@ export function createWorkflowService(
   function rejectIfChangedSinceSeen(action: string, entry: SavedEntry | undefined) {
     const seen = entry && seenSavedRevisions.get(entry.id);
     if (!entry || seen === undefined || seen === entry.revision) return;
-    const view = seenSaved(savedGoalView(entry, false));
+    seenSaved(entry);
     throw new Error(
-      `Saved goal ${action} rejected: the goal changed since you last saw it ` +
-        `(now: ${JSON.stringify(view)}). Check it still applies and call again`,
+      `Saved Goal ${entry.id} changed since you last saw it, so ${action} was not applied. ` +
+        `It is now ${entry.status}. Check it still applies and call again.`,
     );
   }
   /** UI command only: no saved-tool action or generic workflow mutation exposes this. */

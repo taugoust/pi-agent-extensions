@@ -1021,6 +1021,45 @@ test("saved PR cleanup reads exact Taskwarrior provenance without changing it", 
   assert.equal(service.savedGoalPrCleanupRevision(binding), undefined);
 });
 
+test("a stale saved-Goal rejection names the Goal without dumping its record", async (t) => {
+  const f = discoveryFixture(t, false);
+  const created = await f.service.manageSavedGoal(
+    { scope: "saved", action: "create", objective: "Reject stale", request_id: "create-stale" },
+    f.ctx,
+  );
+  const id = created.goal.id;
+  await f.service.manageSavedGoal({ scope: "saved", action: "status", goal_id: id }, f.ctx);
+  const backend = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+  const state = backend.load();
+  const entry = state.entries.find((item) => item.id === id);
+  entry.revision++;
+  state.revision++;
+  entry.repos = [f.root];
+  entry.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pinned/bin/pi-auto-worker",
+    repos: [f.root],
+    taskId: "task:stale",
+    childId: "child:stale",
+    jobId: "job:stale",
+    attempt: 1,
+  };
+  backend.save(state);
+  await f.snapshot();
+  await assert.rejects(
+    f.service.manageSavedGoal(
+      { scope: "saved", action: "resume", goal_id: id, request_id: "resume-stale" },
+      f.ctx,
+    ),
+    (error) => {
+      assert.ok(error.message.includes(id));
+      assert.ok(!error.message.includes("/nix/store"));
+      assert.ok(!error.message.includes("{"));
+      return true;
+    },
+  );
+});
+
 test("Taskwarrior question history is read-only in status and bridge snapshots", async (t) => {
   const f = discoveryFixture(t, false);
   const created = await f.service.manageSavedGoal(

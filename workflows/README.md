@@ -409,9 +409,9 @@ unresolved blockers cannot be bypassed.
 
 The model never supplies revisions, request IDs or authorization flags. The service remembers the
 revision of each saved goal the model last saw (from list, status or its own calls) and rejects a
-mutation if the goal changed since; the error shows the new state, so a deliberate retry goes
-through. The tool call ID is the registry request ID, and the current registry/entry revisions fill
-the registry's own fences.
+mutation if the goal changed since; the error names the goal and its new status, which counts as
+seen, so a deliberate retry goes through. The tool call ID is the registry request ID, and the
+current registry/entry revisions fill the registry's own fences.
 
 Mutations require a new user instruction, not automatic continuation. They reuse the existing
 serialized/idempotent registry, durable intent and native child executor, including execution
