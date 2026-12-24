@@ -188,11 +188,11 @@ export function approvalClosedNotice(a: ApprovalRequest, now = Date.now()) {
     : `Answered or closed elsewhere: ${approvalSummary(a)}`;
 }
 
-// Auto-approved reads and metadata checks are routine; only effects get a line.
+// Auto-approved file reads and file effects stay in the decision log with no chat line. Commands,
+// network and publication still get one line each.
 export function autoApprovalNotice(a: ApprovalRequest): string | undefined {
-  const quiet = ["open", "read", "stat", "access", "list", "readlink"];
   const kind = (a.kind || "").trim().toLowerCase();
-  if (kind === "file" && quiet.includes(approvalOperation(a).toLowerCase())) return undefined;
+  if (kind === "file") return undefined;
   return `Auto-approved: ${approvalSummary(a)}`;
 }
 

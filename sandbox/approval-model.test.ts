@@ -796,13 +796,11 @@ for (const testCase of bodyCases) {
   assert.ok(!summary.includes("Allow this operation"), summary);
 }
 
-// An auto-approved read stays quiet; an auto-approved effect gets one line.
+// An auto-approved file read or file effect stays quiet. A command still gets one line.
 {
-  const read = { id: "r", kind: "file", target: "/home/u/.nix-profile/bin/python._pth" };
-  assert.equal(autoApprovalNotice({ ...read, fields: { operation: "open" } }), undefined);
-  assert.equal(autoApprovalNotice({ ...read, fields: { operation: "stat" } }), undefined);
-  const write = autoApprovalNotice({ ...read, fields: { operation: "write" } });
-  assert.ok(write?.includes("python._pth"), write);
+  const read = { id: "r", kind: "file", target: "/home/u/.cache/nix/eval-cache-v5/x.sqlite" };
+  for (const operation of ["open", "stat", "write", "create", "delete", "symlink", "mkdir"])
+    assert.equal(autoApprovalNotice({ ...read, fields: { operation } }), undefined, operation);
   const command = {
     id: "c",
     kind: "command",
