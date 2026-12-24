@@ -4,7 +4,12 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { prepareReapBudget, TuiWorkerTmux, verificationBudget } from "./tui-worker-tmux.ts";
+import {
+  prepareReapBudget,
+  processIdentity,
+  TuiWorkerTmux,
+  verificationBudget,
+} from "./tui-worker-tmux.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { BackgroundJobManager } from "../background-job/manager.ts";
@@ -73,6 +78,49 @@ async function fixture() {
     },
   };
 }
+
+test("reap retries server replies without accepting a different epoch", async () => {
+  const f = await fixture();
+  delete (f.tmux as any).inspect;
+  f.manifest.placement.serverEpoch = await processIdentity(process.pid);
+  let replies = ["", "not-a-pid", String(process.pid)];
+  let queries = 0;
+  let kills = 0;
+  (f.tmux as any).run = async (_socket: string, args: string[]) => {
+    if (args.at(-1) === "#{pid}") {
+      queries++;
+      return replies.length > 1 ? replies.shift() : replies[0];
+    }
+    if (args.at(-1)?.includes("#{pane_dead}"))
+      return `${f.manifest.placement.ownershipNonce}|${f.manifest.groupId}|1|2147483647`;
+    if (args.at(-1) === "#{session_id}|#{window_id}|#{pane_id}") return "$1|@1|%1";
+    if (args[0] === "if-shell") {
+      kills++;
+      return "";
+    }
+    throw new Error("Unexpected tmux command");
+  };
+  try {
+    await f.tmux.reap(f.manifest);
+    assert.ok(queries >= 3);
+    assert.equal(kills, 1);
+    await rm(f.store.path("reaped.json"));
+    await rm(f.store.path("reap-intent.json"));
+    queries = 0;
+    replies = ["", String(process.pid)];
+    f.manifest.placement.serverEpoch = "1:different-server";
+    await assert.rejects(f.tmux.reap(f.manifest), Error);
+    assert.equal(queries, 2, "a valid mismatched epoch is refused without more retries");
+    assert.equal(kills, 1);
+    queries = 0;
+    replies = ["not-a-pid"];
+    await assert.rejects(f.tmux.reap(f.manifest), Error);
+    assert.ok(queries > 1 && queries <= 4, "unanswered server retries are bounded");
+    assert.equal(kills, 1);
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
 
 test("prepare-reap budget covers job cleanup while verification budget stays independent", () => {
   const manifest: any = { verification: undefined };

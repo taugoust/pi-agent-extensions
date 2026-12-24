@@ -45,6 +45,8 @@ export type WorktreeReapRequest = {
   context: Pick<CompletionContext, "cwd" | "isIdle" | "hasPendingMessages"> & {
     safety?: CompletionSafety;
     managedWorktreeActivity?: (path: string) => Promise<boolean>;
+    /** Reap-only controller evidence. Dead unreaped co-tenants require retaining the tree. */
+    managedWorktreeIdlePeers?: (path: string) => Promise<boolean>;
   };
   /** Apply dirty/merge cleanup policy to this authenticated root without narrowing descendants. */
   mergedRootPolicy?: boolean;
@@ -366,6 +368,10 @@ export async function reapOwnedWorktrees(
         });
         if (mergedDecision?.decision === "refuse")
           throw new Error(mergedDecision.reason ?? "Worktree cleanup was refused");
+        if (root && (await supplied.context.managedWorktreeIdlePeers?.(record.path))) {
+          dispatch({ type: "idle-peer-root", record, inspection });
+          return;
+        }
         if (mergedDecision?.decision === "retain") {
           mergedPolicy = mergedReapStep(mergedDecision, { type: "retained-reported" });
           if (!mergedPolicy.ok) throw new Error(mergedPolicy.error);
