@@ -622,6 +622,7 @@ type Child = {
   terminalNotificationFailure?: TerminalNotificationFailure;
   lastOutcome?: unknown;
   reportOutcome?: unknown;
+  terminalOutcomeArtifact?: string;
   requiresCompaction?: boolean;
   /** This failed attempt is certified to have never passed the Pi launch gate. */
   launchNoEffect?: true;
@@ -851,7 +852,8 @@ const terminalToken = (child: Child) => {
     { kind: "publication" },
     {
       type: "identifyToken",
-      report: child.report,
+      // Notification wakes rewrite the report artifact but retain the outcome artifact.
+      report: child.terminalOutcomeArtifact ?? child.report,
       attempt: child.attempt,
       sequence: child.runSequence,
       waiting: child.state === "waiting",
@@ -4535,6 +4537,8 @@ export class TuiNativeManager {
             c.spec.acceptance ?? [],
           )
         : c.lastOutcome;
+    c.terminalOutcomeArtifact =
+      c.reportOutcome || c.lastOutcome ? (state.reportOutcome ?? state.lastOutcome) : undefined;
     if (c.spec.verification?.length) {
       c.verification = this.retainedVerification(g, c);
       if (verificationFailedForDelivery(c))
@@ -4857,6 +4861,8 @@ export class TuiNativeManager {
               c.spec.acceptance ?? [],
             )
           : c.lastOutcome;
+      c.terminalOutcomeArtifact =
+        c.reportOutcome || c.lastOutcome ? (state.reportOutcome ?? state.lastOutcome) : undefined;
       // Use this authenticated snapshot's current verdict before deciding
       // whether a delivered claim failed; a prior cached status may be stale.
       this.observeVerification(g, c, m, state, observationTurn);
@@ -10165,6 +10171,10 @@ export class TuiNativeManager {
             child.lastOutcome = taskOutcome(artifacts.lastOutcome, child.spec.acceptance ?? []);
           if (artifacts.reportOutcome)
             child.reportOutcome = taskOutcome(artifacts.reportOutcome, child.spec.acceptance ?? []);
+          child.terminalOutcomeArtifact =
+            child.reportOutcome || child.lastOutcome
+              ? (snapshot.reportOutcome ?? snapshot.lastOutcome)
+              : undefined;
           const artifact = artifacts.report as any;
           child.error =
             typeof artifact.error === "string"
