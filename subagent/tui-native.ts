@@ -984,7 +984,7 @@ export class TuiNativeManager {
   successorReapWaitMs = OBSERVATION_TIMEOUT_MS;
   private groups = new Map<string, Group>();
   private groupDiskSnapshots = new WeakMap<Group, string>();
-  private cancellingChildren = new Set<string>();
+  private cancellingChildren = new Map<string, Promise<number>>();
   private reapingChildren = new Set<string>();
   /** Settles when the automatic reap reserved in reapingChildren ends. */
   private childReaps = new Map<string, Promise<void>>();
@@ -8094,18 +8094,24 @@ export class TuiNativeManager {
     const targets = onlyChild ? [onlyChild] : g.children;
     if (targets.some((child) => this.reapingChildren.has(child.childId)))
       return Promise.reject(new Error("Worker cleanup is already in progress"));
-    if (targets.some((child) => this.cancellingChildren.has(child.childId)))
-      return Promise.reject(new Error("Worker cancellation is already in progress"));
-    for (const child of targets) {
+    // A second cancel of the same workers joins the one in flight. Cancel is idempotent.
+    const running = targets.map((child) => this.cancellingChildren.get(child.childId));
+    if (running.every((flight) => flight !== undefined && flight === running[0]))
+      return running[0]!;
+    if (running.some((flight) => flight !== undefined))
+      return Promise.all(running.filter(Boolean)).then(() => this.cancelGroup(g, onlyChild));
+    for (const child of targets)
       this.observationEpochs.set(
         child.childId,
         (this.observationEpochs.get(child.childId) ?? 0) + 1,
       );
-      this.cancellingChildren.add(child.childId);
-    }
-    return this.cancelGroupBody(g, onlyChild).finally(() => {
-      for (const child of targets) this.cancellingChildren.delete(child.childId);
+    const flight = this.cancelGroupBody(g, onlyChild).finally(() => {
+      for (const child of targets)
+        if (this.cancellingChildren.get(child.childId) === flight)
+          this.cancellingChildren.delete(child.childId);
     });
+    for (const child of targets) this.cancellingChildren.set(child.childId, flight);
+    return flight;
   }
   private async cancelGroupBody(g: Group, onlyChild?: Child): Promise<number> {
     if (!onlyChild)

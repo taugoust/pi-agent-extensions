@@ -896,15 +896,15 @@ test("hung Goal RPC force-stops, reconciles parent state, then reaps", async () 
       fixture.owner,
     );
     await new Promise((resolve) => setTimeout(resolve, 10));
-    await assert.rejects(
-      fixture.manager.operation(
-        { operation: "cancel", child_id: fixture.child.childId },
-        fixture.owner,
-      ),
+    // A second cancel of the same worker joins the one in flight.
+    const joinedCancel = fixture.manager.operation(
+      { operation: "cancel", child_id: fixture.child.childId },
+      fixture.owner,
     );
     await fixture.manager.refresh(fixture.owner);
     const cancelled = await pendingCancel;
     assert.equal(cancelled.details.child_id, fixture.child.childId);
+    assert.equal((await joinedCancel).details.child_id, fixture.child.childId);
     assert.equal(fixture.group.children[0].state, "cancelled");
     assert.equal(sibling.state, "completed");
     assert.equal(fixture.group.cancelled, false);
