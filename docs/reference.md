@@ -1102,14 +1102,16 @@ trust/precedence, narrowing-only tool overrides and examples.
 
 For `prompt`, optional `job_id` is a checked assertion that the child belongs to that group, not a
 second target. Unknown, foreign, or mismatched identities fail before delivery; omitting it retains
-child-only control. A rejected control call never relaunches the task. Root cancellation can also
-mark an exact unallocated Pending descendant cancelled after its owner is proven stopped. It does
-not require a worker manifest or RPC because no worker exists. Allocated, launching or ambiguous
-children still use the existing guarded cancellation path. `recover_initial` inspects the exact
-retained worker receipt and process evidence. `reconcile` only records a proven dispatch or a proven
-not-dispatched receipt after process death. Queued, unknown, missing and stale-epoch evidence keep
-the delivery fence. It never resends the initial prompt. Inspect the same child/attempt/worker epoch
-again after uncertainty clears before resuming.
+child-only control. An ancestor can also prompt a running descendant worker by its exact `child_id`.
+The prompt goes straight to that worker, and its own parent still owns it. A rejected control call
+never relaunches the task. Root cancellation can also mark an exact unallocated Pending descendant
+cancelled after its owner is proven stopped. It does not require a worker manifest or RPC because no
+worker exists. Allocated, launching or ambiguous children still use the existing guarded
+cancellation path. `recover_initial` inspects the exact retained worker receipt and process
+evidence. `reconcile` only records a proven dispatch or a proven not-dispatched receipt after
+process death. Queued, unknown, missing and stale-epoch evidence keep the delivery fence. It never
+resends the initial prompt. Inspect the same child/attempt/worker epoch again after uncertainty
+clears before resuming.
 
 `amend_acceptance` is a parent-only scope change for the exact live worker attempt. It requires the
 current acceptance revision, a non-empty subset of the existing criteria, and a reason. The reason,
