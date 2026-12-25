@@ -1,6 +1,6 @@
 # Usage: source subagent-check.sh
 # Inputs (environment): srcRoot, fixtureRoot, sandboxOnlyBundle, subagentOnlyBundle, piAutoBundle,
-# mkfifoBin, piBin (empty to skip real-Pi tests), tuiRootLauncher, tuiRootMode.
+# mkfifoBin, piBin (empty to skip real-Pi tests), tuiRootLauncher, tuiRootMode, tier (fast/release).
 set -euo pipefail
 
 export HOME="$TMPDIR/home"
@@ -202,46 +202,50 @@ mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
 # Deliberately narrow double; real-Pi integration below exercises the actual SDK/runtime.
 cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
-node --test "$workdir/out/subagent/permission-relay-machine.test.js"
-node --test "$workdir/out/shared/process-identity.test.mjs"
-node --test "$workdir/out/shared/subagent-permission-machine.test.js"
-node --test "$workdir/out/subagent/process-identity.test.js"
-node --test "$workdir/out/subagent/platform.test.js"
-node --test "$workdir/out/subagent/legacy-reap.test.js"
-timeout -k 10s 180s node "$workdir/out/subagent/control.test.js"
-node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
-node --test "$workdir/out/shared/root-prompt-relay.test.js"
-node --test "$workdir/out/subagent/config.test.js"
-cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
-node --test "$workdir/out/subagent/profiles.test.js"
-# Only Pi Auto bundles host saved-Goal coordinators and their account enforcement.
-[ -f "$piAutoBundle/subagent/pi-auto-host-routing.ts" ]
-for helper in accounts account-store storage account-activation account-controls \
-  accounts-protocol oauth oauth-credential-source runtime-auth session-follower \
-  session-selection; do
-  [ -f "$piAutoBundle/openai-accounts/$helper.ts" ]
-done
-[ -f "$piAutoBundle/openai-accounts/proper-lockfile.d.ts" ]
-for dependency in proper-lockfile graceful-fs signal-exit; do
-  [ -f "$piAutoBundle/openai-accounts/node_modules/$dependency/package.json" ]
-done
-! jq -e '.pi.extensions[] | strings | contains("openai-accounts")' \
-  "$piAutoBundle/package.json" >/dev/null
-[ ! -e "$subagentOnlyBundle/openai-accounts" ]
-[ ! -e "$sandboxOnlyBundle/openai-accounts" ]
-node --test "$workdir/out/subagent/pi-auto-account-routing.test.js"
-node --test "$workdir/out/shared/session-routing.test.js"
-node --test "$workdir/out/shared/model-tiers.test.js"
-node "$workdir/out/subagent/outcome.test.js"
-node "$workdir/out/subagent/resume.test.js"
-node "$workdir/out/subagent/pi-invocation.test.js"
-node "$workdir/out/shared/quiet-state-machine.test.js"
-node "$workdir/out/shared/quiet-state-control-machine.test.js"
-node "$workdir/out/shared/quiet-state-dispatch-machine.test.js"
-node "$workdir/out/shared/quiet-state-policy-machine.test.js"
-node "$workdir/out/shared/quiet-state-ack-machine.test.js"
-node --test "$workdir/out/shared/guidance-notifications.test.js"
-TEST_MKFIFO="$mkfifoBin" timeout -k 10s 180s node "$workdir/out/subagent/native-rpc.test.js"
+# Compiled units, reducers and bundle assertions never launch a real Pi.
+if [[ "$tier" = fast ]]; then
+  node --test "$workdir/out/subagent/permission-relay-machine.test.js"
+  node --test "$workdir/out/shared/process-identity.test.mjs"
+  node --test "$workdir/out/shared/subagent-permission-machine.test.js"
+  node --test "$workdir/out/subagent/process-identity.test.js"
+  node --test "$workdir/out/subagent/platform.test.js"
+  node --test "$workdir/out/subagent/legacy-reap.test.js"
+  timeout -k 10s 180s node "$workdir/out/subagent/control.test.js"
+  node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
+  node --test "$workdir/out/shared/root-prompt-relay.test.js"
+  node --test "$workdir/out/subagent/config.test.js"
+  cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
+  node --test "$workdir/out/subagent/profiles.test.js"
+  # Only Pi Auto bundles host saved-Goal coordinators and their account enforcement.
+  [ -f "$piAutoBundle/subagent/pi-auto-host-routing.ts" ]
+  for helper in accounts account-store storage account-activation account-controls \
+    accounts-protocol oauth oauth-credential-source runtime-auth session-follower \
+    session-selection; do
+    [ -f "$piAutoBundle/openai-accounts/$helper.ts" ]
+  done
+  [ -f "$piAutoBundle/openai-accounts/proper-lockfile.d.ts" ]
+  for dependency in proper-lockfile graceful-fs signal-exit; do
+    [ -f "$piAutoBundle/openai-accounts/node_modules/$dependency/package.json" ]
+  done
+  ! jq -e '.pi.extensions[] | strings | contains("openai-accounts")' \
+    "$piAutoBundle/package.json" >/dev/null
+  [ ! -e "$subagentOnlyBundle/openai-accounts" ]
+  [ ! -e "$sandboxOnlyBundle/openai-accounts" ]
+  node --test "$workdir/out/subagent/pi-auto-account-routing.test.js"
+  node --test "$workdir/out/shared/session-routing.test.js"
+  node --test "$workdir/out/shared/model-tiers.test.js"
+  node "$workdir/out/subagent/outcome.test.js"
+  node "$workdir/out/subagent/resume.test.js"
+  node "$workdir/out/subagent/pi-invocation.test.js"
+  node "$workdir/out/shared/quiet-state-machine.test.js"
+  node "$workdir/out/shared/quiet-state-control-machine.test.js"
+  node "$workdir/out/shared/quiet-state-dispatch-machine.test.js"
+  node "$workdir/out/shared/quiet-state-policy-machine.test.js"
+  node "$workdir/out/shared/quiet-state-ack-machine.test.js"
+  node --test "$workdir/out/shared/guidance-notifications.test.js"
+  TEST_MKFIFO="$mkfifoBin" timeout -k 10s 180s node "$workdir/out/subagent/native-rpc.test.js"
+  node --test "$workdir/out/subagent/native-task-machine.test.js"
+fi
 
 # Native TUI tests need TS transformation, including constructor parameter properties.
 # The real Pi, when supplied, uses a local provider: no model/API requests.
@@ -267,13 +271,13 @@ ln -s "$workdir/out/node_modules" "$workdir/tui-runtime/node_modules"
 python3 "$fixtureRoot/rewrite-ts-imports.py" "$workdir/tui-runtime"
 substituteInPlace "$workdir/tui-runtime/shared/extension-defaults.ts" \
   --replace-fail "from $manifest;" "from $manifest with { type: \"json\" };"
-if [[ -n "$piBin" ]]; then
+if [[ "$tier" = release && -n "$piBin" ]]; then
   for file in pi-auto-goal-launch pi-auto-goal-environment; do
     PI_TUI_TEST_PI="$piBin" timeout -k 10s 180s node --experimental-transform-types --test \
       "$workdir/tui-runtime/subagent/$file.test.ts"
   done
 fi
-if [[ -n "$piBin" ]]; then
+if [[ "$tier" = release && -n "$piBin" ]]; then
   PI_BIN="$piBin" python3 "$srcRoot/background-job/reload.test.py"
   PI_BIN="$piBin" python3 "$srcRoot/subagent/quiet-state-reload.test.py"
   PI_BIN="$piBin" python3 "$srcRoot/subagent/foreground-tasks-reload.test.py"
@@ -328,7 +332,6 @@ runtimeTests=(
   subagent/canonical-names.test.ts
   subagent/group-wait.test.ts
   subagent/tui-native-observe.test.ts
-  subagent/group-retention.test.ts
   subagent/retained-goal-lookups.test.ts
   shared/worker-leftovers.test.ts
   shared/worker-job-cleanup-machine.test.ts
@@ -363,15 +366,22 @@ runtimeTests=(
   subagent/headless-identity-machine.test.ts
   subagent/headless-delivery-machine.test.ts
   subagent/headless-child-machine.test.ts
-  subagent/headless-foreground.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts
   subagent/schema.test.ts
   subagent/session-source.test.ts
-  subagent/tui-worker-tmux.test.ts
   subagent/retained-session.test.ts
-  subagent/tui-root.test.ts
 )
+# Real Pi/tmux TUI suites and fixtures measured over a minute run only at release.
+# Keep the lists disjoint so each test file runs in exactly one tier.
+if [[ "$tier" = release ]]; then
+  runtimeTests=(
+    subagent/group-retention.test.ts
+    subagent/headless-foreground.test.ts
+    subagent/tui-worker-tmux.test.ts
+    subagent/tui-root.test.ts
+  )
+fi
 # One process per file keeps failures attributable and bounds leaked handles. The
 # real-root fixture needs time for several worker lifecycles, not an unbounded run.
 for file in "${runtimeTests[@]}"; do
@@ -393,59 +403,61 @@ for file in "${runtimeTests[@]}"; do
     echo "Bun crashed in $file (#96). Running it again."
   done
 done
-# Regress the Nix-builder path length independently of the caller's TMPDIR.
-longTmp="$workdir/$(printf '%080d' 0)"
-mkdir -p "$longTmp"
-TMPDIR="$longTmp" timeout -k 10s 180s node --experimental-transform-types --test \
-  "$workdir/tui-runtime/subagent/dead-worker-resume.test.ts"
+if [[ "$tier" = fast ]]; then
+  # Regress the Nix-builder path length independently of the caller's TMPDIR.
+  longTmp="$workdir/$(printf '%080d' 0)"
+  mkdir -p "$longTmp"
+  TMPDIR="$longTmp" timeout -k 10s 180s node --experimental-transform-types --test \
+    "$workdir/tui-runtime/subagent/dead-worker-resume.test.ts"
 
-node "$fixtureRoot/assertions.mjs" \
-  "$workdir/out/subagent/parallel-result.js" \
-  "$workdir/out/subagent/backend.js" \
-  "$workdir/out/shared/agentsh-mode.js" \
-  "$workdir/out/subagent/background.js" \
-  "$workdir/out/subagent/foreground-handoff.js" \
-  "$workdir/out/subagent/result-artifact.js" \
-  "$workdir/out/subagent/permission-relay.js" \
-  "$workdir/out/shared/subagent-permission.js" \
-  "$workdir/out/subagent/permission-proxy.js"
-for bundle in "$sandboxOnlyBundle" "$subagentOnlyBundle"; do
-  test "$(jq '[.pi.extensions[] | select(. == "subagent")] | length' "$bundle/package.json")" -eq 1
-  test "$(jq '[.pi.extensions[] | select(. == "subagent-finalizer")] | length' \
-    "$bundle/package.json")" -eq 1
-  test "$(jq '[.pi.extensions[] | select(. == "background-job")] | length' \
-    "$bundle/package.json")" -eq 1
-  test -f "$bundle/background-job/index.ts"
-  test -f "$bundle/subagent/index.ts"
-  test -f "$bundle/subagent/background.ts"
-  test -f "$bundle/subagent/control.ts"
-  test -f "$bundle/subagent/foreground-handoff.ts"
-  test -f "$bundle/subagent/model-inactivity.ts"
-  test -f "$bundle/subagent/native-rpc.ts"
-  test -f "$bundle/subagent/permission-proxy.ts"
-  test -f "$bundle/subagent/permission-relay.ts"
-  test -f "$bundle/subagent/result-artifact.ts"
-  test -f "$bundle/subagent-finalizer/index.ts"
-  test -f "$bundle/shared/agentsh-mode.ts"
-  # Narrow bundles include implementation-only worktree dependencies, not workflows.
-  test -f "$bundle/workflows/worktree/git.ts"
-  test -f "$bundle/workflows/worktree/settings.ts"
-  test ! -e "$bundle/workflows/index.ts"
-  test ! -e "$bundle/progress/index.ts"
-  test "$(jq '[.pi.extensions[] | select(. == "workflows")] | length' "$bundle/package.json")" -eq 0
-done
-# The Pi Auto host runs the goal worker, which loads workflows and progress at runtime.
-test -f "$piAutoBundle/workflows/index.ts"
-test -f "$piAutoBundle/workflows/goal/goal.ts"
-test -f "$piAutoBundle/progress/index.ts"
-test "$(jq '[.pi.extensions[] | select(. == "workflows")] | length' \
-  "$piAutoBundle/package.json")" -eq 0
-test "$(jq '[.pi.extensions[] | select(. == "progress")] | length' \
-  "$piAutoBundle/package.json")" -eq 0
-test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
-  "$sandboxOnlyBundle/package.json")" -eq 1
-test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
-  "$subagentOnlyBundle/package.json")" -eq 0
+  node "$fixtureRoot/assertions.mjs" \
+    "$workdir/out/subagent/parallel-result.js" \
+    "$workdir/out/subagent/backend.js" \
+    "$workdir/out/shared/agentsh-mode.js" \
+    "$workdir/out/subagent/background.js" \
+    "$workdir/out/subagent/foreground-handoff.js" \
+    "$workdir/out/subagent/result-artifact.js" \
+    "$workdir/out/subagent/permission-relay.js" \
+    "$workdir/out/shared/subagent-permission.js" \
+    "$workdir/out/subagent/permission-proxy.js"
+  for bundle in "$sandboxOnlyBundle" "$subagentOnlyBundle"; do
+    test "$(jq '[.pi.extensions[] | select(. == "subagent")] | length' \
+      "$bundle/package.json")" -eq 1
+    test "$(jq '[.pi.extensions[] | select(. == "subagent-finalizer")] | length' \
+      "$bundle/package.json")" -eq 1
+    test "$(jq '[.pi.extensions[] | select(. == "background-job")] | length' \
+      "$bundle/package.json")" -eq 1
+    test -f "$bundle/background-job/index.ts"
+    test -f "$bundle/subagent/index.ts"
+    test -f "$bundle/subagent/background.ts"
+    test -f "$bundle/subagent/control.ts"
+    test -f "$bundle/subagent/foreground-handoff.ts"
+    test -f "$bundle/subagent/model-inactivity.ts"
+    test -f "$bundle/subagent/native-rpc.ts"
+    test -f "$bundle/subagent/permission-proxy.ts"
+    test -f "$bundle/subagent/permission-relay.ts"
+    test -f "$bundle/subagent/result-artifact.ts"
+    test -f "$bundle/subagent-finalizer/index.ts"
+    test -f "$bundle/shared/agentsh-mode.ts"
+    # Narrow bundles include implementation-only worktree dependencies, not workflows.
+    test -f "$bundle/workflows/worktree/git.ts"
+    test -f "$bundle/workflows/worktree/settings.ts"
+    test ! -e "$bundle/workflows/index.ts"
+    test ! -e "$bundle/progress/index.ts"
+    test "$(jq '[.pi.extensions[] | select(. == "workflows")] | length' \
+      "$bundle/package.json")" -eq 0
+  done
+  # The Pi Auto host runs the goal worker, which loads workflows and progress at runtime.
+  test -f "$piAutoBundle/workflows/index.ts"
+  test -f "$piAutoBundle/workflows/goal/goal.ts"
+  test -f "$piAutoBundle/progress/index.ts"
+  test "$(jq '[.pi.extensions[] | select(. == "workflows")] | length' \
+    "$piAutoBundle/package.json")" -eq 0
+  test "$(jq '[.pi.extensions[] | select(. == "progress")] | length' \
+    "$piAutoBundle/package.json")" -eq 0
+  test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
+    "$sandboxOnlyBundle/package.json")" -eq 1
+  test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
+    "$subagentOnlyBundle/package.json")" -eq 0
+fi
 touch "$out"
-
-node --test "$workdir/out/subagent/native-task-machine.test.js"

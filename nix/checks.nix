@@ -19,7 +19,6 @@
   permission-gate = import ./permission-gate-check.nix { inherit self pkgs; };
   pdf = import ./pdf-check.nix { inherit self pkgs; };
   reload-on-deploy = import ./reload-on-deploy-check.nix { inherit self pkgs; };
-  sandbox = import ./sandbox-check.nix { inherit self pkgs; };
   memory = import ./memory-check.nix {
     inherit
       self

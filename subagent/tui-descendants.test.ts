@@ -24,6 +24,20 @@ import { createDelegatedGoalExecutor } from "./goal-executor.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 import { goalStoreFixture, savedGoalStore } from "../tests/taskwarrior-store-fixture.ts";
 import { openRetainedSession } from "./retained-session.ts";
+import type { ReapReport } from "../shared/worktree-reap.ts";
+
+function emptyReapReport(): ReapReport {
+  return {
+    scope: "registered-harness-worktrees-only",
+    limitation: "Externally created or unregistered worktrees are not inventoried or removed",
+    removed: [],
+    blocked: [],
+    remaining: [],
+    remainingWorktrees: [],
+    retainedParentWorktrees: [],
+    audited: false,
+  };
+}
 
 /** True while some process holds the flock on `path`. */
 function lockHeld(path: string) {
@@ -1463,6 +1477,7 @@ test(
       await observe(group, child, observationOnly);
     };
     f.manager.runWorktreeReap = async (request: any) => ({
+      ...emptyReapReport(),
       activity: await request.context.managedWorktreeActivity(checkout),
     });
     try {
@@ -1560,7 +1575,10 @@ test(
       serializeWorktree("session-2", record.taskId, async () => {
         cleanupUnderLock = true;
         try {
-          return { activity: await request.context.managedWorktreeActivity(checkout) };
+          return {
+            ...emptyReapReport(),
+            activity: await request.context.managedWorktreeActivity(checkout),
+          };
         } finally {
           cleanupUnderLock = false;
         }
@@ -1599,7 +1617,10 @@ test(
               },
             });
             await rm(checkout, { recursive: true, force: true });
-            return { activity: await request.context.managedWorktreeActivity(checkout) };
+            return {
+              ...emptyReapReport(),
+              activity: await request.context.managedWorktreeActivity(checkout),
+            };
           } finally {
             cleanupUnderLock = false;
           }
@@ -1690,7 +1711,7 @@ test(
     let reapRan = false;
     f.manager.runWorktreeReap = async () => {
       reapRan = true;
-      return { removed: [], blocked: [], remaining: [], remainingWorktrees: [] };
+      return emptyReapReport();
     };
     try {
       await f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
@@ -1863,7 +1884,7 @@ test("worktree cleanup observes a child without holding its scheduler owner leas
   f.manager.runWorktreeReap = async (request: any) => {
     const active = await request.context.managedWorktreeActivity(path);
     assert.equal(active, false);
-    return { active };
+    return { ...emptyReapReport(), active };
   };
   try {
     const cleanup = f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});

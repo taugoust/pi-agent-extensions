@@ -100,6 +100,10 @@ Bundled skills: [GitHub search](skills/github-repo-search), [Apple Reminders](sk
 
 ## Development
 
+Run `nix flake check` before every PR. It runs the fast `checks.<system>` set. Before cherry-picking
+to `main`, run `nix build .#releaseChecks.<system>.<name>` for each release check. That set holds
+the model proofs, real Pi TUI suites and other expensive checks.
+
 The [Quint differential-testing pilot](tests/quint/README.md) checks retained subagent attempts
 against the real TypeScript store, including stale completions, competing resumes and ownership
 boundaries. Enter its pinned development environment with `nix develop .#quint` (Quint, Node.js,
