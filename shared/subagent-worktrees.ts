@@ -934,10 +934,14 @@ function supervisingAttachments(
   }
   return chain;
 }
+export type WorktreeConflict = { jobId: string; childId: string; name: string };
 export type WorktreeReuseActivity = (
   path: string,
   supervisors: WorktreeIdentity[],
-) => Promise<boolean>;
+) => Promise<WorktreeConflict | undefined>;
+const worktreeConflictMessage = (conflict: WorktreeConflict) =>
+  `Worker ${conflict.name} in job ${conflict.jobId} with child ${conflict.childId} ` +
+  "is using this worktree. Cancel it or wait for it to finish, then retry.";
 async function borrowWorktree(
   child: Child,
   owner: string,
@@ -973,8 +977,8 @@ async function borrowWorktree(
       throw new Error("Worktree has a conflicting active borrower. Reap it before reuse");
     if (!activity)
       throw new Error("Managed worktree activity inspection unavailable. Refusing reuse");
-    if (await activity(record.path, supervisors))
-      throw new Error("A conflicting managed worker is still using the worktree");
+    const conflict = await activity(record.path, supervisors);
+    if (conflict) throw new Error(worktreeConflictMessage(conflict), { cause: conflict });
     if (signal?.aborted || !current()) throw new Error("Worktree reuse context changed");
     const attachment: WorktreeBorrower = {
       ownerSessionId: owner,
@@ -1175,9 +1179,13 @@ async function provisionUnlocked(
         if (!record || record.state !== "ready" || record.cwd !== child.spec.cwd)
           throw new Error("Retained worktree identity is unavailable");
         await validateReusableWorktree(record, record.cwd, signal);
-        if (!activity || (await activity(record.path, [])))
+        const conflict = await activity?.(record.path, []);
+        if (!activity || conflict)
           throw new Error(
-            "Managed worktree activity is unavailable or conflicting. Refusing resume",
+            conflict
+              ? worktreeConflictMessage(conflict)
+              : "Managed worktree activity inspection is unavailable. Try resume again.",
+            { cause: conflict },
           );
         if (
           !record.released ||

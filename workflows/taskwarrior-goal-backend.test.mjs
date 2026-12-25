@@ -178,7 +178,6 @@ test("the journal claims a run before launching and refuses another owner", asyn
   f.backend.saveIntent([intent]);
   const restarted = new TaskwarriorGoalBackend(f.sessionId, f.settings);
   assert.deepEqual(restarted.loadIntent(), [intent]);
-  assert.throws(() => restarted.saveIntent([{ ...intent, writerEpoch: "two" }]));
   const refused = execFileSync(
     process.execPath,
     [
@@ -204,7 +203,63 @@ test("the journal claims a run before launching and refuses another owner", asyn
   assert.equal(state.entries[0].status, "active");
   assert.equal(state.entries[0].child.jobId, "job");
   assert.deepEqual(f.backend.loadIntent(), []);
-  assert.throws(() => restarted.saveIntent([{ ...intent, requestId: randomUUID() }]));
+  await assert.rejects(f.registry.mutate(f.sessionId, startRequest(state.entries[0])));
+});
+
+test("an orphaned start claim permits a new start (#921)", async () => {
+  const f = fixture();
+  const item = await f.create();
+  f.backend.saveIntent([
+    {
+      requestId: "interrupted-start",
+      action: "goals.start",
+      entryId: item.id,
+      expectedEntryRevision: item.revision,
+      writerEpoch: "dead-runtime",
+      previousChild: null,
+    },
+  ]);
+  // Reproduce the persisted legacy state after the intent was settled but its claim remained.
+  execFileSync(
+    f.settings.taskBinary,
+    [
+      "rc:/dev/null",
+      `rc.data.location=${f.settings.taskData}`,
+      "rc.confirmation=off",
+      "rc.uda.piintent.type=string",
+      item.id,
+      "modify",
+      "piintent:",
+    ],
+    { stdio: "pipe", timeout: 10_000 },
+  );
+  const backend = new TaskwarriorGoalBackend(f.sessionId, f.settings);
+  const registry = new DelegatedGoalRegistry(
+    f.sessionId,
+    {
+      start: async () => ({ taskId: "task", childId: "new-child", jobId: "job", attempt: 1 }),
+      resume: async () => {
+        throw Error("unused");
+      },
+      pause: async () => {},
+      findLaunch: async () => null,
+    },
+    (state) => backend.save(state),
+    backend.load(),
+    { initial: backend.loadIntent(), save: (intents) => backend.saveIntent(intents) },
+    () => backend.load(),
+  );
+  await registry.refresh();
+  assert.equal(registry.snapshot().entries[0].status, "paused");
+  assert.equal(registry.snapshot().entries[0].child, null);
+  assert.equal(backend.details()[item.id].startState.state, "claimed");
+  const request = startRequest(registry.snapshot().entries[0]);
+  await registry.validateLaunch(request);
+  assert.equal(backend.authorize(request, f.root), true);
+  const started = await registry.mutate(f.sessionId, request);
+  assert.equal(started.entries[0].status, "active");
+  assert.equal(started.entries[0].child.childId, "new-child");
+  assert.deepEqual(backend.loadIntent(), []);
 });
 
 test("a run status event releases a stopped run's claim without changing management", async () => {

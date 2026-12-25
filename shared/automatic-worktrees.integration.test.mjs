@@ -139,7 +139,7 @@ const provision = (
   resume = false,
   supervisor,
   previous,
-  activity = idle,
+  activity = async () => undefined,
 ) =>
   provisionWorktrees(children, owner, undefined, current, resume, supervisor, previous, activity);
 const request = (record, extra = {}) => ({
@@ -1047,6 +1047,7 @@ test(
       await provision([creator]);
       await releaseWorktree("owner", creator.taskId, creator.childId);
       const record = (await ownedWorktrees())[0];
+      const conflict = { jobId: "busy-job", childId: "busy-child", name: "Other worker" };
       await assert.rejects(
         provision(
           [makeChild(2, record.path)],
@@ -1054,8 +1055,9 @@ test(
           false,
           undefined,
           undefined,
-          async () => true,
+          async () => conflict,
         ),
+        { cause: conflict },
       );
       await assert.rejects(
         provision([makeChild(2, record.path)], "owner", false, undefined, undefined, async () => {

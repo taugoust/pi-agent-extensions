@@ -1080,6 +1080,45 @@ test(
   },
 );
 
+test("saved Start commits its child after caller cancellation (#894)", async (t) => {
+  const f = discoveryFixture(t, false);
+  const created = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Keep the launched coordinator",
+      request_id: "create",
+    },
+    f.ctx,
+  );
+  const abort = new AbortController();
+  const executor = globalThis.__paeDelegatedGoalExecutorV1;
+  const start = executor.start;
+  executor.start = async (entry) => {
+    const child = await start(entry);
+    abort.abort();
+    return child;
+  };
+  const started = await bounded(
+    f.service.manageSavedGoal(
+      { scope: "saved", action: "start", goal_id: created.goal.id, request_id: "start" },
+      f.ctx,
+      abort.signal,
+    ),
+  );
+  assert.equal(f.starts(), 1);
+  assert.equal(started.goal.status, "active");
+  assert.equal(started.goal.child.childId, `child:${created.goal.id}`);
+  const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+  assert.deepEqual(store.loadIntent(), []);
+  const status = await f.service.manageSavedGoal(
+    { scope: "saved", action: "status", goal_id: created.goal.id },
+    f.ctx,
+  );
+  assert.equal(status.goal.status, "active");
+  assert.deepEqual(status.goal.child, started.goal.child);
+});
+
 test("saved create carries task status and checked PR metadata across reload", async (t) => {
   const f = discoveryFixture(t, false);
   const forge = join(f.root, "forge-pr");

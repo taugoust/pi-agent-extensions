@@ -240,6 +240,7 @@ import {
   worktreeGit,
   type WorktreeOption,
   type WorktreeInfo,
+  type WorktreeConflict,
 } from "../shared/subagent-worktrees.ts";
 import { waitForGroupSnapshot } from "./group-wait.ts";
 import {
@@ -7201,7 +7202,8 @@ export class TuiNativeManager {
           async (path, supervisors) => {
             // Earlier attempts of a resumed task that can no longer run don't hold its worktree.
             const exempt = [...supervisors, ...(resume?.stoppedAttempts ?? [])];
-            if (await this.worktreeReuseActivity(path, exempt)) return true;
+            const conflict = await this.worktreeReuseActivity(path, exempt);
+            if (conflict) return conflict;
             return new HeadlessForegroundManager(
               this.root,
               this.disposition,
@@ -7833,6 +7835,7 @@ export class TuiNativeManager {
               await this.exitGoalWorker(owner, previous, assignment.entryId);
               await this.refresh(owner);
             }
+            await releaseWorktree(owner, previous.taskId, previous.childId);
             legacySession = m.sessionFile;
           }
         }
@@ -7890,11 +7893,21 @@ export class TuiNativeManager {
           ? {
               child: {
                 taskId: previous.taskId,
+                childId: previous.childId,
                 attempt: previous.attempt,
                 spec: { ...coordinatorSpec, cwd },
               } as Child,
               sessionFile: legacySession!,
               compact: false,
+              stoppedAttempts: [
+                {
+                  ownerSessionId: owner,
+                  taskId: previous.taskId,
+                  childId: previous.childId,
+                  attempt: previous.attempt,
+                },
+                ...this.stoppedAttempts(owner, previous.taskId),
+              ],
             }
           : undefined;
       }
@@ -9112,18 +9125,23 @@ export class TuiNativeManager {
       )
     )
       throw new Error("Recently reaped managed worker identity is unavailable");
-    return this.inspectWorktreeActivity(
-      targetPath,
-      justReaped ? [justReaped] : [],
-      extraGroups,
-      idlePeers,
+    return Boolean(
+      await this.inspectWorktreeActivity(
+        targetPath,
+        justReaped ? [justReaped] : [],
+        extraGroups,
+        idlePeers,
+      ),
     );
   }
   /**
    * Read-only activity gate for provisioning; exemptions are authenticated
    * supervisor attachments.
    */
-  async worktreeReuseActivity(path: string, supervisors: AttemptIdentity[]): Promise<boolean> {
+  async worktreeReuseActivity(
+    path: string,
+    supervisors: AttemptIdentity[],
+  ): Promise<WorktreeConflict | undefined> {
     const fresh = new TuiNativeManager(this.root, this.disposition, () => false, this.groupLimit);
     if (fresh.inventoryErrors.length)
       throw new Error("Managed subagent activity inventory is unavailable");
@@ -9134,7 +9152,7 @@ export class TuiNativeManager {
     supervisors: AttemptIdentity[],
     extraGroups: readonly Group[] = [],
     idlePeers?: Set<string>,
-  ): Promise<boolean> {
+  ): Promise<WorktreeConflict | undefined> {
     const groups = new Map(
       [...this.groups.values(), ...extraGroups].map((group) => [group.id, group]),
     );
@@ -9186,7 +9204,8 @@ export class TuiNativeManager {
         // A pending worker hasn't launched, so it has no recorded checkout yet. It only
         // blocks a reap of the checkout it will launch in.
         if (!manifest && child.state === "pending") {
-          if (pathWithin(targetPath, pendingCheckout(child))) return true;
+          if (pathWithin(targetPath, pendingCheckout(child)))
+            return { jobId: group.id, childId: child.childId, name: this.canonicalTitle(child) };
           continue;
         }
         let activityCwd = child.activityCwd ?? manifest?.activityCwd;
@@ -9257,9 +9276,10 @@ export class TuiNativeManager {
           idlePeers.add(child.childId);
           continue;
         }
-        if (child.reaped !== true || active(child)) return true;
+        if (child.reaped !== true || active(child))
+          return { jobId: group.id, childId: child.childId, name: this.canonicalTitle(child) };
       }
-    return false;
+    return undefined;
   }
   private worktreeHead(path: string): string | null {
     let stat;

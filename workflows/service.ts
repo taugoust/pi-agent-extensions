@@ -2241,7 +2241,7 @@ export function createWorkflowService(
     const launch = params.action === "start" || params.action === "resume";
     const fence = {
       check() {
-        signal?.throwIfAborted();
+        // Cancellation must not veto saving an effect after its coordinator has launched.
         const sameContext =
           caller.sessionManager.getSessionId() === sessionId &&
           caller.cwd === cwd &&
@@ -2261,6 +2261,7 @@ export function createWorkflowService(
           ? await completionPrChecks(entry!, signal)
           : undefined;
       current();
+      signal?.throwIfAborted();
       fence.check();
       if (launch) {
         const unavailable = executionUnavailableReason();
