@@ -1,5 +1,5 @@
 import type { QuietStateReceipt } from "./quiet-state.js";
-import { alreadyHandled, type Item } from "./quiet-state-machine.js";
+import { alreadyHandled, completionIdentity, type Item } from "./quiet-state-machine.js";
 
 /** The acknowledgement machine owns only these durable delivery maps from the Hub. */
 export type State = {
@@ -77,9 +77,6 @@ function isIdleWake(data: Item["data"]): boolean {
       data.through_sequence! >= 0) ||
     (data.kind === "notification" && data.wake_parent === true && data.requires_guidance !== true)
   );
-}
-function completionIdentity(data: Item["data"]): string {
-  return JSON.stringify([data.kind, data.job_id ?? data.id, data.child_id ?? data.id]);
 }
 function logged(hub: State, item: Item, journal: Item[]): boolean {
   return journal.some(
