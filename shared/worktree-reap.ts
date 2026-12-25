@@ -50,6 +50,8 @@ export type WorktreeReapRequest = {
   };
   /** Apply dirty/merge cleanup policy to this authenticated root without narrowing descendants. */
   mergedRootPolicy?: boolean;
+  /** The controller continuously proves this root was never launched and is still at its base. */
+  unusedRootBase?: string;
   /** Automatic cleanup retains unfinished or unsafe trees and continues with independent ones. */
   automatic?: boolean;
   /** Explicit request to remove a borrowed physical root rather than release its attachment. */
@@ -465,7 +467,9 @@ export async function reapOwnedWorktrees(
           mergedDecision?.decision === "retry-branch" ||
           (mergedDecision?.decision === "reconcile-root" &&
             mergedDecision.deleteBranchAfterReconcile === true);
-        if (deleteRootBranch) {
+        const deleteUnusedBranch =
+          root && supplied.unusedRootBase !== undefined && latest!.branchCreatedByChild === true;
+        if (deleteRootBranch || deleteUnusedBranch) {
           if (!machine.marker?.branchIdentity)
             throw new Error("Branch identity is unavailable after worktree cleanup");
           await host.deleteBranchForReap(
@@ -473,6 +477,7 @@ export async function reapOwnedWorktrees(
             machine.marker.branchOid,
             machine.marker.branchIdentity,
             record.ownerSessionId,
+            deleteUnusedBranch ? supplied.unusedRootBase : undefined,
           );
         }
         dispatch({ type: "removed", record });

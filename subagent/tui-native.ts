@@ -3640,6 +3640,7 @@ export class TuiNativeManager {
       automatic?: true;
       allowFinishedWaiters?: true;
       mergedRootPolicy?: boolean;
+      unusedRootBase?: string;
     },
   ) {
     const owners = new Set<string>();
@@ -3680,6 +3681,7 @@ export class TuiNativeManager {
         branch: record.branch,
         baseCommit: record.baseCommit,
         includedChanges: record.includedChanges,
+        branchCreatedByChild: record.branchCreatedByChild,
         released: record.released,
         state: record.state,
         physicalIdentity: record.physicalIdentity,
@@ -3877,6 +3879,35 @@ export class TuiNativeManager {
           hasPendingMessages: () => false,
           managedWorktreeIdlePeers: async (path) => idlePeerPaths.has(path),
           managedWorktreeActivity: async (path) => {
+            if (options.unusedRootBase !== undefined) {
+              if (
+                !this.lifecycleContext(g.owner) ||
+                this.groups.get(g.id) !== g ||
+                !g.children.includes(c) ||
+                g.reaping ||
+                !this.unusedCancelledChild(c)
+              )
+                throw new Error("Pending cancellation identity changed. The worktree is kept");
+              const record = initialWorktreeRecords.find(
+                (row) => row.ownerSessionId === g.owner && row.taskId === c.taskId,
+              );
+              const head = this.worktreeHead(path);
+              const removal = (await ownedWorktrees(g.owner)).find(
+                (row) => row.taskId === c.taskId,
+              )?.reap;
+              const removedAtBase =
+                head === null &&
+                removal?.branchOid === options.unusedRootBase &&
+                ["worktree-removed", "cleaned"].includes(removal.phase);
+              if (
+                !record ||
+                record.childId !== c.childId ||
+                record.path !== path ||
+                record.baseCommit !== options.unusedRootBase ||
+                (head !== options.unusedRootBase && !removedAtBase)
+              )
+                throw new Error("Unused worktree base changed. The worktree is kept");
+            }
             if (options.automatic && unfinishedWorktree(c))
               throw new Error(
                 `Worktree ${path} is kept for unfinished ${c.lastOutcome?.state} work`,
@@ -5764,7 +5795,8 @@ export class TuiNativeManager {
         { kind: "child", status: c.state },
         { type: "unstartedLaunchPublished", policyStatus: confirmOutcome.childState },
       ).state.status;
-      c.error = "The previous launch ended without dispatching its prompt";
+      if (c.state !== "cancelled")
+        c.error = "The previous launch ended without dispatching its prompt";
       if (!observationOnly) this.save(g);
       return dispatch;
     }
@@ -8214,6 +8246,49 @@ export class TuiNativeManager {
     delete c.promptsAfterStart;
     return discarded;
   }
+  /** Pending cancellation is not proof that a retained or resumed checkout was never used. */
+  private unusedCancelledChild(c: Child): boolean {
+    if (
+      c.state !== "cancelled" ||
+      c.started ||
+      c.attempt !== 1 ||
+      c.activityCwd ||
+      c.workerSessionId ||
+      c.resumeSessionFile ||
+      (c.launch && (c.launch.rec !== "failed" || c.launch.started)) ||
+      this.manifest(c)
+    )
+      return false;
+    if (!existsSync(c.directory)) return true;
+    const directory = lstatSync(c.directory);
+    return (
+      directory.isDirectory() &&
+      !directory.isSymbolicLink() &&
+      realpathSync(c.directory) === c.directory &&
+      readdirSync(c.directory).length === 0
+    );
+  }
+  private async cleanupCancelledPendingWorktree(g: Group, c: Child): Promise<void> {
+    const info = c.spec.worktreeInfo;
+    if (!info || info.borrowed || !this.unusedCancelledChild(c)) return;
+    const record = (await ownedWorktrees(g.owner)).find((row) => row.taskId === c.taskId);
+    if (
+      !record ||
+      record.childId !== c.childId ||
+      record.path !== info.path ||
+      record.branch !== info.branch ||
+      record.baseCommit !== info.baseCommit ||
+      record.state !== "ready" ||
+      record.released ||
+      record.borrowers?.length ||
+      record.completion ||
+      record.reap ||
+      record.retain
+    )
+      return;
+    const report = await this.reconcileWorktrees(g, c, { unusedRootBase: record.baseCommit });
+    if (report.removed.includes(info.path)) await releaseWorktree(g.owner, c.taskId, c.childId);
+  }
   private cancelGroup(g: Group, onlyChild?: Child): Promise<number> {
     const targets = onlyChild ? [onlyChild] : g.children;
     // An automatic reap stops these workers anyway. Cancel joins it. A cancel during a group reap
@@ -8264,6 +8339,12 @@ export class TuiNativeManager {
       const cancelDecision = cancelResult.decision;
       if (cancelDecision === "cancelPending") {
         discarded += this.discardPromptsAfterStart(c);
+        this.save(g);
+        try {
+          await this.cleanupCancelledPendingWorktree(g, c);
+        } catch (error) {
+          this.recordObservationError(c, String(error).slice(0, 300));
+        }
         this.save(g);
         continue;
       }

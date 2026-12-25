@@ -115,7 +115,13 @@ export function step(state: State, event: Event): Result {
     case "skipLaunch":
       return { accepted: true, state: { ...state, status: "skipped" } };
     case "unstartedLaunchPublished":
-      return { accepted: true, state: { ...state, status: event.policyStatus ?? "failed" } };
+      return {
+        accepted: true,
+        state:
+          state.status === "cancelled"
+            ? state
+            : { ...state, status: event.policyStatus ?? "failed" },
+      };
     case "launchFailurePublished":
       return {
         accepted: true,
