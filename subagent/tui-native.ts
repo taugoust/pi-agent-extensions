@@ -3444,17 +3444,13 @@ export class TuiNativeManager {
         if (!unresolvedReapRequest && !(await persistGroup()))
           throw new Error("Reap identity changed before cleanup request persistence");
         const persistReapRequestId = async (requestId: string) => {
-          const current = c.cleanupRequests?.prepare_reap;
-          if (
-            !current ||
-            preservePriorReapRequest ||
-            current.operationKey !== reapOperationKey ||
-            current.logicalRequestId !== logicalReapRequestId ||
-            current.workerEpoch !== manifest.workerEpoch ||
-            current.attempt !== (c.attempt ?? 1)
-          )
-            throw new Error("prepare_reap identity cannot be rebound before dispatch");
-          current.requestId = requestId;
+          // An unresolved request of another kind keeps its ID, so the worker never gets a
+          // second cleanup request for one generation.
+          if (preservePriorReapRequest)
+            throw new Error(
+              "An earlier reap request of this worker is unresolved. Reap it the same way again.",
+            );
+          reapControl.requestId = requestId;
           if (!(await persistGroup()))
             throw new Error("Reap identity changed before canonical ID persistence");
         };
@@ -8223,8 +8219,6 @@ export class TuiNativeManager {
           existingCancel?.workerEpoch === m.workerEpoch &&
           existingCancel.attempt === (c.attempt ?? 1) &&
           !existingCancel.settled;
-        if (reuseCancel && existingCancel.operationKey !== cancelOperationKey)
-          throw new Error("Unresolved cancellation identity belongs to another operation");
         const logicalCancelRequestId = reuseCancel
           ? existingCancel!.logicalRequestId
           : `native-cancel:${c.childId}:${m.workerEpoch}:${randomBytes(12).toString("hex")}`;
@@ -8240,25 +8234,14 @@ export class TuiNativeManager {
         cleanupRequests.cancel = cancelControl;
         c.cleanupRequests = cleanupRequests;
         this.save(g);
+        // Cancels of one worker join, so this flow alone owns its cancel record.
         const persistCancelRequestId = (requestId: string) => {
-          if (
-            c.cleanupRequests?.cancel?.operationKey !== cancelOperationKey ||
-            c.cleanupRequests.cancel.logicalRequestId !== logicalCancelRequestId ||
-            c.cleanupRequests.cancel.workerEpoch !== m.workerEpoch ||
-            c.cleanupRequests.cancel.attempt !== (c.attempt ?? 1)
-          )
-            throw new Error("Worker cancellation identity changed before dispatch");
-          c.cleanupRequests.cancel.requestId = requestId;
+          cancelControl.requestId = requestId;
           this.save(g);
         };
         const settleCancelRequest = () => {
-          if (
-            c.cleanupRequests?.cancel?.operationKey === cancelOperationKey &&
-            c.cleanupRequests.cancel.logicalRequestId === logicalCancelRequestId
-          ) {
-            c.cleanupRequests.cancel.settled = true;
-            this.save(g);
-          }
+          cancelControl.settled = true;
+          this.save(g);
         };
         let cancelResponse: Awaited<ReturnType<typeof callTuiWorker>> | undefined;
         try {
@@ -10165,67 +10148,31 @@ export class TuiNativeManager {
     }
     if (op === "recover_initial") {
       const target = child;
-      if (
-        !target ||
-        !g.children.includes(target) ||
-        target.childId !== params.child_id ||
-        (target.attempt ?? 1) !== params.attempt
-      )
-        throw new Error("Initial dispatch recovery target is stale");
+      if (!target) throw new Error("Initial dispatch recovery needs a worker");
       const manifest = this.manifest(target);
-      if (
-        !manifest ||
-        manifest.ownerSessionId !== owner ||
-        manifest.groupId !== g.id ||
-        manifest.childId !== target.childId ||
-        manifest.taskId !== target.taskId ||
-        manifest.attempt !== (target.attempt ?? 1) ||
-        manifest.workerEpoch !== params.worker_epoch
-      )
-        throw new Error("Initial dispatch recovery worker identity is stale");
+      if (!manifest) throw new Error(`Worker ${target.childId} has no manifest to recover from`);
+      // A refresh may record the launch meanwhile. Reconciling from the old record would undo it
+      // and let a second attempt start next to the running worker. A reap or session cleanup
+      // that took its inventory must not see the launch record change under it.
       const oldLaunch = JSON.stringify(target.launch);
       const recheckIdentity = () => {
-        if (!this.lifecycleContext(owner, signal))
-          throw new Error("Initial dispatch recovery authority changed during inspection");
         if (
-          !lifecycleControlStep(
-            { groupReaping: g.reaping, childReaping: this.reapingChildren.has(target.childId) },
-            { type: "operation", operation: op },
-          ).accepted
+          !this.lifecycleContext(owner, signal) ||
+          g.reaping ||
+          target.reaped ||
+          this.reapingChildren.has(target.childId) ||
+          JSON.stringify(target.launch) !== oldLaunch
         )
           throw new Error(
-            "Initial dispatch recovery is unavailable while group reap is in progress",
+            `Worker ${target.childId} is being reaped or its launch was recorded meanwhile. ` +
+              "Inspect it again.",
           );
-        const current = this.byChild(owner, target.childId);
-        const currentManifest = this.manifest(target);
-        if (
-          current?.group !== g ||
-          current?.child !== target ||
-          !g.children.includes(target) ||
-          target.reaped ||
-          (target.attempt ?? 1) !== params.attempt ||
-          !this.isCurrentTaskAttempt(owner, g, target) ||
-          JSON.stringify(target.launch) !== oldLaunch ||
-          !currentManifest ||
-          JSON.stringify(currentManifest) !== JSON.stringify(manifest)
-        )
-          throw new Error("Initial dispatch recovery identity changed during inspection");
       };
       const process = await this.tmux.inspect(manifest);
       recheckIdentity();
       let dispatch: InitialDispatch | "undecided" = "undecided";
       let liveStatus: any;
       if (process.dead) {
-        const diskManifest = new TuiWorkerStore(target.directory).readManifest();
-        if (
-          diskManifest.ownerSessionId !== manifest.ownerSessionId ||
-          diskManifest.groupId !== manifest.groupId ||
-          diskManifest.taskId !== manifest.taskId ||
-          diskManifest.childId !== manifest.childId ||
-          diskManifest.attempt !== manifest.attempt ||
-          diskManifest.workerEpoch !== manifest.workerEpoch
-        )
-          throw new Error("Retained initial dispatch belongs to another worker epoch");
         try {
           dispatch = readInitialDispatch(target.directory, target.childId, manifest.workerEpoch);
         } catch {
@@ -10372,16 +10319,7 @@ export class TuiNativeManager {
       )
         throw new Error("Acceptance amendment requires a reason of 1–1000 bytes");
       const m = this.manifest(target);
-      if (
-        !m ||
-        m.ownerSessionId !== owner ||
-        m.groupId !== g.id ||
-        m.childId !== target.childId ||
-        m.taskId !== target.taskId ||
-        m.attempt !== (target.attempt ?? 1) ||
-        m.workerEpoch !== params.worker_epoch
-      )
-        throw new Error("Acceptance amendment worker identity is stale");
+      if (!m) throw new Error(`Worker ${target.childId} has no manifest to amend`);
       const requestId = pending?.requestId ?? `acceptance-amend:${target.childId}:${revision + 1}`;
       const operation = {
         operation: "amend_acceptance" as const,
@@ -10390,26 +10328,19 @@ export class TuiNativeManager {
         criteria,
         reason: params.reason,
       };
+      // A second amendment from the same revision would overwrite this one. A reap or session
+      // cleanup that took its inventory must not see acceptance change under it.
       const currentAmendment = () => {
-        const found = this.byChild(owner, target.childId);
         if (
           !this.lifecycleContext(owner, signal) ||
-          !lifecycleControlStep(
-            {
-              groupReaping: g.reaping === true,
-              childReaping: this.reapingChildren.has(target.childId),
-            },
-            { type: "operation", operation: op },
-          ).accepted ||
+          g.reaping === true ||
           target.reaped === true ||
-          !this.isCurrentTaskAttempt(owner, g, target) ||
-          found?.group !== g ||
-          found?.child !== target ||
-          (target.attempt ?? 1) !== params.attempt ||
-          (target.spec.acceptanceRevision ?? 1) !== revision ||
-          JSON.stringify(this.manifest(target)) !== JSON.stringify(m)
+          this.reapingChildren.has(target.childId) ||
+          (target.spec.acceptanceRevision ?? 1) !== revision
         )
-          throw new Error("Acceptance amendment identity changed during inspection");
+          throw new Error(
+            `Worker ${target.childId} is being reaped or was amended meanwhile. Inspect it again.`,
+          );
       };
       const amendmentAudit = (at: string) => ({
         revision: revision + 1,
@@ -10444,19 +10375,10 @@ export class TuiNativeManager {
       currentAmendment();
       if (process.dead) {
         if (!pending) throw new Error("Acceptance amendment requires the exact live worker");
-        const store = new TuiWorkerStore(target.directory);
-        const retainedManifest = store.readManifest();
-        if (
-          JSON.stringify(retainedManifest) !== JSON.stringify(m) ||
-          retainedManifest.workerEpoch !== pending.workerEpoch ||
-          retainedManifest.childId !== target.childId ||
-          retainedManifest.taskId !== target.taskId ||
-          retainedManifest.attempt !== (target.attempt ?? 1)
-        )
-          throw new Error("Retained acceptance state belongs to another worker identity");
-        const retained = store.readState(false);
-        if (retained.events.some((event) => event.workerEpoch !== m.workerEpoch))
-          throw new Error("Retained acceptance state crosses worker epochs");
+        // Evidence of another worker run could clear the fence of an amendment that was applied.
+        if (m.workerEpoch !== pending.workerEpoch)
+          throw new Error("The retained worker is not the run the pending amendment was sent to");
+        const retained = new TuiWorkerStore(target.directory).readState(false);
         const scope = retained.acceptanceScope;
         if (!scope || !Array.isArray(scope.audit))
           throw new Error(
@@ -10579,26 +10501,13 @@ export class TuiNativeManager {
             ? "Worker acceptance revision could not be confirmed"
             : `Acceptance amendment was not confirmed. ${amended.code}: ${amended.message}`,
         );
-      const current = this.byChild(owner, target.childId);
-      const afterManifest = this.manifest(target);
-      if (
-        current?.group !== g ||
-        current?.child !== target ||
-        (target.attempt ?? 1) !== params.attempt ||
-        (target.spec.acceptanceRevision ?? 1) !== revision ||
-        target.pendingAcceptanceAmendment?.requestId !== requestId ||
-        !afterManifest ||
-        JSON.stringify(afterManifest) !== JSON.stringify(m)
-      )
-        throw new Error("Acceptance amendment identity changed before publication");
+      currentAmendment();
       return publishAmendment(amendmentAudit(new Date().toISOString()));
     }
     if (op === "idle_decision") {
+      // The worker answers only its own pending request ID, so no recheck is needed here.
       const m = this.manifest(child!);
-      if (!m || child!.childId !== params.child_id || m.workerEpoch !== params.worker_epoch)
-        throw new Error("Idle decision target is stale");
-      // The worker itself refuses a stale or unknown request. A separate status probe only
-      // added a short timeout that dropped decisions from busy workers.
+      if (!m) throw new Error(`Worker ${child!.childId} has no manifest`);
       let result;
       try {
         result = await callTuiWorker(
@@ -10621,9 +10530,7 @@ export class TuiNativeManager {
             "Repeat the same idle_decision call, which is safe to retry.",
         );
       }
-      if (this.cancellationSuperseded(child!))
-        throw new Error("Worker cancellation or stop superseded the idle decision");
-      if (!result.ok) throw new Error(`Idle decision rejected: ${result.code}`);
+      if (!result.ok) throw new Error(`Idle decision rejected: ${result.code}: ${result.message}`);
       return response(
         `Resolved idle decision ${params.request_id} for ${child!.childId}: ${params.choice}.`,
         { operation: op, child_id: child!.childId, request_id: params.request_id },

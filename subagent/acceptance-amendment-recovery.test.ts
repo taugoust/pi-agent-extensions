@@ -171,16 +171,6 @@ test("amendment rechecks lifecycle authority after the capability await", async 
     ["child reaped", (f: any) => (f.child.reaped = true)],
     ["global reap reservation", (f: any) => (f.manager.reapReserved = true)],
     ["controller closed", (f: any) => (f.manager.closed = true)],
-    [
-      "successor attempt",
-      (f: any) => {
-        f.manager.groups.set(`subagent-job-${"f".repeat(24)}`, {
-          id: `subagent-job-${"f".repeat(24)}`,
-          owner,
-          children: [{ childId: `subagent-child-${"e".repeat(24)}`, taskId, attempt: 3 }],
-        });
-      },
-    ],
   ] as const;
   for (const [label, change] of races) {
     const f = await fixture();

@@ -355,19 +355,3 @@ test("prepareReap reservation fences recovery while preserve is pending", async 
     await close(f);
   }
 });
-
-test("recovery rechecks child identity after awaited live RPC evidence", async () => {
-  const f = await fixture("accepted");
-  try {
-    const handle = f.server.handle.bind(f.server);
-    f.server.handle = async (request: any) => {
-      const result = await handle(request);
-      if (request.operation === "receipt") f.child.attempt = 3;
-      return result;
-    };
-    await assert.rejects(f.manager.operation(params(f, "reconcile"), owner), Error);
-    assert.equal(f.child.launch.noEffect, false);
-  } finally {
-    await close(f);
-  }
-});

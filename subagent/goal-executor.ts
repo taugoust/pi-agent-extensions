@@ -13,7 +13,7 @@ import {
   validHumanForgetResourceViews,
   type HumanForgetReport,
 } from "../workflows/human-goal-forget.ts";
-import { sameGoalWorker, type GoalWorkerIdentity } from "./goal-rpc.ts";
+import type { GoalWorkerIdentity } from "./goal-rpc.ts";
 import type { GoalQuestionReply } from "../workflows/goal-story.ts";
 import {
   DelegatedGoalLaunchFailure,
@@ -194,7 +194,6 @@ export function createDelegatedGoalExecutor(options: {
     if (
       !b ||
       !child ||
-      !sameGoalWorker(b.identity, b.handle.identity) ||
       child.taskId !== b.identity.taskId ||
       child.childId !== b.identity.childId ||
       child.jobId !== b.identity.jobId ||
@@ -419,8 +418,6 @@ export function createDelegatedGoalExecutor(options: {
           snapshot.activationId === restored.activationId)
       )
         throw new Error("Dedicated goal activation did not change on Resume");
-      if (!sameGoalWorker(id, handle.identity))
-        throw new Error("Dedicated goal attempt changed during launch");
       if (snapshot.status === "paused")
         throw new Error("Dedicated child goal did not become active");
       const bound = {
@@ -434,8 +431,6 @@ export function createDelegatedGoalExecutor(options: {
       uncertainLaunches.delete(entry.id);
       if (snapshot.status !== "active") {
         snapshot = await settle(handle, snapshot);
-        if (!sameGoalWorker(id, handle.identity))
-          throw new Error("Dedicated goal attempt changed during settlement");
         bound.last = structuredClone(snapshot);
         await handle.stop(snapshot);
         bound.stopped = true;
