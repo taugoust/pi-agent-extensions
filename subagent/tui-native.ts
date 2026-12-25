@@ -6679,38 +6679,6 @@ export class TuiNativeManager {
       }
     return stopped;
   }
-  /** A stopped Goal can still have a live coordinator process. Force-stop is only safe after
-   * every coordinator attempt for this owner is also proven gone. */
-  private async goneStoppedGoalOwner(owner: string): Promise<boolean> {
-    let found = false;
-    for (const group of this.groups.values())
-      for (const child of group.children) {
-        if (
-          goalEvidenceDecision({
-            type: "ownerCandidate",
-            owner,
-            workerSessionId: child.workerSessionId,
-            assigned: !!child.spec.assignedGoal,
-            reaped: child.reaped === true,
-            kind: "goal",
-          }) !== true
-        )
-          continue;
-        found = true;
-        await this.observe(group, child, true);
-        if (
-          goalEvidenceDecision({
-            type: "stoppedGoalEvidence",
-            goalDone: this.goalDone(group, child),
-            coordinatorStopped: this.stoppedCoordinator(child),
-          }) !== true
-        )
-          return false;
-        const manifest = this.manifest(child);
-        if (!manifest || !(await this.tmux.inspect(manifest)).dead) return false;
-      }
-    return found;
-  }
   /** A coordinator that ended, or idles under a Goal that stopped before it finished, runs no
    * more turns on its own. */
   private stoppedCoordinator(child: Child): boolean {
@@ -9643,20 +9611,14 @@ export class TuiNativeManager {
         if (params.task_id !== undefined)
           throw new Error("Descendant cancellation requires an exact child_id");
         await this.refresh(owner);
-        const finishedOwner = await this.finishedCoordinatorOwner(descendant.owner);
-        // Nothing collects the workers of a coordinator that stopped before its Goal finished,
-        // so the parent may stop them, running or not.
-        const stoppedOwner = !finishedOwner && (await this.stoppedGoalOwner(descendant.owner));
-        if (!finishedOwner && !stoppedOwner)
-          throw new Error(
-            "Descendant cancellation requires its finished coordinator or a stopped Goal",
-          );
         let target = descendant.children.find(
           (c) => c.childId === params.child_id || c.taskId === params.task_id,
         );
         if (!target)
           throw new Error("Descendant cancellation requires an exact child_id or task_id");
         if (target.state === "pending") {
+          const finishedOwner = await this.finishedCoordinatorOwner(descendant.owner);
+          const stoppedOwner = !finishedOwner && (await this.stoppedGoalOwner(descendant.owner));
           const expected = {
             childId: target.childId,
             taskId: target.taskId,
@@ -9727,8 +9689,6 @@ export class TuiNativeManager {
         }
         await this.observe(descendant, target, true);
         const idle = !target.needsAttention && this.finishedRun(target);
-        if (!idle && !stoppedOwner)
-          throw new Error("Running or unfinished descendants cannot be cancelled by their parent");
         const manifest = this.manifest(target);
         if (!manifest) throw new Error("Descendant worker identity is unavailable");
         try {
@@ -9748,7 +9708,7 @@ export class TuiNativeManager {
           const timedOut =
             (error as NodeJS.ErrnoException)?.code === "ETIMEDOUT" ||
             /timed? ?out|timeout|did not answer|without receipt/i.test(message);
-          if (stoppedOwner && timedOut && (await this.goneStoppedGoalOwner(descendant.owner))) {
+          if (timedOut) {
             try {
               await this.tmux.forceStopUnresponsive(manifest);
             } catch (stopError) {
@@ -9758,14 +9718,19 @@ export class TuiNativeManager {
                 { cause: stopError },
               );
             }
-            // The verified pane stop is enough. Do not publish a root-owned cancellation record.
-            return response("Unresponsive descendant stopped after its owner exited.", {
-              operation: op,
-              job_id: descendant.id,
-              child_id: target.childId,
-              descendant: true,
-              force_stopped: true,
-            });
+            // The worker's exact stop proof lets its owner observe cancellation. Root never
+            // borrows the owner's scheduler lease or writes its group.
+            return response(
+              `Stopped unresponsive descendant ${target.childId} owned by ${descendant.owner}.`,
+              {
+                operation: op,
+                job_id: descendant.id,
+                child_id: target.childId,
+                owner: descendant.owner,
+                descendant: true,
+                force_stopped: true,
+              },
+            );
           }
           throw new Error(
             `Descendant cancellation failed for owner ${descendant.owner}, ` +

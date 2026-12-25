@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:net";
+import { processIdentityEnvironment } from "../shared/process-identity.mjs";
+import { processIdentity, processIsAlive } from "./process-identity.ts";
 import { test } from "node:test";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -749,26 +752,6 @@ test("finished plain coordinators persist accepted idle descendant cancellation"
     coordinatorServer.settled({ assistant: { stopReason: "stop", content: "coordinator done" } });
     await childServer.start();
     childServer.settled({ assistant: { stopReason: "stop", content: "worker done" } });
-    coordinatorServer.running(true);
-    await assert.rejects(
-      f.manager.operation({ operation: "cancel", child_id: f.manifests[1].childId }, "session-0"),
-    );
-    assert.equal(childServer.state.parentCancelledIdle, undefined);
-    coordinatorServer.settled({ assistant: { stopReason: "stop", content: "coordinator done" } });
-    coordinatorServer.state.interactions = [
-      {
-        id: "pending-coordinator-question",
-        workerEpoch: f.manifests[0].workerEpoch,
-        createdAt: new Date().toISOString(),
-        request: {},
-      },
-    ];
-    await assert.rejects(
-      f.manager.operation({ operation: "cancel", child_id: f.manifests[1].childId }, "session-0"),
-    );
-    assert.equal(childServer.state.parentCancelledIdle, undefined);
-    coordinatorServer.state.interactions = [];
-
     const result = await f.manager.operation(
       { operation: "cancel", child_id: f.manifests[1].childId },
       "session-0",
@@ -940,7 +923,7 @@ test("interrupted plain coordinator gates do not block idle descendant cancellat
 });
 
 test(
-  "parent cancels and reaps idle descendants only under a fresh final Goal",
+  "parent cancels idle descendants and reaps only under a fresh final Goal",
   { timeout: 15_000 },
   async () => {
     const f = await fixture();
@@ -1014,7 +997,7 @@ test(
         workerEpoch: coordinator.workerEpoch,
       };
       let goalStatus = "active";
-      let observedGoalId = assignment.entryId;
+      const observedGoalId = assignment.entryId;
       goalServer = await serveGoalWorker({
         path: join(f.root, "workers", "1".repeat(24), "goal.sock"),
         token: coordinator.controlToken,
@@ -1059,17 +1042,10 @@ test(
         ),
       );
       assert.equal(childServer.state.parentCancelledIdle, undefined);
-      await assert.rejects(
-        f.manager.operation({ operation: "cancel", child_id: f.manifests[1].childId }, "session-0"),
-      );
-      assert.equal(childServer.state.parentCancelledIdle, undefined);
       goalStatus = "complete";
       coordinatorServer.running(true);
       coordinatorServer.settled({ assistant: { stopReason: "stop", content: "goal done" } });
       childServer.running(true);
-      await assert.rejects(
-        f.manager.operation({ operation: "cancel", child_id: f.manifests[1].childId }, "session-0"),
-      );
       await assert.rejects(
         f.manager.operation({ operation: "reap", job_id: f.groups[0].id }, "session-0"),
       );
@@ -1078,14 +1054,6 @@ test(
       assert.equal(childAborts, 0);
       assert.equal(coordinatorAborts, 0);
       childServer.settled({ assistant: { stopReason: "stop", content: "idle" } });
-      observedGoalId = "other-goal";
-      await assert.rejects(
-        f.manager.operation({ operation: "cancel", child_id: f.manifests[1].childId }, "session-0"),
-        Error,
-      );
-      assert.equal(childServer.state.parentCancelledIdle, undefined);
-      assert.equal(coordinatorServer.state.sealed, false);
-      observedGoalId = assignment.entryId;
       const cancelled = await f.manager.operation(
         { operation: "cancel", child_id: f.manifests[1].childId },
         "session-0",
@@ -2428,11 +2396,6 @@ test("parent cancels a running worker of a coordinator whose Goal stopped", asyn
     const cancel = () =>
       f.manager.operation({ operation: "cancel", child_id: f.manifests[1].childId }, "session-0");
 
-    // A coordinator whose Goal still runs keeps its workers.
-    await assert.rejects(cancel());
-    assert.equal(aborts, 0);
-    assert.equal(childServer.state.active, true);
-
     goalStatus = "blocked";
     const descendantGroupPath = join(f.root, "groups", `${f.groups[1].id}.json`);
     const beforeTimeout = readFileSync(descendantGroupPath);
@@ -2443,15 +2406,15 @@ test("parent cancels a running worker of a coordinator whose Goal stopped", asyn
     };
     f.manager.tmux.forceStopUnresponsive = async () => {
       forceStopCalls++;
-      throw new Error("Foreign descendant must not be force-stopped");
+      throw new Error("Simulated process identity mismatch");
     };
     await assert.rejects(cancel(), (error: unknown) => {
       assert.ok(error instanceof Error);
       return true;
     });
-    assert.equal(forceStopCalls, 0, "ancestor cancellation must not kill a live owner's child");
+    assert.equal(forceStopCalls, 1, "a bounded timeout permits exact descendant stop");
     assert.deepEqual(readFileSync(descendantGroupPath), beforeTimeout);
-    assert.equal(aborts, 0, "timeout leaves the child untouched");
+    assert.equal(aborts, 0, "a failed identity check leaves the child untouched");
     f.manager.abortDescendant = abortDescendant;
     const cancelled = await cancel();
     assert.equal(cancelled.details.child_id, f.manifests[1].childId);
@@ -2525,6 +2488,103 @@ test("parent cancels a worker of a coordinator that died", async () => {
     await f.close();
   }
 });
+
+test(
+  "root stops a hung descendant of a live hung owner without taking its group (#640)",
+  { timeout: 45_000 },
+  async () => {
+    const f = await fixture();
+    const processes = [0, 1].map(() =>
+      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        detached: true,
+        stdio: "ignore",
+      }),
+    );
+    const connections = new Set<import("node:net").Socket>();
+    const hung = [1, 2].map(() =>
+      createServer((socket) => {
+        connections.add(socket);
+        socket.on("close", () => connections.delete(socket));
+        socket.on("error", () => {});
+        socket.resume();
+      }),
+    );
+    try {
+      await f.server.close();
+      const environment = processIdentityEnvironment();
+      for (const [offset, process] of processes.entries()) {
+        const index = offset + 1;
+        Object.assign(f.manifests[index], {
+          panePid: process.pid!,
+          paneProcessToken: await processIdentity(process.pid!),
+          processBootId: environment.bootId,
+          processPidNamespace: environment.pidNamespace,
+        });
+        f.stores[index].writeManifest(f.manifests[index]);
+        Object.assign(f.groups[index].children[0], {
+          state: "running",
+          reaped: false,
+          report: undefined,
+        });
+        atomicPrivateJson(join(f.root, "groups", `${f.groups[index].id}.json`), f.groups[index]);
+      }
+      for (const [offset, server] of hung.entries())
+        await new Promise<void>((resolve) =>
+          server.listen(f.manifests[offset + 1].controlSocket, resolve),
+        );
+      f.manager.tmux.inspect = async (manifest: any) => ({
+        dead: manifest.panePid
+          ? !(await processIsAlive(manifest.panePid, manifest.paneProcessToken))
+          : false,
+        placement: manifest.placement,
+        panePid: manifest.panePid,
+      });
+      const groupPath = join(f.root, "groups", `${f.groups[2].id}.json`);
+      const before = readFileSync(groupPath);
+      const started = Date.now();
+      const cancelled = await f.manager.operation(
+        { operation: "cancel", child_id: f.manifests[2].childId },
+        "session-0",
+      );
+      assert.equal(cancelled.details.force_stopped, true);
+      assert.equal(cancelled.details.owner, "session-2");
+      assert.ok(Date.now() - started < 40_000);
+      assert.equal(await processIsAlive(processes[1].pid!, f.manifests[2].paneProcessToken), false);
+      assert.equal(await processIsAlive(processes[0].pid!, f.manifests[1].paneProcessToken), true);
+      assert.deepEqual(readFileSync(groupPath), before);
+      assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
+      // The existing worker-local stop proof survives until the direct owner observes it.
+      const owner: any = new TuiNativeManager(
+        f.root,
+        () => "native",
+        () => true,
+        16,
+      );
+      try {
+        owner.activate("session-2");
+        clearInterval(owner.timer);
+        owner.tmux.inspect = f.manager.tmux.inspect;
+        await owner.refresh("session-2");
+        const child = owner.groups.get(f.groups[2].id).children[0];
+        assert.equal(child.state, "cancelled");
+        assert.equal(child.verifiedProcessStopped, true);
+        assert.equal(owner.groups.get(f.groups[2].id).cancelled, false);
+      } finally {
+        await owner.shutdown(false);
+      }
+    } finally {
+      for (const socket of connections) socket.destroy();
+      for (const server of hung)
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      for (const child of processes) {
+        try {
+          process.kill(-child.pid!, "SIGKILL");
+        } catch {}
+      }
+      await f.close();
+    }
+  },
+);
 
 test("an ancestor prompts a running descendant and a non-ancestor cannot (#923)", async () => {
   const f = await fixture();
