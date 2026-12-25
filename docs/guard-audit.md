@@ -5,7 +5,7 @@ reap code in `shared/`, the `openai-accounts` routing checks, `workflows/`, `bac
 `idle-context-warning/`. It lists every place that refuses, blocks, waits or retries silently, says
 what it protects and gives a verdict.
 
-Line numbers before the change refer to `main` at `4f360ebc`. The branch is rebased on `6bc15566`.
+Line numbers before the change refer to `main` at `4f360ebc`. The branch is rebased on `e3a8956c`.
 Line numbers in the appendices refer to this branch.
 
 ## Rule
@@ -30,7 +30,7 @@ bad outcome it prevents, not only its category.
    wording next to a `throw`, `reject` or failure result. That found 407 sites. Each one was put
    into a family by hand-written rules, and the sites those rules missed were placed by hand. Each
    family states the concrete bad outcome it prevents. They are listed in Appendix A.
-2. Every silent `catch` and `.catch(() => …)` was listed. That found 347 sites, listed in Appendix
+2. Every silent `catch` and `.catch(() => …)` was listed. That found 349 sites, listed in Appendix
    B. Each is explained by its own comment where it has one, otherwise by what its `try` does. The
    ones those rules did not explain were read by hand. The ones that hid a failure that stops
    progress were changed.
@@ -367,17 +367,17 @@ registration is gone.
 
 | Site                               | Message                                                        |
 | ---------------------------------- | -------------------------------------------------------------- |
-| `subagent/tui-native.ts:2070`      | Worker trusted automatic worktree policy mismatch              |
-| `subagent/tui-native.ts:3735`      | Worktree ownership changed during activity observation         |
-| `subagent/tui-native.ts:3785`      | Worktree ownership changed after activity observation          |
-| `subagent/tui-native.ts:7648`      | Retained Goal integration worktree is no longer Git-backed     |
+| `subagent/tui-native.ts:2071`      | Worker trusted automatic worktree policy mismatch              |
+| `subagent/tui-native.ts:3736`      | Worktree ownership changed during activity observation         |
+| `subagent/tui-native.ts:3786`      | Worktree ownership changed after activity observation          |
+| `subagent/tui-native.ts:7665`      | Retained Goal integration worktree is no longer Git-backed     |
 | `subagent/tui-worker-store.ts:834` | Retained worktree refusal evidence identity mismatch           |
 | `workflows/goal/pr-tool.ts:137`    | Merged PR cleanup is no longer authorized by the recorded Goal |
 | `workflows/goal/pr-tool.ts:227`    | Merged PR cleanup is no longer authorized by the recorded Goal |
-| `workflows/service.ts:873`         | Worktree is no longer available in this session's repositories |
-| `workflows/service.ts:1485`        | Pi or Goal became active. Worktree mutation refused            |
-| `workflows/service.ts:1510`        | Worktree is no longer registered                               |
-| `workflows/service.ts:1940`        | Worktree is no longer available                                |
+| `workflows/service.ts:872`         | Worktree is no longer available in this session's repositories |
+| `workflows/service.ts:1484`        | Pi or Goal became active. Worktree mutation refused            |
+| `workflows/service.ts:1509`        | Worktree is no longer registered                               |
+| `workflows/service.ts:1939`        | Worktree is no longer available                                |
 
 ### Pi Auto Draft bindings and receipts (15, keep)
 
@@ -400,7 +400,7 @@ resources may still run.
 | `subagent/pi-auto-host-account-enforcement.ts:76` | Original host account store path is unavailable; request blocked.      |
 | `subagent/pi-auto-host-account-enforcement.ts:87` | Incomplete inherited account routing; request blocked.                 |
 | `subagent/pi-auto-host-account-enforcement.ts:90` | Inherited account routing is unavailable; request blocked.             |
-| `subagent/tui-worker-tmux.ts:980`                 | Unfinalized Pi Auto Draft baseline changed; refusing Resume            |
+| `subagent/tui-worker-tmux.ts:989`                 | Unfinalized Pi Auto Draft baseline changed; refusing Resume            |
 
 ### AgentSH, Permission Gate and command authority (21, keep)
 
@@ -422,14 +422,14 @@ configured.
 | `background-job/supervised-read.mjs:243`    | Invalid supervisor transport authentication                                  |
 | `shared/session-routing-machine.ts:314`     | Bound AgentSH helper has no shared agent directory. Refusing fallback        |
 | `subagent/acceptance.ts:480`                | Live supervisor attestation unavailable or evidence mismatched               |
-| `subagent/headless-foreground.ts:2007`      | Parent AgentSH authority is not active. Refusing headless worker launch      |
+| `subagent/headless-foreground.ts:2014`      | Parent AgentSH authority is not active. Refusing headless worker launch      |
 | `subagent/headless-launch-machine.ts:152`   | Parent authority is not active. Refusing headless launch                     |
 | `subagent/index.ts:5700`                    | Conflicting command authorities. Native worker launch refused                |
 | `subagent/index.ts:5763`                    | Headless foreground runtime unavailable. Refusing tmux fallback              |
 | `subagent/task-name-machine.ts:73`          | Stale canonical task name authority                                          |
 | `subagent/task-name-store.ts:141`           | Stale canonical task name authority                                          |
-| `subagent/tui-native.ts:7019`               | Parent authority is not active. Refusing native TUI launch                   |
-| `subagent/tui-worker-tmux.ts:569`           | Missing or mismatched trusted TUI worker launcher. Native fallback disabled  |
+| `subagent/tui-native.ts:7020`               | Parent authority is not active. Refusing native TUI launch                   |
+| `subagent/tui-worker-tmux.ts:580`           | Missing or mismatched trusted TUI worker launcher. Native fallback disabled  |
 
 ### Account and route identity (after #910) (54, keep)
 
@@ -521,10 +521,10 @@ Without it one Pi session reads, steers or stops another session's worker, job o
 | `subagent/guidance-worker.ts:120`                   | Stale or foreign guidance worker service                               |
 | `subagent/guidance.ts:592`                          | Stale or foreign guidance owner/worker scope                           |
 | `subagent/guidance.ts:713`                          | Stale or foreign guidance identity                                     |
-| `subagent/headless-foreground.ts:3833`              | Session source belongs to another Pi session                           |
-| `subagent/headless-foreground.ts:4476`              | Subagent belongs to a different Pi session                             |
-| `subagent/headless-foreground.ts:4496`              | Subagent belongs to a different Pi session                             |
-| `subagent/headless-foreground.ts:4526`              | Subagent belongs to a different Pi session                             |
+| `subagent/headless-foreground.ts:3841`              | Session source belongs to another Pi session                           |
+| `subagent/headless-foreground.ts:4490`              | Subagent belongs to a different Pi session                             |
+| `subagent/headless-foreground.ts:4510`              | Subagent belongs to a different Pi session                             |
+| `subagent/headless-foreground.ts:4540`              | Subagent belongs to a different Pi session                             |
 | `subagent/headless-owner-machine.ts:58`             | Headless manager already owns another session                          |
 | `subagent/index.ts:4237`                            | Read-only subagents service is stale or unavailable                    |
 | `subagent/index.ts:4334`                            | Conversation belongs to another Pi session                             |
@@ -532,18 +532,18 @@ Without it one Pi session reads, steers or stops another session's worker, job o
 | `subagent/native-task-machine.ts:53`                | Task belongs to another parent session or has invalid state            |
 | `subagent/pi-auto-goal-backend.ts:790`              | Managed Goal owner context changed                                     |
 | `subagent/pi-auto-goal-backend.ts:938`              | Managed Goal owner context changed                                     |
-| `subagent/tui-native.ts:2079`                       | Subagent belongs to a different Pi session                             |
-| `subagent/tui-native.ts:2090`                       | Subagent belongs to a different Pi session                             |
-| `subagent/tui-native.ts:4518`                       | Saved worker stop proof belongs to a different child attempt           |
-| `subagent/tui-native.ts:7325`                       | Managed Goal owner context changed                                     |
-| `subagent/tui-native.ts:7358`                       | Managed Goal owner context changed                                     |
-| `subagent/tui-native.ts:8518`                       | Independent source belongs to another session                          |
-| `subagent/tui-native.ts:8591`                       | Session source belongs to another Pi session                           |
-| `subagent/tui-native.ts:8662`                       | Conversation belongs to another Pi session                             |
-| `subagent/tui-native.ts:9295`                       | Subagent inventory session changed                                     |
-| `subagent/tui-native.ts:9903`                       | Subagent belongs to a different Pi session                             |
+| `subagent/tui-native.ts:2080`                       | Subagent belongs to a different Pi session                             |
+| `subagent/tui-native.ts:2091`                       | Subagent belongs to a different Pi session                             |
+| `subagent/tui-native.ts:4519`                       | Saved worker stop proof belongs to a different child attempt           |
+| `subagent/tui-native.ts:7327`                       | Managed Goal owner context changed                                     |
+| `subagent/tui-native.ts:7362`                       | Managed Goal owner context changed                                     |
+| `subagent/tui-native.ts:8546`                       | Independent source belongs to another session                          |
+| `subagent/tui-native.ts:8619`                       | Session source belongs to another Pi session                           |
+| `subagent/tui-native.ts:8690`                       | Conversation belongs to another Pi session                             |
+| `subagent/tui-native.ts:9328`                       | Subagent inventory session changed                                     |
+| `subagent/tui-native.ts:9936`                       | Subagent belongs to a different Pi session                             |
 | `subagent/tui-worker-client.ts:38`                  | Cleanup request ID belongs to another operation                        |
-| `subagent/tui-worker-tmux.ts:1186`                  | Refusing foreign group window                                          |
+| `subagent/tui-worker-tmux.ts:1195`                  | Refusing foreign group window                                          |
 | `subagent/worker-interactions-machine.ts:60`        | Interaction belongs to a different worker attempt                      |
 | `workflows/delegated-child-machine.ts:138`          | Stale child goal service                                               |
 | `workflows/delegated-child-machine.ts:140`          | ownership                                                              |
@@ -551,13 +551,13 @@ Without it one Pi session reads, steers or stops another session's worker, job o
 | `workflows/delegated-child-machine.ts:325`          | foreign-policy                                                         |
 | `workflows/delegated-child-machine.ts:334`          | foreign-metadata                                                       |
 | `workflows/delegated-goal-machine.ts:179`           | Stale delegated goal session                                           |
-| `workflows/delegated-goals.ts:526`                  | Stale delegated goal session                                           |
-| `workflows/delegated-goals.ts:652`                  | Stale legacy Forget owner                                              |
-| `workflows/delegated-goals.ts:697`                  | Stale legacy Forget owner                                              |
+| `workflows/delegated-goals.ts:523`                  | Stale delegated goal session                                           |
+| `workflows/delegated-goals.ts:647`                  | Stale legacy Forget owner                                              |
+| `workflows/delegated-goals.ts:692`                  | Stale legacy Forget owner                                              |
 | `workflows/goal-review-worker.ts:256`               | Question attachment belongs to another goal, question or attempt       |
 | `workflows/goal-review.ts:84`                       | Review reference belongs to another goal or attempt                    |
-| `workflows/service.ts:1685`                         | Stale workflow identity                                                |
-| `workflows/service.ts:2100`                         | Saved-Goal owner session/workspace changed                             |
+| `workflows/service.ts:1684`                         | Stale workflow identity                                                |
+| `workflows/service.ts:2099`                         | Saved-Goal owner session/workspace changed                             |
 
 ### A second worker, launch or resume while the first can still run (18, keep)
 
@@ -566,21 +566,21 @@ Without it the same task runs in two worker processes at once, both editing the 
 | Site                                       | Message                                                          |
 | ------------------------------------------ | ---------------------------------------------------------------- |
 | `subagent/goal-executor.ts:308`            | Goal already has a child                                         |
-| `subagent/headless-foreground.ts:2627`     | Launch effect is undecided. Resume is refused                    |
-| `subagent/headless-foreground.ts:3546`     | Runtime death is unverified. Reap is refused                     |
-| `subagent/headless-foreground.ts:5029`     | Launch effect is undecided. Resume is refused                    |
-| `subagent/headless-foreground.ts:5061`     | Actual Pi process death is unverified. Refusing duplicate resume |
-| `subagent/headless-foreground.ts:5082`     | Prior worker endpoint is still live. New attempt refused         |
+| `subagent/headless-foreground.ts:2635`     | Launch effect is undecided. Resume is refused                    |
+| `subagent/headless-foreground.ts:3554`     | Runtime death is unverified. Reap is refused                     |
+| `subagent/headless-foreground.ts:5043`     | Launch effect is undecided. Resume is refused                    |
+| `subagent/headless-foreground.ts:5075`     | Actual Pi process death is unverified. Refusing duplicate resume |
+| `subagent/headless-foreground.ts:5096`     | Prior worker endpoint is still live. New attempt refused         |
 | `subagent/headless-launch-machine.ts:288`  | launch cannot fail in this epoch                                 |
 | `subagent/launch-record-machine.ts:95`     | Launch cannot fail in this epoch                                 |
 | `subagent/native-task-machine.ts:58`       | Task attempt ownership changed                                   |
 | `subagent/native-task-machine.ts:89`       | Native task attempt ownership changed                            |
 | `subagent/native-task-machine.ts:96`       | Previous child process is still alive. Resume refused            |
 | `subagent/native-task-machine.ts:117`      | Native task child stop cannot be verified                        |
-| `subagent/tui-native.ts:5122`              | throw new Error(this.successorRefusal(owner, c));                |
-| `subagent/tui-native.ts:10645`             | Launch effect is undecided. Resume is refused                    |
-| `subagent/tui-native.ts:10652`             | Prior worker endpoint is still live. New attempt refused         |
-| `subagent/tui-native.ts:10661`             | Prior worker process is still live. New attempt refused          |
+| `subagent/tui-native.ts:5123`              | throw new Error(this.successorRefusal(owner, c));                |
+| `subagent/tui-native.ts:10678`             | Launch effect is undecided. Resume is refused                    |
+| `subagent/tui-native.ts:10685`             | Prior worker endpoint is still live. New attempt refused         |
+| `subagent/tui-native.ts:10694`             | Prior worker process is still live. New attempt refused          |
 | `workflows/delegated-child-machine.ts:311` | existing-goal                                                    |
 | `workflows/delegated-goal-machine.ts:599`  | Child task ownership or attempt changed                          |
 
@@ -600,10 +600,10 @@ recorded for the wrong request.
 | `subagent/goal-parent-notification-machine.ts:380`     | stale-receipt                                               |
 | `subagent/goal-parent-notification-machine.ts:401`     | stale-offer                                                 |
 | `subagent/guidance-machine.ts:95`                      | Conflicting or duplicate guidance answer                    |
-| `subagent/headless-foreground.ts:3722`                 | Headless cleanup receipt identity is invalid. Refusing reap |
-| `subagent/tui-native.ts:10721`                         | Worker cancellation or stop superseded resume compaction    |
+| `subagent/headless-foreground.ts:3730`                 | Headless cleanup receipt identity is invalid. Refusing reap |
+| `subagent/tui-native.ts:10754`                         | Worker cancellation or stop superseded resume compaction    |
 | `subagent/tui-worker-server.ts:2187`                   | Operator receipt was pruned. Refusing replay                |
-| `subagent/tui-worker-tmux.ts:2172`                     | Child job cleanup receipt identity mismatch. Refusing reap  |
+| `subagent/tui-worker-tmux.ts:2181`                     | Child job cleanup receipt identity mismatch. Refusing reap  |
 | `subagent/worker-turn-machine.ts:512`                  | Cleanup request generation is stale or out of order         |
 | `subagent/worker-turn-machine.ts:514`                  | Request receipt was pruned. Refusing replay                 |
 | `subagent/worker-turn-machine.ts:742`                  | Verification receipt changed                                |
@@ -612,7 +612,7 @@ recorded for the wrong request.
 | `workflows/goal-review-registration-machine.ts:59`     | Reference request ID conflict                               |
 | `workflows/goal-review-registration-machine.ts:61`     | Reference receipt no longer retained                        |
 | `workflows/goal/managed-run-machine.ts:78`             | SUPERSEDED                                                  |
-| `workflows/service.ts:1756`                            | Request ID conflict                                         |
+| `workflows/service.ts:1755`                            | Request ID conflict                                         |
 
 ### A cancel or stop wins over a prompt in flight (9, keep)
 
@@ -620,10 +620,10 @@ Without it a prompt that was in flight when the user pressed Stop still starts a
 
 | Site                                              | Message                                                                  |
 | ------------------------------------------------- | ------------------------------------------------------------------------ |
-| `subagent/tui-native.ts:10586`                    | Worker cancellation or stop superseded the prompt                        |
-| `subagent/tui-native.ts:10694`                    | Worker cancellation or stop superseded the prompt                        |
-| `subagent/tui-native.ts:10738`                    | if (signal?.aborted \|\| this.cancellationSuperseded(c)) throw error;    |
-| `subagent/tui-native.ts:10763`                    | Worker cancellation or stop superseded the prompt                        |
+| `subagent/tui-native.ts:10619`                    | Worker cancellation or stop superseded the prompt                        |
+| `subagent/tui-native.ts:10727`                    | Worker cancellation or stop superseded the prompt                        |
+| `subagent/tui-native.ts:10771`                    | if (signal?.aborted \|\| this.cancellationSuperseded(c)) throw error;    |
+| `subagent/tui-native.ts:10796`                    | Worker cancellation or stop superseded the prompt                        |
 | `subagent/verification-projection-machine.ts:136` | Superseded observation                                                   |
 | `subagent/worker-interactions-machine.ts:126`     | Idle decision aborted                                                    |
 | `workflows/goal/lifecycle.ts:579`                 | Blocked stale /goal tool call after the goal stopped or was interrupted. |
@@ -639,7 +639,7 @@ Without it reap or exit kills a running turn and loses its unsaved work. Force r
 | `background-job/completion-manager-machine.mjs:64` | still cancelling                                               |
 | `background-job/external-pane.ts:371`              | Pane is still running. Cancel it before reap                   |
 | `background-job/manager.ts:2551`                   | Background job ${id} command is still running. Cancel it first |
-| `subagent/tui-worker-tmux.ts:2353`                 | Worker is active. Refusing reap                                |
+| `subagent/tui-worker-tmux.ts:2362`                 | Worker is active. Refusing reap                                |
 | `subagent/worker-turn-machine.ts:1050`             | Idle-only cancellation refused while worker needs attention    |
 | `subagent/worker-turn-machine.ts:1077`             | Exit refused while the worker is busy                          |
 
@@ -688,9 +688,9 @@ reused meanwhile.
 | ---------------------------------- | -------------------------------------------------------- |
 | `background-job/store.ts:1120`     | job removal intent ID mismatch                           |
 | `background-job/watch.ts:513`      | Watch runner ownership changed during cleanup recovery   |
-| `subagent/tui-native.ts:1327`      | Group identity changed on disk. Refusing to overwrite it |
-| `subagent/tui-native.ts:2886`      | Retained worker deletion has conflicting directories     |
-| `subagent/tui-native.ts:3242`      | Retained worker directory identity mismatch              |
+| `subagent/tui-native.ts:1328`      | Group identity changed on disk. Refusing to overwrite it |
+| `subagent/tui-native.ts:2887`      | Retained worker deletion has conflicting directories     |
+| `subagent/tui-native.ts:3243`      | Retained worker directory identity mismatch              |
 | `subagent/tui-worker-store.ts:477` | Owner-loss cleanup request identity changed              |
 
 ### Replies, manifests and processes that must belong to this worker (32, keep)
@@ -709,29 +709,29 @@ this one, so the wrong process is signalled or the wrong record is updated.
 | `subagent/goal-rpc.ts:80`              | Stale goal worker identity                                                  |
 | `subagent/goal-worker.ts:113`          | Dedicated goal worker launch identity mismatch                              |
 | `subagent/headless-foreground.ts:936`  | Stale foreground worker epoch                                               |
-| `subagent/headless-foreground.ts:3388` | Foreground task session or epoch is stale                                   |
+| `subagent/headless-foreground.ts:3396` | Foreground task session or epoch is stale                                   |
 | `subagent/index.ts:4190`               | Worker cleanup self identity mismatch                                       |
 | `subagent/live-conversation.ts:152`    | Live event cursor mismatch                                                  |
 | `subagent/native-owner-lease.ts:139`   | Native owner lock identity mismatch                                         |
-| `subagent/tui-native.ts:2064`          | Worker identity mismatch                                                    |
-| `subagent/tui-native.ts:2066`          | Worker launch-time checkout identity mismatch                               |
-| `subagent/tui-native.ts:2068`          | Worker trusted reap policy mismatch                                         |
-| `subagent/tui-native.ts:2209`          | Subagent ancestry identity mismatch                                         |
-| `subagent/tui-native.ts:3444`          | Descendant owner resumed during reap. Refusing stale cleanup                |
-| `subagent/tui-native.ts:4065`          | Descendant ownership changed before reap                                    |
-| `subagent/tui-native.ts:4377`          | Worker artifact identity mismatch                                           |
-| `subagent/tui-native.ts:4672`          | Reap tombstone identity mismatch                                            |
-| `subagent/tui-native.ts:4719`          | Worker status identity mismatch                                             |
-| `subagent/tui-native.ts:9661`          | Descendant target identity mismatch                                         |
+| `subagent/tui-native.ts:2065`          | Worker identity mismatch                                                    |
+| `subagent/tui-native.ts:2067`          | Worker launch-time checkout identity mismatch                               |
+| `subagent/tui-native.ts:2069`          | Worker trusted reap policy mismatch                                         |
+| `subagent/tui-native.ts:2210`          | Subagent ancestry identity mismatch                                         |
+| `subagent/tui-native.ts:3445`          | Descendant owner resumed during reap. Refusing stale cleanup                |
+| `subagent/tui-native.ts:4066`          | Descendant ownership changed before reap                                    |
+| `subagent/tui-native.ts:4378`          | Worker artifact identity mismatch                                           |
+| `subagent/tui-native.ts:4673`          | Reap tombstone identity mismatch                                            |
+| `subagent/tui-native.ts:4720`          | Worker status identity mismatch                                             |
+| `subagent/tui-native.ts:9694`          | Descendant target identity mismatch                                         |
 | `subagent/tui-root-reload.ts:78`       | throw new RootReloadError(reason, { phase, request, events, epoch }, pane); |
 | `subagent/tui-worker-client.ts:429`    | Mismatched worker response                                                  |
-| `subagent/tui-worker-tmux.ts:712`      | Worker pane nonce changed.                                                  |
-| `subagent/tui-worker-tmux.ts:792`      | Tmux server identity changed                                                |
-| `subagent/tui-worker-tmux.ts:1483`     | Cannot rename stale worker placement                                        |
-| `subagent/tui-worker-tmux.ts:1736`     | Worker process boot identity changed. Refusing to signal the recorded PID.  |
-| `subagent/tui-worker-tmux.ts:1757`     | Worker pane identity changed. Refusing to signal another process.           |
-| `subagent/tui-worker-tmux.ts:1776`     | Worker process group identity changed. Refusing to signal it.               |
-| `subagent/tui-worker-tmux.ts:2133`     | Reap tombstone identity mismatch                                            |
+| `subagent/tui-worker-tmux.ts:723`      | Worker pane nonce changed.                                                  |
+| `subagent/tui-worker-tmux.ts:803`      | Tmux server identity changed                                                |
+| `subagent/tui-worker-tmux.ts:1492`     | Cannot rename stale worker placement                                        |
+| `subagent/tui-worker-tmux.ts:1745`     | Worker process boot identity changed. Refusing to signal the recorded PID.  |
+| `subagent/tui-worker-tmux.ts:1766`     | Worker pane identity changed. Refusing to signal another process.           |
+| `subagent/tui-worker-tmux.ts:1785`     | Worker process group identity changed. Refusing to signal it.               |
+| `subagent/tui-worker-tmux.ts:2142`     | Reap tombstone identity mismatch                                            |
 
 ### Goal launch policy confirmed at preflight (6, keep)
 
@@ -769,16 +769,16 @@ with nobody to stop or report them.
 
 | Site                              | Message                                              |
 | --------------------------------- | ---------------------------------------------------- |
-| `subagent/tui-worker-tmux.ts:283` | Worker session identity unavailable. Refusing reap.  |
-| `subagent/tui-worker-tmux.ts:285` | Worker session is unavailable. Refusing reap.        |
-| `subagent/tui-worker-tmux.ts:289` | Worker session identity unavailable. Refusing reap.  |
-| `subagent/tui-worker-tmux.ts:297` | Worker session identity is malformed. Refusing reap. |
-| `subagent/tui-worker-tmux.ts:301` | Worker session identity unavailable. Refusing reap.  |
-| `subagent/tui-worker-tmux.ts:319` | Worker job inventory is unavailable. Refusing reap.  |
-| `subagent/tui-worker-tmux.ts:324` | Worker job inventory is unavailable. Refusing reap.  |
-| `subagent/tui-worker-tmux.ts:326` | Worker job inventory is unknown. Refusing reap.      |
-| `subagent/tui-worker-tmux.ts:336` | Worker job inventory is unknown. Refusing reap.      |
-| `subagent/tui-worker-tmux.ts:343` | Worker job inventory is unavailable. Refusing reap.  |
+| `subagent/tui-worker-tmux.ts:294` | Worker session identity unavailable. Refusing reap.  |
+| `subagent/tui-worker-tmux.ts:296` | Worker session is unavailable. Refusing reap.        |
+| `subagent/tui-worker-tmux.ts:300` | Worker session identity unavailable. Refusing reap.  |
+| `subagent/tui-worker-tmux.ts:308` | Worker session identity is malformed. Refusing reap. |
+| `subagent/tui-worker-tmux.ts:312` | Worker session identity unavailable. Refusing reap.  |
+| `subagent/tui-worker-tmux.ts:330` | Worker job inventory is unavailable. Refusing reap.  |
+| `subagent/tui-worker-tmux.ts:335` | Worker job inventory is unavailable. Refusing reap.  |
+| `subagent/tui-worker-tmux.ts:337` | Worker job inventory is unknown. Refusing reap.      |
+| `subagent/tui-worker-tmux.ts:347` | Worker job inventory is unknown. Refusing reap.      |
+| `subagent/tui-worker-tmux.ts:354` | Worker job inventory is unavailable. Refusing reap.  |
 
 ### One controller process per set of workers (16, keep)
 
@@ -823,11 +823,11 @@ Without it Forget deletes Goal records on the strength of a checklist the human 
 
 | Site                                 | Message                                                               |
 | ------------------------------------ | --------------------------------------------------------------------- |
-| `workflows/delegated-goals.ts:710`   | Legacy Goal identity or revision changed                              |
-| `workflows/delegated-goals.ts:721`   | Legacy Goal forget preview is stale                                   |
+| `workflows/delegated-goals.ts:705`   | Legacy Goal identity or revision changed                              |
+| `workflows/delegated-goals.ts:716`   | Legacy Goal forget preview is stale                                   |
 | `workflows/human-goal-forget.ts:143` | Legacy Goal confirmation has an invalid owner or revision             |
 | `workflows/human-goal-forget.ts:260` | Human legacy Forget confirmation is stale, mismatched or already used |
-| `workflows/service.ts:2019`          | Legacy recovery owner or UI context changed                           |
+| `workflows/service.ts:2018`          | Legacy recovery owner or UI context changed                           |
 
 ### Passes on another component's own refusal or a gone resource (20, keep)
 
@@ -842,17 +842,17 @@ decided.
 | `background-job/manager.ts:1933`            | if (!state \|\| !asked \|\| !READ_LEASE_REFUSED.includes(readErrorCode(error))) throw error; |
 | `background-job/tmux.ts:91`                 | Caller tmux pane is missing or no longer running                                             |
 | `subagent/acceptance.ts:373`                | Verification cancellation refused                                                            |
-| `subagent/headless-foreground.ts:2211`      | Another worker launch failed                                                                 |
-| `subagent/headless-foreground.ts:3561`      | Headless worker reap refused: ${response.code}: ${response.message}                          |
+| `subagent/headless-foreground.ts:2219`      | Another worker launch failed                                                                 |
+| `subagent/headless-foreground.ts:3569`      | Headless worker reap refused: ${response.code}: ${response.message}                          |
 | `subagent/index.ts:4384`                    | This retained conversation is no longer available.                                           |
 | `subagent/native-reap-policy-machine.ts:79` | Automatic reap was refused. ${event.reason}                                                  |
-| `subagent/tui-native.ts:5331`               | throw new Error(c.observationError.slice(blocked.length));                                   |
-| `subagent/tui-native.ts:7493`               | Worker exit was refused                                                                      |
-| `subagent/tui-native.ts:7695`               | throw refusal;                                                                               |
+| `subagent/tui-native.ts:5332`               | throw new Error(c.observationError.slice(blocked.length));                                   |
+| `subagent/tui-native.ts:7510`               | Worker exit was refused                                                                      |
+| `subagent/tui-native.ts:7712`               | throw refusal;                                                                               |
 | `subagent/tui-root-reload.ts:130`           | refused while streaming                                                                      |
 | `subagent/tui-root-reload.ts:138`           | refused while compacting                                                                     |
 | `subagent/tui-worker-server.ts:1773`        | if (decision.code === "stale" && signal?.reason instanceof Error) throw signal.reason;       |
-| `workflows/delegated-goals.ts:571`          | Goal stop refused                                                                            |
+| `workflows/delegated-goals.ts:568`          | Goal stop refused                                                                            |
 | `workflows/goal/runtime.ts:1952`            | // throws a stale-context error from every ctx getter, so reporting through the              |
 | `workflows/goal/runtime.ts:1963`            | if (!isStaleContextError(error)) throw error;                                                |
 | `workflows/goal/settings.ts:115`            | Refusing to save invalid pi-goal settings.                                                   |
@@ -864,7 +864,7 @@ Without it two processes reap one group and race on its worktree cleanup.
 
 | Site                          | Message                           |
 | ----------------------------- | --------------------------------- |
-| `subagent/tui-native.ts:9385` | Group reap is already in progress |
+| `subagent/tui-native.ts:9418` | Group reap is already in progress |
 
 ### New watch during owner settlement (1, keep)
 
@@ -890,9 +890,9 @@ Not a guard. The pattern scan matched a comment, a type or a test helper.
 | Site                                     | Message                                                                                            |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `subagent/goal-parent-notification.ts:5` | type ParentNotifier = (message: string, states: StateRevision[], wakeParent?: boolean) => boolean; |
-| `subagent/tui-native.ts:5245`            | private holdPrompt(g: Group, c: Child, message: string \| undefined, stale: boolean) {             |
+| `subagent/tui-native.ts:5246`            | private holdPrompt(g: Group, c: Child, message: string \| undefined, stale: boolean) {             |
 | `subagent/tui-worker-extension.ts:83`    | (message: string, states: { key: string; revision: string }[], wakeParent = false) => {            |
-| `workflows/delegated-goals.ts:404`       | revision                                                                                           |
+| `workflows/delegated-goals.ts:405`       | revision                                                                                           |
 | `workflows/goal/lifecycle.ts:68`         | // handlers afterward. After session_shutdown every ctx getter throws a stale                      |
 
 ### Input validation (2, keep)
@@ -901,8 +901,8 @@ Not a concurrency guard. It rejects a malformed request before anything runs.
 
 | Site                                | Message                                       |
 | ----------------------------------- | --------------------------------------------- |
-| `workflows/delegated-goals.ts:1039` | validate-request                              |
-| `workflows/service.ts:1876`         | Expected delegated goal identity and revision |
+| `workflows/delegated-goals.ts:1072` | validate-request                              |
+| `workflows/service.ts:1875`         | Expected delegated goal identity and revision |
 
 ### The Goal entry the request names is gone (1, keep)
 
@@ -1049,23 +1049,23 @@ it has one.
 | `subagent/headless-foreground.ts:654`           | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
 | `subagent/headless-foreground.ts:845`           | A failed identity record leaves identityConfirmed false, and the launch decision below refuses.                                | read by hand |
 | `subagent/headless-foreground.ts:860`           | Invalid metadata never supplies a cross-session title.                                                                         | site comment |
-| `subagent/headless-foreground.ts:1408`          | A best-effort write of an optional file. The operation's result doesn't depend on it.                                          | by try body  |
-| `subagent/headless-foreground.ts:1437`          | A failed startup status read counts as not ready yet. The startup deadline reports it.                                         | read by hand |
-| `subagent/headless-foreground.ts:1451`          | A failed identity record leaves identityConfirmed false, and the launch decision below refuses.                                | read by hand |
-| `subagent/headless-foreground.ts:1785`          | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/headless-foreground.ts:2193`          | Rendering cannot abandon a live task.                                                                                          | site comment |
-| `subagent/headless-foreground.ts:2214`          | The launch failure is rethrown below. Stopping the group is cleanup on that path.                                              | read by hand |
-| `subagent/headless-foreground.ts:2318`          | Existing observer retries; quiet-state receipt IDs deduplicate.                                                                | site comment |
-| `subagent/headless-foreground.ts:2984`          | A notice or observer callback. Its failure must not stop the work it reports on.                                               | by try body  |
-| `subagent/headless-foreground.ts:2985`          | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
-| `subagent/headless-foreground.ts:3003`          | A failed state write must not strand the other workers or owner lock.                                                          | site comment |
-| `subagent/headless-foreground.ts:3020`          | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
-| `subagent/headless-foreground.ts:3667`          | Retain the original refusal even when evidence storage fails.                                                                  | site comment |
-| `subagent/headless-foreground.ts:3741`          | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/headless-foreground.ts:3860`          | Status-only source.                                                                                                            | site comment |
-| `subagent/headless-foreground.ts:3905`          | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/headless-foreground.ts:4582`          | Waits for a reap to end either way. The reap reports its own result.                                                           | read by hand |
-| `subagent/headless-foreground.ts:4803`          | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
+| `subagent/headless-foreground.ts:1415`          | A best-effort write of an optional file. The operation's result doesn't depend on it.                                          | by try body  |
+| `subagent/headless-foreground.ts:1444`          | A failed startup status read counts as not ready yet. The startup deadline reports it.                                         | read by hand |
+| `subagent/headless-foreground.ts:1458`          | A failed identity record leaves identityConfirmed false, and the launch decision below refuses.                                | read by hand |
+| `subagent/headless-foreground.ts:1792`          | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/headless-foreground.ts:2201`          | Rendering cannot abandon a live task.                                                                                          | site comment |
+| `subagent/headless-foreground.ts:2222`          | The launch failure is rethrown below. Stopping the group is cleanup on that path.                                              | read by hand |
+| `subagent/headless-foreground.ts:2326`          | Existing observer retries; quiet-state receipt IDs deduplicate.                                                                | site comment |
+| `subagent/headless-foreground.ts:2992`          | A notice or observer callback. Its failure must not stop the work it reports on.                                               | by try body  |
+| `subagent/headless-foreground.ts:2993`          | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
+| `subagent/headless-foreground.ts:3011`          | A failed state write must not strand the other workers or owner lock.                                                          | site comment |
+| `subagent/headless-foreground.ts:3028`          | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
+| `subagent/headless-foreground.ts:3675`          | Retain the original refusal even when evidence storage fails.                                                                  | site comment |
+| `subagent/headless-foreground.ts:3749`          | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/headless-foreground.ts:3868`          | Status-only source.                                                                                                            | site comment |
+| `subagent/headless-foreground.ts:3913`          | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/headless-foreground.ts:4596`          | Waits for a reap to end either way. The reap reports its own result.                                                           | read by hand |
+| `subagent/headless-foreground.ts:4817`          | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
 | `subagent/index.ts:717`                         | A best-effort write of an optional file. The operation's result doesn't depend on it.                                          | by try body  |
 | `subagent/index.ts:732`                         | continue.                                                                                                                      | site comment |
 | `subagent/index.ts:822`                         | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
@@ -1119,90 +1119,92 @@ it has one.
 | `subagent/result-artifact.ts:157`               | Malformed metadata is not expanded into diagnostic prose.                                                                      | site comment |
 | `subagent/resume.ts:176`                        | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
 | `subagent/retained-conversation.ts:88`          | Malformed or oversized rows cannot authorize a tool status.                                                                    | site comment |
-| `subagent/tui-native.ts:1604`                   | Index refresh from a file watch event. The 60 s timer and every operation refresh it again.                                    | read by hand |
-| `subagent/tui-native.ts:1622`                   | Periodic index refresh. Operations that need the index read it themselves and report errors.                                   | read by hand |
-| `subagent/tui-native.ts:1630`                   | Periodic index refresh. Operations that need the index read it themselves and report errors.                                   | read by hand |
-| `subagent/tui-native.ts:1641`                   | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
-| `subagent/tui-native.ts:1658`                   | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
-| `subagent/tui-native.ts:1748`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
-| `subagent/tui-native.ts:1776`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-native.ts:1787`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-native.ts:1805`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
-| `subagent/tui-native.ts:1810`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
-| `subagent/tui-native.ts:1853`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-native.ts:1860`                   | Restores a legacy lock file. If it fails the lock stays retired, which is the safe side.                                       | read by hand |
-| `subagent/tui-native.ts:1864`                   | Restores a legacy lock file. If it fails the lock stays retired, which is the safe side.                                       | read by hand |
-| `subagent/tui-native.ts:1910`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
-| `subagent/tui-native.ts:1915`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
-| `subagent/tui-native.ts:1975`                   | The message stays in backgroundFailure for the next attempt.                                                                   | site comment |
-| `subagent/tui-native.ts:1996`                   | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
-| `subagent/tui-native.ts:2022`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
+| `subagent/tui-native.ts:1605`                   | Index refresh from a file watch event. The 60 s timer and every operation refresh it again.                                    | read by hand |
+| `subagent/tui-native.ts:1623`                   | Periodic index refresh. Operations that need the index read it themselves and report errors.                                   | read by hand |
+| `subagent/tui-native.ts:1631`                   | Periodic index refresh. Operations that need the index read it themselves and report errors.                                   | read by hand |
+| `subagent/tui-native.ts:1642`                   | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
+| `subagent/tui-native.ts:1659`                   | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
+| `subagent/tui-native.ts:1749`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
+| `subagent/tui-native.ts:1777`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/tui-native.ts:1788`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/tui-native.ts:1806`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
+| `subagent/tui-native.ts:1811`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
+| `subagent/tui-native.ts:1854`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/tui-native.ts:1861`                   | Restores a legacy lock file. If it fails the lock stays retired, which is the safe side.                                       | read by hand |
+| `subagent/tui-native.ts:1865`                   | Restores a legacy lock file. If it fails the lock stays retired, which is the safe side.                                       | read by hand |
+| `subagent/tui-native.ts:1911`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
+| `subagent/tui-native.ts:1916`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
+| `subagent/tui-native.ts:1976`                   | The message stays in backgroundFailure for the next attempt.                                                                   | site comment |
+| `subagent/tui-native.ts:1997`                   | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
 | `subagent/tui-native.ts:2023`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
-| `subagent/tui-native.ts:2026`                   | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
-| `subagent/tui-native.ts:2034`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
-| `subagent/tui-native.ts:2045`                   | Invalid metadata cannot authorize a title or navigation.                                                                       | site comment |
-| `subagent/tui-native.ts:2279`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-native.ts:2295`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-native.ts:2315`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-native.ts:2365`                   | A refused group must not block other finished owners in this batch.                                                            | site comment |
-| `subagent/tui-native.ts:2370`                   | A later session activation retries the bounded sweep.                                                                          | site comment |
-| `subagent/tui-native.ts:2739`                   | A dead process plus an unavailable authenticated endpoint proves closure.                                                      | site comment |
-| `subagent/tui-native.ts:3010`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-native.ts:3020`                   | Writes the retention keep-reason report. It is a diagnostic only.                                                              | read by hand |
-| `subagent/tui-native.ts:3068`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-native.ts:3315`                   | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
-| `subagent/tui-native.ts:3821`                   | Retain the original refusal even when evidence storage fails.                                                                  | site comment |
-| `subagent/tui-native.ts:4033`                   | Publish completion below so the owner can release its own fence.                                                               | site comment |
-| `subagent/tui-native.ts:4170`                   | Path observation unavailable. The reducer fails closed.                                                                        | site comment |
-| `subagent/tui-native.ts:4203`                   | Workspace observation unavailable. The reducer fails closed.                                                                   | site comment |
-| `subagent/tui-native.ts:4238`                   | Retained manifest or evidence unavailable.                                                                                     | site comment |
-| `subagent/tui-native.ts:4295`                   | Reads a pending idle decision for status. Without it status shows none.                                                        | read by hand |
-| `subagent/tui-native.ts:4366`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-native.ts:4396`                   | The next observation retries.                                                                                                  | site comment |
-| `subagent/tui-native.ts:4466`                   | Without readable saved evidence the worker stays as last observed.                                                             | site comment |
-| `subagent/tui-native.ts:5015`                   | Retain the cancelled state when process-death evidence is unavailable.                                                         | site comment |
-| `subagent/tui-native.ts:5028`                   | Retain the causal error and the separate observation failure.                                                                  | site comment |
-| `subagent/tui-native.ts:5305`                   | An unreachable worker leaves its saved receipts on disk.                                                                       | site comment |
-| `subagent/tui-native.ts:5450`                   | Unverifiable delivery evidence must never authorize deleting prompts.                                                          | site comment |
-| `subagent/tui-native.ts:6046`                   | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
-| `subagent/tui-native.ts:6051`                   | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
-| `subagent/tui-native.ts:6402`                   | The unreaped worker remains available for explicit repair.                                                                     | site comment |
-| `subagent/tui-native.ts:6408`                   | The in-memory fence still avoids repeated attempts in this manager.                                                            | site comment |
-| `subagent/tui-native.ts:6700`                   | cancelIdleDescendant right below reports whether the descendant stopped.                                                       | read by hand |
-| `subagent/tui-native.ts:6844`                   | The retained failure remains visible through status and output.                                                                | site comment |
-| `subagent/tui-native.ts:7025`                   | Nothing is written before this check, so a Goal launch had no effect.                                                          | site comment |
-| `subagent/tui-native.ts:7263`                   | Rendering cannot abandon a live foreground execution.                                                                          | site comment |
-| `subagent/tui-native.ts:8030`                   | A busy or older worker keeps running until reap, as before.                                                                    | site comment |
-| `subagent/tui-native.ts:8619`                   | Status identity remains useful without a trusted transcript.                                                                   | site comment |
-| `subagent/tui-native.ts:8828`                   | Reads retained report text for output. Without it output falls back to the outcome summary.                                    | read by hand |
-| `subagent/tui-native.ts:8929`                   | A launch in flight commits or backs out before cleanup takes its inventory.                                                    | site comment |
-| `subagent/tui-native.ts:9184`                   | Missing/invalid legacy evidence remains fail-closed below.                                                                     | site comment |
-| `subagent/tui-native.ts:9508`                   | Preserve the reap failure. A slow or failed refresh must not hide it.                                                          | site comment |
-| `subagent/tui-native.ts:10129`                  | Fresh verification below fails closed without the current manifest.                                                            | site comment |
+| `subagent/tui-native.ts:2024`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
+| `subagent/tui-native.ts:2027`                   | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
+| `subagent/tui-native.ts:2035`                   | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
+| `subagent/tui-native.ts:2046`                   | Invalid metadata cannot authorize a title or navigation.                                                                       | site comment |
+| `subagent/tui-native.ts:2280`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/tui-native.ts:2296`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/tui-native.ts:2316`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/tui-native.ts:2366`                   | A refused group must not block other finished owners in this batch.                                                            | site comment |
+| `subagent/tui-native.ts:2371`                   | A later session activation retries the bounded sweep.                                                                          | site comment |
+| `subagent/tui-native.ts:2740`                   | A dead process plus an unavailable authenticated endpoint proves closure.                                                      | site comment |
+| `subagent/tui-native.ts:3011`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/tui-native.ts:3021`                   | Writes the retention keep-reason report. It is a diagnostic only.                                                              | read by hand |
+| `subagent/tui-native.ts:3069`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/tui-native.ts:3316`                   | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
+| `subagent/tui-native.ts:3822`                   | Retain the original refusal even when evidence storage fails.                                                                  | site comment |
+| `subagent/tui-native.ts:4034`                   | Publish completion below so the owner can release its own fence.                                                               | site comment |
+| `subagent/tui-native.ts:4171`                   | Path observation unavailable. The reducer fails closed.                                                                        | site comment |
+| `subagent/tui-native.ts:4204`                   | Workspace observation unavailable. The reducer fails closed.                                                                   | site comment |
+| `subagent/tui-native.ts:4239`                   | Retained manifest or evidence unavailable.                                                                                     | site comment |
+| `subagent/tui-native.ts:4296`                   | Reads a pending idle decision for status. Without it status shows none.                                                        | read by hand |
+| `subagent/tui-native.ts:4367`                   | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/tui-native.ts:4397`                   | The next observation retries.                                                                                                  | site comment |
+| `subagent/tui-native.ts:4467`                   | Without readable saved evidence the worker stays as last observed.                                                             | site comment |
+| `subagent/tui-native.ts:5016`                   | Retain the cancelled state when process-death evidence is unavailable.                                                         | site comment |
+| `subagent/tui-native.ts:5029`                   | Retain the causal error and the separate observation failure.                                                                  | site comment |
+| `subagent/tui-native.ts:5306`                   | An unreachable worker leaves its saved receipts on disk.                                                                       | site comment |
+| `subagent/tui-native.ts:5451`                   | Unverifiable delivery evidence must never authorize deleting prompts.                                                          | site comment |
+| `subagent/tui-native.ts:6047`                   | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
+| `subagent/tui-native.ts:6052`                   | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
+| `subagent/tui-native.ts:6403`                   | The unreaped worker remains available for explicit repair.                                                                     | site comment |
+| `subagent/tui-native.ts:6409`                   | The in-memory fence still avoids repeated attempts in this manager.                                                            | site comment |
+| `subagent/tui-native.ts:6701`                   | cancelIdleDescendant right below reports whether the descendant stopped.                                                       | read by hand |
+| `subagent/tui-native.ts:6845`                   | The retained failure remains visible through status and output.                                                                | site comment |
+| `subagent/tui-native.ts:7026`                   | Nothing is written before this check, so a Goal launch had no effect.                                                          | site comment |
+| `subagent/tui-native.ts:7265`                   | Rendering cannot abandon a live foreground execution.                                                                          | site comment |
+| `subagent/tui-native.ts:8058`                   | A busy or older worker keeps running until reap, as before.                                                                    | site comment |
+| `subagent/tui-native.ts:8647`                   | Status identity remains useful without a trusted transcript.                                                                   | site comment |
+| `subagent/tui-native.ts:8856`                   | Reads retained report text for output. Without it output falls back to the outcome summary.                                    | read by hand |
+| `subagent/tui-native.ts:8957`                   | A launch in flight commits or backs out before cleanup takes its inventory.                                                    | site comment |
+| `subagent/tui-native.ts:9217`                   | Missing/invalid legacy evidence remains fail-closed below.                                                                     | site comment |
+| `subagent/tui-native.ts:9541`                   | Preserve the reap failure. A slow or failed refresh must not hide it.                                                          | site comment |
+| `subagent/tui-native.ts:10162`                  | Fresh verification below fails closed without the current manifest.                                                            | site comment |
 | `subagent/tui-root-diagnostics.ts:46`           | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-root-test-extension.ts:42`        | Test diagnostics must not affect worker lifecycle behavior.                                                                    | site comment |
-| `subagent/tui-root-test-extension.ts:208`       | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-root-test-extension.ts:585`       | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
-| `subagent/tui-root-test-extension.ts:1440`      | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-root-test-extension.ts:1789`      | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
+| `subagent/tui-root-test-extension.ts:51`        | Test diagnostics must not affect worker lifecycle behavior.                                                                    | site comment |
+| `subagent/tui-root-test-extension.ts:217`       | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/tui-root-test-extension.ts:594`       | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
+| `subagent/tui-root-test-extension.ts:1546`      | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/tui-root-test-extension.ts:1895`      | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
 | `subagent/tui-worker-client.ts:93`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
 | `subagent/tui-worker-client.ts:177`             | Retained status is a fallback for a gone socket. Without it the original socket error is thrown.                               | read by hand |
 | `subagent/tui-worker-extension.ts:163`          | Unreadable policy must never grant access or strand an unattended TUI.                                                         | site comment |
 | `subagent/tui-worker-extension.ts:254`          | A stale TUI must not affect worker execution.                                                                                  | site comment |
 | `subagent/tui-worker-extension.ts:266`          | Best-effort observability only.                                                                                                | site comment |
 | `subagent/tui-worker-extension.ts:277`          | A stale TUI must not affect worker execution.                                                                                  | site comment |
-| `subagent/tui-worker-extension.ts:345`          | Best-effort abort during shutdown. The process ends right after.                                                               | read by hand |
-| `subagent/tui-worker-extension.ts:358`          | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
-| `subagent/tui-worker-extension.ts:361`          | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
-| `subagent/tui-worker-extension.ts:369`          | Signals a process that may already be gone. ESRCH means it is.                                                                 | by try body  |
-| `subagent/tui-worker-extension.ts:406`          | still record a bounded startup diagnostic in the launch-owned file.                                                            | site comment |
-| `subagent/tui-worker-extension.ts:432`          | Diagnostic logging must not weaken fail-closed shutdown.                                                                       | site comment |
-| `subagent/tui-worker-extension.ts:752`          | The controller stays in its safe state directory. The removal error is rethrown.                                               | read by hand |
-| `subagent/tui-worker-extension.ts:873`          | Metadata unavailable: preserve the last accepted presentation.                                                                 | site comment |
-| `subagent/tui-worker-extension.ts:929`          | An unreadable identity does not prove that the owner ended.                                                                    | site comment |
-| `subagent/tui-worker-extension.ts:1132`         | Conversation observation must not interrupt tool execution.                                                                    | site comment |
-| `subagent/tui-worker-extension.ts:1144`         | Conversation observation must not interrupt tool execution.                                                                    | site comment |
-| `subagent/tui-worker-extension.ts:1468`         | Reject invalid/stale writes visibly; never silently truncate a user's rename.                                                  | site comment |
+| `subagent/tui-worker-extension.ts:311`          | Guard handoff failure leaves allowed() false. The caller reports the authority failure.                                        | read by hand |
+| `subagent/tui-worker-extension.ts:312`          | Guard handoff failure leaves allowed() false. The caller reports the authority failure.                                        | read by hand |
+| `subagent/tui-worker-extension.ts:358`          | Best-effort abort during shutdown. The process ends right after.                                                               | read by hand |
+| `subagent/tui-worker-extension.ts:371`          | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
+| `subagent/tui-worker-extension.ts:374`          | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
+| `subagent/tui-worker-extension.ts:382`          | Signals a process that may already be gone. ESRCH means it is.                                                                 | by try body  |
+| `subagent/tui-worker-extension.ts:419`          | still record a bounded startup diagnostic in the launch-owned file.                                                            | site comment |
+| `subagent/tui-worker-extension.ts:445`          | Diagnostic logging must not weaken fail-closed shutdown.                                                                       | site comment |
+| `subagent/tui-worker-extension.ts:765`          | The controller stays in its safe state directory. The removal error is rethrown.                                               | read by hand |
+| `subagent/tui-worker-extension.ts:886`          | Metadata unavailable: preserve the last accepted presentation.                                                                 | site comment |
+| `subagent/tui-worker-extension.ts:942`          | An unreadable identity does not prove that the owner ended.                                                                    | site comment |
+| `subagent/tui-worker-extension.ts:1155`         | Conversation observation must not interrupt tool execution.                                                                    | site comment |
+| `subagent/tui-worker-extension.ts:1167`         | Conversation observation must not interrupt tool execution.                                                                    | site comment |
+| `subagent/tui-worker-extension.ts:1491`         | Reject invalid/stale writes visibly; never silently truncate a user's rename.                                                  | site comment |
 | `subagent/tui-worker-server.ts:458`             | Preserve unreadable evidence as an observation, not an absent report.                                                          | site comment |
 | `subagent/tui-worker-server.ts:482`             | Unknown authority fails closed.                                                                                                | site comment |
 | `subagent/tui-worker-server.ts:642`             | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
@@ -1225,28 +1227,28 @@ it has one.
 | `subagent/tui-worker-server.ts:2428`            | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
 | `subagent/tui-worker-store.ts:118`              | Untrusted or incomplete launch directories are not executable discoveries.                                                     | site comment |
 | `subagent/tui-worker-store.ts:217`              | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
-| `subagent/tui-worker-tmux.ts:333`               | A job directory without metadata was reaped or never started. It owns nothing.                                                 | site comment |
-| `subagent/tui-worker-tmux.ts:385`               | A notice or observer callback. Its failure must not stop the work it reports on.                                               | by try body  |
-| `subagent/tui-worker-tmux.ts:613`               | A killed client means the server did not answer in time, not a tmux error.                                                     | site comment |
-| `subagent/tui-worker-tmux.ts:768`               | The process may exit after tmux's live snapshot but before /proc is.                                                           | site comment |
-| `subagent/tui-worker-tmux.ts:1143`              | Release the gate shell now instead of leaving it to wait for the ceiling.                                                      | site comment |
-| `subagent/tui-worker-tmux.ts:1145`              | Release the gate shell now instead of leaving it to wait for the ceiling.                                                      | site comment |
-| `subagent/tui-worker-tmux.ts:1467`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
-| `subagent/tui-worker-tmux.ts:1536`              | Retain the safe failure diagnosis if the owned pane still validates.                                                           | site comment |
-| `subagent/tui-worker-tmux.ts:1639`              | Missing, unsafe or stale diagnostics never authorize startup or mask exit evidence.                                            | site comment |
-| `subagent/tui-worker-tmux.ts:1691`              | Missing or changed placement is not authority to capture elsewhere.                                                            | site comment |
-| `subagent/tui-worker-tmux.ts:1799`              | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
-| `subagent/tui-worker-tmux.ts:1833`              | Intent is a durable fence before every pane request, not a record made afterward.                                              | site comment |
-| `subagent/tui-worker-tmux.ts:2212`              | Crash after verified kill-pane but before tombstone publication: only.                                                         | site comment |
+| `subagent/tui-worker-tmux.ts:344`               | A job directory without metadata was reaped or never started. It owns nothing.                                                 | site comment |
+| `subagent/tui-worker-tmux.ts:396`               | A notice or observer callback. Its failure must not stop the work it reports on.                                               | by try body  |
+| `subagent/tui-worker-tmux.ts:624`               | A killed client means the server did not answer in time, not a tmux error.                                                     | site comment |
+| `subagent/tui-worker-tmux.ts:779`               | The process may exit after tmux's live snapshot but before /proc is.                                                           | site comment |
+| `subagent/tui-worker-tmux.ts:1152`              | Release the gate shell now instead of leaving it to wait for the ceiling.                                                      | site comment |
+| `subagent/tui-worker-tmux.ts:1154`              | Release the gate shell now instead of leaving it to wait for the ceiling.                                                      | site comment |
+| `subagent/tui-worker-tmux.ts:1476`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
+| `subagent/tui-worker-tmux.ts:1545`              | Retain the safe failure diagnosis if the owned pane still validates.                                                           | site comment |
+| `subagent/tui-worker-tmux.ts:1648`              | Missing, unsafe or stale diagnostics never authorize startup or mask exit evidence.                                            | site comment |
+| `subagent/tui-worker-tmux.ts:1700`              | Missing or changed placement is not authority to capture elsewhere.                                                            | site comment |
+| `subagent/tui-worker-tmux.ts:1808`              | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
+| `subagent/tui-worker-tmux.ts:1842`              | Intent is a durable fence before every pane request, not a record made afterward.                                              | site comment |
+| `subagent/tui-worker-tmux.ts:2221`              | Crash after verified kill-pane but before tombstone publication: only.                                                         | site comment |
 | `workflows/delegated-child.ts:106`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
-| `workflows/delegated-goals.ts:580`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
-| `workflows/delegated-goals.ts:605`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
-| `workflows/delegated-goals.ts:617`              | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
-| `workflows/delegated-goals.ts:632`              | Refused or unavailable exact bindings remain explicitly unknown.                                                               | site comment |
-| `workflows/delegated-goals.ts:639`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
-| `workflows/delegated-goals.ts:827`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
-| `workflows/delegated-goals.ts:1626`             | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
-| `workflows/delegated-goals.ts:1651`             | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
+| `workflows/delegated-goals.ts:577`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
+| `workflows/delegated-goals.ts:602`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
+| `workflows/delegated-goals.ts:612`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
+| `workflows/delegated-goals.ts:627`              | Refused or unavailable exact bindings remain explicitly unknown.                                                               | site comment |
+| `workflows/delegated-goals.ts:634`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
+| `workflows/delegated-goals.ts:822`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
+| `workflows/delegated-goals.ts:1659`             | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
+| `workflows/delegated-goals.ts:1684`             | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
 | `workflows/goal/command-registration.ts:104`    | Pi invalidates command ctx when the session is replaced while a.                                                               | site comment |
 | `workflows/goal/lifecycle.ts:95`                | Background retry of merged-worktree cleanup. Failures are recorded per worktree and shown in the worktree list.                | read by hand |
 | `workflows/goal/lifecycle.ts:310`               | Leave malformed history untouched and fail closed rather than guessing.                                                        | site comment |
@@ -1257,13 +1259,13 @@ it has one.
 | `workflows/goal/settings.ts:163`                | Best-effort cleanup must not replace the save result.                                                                          | site comment |
 | `workflows/goal/workflow-mutex.ts:46`           | An unsuccessful broadcast cannot grant ownership.                                                                              | site comment |
 | `workflows/goal/workflow-mutex.ts:84`           | Protocol listeners must ignore unusual objects without interrupting sibling listeners.                                         | site comment |
-| `workflows/service.ts:822`                      | Presentation reads keep the durable cache when child observation fails.                                                        | site comment |
-| `workflows/service.ts:934`                      | A repository whose worktrees can't be listed is skipped while looking for this path.                                           | read by hand |
-| `workflows/service.ts:970`                      | Without ancestry the worktree view shows no worker links. Presentation only.                                                   | read by hand |
-| `workflows/service.ts:1050`                     | Without the worker list the worktree view shows no worker links. Presentation only.                                            | read by hand |
-| `workflows/service.ts:1112`                     | Counts changed files for a worktree list. A failure shows no count.                                                            | read by hand |
-| `workflows/service.ts:1127`                     | An unreadable identity is not proof the session created the worktree, so it isn't marked as created here.                      | read by hand |
-| `workflows/service.ts:1146`                     | An unreadable identity is not proof of ownership, so no owner is shown.                                                        | read by hand |
-| `workflows/service.ts:1918`                     | The original persistence error is rethrown right below.                                                                        | read by hand |
+| `workflows/service.ts:821`                      | Presentation reads keep the durable cache when child observation fails.                                                        | site comment |
+| `workflows/service.ts:933`                      | A repository whose worktrees can't be listed is skipped while looking for this path.                                           | read by hand |
+| `workflows/service.ts:969`                      | Without ancestry the worktree view shows no worker links. Presentation only.                                                   | read by hand |
+| `workflows/service.ts:1049`                     | Without the worker list the worktree view shows no worker links. Presentation only.                                            | read by hand |
+| `workflows/service.ts:1111`                     | Counts changed files for a worktree list. A failure shows no count.                                                            | read by hand |
+| `workflows/service.ts:1126`                     | An unreadable identity is not proof the session created the worktree, so it isn't marked as created here.                      | read by hand |
+| `workflows/service.ts:1145`                     | An unreadable identity is not proof of ownership, so no owner is shown.                                                        | read by hand |
+| `workflows/service.ts:1917`                     | The original persistence error is rethrown right below.                                                                        | read by hand |
 | `workflows/worktree/session.ts:55`              | Notification errors after switching have historically returned failed too.                                                     | site comment |
 | `workflows/worktree/settings.ts:191`            | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
