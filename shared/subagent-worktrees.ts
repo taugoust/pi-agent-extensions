@@ -199,8 +199,17 @@ export async function worktreeGit(
   input?: Buffer,
 ): Promise<string> {
   const result = await gitClient(input).exec("git", args, { cwd, signal, timeout: 60_000 });
-  if (result.code !== 0 || result.killed)
-    throw new Error(result.stderr.trim() || `git ${args[0]} failed`);
+  // A killed Git has no useful stderr. Name why it stopped instead of a bare failure (#896).
+  if (result.killed)
+    throw new Error(
+      result.stopReason === "aborted"
+        ? `git ${args[0]} was cancelled because the request was cancelled`
+        : result.stopReason === "output"
+          ? `git ${args[0]} was stopped because its output passed 32 MiB`
+          : `git ${args[0]} timed out after 60 s in ${cwd}`,
+    );
+  if (result.code !== 0)
+    throw new Error(result.stderr.trim() || `git ${args[0]} failed with exit code ${result.code}`);
   return result.stdout;
 }
 function gitClient(input?: Buffer) {
@@ -241,10 +250,12 @@ function gitClient(input?: Buffer) {
           err: Buffer[] = [];
         let bytes = 0,
           killed = false;
+        let stopReason: "timeout" | "aborted" | "output" | undefined;
         let force: ReturnType<typeof setTimeout> | undefined;
-        const stop = () => {
+        const stop = (reason: "timeout" | "aborted" | "output") => {
           if (killed) return;
           killed = true;
+          stopReason = reason;
           try {
             if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGTERM");
             else child.kill();
@@ -257,23 +268,24 @@ function gitClient(input?: Buffer) {
           }, 1000);
           force.unref();
         };
-        const timer = setTimeout(stop, options.timeout ?? 15_000);
-        options.signal?.addEventListener("abort", stop, { once: true });
-        if (options.signal?.aborted) stop();
+        const timer = setTimeout(() => stop("timeout"), options.timeout ?? 15_000);
+        const onAbort = () => stop("aborted");
+        options.signal?.addEventListener("abort", onAbort, { once: true });
+        if (options.signal?.aborted) onAbort();
         child.stdout.on("data", (b) => {
           bytes += b.length;
-          if (bytes > 32 * 1024 * 1024) stop();
+          if (bytes > 32 * 1024 * 1024) stop("output");
           else out.push(b);
         });
         child.stderr.on("data", (b) => {
           bytes += b.length;
-          if (bytes > 32 * 1024 * 1024) stop();
+          if (bytes > 32 * 1024 * 1024) stop("output");
           else err.push(b);
         });
         const cleanup = () => {
           clearTimeout(timer);
           if (force) clearTimeout(force);
-          options.signal?.removeEventListener("abort", stop);
+          options.signal?.removeEventListener("abort", onAbort);
         };
         child.once("error", (error) => {
           cleanup();
@@ -287,6 +299,7 @@ function gitClient(input?: Buffer) {
               stdout: new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(out)),
               stderr: Buffer.concat(err).toString("utf8"),
               killed,
+              stopReason,
             });
           } catch {
             reject(

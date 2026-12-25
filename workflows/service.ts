@@ -30,6 +30,8 @@ import {
   validateGoalManagement,
   validateSavedGoalControl,
   savedGoalBudgetUpdate,
+  savedEditConflict,
+  SAVED_LIFECYCLE_ACTIONS,
   type SavedGoalControl,
 } from "./saved-goal-control.ts";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
@@ -1994,21 +1996,40 @@ export function createWorkflowService(
       ...(entry.hostPrFailures?.length ? { host_pr_failures: entry.hostPrFailures } : {}),
     };
   }
-  // The saved-goal revisions the model last saw. A mutation is rejected when
-  // its goal changed since then; the rejection shows the new state.
-  const seenSavedRevisions = new Map<string, number>();
-  const seenSaved = (view: { id: string; revision: number }) => {
-    seenSavedRevisions.set(view.id, view.revision);
+  // The saved Goals as the model last saw them. Pause, resume and clear always apply. An edit
+  // is rejected only when a field it changes was changed by someone else since then (#896).
+  const seenSavedRevisions = new Map<string, SavedEntry>();
+  const seenSaved = <T extends { id: string }>(view: T) => {
+    const entry = findDelegatedEntry(view.id);
+    if (entry) seenSavedRevisions.set(view.id, structuredClone(entry));
     return view;
   };
-  function rejectIfChangedSinceSeen(action: string, entry: SavedEntry | undefined) {
-    const seen = entry && seenSavedRevisions.get(entry.id);
-    if (!entry || seen === undefined || seen === entry.revision) return;
+  function rejectIfChangedSinceSeen(params: SavedGoalControl, entry: SavedEntry | undefined) {
+    if (!entry || SAVED_LIFECYCLE_ACTIONS.includes(params.action)) return;
+    const seen = seenSavedRevisions.get(entry.id);
+    if (!seen || seen.revision === entry.revision) return;
+    if (params.action === "update" && !savedEditConflict(params, seen, entry)) return;
+    throw changedSinceSeen(params.action, entry);
+  }
+  function changedSinceSeen(action: string, entry: SavedEntry) {
     const view = seenSaved(savedGoalView(entry, false));
-    throw new Error(
+    return new Error(
       `Saved goal ${action} rejected: the goal changed since you last saw it ` +
         `(now: ${JSON.stringify(view)}). Check it still applies and call again`,
     );
+  }
+  /** The same saved-Goal request under a new request ID, against the Goal as it is now. */
+  function savedGoalRetry(
+    params: SavedGoalControl,
+    entry: SavedEntry,
+    checkedPrs: { prs: GoalPr[]; checks: GoalCheck[] } | undefined,
+    scopedRepos: string[] | undefined,
+    retries: string[],
+  ) {
+    const requestId = randomUUID();
+    retries.push(requestId);
+    if (params.management) stageManagement(requestId, { id: entry.id, change: params.management });
+    return savedGoalRequest({ ...params, request_id: requestId }, entry, checkedPrs, scopedRepos);
   }
   /** UI command only: no saved-tool action or generic workflow mutation exposes this. */
   async function forgetLegacyGoalFromHumanUi(id: string, caller: ExtensionContext) {
@@ -2167,7 +2188,9 @@ export function createWorkflowService(
     const create = params.action === "create";
     let entry = create ? undefined : findDelegatedEntry(params.goal_id);
     if (!create && !entry) throw new Error("Saved Goal not found in this owner session");
-    rejectIfChangedSinceSeen(params.action, entry);
+    rejectIfChangedSinceSeen(params, entry);
+    // An edit is checked against what the model saw, also when the registry retries it below.
+    const editBase = entry && (seenSavedRevisions.get(entry.id) ?? structuredClone(entry));
     const lifecycle = ["pause", "resume", "complete"].includes(params.action);
     if (entry?.status === "active" && lifecycle) {
       // A coordinator that stopped or died reads active until it is observed.
@@ -2176,7 +2199,7 @@ export function createWorkflowService(
       await delegated.refresh();
       current();
       entry = findDelegatedEntry(params.goal_id)!;
-      if (seen !== undefined) seenSavedRevisions.set(entry.id, entry.revision);
+      if (seen !== undefined) seenSavedRevisions.set(entry.id, structuredClone(entry));
     }
     let scopedRepos = params.repos ?? entry?.repos;
     // Pause, Clear, Complete and PR registration must still work after a repository moved.
@@ -2230,6 +2253,7 @@ export function createWorkflowService(
       },
     };
     toolMutation = fence;
+    const retries: string[] = [];
     try {
       current();
       const checkedPrs = create
@@ -2249,10 +2273,38 @@ export function createWorkflowService(
       if (params.management) {
         stageManagement(params.request_id!, { id: entry?.id, change: params.management });
       }
+      // Lifecycle controls and edits use the Goal's revision as it is now. A coordinator that
+      // updates its checklist meanwhile only makes them retry (#896).
+      const rebases = SAVED_LIFECYCLE_ACTIONS.includes(params.action) || params.action === "update";
+      if (rebases && entry) {
+        entry = findDelegatedEntry(entry.id) ?? entry;
+        if (params.action === "update" && savedEditConflict(params, editBase!, entry))
+          throw changedSinceSeen(params.action, entry);
+      }
       const request = savedGoalRequest(params, entry, checkedPrs, scopedRepos);
-      let result: DelegatedGoals;
+      let result!: DelegatedGoals;
       try {
-        result = await mutateGoal(request);
+        for (let attempt = 0; ; attempt++) {
+          try {
+            result = await mutateGoal(
+              attempt === 0
+                ? request
+                : savedGoalRetry(params, entry!, checkedPrs, scopedRepos, retries),
+            );
+            break;
+          } catch (error) {
+            const fresh =
+              rebases && error instanceof DelegatedGoalRevisionError && attempt < 4
+                ? findDelegatedEntry(params.goal_id)
+                : undefined;
+            if (!fresh || fresh.revision === entry!.revision) throw error;
+            if (params.action === "update" && savedEditConflict(params, editBase!, fresh))
+              throw changedSinceSeen(params.action, fresh);
+            current();
+            fence.check();
+            entry = fresh;
+          }
+        }
       } catch (error) {
         if (
           params.action !== "pr" ||
@@ -2305,6 +2357,7 @@ export function createWorkflowService(
       return { scope: "saved", goal: seenSaved(savedGoalView(findDelegatedEntry(id)!)) };
     } finally {
       managementEdits.delete(params.request_id!);
+      for (const id of retries) managementEdits.delete(id);
       if (toolMutation === fence) toolMutation = undefined;
     }
   }

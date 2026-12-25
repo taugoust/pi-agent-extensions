@@ -1059,6 +1059,12 @@ export class DelegatedGoalRegistry {
       Object.assign(next, created.registry!);
       changed = created.entry!;
     } else {
+      // Pause and clear act on the Goal as it is now. A running coordinator updates its checklist
+      // all the time, so the revision a caller saw is almost always old (#896).
+      if (r.action === "goals.pause" || r.action === "goals.clear") {
+        const current = next.entries.find((entry) => entry.id === r.expectedGoalId);
+        if (current) r = { ...r, expectedEntryRevision: current.revision };
+      }
       changed = await this.changeEntry(next, r, () => {
         performedEffect = true;
       });

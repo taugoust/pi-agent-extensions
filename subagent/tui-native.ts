@@ -380,6 +380,9 @@ const BOUNDED_REFRESH_MS = 10_000;
 const OBSERVATION_TIMEOUT_MS = 5_000;
 /** These operations check their own target, so a slow refresh of other workers can't hold them. */
 const BOUNDED_REFRESH_OPS = new Set(["prompt", "status", "output", "list", "tasks", "reap"]);
+/** Reads answer from the last known state. They wait this long for a fresh view (#896). */
+const READ_REFRESH_MS = 500;
+const READ_OPS = new Set(["status", "output", "list", "tasks"]);
 const STALE_VIEW_NOTE =
   "\nOther workers' state may be out of date: a subagent operation is still running.";
 /** Settles like work, or rejects with message as soon as signal aborts. The work keeps running. */
@@ -424,15 +427,19 @@ export async function settlesWithin(work: Promise<unknown>, ms: number): Promise
   }
 }
 /** Add the stale-view note to a tool response's text. */
-function withStaleNote<T extends { content: Array<{ type: string; text?: string }> }>(
-  result: T,
-  stale: boolean,
-): T {
+function withStaleNote<
+  T extends { content: Array<{ type: string; text?: string }>; details?: unknown },
+>(result: T, stale: boolean): T {
   if (!stale) return result;
   const [first, ...rest] = result.content;
-  if (first?.type !== "text") return result;
+  const details =
+    result.details && typeof result.details === "object"
+      ? { ...(result.details as Record<string, unknown>), stale_view: true }
+      : result.details;
+  if (first?.type !== "text") return { ...result, details };
   return {
     ...result,
+    details,
     content: [{ ...first, text: `${first.text ?? ""}${STALE_VIEW_NOTE}` }, ...rest],
   };
 }
@@ -1022,6 +1029,9 @@ export class TuiNativeManager {
   private persistenceWriter = atomicPrivateJson;
   private runWorktreeReap: typeof reapOwnedWorktrees = reapOwnedWorktrees;
   private queue: Promise<unknown> = Promise.resolve();
+  /** Launch commits queue here, not behind the shared refresh queue (#896). */
+  private launchQueue: Promise<unknown> = Promise.resolve();
+  private descendantFlights = new Map<string, Promise<Group[]>>();
   private refreshFlight?: Promise<void>;
   private retentionTimer?: ReturnType<typeof setInterval>;
   private retentionFlights = new Set<Promise<string[]>>();
@@ -1660,6 +1670,19 @@ export class TuiNativeManager {
     this.queue = next;
     return next;
   }
+  /** Orders launch commits with each other, cleanup reservation and shutdown. */
+  private launchSerial<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.launchQueue.catch(() => undefined).then(run);
+    this.launchQueue = next;
+    return next;
+  }
+  /** Why a launch can't go ahead, as a sentence. */
+  private launchStopCause(signal?: AbortSignal): string {
+    if (signal?.aborted) return "The launch request was cancelled.";
+    if (this.closed) return "This Pi session is shutting down.";
+    if (this.reapReserved) return "Subagent cleanup is in progress.";
+    return "The subagent session changed.";
+  }
   private ownerLockPath(owner: string): string {
     return join(
       this.root,
@@ -1997,6 +2020,7 @@ export class TuiNativeManager {
     if (this.groupIndexTimer) clearInterval(this.groupIndexTimer);
     this.groupWatcher?.close();
     this.groupWatcher = undefined;
+    await this.launchQueue.catch(() => undefined);
     await this.queue.catch(() => undefined);
     while (this.reapFlights.size) await Promise.allSettled([...this.reapFlights]);
     while (this.retentionFlights.size) await Promise.allSettled([...this.retentionFlights]);
@@ -3282,6 +3306,18 @@ export class TuiNativeManager {
     });
     return removed;
   }
+  /** One shared observation of the owner's descendants. Callers join it instead of queueing. */
+  private observedDescendants(owner: string): Promise<Group[]> {
+    let flight = this.descendantFlights.get(owner);
+    if (!flight) {
+      flight = this.observeDescendants(owner).finally(() => {
+        if (this.descendantFlights.get(owner) === flight) this.descendantFlights.delete(owner);
+      });
+      flight.catch(() => undefined);
+      this.descendantFlights.set(owner, flight);
+    }
+    return flight;
+  }
   private async observeDescendants(owner: string, freshInventory = true): Promise<Group[]> {
     const groups = this.descendantGroups(owner, undefined, undefined, false, freshInventory);
     for (const session of new Set(groups.map((g) => g.owner))) {
@@ -3574,9 +3610,11 @@ export class TuiNativeManager {
       { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
       ...this.worktreeTargets(nested),
     ];
+    // Only this worker's own record, its descendants' and the trees it shares count. Sibling
+    // workers of the same owner are unrelated, so a slow sibling can't refuse this reap (#896).
     const relatedRecord = (record: Awaited<ReturnType<typeof ownedWorktrees>>[number]) =>
       owners.has(record.ownerSessionId) ||
-      record.ownerSessionId === g.owner ||
+      (record.ownerSessionId === g.owner && record.taskId === c.taskId) ||
       !!record.borrowers?.some((borrower) =>
         targetRows.some(
           (target) =>
@@ -6918,10 +6956,10 @@ export class TuiNativeManager {
       };
     });
     if (specs.length > 8) throw new Error("At most eight subagent children are allowed");
-    if (!this.lifecycleContext(undefined, signal))
-      throw assignedGoal
-        ? new DelegatedGoalNoEffectError("Subagent launch cancelled or cleanup reserved")
-        : new Error("Subagent launch cancelled or cleanup reserved");
+    if (!this.lifecycleContext(undefined, signal)) {
+      const message = `Subagent launch refused. ${this.launchStopCause(signal)}`;
+      throw assignedGoal ? new DelegatedGoalNoEffectError(message) : new Error(message);
+    }
     if (!this.launchReady(assignedGoal))
       throw assignedGoal
         ? new DelegatedGoalNoEffectError(
@@ -7022,11 +7060,13 @@ export class TuiNativeManager {
       launchEffectStarted = true;
       effectBoundary?.();
     };
-    await this.serial(async () => {
-      if (!this.lifecycleContext(undefined, signal))
-        throw assignedGoal
-          ? new DelegatedGoalNoEffectError("Launch cancelled before commit")
-          : new Error("Launch cancelled before commit");
+    // Launch commits don't wait behind the shared refresh queue, so a slow worker's refresh can't
+    // hold a new launch (#896). The commit itself is synchronous once the worktrees exist.
+    await this.launchSerial(async () => {
+      if (!this.lifecycleContext(undefined, signal)) {
+        const message = `Launch cancelled before commit. ${this.launchStopCause(signal)}`;
+        throw assignedGoal ? new DelegatedGoalNoEffectError(message) : new Error(message);
+      }
       if (
         !publicationStep(
           {
@@ -7096,7 +7136,7 @@ export class TuiNativeManager {
           noteLaunchEffect,
         );
         if (!this.lifecycleContext(owner, signal))
-          throw new Error("Worktree launch context changed");
+          throw new Error(`Launch cancelled before commit. ${this.launchStopCause(signal)}`);
         noteLaunchEffect();
         for (const child of g.children) this.initializeWorkerStore(child.directory);
         this.groups.set(g.id, g);
@@ -8794,6 +8834,8 @@ export class TuiNativeManager {
     this.reapReserved = true;
     this.loadRetainedGroups(owner);
     try {
+      // A launch in flight commits or backs out before cleanup takes its inventory.
+      await this.launchQueue.catch(() => undefined);
       await this.serial(async () => {
         const inventory = new TuiNativeManager(
           this.root,
@@ -9382,13 +9424,29 @@ export class TuiNativeManager {
       this.loadRetainedGroups(owner);
       ownedGroups = [...this.groups.values()].filter((g) => g.owner === owner);
     }
-    const descendants = descendantRead
-      ? await untilAborted(
-          this.observeDescendants(owner),
-          signal,
-          `${op} cancelled. Nothing was changed`,
+    let staleDescendants = false;
+    let descendants: Group[] = [];
+    if (descendantRead && READ_OPS.has(op)) {
+      // Reads answer from the saved descendant state when observing every descendant worker
+      // is slow. One slow worker must not hold the whole view (#896).
+      const flight = this.observedDescendants(owner);
+      if (
+        await settlesWithin(
+          untilAborted(flight, signal, `${op} cancelled. Nothing was changed`),
+          READ_REFRESH_MS,
         )
-      : [];
+      )
+        descendants = await flight;
+      else {
+        descendants = this.descendantGroups(owner, undefined, undefined, false, true);
+        staleDescendants = true;
+      }
+    } else if (descendantRead)
+      descendants = await untilAborted(
+        this.observeDescendants(owner),
+        signal,
+        `${op} cancelled. Nothing was changed`,
+      );
     if (directTarget) {
       this.loadRetainedTarget(owner, params);
       ownedGroups = [...this.groups.values()].filter((group) => group.owner === owner);
@@ -9657,7 +9715,7 @@ export class TuiNativeManager {
     }
     let retainedResult = false;
     let checkpoint = false;
-    let stale = false;
+    let stale = staleDescendants;
     // Selected result reads observe only their selected child, outside the
     // global refresh queue. An unrelated slow worker must not delay a result.
     if (op === "result" && selected) {
@@ -9784,10 +9842,12 @@ export class TuiNativeManager {
     } else if (BOUNDED_REFRESH_OPS.has(op)) {
       // A slow operation in the shared queue (a launch, a cancel) must not hold a prompt for
       // hours. Go ahead with the last known state instead.
-      stale = !(await settlesWithin(
+      // Reads answer at once from the last known state and the refresh goes on in the background.
+      const settled = await settlesWithin(
         untilAborted(this.refresh(owner), signal, `${op} cancelled. Nothing was changed`),
-        BOUNDED_REFRESH_MS,
-      ));
+        READ_OPS.has(op) ? READ_REFRESH_MS : BOUNDED_REFRESH_MS,
+      );
+      stale ||= !settled;
     } else await this.refresh(owner);
     if (op === "list" || op === "tasks")
       return withStaleNote(

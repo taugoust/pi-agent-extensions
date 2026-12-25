@@ -1508,6 +1508,90 @@ test(
 );
 
 test(
+  "a worker's worktree reap doesn't observe an unrelated sibling worker (#896)",
+  { timeout: 15_000 },
+  async () => {
+    const f = await fixture();
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    const agentDir = join(f.root, "agent");
+    const checkout = join(f.root, "sibling-checkout");
+    await mkdir(agentDir, { mode: 0o700 });
+    await mkdir(checkout, { mode: 0o700 });
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8", timeout: 5000 });
+    git("init");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.com");
+    await writeFile(join(checkout, "file"), "sibling\n");
+    git("add", "file");
+    git("commit", "-m", "sibling");
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    // A running sibling of the reaped worker. Same owner, its own worktree, unrelated task.
+    const owner = f.groups[1].owner;
+    const sibling = {
+      ...structuredClone(f.groups[1]),
+      id: `subagent-job-${"9".repeat(24)}`,
+      children: [
+        {
+          ...structuredClone(f.groups[1].children[0]),
+          childId: `subagent-child-${"9".repeat(24)}`,
+          taskId: `subagent-task-${"9".repeat(24)}`,
+          directory: join(f.root, "workers", "9".repeat(24)),
+          state: "running",
+          reaped: false,
+          report: undefined,
+          activityCwd: checkout,
+        },
+      ],
+    };
+    f.manager.groups.set(sibling.id, sibling);
+    await saveOwnedWorktree({
+      version: 1 as const,
+      ownerSessionId: owner,
+      taskId: sibling.children[0].taskId,
+      childId: sibling.children[0].childId,
+      title: "sibling fixture",
+      repo: checkout,
+      commonDir: checkout,
+      path: checkout,
+      cwd: checkout,
+      branch: "sibling",
+      baseCommit: git("rev-parse", "HEAD").trim(),
+      includedChanges: false,
+      createdAt: new Date().toISOString(),
+      released: false,
+      state: "ready" as const,
+    });
+    f.manager.tmux.inspect = async () => ({ dead: true });
+    // The sibling's observation times out, as it does on a busy host.
+    const observed: string[] = [];
+    const observe = f.manager.observe.bind(f.manager);
+    f.manager.observe = async (group: any, child: any, observationOnly: boolean) => {
+      observed.push(child.childId);
+      if (child.childId === sibling.children[0].childId) {
+        child.observationError = "No result arrived before timeout";
+        return;
+      }
+      await observe(group, child, observationOnly);
+    };
+    let reapRan = false;
+    f.manager.runWorktreeReap = async () => {
+      reapRan = true;
+      return { removed: [], blocked: [], remaining: [], remainingWorktrees: [] };
+    };
+    try {
+      await f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
+      assert.equal(reapRan, true);
+      assert.equal(observed.includes(sibling.children[0].childId), false);
+    } finally {
+      if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+      await f.close();
+    }
+  },
+);
+
+test(
   "a resumed owner fences stale writes and destructive cleanup during " + "dead-owner reap",
   { timeout: 15_000 },
   async () => {
