@@ -23,6 +23,7 @@ import {
   getConfiguredSessionModelReference,
   isInheritedSessionRouting,
   resolveSessionPhysicalModelReference,
+  currentOwnerRoutingProfile,
   readInheritedSessionRoutingProfile,
   readSessionRoutingProfile,
   registerSessionRouting,
@@ -1180,15 +1181,8 @@ export default function accountsExtension(
       getProfile: () => {
         if (!isOwnerCurrent(owner) || owner.sessionId !== owner.sessionManager.getSessionId())
           throw new Error("Accounts routing owner is stale. Request blocked.");
-        if (
-          owner.routingProfile &&
-          !sameRoutingProfile(
-            owner.routingProfile,
-            readSessionRoutingProfile(owner.routingFile, owner.sessionId),
-          )
-        )
-          throw new Error("Session routing descriptor changed or disappeared. Request blocked.");
-        return owner.routingProfile;
+        // prepareRequest refreshes the cached inherited profile before a routed request.
+        return currentOwnerRoutingProfile(ctx, owner.routingFile, owner.routingProfile);
       },
       prepareRequest: async () => {
         await owner.ready;

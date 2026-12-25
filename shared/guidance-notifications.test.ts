@@ -5,7 +5,11 @@ import {
   QUIET_STATE_RECEIPT_CUSTOM_TYPE,
   type QuietUpdate,
 } from "./quiet-state.js";
-import { installWakeAdmission } from "./idle-admission.js";
+import {
+  installWakeAdmission,
+  onWakeAdmissionFailure,
+  type WakeAdmissionFailure,
+} from "./idle-admission.js";
 let serial = 0;
 function fixture(t: any, retained: any[] = []) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1800000000000 });
@@ -270,6 +274,46 @@ test("cancelled autonomous admission keeps pending guidance retryable", async (t
     ),
     true,
   );
+  await f.stop();
+});
+test("a job wake that fails admission is reported once and delivered later", async (t) => {
+  const f = fixture(t),
+    failures: WakeAdmissionFailure[] = [];
+  let broken = true,
+    checks = 0;
+  t.after(
+    installWakeAdmission(f.id, {
+      async check() {
+        checks++;
+        if (broken) throw new Error("routing unavailable");
+        return "continue";
+      },
+    }),
+  );
+  t.after(onWakeAdmissionFailure(f.id, (failure) => failures.push(failure)));
+  await f.emit("session_start");
+  f.quiet.enqueue(f.ctx, {
+    kind: "job",
+    id: "job-" + "a".repeat(24),
+    state: "completed",
+    completion: true,
+    message: "exit 0",
+  });
+  for (let i = 0; i < 60; i++) await f.advance(1000);
+  assert.ok(checks > 1, "a failed admission is retried");
+  assert.equal(f.messages.length, 0);
+  assert.equal(failures.length, 1, "repeated identical failures are reported once");
+  assert.deepEqual(failures[0]!.keys, ["job:job-" + "a".repeat(24)]);
+  assert.ok(
+    f.entries.some(
+      (entry) =>
+        entry.type === "custom" && entry.customType === "harness-state-delivery-diagnostic",
+    ),
+    "the failure is recorded in the session",
+  );
+  broken = false;
+  for (let i = 0; i < 60 && !f.messages.length; i++) await f.advance(1000);
+  assert.equal(f.messages.length, 1, "the wake is delivered once admission recovers");
   await f.stop();
 });
 test("explicit notification Cancel consumes only the dismissed guidance revision", async (t) => {

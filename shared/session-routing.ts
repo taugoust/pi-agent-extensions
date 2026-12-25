@@ -376,6 +376,29 @@ export function readInheritedSessionRoutingProfile(
   return sessionStep(ctx, { type: "observe", profile }).decision.profile;
 }
 
+/** A registered owner's route. A changed descriptor blocks requests, but an inherit descriptor
+ * follows its parent, so a newer parent revision is the current route, not a conflict (#909). */
+export function currentOwnerRoutingProfile(
+  ctx: RoutingContext,
+  file: string,
+  cached: RoutingProfile | undefined,
+): RoutingProfile | undefined {
+  if (!cached) return undefined;
+  const current = readSessionRoutingProfile(file, ctx.sessionManager.getSessionId());
+  if (
+    current.ownerSessionId === cached.ownerSessionId &&
+    current.providerId === cached.providerId &&
+    current.accountId === cached.accountId &&
+    current.revision === cached.revision
+  )
+    return cached;
+  if ((readPrivateRoutingDocument(file) as any)?.kind === "inherit") {
+    const inherited = readInheritedSessionRoutingProfile(ctx);
+    if (inherited && inherited.revision >= cached.revision) return inherited;
+  }
+  throw new Error("Session routing descriptor changed or disappeared. Request blocked.");
+}
+
 export function registerSessionRouting(
   ctx: RoutingContext,
   registration: Registration,
