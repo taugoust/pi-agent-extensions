@@ -2266,6 +2266,7 @@ test("workflow snapshots serve cached history while child observation is coalesc
   }
   await startGoal("Slow observation one");
   await startGoal("Slow observation two");
+  await turn();
 
   const entered = [deferred(), deferred()];
   const gates = [deferred(), deferred()];
@@ -2345,6 +2346,7 @@ test("late child observation after disposal cannot publish or reject", async (t)
     snapshot = await f.snapshot();
     if (snapshot.operationId === null) break;
   }
+  await turn();
   const entered = deferred();
   const gate = deferred();
   globalThis.__testChildObservation = async () => {
