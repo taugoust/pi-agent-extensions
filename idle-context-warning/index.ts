@@ -273,15 +273,18 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
     lane.invalidate();
     lifecycle = new AbortController();
   };
-  const identity = (ctx: ExtensionContext) =>
-    JSON.stringify([
+  const identity = (ctx: ExtensionContext) => {
+    // A new revision of the same route is not a new identity (#909).
+    const route = getSessionRoutingProfile(ctx);
+    return JSON.stringify([
       epoch,
       ctx.sessionManager.getSessionId(),
       ctx.model?.provider,
       ctx.model?.id,
       ctx.thinkingLevel,
-      getSessionRoutingProfile(ctx),
+      route && [route.ownerSessionId, route.providerId, route.accountId],
     ]);
+  };
   const contextRevision = (ctx: ExtensionContext) =>
     ctx.sessionManager
       .getBranch()
