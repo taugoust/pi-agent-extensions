@@ -1,9 +1,161 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { getCurrentTools } from "@earendil-works/pi-ai";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
+
+/**
+ * Driven mode for the NixOS end-to-end tests (nix/e2e). It is active only when
+ * PI_E2E_CHANNEL_ROOT is set and the conversation names a channel with
+ * `E2E_DRIVE:<name>`. Each model call writes `req-<n>.json` with the messages
+ * added since the last assistant message and waits for the test driver to write
+ * `res-<n>.json`. The reply says what the model emits: text, tool calls, a
+ * provider error, a delay, or a stream that never finishes until aborted.
+ */
+const E2E_CHANNEL_ROOT = "PI_E2E_CHANNEL_ROOT";
+const E2E_MARKER = /E2E_DRIVE:([A-Za-z0-9_.-]+)/;
+const E2E_MAX_WAIT_MS = 15 * 60_000;
+
+function messageText(message: any): string {
+  const content = message?.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part: any) => (part?.type === "text" ? part.text : "")).join("\n");
+}
+
+function e2eChannel(messages: any[]): string | undefined {
+  if (!process.env[E2E_CHANNEL_ROOT]) return undefined;
+  for (const message of messages) {
+    if (message?.role !== "user") continue;
+    const match = E2E_MARKER.exec(messageText(message));
+    if (match) return match[1];
+  }
+  return undefined;
+}
+
+function plainJson(value: unknown): unknown {
+  try {
+    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+  } catch {
+    return { unserializable: true };
+  }
+}
+
+function atomicJson(path: string, value: unknown) {
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeFileSync(temporary, JSON.stringify(value));
+  renameSync(temporary, path);
+}
+
+function e2eRequest(channel: string, model: any, context: any) {
+  const directory = join(process.env[E2E_CHANNEL_ROOT]!, channel);
+  mkdirSync(directory, { recursive: true });
+  const counter = join(directory, "counter");
+  const n = (existsSync(counter) ? Number(readFileSync(counter, "utf8")) || 0 : 0) + 1;
+  writeFileSync(counter, String(n));
+  const messages: any[] = context.messages ?? [];
+  let start = messages.length;
+  while (start > 0 && messages[start - 1]?.role !== "assistant") start--;
+  atomicJson(join(directory, `req-${n}.json`), {
+    n,
+    pid: process.pid,
+    model: model?.id,
+    at: Date.now(),
+    messageCount: messages.length,
+    tools: (context.tools ?? []).map((tool: any) => tool?.name).filter(Boolean),
+    subagentId: process.env.PI_SUBAGENT_ID ?? null,
+    manifest: process.env[TUI_WORKER_MANIFEST_ENV] ?? null,
+    messages: messages.slice(start).map((message: any) => ({
+      role: message.role,
+      text: messageText(message),
+      toolName: message.toolName,
+      toolCallId: message.toolCallId,
+      isError: message.isError,
+      details: plainJson(message.details),
+      customType: message.customType,
+    })),
+  });
+  return { directory, n };
+}
+
+async function e2eReply(directory: string, n: number, signal?: AbortSignal): Promise<any> {
+  const path = join(directory, `res-${n}.json`);
+  const deadline = Date.now() + E2E_MAX_WAIT_MS;
+  while (!signal?.aborted && Date.now() < deadline) {
+    try {
+      return JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  if (signal?.aborted) return { aborted: true };
+  return { text: "E2E driver did not answer in time." };
+}
+
+function e2eStream(model: any, context: any, options: any, channel: string) {
+  const usage = {
+    input: 1,
+    output: 1,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 2,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  const base = {
+    role: "assistant",
+    api: "openai-completions",
+    provider: model?.provider ?? "harness-test",
+    model: model?.id,
+    usage,
+  };
+  let final: any;
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(done, ms);
+      const abort = () => done();
+      function done() {
+        clearTimeout(timer);
+        options?.signal?.removeEventListener("abort", abort);
+        resolve();
+      }
+      options?.signal?.addEventListener("abort", abort, { once: true });
+      if (options?.signal?.aborted) done();
+    });
+  return {
+    async *[Symbol.asyncIterator]() {
+      const { directory, n } = e2eRequest(channel, model, context);
+      yield { type: "start", partial: { ...base, content: [], timestamp: Date.now() } };
+      const reply = await e2eReply(directory, n, options?.signal);
+      if (reply.hang) await sleep(E2E_MAX_WAIT_MS);
+      else if (Number(reply.delayMs) > 0) await sleep(Number(reply.delayMs));
+      const content = (
+        reply.content ?? [{ type: "text", text: String(reply.text ?? "E2E turn ended.") }]
+      ).map((part: any, index: number) =>
+        part.type === "toolCall" ? { id: `e2e-${channel}-${n}-${index}`, ...part } : part,
+      );
+      const message = {
+        ...base,
+        // A reply may report more context use, for scenarios that need a fuller context.
+        ...(reply.usage ? { usage: { ...usage, ...reply.usage } } : {}),
+        content,
+        stopReason: content.some((part: any) => part.type === "toolCall") ? "toolUse" : "stop",
+        timestamp: Date.now(),
+      };
+      if (options?.signal?.aborted || reply.aborted) {
+        final = { ...message, content: [], stopReason: "aborted" };
+        yield { type: "error", reason: "aborted", error: final };
+      } else if (reply.error) {
+        final = { ...message, content: [], stopReason: "error", errorMessage: reply.error };
+        yield { type: "error", reason: "error", error: final };
+      } else {
+        final = message;
+        yield { type: "done", reason: message.stopReason, message };
+      }
+    },
+    result: async () => final,
+  } as any;
+}
 
 /** Explicit integration-test fixture only. Never auto-discovered or deployed. */
 if (
@@ -14,7 +166,25 @@ if (
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
 }
 export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
-  pi.registerProvider("harness-test", {
+  if (process.env[E2E_CHANNEL_ROOT])
+    // Tells the end-to-end driver which Pi process is ready for input.
+    pi.on("session_start", async (_event, ctx: any) => {
+      try {
+        const directory = join(process.env[E2E_CHANNEL_ROOT]!, "ready");
+        mkdirSync(directory, { recursive: true });
+        atomicJson(join(directory, `${process.pid}.json`), {
+          pid: process.pid,
+          at: Date.now(),
+          sessionId: ctx.sessionManager?.getSessionId?.(),
+          sessionFile: ctx.sessionManager?.getSessionFile?.(),
+          subagentId: process.env.PI_SUBAGENT_ID ?? null,
+          hasUI: Boolean(ctx.hasUI),
+        });
+      } catch {
+        // The driver times out and reports the missing readiness.
+      }
+    });
+  const config = {
     baseUrl: "http://127.0.0.1:1/never-contacted",
     apiKey: "test-only",
     api: "openai-completions",
@@ -39,6 +209,8 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
       },
     ],
     streamSimple: (_model: unknown, context: any, options: any) => {
+      const channel = e2eChannel(context.messages ?? []);
+      if (channel) return e2eStream(_model, context, options, channel);
       const source = JSON.stringify(context.messages);
       const results = context.messages.filter((m: any) => m.role === "toolResult");
       let deployedWorkerManifest: string | undefined;
@@ -471,5 +643,8 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
         result: async () => message,
       } as any;
     },
-  });
+  } as any;
+  pi.registerProvider("harness-test", config);
+  // A second provider only for end-to-end routing scenarios, so a session can switch provider.
+  if (process.env[E2E_CHANNEL_ROOT]) pi.registerProvider("harness-test-b", config);
 }

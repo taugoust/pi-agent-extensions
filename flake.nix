@@ -332,6 +332,10 @@
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           background-job = import ./nix/background-job-check.nix { inherit self pkgs; };
         }
+        # End-to-end NixOS VM tests of the installed extensions, see nix/e2e/README.md.
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+          self.legacyPackages.${system}.e2eAgainst self
+        )
         // pkgs.lib.optionalAttrs (hasTlx system) {
           tlc-toolchain = import ./nix/tlc-toolchain-check.nix {
             inherit pkgs;
@@ -365,6 +369,24 @@
               }
             }/bin/spec";
           };
+        }
+      );
+
+      # e2eAgainst SRC builds the e2e-* checks with the extensions of another source tree, so
+      # the same scenarios run against an older revision. See nix/e2e/README.md.
+      legacyPackages = forAllSystems (
+        system:
+        let
+          pkgs = import nixpkgs { inherit system; };
+        in
+        pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          e2eAgainst =
+            paeSrc:
+            import ./nix/e2e/checks.nix {
+              inherit pkgs home-manager paeSrc;
+              e2eSrc = self;
+              piPackage = nixpkgs-pi.legacyPackages.${system}.pi-coding-agent;
+            };
         }
       );
 
