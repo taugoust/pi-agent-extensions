@@ -7499,8 +7499,8 @@ export class TuiNativeManager {
     )
       return;
     const [status, goal] = await Promise.all([
-      callTuiWorker(m, { operation: "status" }, { timeoutMs: 1000 }),
-      this.goalRequest(owner, child, entryId, { operation: "observe" }, 1000),
+      callTuiWorker(m, { operation: "status" }, { timeoutMs: 5000 }),
+      this.goalRequest(owner, child, entryId, { operation: "observe" }, 5000),
     ]);
     if (
       goalEvidenceDecision({
