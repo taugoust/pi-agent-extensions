@@ -2,6 +2,7 @@
 and a coordinator in goal_wait must keep its running child and receive that child's completion.
 """
 
+import re
 import threading
 import time
 from pathlib import Path
@@ -47,12 +48,22 @@ def run(world, args):
 
     def start_child(agent):
         world.agent("running").play([Hold(release, mark="running"), Outcome()])
-        holder["worker"] = launch(agent, "running")
+        holder["worker"] = launch(agent, "running", worktree=False)
 
     def reap_child(agent):
+        try:
+            world.wait_reload(running_pid, released_at, 60, "the leaf to reload when idle")
+        except Violation:
+            world.soft("#925. The finished leaf did not reload automatically")
+            at = time.time()
+            world.type(running_pane, "/reload")
+            world.wait_reload(running_pid, at, 60, "the leaf's explicit reload")
+        marker(world, running_pid, "B", soft=True)
+        wait_until(running_socket.exists, 15, "the reloaded leaf's control socket")
         result = agent.subagent(operation="reap", job_id=holder["worker"].job_id)
         if result.is_error:
             raise Violation(f"the completed child could not be reaped. {result.text[:300]}")
+        agent.mark("reaped")
 
     coordinator = world.agent("coordinator").play([
         Do(start_child),
@@ -78,6 +89,10 @@ def run(world, args):
     coordinator_pid = worker_pid(world, coordinator_worker)
     coordinator_pane = runtime_of(parent, coordinator_worker)["placement"]["paneId"]
     running_pid = worker_pid(world, holder["worker"])
+    running_ready_at = world.ready()[running_pid]["at"]
+    running_manifest = read_json(Path(running.requests[-1].raw["manifest"]))
+    running_pane = running_manifest["placement"]["paneId"]
+    running_socket = Path(running_manifest["controlSocket"])
     marker(world, coordinator_pid, "A")
     marker(world, running_pid, "A")
     parent.end_turn()
@@ -85,13 +100,23 @@ def run(world, args):
     since = time.time()
     world.deploy()
     world.wait_reload(world.parent_pid, since, 90, "the parent to reload after deploy", idle=parent)
+    deployed = Path("/home/alice/.pi/agent/extensions/subagent/tui-worker-extension.ts")
+    installed = deployed.read_text().rsplit("e2eWriteBundleMarker(", 1)[-1]
+    revision = re.search(r'revision:\s*"([AB])"', installed)
+    if not revision or revision.group(1) != "B":
+        raise Violation("the deploy did not switch the stable worker path to bundle B")
+    world.trace("bundle-link", path=str(deployed.resolve()), revision=revision.group(1))
     for pid, pane in [(idle_pid, idle_pane), (coordinator_pid, coordinator_pane)]:
-        # Main only shows workers a restart notice. The fix reloads them automatically. A manual
-        # reload also must follow the newly deployed stable path instead of a captured store path.
-        since_reload = time.time()
-        world.type(pane, "/reload")
-        world.wait_reload(pid, since_reload, 60, "the idle worker to reload")
+        try:
+            world.wait_reload(pid, since, 60, "the idle worker's automatic reload")
+        except Violation:
+            world.soft(f"#925. Idle worker {pid} did not reload automatically")
+            at = time.time()
+            world.type(pane, "/reload")
+            world.wait_reload(pid, at, 60, "the idle worker's explicit reload")
         marker(world, pid, "B", soft=True)
+    if world.ready().get(running_pid, {}).get("at") != running_ready_at:
+        raise Violation("the deploy reloaded the leaf while its original turn was still running")
 
     state = goal_status(parent, goal_id)
     if (state.get("status") != "active"
@@ -101,10 +126,11 @@ def run(world, args):
     observed = child_of(status, holder["worker"].child_id) or {}
     if status.is_error or observed.get("status") != "running":
         raise Violation(f"the coordinator's running child did not survive reload. {status!r}")
-    since = time.time()
+    released_at = time.time()
     release.set()
     coordinator.wait_mark("woken", timeout=60)
+    coordinator.wait_mark("reaped", timeout=240)
     coordinator.wait_mark("completed", timeout=60)
-    completion_wake(parent, coordinator_worker.job_id, since=since)
+    completion_wake(parent, coordinator_worker.job_id, since=released_at)
     wait_goal(parent, goal_id, lambda goal: goal.get("status") in {"complete", "completed"},
               "the Goal to complete after reload")

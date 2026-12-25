@@ -30,7 +30,6 @@ def race(world, stuck=False):
 
     successor = Path(f"/home/alice/e2e-successor-{world.parent_pid}.json")
     successor.unlink(missing_ok=True)
-    before_gate = world.root / "inspect-before-gate"
     entered = world.root / "inspect-entered"
     release = world.root / "inspect-release"
     claim = world.root / "inspect-claim"
@@ -42,7 +41,6 @@ def race(world, stuck=False):
     trap = "trap '' TERM INT HUP; " if stuck else ""
     world.set_tool_fault("tmux",
         'case "$*" in *\'#{pane_dead}\'*)\n'
-        f'  if mkdir {q(before_gate)} 2>/dev/null; then exec {q(real)} "$@"; fi\n'
         f'  if mkdir {q(claim)} 2>/dev/null; then\n'
         f'    {q(real)} "$@" > {q(snapshot)} || exit $?\n'
         f'    touch {q(entered)}\n'
@@ -61,9 +59,12 @@ def race(world, stuck=False):
                                                "message": "RESUME_TOKEN continue."})
         wait_until(entered.exists, 20, "resume to inspect the prior worker")
         world.trace("race", boundary="resume inspection")
-        os.kill(pid, signal.SIGKILL)
+        # A normal finished-worker exit removes its socket. A SIGKILL leaves an endpoint whose
+        # retry window can outlast the inspection fault, so use the real graceful shutdown here.
+        os.kill(pid, signal.SIGTERM)
         agent.pending = None
         wait_until(lambda: not pid_alive(pid), 10, "the prior worker to exit")
+        Path(read_json(manifest)["controlSocket"]).unlink(missing_ok=True)
         wait_until(reaping.exists, 20, "the reserved automatic reap's inspection", every=0.05)
         group = read_json(group_file) or {}
         child = next((child for child in group.get("children", [])
