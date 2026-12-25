@@ -1635,10 +1635,35 @@ export class TuiNativeManager {
     }, 60_000);
     this.groupIndexTimer.unref?.();
   }
-  private serial<T>(run: () => Promise<T>): Promise<T> {
-    const next = this.queue.catch(() => undefined).then(run);
+  /** Runs after the queued operations. With `what`, it gives up with a plain error when it can't
+   * start within BOUNDED_REFRESH_MS, and then never runs. */
+  private serial<T>(run: () => Promise<T>, what?: string): Promise<T> {
+    if (!what) {
+      const next = this.queue.catch(() => undefined).then(run);
+      this.queue = next;
+      return next;
+    }
+    const gate = deadlineSignal(
+      BOUNDED_REFRESH_MS,
+      what,
+      "Other subagent operations hold the queue. Check subagent operation=list and retry.",
+    );
+    let started = false;
+    const next = this.queue
+      .catch(() => undefined)
+      .then(() => {
+        gate.dispose();
+        if (gate.signal.aborted) throw gate.signal.reason;
+        started = true;
+        return run();
+      });
     this.queue = next;
-    return next;
+    return new Promise<T>((resolve, reject) => {
+      gate.signal.addEventListener("abort", () => !started && reject(gate.signal.reason), {
+        once: true,
+      });
+      next.then(resolve, reject);
+    });
   }
   /** Orders launch commits with each other, cleanup reservation and shutdown. */
   private launchSerial<T>(run: () => Promise<T>): Promise<T> {
@@ -8353,7 +8378,7 @@ export class TuiNativeManager {
       if (manifests.length) await this.tmux.promote(manifests, g.caller);
       g.promotionPending = false;
       this.save(g);
-    });
+    }, "Promoting the worker");
   }
   async promoteForeground(owner: string): Promise<number> {
     const ids = [...this.foregroundWaits].filter((key) => this.groups.get(key)?.owner === owner);
@@ -9321,7 +9346,7 @@ export class TuiNativeManager {
         for (const child of group.children) await this.observe(group, child, true);
         this.save(group);
       }
-    });
+    }, "Reading the subagent inventory");
     const descendants = await this.observeDescendants(owner);
     return {
       groups: [...this.groups.values()]
@@ -9443,7 +9468,7 @@ export class TuiNativeManager {
             c.acceptedDelivery = false;
           }
         this.save(g);
-      });
+      }, "Starting the reap");
       // Do not keep the manager's mutation queue held while the child runs its
       // potentially long verification/cleanup flight. Status and cancellation
       // can proceed; g.reaping prevents prompts, launches and duplicate reap.
