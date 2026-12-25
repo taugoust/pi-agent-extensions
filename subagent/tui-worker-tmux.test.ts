@@ -2375,7 +2375,7 @@ test("pane inspection never retries an ownership mismatch", async () => {
   assert.equal(pid.reads(), 1);
 });
 
-test("workers launch with the agent directory's worker extension once it is installed", async () => {
+test("workers launch with the installed agent directory's worker extension", async () => {
   const agentDir = await mkdtemp(join(tmpdir(), "worker-extension-"));
   try {
     const bundled = fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url));

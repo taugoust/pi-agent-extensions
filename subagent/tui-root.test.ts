@@ -263,6 +263,19 @@ test(
       for (const [key, value] of Object.entries(environment))
         await tmux("set-environment", "-g", key, value);
       await waitForReady();
+      await send("/tui-root-deploy-start");
+      const deployStart = await waitFile(result, 90_000);
+      assert.equal(deployStart.ok, true, JSON.stringify(deployStart));
+      await rm(result);
+      await deploy();
+      await send("/tui-root-deploy-check");
+      const deployCheck = await waitFile(result, 180_000);
+      assert.equal(deployCheck.ok, true, JSON.stringify(deployCheck));
+      assert.equal(deployCheck.result.coordinatorReloaded, true);
+      assert.equal(deployCheck.result.workerReloaded, true);
+      assert.equal(deployCheck.result.goalCompleted, true);
+      if (process.env.PI_TUI_DEPLOY_ONLY === "1") return;
+      await rm(result);
       await send("/tui-root-cancel-job-192");
       const cancelledWorkerJob = await waitFile(result, 90_000);
       assert.equal(cancelledWorkerJob.ok, true, JSON.stringify(cancelledWorkerJob));
@@ -320,18 +333,6 @@ test(
       assert.equal(retainedCleanup.result.retainedDirectCleanup, true);
       assert.equal(retainedCleanup.result.managerReloaded, true);
       assert.equal(retainedCleanup.result.mergedBranchDeleted, true);
-      await rm(result);
-      await send("/tui-root-deploy-start");
-      const deployStart = await waitFile(result, 90_000);
-      assert.equal(deployStart.ok, true, JSON.stringify(deployStart));
-      await rm(result);
-      await deploy();
-      await send("/tui-root-deploy-check");
-      const deployCheck = await waitFile(result, 180_000);
-      assert.equal(deployCheck.ok, true, JSON.stringify(deployCheck));
-      assert.equal(deployCheck.result.coordinatorReloaded, true);
-      assert.equal(deployCheck.result.workerReloaded, true);
-      assert.equal(deployCheck.result.goalCompleted, true);
       if (process.env.PI_TUI_GOAL_ONLY === "1") return;
       await rm(result);
       await send("Root persistence fixture");
