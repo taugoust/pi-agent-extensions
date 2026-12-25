@@ -1183,16 +1183,20 @@ export class TuiWorkerTmux {
     let paneId: string;
     const format = "#{pane_id} #{pane_pid}";
     launch.protocol.authorize("processCreated");
-    if (input.groupWindowId) {
-      if (!/^@[0-9]+$/.test(input.groupWindowId)) throw new Error("Invalid group window");
+    let groupWindowId = input.groupWindowId;
+    if (groupWindowId) {
+      if (!/^@[0-9]+$/.test(groupWindowId)) throw new Error("Invalid group window");
       const group = await this.run(caller.socketPath, [
         "show-option",
         "-wqv",
         "-t",
-        input.groupWindowId,
+        groupWindowId,
         GROUP,
-      ]);
-      if (group !== input.groupId) throw new Error("Refusing foreign group window");
+      ]).catch(() => "");
+      // A failed sibling may have lost its window. Never join an unverified one.
+      if (group !== input.groupId) groupWindowId = undefined;
+    }
+    if (groupWindowId) {
       requestPane();
       paneId = await this.run(caller.socketPath, [
         "split-window",
@@ -1200,7 +1204,7 @@ export class TuiWorkerTmux {
         "-F",
         format,
         "-t",
-        input.groupWindowId,
+        groupWindowId,
         "-c",
         cwd,
         shell,
@@ -1208,13 +1212,13 @@ export class TuiWorkerTmux {
         "set-option",
         "-p",
         "-t",
-        input.groupWindowId,
+        groupWindowId,
         "@pi-launch",
         nonce,
         ";",
         "last-pane",
         "-t",
-        input.groupWindowId,
+        groupWindowId,
       ]);
     } else if (input.foreground) {
       const occupied = new Set(
@@ -1313,7 +1317,7 @@ export class TuiWorkerTmux {
       processPidNamespace: processEnvironment.pidNamespace,
     });
     // Freeze only newly allocated presentation; never rename joined/live windows.
-    if (!input.groupWindowId) {
+    if (!groupWindowId) {
       await this.run(caller.socketPath, [
         "set-option",
         "-w",
