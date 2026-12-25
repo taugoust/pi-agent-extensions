@@ -235,10 +235,10 @@ or slash-command behavior:
   reject instead of becoming false successful submissions. Content normalization and extension
   provenance match the legacy API.
 
-`checks.<system>.pi-command-feedback` exercises the standalone Bun and Node SDK paths with isolated
-credentials/settings, a deterministic offline model, input interception, dialog policy and no live
-provider/network calls. Runtime API upgrades need an explicit process restart; extension reload
-alone is insufficient. These APIs do not require any Paseo client changes.
+`releaseChecks.<system>.pi-command-feedback` exercises the standalone Bun and Node SDK paths with
+isolated credentials/settings, a deterministic offline model, input interception, dialog policy and
+no live provider/network calls. Runtime API upgrades need an explicit process restart. Extension
+reload alone is insufficient. These APIs do not require any Paseo client changes.
 
 ## Source composition
 
