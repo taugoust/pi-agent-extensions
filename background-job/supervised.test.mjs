@@ -269,7 +269,11 @@ const alive = (pid) => {
 const waitFor = async (predicate, message, timeout = 15_000) => {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
-    if (await predicate()) return;
+    try {
+      if (await predicate()) return;
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ERR_STREAM_PREMATURE_CLOSE") throw error;
+    }
     await sleep(25);
   }
   assert.fail(message);
@@ -845,6 +849,37 @@ const terminal = async (id) => {
 };
 
 try {
+  // The runner may not have created its output yet when a readiness poll first reads it.
+  const delayedLog = join(work, "delayed-stdout.log");
+  let logReads = 0;
+  await waitFor(async () => {
+    logReads++;
+    try {
+      return /ready/.test(await readFile(delayedLog, "utf8"));
+    } finally {
+      if (logReads === 1) await writeFile(delayedLog, "ready\n");
+    }
+  }, "the readiness poll did not retry the missing log");
+  assert.equal(logReads, 2);
+
+  let streamReads = 0;
+  await waitFor(() => {
+    if (++streamReads === 1)
+      throw Object.assign(new Error("stream closed before readiness"), {
+        code: "ERR_STREAM_PREMATURE_CLOSE",
+      });
+    return true;
+  }, "the readiness poll did not retry the closed stream");
+  assert.equal(streamReads, 2);
+
+  const unexpectedError = Object.assign(new Error("unreadable log"), { code: "EACCES" });
+  await assert.rejects(
+    waitFor(() => {
+      throw unexpectedError;
+    }, "the readiness poll ignored an unexpected error"),
+    (error) => error === unexpectedError,
+  );
+
   for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
 
   const previousManifest = process.env.PI_TUI_WORKER_MANIFEST;
