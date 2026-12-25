@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
 import { SystemdBackend } from "./systemd.js";
+import { readProcessIdentityAsync } from "../shared/process-identity.mjs";
 
 const exec = promisify(execFile);
 const tmux = process.env.TEST_TMUX;
@@ -178,7 +179,23 @@ if (process.argv[2] === "starter") {
 
   test("a replacement server at the saved socket is not owned", async (t) => {
     const f = await fixture(t);
+    const pid = Number(await f.call("display-message", "-p", "#{pid}"));
+    const previous = await readProcessIdentityAsync(pid);
     await f.call("kill-server");
+    // The client can return before the old server has unlinked this socket. Reusing
+    // it then races that cleanup and can destroy the replacement server's socket.
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      let current;
+      try {
+        current = await readProcessIdentityAsync(pid);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      if (!current || current.startToken !== previous.startToken || current.state === "Z") break;
+      assert.ok(Date.now() < deadline, "old tmux server did not finish shutting down");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     const replacement = await f.call(
       "-f",
       "/dev/null",

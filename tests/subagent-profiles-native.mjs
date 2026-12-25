@@ -420,15 +420,15 @@ try {
           `missing actual dedicated request for ${sample.child.childId} at ${sample.dispatchIndex}`,
         );
         assert.equal(request.provider, provider);
-        assert.equal(request.model, "gpt-6-luna");
-        assert.equal(request.reasoning, "low");
+        assert.equal(request.model, "gpt-6.1-sol");
+        assert.equal(request.reasoning, "high");
         assert.doesNotMatch(
           JSON.stringify(request),
           /CHANGED_COORDINATOR_MUST_NOT_REPLACE_RETAINED/,
         );
       }
       console.log(
-        "PASS actual dedicated coordinator. Cheap/low launch and same-task Resume in a new " +
+        "PASS dedicated coordinator. Expensive/high launch and same-task Resume in a new " +
           "attempt after profile edit. Distinct Goal activation and exact task/child/attempt " +
           "fencing. Both activations verified stopped",
       );
@@ -643,7 +643,7 @@ try {
   for (const [label, params, model, thinking] of [
     ["default-implementer", {}, "gpt-6-luna", "low"],
     ["named-implementer", { agent: "worker" }, "gpt-6-luna", "high"],
-    ["named-coordinator", { agent: "coordinator" }, "gpt-6-luna", "low"],
+    ["named-coordinator", { agent: "coordinator" }, "gpt-6.1-sol", "high"],
     [
       "explicit-role-override",
       { agent: "coordinator", model: "gpt-6-astra:low" },

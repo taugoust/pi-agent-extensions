@@ -5,7 +5,12 @@ let
     extensions.questionnaire.enable = true;
   };
   moduleFiles = moduleResult.home.file;
-  questionnaireBundle = self.packages.${pkgs.stdenv.hostPlatform.system}.example-auto-extensions;
+  # The Auto host legitimately includes workflows. This check covers the standalone package.
+  questionnaireBundle = self.lib.mkExtensionBundle {
+    inherit pkgs;
+    name = "questionnaire-check-bundle";
+    extensions = [ "questionnaire" ];
+  };
 in
 pkgs.runCommand "questionnaire-check"
   {
