@@ -20,6 +20,20 @@
     false,
     "stopped",
     {
+      "workerAlive": false,
+      "workerExited": true,
+      "runnerRecordExists": false,
+      "watchOffsetBefore": 10,
+      "watchOffsetAfter": 10,
+      "unreadBytesPreserved": true
+    }
+  ],
+  [false, false, "stopped", {}],
+  [
+    true,
+    false,
+    "stopped",
+    {
       "shutdownCalls": 1,
       "workerAlive": false,
       "runnerRecordExists": false,
@@ -40,6 +54,9 @@
     "stopped",
     {
       "successorAllocated": true,
+      "previousAttempt": 1,
+      "nextAttempt": 2,
+      "childIdentityChanged": true,
       "sessionFilePreserved": true,
       "inheritedOwnerVerified": true,
       "workerLaunches": 0

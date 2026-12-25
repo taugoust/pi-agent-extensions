@@ -20,15 +20,29 @@ export const issueCoverage = Object.freeze([
 export function tierPlan(tier) {
   if (!["regular", "deep"].includes(tier)) throw new Error(`Unknown lifecycle tier: ${tier}`);
   const slices = configurations.filter((i) => (i === 5) === (tier === "deep"));
+  const selectedPlants = plants.filter(([, slice]) => slices.includes(slice));
+  const overlapPlants = selectedPlants.filter(([, slice]) => slice <= 4);
   return {
     tier,
     slices,
-    plants: plants.filter(([, slice]) => slices.includes(slice)),
+    plants: selectedPlants,
+    overlapPlants,
+    maxConcurrentEnginePairs: overlapPlants.length ? 2 : 1,
     classes: issueCoverage.filter((item) => item.tiers.includes(tier)).map((item) => item.class),
     notice: tier === "regular",
     engineSeconds: tier === "deep" ? 1200 : 30,
+    // Keep the terminal watch seed in regular after adding the cancel/exit response stage.
+    engineOverrides: tier === "regular" ? [{ slice: 12, mode: "watch", seconds: 60 }] : [],
     // Deep has six independent paired-engine runs: graph/watch/RPC, main/reference.
     deadlineSeconds: tier === "deep" ? 7470 : 420,
     outerSeconds: tier === "deep" ? 7500 : 450,
   };
+}
+
+export function engineSecondsFor(tier, slice, mode) {
+  const plan = tierPlan(tier);
+  return (
+    plan.engineOverrides.find((entry) => entry.slice === slice && entry.mode === mode)?.seconds ??
+    plan.engineSeconds
+  );
 }

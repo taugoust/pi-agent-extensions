@@ -181,7 +181,8 @@ module attempts {
 
   pure def doPrompt(s: S, a: AttemptId): S = setAttempt(s, a, startRun(att(s, a)))
 
-  // Cancel ends the run, its open requests and its running jobs. The worker stays alive.
+  // The worker cancel RPC ends the run, its open requests and its running jobs. Pi is still
+  // alive at this boundary. The finite public-manager envelope follows it with an exit RPC.
   // On an idle worker it ends a pending idle decision, so the worker isn't left waiting for
   // an answer that will never come.
   pure def canCancel(s: S, a: AttemptId): bool = and {

@@ -35,11 +35,50 @@ module rpc_scenarios {
   run runningTest = startingTest.then(setup).then(setup)
     .expect(phaseOf(s, workerId) == Running)
 
-  run cancelDoesNotKillTest = runningTest
+  run cancelAcknowledgementPrecedesWorkerExitTest = runningTest
     .then(requestRpcFor(workerId, "cancel"))
-    .expect(m.rpc.get(workerId) == "cancel" and att(s, workerId).proc)
+    .expect(m.rpc.get(workerId) == "cancel" and att(s, workerId).proc and responseRank == 3)
     .then(handleRpc(workerId))
-    .expect(phaseOf(s, workerId) == Idle and att(s, workerId).proc)
+    .expect(phaseOf(s, workerId) == Idle and att(s, workerId).proc
+      and m.rpc.get(workerId) == "cancel-exit" and responseRank == 2)
+    .then(handleRpc(workerId))
+    .expect(not(att(s, workerId).proc) and m.rpc.keys() == Set() and responseRank == 0)
+    .then(observeDeathFor(workerId))
+    .expect(phaseOf(s, workerId) == Stopped and not(canPrompt(s, workerId)))
+
+  run promptAfterCancelStartsNewAttemptTest = cancelAcknowledgementPrecedesWorkerExitTest
+    .then(reapFor(workerId))
+    .then(userMove("promptNewAttempt", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)))
+    .then(userMove("commitResumed", canCommit(s, ("t3", 2)), doCommit(s, ("t3", 2))))
+    .then(userMove("releaseResumed", canReleaseGate(s, ("t3", 2)), doReleaseGate(s, ("t3", 2))))
+    .then(userMove("firstPromptResumed", canFirstPrompt(s, ("t3", 2)),
+      doFirstPrompt(s, ("t3", 2))))
+    .expect(not(att(s, workerId).proc) and latest(s, "t3") == 2
+      and phaseOf(s, ("t3", 2)) == Running and att(s, ("t3", 2)).proc)
+
+  run hangAfterCancelBeforeExitTest = runningTest
+    .then(requestRpcFor(workerId, "cancel"))
+    .then(handleRpc(workerId))
+    .then(hangFor(workerId))
+    .then(rpcTimeoutFor(workerId))
+    .then(forceStopFor(workerId))
+    .expect(not(att(s, workerId).proc) and phaseOf(s, workerId) == Stopped)
+
+  run cancelSettlesHungWatchWithoutReadingOutputTest = runningTest
+    .then(userMove("fixtureWatchedJob", canJobStart(s, "j1", ByAttempt(workerId)),
+      doWatch(doJobOutput(doJobStart(s, "j1", ByAttempt(workerId)), "j1"), "j1")))
+    .then(hangWatchFor("j1"))
+    .then(requestRpcFor(workerId, "cancel"))
+    .then(handleRpc(workerId))
+    .expect(job(s, "j1").phase == JobCancelled and activeWatch(m, "j1"))
+    .then(handleRpc(workerId))
+    .expect(not(att(s, workerId).proc) and m.watchStopped.contains("j1")
+      and not(m.runnerAlive.contains("j1")) and not(m.runnerOwned.contains("j1"))
+      and s.watches.get("j1").scanned == 0 and job(s, "j1").log == 1)
+    .then(observeDeathFor(workerId))
+    .then(reapFor(workerId))
+    .then(retainFor("w2"))
+    .expect(strictClean and s.watches.get("j1").scanned == 0 and job(s, "j1").log == 1)
 
   run exitNeedsIssuedRpcAndDeathProofTest = startingTest
     .expect(not(canObserveDeath(s, workerId)))
@@ -107,7 +146,7 @@ module rpc_scenarios {
     .expect(phaseOf(s, workerId) == Stopped and not(att(s, workerId).proc)
       and job(s, "j1").phase == JobCancelled)
 
-  run busyPrepareRefusesThenRetriesTest = runningTest
+  run busyPrepareRefusalDoesNotBlockCancelExitTest = runningTest
     .then(userMove("startFixtureJob", canJobStart(s, "j1", ByAttempt(workerId)),
       doJobStart(s, "j1", ByAttempt(workerId))))
     .then(change("settleFixture", "setup", m.with("s", doSettle(s, workerId, Partial))))
@@ -117,8 +156,9 @@ module rpc_scenarios {
       and phaseOf(s, workerId) == Idle and m.rpc.keys() == Set())
     .then(requestRpcFor(workerId, "cancel"))
     .then(handleRpc(workerId))
-    .expect(job(s, "j1").phase == JobCancelled)
-    .then(requestRpcFor(workerId, "prepare"))
+    .expect(job(s, "j1").phase == JobCancelled and m.rpc.get(workerId) == "cancel-exit")
     .then(handleRpc(workerId))
-    .expect(phaseOf(s, workerId) == Stopping and att(s, workerId).proc)
+    .then(observeDeathFor(workerId))
+    .then(reapFor(workerId))
+    .expect(phaseOf(s, workerId) == Reaped and not(att(s, workerId).proc))
 }

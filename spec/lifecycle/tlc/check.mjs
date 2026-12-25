@@ -24,7 +24,7 @@ import {
   parseDotFile,
 } from "./graph.mjs";
 import { parseDot as parseStringOracle } from "./graph-string-oracle.mjs";
-import { tierPlan } from "./tiers.mjs";
+import { engineSecondsFor, tierPlan } from "./tiers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
@@ -68,14 +68,19 @@ report.sources = inputHashes();
 
 // A timeout kills the process group, including an Apalache compiler server or Java child.
 // A successful exit without the checker's explicit completion marker is still a failure.
-async function run(command, args, label, timeout = 30000) {
+async function run(command, args, label, timeout = 30000, extraEnv = {}) {
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new Error("Lifecycle checker exceeded its total deadline");
   return await new Promise((resolveRun, reject) => {
     const logPath = join(out, `${label}.log`);
     // Quint exits immediately after stdout.write. A pipe can truncate its TLA+ output.
     const fd = openSync(logPath, "w");
-    const child = spawn(command, args, { cwd: out, detached: true, stdio: ["ignore", fd, fd] });
+    const child = spawn(command, args, {
+      cwd: out,
+      detached: true,
+      stdio: ["ignore", fd, fd],
+      env: { ...process.env, ...extraEnv },
+    });
     closeSync(fd);
     const timer = setTimeout(
       () => {
@@ -211,7 +216,20 @@ async function readGraph(path, label) {
   return { graph, analysis, signatures };
 }
 
-async function check(slice, reference, plant = "", mode = "graph", oracle = false) {
+let activeEnginePairs = 0;
+async function check(...args) {
+  if (activeEnginePairs >= plan.maxConcurrentEnginePairs)
+    throw new Error("Lifecycle engine-pair concurrency limit exceeded");
+  activeEnginePairs++;
+  report.maxObservedEnginePairs = Math.max(report.maxObservedEnginePairs ?? 0, activeEnginePairs);
+  try {
+    return await checkPair(...args);
+  } finally {
+    activeEnginePairs--;
+  }
+}
+
+async function checkPair(slice, reference, plant = "", mode = "graph", oracle = false) {
   const label = `${reference ? "reference" : "main"}-${slice}-${plant || "base"}-${mode}`;
   const cfg = join(out, `${label}.cfg`);
   writeFileSync(cfg, config(slice, reference, plant, mode));
@@ -251,10 +269,14 @@ async function check(slice, reference, plant = "", mode = "graph", oracle = fals
   if (mode === "graph") javaArgs.push("-view", "-dump", "dot,actionlabels", `${graphPath}-oracle`);
   javaArgs.push("finite.tla");
   // The engines are independent. Bound each child separately and compare only completed runs.
+  const engineTimeout = engineSecondsFor(plan.tier, slice, mode) * 1000;
+  // Concurrent native compilers must not publish into the same mutable JIT cache.
+  const cache = join(process.env.TLX_CACHE ?? join(out, "tlx-cache"), plant ? "plants" : "base");
+  mkdirSync(cache, { recursive: true });
   const pair = await Promise.allSettled([
-    run("tlx", args, label, plan.engineSeconds * 1000),
+    run("tlx", args, label, engineTimeout, { TLX_CACHE: cache }),
     needsOracle
-      ? run("java", javaArgs, `${label}-oracle`, plan.engineSeconds * 1000)
+      ? run("java", javaArgs, `${label}-oracle`, engineTimeout)
       : Promise.resolve(undefined),
   ]);
   const failures = pair.filter((entry) => entry.status === "rejected");
@@ -347,6 +369,7 @@ try {
     "launches",
     "shutdownCalls",
     "workerAlive",
+    "workerExited",
     "runnerRecordExists",
     "ownerCancelStatus",
     "watchOffsetBefore",
@@ -358,6 +381,9 @@ try {
     "goalStatus",
     "resumeDispatches",
     "successorAllocated",
+    "previousAttempt",
+    "nextAttempt",
+    "childIdentityChanged",
     "sessionFilePreserved",
     "inheritedOwnerVerified",
     "workerLaunches",
@@ -388,104 +414,115 @@ try {
       "\n=============================================================================\n",
   );
   const expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"));
-  const mainClasses = new Set();
-  const mainEvidence = [];
-  for (const reference of [false, true]) {
-    for (const slice of plan.slices) {
-      const { graph, analysis, label } = await check(slice, reference, "", "graph", true);
-      // Inspect every failure, but retain only the same first-shortest trace per class.
-      // Keeping a full copied path for every deep trap needlessly multiplies memory.
-      const evidence = new Map();
-      const observe = (kind, id) => {
-        const trace = analysis.trace(id);
-        const previous = evidence.get(kind);
-        if (!previous || trace.length < previous.trace.length)
-          evidence.set(kind, { class: kind, trace });
-      };
-      for (const id of analysis.traps) observe(graph.nodes.get(id).trapClass, id);
-      for (const id of analysis.denied)
-        observe(
-          slice === 1 ? "receipt-resume" : slice === 2 ? "stale-batch-reap" : "unknown-control",
-          id,
-        );
-      const classes = new Set(evidence.keys());
-      const minimal = [...evidence.values()];
-      if (!reference) {
-        for (const key of classes) mainClasses.add(key);
-        for (const item of expected.filter((x) => x.trace && plan.classes.includes(x.class))) {
-          const targets = new Set(
-            analysis.traps.filter((id) => graph.nodes.get(id).trapClass === item.class),
+  const checkPlants = async (entries) => {
+    for (const [plant, slice, mode] of entries) {
+      const result = await check(slice, true, plant, mode, mode === "graph");
+      const caught =
+        mode === "notice"
+          ? result.violated
+          : result.analysis.traps.length > 0 || result.analysis.denied.length > 0;
+      if (!caught) throw new Error(`Semantic plant ${plant} escaped`);
+      record(`plant-${plant}`, {
+        caught,
+        trace:
+          mode === "graph"
+            ? result.analysis.trace(result.analysis.traps[0] ?? result.analysis.denied[0])
+            : result.lasso,
+      });
+    }
+  };
+  const checkBase = async () => {
+    const mainClasses = new Set();
+    const mainEvidence = [];
+    for (const reference of [false, true]) {
+      for (const slice of plan.slices) {
+        const { graph, analysis, label } = await check(slice, reference, "", "graph", true);
+        // Inspect every failure, but retain only the same first-shortest trace per class.
+        // Keeping a full copied path for every deep trap needlessly multiplies memory.
+        const evidence = new Map();
+        const observe = (kind, id) => {
+          const trace = analysis.trace(id);
+          const previous = evidence.get(kind);
+          if (!previous || trace.length < previous.trace.length)
+            evidence.set(kind, { class: kind, trace });
+        };
+        for (const id of analysis.traps) observe(graph.nodes.get(id).trapClass, id);
+        for (const id of analysis.denied)
+          observe(
+            slice === 1 ? "receipt-resume" : slice === 2 ? "stale-batch-reap" : "unknown-control",
+            id,
           );
-          const deniedClass =
-            slice === 1 ? "receipt-resume" : slice === 2 ? "stale-batch-reap" : "unknown-control";
-          if (item.class === deniedClass) for (const id of analysis.denied) targets.add(id);
-          mainEvidence.push({ class: item.class, ...frozenWitness(graph, targets, item.trace) });
+        const classes = new Set(evidence.keys());
+        const minimal = [...evidence.values()];
+        if (!reference) {
+          for (const key of classes) mainClasses.add(key);
+          for (const item of expected.filter((x) => x.trace && plan.classes.includes(x.class))) {
+            const targets = new Set(
+              analysis.traps.filter((id) => graph.nodes.get(id).trapClass === item.class),
+            );
+            const deniedClass =
+              slice === 1 ? "receipt-resume" : slice === 2 ? "stale-batch-reap" : "unknown-control";
+            if (item.class === deniedClass) for (const id of analysis.denied) targets.add(id);
+            mainEvidence.push({ class: item.class, ...frozenWitness(graph, targets, item.trace) });
+          }
+        }
+        record(label, {
+          states: analysis.states,
+          edges: analysis.edges,
+          traps: analysis.traps.length,
+          denied: analysis.denied.length,
+          minimal,
+          responseEdges: analysis.responseEdges,
+          normalizedStates: analysis.normalizedStates,
+        });
+        if (reference) matchExpected(classes, []);
+        if ([5, 11, 12].includes(slice)) {
+          const watch = await check(slice, reference, "", "watch");
+          if (watch.violated) throw new Error(`${watch.label} failed fair watch protocol progress`);
+          record(watch.label, { violated: watch.violated });
+        }
+        if ([1, 5, 7].includes(slice)) {
+          if (![...graph.nodes.values()].some((node) => node.pending > 0 && !node.hung))
+            throw new Error(`${label} missed already-pending responsive RPC states`);
+          const live = await check(slice, reference, "", "rpc");
+          if (live.violated) throw new Error(`${live.label} failed per-worker fair RPC progress`);
+          record(live.label, { violated: live.violated });
         }
       }
-      record(label, {
-        states: analysis.states,
-        edges: analysis.edges,
-        traps: analysis.traps.length,
-        denied: analysis.denied.length,
-        minimal,
-        responseEdges: analysis.responseEdges,
-        normalizedStates: analysis.normalizedStates,
-      });
-      if (reference) matchExpected(classes, []);
-      if ([5, 11, 12].includes(slice)) {
-        const watch = await check(slice, reference, "", "watch");
-        if (watch.violated) throw new Error(`${watch.label} failed fair watch protocol progress`);
-        record(watch.label, { violated: watch.violated });
-      }
-      if ([1, 5, 7].includes(slice)) {
-        if (![...graph.nodes.values()].some((node) => node.pending > 0 && !node.hung))
-          throw new Error(`${label} missed already-pending responsive RPC states`);
-        const live = await check(slice, reference, "", "rpc");
-        if (live.violated) throw new Error(`${live.label} failed per-worker fair RPC progress`);
-        record(live.label, { violated: live.violated });
-      }
     }
-  }
-  if (plan.notice) {
-    const quietMain = await check(3, false, "", "notice");
-    const quietReference = await check(3, true, "", "notice");
-    if (quietMain.violated || quietReference.violated)
-      throw new Error("Unchanged waiting content must not repeat a notice in either model");
-    const terminal = await check(8, true, "", "notice");
-    if (terminal.violated) throw new Error("A final notice followed by stuttering is not a storm");
-    record("terminal-notice-then-stutter", { violated: terminal.violated });
-    const suppressed = await check(10, false, "", "notice");
-    if (suppressed.violated)
-      throw new Error("Active Goal coordinator must suppress terminal notices");
-    record("active-goal-notice-suppressed", { violated: suppressed.violated });
-    record("main-notification-quiescence", {
-      mainViolated: quietMain.violated,
-      referenceViolated: quietReference.violated,
-    });
-  }
-  matchExpected(mainClasses, plan.classes);
-  for (const item of expected.filter((x) => x.trace && plan.classes.includes(x.class))) {
-    const evidence = mainEvidence.filter((x) => x.class === item.class);
-    const shortest = Math.min(...evidence.map((x) => x.shortest));
-    if (shortest !== item.trace.length || !evidence.some((x) => x.reproducible))
-      throw new Error(`Expected minimal trace changed for ${item.class}`);
-  }
-  record("main-expected-classes", { classes: [...mainClasses] });
-  for (const [plant, slice, mode] of plan.plants) {
-    const result = await check(slice, true, plant, mode, mode === "graph");
-    const caught =
-      mode === "notice"
-        ? result.violated
-        : result.analysis.traps.length > 0 || result.analysis.denied.length > 0;
-    if (!caught) throw new Error(`Semantic plant ${plant} escaped`);
-    record(`plant-${plant}`, {
-      caught,
-      trace:
-        mode === "graph"
-          ? result.analysis.trace(result.analysis.traps[0] ?? result.analysis.denied[0])
-          : result.lasso,
-    });
-  }
+    if (plan.notice) {
+      const quietMain = await check(3, false, "", "notice");
+      const quietReference = await check(3, true, "", "notice");
+      if (quietMain.violated || quietReference.violated)
+        throw new Error("Unchanged waiting content must not repeat a notice in either model");
+      const terminal = await check(8, true, "", "notice");
+      if (terminal.violated)
+        throw new Error("A final notice followed by stuttering is not a storm");
+      record("terminal-notice-then-stutter", { violated: terminal.violated });
+      const suppressed = await check(10, false, "", "notice");
+      if (suppressed.violated)
+        throw new Error("Active Goal coordinator must suppress terminal notices");
+      record("active-goal-notice-suppressed", { violated: suppressed.violated });
+      record("main-notification-quiescence", {
+        mainViolated: quietMain.violated,
+        referenceViolated: quietReference.violated,
+      });
+    }
+    matchExpected(mainClasses, plan.classes);
+    for (const item of expected.filter((x) => x.trace && plan.classes.includes(x.class))) {
+      const evidence = mainEvidence.filter((x) => x.class === item.class);
+      const shortest = Math.min(...evidence.map((x) => x.shortest));
+      if (shortest !== item.trace.length || !evidence.some((x) => x.reproducible))
+        throw new Error(`Expected minimal trace changed for ${item.class}`);
+    }
+    record("main-expected-classes", { classes: [...mainClasses] });
+  };
+  // Two sequential pipelines overlap only small plants with base checks. Large plant
+  // graphs wait until both pipelines finish, preserving the total and per-engine budgets.
+  const phases = await Promise.allSettled([checkBase(), checkPlants(plan.overlapPlants)]);
+  const failures = phases.filter((entry) => entry.status === "rejected");
+  if (failures.length) throw new Error(failures.map((entry) => entry.reason.message).join("\n"));
+  await checkPlants(plan.plants.filter((entry) => !plan.overlapPlants.includes(entry)));
   if (JSON.stringify(inputHashes()) !== JSON.stringify(report.sources))
     throw new Error("Lifecycle checker inputs changed while checking. Rerun a stable snapshot");
   if (Date.now() > deadline) throw new Error("Lifecycle checker exceeded its total deadline");

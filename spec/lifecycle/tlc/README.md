@@ -34,25 +34,29 @@ This is stronger than treating replies as existential user edges. A user cleanup
 which always returns to the request state does not establish a strategy. Synthetic tests exercise
 that counterexample, nondeterministic reply outcomes, optional user stuttering and long paths. Every
 response edge must strictly decrease an explicit nonnegative rank. The rank includes both RPC work
-and watch-obligation transfer: prepare-to-exit and Goal exit with a pending stop must strictly
-decrease too. Known-daemon cancellation, supervisor replacement and stop confirmation have ranks
-three, two, one and zero. Independent per-role weak fairness checks justify finite response
-normalization. There is no fairness assumption on user actions or new hangs.
+and watch-obligation transfer. Prepare-to-exit, cancel-to-exit and Goal exit with a pending stop
+must strictly decrease too. Worker cancel has ranks three, two and zero before watch obligations are
+added. Known-daemon cancellation, supervisor replacement and stop confirmation have ranks three,
+two, one and zero. Independent per-role weak fairness checks justify finite response normalization.
+There is no fairness assumption on user actions or new hangs.
 
 The abstraction assumes stable responsiveness during the recovery suffix. Worker and watch-daemon
-hangs remain possible everywhere in full reachability, including pending RPC states. Responsive
-cancel leaves the process alive and Idle. Prepare may deterministically refuse, allowing cleanup and
-retry. Only handling an issued exit makes the process gone. Observe-death cannot kill a live
-process. Startup cancellation and authenticated direct-owner stop abort pending requests rather than
-inventing replies from dead processes. A live hung coordinator cannot be atomically paused.
+hangs remain possible everywhere in full reachability, including pending RPC states. Public cancel
+first stops the run, then issues an exit to the same worker. The exit response includes owner
+shutdown, watch settlement and process death. Assigned Goal cancellation pauses the Goal before
+exit. A later prompt allocates a new attempt and reuses the saved session. It cannot restart the
+cancelled process. Prepare may deterministically refuse, allowing cleanup and retry. Observe-death
+cannot kill a live process. Startup cancellation and authenticated direct-owner stop abort pending
+requests rather than inventing replies from dead processes. A live hung coordinator cannot be
+atomically paused.
 
-Root caller authority differs from worker tool authority. Root must stop a Goal before controlling
-its started descendants. A manifestless Pending descendant cannot borrow its owner's cancelPending
-operation. A live responsive coordinator can issue authenticated Stop and reap for its own child.
-The timed-out Stop checks that child's recorded process identity. Root does not write the descendant
-group or force-stop a child on its behalf. Human dashboard jobs controls use the directly owned
-worker's authenticated jobs RPC. They do not run as root-service calls against foreign jobs or
-require an LLM turn.
+Root caller authority differs from worker tool authority. Root may cancel an exact started
+descendant without stopping its Goal or owner first. A bounded authenticated cancel timeout permits
+exact-identity force-stop. A manifestless Pending descendant still needs owner stop proof and cannot
+borrow its owner's cancelPending operation. A live responsive coordinator can issue authenticated
+Stop and reap for its own child. Root never takes the owner's scheduler lease or writes its group.
+Human dashboard jobs controls use the directly owned worker's authenticated jobs RPC. They do not
+run as root-service calls against foreign jobs or require an LLM turn.
 
 ## Strict clean
 
@@ -114,15 +118,19 @@ into one V8 string. A JIT layout miss falls back to dynamic values rather than r
 the search.
 
 `product-conformance.mjs` measures actual code paths before accepting main expectations. Exact keys
-and values of 46 booleans are checked in `product-facts.json`, including the true semantic-content
-notification fact. Seven pending-descendant outcomes and seventeen watch outcomes are checked
-separately without matching error prose. The #305 probe times out an authenticated local RPC and
-uses the production process-group verifier against one disposable detached helper. It checks the
-persisted PID, token, boot and namespace proof before reap. It does not launch a Pi worker. The #628
-watch shutdown probe checks the cancellation result, stopped event, preserved unread cursor and
-bytes, and daemon cleanup. Other probes use real reducers, public manager paths, actual notification
-eligibility and Unix RPC. Scripted worker liveness, tmux effects and allocation seams are documented
-in that file. These are not end-to-end proofs of every OS process path.
+and values of 48 booleans are checked in `product-facts.json`, including the true semantic-content
+notification fact. Seven pending-descendant outcomes and nineteen watch outcomes are checked
+separately without matching error prose. Idle-worker daemon controls and public cancellation are
+independent forks. Each fork has a fresh controller and writer directory. Cancellation runs the real
+shutdown hooks, preserves unread watch output and closes child-local jobs authority. The saved
+cancelled state then verifies a new child identity at attempt two on a later prompt. The #305 probe
+times out an authenticated local RPC and uses the production process-group verifier against one
+disposable detached helper. It checks the persisted PID, token, boot and namespace proof before
+reap. It does not launch a Pi worker. The #628 watch shutdown probe checks the cancellation result,
+stopped event, preserved unread cursor and bytes, and daemon cleanup. Other probes use real
+reducers, public manager paths, actual notification eligibility and Unix RPC. Scripted worker
+liveness, tmux effects and allocation seams are documented in that file. These are not end-to-end
+proofs of every OS process path.
 
 ## Main and reference
 
@@ -192,21 +200,21 @@ not plant coverage. Each tier rejects unexpected or stale issue classes independ
 
 ## Finite configurations and limits
 
-| Slice | Coverage                                                                     |
-| ----- | ---------------------------------------------------------------------------- |
-| 0     | Same-epoch Start without an allocated attempt                                |
-| 1     | Retained ordinary worker with an ambiguous dispatch receipt                  |
-| 2     | Two attempts, reused checkout, later removal and an absent unregistered root |
-| 3     | Waiting worker, sequence-only wakes and semantic-content changes             |
-| 4     | Dirty stopped work at the two-commit bound                                   |
-| 5     | Worker-owned job at the three-line bound, watch, question and root-owned job |
-| 6     | Interrupted preparation, stale lock and restart at epoch three               |
-| 7     | Paused Goal coordinator and unallocated Pending/running descendants          |
-| 8     | Final notice followed by arbitrary stuttering                                |
-| 9     | Completed checkout with newer unmerged and dirty work                        |
-| 10    | Active Goal coordinator suppresses terminal notices                          |
-| 11    | Root-owned job and watch, with no child worker                               |
-| 12    | Reachable terminal Goal, live idle coordinator and active watch seed         |
+| Slice | Coverage                                                                        |
+| ----- | ------------------------------------------------------------------------------- |
+| 0     | Same-epoch Start without an allocated attempt                                   |
+| 1     | Retained ordinary worker with an ambiguous dispatch receipt                     |
+| 2     | Cancel, prompt in a new attempt, reused checkout, later removal and absent root |
+| 3     | Waiting worker, sequence-only wakes and semantic-content changes                |
+| 4     | Dirty stopped work at the two-commit bound                                      |
+| 5     | Worker-owned job at the three-line bound, watch, question and root-owned job    |
+| 6     | Interrupted preparation, stale lock and restart at epoch three                  |
+| 7     | Paused Goal coordinator and unallocated Pending/running descendants             |
+| 8     | Final notice followed by arbitrary stuttering                                   |
+| 9     | Completed checkout with newer unmerged and dirty work                           |
+| 10    | Active Goal coordinator suppresses terminal notices                             |
+| 11    | Root-owned job and watch, with no child worker                                  |
+| 12    | Reachable terminal Goal, live idle coordinator and active watch seed            |
 
 Slices 0–11 enable recovery at every guarded prefix boundary. Slice 12 uses a shared-guard-validated
 start, job/watch, pause and clear seed. `seedValid` is a TLC invariant, and a dedicated Quint
@@ -238,11 +246,18 @@ tests and the separate #622 work cover different layers.
 
 ## Bounded fail-closed runner
 
-Regular retains a 420-second total deadline, a 120-second compiler cap and a 30-second cap for each
-native or Java check. The aggregate unit-test process has 60 seconds because it includes several
-Quint processes and product probes. Individual Quint test processes retain 30 seconds. Nix wraps
-regular with 450 seconds and a final 10-second kill margin. The aggregate-test allowance does not
-extend the overall seven-minute regular deadline.
+Regular retains a 420-second total deadline, a 120-second compiler cap and a 30-second default cap
+for each native or Java check. Only slice-12 watch checks have a 60-second engine cap. Its complete
+26,493-state graph enters the Java temporal pass near the old cap after adding cancel-to-exit. The
+paired engines, full states, five temporal branches, memory limits and default coverage remain
+unchanged. Two sequential pipelines overlap only the seven small plants in slices 0–4 with base
+checks. The large plants in slices 7 and 12 remain serial afterward. A runtime guard limits active
+engine pairs to two. Each pair has at most one native checker and one Java checker, with their
+unchanged 1 GiB per-engine limits. Small-plant graphs cannot overlap another large-plant graph. Each
+native pipeline has its own mutable JIT cache. The aggregate unit-test process has 60 seconds
+because it includes several Quint processes and product probes. Individual Quint test processes
+retain 30 seconds. Nix wraps regular with 450 seconds and a final 10-second kill margin. The
+aggregate-test allowance does not extend the overall seven-minute regular deadline.
 
 Configuration 5 exceeded 30 seconds in both engines, including a full-state PrintT prototype. No
 incomplete graph was accepted. Deep therefore runs its six main/reference graph/watch/RPC pairs with
