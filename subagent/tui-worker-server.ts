@@ -136,6 +136,8 @@ export class TuiWorkerServer {
    * large session keeps its connection and its response (#679).
    */
   frameTimeoutMs = 35_000;
+  /** How long a pending idle decision may hold the worker's wakes before it continues. */
+  idleDecisionTimeoutMs = 10 * 60_000;
   readonly manifest: TuiWorkerManifest;
   readonly state: WorkerState;
   private server?: net.Server;
@@ -1802,9 +1804,36 @@ export class TuiWorkerServer {
       );
     };
     signal?.addEventListener("abort", abort, { once: true });
+    // A lost parent answer must not hold the worker's queued prompt and wakes forever.
+    const timer = setTimeout(() => {
+      const waiter = this.idleDecisions.get(requestId);
+      if (!waiter) return;
+      const resolved = this.interactionStep({
+        type: "idle_resolve",
+        identity: this.interactionState().identity,
+        id: requestId,
+        choice: "ignore",
+      });
+      if (resolved.ok) this.applyInteractions(resolved.state);
+      this.idleDecisions.delete(requestId);
+      try {
+        this.event("idle_decision_resolved", { requestId, choice: "ignore", timedOut: true });
+        this.notification({
+          message:
+            `Idle decision ${requestId} got no answer in time. ` +
+            "The worker continued without compacting.",
+          requires_guidance: false,
+        });
+      } catch {
+        /* The timeout must still release the admission lane. */
+      }
+      waiter.resolve("ignore");
+    }, this.idleDecisionTimeoutMs);
+    timer.unref?.();
     try {
       return await promise;
     } finally {
+      clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
     }
   }

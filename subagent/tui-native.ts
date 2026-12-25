@@ -10480,26 +10480,30 @@ export class TuiNativeManager {
       const m = this.manifest(child!);
       if (!m || child!.childId !== params.child_id || m.workerEpoch !== params.worker_epoch)
         throw new Error("Idle decision target is stale");
-      const status = await callTuiWorker(m, { operation: "status" }, { timeoutMs: 2000 });
-      if (this.cancellationSuperseded(child!))
-        throw new Error("Worker cancellation or stop superseded the idle decision");
-      if (
-        !status.ok ||
-        isRetainedWorkerStatus(status) ||
-        status.data?.idleDecision?.requestId !== params.request_id ||
-        status.data?.idleDecision?.workerEpoch !== m.workerEpoch
-      )
-        throw new Error("Idle decision request is stale or no longer pending");
-      const result = await callTuiWorker(
-        m,
-        { operation: "idle_decision", decisionRequestId: params.request_id, choice: params.choice },
-        {
-          requestId: `idle:${createHash("sha256")
-            .update(String(params.request_id) + String(params.choice))
-            .digest("hex")
-            .slice(0, 48)}`,
-        },
-      );
+      // The worker itself refuses a stale or unknown request. A separate status probe only
+      // added a short timeout that dropped decisions from busy workers.
+      let result;
+      try {
+        result = await callTuiWorker(
+          m,
+          {
+            operation: "idle_decision",
+            decisionRequestId: params.request_id,
+            choice: params.choice,
+          },
+          {
+            requestId: `idle:${createHash("sha256")
+              .update(String(params.request_id) + String(params.choice))
+              .digest("hex")
+              .slice(0, 48)}`,
+          },
+        );
+      } catch {
+        throw new Error(
+          "Idle decision failed. The worker did not confirm it. " +
+            "Repeat the same idle_decision call, which is safe to retry.",
+        );
+      }
       if (this.cancellationSuperseded(child!))
         throw new Error("Worker cancellation or stop superseded the idle decision");
       if (!result.ok) throw new Error(`Idle decision rejected: ${result.code}`);
