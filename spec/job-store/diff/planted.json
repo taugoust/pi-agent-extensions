@@ -72,7 +72,7 @@
   {
     "id": "grace-ignores-live-owner",
     "file": "background-job/execution-machine.mjs",
-    "find": "state.reconcile && event.expired && !event.alive",
+    "find": "state.reconcile && event.expired && event.alive === false",
     "replace": "state.reconcile && event.expired",
     "why": "A slow but live start is marked lost after 30 seconds and never runs."
   },

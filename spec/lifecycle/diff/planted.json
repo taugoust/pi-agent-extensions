@@ -58,15 +58,15 @@
   {
     "id": "goal-parent-interrupt-pauses-goal",
     "file": "shared/goal-restore-policy.ts",
-    "find": "return event.parentInterrupt ?",
-    "replace": "return false ?",
+    "find": "return event.parentInterrupt || event.selfAborted",
+    "replace": "return event.selfAborted",
     "adapters": ["goals"],
     "why": "Parent interrupt must not pause the Goal."
   },
   {
     "id": "preflight-runs-after-launch-intent",
     "file": "workflows/delegated-goals.ts",
-    "find": "await this.executor.preflight?.(copy(entry), r.action);",
+    "find": "await this.executor.preflight?.(preflightEntry, r.action);",
     "replace": "",
     "adapters": ["goals"],
     "why": "Coordinator role, model, and ownership checks must finish before intent is written."
