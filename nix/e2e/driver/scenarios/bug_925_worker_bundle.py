@@ -91,7 +91,7 @@ def run(world, args):
     if (state.get("status") != "active"
             or (state.get("child") or {}).get("childId") != child["childId"]):
         raise Violation("the coordinator lost its active Goal across reload")
-    status = parent.subagent(operation="status", child_id=holder["worker"].child_id)
+    status = parent.subagent(operation="status", job_id=holder["worker"].job_id)
     observed = child_of(status, holder["worker"].child_id) or {}
     if status.is_error or observed.get("status") != "running":
         raise Violation(f"the coordinator's running child did not survive reload. {status!r}")

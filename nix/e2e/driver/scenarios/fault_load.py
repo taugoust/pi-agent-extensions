@@ -28,6 +28,8 @@ def run(world, args):
         reap = parent.subagent(operation="reap", job_id=worker.job_id)
         if reap.is_error:
             raise Violation(f"reap under load failed: {reap.text[:300]}")
+        if not world.git_calls():
+            raise Violation("the slow Git fault was not injected")
     finally:
         world.stop_load()
         world.slow_git(0)

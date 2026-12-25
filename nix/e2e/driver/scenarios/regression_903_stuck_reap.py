@@ -1,5 +1,5 @@
 """Resume finishes or visibly refuses within its deadline when an automatic reap starts after
-admission and then sticks in a Git process that ignores SIGTERM.
+admission and then sticks in a tmux process that ignores SIGTERM.
 """
 
 from _resume_race import race

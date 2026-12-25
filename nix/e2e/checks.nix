@@ -64,6 +64,7 @@ in
   };
   e2e-reload = mkTest {
     name = "reload";
+    withDeploy = true;
     scenarios = [
       "reload_parent_first"
       "reload_worker_first"

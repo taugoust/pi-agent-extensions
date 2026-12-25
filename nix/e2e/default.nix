@@ -17,12 +17,40 @@
 }:
 let
   inherit (pkgs) lib;
+  # Keep runtime bundles stable when only scenarios or their result notes change.
+  productSrc = builtins.path {
+    path = toString paeSrc;
+    name = "pae-e2e-product";
+    filter =
+      path: _type:
+      let
+        relative = lib.removePrefix "${toString paeSrc}/" (toString path);
+      in
+      relative != "nix/e2e" && relative != "HANDOFF.md";
+  };
+  driverSrc = builtins.path {
+    path = "${e2eSrc}/nix/e2e/driver";
+    name = "pae-e2e-scripts";
+  };
+  specSrc = builtins.path {
+    path = "${e2eSrc}/spec";
+    name = "pae-e2e-spec";
+  };
+  providerSrc = builtins.path {
+    path = "${e2eSrc}/subagent/tui-worker-test-provider.ts";
+    name = "pae-e2e-provider.ts";
+  };
+  protocolSrc = builtins.path {
+    path = "${e2eSrc}/shared/tui-worker-protocol.ts";
+    name = "pae-e2e-protocol.ts";
+  };
+
   # Only test-built copies get this passive module-load marker. Production source and policy
   # are unchanged. Different copies make two real bundles so a stale CLI store path is visible.
   generation =
     revision:
     pkgs.runCommand "pae-e2e-generation-${revision}" { } ''
-      cp -R ${paeSrc} "$out"
+      cp -R ${productSrc} "$out"
       chmod -R u+w "$out"
       cat >> "$out/subagent/tui-worker-extension.ts" <<'EOF'
       import { writeFileSync as e2eWriteBundleMarker } from "node:fs";
@@ -40,14 +68,14 @@ let
   # Only the scripted provider and the constant it imports.
   provider = pkgs.runCommand "pae-e2e-provider" { } ''
     mkdir -p "$out/subagent" "$out/shared"
-    cp ${e2eSrc}/subagent/tui-worker-test-provider.ts "$out/subagent/"
-    cp ${e2eSrc}/shared/tui-worker-protocol.ts "$out/shared/"
+    cp ${providerSrc} "$out/subagent/tui-worker-test-provider.ts"
+    cp ${protocolSrc} "$out/shared/tui-worker-protocol.ts"
   '';
 
   driver = pkgs.runCommand "pae-e2e-driver" { } ''
     mkdir -p "$out/lib" "$out/bin"
-    cp -R ${e2eSrc}/nix/e2e/driver/. "$out/lib/"
-    cp -R ${e2eSrc}/spec "$out/spec"
+    cp -R ${driverSrc}/. "$out/lib/"
+    cp -R ${specSrc} "$out/spec"
     cat > "$out/bin/e2e" <<EOF
     #!${pkgs.runtimeShell}
     exec ${pkgs.python3}/bin/python3 -I -u $out/lib/run.py "\$@"
@@ -122,6 +150,8 @@ let
       timeout ? 1200,
       memorySize ? 3072,
       cores ? 4,
+      # Only reload scenarios need a second Home Manager and system evaluation.
+      withDeploy ? false,
       # More extensions for this VM, as programs.pi.extensions.
       extraExtensions ? { },
     }:
@@ -154,12 +184,14 @@ let
           };
           # A deploy changes a managed default and switches the stable extension links to
           # bundle B. reload-on-deploy sees the same file switch as in a production deploy.
-          specialisation.deploy.configuration = {
-            home-manager.users.alice = lib.mkForce (piHome {
-              extraSettings.defaultThinkingLevel = "off";
-              bundleRevision = "B";
-              inherit extraExtensions;
-            });
+          specialisation = lib.optionalAttrs withDeploy {
+            deploy.configuration = {
+              home-manager.users.alice = lib.mkForce (piHome {
+                extraSettings.defaultThinkingLevel = "off";
+                bundleRevision = "B";
+                inherit extraExtensions;
+              });
+            };
           };
           environment.systemPackages = [
             driver

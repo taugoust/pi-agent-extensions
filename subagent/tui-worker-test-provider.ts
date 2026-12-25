@@ -166,7 +166,14 @@ if (
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
 }
 export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
-  if (process.env[E2E_CHANNEL_ROOT])
+  if (process.env[E2E_CHANNEL_ROOT]) {
+    // The packaged Pi prefixes its own tools. Restore the test shims ahead of them so faults
+    // affect both bare executable lookups and managers that cache absolute paths.
+    const shims = join(process.env[E2E_CHANNEL_ROOT]!, "..", "shims");
+    process.env.PATH = [
+      shims,
+      ...(process.env.PATH ?? "").split(":").filter((entry) => entry && entry !== shims),
+    ].join(":");
     // Tells the end-to-end driver which Pi process is ready for input.
     pi.on("session_start", async (_event, ctx: any) => {
       try {
@@ -179,11 +186,13 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
           sessionFile: ctx.sessionManager?.getSessionFile?.(),
           subagentId: process.env.PI_SUBAGENT_ID ?? null,
           hasUI: Boolean(ctx.hasUI),
+          commandPath: process.env.PATH,
         });
       } catch {
         // The driver times out and reports the missing readiness.
       }
     });
+  }
   const config = {
     baseUrl: "http://127.0.0.1:1/never-contacted",
     apiKey: "test-only",
