@@ -36,34 +36,38 @@ for (const fails of [false, true]) {
   });
 }
 
-test("kernel crash release and fail-fast acquisition", async () => {
-  await isolated(async (root) => {
-    const path = join(root, "lock");
-    await writeFile(path, "", { mode: 0o600 });
-    const child = spawn("flock", [path, "sh", "-c", "printf ready; exec sleep 60"], {
-      stdio: ["ignore", "pipe", "inherit"],
-      detached: true,
-    });
-    try {
-      await once(child.stdout, "data");
-      assert.equal(held(path), true);
-      assert.equal(await worktreeLock(path), undefined);
-      const exit = once(child, "exit");
-      process.kill(-child.pid, "SIGKILL");
-      await exit;
-      const release = await worktreeLock(path);
-      assert.ok(release);
-      assert.equal(held(path), true);
-      await release();
-      assert.equal(held(path), false);
-      assert.equal((await lstat(path)).isFile(), true);
-    } finally {
+for (const killGroup of [false, true]) {
+  const target = killGroup ? "group" : "parent";
+  test(`kernel crash release and fail-fast acquisition with ${target} kill`, async () => {
+    await isolated(async (root) => {
+      const path = join(root, "lock");
+      await writeFile(path, "", { mode: 0o600 });
+      // Only the observed parent holds the lock, so its exit proves that the kernel released it.
+      const child = spawn("flock", ["--close", path, "sh", "-c", "printf ready; exec sleep 60"], {
+        stdio: ["ignore", "pipe", "inherit"],
+        detached: true,
+      });
       try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch {}
-    }
+        await once(child.stdout, "data");
+        assert.equal(held(path), true);
+        assert.equal(await worktreeLock(path), undefined);
+        const exit = once(child, "exit");
+        process.kill(killGroup ? -child.pid : child.pid, "SIGKILL");
+        await exit;
+        const release = await worktreeLock(path);
+        assert.ok(release);
+        assert.equal(held(path), true);
+        await release();
+        assert.equal(held(path), false);
+        assert.equal((await lstat(path)).isFile(), true);
+      } finally {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {}
+      }
+    });
   });
-});
+}
 
 test("abort during open rejects without spawning a flock waiter", async () => {
   await isolated(async (root) => {
