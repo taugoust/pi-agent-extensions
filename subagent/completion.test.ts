@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as native from "./tui-native.ts";
 import { TuiWorkerStore, readPrivateJson } from "./tui-worker-store.ts";
+import { installQuietState } from "../shared/quiet-state.ts";
 
 const { completionWasDelivered, TuiNativeManager } = native;
 
