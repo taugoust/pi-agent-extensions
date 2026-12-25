@@ -283,6 +283,7 @@ import {
 } from "./acceptance.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { TUI_WORKER_CANCEL_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
+import { deadlineSignal, settlesWithin, withDeadline } from "../shared/deadline.ts";
 import {
   subagentTmuxName,
   validateSubagentName,
@@ -344,8 +345,6 @@ const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
 /** Worktree cleanup can be slow, so automatic reaps that do it run in the background (#699). */
 const cleansWorktree = (c: Child) =>
   c.cleanupWorktreeRequested === true || c.spec.cleanupWorktreesOnReap === true;
-/** Resolves after ms without keeping the process alive. */
-const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.());
 /** Wakes the parent once a reap that ran in the background finishes or is refused. */
 export function cleanupReapNotice(
   jobId: string,
@@ -380,54 +379,13 @@ const BOUNDED_REFRESH_MS = 10_000;
 // A worker's status reads the whole job store. 1 s was too short while the worker or the host
 // was busy, so observation kept reporting a live worker as unavailable.
 const OBSERVATION_TIMEOUT_MS = 5_000;
-/** These operations check their own target, so a slow refresh of other workers can't hold them. */
-const BOUNDED_REFRESH_OPS = new Set(["prompt", "status", "output", "list", "tasks", "reap"]);
+/** How long reap and cancel wait for every descendant worker to be observed. */
+const DESCENDANT_OBSERVE_MS = 60_000;
 /** Reads answer from the last known state. They wait this long for a fresh view (#896). */
 const READ_REFRESH_MS = 500;
 const READ_OPS = new Set(["status", "output", "list", "tasks"]);
 const STALE_VIEW_NOTE =
   "\nOther workers' state may be out of date: a subagent operation is still running.";
-/** Settles like work, or rejects with message as soon as signal aborts. The work keeps running. */
-export function untilAborted<T>(
-  work: Promise<T>,
-  signal: AbortSignal | undefined,
-  message: string,
-): Promise<T> {
-  if (!signal) return work;
-  if (signal.aborted) {
-    work.catch(() => {});
-    return Promise.reject(new Error(message));
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      work.catch(() => {});
-      reject(new Error(message));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    work.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
-}
-/** True when work settles within ms. The work keeps running either way. */
-export async function settlesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), ms);
-  });
-  try {
-    return await Promise.race([work.then(() => true), late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 /** Add the stale-view note to a tool response's text. */
 function withStaleNote<
   T extends { content: Array<{ type: string; text?: string }>; details?: unknown },
@@ -446,8 +404,6 @@ function withStaleNote<
   };
 }
 const GOAL_SETTLE_TIMEOUT_MS = 10_000;
-const OBSERVER_LEASE_WAIT_MS = 120_000;
-const OBSERVER_LEASE_RETRY_MS = 50;
 
 export class ResumePromptNotSentError extends Error {
   readonly code = "RESUME_PROMPT_NOT_SENT";
@@ -477,14 +433,6 @@ function sessionNotWrittenYet(
   return missing.code === "ENOENT" && missing.path === path;
 }
 
-function boundedOperationSignal(timeoutMs: number) {
-  const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(new Error("Worker lifecycle request timed out")),
-    timeoutMs,
-  );
-  return { signal: controller.signal, dispose: () => clearTimeout(timer) };
-}
 function timedOutLifecycleRequest(error: unknown, signal: AbortSignal): boolean {
   const code = (error as NodeJS.ErrnoException)?.code;
   return (
@@ -5161,17 +5109,12 @@ export class TuiNativeManager {
     // hold resume forever, so the wait is bounded.
     const reap = this.childReaps.get(c.childId);
     if (reap) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const settled = await Promise.race([
-        reap.then(() => true),
-        new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(false), this.successorReapWaitMs);
-        }),
-      ]).finally(() => clearTimeout(timer));
-      if (!settled)
-        throw new Error(
-          `Cleanup of worker ${c.childId} is still running. Try the resume again shortly.`,
-        );
+      await withDeadline(reap, this.successorReapWaitMs, {
+        what: `Cleanup of worker ${c.childId}`,
+        action: "It goes on in the background. Try the resume again shortly.",
+        signal,
+        cancelled: "Resume cancelled while the stopped attempt was being reaped. Nothing started.",
+      });
       // A finished reap may evict the group. Its stopped attempt must stay visible.
       if (!this.groups.has(g.id)) this.loadRetainedGroup(g.id);
     }
@@ -5843,6 +5786,13 @@ export class TuiNativeManager {
     if (state.delivered !== undefined) c.terminalNotification = state.delivered;
     c.terminalNotificationRetry = state.retry;
     c.terminalNotificationFailure = state.failure;
+  }
+  /** A refresh the caller needs. It fails with a plain error instead of waiting forever. */
+  private boundedRefresh(owner: string, what: string): Promise<void> {
+    return withDeadline(this.refresh(owner), BOUNDED_REFRESH_MS, {
+      what,
+      action: "Another worker operation holds the queue. Check subagent operation=list and retry.",
+    });
   }
   async refresh(owner: string): Promise<void> {
     // A timer tick (or an impatient caller) joins the in-flight pass instead of
@@ -7854,7 +7804,7 @@ export class TuiNativeManager {
             ) {
               effectStarted = true;
               await this.exitGoalWorker(owner, previous, assignment.entryId);
-              await this.refresh(owner);
+              await this.boundedRefresh(owner, "Refreshing workers after the Goal worker exited");
             }
             await releaseWorktree(owner, previous.taskId, previous.childId);
             legacySession = m.sessionFile;
@@ -8006,7 +7956,7 @@ export class TuiNativeManager {
     if (typeof responseJobId === "string") jobId = responseJobId;
     try {
       if (!jobId) throw new Error("Managed Goal launch did not return a job identity");
-      await this.refresh(owner);
+      await this.boundedRefresh(owner, "Refreshing workers after the Goal worker launched");
       const { group, child } = allocatedAttempt() ?? {};
       if (
         goalEvidenceDecision({
@@ -8223,7 +8173,11 @@ export class TuiNativeManager {
         }
         let goal: ChildGoalSnapshot | undefined;
         const ref = this.goalChild(g, c);
-        const bounded = boundedOperationSignal(this.cancelTimeoutMs);
+        const bounded = deadlineSignal(
+          this.cancelTimeoutMs,
+          `The cancel request to worker ${c.childId}`,
+          "The worker is stopped by force instead.",
+        );
         let forceStopRequired = false;
         let cancellationSequence: number | undefined;
         const existingCancel = c.cleanupRequests?.cancel;
@@ -9529,11 +9483,8 @@ export class TuiNativeManager {
           this.save(g);
         });
         if (params.automaticReap !== true) {
-          try {
-            await this.refresh(owner);
-          } catch {
-            /* Preserve the reap failure; status remains fail-closed. */
-          }
+          // Preserve the reap failure. A slow or failed refresh must not hide it.
+          await settlesWithin(this.refresh(owner), BOUNDED_REFRESH_MS).catch(() => undefined);
         }
       }
       throw error;
@@ -9603,10 +9554,7 @@ export class TuiNativeManager {
       // is slow. One slow worker must not hold the whole view (#896).
       const flight = this.observedDescendants(owner);
       if (
-        await settlesWithin(
-          untilAborted(flight, signal, `${op} cancelled. Nothing was changed`),
-          READ_REFRESH_MS,
-        )
+        await settlesWithin(flight, READ_REFRESH_MS, signal, `${op} cancelled. Nothing was changed`)
       )
         descendants = await flight;
       else {
@@ -9614,11 +9562,12 @@ export class TuiNativeManager {
         staleDescendants = true;
       }
     } else if (descendantRead)
-      descendants = await untilAborted(
-        this.observeDescendants(owner),
+      descendants = await withDeadline(this.observeDescendants(owner), DESCENDANT_OBSERVE_MS, {
+        what: "Observing descendant workers",
+        action: "A descendant worker is not answering. Check it with subagent operation=status.",
         signal,
-        `${op} cancelled. Nothing was changed`,
-      );
+        cancelled: `${op} cancelled. Nothing was changed`,
+      });
     if (directTarget) {
       this.loadRetainedTarget(owner, params);
       ownedGroups = [...this.groups.values()].filter((group) => group.owner === owner);
@@ -9642,7 +9591,7 @@ export class TuiNativeManager {
       if (op === "cancel") {
         if (params.task_id !== undefined)
           throw new Error("Descendant cancellation requires an exact child_id");
-        await this.refresh(owner);
+        await this.boundedRefresh(owner, "Refreshing workers before the descendant cancel");
         let target = descendant.children.find(
           (c) => c.childId === params.child_id || c.taskId === params.task_id,
         );
@@ -10007,16 +9956,17 @@ export class TuiNativeManager {
     } else if (op === "cancel" || (op === "reap" && params.force === true)) {
       // User stop and explicit force-reap must not wait behind refresh observation.
       stale = true;
-    } else if (BOUNDED_REFRESH_OPS.has(op)) {
-      // A slow operation in the shared queue (a launch, a cancel) must not hold a prompt for
-      // hours. Go ahead with the last known state instead.
-      // Reads answer at once from the last known state and the refresh goes on in the background.
+    } else {
+      // No operation waits behind other workers' refresh for long (#896). Reads answer at once
+      // from the last known state, the rest after a bounded wait. The refresh goes on.
       const settled = await settlesWithin(
-        untilAborted(this.refresh(owner), signal, `${op} cancelled. Nothing was changed`),
+        this.refresh(owner),
         READ_OPS.has(op) ? READ_REFRESH_MS : BOUNDED_REFRESH_MS,
+        signal,
+        `${op} cancelled. Nothing was changed`,
       );
       stale ||= !settled;
-    } else await this.refresh(owner);
+    }
     if (op === "list" || op === "tasks")
       return withStaleNote(
         response(
@@ -10038,7 +9988,7 @@ export class TuiNativeManager {
     if (op === "wait_any" || op === "wait_all") {
       const waited = await waitForGroupSnapshot(
         async () => {
-          await this.refresh(owner);
+          await settlesWithin(this.refresh(owner), BOUNDED_REFRESH_MS, signal);
           return ownedGroups.map((g) => this.publicGroup(g));
         },
         op,
@@ -10828,7 +10778,7 @@ export class TuiNativeManager {
         while (active(c)) {
           if (signal?.aborted) throw new Error("Prompt observation cancelled. Child continues");
           await pause(200);
-          await this.refresh(owner);
+          await settlesWithin(this.refresh(owner), BOUNDED_REFRESH_MS, signal);
         }
       }
       return withStaleNote(
@@ -10922,8 +10872,9 @@ export class TuiNativeManager {
       };
       // Worktree cleanup can take a long time on a large checkout. A reap that is not done
       // soon keeps running in the background and reports through a notice (#699).
-      const done = await untilAborted(
-        Promise.race([finished.then(() => true), delay(this.reapWaitMs).then(() => false)]),
+      const done = await settlesWithin(
+        finished,
+        this.reapWaitMs,
         signal,
         "Stopped waiting for the reap. It continues in the background and finishes or " +
           "refuses on its own",
@@ -10959,7 +10910,7 @@ export class TuiNativeManager {
       while (g.children.some(active) && Date.now() < deadline) {
         if (signal?.aborted) throw new Error("Wait cancelled. Worker continues");
         await pause(100);
-        await this.refresh(owner);
+        await settlesWithin(this.refresh(owner), Math.max(100, deadline - Date.now()), signal);
       }
     }
     if (op === "result") {

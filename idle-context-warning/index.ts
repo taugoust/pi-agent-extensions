@@ -14,6 +14,7 @@ import {
 } from "../shared/extension-defaults.js";
 import { getSessionRoutingProfile, onSessionRoutingChanged } from "../shared/session-routing.ts";
 import { installWakeAdmission } from "../shared/idle-admission.ts";
+import { deadlineSignal } from "../shared/deadline.ts";
 import {
   AdmissionLane,
   type AdmissionDetails,
@@ -24,6 +25,8 @@ import { FORCE_CHEAP_COMPACTION_KEY, registerCompaction } from "./compaction.ts"
 import { lastModelActivity, shouldWarn, warningTitle, type Config } from "./policy.ts";
 export { lastModelActivity, shouldWarn } from "./policy.ts";
 export const REMOTE_PREFLIGHT_KEY = "__piIdleContextPreflightV1";
+/** How long a compaction may run before it is reported as stuck. */
+const COMPACTION_DEADLINE_MS = 15 * 60_000;
 const globals = globalThis as Record<string, any>;
 const DEFAULTS: Config = { idleMinutes: 30, contextPercent: 20 };
 function configPath(): string {
@@ -348,9 +351,19 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
       const outcome = await new Promise<CompactOutcome>((resolve) => {
         let finished = false;
         let waiting: ActiveCompactionWait | undefined;
+        const deadline = deadlineSignal(
+          COMPACTION_DEADLINE_MS,
+          "Compaction",
+          "Pi did not report a result. Compact again by hand.",
+        );
+        const expire = () =>
+          finish({ kind: "error", reason: failureMessage(deadline.signal.reason) });
+        deadline.signal.addEventListener("abort", expire, { once: true });
         const finish = (result: CompactOutcome) => {
           if (finished) return;
           finished = true;
+          deadline.dispose();
+          deadline.signal.removeEventListener("abort", expire);
           signal.removeEventListener("abort", abort);
           waiting?.nativeSignal?.removeEventListener("abort", nativeAbort);
           if (activeCompactionWait === waiting) activeCompactionWait = undefined;

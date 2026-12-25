@@ -326,6 +326,7 @@ runtimeTests=(
   subagent/pi-auto-goal-manager.test.ts
   subagent/pi-auto-goal-clear-manager.test.ts
   shared/tool-result-text.test.ts
+  shared/deadline.test.ts
   subagent/guidance.test.ts
   subagent/guidance-machine.test.ts
   subagent/guidance-handle.test.ts
