@@ -26,7 +26,6 @@ import { createDelegatedGoalExecutor } from "./goal-executor.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 import { goalStoreFixture, savedGoalStore } from "../tests/taskwarrior-store-fixture.ts";
 import { openRetainedSession } from "./retained-session.ts";
-import { processIdentity } from "./process-identity.ts";
 
 /** True while some process holds the flock on `path`. */
 function lockHeld(path: string) {
