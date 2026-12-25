@@ -562,7 +562,7 @@ module finite {
       .with("runnerOwned", x.runnerOwned.filter(j => job(x.s, j).owner != ByAttempt(id)))
       .with("runnerOldOwned", x.runnerOldOwned.filter(j => job(x.s, j).owner != ByAttempt(id)))
   action requestRpcFor(id: AttemptId, kind: str): bool =
-    all { rootControls(s, id), known(s, id), att(s, id).proc,
+    all { s.up, known(s, id), att(s, id).proc,
       not(m.rpc.keys().contains(id)),
       not(m.timedOut.contains(id)),
       any {
@@ -571,7 +571,8 @@ module finite {
             (requestsOf(s, id) != Set() or jobsBusy(s, ByAttempt(id)))),
           change("requestCancel", "user", m.with("recovering", true)
             .with("rpc", m.rpc.put(id, "cancel"))) },
-        all { kind == "prepare", Set(Starting, Idle).contains(phaseOf(s, id)),
+        all { kind == "prepare", rootControls(s, id),
+          Set(Starting, Idle).contains(phaseOf(s, id)),
           requestsOf(s, id) == Set(),
           // Public reap always makes a fresh authenticated status RPC. An earlier
           // refusal cannot suppress a later retry that times out after a new hang.
@@ -584,8 +585,7 @@ module finite {
     nondet kind = Set("cancel", "prepare").oneOf()
     requestRpcFor(id, kind)
   }
-  // A responsive coordinator's own manager can issue the child RPC. Root cannot borrow this
-  // authority or write the descendant group while its owner is live.
+  // A responsive coordinator's own manager can also issue its child's cancel RPC.
   action requestDirectCancelFor(id: AttemptId): bool = all {
     known(s, id), att(s, id).proc, match att(s, id).owner {
       | Root => false
@@ -660,32 +660,14 @@ module finite {
   }
   action rpcTimeout = { nondet id = RPC_IDS.oneOf() rpcTimeoutFor(id) }
   val forceStopEnabled = PLANT != "force-stop"
-  def directStopAuthorized(x: S, id: AttemptId): bool = match att(x, id).owner {
-    | Root => x.up
-    | ByAttempt(owner) => known(x, owner) and att(x, owner).proc
-      and not(m.hung.contains(owner))
-  }
   action forceStopFor(id: AttemptId): bool = all {
     forceStopEnabled, m.timedOut.contains(id), canUserStop(s, id),
-    att(s, id).proc, known(s, id), directStopAuthorized(s, id),
-    change("verifiedDirectOwnerTimedOutStop", "user",
+    att(s, id).proc, known(s, id),
+    change("verifiedTimedOutStop", "user",
       finishRpc(m.with("s", doUserStop(s, id)), id)
       .with("recovering", true)),
   }
   action forceStop = { nondet id = ATTEMPT_IDS.oneOf() forceStopFor(id) }
-  // Reference proposal for #640 and #723. Once a descendant's owner is proven stopped and its
-  // process is gone, root already controls the descendant. After that descendant times out an
-  // authenticated RPC, root may use the same exact-identity stop. A live owner keeps its authority.
-  action candidateStopOrphanFor(id: AttemptId): bool = all {
-    REFERENCE, forceStopEnabled, s.up, m.timedOut.contains(id), canUserStop(s, id),
-    att(s, id).proc, known(s, id), match att(s, id).owner {
-      | Root => false
-      | ByAttempt(owner) => isStopped(s, owner) and not(att(s, owner).proc)
-    },
-    change("candidateRootStopOrphanedDescendant", "user",
-      finishRpc(m.with("s", doUserStop(s, id)), id).with("recovering", true)),
-  }
-  action candidateStopOrphan = { nondet id = ATTEMPT_IDS.oneOf() candidateStopOrphanFor(id) }
 
   pure def orphanWatchOwnerGone(x: Model, j: str): bool = match job(x.s, j).owner {
     | Root => false
@@ -756,7 +738,7 @@ module finite {
   }
   action user = any {
     userAttempt, userTree, userJob, requestRpc, requestJobRpc, requestDirectCancel,
-    directOwnerReap, requestGoalExit, rpcResponses, rpcTimeout, forceStop, candidateStopOrphan,
+    directOwnerReap, requestGoalExit, rpcResponses, rpcTimeout, forceStop,
     orphanWatchCleanup, envelopeUser,
   }
 

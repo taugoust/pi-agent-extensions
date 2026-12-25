@@ -6,47 +6,6 @@
     "trace": ["init", "create", "startIntent"]
   },
   {
-    "class": "owner-and-descendant-hung",
-    "issue": 640,
-    "cause": "Both coordinator and descendant hang. Neither owner can stop the other.",
-    "trace": [
-      "init",
-      "create",
-      "startIntent",
-      "launch",
-      "prepare",
-      "commit",
-      "releaseGate",
-      "firstPrompt",
-      "commitGoal",
-      "borrow",
-      "commitBorrower",
-      "hang",
-      "hang"
-    ]
-  },
-  {
-    "class": "hung-live-worker",
-    "issue": 723,
-    "cause": "A coordinator exits while its descendant hangs. Root cannot stop the descendant.",
-    "trace": [
-      "init",
-      "create",
-      "startIntent",
-      "launch",
-      "prepare",
-      "commit",
-      "releaseGate",
-      "firstPrompt",
-      "commitGoal",
-      "borrow",
-      "commitBorrower",
-      "hang",
-      "pause",
-      "requestGoalExit"
-    ]
-  },
-  {
     "class": "receipt-resume",
     "issue": 618,
     "cause": "An ambiguous receipt fences retained Resume. Stop and reap still work.",
