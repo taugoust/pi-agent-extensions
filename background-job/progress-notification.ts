@@ -13,7 +13,7 @@ export async function deliverJobStall(
   if (
     enqueue({
       kind: "notification",
-      id: `${record.metadata.id}:stall:${stall.since}`,
+      id: `${record.metadata.id}:stall`,
       job_id: record.metadata.id,
       state: "stalled",
       wake_parent: true,

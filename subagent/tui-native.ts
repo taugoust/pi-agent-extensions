@@ -4768,7 +4768,7 @@ export class TuiNativeManager {
       this.observeVerification(g, c, m, state, observationTurn);
       c.stalledJobs = state.stalledJobs ?? [];
       const stallIdentity = c
-        .stalledJobs!.map((job) => `${job.job_id}:${job.stall?.identity}:${job.stall?.since}`)
+        .stalledJobs!.map((job) => `${job.job_id}:${job.stall?.identity}`)
         .sort()
         .join(",");
       if (!observationOnly && stallIdentity && c.stalledJobsNotified !== stallIdentity) {
