@@ -192,10 +192,11 @@ class Replay {
         return { status: status === "active" ? "paused" : status, executionStopped: true };
       },
       observe: async (entry) => this.observe(entry),
-      verifyLaunchAbsent: async () => {
+      findLaunch: async () => {
         const attempt = this.attempt(intentNumber(this.world.goal));
         if (attempt && !["Stopped", "Reaped"].includes(attempt.phase))
           throw new Error("Unrecorded launch attempt may still be live");
+        return null;
       },
       verifyStopped: async (entry) => {
         if (!entry.child) return;
