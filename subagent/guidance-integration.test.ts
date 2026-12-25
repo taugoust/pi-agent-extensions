@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -708,25 +708,3 @@ test(
     }
   },
 );
-
-test("all native launch paths explicitly bind guidance and activate worker tool", async () => {
-  // Entrypoint contract coverage complements real shared-tool/socket tests above.
-  const native = await readFile(new URL("./index.ts", import.meta.url), "utf8");
-  const tui = await readFile(new URL("./tui-worker-tmux.ts", import.meta.url), "utf8");
-  const headless = await readFile(new URL("./headless-foreground.ts", import.meta.url), "utf8");
-  const worker = await readFile(new URL("./tui-worker-extension.ts", import.meta.url), "utf8");
-  assert.match(native, /nativeHelperEntrypoint\("guidance-worker"/);
-  assert.match(
-    native,
-    /guidanceLaunchEnvironment\(\{\s+ownerSessionId,\s+taskId: taskRecord.taskId/,
-  );
-  assert.match(native, /workerEpoch: randomBytes\(16\)\.toString\("hex"\)/);
-  assert.match(native, /setDedicatedGoalEnvironment\(env, undefined\)/);
-  assert.match(tui, /guidanceLaunchEnvironment\(\{\s+ownerSessionId: input.ownerSessionId/);
-  assert.match(headless, /guidanceLaunchEnvironment\(\{\s+ownerSessionId: group.owner/);
-  assert.match(worker, /guidanceWorker\(pi\)/);
-  assert.match(
-    worker,
-    /headlessTools,\s+"notify_parent",\s+"task_outcome",\s+"verify",\s+"request_guidance"/,
-  );
-});

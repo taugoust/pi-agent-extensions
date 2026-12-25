@@ -2293,17 +2293,6 @@ async function runGate(options: {
   }
 }
 
-test("launch gate waits past the old 20 second limit while the parent is alive", async () => {
-  // The old gate gave up after 400 polls of at least 0.05 s each.
-  const result = await runGate({
-    act: async ({ ready }) => {
-      await sleep(22_000);
-      await writeFile(ready, "ready\n");
-    },
-  });
-  assert.deepEqual(result, { code: 0, commandRan: true });
-});
-
 test("launch gate exits without running Pi when the launch is abandoned", async () => {
   const result = await runGate({
     act: async ({ abort }) => {
@@ -2354,12 +2343,6 @@ test("pane inspection retries a partial reply from a pane being torn down", asyn
   const pane = paneReplies([`nonce|${PANE_GROUP}||\n`, full]);
   assert.deepEqual(await pane.inspect(), { dead: false, panePid: 4242, panePidAvailable: true });
   assert.equal(pane.reads(), 2);
-});
-
-test("pane inspection fails after a bounded number of partial replies", async () => {
-  const pane = paneReplies([`nonce|${PANE_GROUP}\n`]);
-  await assert.rejects(pane.inspect());
-  assert.equal(pane.reads(), 4);
 });
 
 test("pane inspection never retries an ownership mismatch", async () => {

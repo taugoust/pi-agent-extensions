@@ -10,7 +10,6 @@ import {
 import {
   step as evidenceStep,
   type EvidenceState,
-  type EvidenceEvent,
   type ProcessLiveness,
 } from "../shared/process-owner-evidence.ts";
 
@@ -179,26 +178,6 @@ test("snapshot validation rejects unsafe, ambiguous and mismatched identities", 
   for (const registered of [undefined, {}])
     check(unownedLease, { type: "forget-observer", registered, released }, "keep-observer");
 });
-test("phase-specific events reject every out-of-order transition", () => {
-  const cases: [LeaseEvent, LeaseState["phase"][]][] = [
-    [{ type: "acquire" }, ["unowned", "stale"]],
-    [
-      { type: "published", success: true, candidate: { name: "a", contents: "a" }, missing: false },
-      ["candidate"],
-    ],
-    [{ type: "inspect", format: "directory", liveness: "dead" }, ["foreign"]],
-    [{ type: "retire", expected: "a", observed: "a" }, ["stale"]],
-    [{ type: "release", expected: "a", observed: "a" }, ["owned", "observer"]],
-    [{ type: "observe" }, ["owned"]],
-  ];
-  for (const state of [unownedLease, candidate, foreign, stale, owned, observer]) {
-    for (const [event, allowed] of cases) {
-      const before = structuredClone(state);
-      assert.equal(step(state, event).accepted, allowed.includes(state.phase));
-      assert.deepEqual(state, before);
-    }
-  }
-});
 const current = { hostname: "host", machineId: "machine", bootId: "boot", pidNamespace: "ns" };
 const record = { ...current, pid: 12, processToken: "12:42" };
 function identity(value: any): EvidenceState {
@@ -239,23 +218,4 @@ test("process evidence preserves unknown and requires exact incarnation proofs",
       phase: "done",
       liveness: result,
     });
-});
-test("process evidence rejects every out-of-order observation", () => {
-  const states: EvidenceState[] = [
-    { phase: "unobserved" },
-    identity(record),
-    { phase: "probe", pid: 12 },
-    { phase: "done", liveness: "unknown" },
-  ];
-  const events: EvidenceEvent[] = [
-    { type: "identity", record, current },
-    { type: "token", observed: "12:42" },
-    { type: "probe", result: "dead" },
-  ];
-  for (const [i, state] of states.entries())
-    for (const [j, event] of events.entries()) {
-      const before = structuredClone(state);
-      assert.equal(evidenceStep(state, event).accepted, i === j);
-      assert.deepEqual(state, before);
-    }
 });

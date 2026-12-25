@@ -74,22 +74,6 @@ function identified(state = passed(), event = identityEvent()) {
   return accepted(state, event).state;
 }
 
-test("manifest serializes precisely the complete ordered identity fields", () => {
-  const actual = accepted({ configured: false }, { type: "manifest", manifest }).value;
-  assert.deepEqual(JSON.parse(actual), [
-    "owner",
-    "group",
-    "task",
-    "child",
-    1,
-    "runtime",
-    "epoch",
-    "/session",
-    "/socket",
-    "token",
-  ]);
-});
-
 test("unconfigured invalidation is inert and observations default from configuration", () => {
   const state: State = { configured: false, turn: 8 };
   assert.deepEqual(

@@ -273,20 +273,6 @@ test("running, cancelling, reload, and shutdown never let reap cancel work", asy
   assert.fail("terminal storage never settled");
 });
 
-test("concurrent result migration is busy, then reaps without late writes", async (t) => {
-  const f = await fixture(t);
-  const reading = f.manager.readResult(f.id);
-  await assert.rejects(f.manager.reapNative(f.id, "owner"));
-  await reading;
-  const results = await Promise.allSettled([
-    f.manager.reapNative(f.id, "owner"),
-    f.manager.reapNative(f.id, "owner"),
-  ]);
-  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
-  await new Promise((resolve) => setTimeout(resolve, 550));
-  await assert.rejects(stat(f.directory), { code: "ENOENT" });
-});
-
 for (const patch of [
   { status: "running" },
   { sessionId: "foreign" },

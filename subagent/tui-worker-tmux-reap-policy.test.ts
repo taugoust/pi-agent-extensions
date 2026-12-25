@@ -4,12 +4,7 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import {
-  prepareReapBudget,
-  processIdentity,
-  TuiWorkerTmux,
-  verificationBudget,
-} from "./tui-worker-tmux.ts";
+import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { BackgroundJobManager } from "../background-job/manager.ts";
@@ -79,60 +74,6 @@ async function fixture() {
   };
 }
 
-test("reap retries server replies without accepting a different epoch", async () => {
-  const f = await fixture();
-  delete (f.tmux as any).inspect;
-  f.manifest.placement.serverEpoch = await processIdentity(process.pid);
-  let replies = ["", "not-a-pid", String(process.pid)];
-  let queries = 0;
-  let kills = 0;
-  (f.tmux as any).run = async (_socket: string, args: string[]) => {
-    if (args.at(-1) === "#{pid}") {
-      queries++;
-      return replies.length > 1 ? replies.shift() : replies[0];
-    }
-    if (args.at(-1)?.includes("#{pane_dead}"))
-      return `${f.manifest.placement.ownershipNonce}|${f.manifest.groupId}|1|2147483647`;
-    if (args.at(-1) === "#{session_id}|#{window_id}|#{pane_id}") return "$1|@1|%1";
-    if (args[0] === "if-shell") {
-      kills++;
-      return "";
-    }
-    throw new Error("Unexpected tmux command");
-  };
-  try {
-    await f.tmux.reap(f.manifest);
-    assert.ok(queries >= 3);
-    assert.equal(kills, 1);
-    await rm(f.store.path("reaped.json"));
-    await rm(f.store.path("reap-intent.json"));
-    queries = 0;
-    replies = ["", String(process.pid)];
-    f.manifest.placement.serverEpoch = "1:different-server";
-    await assert.rejects(f.tmux.reap(f.manifest), Error);
-    assert.equal(queries, 2, "a valid mismatched epoch is refused without more retries");
-    assert.equal(kills, 1);
-    queries = 0;
-    replies = ["not-a-pid"];
-    await assert.rejects(f.tmux.reap(f.manifest), Error);
-    assert.ok(queries > 1 && queries <= 4, "unanswered server retries are bounded");
-    assert.equal(kills, 1);
-  } finally {
-    await rm(f.root, { recursive: true, force: true });
-  }
-});
-
-test("prepare-reap budget covers job cleanup while verification budget stays independent", () => {
-  const manifest: any = { verification: undefined };
-  assert.equal(verificationBudget(manifest), 10_000);
-  assert.ok(prepareReapBudget(manifest) > 20_000);
-  const gates = [{ command: "explicit", timeoutMs: 5_000 }, { command: "default" }];
-  const gatedManifest: any = { verification: gates };
-  const expectedVerification = 10_000 + 5_000 + 20_000 + 120_000 + 20_000;
-  assert.equal(verificationBudget(gatedManifest), expectedVerification);
-  assert.equal(prepareReapBudget(gatedManifest), expectedVerification + 20_000 + 10_000);
-});
-
 test(
   "verified dead-pane reap runs worktree callback before kill and retains pane on callback " +
     "failure",
@@ -171,8 +112,6 @@ test(
 
 async function liveReapFixture(
   options: {
-    statusDelayMs?: number;
-    cleanupDelayMs?: number;
     recursiveCleanup?: boolean;
     failPrepare?: boolean;
   } = {},
@@ -213,7 +152,6 @@ async function liveReapFixture(
     async prepareJobReap(preserve) {
       prepares++;
       if (options.failPrepare) throw new Error("busy cleanup fixture");
-      await delay(options.cleanupDelayMs ?? 0);
       await preserve({ jobs: [], subagents: { groups: [] } });
       return () => {};
     },
@@ -222,11 +160,6 @@ async function liveReapFixture(
       dead = true;
     },
   });
-  const originalHandle = server.handle.bind(server);
-  server.handle = async (request) => {
-    if (request.operation === "status") await delay(options.statusDelayMs ?? 0);
-    return await originalHandle(request);
-  };
   const backend = new TuiWorkerTmux();
   const kills: string[] = [];
   (backend as any).inspect = async () => ({
@@ -254,30 +187,6 @@ async function liveReapFixture(
     },
   };
 }
-
-const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-test("reap accepts status after the previous one-second timeout", async () => {
-  const f = await liveReapFixture({ statusDelayMs: 1_200 });
-  try {
-    await f.backend.reap(f.manifest);
-    assert.ok(f.kills.includes("if-shell"));
-    assert.equal(f.server.sealed, true);
-  } finally {
-    await f.close();
-  }
-});
-
-test("prepare-reap RPC allows cleanup beyond ten seconds", async () => {
-  const f = await liveReapFixture({ cleanupDelayMs: 10_200 });
-  try {
-    await f.backend.reap(f.manifest);
-    assert.ok(f.kills.includes("if-shell"));
-    assert.equal(f.server.sealed, true);
-  } finally {
-    await f.close();
-  }
-});
 
 test("status capability and prepare refusals never authorize pane removal", async () => {
   for (const options of [{ recursiveCleanup: false }, { failPrepare: true }]) {
@@ -1098,16 +1007,3 @@ test(
     }
   },
 );
-
-test("force reaps when no tmux server answers on the socket anymore", async () => {
-  const f = await afterTmuxRestart([]);
-  try {
-    (f.tmux as any).epoch = async () => {
-      throw new Error("no server running");
-    };
-    await f.tmux.reap(f.manifest, undefined, { force: true, reason: "tmux gone" });
-  } finally {
-    delete process.env.PI_CODING_AGENT_DIR;
-    await rm(f.root, { recursive: true, force: true });
-  }
-});

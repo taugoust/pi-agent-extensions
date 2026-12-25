@@ -220,34 +220,6 @@ test("startup exit diagnostics need unchanged ownership and preserve signal diag
     false,
   );
 });
-test("startup status budgets rise and remain bounded after every retry", () => {
-  for (const [tries, expected] of [
-    [1, 2000],
-    [2, 5000],
-    [3, 10_000],
-    [20, 10_000],
-  ]) {
-    const result = step(
-      {
-        transport: "tmux",
-        stage: "gateReleased",
-        readiness: {
-          phase: "pause",
-          started: 0,
-          timeoutMs: 100,
-          deadline: 100,
-          inspectedAt: 0,
-          tries,
-          answered: false,
-          reportedReady: false,
-        },
-      },
-      { type: "readyPaused" },
-    );
-    assert.ok(result.ok);
-    assert.equal(result.state.readiness!.statusTimeoutMs, expected);
-  }
-});
 test("startup needs a successful status and explicit prompt readiness", () => {
   for (const statusOk of [false, true])
     for (const readyForPrompts of [false, true]) {

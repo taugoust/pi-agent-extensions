@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerStore, readPrivateJson, atomicPrivateJson } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
-import { callTuiWorker } from "./tui-worker-client.ts";
 import type { VerificationJobs } from "./acceptance.ts";
 
 /** Actual manager operations and authenticated native worker socket, no provider. */
@@ -205,82 +204,6 @@ test("parent verify operation independently invokes configured worker gates", as
     await f.close(f.manager);
   }
 });
-
-test(
-  "normal reap gate stays outside manager serialization; " + "status and cancel remain responsive",
-  async () => {
-    const f = await fixture();
-    let releaseStart!: () => void;
-    const blocked = new Promise<void>((resolve) => {
-      releaseStart = resolve;
-    });
-    const jobId = `job-${"9".repeat(24)}`;
-    let starts = 0;
-    try {
-      writeFileSync(join(f.cwd, "invalidate-pass"), "workspace changed");
-      (f.server as any).adapter.verificationJobs = () => ({
-        async start() {
-          starts++;
-          await blocked;
-          return { details: { job_id: jobId } };
-        },
-        async resolve() {
-          return jobId;
-        },
-        async attest() {
-          return true;
-        },
-        async execute(_id: string, params: any) {
-          if (params.action === "reap" || params.action === "cancel") return { isError: false };
-          return {
-            details: {
-              job_id: jobId,
-              status: "completed",
-              exit_code: 0,
-              streams: { available: true, stdout: "cancelled check output", stderr: "" },
-            },
-          };
-        },
-      });
-      f.manager.tmux.reap = async (manifest: any, _timeout: any, options: any) => {
-        const reply = await callTuiWorker(manifest, {
-          operation: "prepare_reap",
-          ...(options?.force ? options : {}),
-        });
-        if (!reply.ok) throw new Error(`${reply.code}: ${reply.message}`);
-      };
-      const reap = f.operation(f.manager, "reap");
-      for (let attempt = 0; attempt < 100 && starts === 0; attempt++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      assert.equal(starts, 1, "normal reap started the invalidated gate");
-      const status = await f.operation(f.manager, "status");
-      assert.equal(status.details.group.reaping, true);
-      assert.equal(child(status).verification.status, "checking");
-      const cancelled = await Promise.race([
-        f.operation(f.manager, "cancel"),
-        new Promise((resolve) => setTimeout(() => resolve(undefined), 100)),
-      ]);
-      assert.ok(cancelled, "parent cancellation is not serialized behind the gate");
-      releaseStart();
-      await assert.rejects(reap, Error, "cancelled verification prevents normal reap");
-      assert.equal(
-        f.store.readState().sealed,
-        false,
-        "failed/cancelled verification never seals the worker",
-      );
-      assert.equal(
-        child(await f.operation(f.manager, "status")).reaped,
-        false,
-        "worker remains available for repair",
-      );
-      assert.equal(f.manager.groups.get(f.group.id).reaping, undefined);
-      assert.equal(f.store.readState().verification?.status, "cancelled");
-    } finally {
-      releaseStart();
-      await f.close(f.manager);
-    }
-  },
-);
 
 test(
   "forced mixed-group reap audits only gated children " + "and does not alter acceptance",

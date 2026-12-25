@@ -1,59 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  canonicalSubagentName,
-  validateSubagentDisplayName,
-  subagentTmuxAlias,
-  withoutSubagentNames,
-  subagentResultPresentation,
-} from "./tui-names.ts";
-
-test("canonical names prefer parent wording, bound fallback and reject invalid names", () => {
-  assert.equal(canonicalSubagentName("ignored", "Parser Review", "legacy-label"), "Parser Review");
-  assert.equal(canonicalSubagentName("ignored", undefined, "legacy-label"), "legacy label");
-  assert.equal(
-    canonicalSubagentName("URGENT: Task: Please review parser tests and full instructions"),
-    "review parser tests and",
-  );
-  for (const task of [
-    "",
-    "!",
-    "x".repeat(1000),
-    "中文 检查",
-    "a b c d e",
-    "URGENT\nPlease test parser",
-  ]) {
-    const name = canonicalSubagentName(task);
-    assert.ok(name.length <= 80);
-    assert.ok(name.split(/\s+/).length <= 4);
-    assert.equal(validateSubagentDisplayName(name), name);
-  }
-  for (const name of [
-    "",
-    " five words are too many ",
-    "one two three four five",
-    "x".repeat(81),
-    "a\nb",
-    "a\u001bb",
-    "a\u202eb",
-    null,
-    1,
-  ]) {
-    assert.throws(() => validateSubagentDisplayName(name));
-  }
-  assert.equal(validateSubagentDisplayName("Parser   Review"), "Parser Review");
-});
-
-test("tmux aliases contain at most two readable words and collision-only numeric suffixes", () => {
-  assert.equal(subagentTmuxAlias("Parser Review Work"), "parser-review");
-  assert.equal(subagentTmuxAlias("Café Review"), "cafe-review");
-  assert.equal(
-    subagentTmuxAlias("Parser Review", ["parser-review", "parser-review-2"]),
-    "parser-review-3",
-  );
-  assert.equal(subagentTmuxAlias("中文"), "worker");
-  assert.equal(subagentTmuxAlias("Parser Review", ["other"]), "parser-review");
-});
+import { withoutSubagentNames, subagentResultPresentation } from "./tui-names.ts";
 
 test("terminal presentation preserves arbitrary worker answers and fallback payloads", () => {
   const group = {

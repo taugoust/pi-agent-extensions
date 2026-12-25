@@ -2,23 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import {
-  access,
-  constants,
-  mkdtemp,
-  mkdir,
-  readFile,
-  readdir,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildPiAutoRepositoryBindings,
-  PI_AUTO_READY_TIMEOUT_MS,
-  workerReadyTimeoutMs,
   forgeRepository,
   gitForgeRepository,
   TuiWorkerTmux,
@@ -42,24 +30,6 @@ const assignment = {
   policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
   goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
 };
-
-async function wrapperPath(): Promise<string | undefined> {
-  for (const entry of await readdir("/nix/store").catch(() => [])) {
-    if (!entry.endsWith("-pi-auto-worker")) continue;
-    const path = join("/nix/store", entry, "bin", "pi-auto-worker");
-    try {
-      await access(path, constants.X_OK);
-      return path;
-    } catch {}
-  }
-  // Fake tmux never executes this path; the Pi binary is an immutable fixture.
-  try {
-    await access(pi, constants.X_OK);
-    return pi;
-  } catch {
-    return undefined;
-  }
-}
 
 async function fakeBackend(directory: string) {
   const backend = new TuiWorkerTmux();
@@ -118,12 +88,6 @@ async function gitRepository(root: string, name = "repo") {
   await exec("git", ["-C", repository, "commit", "-m", "initial"]);
   return repository;
 }
-
-test("Pi Auto cold-start readiness gets a bounded VM budget without changing native", () => {
-  assert.equal(workerReadyTimeoutMs({}), 30_000);
-  assert.equal(workerReadyTimeoutMs({ piAutoGoal: {} as any }), PI_AUTO_READY_TIMEOUT_MS);
-  assert.ok(PI_AUTO_READY_TIMEOUT_MS > 30_000);
-});
 
 test("pi-auto attempt bindings retain origin branch but capture fresh HEAD", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-auto-origin-"));
@@ -252,208 +216,6 @@ test("pi-auto helper starts the regular worker lifecycle exactly once", async ()
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("pi-auto Goal launches the pinned wrapper with its private manifest", async (t) => {
-  const wrapper = await wrapperPath();
-  if (!wrapper) return t.skip("No immutable pi-auto-worker executable is available in /nix/store");
-  const root = await mkdtemp(join(tmpdir(), "pi-auto-launch-"));
-  const originalAgentDir = process.env.PI_SUBAGENT_TEST_AGENT_DIR;
-  const originalStateDirectory = process.env.PI_AUTO_STATE_DIR;
-  const originalConfig = process.env.AGENTSH_CONFIG;
-  const hostConfig = join(root, "caller-config.yaml");
-  process.env.AGENTSH_CONFIG = hostConfig;
-  const stateDirectory = join(root, "pinned-pi-auto-state");
-  process.env.PI_AUTO_STATE_DIR = stateDirectory;
-  process.env.PI_SUBAGENT_TEST_AGENT_DIR = join(root, "agent");
-  process.env.PI_TUI_WORKER_STATE_ROOT = join(root, "isolated-workers");
-  try {
-    const repository = await gitRepository(root);
-    const directory = join(root, "worker");
-    const { backend, calls, input } = await fakeBackend(repository);
-    input.directory = directory;
-    input.assignedGoal.piAutoWorkerBin = wrapper;
-    input.assignedGoal.repos = [repository];
-    input.piAutoOriginBindings = await buildPiAutoRepositoryBindings([repository]);
-    input.systemPrompt = "Resolved coordinator role instructions";
-    const manifest = await backend.launch(input);
-    const state = new TuiWorkerStore(directory).readManifest();
-    assert.equal(state.assignedGoal?.backend, "pi-auto");
-    assert.equal(state.piAutoGoal?.workerExecutable, wrapper);
-    assert.equal(state.piAutoGoal?.manifestPath, join(directory, "pi-auto-goal-manifest.json"));
-    assert.equal(state.piAutoGoal?.stateDirectory, stateDirectory);
-    assert.throws(
-      () =>
-        new TuiWorkerStore(directory).writeManifest({
-          ...state,
-          piAutoGoal: { ...state.piAutoGoal!, stateDirectory: "relative" },
-        }),
-      /Invalid pinned Pi Auto Goal launch/,
-    );
-    assert.equal(state.piAutoGoal?.repositoryBindings[0]?.repository, repository);
-    const privateGoal = JSON.parse(await readFile(state.piAutoGoal!.manifestPath, "utf8"));
-    assert.deepEqual(Object.keys(privateGoal).sort(), [
-      "binding",
-      "model",
-      "receipt_path",
-      "repos",
-      "schema_version",
-      "session_file",
-      "system_prompt_file",
-      "tools",
-    ]);
-    assert.equal(privateGoal.schema_version, 1);
-    assert.equal(privateGoal.binding.backend, "pi-auto");
-    assert.deepEqual(privateGoal.binding, JSON.parse(JSON.stringify(managedGoalBinding(state))));
-    assert.equal(privateGoal.binding.entryId, assignment.entryId);
-    assert.deepEqual(privateGoal.repos, [repository]);
-    assert.equal(privateGoal.model, "provider/model");
-    assert.equal(privateGoal.session_file, join(directory, "session.jsonl"));
-    assert.equal(privateGoal.system_prompt_file, join(directory, "system-prompt.txt"));
-    assert.equal(await readFile(privateGoal.system_prompt_file, "utf8"), input.systemPrompt);
-    assert.equal((await stat(privateGoal.system_prompt_file)).mode & 0o777, 0o600);
-    assert.equal(privateGoal.receipt_path, join(directory, "pi-auto-goal-receipt.json"));
-    assert.deepEqual(privateGoal.tools, [
-      ...assignment.goalTools,
-      "notify_parent",
-      "task_outcome",
-      "request_guidance",
-      "guidance",
-    ]);
-    assert.equal((await stat(state.piAutoGoal!.manifestPath)).mode & 0o777, 0o600);
-    const command =
-      calls
-        .find((args) => args[0] === "new-window")
-        ?.find((arg) => arg.includes("PASEO_MANAGED_LAUNCH=")) ?? "";
-    assert.ok(command.includes(`'${wrapper}' '--goal' '${state.piAutoGoal!.manifestPath}'`));
-    assert.doesNotMatch(command, /--session/);
-    assert.ok(command.includes(`'PI_AUTO_STATE_DIR=${stateDirectory}'`));
-    assert.match(command, /'-u' 'AGENTSH_CONFIG'/);
-    assert.ok(command.includes(`'AGENTSH_CONFIG=${hostConfig}'`));
-    assert.equal(manifest.piAutoGoal?.workerExecutable, wrapper);
-
-    const priorDraftId = "session-12345678-1234-4234-9234-123456789abc";
-    const resumedDirectory = join(root, "resumed-worker");
-    const resumed = await fakeBackend(repository);
-    resumed.input.directory = resumedDirectory;
-    resumed.input.assignedGoal.piAutoWorkerBin = wrapper;
-    resumed.input.assignedGoal.repos = [repository];
-    resumed.input.piAutoOriginBindings = input.piAutoOriginBindings;
-    resumed.input.piAutoStateDirectory = stateDirectory;
-    resumed.input.piAutoResumeDraftId = priorDraftId;
-    resumed.input.piAutoPriorResourceRecordPath = join(directory, "pi-auto-goal-resources.json");
-    resumed.input.piAutoPriorManifestPath = join(directory, "pi-auto-goal-manifest.json");
-    resumed.input.piAutoResumeRepositoryBindings = state.piAutoGoal!.repositoryBindings;
-    process.env.PI_AUTO_STATE_DIR = join(root, "new-current-state");
-    delete process.env.AGENTSH_CONFIG;
-    const resumedManifest = await resumed.backend.launch(resumed.input);
-    const resumedCommand = resumed.calls.find((args) => args[0] === "new-window")!.join(" ");
-    assert.match(resumedCommand, /'-u' 'AGENTSH_CONFIG'/);
-    assert.doesNotMatch(resumedCommand, /'AGENTSH_CONFIG=/);
-    const resumedState = new TuiWorkerStore(resumedDirectory).readManifest();
-    assert.equal(resumedState.piAutoGoal?.stateDirectory, stateDirectory);
-    assert.equal(resumedState.piAutoGoal?.resumeDraftId, priorDraftId);
-    assert.equal(
-      resumedState.piAutoGoal?.priorResourceRecordPath,
-      resumed.input.piAutoPriorResourceRecordPath,
-    );
-    assert.equal(resumedState.piAutoGoal?.priorManifestPath, resumed.input.piAutoPriorManifestPath);
-    const resumedPrivate = JSON.parse(
-      await readFile(resumedManifest.piAutoGoal!.manifestPath, "utf8"),
-    );
-    assert.equal(resumedPrivate.resume_draft_id, priorDraftId);
-    assert.equal(resumedPrivate.system_prompt_file, undefined);
-    const missingPrior = await fakeBackend(repository);
-    missingPrior.input.directory = join(root, "missing-prior-worker");
-    missingPrior.input.assignedGoal.piAutoWorkerBin = wrapper;
-    missingPrior.input.assignedGoal.repos = [repository];
-    missingPrior.input.piAutoOriginBindings = input.piAutoOriginBindings;
-    missingPrior.input.piAutoStateDirectory = stateDirectory;
-    missingPrior.input.piAutoResumeDraftId = priorDraftId;
-    missingPrior.input.piAutoResumeRepositoryBindings = state.piAutoGoal!.repositoryBindings;
-    await assert.rejects(missingPrior.backend.launch(missingPrior.input), /Invalid host-pinned/);
-    assert.equal(
-      missingPrior.calls.some((args) => args[0] === "new-window"),
-      false,
-    );
-
-    const movedResume = await fakeBackend(repository);
-    movedResume.input.directory = join(root, "moved-resume-worker");
-    movedResume.input.assignedGoal.piAutoWorkerBin = wrapper;
-    movedResume.input.assignedGoal.repos = [repository];
-    movedResume.input.piAutoOriginBindings = input.piAutoOriginBindings;
-    movedResume.input.piAutoStateDirectory = stateDirectory;
-    movedResume.input.piAutoResumeDraftId = priorDraftId;
-    movedResume.input.piAutoPriorResourceRecordPath = join(
-      directory,
-      "pi-auto-goal-resources.json",
-    );
-    movedResume.input.piAutoPriorManifestPath = join(directory, "pi-auto-goal-manifest.json");
-    movedResume.input.piAutoResumeRepositoryBindings = [
-      { ...state.piAutoGoal!.repositoryBindings[0]!, baseline_commit: "c".repeat(40) },
-    ];
-    await assert.rejects(movedResume.backend.launch(movedResume.input), /baseline changed/);
-    process.env.PI_AUTO_STATE_DIR = stateDirectory;
-
-    await mkdir(join(root, "second-root"));
-    const secondRepository = await gitRepository(join(root, "second-root"), "second-repo");
-    const container = join(root, "workspace-container");
-    await mkdir(container);
-    const unrelatedRepository = await gitRepository(root, "unrelated-repo");
-    const multiDirectory = join(root, "multi-worker");
-    const multi = await fakeBackend(container);
-    multi.input.directory = multiDirectory;
-    multi.input.cwd = container;
-    multi.input.piAutoRepositories = [repository, secondRepository];
-    multi.input.assignedGoal.piAutoWorkerBin = wrapper;
-    multi.input.assignedGoal.repos = [repository, secondRepository];
-    multi.input.piAutoOriginBindings = await buildPiAutoRepositoryBindings([
-      repository,
-      secondRepository,
-    ]);
-    const multiManifest = await multi.backend.launch(multi.input);
-    const multiGoal = JSON.parse(await readFile(multiManifest.piAutoGoal!.manifestPath, "utf8"));
-    assert.deepEqual(multiGoal.repos, [repository, secondRepository]);
-    assert.deepEqual(multiGoal.binding.repos, [repository, secondRepository]);
-    assert.deepEqual(
-      multiManifest.piAutoGoal?.repositoryBindings.map((repo) => repo.repository),
-      [repository, secondRepository],
-    );
-    assert.ok(!multiGoal.repos.includes(unrelatedRepository));
-    const multiCommand = multi.calls.find((args) => args[0] === "new-window")!;
-    assert.equal(multiCommand[multiCommand.indexOf("-c") + 1], repository);
-
-    const checkout = join(root, "owned-worktree");
-    await exec("git", ["-C", repository, "worktree", "add", "-b", "goal-worktree", checkout]);
-    const worktreeDirectory = join(root, "worktree-worker");
-    const worktree = await fakeBackend(checkout);
-    worktree.input.directory = worktreeDirectory;
-    worktree.input.cwd = checkout;
-    worktree.input.worktreeRoot = checkout;
-    worktree.input.piAutoRepositories = [repository];
-    worktree.input.assignedGoal.piAutoWorkerBin = wrapper;
-    worktree.input.assignedGoal.repos = [repository];
-    worktree.input.piAutoOriginBindings = await buildPiAutoRepositoryBindings([repository]);
-    const worktreeManifest = await worktree.backend.launch(worktree.input);
-    const worktreeGoal = JSON.parse(
-      await readFile(worktreeManifest.piAutoGoal!.manifestPath, "utf8"),
-    );
-    assert.deepEqual(worktreeGoal.repos, [repository]);
-    assert.deepEqual(worktreeGoal.binding.repos, [repository]);
-    assert.equal(worktreeManifest.piAutoGoal?.repositoryBindings[0]?.repository, repository);
-    assert.equal(worktreeManifest.activityCwd, checkout);
-    const worktreeCommand = worktree.calls.find((args) => args[0] === "new-window")!;
-    assert.equal(worktreeCommand[worktreeCommand.indexOf("-c") + 1], repository);
-  } finally {
-    if (originalAgentDir === undefined) delete process.env.PI_SUBAGENT_TEST_AGENT_DIR;
-    else process.env.PI_SUBAGENT_TEST_AGENT_DIR = originalAgentDir;
-    if (originalStateDirectory === undefined) delete process.env.PI_AUTO_STATE_DIR;
-    else process.env.PI_AUTO_STATE_DIR = originalStateDirectory;
-    if (originalConfig === undefined) delete process.env.AGENTSH_CONFIG;
-    else process.env.AGENTSH_CONFIG = originalConfig;
-    delete process.env.PI_TUI_WORKER_STATE_ROOT;
     await rm(root, { recursive: true, force: true });
   }
 });

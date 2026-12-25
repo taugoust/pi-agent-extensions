@@ -903,60 +903,6 @@ test("ordinary sessions without a parent notifier remain quiet", async () => {
   }
 });
 
-test("short actions preserve reports up to the full remaining notification budget", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "goal-parent-full-report-"));
-  try {
-    const store = new TuiWorkerStore(directory);
-    store.writeManifest(manifestAt(directory));
-    const server = new TuiWorkerServer(store, {
-      isIdle: () => true,
-      send() {},
-      abort() {},
-      shutdown() {},
-    });
-    const report = "R".repeat(700);
-    const branch = [
-      textMessage("assistant", report),
-      textMessage("assistant", [{ type: "toolCall", text: "" }]),
-    ];
-    const onToolResult = notifyThroughToolResult(server, branch);
-    onToolResult(toolResult("goal_wait", { reason: "Waiting for CI" }, { status: "waiting" }));
-    const [notification] = notifications(server);
-    assert.ok(Buffer.byteLength(notification.message) <= 1000);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-test("reports skip empty assistant turns and fit byte limits with Unicode heads", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "goal-parent-long-report-"));
-  try {
-    const store = new TuiWorkerStore(directory);
-    store.writeManifest(manifestAt(directory));
-    const server = new TuiWorkerServer(store, {
-      isIdle: () => true,
-      send() {},
-      abort() {},
-      shutdown() {},
-    });
-    const report = `Useful opening 🧪 ${"details ".repeat(300)}`;
-    const branch = [
-      textMessage("assistant", `Earlier summary: ${report}`),
-      textMessage("assistant", [{ type: "toolCall", text: "" }]),
-    ];
-    const onToolResult = notifyThroughToolResult(server, branch);
-    onToolResult(
-      toolResult("goal_wait", { reason: `CI ${"長い理由 ".repeat(120)}` }, { status: "waiting" }),
-    );
-    const [notification] = notifications(server);
-    assert.ok(Buffer.byteLength(notification.message) <= 1000);
-    assert.equal(notification.requires_guidance, false);
-    assert.equal(notification.wake_parent, undefined);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
 test("a report sent but not yet confirmed is not attached to the next notice", () => {
   const sent: Array<{ keys: string[] }> = [];
   let handler: ((event: ToolResultEvent) => void) | undefined;

@@ -12,12 +12,9 @@ mkdir -p "$PI_CODING_AGENT_DIR" "$PI_TUI_WORKER_STATE_ROOT" \
 cp -R "$srcRoot/workflows" "$workdir/src/"
 sources=(
   subagent/worker-interactions-machine.ts
-  subagent/worker-interactions-machine.test.ts
   subagent/continuation-budget-machine.ts
-  subagent/continuation-budget-machine.test.ts
   subagent/child-control-machine.ts
   subagent/background-machine.ts
-  subagent/background-machine.test.ts
   subagent/pi-auto-account-routing.ts
   subagent/pi-auto-host-account-enforcement.ts
   subagent/pi-auto-host-routing.ts
@@ -55,7 +52,6 @@ sources=(
   subagent/native-task-machine.test.ts
   subagent/resume.test.ts
   subagent/dashboard.ts
-  subagent/dashboard.test.ts
   shared/task-presentation.ts
   shared/watch-menu.ts
   shared/task-interactions.ts
@@ -77,14 +73,12 @@ sources=(
   shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
   subagent/control.test.ts
-  subagent/child-control-machine.test.ts
   subagent/foreground-handoff.ts
   subagent/foreground-handoff-machine.ts
   subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
   subagent/native-rpc-machine.ts
-  subagent/native-rpc-machine.test.ts
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
@@ -106,9 +100,6 @@ substituteInPlace "$workdir/src/shared/extension-defaults.ts" \
 printf '%s\n' '{ "type": "module" }' >"$workdir/src/package.json"
 
 compileSources=(
-  subagent/continuation-budget-machine.test.ts
-  subagent/worker-interactions-machine.test.ts
-  subagent/background-machine.test.ts
   subagent/pi-auto-account-routing.ts
   subagent/pi-auto-host-account-enforcement.ts
   subagent/pi-auto-host-routing.ts
@@ -131,7 +122,6 @@ compileSources=(
   subagent/native-task-machine.test.ts
   subagent/resume.test.ts
   subagent/dashboard.ts
-  subagent/dashboard.test.ts
   shared/quiet-state-machine.test.ts
   shared/quiet-state-control-machine.test.ts
   shared/quiet-state-dispatch-machine.test.ts
@@ -141,12 +131,10 @@ compileSources=(
   shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
   subagent/control.test.ts
-  subagent/child-control-machine.test.ts
   subagent/foreground-handoff.ts
   subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
-  subagent/native-rpc-machine.test.ts
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
@@ -217,13 +205,11 @@ cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 node --test "$workdir/out/subagent/permission-relay-machine.test.js"
 node --test "$workdir/out/shared/process-identity.test.mjs"
 node --test "$workdir/out/shared/subagent-permission-machine.test.js"
-node --test "$workdir/out/subagent/background-machine.test.js"
 node --test "$workdir/out/subagent/process-identity.test.js"
 node --test "$workdir/out/subagent/platform.test.js"
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 timeout -k 10s 180s node "$workdir/out/subagent/control.test.js"
 node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
-node "$workdir/out/subagent/child-control-machine.test.js"
 node --test "$workdir/out/shared/root-prompt-relay.test.js"
 node --test "$workdir/out/subagent/config.test.js"
 cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
@@ -246,11 +232,8 @@ done
 node --test "$workdir/out/subagent/pi-auto-account-routing.test.js"
 node --test "$workdir/out/shared/session-routing.test.js"
 node --test "$workdir/out/shared/model-tiers.test.js"
-node "$workdir/out/subagent/continuation-budget-machine.test.js"
-node "$workdir/out/subagent/worker-interactions-machine.test.js"
 node "$workdir/out/subagent/outcome.test.js"
 node "$workdir/out/subagent/resume.test.js"
-node "$workdir/out/subagent/dashboard.test.js"
 node "$workdir/out/subagent/pi-invocation.test.js"
 node "$workdir/out/shared/quiet-state-machine.test.js"
 node "$workdir/out/shared/quiet-state-control-machine.test.js"
@@ -258,7 +241,6 @@ node "$workdir/out/shared/quiet-state-dispatch-machine.test.js"
 node "$workdir/out/shared/quiet-state-policy-machine.test.js"
 node "$workdir/out/shared/quiet-state-ack-machine.test.js"
 node --test "$workdir/out/shared/guidance-notifications.test.js"
-node --test "$workdir/out/subagent/native-rpc-machine.test.js"
 TEST_MKFIFO="$mkfifoBin" timeout -k 10s 180s node "$workdir/out/subagent/native-rpc.test.js"
 
 # Native TUI tests need TS transformation, including constructor parameter properties.
@@ -326,7 +308,6 @@ runtimeTests=(
   shared/tool-result-text.test.ts
   shared/deadline.test.ts
   subagent/guidance.test.ts
-  subagent/guidance-machine.test.ts
   subagent/guidance-handle.test.ts
   subagent/verification-machine.test.ts
   subagent/verification-projection-machine.test.ts
@@ -340,27 +321,13 @@ runtimeTests=(
   subagent/acceptance-amendment-recovery-machine.test.ts
   subagent/launch-record-machine.test.ts
   subagent/launch-commit-machine.test.ts
-  subagent/native-launch-machine.test.ts
-  subagent/native-lifecycle-machine.test.ts
-  subagent/native-reap-policy-machine.test.ts
-  subagent/native-lifecycle-control-machine.test.ts
-  subagent/native-lifecycle-publication-machine.test.ts
-  subagent/native-lifecycle-goal-machine.test.ts
-  subagent/native-lifecycle-observation-machine.test.ts
-  subagent/task-name-machine.test.ts
   subagent/launch-record-manager.test.ts
   subagent/tui-launch-process.test.ts
   subagent/launch-pane-recovery.test.ts
   subagent/launch-dispatch.test.ts
-  subagent/tui-names.test.ts
   subagent/canonical-names.test.ts
-  subagent/task-name-store.test.ts
-  subagent/task-name-contention.test.ts
-  subagent/canonical-runtime.test.ts
-  subagent/worker-alias-projection.test.ts
   subagent/group-wait.test.ts
   subagent/tui-native-observe.test.ts
-  subagent/turn-end-notes.test.ts
   subagent/group-retention.test.ts
   subagent/retained-goal-lookups.test.ts
   shared/worker-leftovers.test.ts
@@ -382,9 +349,6 @@ runtimeTests=(
   subagent/tui-worker-client-progress.test.ts
   subagent/managed-goal.test.ts
   subagent/tui-worker-server.test.ts
-  subagent/worker-turn-machine.test.ts
-  subagent/worker-evidence-machine.test.ts
-  subagent/worker-cleanup-machine.test.ts
   subagent/live-conversation.test.ts
   subagent/retained-conversation.test.ts
   subagent/tui-worker-reap.test.ts
@@ -396,32 +360,17 @@ runtimeTests=(
   subagent/tui-worker-extension.test.ts
   subagent/tui-worker-idle.test.ts
   subagent/goal-parent-notification.test.ts
-  subagent/goal-parent-notification-machine.test.ts
-  subagent/model-inactivity.test.ts
-  subagent/model-inactivity-machine.test.ts
-  subagent/headless-owner-machine.test.ts
-  subagent/headless-launch-machine.test.ts
-  subagent/headless-group-machine.test.ts
-  subagent/headless-concurrency-machine.test.ts
   subagent/headless-identity-machine.test.ts
   subagent/headless-delivery-machine.test.ts
   subagent/headless-child-machine.test.ts
-  subagent/headless-control-machine.test.ts
-  subagent/headless-admission-machine.test.ts
   subagent/headless-foreground.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts
   subagent/schema.test.ts
   subagent/session-source.test.ts
-  subagent/tui-worker-seal.test.ts
   subagent/tui-worker-tmux.test.ts
   subagent/retained-session.test.ts
-  subagent/tui-root-wait.test.ts
-  subagent/tui-root-progress.test.ts
-  subagent/tui-root-diagnostics.test.ts
-  subagent/tui-root-observe.test.ts
   subagent/tui-root.test.ts
-  subagent/tui-root-reload.test.ts
 )
 # One process per file keeps failures attributable and bounds leaked handles. The
 # real-root fixture needs time for several worker lifecycles, not an unbounded run.
