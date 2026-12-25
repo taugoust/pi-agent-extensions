@@ -584,6 +584,102 @@ test(
   },
 );
 
+test("finished child completion stays delivered once after unrelated session events", async () => {
+  const f = await settledGroupFixture();
+  const child: any = f.children[0];
+  f.group.children = [child];
+  child.reportOutcome = {
+    version: 1,
+    state: "delivered",
+    summary: "Review complete",
+    acceptance: [{ criterion: "Review", status: "passed", evidence: "Checked" }],
+    artifacts: [],
+    remaining: [],
+  };
+  const store = new TuiWorkerStore(child.directory, true);
+  const state = store.readState();
+  state.lastOutcome = state.reportOutcome = store.artifact("outcome", 1, child.reportOutcome);
+  state.phase = "settled";
+  f.manager.observe = async () => f.manager.settleFromRetained(f.group, child);
+  const entries: any[] = [],
+    messages: any[] = [],
+    notices: any[] = [];
+  const handlers = new Map<string, Function[]>();
+  const ctx: any = {
+    hasUI: false,
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    sessionManager: {
+      getSessionId: () => f.root,
+      getBranch: () => entries,
+    },
+  };
+  const quiet = installQuietState(
+    {
+      on(name: string, fn: Function) {
+        handlers.set(name, [...(handlers.get(name) ?? []), fn]);
+      },
+      appendEntry(customType: string, data: any) {
+        entries.push({ type: "custom", customType, data });
+      },
+      sendMessage(message: any) {
+        messages.push(message);
+        entries.push({ type: "custom_message", ...message });
+      },
+    } as any,
+    5,
+  );
+  const emit = async (name: string, event: any = {}) => {
+    for (const fn of handlers.get(name) ?? []) await fn(event, ctx);
+  };
+  f.manager.notify = (notice: any) => {
+    notices.push(notice);
+    return quiet.enqueue(ctx, notice);
+  };
+  // Leave the finished child unacknowledged and unreaped, as in a single-child job.
+  f.manager.completionDelivered = () => false;
+  try {
+    await emit("session_start");
+    for (const [index, event] of ["agent_settled", "session_compact", "agent_settled"].entries()) {
+      // A notification wake retains the outcome but rewrites its report artifact.
+      state.lastReport = store.report(index + 1, {
+        assistant: { stopReason: "stop", content: [] },
+      });
+      state.sequence = index + 1;
+      store.writeState(state);
+      await f.manager.refresh("parent");
+      await emit(event);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    assert.equal(notices.length, 1);
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].details.updates[0].id, notices[0].id);
+    // Even a producer redelivery after losing its local cursor keeps the same id.
+    child.terminalNotification = "";
+    await f.manager.refresh("parent");
+    await emit("agent_settled");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(notices.length, 2);
+    assert.equal(notices[1].id, notices[0].id);
+    assert.equal(messages.length, 1);
+    // New prompted work has a fresh outcome artifact even if its contents are identical.
+    state.lastOutcome = state.reportOutcome = store.artifact("outcome", 4, child.reportOutcome);
+    state.lastReport = store.report(5, { assistant: { stopReason: "stop", content: [] } });
+    state.sequence = 5;
+    store.writeState(state);
+    await f.manager.refresh("parent");
+    await emit("agent_settled");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(notices.length, 3);
+    assert.notEqual(notices[2].id, notices[0].id);
+    assert.equal(messages.length, 2);
+  } finally {
+    await emit("session_shutdown", { reason: "quit" });
+    await f.manager.shutdown(false);
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
 test("only saved delivered or consumed receipts authorize automatic reap", () => {
   const id = "group:child:terminal:identity";
   const receipt = (state: string, receiptId = id) => ({
