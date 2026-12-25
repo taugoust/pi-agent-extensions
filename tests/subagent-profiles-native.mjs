@@ -189,27 +189,46 @@ async function startParent(
     errors.push(line);
     bus.emit("change");
   });
+  const timeoutDiagnostics = async () => {
+    const workers = await taskRecords(stateRoot);
+    return JSON.stringify(
+      await Promise.all(
+        workers.map(async ({ taskId, state, directory, error }) => ({
+          taskId,
+          state,
+          error,
+          stderr: directory
+            ? await readFile(join(directory, "rpc.stderr.log"), "utf8")
+                .then((text) => text.slice(-4096))
+                .catch(() => undefined)
+            : undefined,
+        })),
+      ),
+    );
+  };
   const wait = (predicate, label, timeoutMs = 20_000) =>
     new Promise((resolveWait, reject) => {
-      const timer = setTimeout(
-        () =>
-          finish(
-            new Error(
-              `Timeout waiting for ${label}: ${errors.join("\n")}; ` +
-                `events=${JSON.stringify(
-                  events
-                    .filter(
-                      (event) =>
-                        event.type.includes("tool") ||
-                        event.type.includes("agent_") ||
-                        event.message?.role === "toolResult",
-                    )
-                    .slice(-20),
-                )}`,
+      const timer = setTimeout(() => {
+        void timeoutDiagnostics()
+          .catch(String)
+          .then((diagnostics) =>
+            finish(
+              new Error(
+                `Timeout waiting for ${label}: ${errors.join("\n")}; ` +
+                  `events=${JSON.stringify(
+                    events
+                      .filter(
+                        (event) =>
+                          event.type.includes("tool") ||
+                          event.type.includes("agent_") ||
+                          event.message?.role === "toolResult",
+                      )
+                      .slice(-20),
+                  )}; workers=${diagnostics}`,
+              ),
             ),
-          ),
-        timeoutMs,
-      );
+          );
+      }, timeoutMs);
       const check = () => {
         const value = predicate();
         if (value) finish(undefined, value);
@@ -238,7 +257,8 @@ async function startParent(
   };
   // Pi's first reply waits for startup, which took over 20 s with many checks building at once.
   await rpc("get_state", {}, 90_000);
-  const promptAndWait = async (message, timeoutMs = 20_000) => {
+  // A cold worker may use the production 30-second readiness budget before it can settle.
+  const promptAndWait = async (message, timeoutMs = 40_000) => {
     const start = events.length;
     // Completion notifications can start another parent turn between prompts.
     // Queue safely and await this user message's settlement, not an earlier turn.
