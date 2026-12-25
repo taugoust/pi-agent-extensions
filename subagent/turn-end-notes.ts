@@ -5,10 +5,10 @@ import { isWakeNotice } from "../shared/quiet-state-machine.ts";
 export const TURN_END_NOTE_WAIT_MS = 120_000;
 
 type Held = { update: QuietUpdate; at: number };
-type Worker = { workerEpoch?: string; open: Set<string>; held: Held[] };
+type Worker = { workerEpoch?: string; open: Set<string>; held: Held[]; sequence: number };
 
 /** Worker events as the parent reads them from the worker's event log. */
-export type WorkerEvent = { kind: string; data?: any };
+export type WorkerEvent = { kind: string; sequence?: number; data?: any };
 
 /**
  * Finds the worker notes that were the last thing a worker did in its turn.
@@ -24,7 +24,7 @@ export class TurnEndNotes {
   private worker(child: object, workerEpoch?: string): Worker {
     let worker = this.workers.get(child);
     if (!worker || worker.workerEpoch !== workerEpoch) {
-      worker = { workerEpoch, open: new Set(), held: [] };
+      worker = { workerEpoch, open: new Set(), held: [], sequence: 0 };
       this.workers.set(child, worker);
     }
     return worker;
@@ -39,6 +39,8 @@ export class TurnEndNotes {
     note?: QuietUpdate,
   ): QuietUpdate[] {
     const worker = this.worker(child, workerEpoch);
+    if (Number.isSafeInteger(event.sequence))
+      worker.sequence = Math.max(worker.sequence, event.sequence!);
     if (event.kind === "conversation_tool_start") {
       worker.held = [];
       if (event.data?.name === "notify_parent") worker.open.add(String(event.data.toolCallId));
@@ -69,6 +71,10 @@ export class TurnEndNotes {
   private release(worker: Worker, due: (held: Held) => boolean): QuietUpdate[] {
     const released = worker.held.filter(due);
     worker.held = worker.held.filter((held) => !due(held));
-    return released.map((held) => ({ ...held.update, wake_parent: true }));
+    return released.map((held) => ({
+      ...held.update,
+      wake_parent: true,
+      through_sequence: Math.max(held.update.through_sequence ?? 0, worker.sequence),
+    }));
   }
 }

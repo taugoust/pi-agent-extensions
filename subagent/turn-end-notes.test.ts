@@ -162,15 +162,17 @@ test(title, async () => {
       assistant: { stopReason: "stop", content: [{ type: "text", text: "Done." }] },
     });
     await manager.observe(group, child);
-    // The turn end also publishes the worker's completion. Both go out in one wake.
+    // The turn end also publishes the worker's completion. It carries the report text.
     manager.notifyTerminal(group, child);
     await pause(60);
     assert.equal(coordinator.wakes.length, 1, "the turn-end report did not wake the coordinator");
     assert.equal(coordinator.wakes[0].options.triggerTurn, true);
     const updates = coordinator.wakes[0].message.details.updates;
-    assert.ok(updates.some((u: any) => u.message === "fast-3 15/15 PASS"));
-    assert.ok(updates.some((u: any) => u.kind === "subagent" && u.completion === true));
-    assert.ok(updates.every((u: any) => u.message !== "fast-1 started"));
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].kind, "subagent");
+    assert.equal(updates[0].completion, true);
+    assert.ok(updates[0].message.includes("fast-3 15/15 PASS"));
+    assert.ok(!updates[0].message.includes("fast-1 started"));
 
     // Later polls never wake the coordinator again for the same report.
     await coordinator.handleWake(coordinator.wakes[0]);

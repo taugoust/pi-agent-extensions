@@ -5035,8 +5035,18 @@ export class TuiNativeManager {
             Date.now(),
             turnEndNote,
           );
-          if (g.background || g.guidanceYielded)
-            for (const report of reports) this.notify?.(report);
+          if (g.background || g.guidanceYielded) {
+            // Child-wide wake coalescing keeps one item. Carry the turn-end text in its
+            // completion instead of letting that completion replace the report.
+            if (
+              reports.length &&
+              this.finishedRun(c) &&
+              !activeGoal(c) &&
+              !c.spec.verification?.length
+            )
+              this.notifyTerminal(g, c, reports);
+            else for (const report of reports) this.notify?.(report);
+          }
           // Completion is emitted from the current terminal snapshot below,
           // not historical settled events (which may precede a newer human turn).
           c.notifiedSequence = Math.max(c.notifiedSequence, event.sequence);
@@ -6875,7 +6885,7 @@ export class TuiNativeManager {
       // The retained failure remains visible through status and output.
     }
   }
-  private notifyTerminal(g: Group, c: Child): void {
+  private notifyTerminal(g: Group, c: Child, reports: QuietUpdate[] = []): void {
     if (
       !publicationStep(this.publication(c), {
         type: "eligible",
@@ -6924,6 +6934,9 @@ export class TuiNativeManager {
     if (preparation.effect !== "notify") return;
     let accepted = false;
     let error = "Parent did not accept the notification";
+    const summary = [...reports.map((report) => report.message), noticeSummary(c)]
+      .filter(Boolean)
+      .join("\n\n");
     try {
       accepted =
         this.notify?.({
@@ -6933,10 +6946,11 @@ export class TuiNativeManager {
           child_id: c.childId,
           displayName: this.canonicalTitle(c),
           state: notificationState,
-          ...(noticeSummary(c) ? { message: noticeSummary(c) } : {}),
+          ...(summary ? { message: summary } : {}),
           completion: true,
           ...(this.reapsAfterExit(g, c) ? { auto_reap: true } : {}),
           through_sequence: Math.max(
+            ...reports.map((report) => report.through_sequence ?? 0),
             c.cancelledRunSequence ?? 0,
             Number(c.report?.match(/report-(\d+)-[a-f0-9]{16}\.json$/)?.[1]) || 0,
             c.runSequence ?? 0,
