@@ -271,6 +271,7 @@ runtimeSources=(
   background-job
   questionnaire
   idle-context-warning
+  reload-on-deploy
 )
 for dir in "${runtimeSources[@]}"; do
   cp -R "$srcRoot/$dir" "$workdir/tui-runtime/"

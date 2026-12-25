@@ -1,6 +1,15 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import assert from "node:assert/strict";
-import { writeFile, readFile, appendFile, lstat, readlink, rm, mkdir } from "node:fs/promises";
+import {
+  writeFile,
+  readFile,
+  readdir,
+  appendFile,
+  lstat,
+  readlink,
+  rm,
+  mkdir,
+} from "node:fs/promises";
 import { appendFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import type { ReloadRequest, ReloadEvent } from "./tui-root-reload.ts";
@@ -978,6 +987,103 @@ export default function rootTest(pi: ExtensionAPI) {
     const record = (await ownedWorktrees()).find((row) => row.path === retained.path);
     assert.ok(record?.reap?.phase === "cleaned");
     return { retainedDirectCleanup: true, managerReloaded: true, mergedBranchDeleted: true };
+  });
+  const lastReady = (sessionFile: string) => {
+    const state = new TuiWorkerStore(dirname(sessionFile)).readState();
+    const ready = state.events.filter((event) => event.kind === "ready").at(-1);
+    return { pid: (ready?.data as any)?.pid, sequence: state.sequence, phase: state.phase };
+  };
+  const deployLeaf = async () => {
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      const workers = join(process.env.PI_TUI_WORKER_STATE_ROOT!, "workers");
+      for (const directory of await readdir(workers).catch(() => [])) {
+        let store: TuiWorkerStore, manifest: TuiWorkerManifest;
+        try {
+          store = new TuiWorkerStore(join(workers, directory));
+          manifest = store.readManifest();
+        } catch {
+          continue;
+        }
+        if (manifest.assignedGoal) continue;
+        const session = await readFile(manifest.sessionFile, "utf8").catch(() => "");
+        if (!session.includes("DEPLOY_RELOAD_LEAF_FIXTURE")) continue;
+        if (store.readState().phase === "running") return manifest;
+      }
+      assert.ok(Date.now() < deadline, "The deploy fixture worker did not start its turn");
+      await sleep(100);
+    }
+  };
+  const deployedBundleLoads = async () =>
+    (await readFile(`${output}.deployed-bundle`, "utf8").catch(() => ""))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+  register("tui-root-deploy-start", async (ctx) => {
+    const created = await goalCall(ctx, {
+      scope: "saved",
+      action: "create",
+      objective: "DEPLOY_RELOAD_GOAL_FIXTURE",
+      steps: [{ text: "Finish the worker across a deploy", status: "pending" }],
+    });
+    const started = await goalCall(ctx, {
+      scope: "saved",
+      action: "start",
+      goal_id: created.goal.id,
+    });
+    const group = await execute(ctx, { operation: "status", job_id: started.goal.child.jobId });
+    const coordinator = manifestFor(group.details.group);
+    const leaf = await deployLeaf();
+    await goalState(ctx, created.goal.id, (goal) => goal.status === "active" && !!goal.waiting);
+    await ctx.waitForIdle();
+    const saved = {
+      id: created.goal.id,
+      child: started.goal.child,
+      coordinator: { sessionFile: coordinator.sessionFile, ...lastReady(coordinator.sessionFile) },
+      leaf: { sessionFile: leaf.sessionFile, ...lastReady(leaf.sessionFile) },
+    };
+    assert.equal(saved.leaf.phase, "running");
+    await writeFile(`${output}.deploy`, JSON.stringify(saved));
+    return { started: true };
+  });
+  register("tui-root-deploy-check", async (ctx) => {
+    const saved = JSON.parse(await readFile(`${output}.deploy`, "utf8"));
+    const deadline = Date.now() + 120_000;
+    let goal: any;
+    for (;;) {
+      goal = (await goalCall(ctx, { scope: "saved", action: "status", goal_id: saved.id })).goal;
+      if (goal.status === "complete") break;
+      assert.ok(
+        Date.now() < deadline,
+        `Deploy fixture Goal did not finish ${JSON.stringify(goal)}`,
+      );
+      await sleep(250);
+    }
+    assert.deepEqual(goal.child, saved.child, "The deploy restarted the Goal coordinator");
+    const loads = async (sessionFile: string, pid: number) => {
+      const manifest = join(dirname(sessionFile), "manifest.json");
+      const end = Date.now() + 60_000;
+      for (;;) {
+        const load = (await deployedBundleLoads()).find((entry) => entry.manifest === manifest);
+        if (load) return load.pid === pid && lastReady(sessionFile).pid === pid;
+        assert.ok(Date.now() < end, "A worker did not load the deployed bundle");
+        await sleep(250);
+      }
+    };
+    const coordinatorReloaded = await loads(saved.coordinator.sessionFile, saved.coordinator.pid);
+    const leafState = new TuiWorkerStore(dirname(saved.leaf.sessionFile)).readState();
+    assert.ok(
+      leafState.events.some(
+        (event) => event.kind === "settled" && event.sequence > saved.leaf.sequence,
+      ),
+      "The deploy fixture worker did not finish its turn",
+    );
+    // The worker reloads at its first idle point after its turn.
+    const workerReloaded = await loads(saved.leaf.sessionFile, saved.leaf.pid);
+    const final = await wait(ctx, saved.child.jobId);
+    assert.equal(final.children[0].status, "completed");
+    await execute(ctx, { operation: "reap", job_id: saved.child.jobId });
+    return { coordinatorReloaded, workerReloaded, goalCompleted: true };
   });
   register("tui-root-verification", async (ctx) => {
     const permission = (globalThis as any).__PAE_PERMISSION_GATE_OPERATOR_V1__;

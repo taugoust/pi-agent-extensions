@@ -123,7 +123,7 @@ test("a change that is undone before it settles is not reported", () => {
   assert.equal(detector.observe("old"), false);
 });
 
-test("workers show the restart notice while normal Pi reloads after a deploy", async () => {
+test("workers reload after a deploy like normal Pi", async () => {
   const previousWorker = process.env.PI_SUBAGENT_ID;
   const previousSetInterval = globalThis.setInterval;
   const previousClearInterval = globalThis.clearInterval;
@@ -158,11 +158,8 @@ test("workers show the restart notice while normal Pi reloads after a deploy", a
     };
     await sessionStart?.({}, ctx);
     poll?.();
-    assert.equal(reloadRequest, worker ? 0 : 1);
-    assert.equal(
-      notices.some((message) => message.includes("Restart this session")),
-      worker,
-    );
+    assert.equal(reloadRequest, 1);
+    assert.equal(notices.length, 0);
   };
 
   try {

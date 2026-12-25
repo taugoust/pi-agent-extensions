@@ -3,7 +3,9 @@
  *
  * Reloads Pi once it is idle after a deploy changes the Nix-managed config
  * and extensions in its agent directory, so running sessions pick up the new
- * code without a manual /reload.
+ * code without a manual /reload. Subagent and Goal workers reload the same way
+ * between turns. They launch with the agent directory's worker extension path,
+ * so the reload loads the deployed bundle.
  *
  * A supervised Pi runs from a private copy of the agent directory made at
  * startup, so reloading would load the old files again. There the extension
@@ -37,8 +39,6 @@ export default function reloadOnDeploy(pi: ExtensionAPI) {
   const ready = (current: ExtensionContext) => current.isIdle() && !current.hasPendingMessages();
 
   const supervised = supervisedSource();
-  const worker = Boolean(process.env.PI_SUBAGENT_ID?.trim());
-  const restartRequired = Boolean(supervised || worker);
   const watchedDir = supervised ?? agentDir();
   let restartNoticeShown = false;
 
@@ -46,7 +46,7 @@ export default function reloadOnDeploy(pi: ExtensionAPI) {
     if (!ctx || !detector || requested) return;
     try {
       if (!detector.observe(readConfigFingerprint(watchedDir))) return;
-      if (restartRequired) {
+      if (supervised) {
         if (!restartNoticeShown && ctx.hasUI) {
           ctx.ui.notify("A deploy changed Pi's config. Restart this session to use it.", "info");
         }

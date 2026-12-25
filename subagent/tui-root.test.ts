@@ -2,7 +2,19 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat } from "node:fs/promises";
+import {
+  cp,
+  mkdtemp,
+  mkdir,
+  writeFile,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  symlink,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +28,7 @@ const launcher = process.env.PI_TUI_ROOT_LAUNCHER;
 const mode = process.env.PI_TUI_ROOT_MODE ?? "none";
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+const runtime = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 
 test(
   "actual root subagent tool: guarded/native launch, crash hydration, group control, explicit " +
@@ -38,14 +51,25 @@ test(
       join(config, "defaults", "workflows.json"),
       JSON.stringify({ goals: { taskData: join(root, "taskwarrior") } }),
     );
+    // Lay the extensions out like a Nix install. Pi loads them through stable links into the
+    // current bundle and only the store link changes the deploy fingerprint.
+    const current = join(root, "current"),
+      generation = join(config, "deploy-generation");
+    await symlink(runtime, current);
+    await symlink(await realpath(launcher!), generation);
+    await mkdir(join(config, "extensions", "subagent"), { recursive: true });
+    await symlink(
+      join(current, "subagent", "tui-worker-extension.ts"),
+      join(config, "extensions", "subagent", "tui-worker-extension.ts"),
+    );
     const extensions = [
-      fileURLToPath(new URL("../background-job/index.ts", import.meta.url)),
-      fileURLToPath(new URL("../questionnaire/index.ts", import.meta.url)),
-      fileURLToPath(new URL("./tui-worker-test-provider.ts", import.meta.url)),
-      fileURLToPath(new URL("./tui-root-test-extension.ts", import.meta.url)),
+      join(current, "background-job", "index.ts"),
+      join(current, "questionnaire", "index.ts"),
+      join(current, "reload-on-deploy", "index.ts"),
+      join(current, "subagent", "tui-worker-test-provider.ts"),
+      join(current, "subagent", "tui-root-test-extension.ts"),
     ];
-    if (mode === "guard-only")
-      extensions.unshift(fileURLToPath(new URL("../permission-gate/index.ts", import.meta.url)));
+    if (mode === "guard-only") extensions.unshift(join(current, "permission-gate", "index.ts"));
     await writeFile(
       join(config, "settings.json"),
       JSON.stringify({
@@ -172,6 +196,54 @@ test(
         isReady: (value) => value !== undefined,
         capturePane: capture,
       });
+    const workerEvents = async (sessionFile: string) =>
+      JSON.parse(await readFile(join(sessionFile, "..", "state.json"), "utf8")).events as any[];
+    // A deploy switches the bundle the stable links point at. Every Pi reloads once idle.
+    const deploy = async () => {
+      const saved = JSON.parse(await readFile(`${result}.deploy`, "utf8"));
+      const rootEpoch = await readFile(`${result}.epoch`, "utf8");
+      const bundle = join(root, "bundle-b");
+      await cp(runtime, bundle, { recursive: true, verbatimSymlinks: true });
+      // Only the deployed worker extension reports that it was loaded.
+      await writeFile(
+        join(bundle, "subagent", "tui-worker-extension.ts"),
+        `${await readFile(join(bundle, "subagent", "tui-worker-extension.ts"), "utf8")}\n` +
+          `import { appendFileSync as deployedBundleMarker } from "node:fs";\n` +
+          `deployedBundleMarker(process.env.PI_TUI_ROOT_RESULT + ".deployed-bundle", ` +
+          `JSON.stringify({ pid: process.pid, manifest: process.env.PI_TUI_WORKER_MANIFEST, ` +
+          `url: import.meta.url }) + "\\n");\n`,
+      );
+      for (const [link, target] of [
+        [current, bundle],
+        [generation, await realpath(process.execPath)],
+      ]) {
+        await symlink(target, `${link}.next`);
+        await rename(`${link}.next`, link);
+      }
+      await waitForRootPaneCondition({
+        description: "deploy reload of the idle coordinator and root",
+        timeoutMs: 90_000,
+        readProgress,
+        readPaneStatus,
+        readValue: async () => ({
+          coordinator: (await workerEvents(saved.coordinator.sessionFile)).some(
+            (event) => event.kind === "ready" && event.sequence > saved.coordinator.sequence,
+          ),
+          root: (await readFile(`${result}.epoch`, "utf8")) !== rootEpoch,
+        }),
+        isReady: (value) => value.coordinator && value.root,
+        capturePane: capture,
+      });
+      await waitForReady();
+      // The worker is still in its turn, so the deploy must not have reloaded it yet.
+      assert.ok(
+        !(await workerEvents(saved.leaf.sessionFile)).some(
+          (event) => event.kind === "ready" && event.sequence > saved.leaf.sequence,
+        ),
+        "deploy reloaded a busy worker",
+      );
+      await writeFile(`${result}.deploy-release`, "");
+    };
     try {
       parentPane = await tmux(
         "new-session",
@@ -191,6 +263,19 @@ test(
       for (const [key, value] of Object.entries(environment))
         await tmux("set-environment", "-g", key, value);
       await waitForReady();
+      await send("/tui-root-deploy-start");
+      const deployStart = await waitFile(result, 90_000);
+      assert.equal(deployStart.ok, true, JSON.stringify(deployStart));
+      await rm(result);
+      await deploy();
+      await send("/tui-root-deploy-check");
+      const deployCheck = await waitFile(result, 180_000);
+      assert.equal(deployCheck.ok, true, JSON.stringify(deployCheck));
+      assert.equal(deployCheck.result.coordinatorReloaded, true);
+      assert.equal(deployCheck.result.workerReloaded, true);
+      assert.equal(deployCheck.result.goalCompleted, true);
+      if (process.env.PI_TUI_DEPLOY_ONLY === "1") return;
+      await rm(result);
       await send("/tui-root-cancel-job-192");
       const cancelledWorkerJob = await waitFile(result, 90_000);
       assert.equal(cancelledWorkerJob.ok, true, JSON.stringify(cancelledWorkerJob));

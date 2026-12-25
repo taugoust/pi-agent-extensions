@@ -12,7 +12,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { access, readFile, readdir, realpath, writeFile, copyFile, chmod } from "node:fs/promises";
-import { constants } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
@@ -90,6 +90,17 @@ function workerStateEnvironment(): { remove: string[]; forward: Record<string, s
       PI_CODING_AGENT_DIR: getAgentDir(),
     },
   };
+}
+/**
+ * The worker extension to launch. A Nix install links it under the agent directory, and a
+ * deploy relinks that path to the new bundle. Pi resolves the path again on every reload, so a
+ * reloaded worker runs the deployed code. The bundle path this module runs from never changes.
+ */
+export function workerExtensionPath(agentDir = getAgentDir()): string {
+  const deployed = join(agentDir, "extensions", "subagent", "tui-worker-extension.ts");
+  return existsSync(deployed)
+    ? deployed
+    : fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url));
 }
 const WORKER_STATUS_TIMEOUT_MS = 10_000;
 const WORKER_CONTROL_TOOLS = ["notify_parent", "task_outcome", "request_guidance", "guidance"];
@@ -913,9 +924,7 @@ export class TuiWorkerTmux {
       }
       protocol.completed("sessionPrepared");
       const manifestPath = store.path("manifest.json");
-      const extension =
-        input.workerExtension ??
-        fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url));
+      const extension = input.workerExtension ?? workerExtensionPath();
       const piAuto = input.assignedGoal?.backend === "pi-auto";
       let launchCwd = cwd;
       let piAutoWorker: string | undefined;

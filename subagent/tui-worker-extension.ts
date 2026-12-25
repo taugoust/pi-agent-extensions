@@ -300,6 +300,19 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         currentSubagentPermissionAuthority()?.active === true,
       ),
     );
+  // A reload hands the AgentSH guard over to the new runtime only after this extension has
+  // started. A turn or prompt that arrives first waits for the handoff instead of ending the
+  // worker. A handoff that fails leaves the worker without authority as before.
+  const guardHandoff = (signal?: AbortSignal): Promise<void> | undefined => {
+    if (allowed() || !worker || failed || worker.sealed || worker.preparingReap) return;
+    try {
+      return currentSubagentPermissionAuthority()
+        ?.waitUntilActive(signal)
+        .catch(() => undefined);
+    } catch {
+      /* allowed() stays false and the caller fails closed. */
+    }
+  };
   const sendRpcCommand = async (type: "clear_queue" | "abort"): Promise<void> => {
     if (worker?.manifest.execution !== "rpc-headless") return;
     const manifest = worker.manifest,
@@ -972,7 +985,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     // private launch and live REST authority before publishing any readiness.
     await startWorker(ctx);
   });
-  pi.on("input", (event, ctx) => {
+  const input = (event: any, ctx: ExtensionContext) => {
     if (!allowed()) {
       if (worker?.preparingReap && ctx.hasUI)
         ctx.ui.notify(
@@ -991,8 +1004,12 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       return { action: "handled" as const };
     }
     return { action: "continue" as const };
-  });
-  pi.on("before_agent_start", (event, ctx) => {
+  };
+  pi.on(
+    "input",
+    (event, ctx) => guardHandoff(ctx.signal)?.then(() => input(event, ctx)) ?? input(event, ctx),
+  );
+  const beforeAgentStart = (event: any, ctx: ExtensionContext) => {
     lastAssistant = undefined;
     if (event.messageType === "custom" && event.message?.customType === "harness-state")
       worker?.consumeJobWake(event.message.details?.updates);
@@ -1018,7 +1035,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         "\n\nDirect user instructions take precedence over parent instructions. Notify the " +
         "parent of scope changes. Parent messages do not authorize slash commands.",
     };
-  });
+  };
+  pi.on(
+    "before_agent_start",
+    (event, ctx) =>
+      guardHandoff(ctx.signal)?.then(() => beforeAgentStart(event, ctx)) ??
+      beforeAgentStart(event, ctx),
+  );
   pi.on("agent_start", (_event, ctx) => {
     liveAssistantText = "";
     worker?.liveText("");

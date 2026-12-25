@@ -15,7 +15,7 @@ import {
   realpath,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import {
@@ -24,6 +24,7 @@ import {
   processIdentity,
   processIsAlive,
   launchGateShell,
+  workerExtensionPath,
 } from "./tui-worker-tmux.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
@@ -2372,4 +2373,18 @@ test("pane inspection never retries an ownership mismatch", async () => {
   const pid = paneReplies([`nonce|${PANE_GROUP}|0|4343\n`, full]);
   await assert.rejects(pid.inspect());
   assert.equal(pid.reads(), 1);
+});
+
+test("workers launch with the installed agent directory's worker extension", async () => {
+  const agentDir = await mkdtemp(join(tmpdir(), "worker-extension-"));
+  try {
+    const bundled = fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url));
+    assert.equal(workerExtensionPath(agentDir), bundled);
+    const deployed = join(agentDir, "extensions", "subagent", "tui-worker-extension.ts");
+    await mkdir(dirname(deployed), { recursive: true });
+    await symlink(bundled, deployed);
+    assert.equal(workerExtensionPath(agentDir), deployed);
+  } finally {
+    await rm(agentDir, { recursive: true, force: true });
+  }
 });

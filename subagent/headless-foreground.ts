@@ -66,7 +66,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve, relative, sep, isAbsolute } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { TUI_WORKER_CANCEL_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import {
@@ -97,6 +96,7 @@ import {
   tuiWorkerLaunchContract,
   prepareReapBudget,
   verificationBudget,
+  workerExtensionPath,
   TuiWorkerTmux,
 } from "./tui-worker-tmux.ts";
 import { deliverMode, type ModeDelivery, type ModeTarget } from "./operator-mode.ts";
@@ -544,7 +544,6 @@ export class HeadlessForegroundManager {
     return result.decision;
   }
 
-  private readonly extension = fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url));
   private disposition: () => Disposition;
   private ready: () => boolean;
   private groupLimit: number;
@@ -1010,7 +1009,14 @@ export class HeadlessForegroundManager {
       const controlSocket = store.path("control.sock");
       const manifestPath = store.path("manifest.json");
       const capability = child.operatorCapability;
-      const args = ["--mode", "rpc", "--session", sessionFile, "--extension", this.extension];
+      const args = [
+        "--mode",
+        "rpc",
+        "--session",
+        sessionFile,
+        "--extension",
+        workerExtensionPath(),
+      ];
       const roleModel = this.resolveRoleModel(child.spec.model);
       if (roleModel) args.push("--model", roleModel);
       const promptPath = store.path("system-prompt.txt");
