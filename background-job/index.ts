@@ -1,4 +1,5 @@
 import { setStatusIfChanged } from "../shared/status-line.ts";
+import { DeadlineError, withDeadline } from "../shared/deadline.ts";
 import { deliverJobStall } from "./progress-notification.ts";
 import { createHash } from "node:crypto";
 import {
@@ -1725,6 +1726,73 @@ export default function backgroundJob(pi: ExtensionAPI) {
       validateJobParams(params);
       const releaseOperation = reapReservation.enter();
       try {
+        if (params.action === "cancel") {
+          const id = requireJobId(params);
+          let requested = false;
+          let stopped: JobRecord | undefined;
+          try {
+            return await withDeadline(
+              async (deadline) => {
+                try {
+                  const service = await manager();
+                  const internal = (rawParams as any)[INTERNAL_JOB_CALL];
+                  const owner = sessionId(ctx);
+                  assertOwned(await service.get(id), owner, internal?.childId);
+                  // Expiry during lookup must not authorize a later cancellation.
+                  if (deadline.aborted) throw deadline.reason;
+                  requested = true;
+                  const record = await service.cancel(id);
+                  reapedJobNames.set(
+                    id,
+                    record.metadata.name
+                      ? preview(record.metadata.name, 80)
+                      : preview(record.metadata.command, 80),
+                  );
+                  if (record.result) stopped = record;
+                  // A late result belongs to the normal completion delivery path.
+                  if (!deadline.aborted) {
+                    if (record.result) await service.store.markNotified(id);
+                    if (["completed", "failed", "cancelled", "lost"].includes(record.status)) {
+                      quietState.consume(ctx, "job", id);
+                      quietState.consume(ctx, "notification", `${id}:stall`);
+                    }
+                  }
+                  await updateStatus(ctx);
+                  return toolResult(recordText(record), {
+                    action: params.action,
+                    ...publicDetails(record),
+                  });
+                } finally {
+                  // Keep reap excluded until the stop actually settles, even after expiry.
+                  releaseOperation();
+                }
+              },
+              30_000,
+              { what: "Background job cancellation" },
+            );
+          } catch (error) {
+            if (!(error instanceof DeadlineError)) throw error;
+            if (stopped)
+              return toolResult(recordText(stopped), {
+                action: params.action,
+                ...publicDetails(stopped),
+                timed_out: true,
+              });
+            return toolResult(
+              requested
+                ? "Cancel requested. Stop confirmation is still pending. " +
+                    "The final state will arrive through the normal completion notice."
+                : "Cancellation could not be requested before the deadline. Retry cancel.",
+              {
+                action: params.action,
+                job_id: id,
+                cancel_requested: requested,
+                timed_out: true,
+              },
+              !requested,
+            );
+          }
+        }
         const mode = executionMode(startup);
         if (mode === "unavailable" && params.action === "start") {
           throw new Error(
@@ -2045,23 +2113,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
             }
             break;
           }
-          case "cancel": {
-            const id = requireJobId(params);
-            owned(await service.get(id));
-            const record = await service.cancel(id);
-            reapedJobNames.set(
-              id,
-              record.metadata.name
-                ? preview(record.metadata.name, 80)
-                : preview(record.metadata.command, 80),
-            );
-            if (record.result) await service.store.markNotified(id);
-            response = toolResult(recordText(record), {
-              action: params.action,
-              ...publicDetails(record),
-            });
-            break;
-          }
         }
         if (response?.details && params.action !== "yield") {
           const detail = response.details as any;
@@ -2095,7 +2146,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
           isError: true,
         };
       } finally {
-        releaseOperation();
+        if (params.action !== "cancel") releaseOperation();
       }
     },
     renderCall(args, theme, context) {
