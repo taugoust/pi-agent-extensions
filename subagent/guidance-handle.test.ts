@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -68,8 +68,8 @@ function harness(sessionId: string) {
     pi,
     ctx,
     tools,
-    async event(name: string) {
-      for (const handler of handlers.get(name) ?? []) await handler({}, ctx);
+    async event(name: string, event: Record<string, unknown> = {}) {
+      for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
     },
   };
 }
@@ -126,8 +126,67 @@ async function setup(t: any) {
     params: any,
     signal?: AbortSignal,
   ) => h.tools.get(name).execute("tool-call", params, signal, undefined, h.ctx);
-  return { owner, worker, notices, execute };
+  return { owner, worker, notices, execute, root };
 }
+
+test("pending guidance survives parent reload and abandoned reload expires", async (t) => {
+  const { owner, worker, notices, execute, root } = await setup(t);
+  const waiting = execute(worker, "request_guidance", { prompt: "Which helper?" });
+  // Observe rejection immediately so the unfixed shutdown is a test failure, not unhandled.
+  const outcome = waiting.then(
+    (answer: any) => ({ answer }),
+    (error: unknown) => ({ error }),
+  );
+  const record = await notices.next();
+  const handle = guidanceHandle(record);
+  await owner.event("session_shutdown", { reason: "reload" });
+
+  const replacement = harness("owner");
+  // A fresh module models a replacement extension bundle, not just another install closure.
+  const reloadHooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (
+        specifier === "./guidance.ts" &&
+        context.parentURL?.endsWith("guidance-extension.ts?reload-regression")
+      )
+        return next("./guidance.ts?reload-regression", context);
+      return next(specifier, context);
+    },
+  });
+  t.after(() => reloadHooks.deregister());
+  const reloaded = await import("./guidance-extension.ts?reload-regression");
+  const notifications = reloaded.installGuidance(replacement.pi, root, (_ctx: any, next: any) => {
+    notices.put(next);
+  });
+  t.after(() => replacement.event("session_shutdown", { reason: "quit" }));
+  await replacement.event("session_start", { reason: "reload" });
+  const listed = JSON.parse(
+    (await execute(replacement, "guidance", { operation: "list" })).content[0].text,
+  );
+  assert.equal(listed.records[0].status, "pending");
+  assert.equal(listed.records[0].handle, handle);
+  assert.equal(guidanceHandle(notifications.pending(replacement.ctx)![0]), handle);
+  await execute(replacement, "guidance", {
+    operation: "reply",
+    handle,
+    replyId: "after-reload",
+    guidance: "Use the existing parser.",
+  });
+  const result = await outcome;
+  assert.ok("answer" in result);
+  assert.equal(result.answer.content[0].text, "Use the existing parser.");
+
+  const abandoned = execute(worker, "request_guidance", { prompt: "One more helper?" });
+  const rejected = assert.rejects(abandoned);
+  await notices.next();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await replacement.event("session_shutdown", { reason: "reload" });
+  const journal = join(root, (await readdir(root))[0], "guidance.json");
+  assert.equal(JSON.parse(await readFile(journal, "utf8")).records.at(-1).status, "pending");
+  t.mock.timers.runAll();
+  await rejected;
+  assert.equal(JSON.parse(await readFile(journal, "utf8")).records.at(-1).status, "unavailable");
+});
 
 test(
   "coordinators reply by opaque handle; " +
