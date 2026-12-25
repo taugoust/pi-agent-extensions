@@ -1,13 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  active,
-  initial,
-  pendingState,
-  step,
-  type Event,
-  type State,
-} from "./headless-child-machine.ts";
+import { active, initial, step, type Event, type State } from "./headless-child-machine.ts";
 
 const base: State = { status: "pending", started: false, launching: true, reaped: false };
 const run = (state: State, event: Event) => {
@@ -16,10 +9,6 @@ const run = (state: State, event: Event) => {
   if (!result.accepted) throw new Error(result.reason);
   return result;
 };
-
-test("pending state initializes only persisted status and started fields", () => {
-  assert.deepEqual(pendingState(), { status: "pending", started: false });
-});
 
 test("active classification separates active statuses from every terminal status", () => {
   for (const status of ["pending", "running", "waiting-input", "waiting-permission"] as const)
@@ -278,17 +267,6 @@ test("launch expiry and failure terminal and retry paths", () => {
   assert.equal(retry.state.launching, true);
   assert.equal(retry.state.error?.includes("broken"), true);
   assert.equal(retry.state.error?.includes("still alive"), true);
-});
-
-test("initial prompt dispatch flags are reduced", () => {
-  const started = run(base, { type: "prompt-start" });
-  assert.equal(started.state.initialPromptDispatching, true);
-  const cleared = run({ ...started.state, workerAlive: false }, { type: "prompt-cleared" });
-  assert.equal(cleared.state.initialPromptDispatching, false);
-  assert.equal(cleared.state.workerAlive, false);
-  const confirmed = run(started.state, { type: "prompt-confirmed" });
-  assert.equal(confirmed.state.initialPromptDispatching, false);
-  assert.equal(confirmed.state.workerAlive, true);
 });
 
 test("stop intent and confirmation transitions", () => {

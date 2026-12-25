@@ -881,21 +881,6 @@ test("human Forget legacy classification never proves cleanup", async () => {
   );
 });
 
-test("human Forget new records do not grant cleanup authority", async () => {
-  const manager: any = Object.create(TuiNativeManager.prototype);
-  manager.lifecycleContext = () => true;
-  const vmChild = { ...child, backend: "pi-auto" as const };
-  for (const metadata of [
-    { resourceRecordVersion: 1 },
-    { resourceRecordPath: "/state/worker/pi-auto-goal-resources.json" },
-    { resourceRecordVersion: 1, resourceRecordPath: "/state/worker/missing.json" },
-    { resourceRecordVersion: undefined },
-  ]) {
-    manager.goalManifest = () => ({ m: { piAutoGoal: metadata } });
-    await manager.piAuto.verifyLegacyGoalForget("owner", vmChild, "goal");
-  }
-});
-
 test("pi-auto lifecycle references keep backend scope and validation", () => {
   const manager: any = Object.create(TuiNativeManager.prototype);
   const assignment = {

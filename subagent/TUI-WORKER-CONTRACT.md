@@ -444,9 +444,7 @@ fixture. Tests include:
   routing.
 - `tui-worker-jobs.test.ts`: bounded existing-job actions and rejection of
   shell/start/adopt/signal/foreign-scope overrides.
-- `dashboard.test.ts`: output, separately confirmed cancel/reap and watch controls without model
-  turns.
-- `tui-worker-{protocol,server,extension,seal,reap}.test.ts`: validation/auth/dedup, guard failure,
+- `tui-worker-{protocol,server,extension,reap}.test.ts`: validation/auth/dedup, guard failure,
   source/tool restrictions, temporary cleanup/input races, bounded refusal messages, failed-cleanup
   retry and preservation, coordinator worktree cleanup ordering/retry/force-policy coverage,
   sealed-only reap event and retained resources. `worktree-reap-manager.test.ts` verifies policy

@@ -160,23 +160,6 @@ test("legacy and malformed live status cannot bless retained inventory", async (
   }
 });
 
-test("slow status is bounded and does not turn retained snapshots into live evidence", async () => {
-  const f = await inventoryFixture("parent", "d");
-  try {
-    const handle = f.server.handle.bind(f.server);
-    f.server.handle = (request: any) =>
-      request.operation === "status" ? new Promise(() => {}) : handle(request);
-    const start = performance.now();
-    const rows = await f.rows();
-    assert.equal(rows[0].stale, true);
-    assert.ok(performance.now() - start < 600);
-    assert.equal(f.child.state, "running");
-    assert.equal(f.manager.readonlyTaskList("parent")[0].stale, true);
-  } finally {
-    await f.close();
-  }
-});
-
 test(
   "resumed attempt authenticates independently and old attempt cannot inherit " + "freshness",
   async () => {

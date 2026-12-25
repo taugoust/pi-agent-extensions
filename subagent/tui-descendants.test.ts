@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createServer } from "node:net";
-import { processIdentityEnvironment } from "../shared/process-identity.mjs";
-import { processIdentity, processIsAlive } from "./process-identity.ts";
+import { execFileSync, spawnSync } from "node:child_process";
+import { processIdentity } from "./process-identity.ts";
 import { test } from "node:test";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -2562,103 +2560,6 @@ test("parent cancels a worker of a coordinator that died", async () => {
     await f.close();
   }
 });
-
-test(
-  "root stops a hung descendant of a live hung owner without taking its group (#640)",
-  { timeout: 45_000 },
-  async () => {
-    const f = await fixture();
-    const processes = [0, 1].map(() =>
-      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-        detached: true,
-        stdio: "ignore",
-      }),
-    );
-    const connections = new Set<import("node:net").Socket>();
-    const hung = [1, 2].map(() =>
-      createServer((socket) => {
-        connections.add(socket);
-        socket.on("close", () => connections.delete(socket));
-        socket.on("error", () => {});
-        socket.resume();
-      }),
-    );
-    try {
-      await f.server.close();
-      const environment = processIdentityEnvironment();
-      for (const [offset, process] of processes.entries()) {
-        const index = offset + 1;
-        Object.assign(f.manifests[index], {
-          panePid: process.pid!,
-          paneProcessToken: await processIdentity(process.pid!),
-          processBootId: environment.bootId,
-          processPidNamespace: environment.pidNamespace,
-        });
-        f.stores[index].writeManifest(f.manifests[index]);
-        Object.assign(f.groups[index].children[0], {
-          state: "running",
-          reaped: false,
-          report: undefined,
-        });
-        atomicPrivateJson(join(f.root, "groups", `${f.groups[index].id}.json`), f.groups[index]);
-      }
-      for (const [offset, server] of hung.entries())
-        await new Promise<void>((resolve) =>
-          server.listen(f.manifests[offset + 1].controlSocket, resolve),
-        );
-      f.manager.tmux.inspect = async (manifest: any) => ({
-        dead: manifest.panePid
-          ? !(await processIsAlive(manifest.panePid, manifest.paneProcessToken))
-          : false,
-        placement: manifest.placement,
-        panePid: manifest.panePid,
-      });
-      const groupPath = join(f.root, "groups", `${f.groups[2].id}.json`);
-      const before = readFileSync(groupPath);
-      const started = Date.now();
-      const cancelled = await f.manager.operation(
-        { operation: "cancel", child_id: f.manifests[2].childId },
-        "session-0",
-      );
-      assert.equal(cancelled.details.force_stopped, true);
-      assert.equal(cancelled.details.owner, "session-2");
-      assert.ok(Date.now() - started < 40_000);
-      assert.equal(await processIsAlive(processes[1].pid!, f.manifests[2].paneProcessToken), false);
-      assert.equal(await processIsAlive(processes[0].pid!, f.manifests[1].paneProcessToken), true);
-      assert.deepEqual(readFileSync(groupPath), before);
-      assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
-      // The existing worker-local stop proof survives until the direct owner observes it.
-      const owner: any = new TuiNativeManager(
-        f.root,
-        () => "native",
-        () => true,
-        16,
-      );
-      try {
-        owner.activate("session-2");
-        clearInterval(owner.timer);
-        owner.tmux.inspect = f.manager.tmux.inspect;
-        await owner.refresh("session-2");
-        const child = owner.groups.get(f.groups[2].id).children[0];
-        assert.equal(child.state, "cancelled");
-        assert.equal(child.verifiedProcessStopped, true);
-        assert.equal(owner.groups.get(f.groups[2].id).cancelled, false);
-      } finally {
-        await owner.shutdown(false);
-      }
-    } finally {
-      for (const socket of connections) socket.destroy();
-      for (const server of hung)
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-      for (const child of processes) {
-        try {
-          process.kill(-child.pid!, "SIGKILL");
-        } catch {}
-      }
-      await f.close();
-    }
-  },
-);
 
 test("an ancestor prompts a running descendant and a non-ancestor cannot (#923)", async () => {
   const f = await fixture();

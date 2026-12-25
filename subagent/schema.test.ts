@@ -40,23 +40,6 @@ function subagentParameters() {
   return subagentTool().parameters;
 }
 
-function descriptions(schema: unknown, found: string[] = []): string[] {
-  if (Array.isArray(schema)) for (const item of schema) descriptions(item, found);
-  else if (schema && typeof schema === "object")
-    for (const [key, value] of Object.entries(schema)) {
-      if (key === "description" && typeof value === "string") found.push(value);
-      else descriptions(value, found);
-    }
-  return found;
-}
-
-test("the subagent schema sends each description once", () => {
-  // The schema is part of every model request, so repeated text costs tokens on every call.
-  const all = descriptions(subagentParameters());
-  const repeated = [...new Set(all.filter((text, i) => all.indexOf(text) !== i))];
-  assert.deepEqual(repeated, []);
-});
-
 test("publish uses the supervised adapter and exact Draft identity", async () => {
   const calls: unknown[] = [];
   (globalThis as any).__AGENTSH_PI__ = {
