@@ -1477,7 +1477,8 @@ test("headless reap RPC budget includes configured verification and job cleanup"
       await manager.sealAndReap(group, child, manifest);
     });
     const expectedBudget = 90_000;
-    assert.deepEqual(delays, [expectedBudget]);
+    // Capability inspection and cleanup use the same configured RPC budget.
+    assert.deepEqual(new Set(delays), new Set([expectedBudget]));
     assert.equal(cleanupFinished, true);
     assert.equal(verificationStarts, manifest.verification.length);
     assert.equal(child.reaped, true);

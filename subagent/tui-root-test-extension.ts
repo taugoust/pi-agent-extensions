@@ -1859,15 +1859,26 @@ export default function rootTest(pi: ExtensionAPI) {
             !snapshot.active &&
             typeof snapshot.lastReport === "string" &&
             snapshot.lastReport !== successorReport
-          )
-            return;
+          ) {
+            const page = await service.execute({
+              sessionId: service.sessionId,
+              epoch: service.epoch,
+              operation: "list",
+            });
+            if (
+              page.tasks?.some(
+                (task: any) =>
+                  task.childId === successorManifest.childId && task.status === "completed",
+              )
+            )
+              return;
+          }
           await sleep(100);
         }
       },
       60_000,
       { what: "The queued headless follow-up" },
     );
-    await wait(ctx, queuedFollowUp.details.job_id);
     await execute(ctx, { operation: "reap", job_id: headlessAttempt3.details.job_id });
     process.env.PI_TUI_TEST_HEADLESS_START_DELAY_MS = "2000";
     const startupStop = tool.execute(

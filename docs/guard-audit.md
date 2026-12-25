@@ -537,7 +537,7 @@ Without it one Pi session reads, steers or stops another session's worker, job o
 | `subagent/tui-native.ts:8648`                       | Session source belongs to another Pi session                           |
 | `subagent/tui-native.ts:8719`                       | Conversation belongs to another Pi session                             |
 | `subagent/tui-native.ts:9352`                       | Subagent inventory session changed                                     |
-| `subagent/tui-native.ts:9977`                       | Subagent belongs to a different Pi session                             |
+| `subagent/tui-native.ts:9981`                       | Subagent belongs to a different Pi session                             |
 | `subagent/tui-worker-client.ts:38`                  | Cleanup request ID belongs to another operation                        |
 | `subagent/tui-worker-tmux.ts:1186`                  | Refusing foreign group window                                          |
 | `subagent/worker-interactions-machine.ts:60`        | Interaction belongs to a different worker attempt                      |
@@ -574,9 +574,9 @@ Without it the same task runs in two worker processes at once, both editing the 
 | `subagent/native-task-machine.ts:96`       | Previous child process is still alive. Resume refused            |
 | `subagent/native-task-machine.ts:117`      | Native task child stop cannot be verified                        |
 | `subagent/tui-native.ts:5179`              | throw new Error(this.successorRefusal(owner, c));                |
-| `subagent/tui-native.ts:10719`             | Launch effect is undecided. Resume is refused                    |
-| `subagent/tui-native.ts:10726`             | Prior worker endpoint is still live. New attempt refused         |
-| `subagent/tui-native.ts:10735`             | Prior worker process is still live. New attempt refused          |
+| `subagent/tui-native.ts:10723`             | Launch effect is undecided. Resume is refused                    |
+| `subagent/tui-native.ts:10730`             | Prior worker endpoint is still live. New attempt refused         |
+| `subagent/tui-native.ts:10739`             | Prior worker process is still live. New attempt refused          |
 | `workflows/delegated-child-machine.ts:311` | existing-goal                                                    |
 | `workflows/delegated-goal-machine.ts:599`  | Child task ownership or attempt changed                          |
 
@@ -597,7 +597,7 @@ recorded for the wrong request.
 | `subagent/goal-parent-notification-machine.ts:401`     | stale-offer                                                 |
 | `subagent/guidance-machine.ts:95`                      | Conflicting or duplicate guidance answer                    |
 | `subagent/headless-foreground.ts:3714`                 | Headless cleanup receipt identity is invalid. Refusing reap |
-| `subagent/tui-native.ts:10795`                         | Worker cancellation or stop superseded resume compaction    |
+| `subagent/tui-native.ts:10799`                         | Worker cancellation or stop superseded resume compaction    |
 | `subagent/tui-worker-server.ts:2187`                   | Operator receipt was pruned. Refusing replay                |
 | `subagent/tui-worker-tmux.ts:2172`                     | Child job cleanup receipt identity mismatch. Refusing reap  |
 | `subagent/worker-turn-machine.ts:512`                  | Cleanup request generation is stale or out of order         |
@@ -616,10 +616,10 @@ Without it a prompt that was in flight when the user pressed Stop still starts a
 
 | Site                                              | Message                                                                  |
 | ------------------------------------------------- | ------------------------------------------------------------------------ |
-| `subagent/tui-native.ts:10660`                    | Worker cancellation or stop superseded the prompt                        |
-| `subagent/tui-native.ts:10768`                    | Worker cancellation or stop superseded the prompt                        |
-| `subagent/tui-native.ts:10812`                    | if (signal?.aborted \|\| this.cancellationSuperseded(c)) throw error;    |
-| `subagent/tui-native.ts:10837`                    | Worker cancellation or stop superseded the prompt                        |
+| `subagent/tui-native.ts:10664`                    | Worker cancellation or stop superseded the prompt                        |
+| `subagent/tui-native.ts:10772`                    | Worker cancellation or stop superseded the prompt                        |
+| `subagent/tui-native.ts:10816`                    | if (signal?.aborted \|\| this.cancellationSuperseded(c)) throw error;    |
+| `subagent/tui-native.ts:10841`                    | Worker cancellation or stop superseded the prompt                        |
 | `subagent/verification-projection-machine.ts:136` | Superseded observation                                                   |
 | `subagent/worker-interactions-machine.ts:126`     | Idle decision aborted                                                    |
 | `workflows/goal/lifecycle.ts:579`                 | Blocked stale /goal tool call after the goal stopped or was interrupted. |
@@ -718,7 +718,7 @@ this one, so the wrong process is signalled or the wrong record is updated.
 | `subagent/tui-native.ts:4434`          | Worker artifact identity mismatch                                           |
 | `subagent/tui-native.ts:4729`          | Reap tombstone identity mismatch                                            |
 | `subagent/tui-native.ts:4776`          | Worker status identity mismatch                                             |
-| `subagent/tui-native.ts:9735`          | Descendant target identity mismatch                                         |
+| `subagent/tui-native.ts:9739`          | Descendant target identity mismatch                                         |
 | `subagent/tui-root-reload.ts:78`       | throw new RootReloadError(reason, { phase, request, events, epoch }, pane); |
 | `subagent/tui-worker-client.ts:429`    | Mismatched worker response                                                  |
 | `subagent/tui-worker-tmux.ts:712`      | Worker pane nonce changed.                                                  |
@@ -1175,13 +1175,13 @@ it has one.
 | `subagent/tui-native.ts:8986`                   | A launch in flight commits or backs out before cleanup takes its inventory.                                                    | site comment |
 | `subagent/tui-native.ts:9241`                   | Missing/invalid legacy evidence remains fail-closed below.                                                                     | site comment |
 | `subagent/tui-native.ts:9565`                   | Preserve the reap failure. A slow or failed refresh must not hide it.                                                          | site comment |
-| `subagent/tui-native.ts:10203`                  | Fresh verification below fails closed without the current manifest.                                                            | site comment |
+| `subagent/tui-native.ts:10207`                  | Fresh verification below fails closed without the current manifest.                                                            | site comment |
 | `subagent/tui-root-diagnostics.ts:46`           | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
 | `subagent/tui-root-test-extension.ts:42`        | Test diagnostics must not affect worker lifecycle behavior.                                                                    | site comment |
 | `subagent/tui-root-test-extension.ts:208`       | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
 | `subagent/tui-root-test-extension.ts:585`       | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
 | `subagent/tui-root-test-extension.ts:1440`      | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-root-test-extension.ts:1778`      | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
+| `subagent/tui-root-test-extension.ts:1784`      | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
 | `subagent/tui-worker-client.ts:93`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
 | `subagent/tui-worker-client.ts:177`             | Retained status is a fallback for a gone socket. Without it the original socket error is thrown.                               | read by hand |
 | `subagent/tui-worker-extension.ts:163`          | Unreadable policy must never grant access or strand an unattended TUI.                                                         | site comment |
