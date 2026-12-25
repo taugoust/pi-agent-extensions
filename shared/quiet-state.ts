@@ -7,7 +7,7 @@ import {
 } from "./notification-limits.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
-import { admitHarnessWake } from "./idle-admission.js";
+import { admitHarnessWake, reportWakeAdmissionFailure } from "./idle-admission.js";
 import type { BrokerCandidate, Diagnostic } from "./quiet-state-policy-machine.js";
 import {
   step,
@@ -141,6 +141,8 @@ type Hub = {
   dispatching?: boolean;
   wakeAdmission?: AbortController;
   wakeItems?: Map<string, string>;
+  /** Cause and keys of the last reported admission failure, so a poll retry reports once. */
+  admissionFailure?: string;
   pending: Map<string, Item>;
   onDelivered?: Map<string, DeliveryCallback>;
   jobClaimSource?: JobClaimSource;
@@ -877,6 +879,24 @@ function revokeConsumedWake(hub: Hub): void {
   });
   if (decision.abortAdmission) hub.wakeAdmission?.abort();
 }
+/** A wake that throws in admission stays pending and is retried. Record it once per cause
+ * and tell the session's owner, so a blocked wake is never silent (#909). */
+function reportAdmissionFailure(hub: Hub, ctx: any, items: Item[], error: unknown): void {
+  const detail = error instanceof Error ? error.message : String(error);
+  const cause = `Wake admission failed. ${detail}`.slice(0, 500);
+  const keys = items.map((item) => item.key);
+  const identity = JSON.stringify([cause, keys]);
+  if (hub.admissionFailure === identity) return;
+  hub.admissionFailure = identity;
+  reportFailure(
+    hub,
+    cause,
+    keys,
+    true,
+    items.map((item) => item.data),
+  );
+  reportWakeAdmissionFailure(session(ctx), { cause, keys });
+}
 /** Ask the admission gate whether this batch may wake the model. */
 async function admitBatch(hub: Hub, items: Item[]): Promise<boolean> {
   if (
@@ -909,6 +929,7 @@ async function admitBatch(hub: Hub, items: Item[]): Promise<boolean> {
       decision,
     });
     if (admission.decision === "stale") return false;
+    hub.admissionFailure = undefined;
     if (admission.decision === "allow") return true;
     // Autonomous admission has no user Cancel action. Keep its pending revisions retryable.
     for (const item of admission.consumeItems ?? []) {
@@ -916,8 +937,9 @@ async function admitBatch(hub: Hub, items: Item[]): Promise<boolean> {
       transition(hub, { type: "admission-consume-written", item, success });
     }
     return false;
-  } catch {
+  } catch (error) {
     transition(hub, { type: "admission-failed" });
+    reportAdmissionFailure(hub, ctx, items, error);
     return false;
   } finally {
     if (hub.wakeAdmission === controller) {

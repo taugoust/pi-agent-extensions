@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-age
 import { getAgentDir, ProjectTrustStore, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { dirname, resolve } from "node:path";
 import { closeSync, constants, fstatSync, openSync, writeSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { installWorkerWorktreeContext } from "../shared/worker-worktree-context.ts";
 import {
   clearParentInterruptedTurn,
@@ -10,7 +10,7 @@ import {
   markParentInterruptedTurn,
   setWorkerTurnGeneration,
 } from "../shared/worker-interrupt-context.ts";
-import { admitHarnessWake } from "../shared/idle-admission.ts";
+import { admitHarnessWake, onWakeAdmissionFailure } from "../shared/idle-admission.ts";
 import { TUI_WORKER_MANIFEST_ENV, type TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
 import { reapOwnedWorktrees } from "../shared/worktree-reap.ts";
@@ -96,6 +96,34 @@ export function createGoalParentNotificationService(
   );
 }
 
+/** Tell the parent when a wake for this worker can't be admitted. Without this a background
+ * job completion that fails admission leaves the worker idle with nobody told (#909). */
+export function forwardWakeAdmissionFailures(
+  sessionId: string,
+  getWorker: () => TuiWorkerServer | undefined,
+  allowed: () => boolean,
+): () => void {
+  return onWakeAdmissionFailure(sessionId, (failure) => {
+    const worker = getWorker();
+    if (!worker || worker.sealed || !allowed()) return;
+    worker.notification(
+      {
+        message:
+          "A wake for this worker could not start a turn. It keeps retrying. " +
+          `Prompt the worker if it stays idle.\n${failure.cause}`,
+        requires_guidance: false,
+        wake_parent: true,
+      },
+      [
+        {
+          key: "wake-admission",
+          revision: createHash("sha256").update(JSON.stringify(failure)).digest("hex"),
+        },
+      ],
+    );
+  });
+}
+
 /** Explicit -e entry point, loaded inside the one interactive child Pi process. */
 /** A coordinator compacts once its context passes this many tokens. */
 const COORDINATOR_COMPACT_TOKENS = 150_000;
@@ -147,6 +175,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     clearInterruptContext = undefined;
   });
   let worker: TuiWorkerServer | undefined;
+  let disposeWakeFailure: (() => void) | undefined;
   let context: ExtensionContext | undefined;
   let failed = false;
   let nameStore: TaskNameStore | undefined;
@@ -819,6 +848,12 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         },
       });
       await worker.start();
+      disposeWakeFailure?.();
+      disposeWakeFailure = forwardWakeAdmissionFailures(
+        ctx.sessionManager.getSessionId(),
+        () => worker,
+        allowed,
+      );
       if (launchManifest?.assignedGoal) {
         const notifyParent = createGoalParentNotificationService(() => worker, allowed);
         (globalThis as any).__paeGoalParentNotifyV1 = notifyParent;
@@ -1457,6 +1492,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       delete (globalThis as any).__piIdleContextParentV1;
     parentIdleCapability = undefined;
     delete (globalThis as any).__paeGoalParentNotifyV1;
+    disposeWakeFailure?.();
+    disposeWakeFailure = undefined;
     await worker?.close();
     worker = undefined;
   });

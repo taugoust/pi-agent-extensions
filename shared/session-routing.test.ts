@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import {
+  currentOwnerRoutingProfile,
   writeInheritedSessionRoutingProfile,
   readSessionRoutingProfile,
   getSessionRoutingProfile,
@@ -466,4 +467,67 @@ test("parent descriptors reject cycles, owner substitution and unsafe revision o
   );
   assert.throws(() => readSessionRoutingProfile(a, "a"));
   assert.throws(() => readSessionRoutingProfile(a, "wrong"));
+});
+
+test("inherited owners follow a new parent revision but explicit changes block", (t) => {
+  const dir = fixture(t);
+  const supervised = join(dir, "supervised");
+  const names = [
+    "PI_SUPERVISED_SESSION_DIR",
+    "PI_SESSION_ROUTING_FILE",
+    "PI_SESSION_ROUTING_OWNER_SESSION",
+  ];
+  const saved = names.map((name) => process.env[name]);
+  for (const name of names) delete process.env[name];
+  t.after(() =>
+    names.forEach((name, i) => {
+      if (saved[i] === undefined) delete process.env[name];
+      else process.env[name] = saved[i];
+    }),
+  );
+  // The parent published revision 2 before supervision moved its descriptors.
+  const oldParent = routingProfilePath(join(dir, "old-agent"), "parent", {});
+  writeSessionRoutingProfile(oldParent, profile("parent", "claude-bridge", null, 2));
+  const parentEnv = {
+    PI_SESSION_ROUTING_FILE: oldParent,
+    PI_SESSION_ROUTING_OWNER_SESSION: "parent",
+  };
+  const childFile = routingProfilePath(supervised, "child", {});
+  writeInheritedSessionRoutingProfile(childFile, "child", parentEnv);
+  const child = context("child", "claude-bridge");
+  let cached: RoutingProfile | undefined;
+  t.after(
+    registerSessionRouting(child, {
+      file: childFile,
+      parent: { file: oldParent, owner: "parent" },
+      getProfile: () => currentOwnerRoutingProfile(child, childFile, cached),
+    }),
+  );
+  cached = readInheritedSessionRoutingProfile(child);
+  assert.equal(cached?.revision, 2);
+  // After the reload the parent publishes revision 3 under the supervised directory.
+  process.env.PI_SUPERVISED_SESSION_DIR = supervised;
+  writeSessionRoutingProfile(
+    routingProfilePath(join(dir, "new-agent"), "parent"),
+    profile("parent", "claude-bridge", null, 3),
+  );
+  const followed = getSessionRoutingProfile(child)!;
+  assert.equal(followed.ownerSessionId, "child");
+  assert.equal(followed.providerId, "claude-bridge");
+  assert.equal(followed.revision, 3);
+
+  // An owner's own explicit descriptor that changes underneath it still blocks requests.
+  const explicit = context("explicit", "claude-bridge");
+  const explicitFile = routingProfilePath(supervised, "explicit");
+  const published = profile("explicit", "claude-bridge", null, 0);
+  writeSessionRoutingProfile(explicitFile, published);
+  t.after(
+    registerSessionRouting(explicit, {
+      file: explicitFile,
+      getProfile: () => currentOwnerRoutingProfile(explicit, explicitFile, published),
+    }),
+  );
+  assert.deepEqual(getSessionRoutingProfile(explicit), published);
+  writeSessionRoutingProfile(explicitFile, profile("explicit", "openai-codex", "Work", 1));
+  assert.throws(() => getSessionRoutingProfile(explicit));
 });
