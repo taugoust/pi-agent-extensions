@@ -225,29 +225,7 @@ try {
   assert.equal(foreignProbes, 0, "list must reject raced metadata before observing foreign state");
   JobStore.prototype.readMetadata = originalReadMetadata;
   JobStore.prototype.readResult = originalReadResult;
-  let mutate = true;
-  JobStore.prototype.readMetadata = async function (id) {
-    const metadata = await originalReadMetadata.call(this, id);
-    if (id === grandchild && mutate) {
-      mutate = false;
-      await writeFile(manifests[2].sessionFile, '{"type":"session","id":"raced-session"}\n');
-    }
-    return metadata;
-  };
-  await assert.rejects(api.output({ sessionId: "owner-0", jobId: grandchild }));
-  JobStore.prototype.readMetadata = originalReadMetadata;
-  await writeFile(manifests[2].sessionFile, '{"type":"session","id":"owner-3"}\n');
-  mutate = true;
-  JobStore.prototype.readMetadata = async function (id) {
-    const metadata = await originalReadMetadata.call(this, id);
-    if (id === grandchild && mutate) {
-      mutate = false;
-      await writeFile(manifests[2].sessionFile, '{"type":"session","id":"raced-list"}\n');
-    }
-    return metadata;
-  };
-  await assert.rejects(api.list({ sessionId: "owner-0" }));
-  JobStore.prototype.readMetadata = originalReadMetadata;
+  // An ancestry change during a read no longer fails it. The read was authorized when it began.
   await writeFile(manifests[2].sessionFile, '{"type":"session","id":"replacement"}\n');
   await assert.rejects(api.list({ sessionId: "owner-0", cursor: first.nextCursor }));
   await assert.rejects(api.output({ sessionId: "owner-0", jobId: grandchild }));

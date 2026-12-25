@@ -1673,20 +1673,10 @@ export class BackgroundJobManager {
               continue;
             }
             const record = await this.get(id, false, (current) => {
-              if (
-                current.id !== id ||
-                !owned(current) ||
-                JSON.stringify(current) !== JSON.stringify(metadata)
-              )
-                throw new Error("Read-only job ownership changed before observation");
+              if (current.id !== id || !owned(current))
+                throw new Error("Read-only job belongs to another owner");
             });
-            const current = await this.store.readMetadata(id);
-            if (
-              owned(record.metadata) &&
-              owned(current) &&
-              JSON.stringify(current) === JSON.stringify(metadata) &&
-              JSON.stringify(record.metadata) === JSON.stringify(metadata)
-            ) {
+            if (owned(record.metadata)) {
               bytes += Buffer.byteLength(
                 JSON.stringify([record.result ?? null, record.stall ?? null]),
               );

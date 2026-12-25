@@ -1153,10 +1153,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
           Date.now() - listSnapshot.at < READONLY_LIST_REUSE_MS
             ? listSnapshot
             : undefined;
+        // A worker that starts or ends meanwhile changes the ancestry. The listing still holds
+        // only jobs these owners had, so it is answered as is.
         const all = reused ? reused.all : await service.listReadOnlyOwners(ancestry.owners);
         assertReadonlyOwner();
-        if (!reused && readAncestry().fingerprint !== ancestry.fingerprint)
-          throw new Error("Read-only job ancestry changed. Retry");
         const fingerprint = createHash("sha256")
           .update(ancestry.fingerprint)
           .update(
@@ -1247,26 +1247,12 @@ export default function backgroundJob(pi: ExtensionAPI) {
         if (metadata.id !== input.jobId || !ownsJob(ancestry.owners, metadata))
           throw new Error("Background job belongs to another owner");
         const authorize = (current: typeof metadata) => {
-          if (
-            current.id !== input.jobId ||
-            !ownsJob(ancestry.owners, current) ||
-            JSON.stringify(current) !== JSON.stringify(metadata)
-          )
-            throw new Error("Background job ownership changed before observation");
+          if (current.id !== input.jobId || !ownsJob(ancestry.owners, current))
+            throw new Error("Background job belongs to another owner");
         };
         const record = await service.get(input.jobId, false, authorize);
         const snapshot = await service.outputReadOnly(input.jobId, authorize);
         assertReadonlyOwner();
-        const currentAncestry = readAncestry();
-        privateDirectory(service.store.jobDir(input.jobId));
-        const currentMetadata = await service.store.readMetadata(input.jobId);
-        if (
-          currentAncestry.fingerprint !== ancestry.fingerprint ||
-          !ownsJob(currentAncestry.owners, currentMetadata) ||
-          JSON.stringify(currentMetadata) !== JSON.stringify(metadata) ||
-          JSON.stringify(record.metadata) !== JSON.stringify(metadata)
-        )
-          throw new Error("Background job ownership changed. Retry");
         let text = snapshot.text,
           truncated = snapshot.truncated;
         {
