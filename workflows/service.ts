@@ -183,15 +183,15 @@ const GOAL_LIMIT_FIELDS = [
 const SAVED_GOAL_PAGE_SIZE = 50;
 const MAX_REQUESTS = 2048;
 const WORKTREE_CACHE_MS = 5000;
-// Repository search and git get this budget. Reading Pi's own state comes first
-// and has only a generous safety deadline, so many retained subagents on a busy
-// host can no longer use up the discovery time.
-const WORKTREE_DISCOVERY_MS = 2000;
+// Background discovery keeps one pass alive across foreground refreshes, even
+// on a busy host. Pi's state is read first under its own safety deadline.
+const WORKTREE_DISCOVERY_MS = 120_000;
 const WORKTREE_STATE_READ_MS = 30_000;
 // Subagent ancestry reads every retained worker. Reuse it across the frequent
 // worktree refreshes; it only affects which goal a worktree is shown under.
 const ANCESTRY_CACHE_MS = 30_000;
-const WORKTREE_TIMEOUT_MESSAGE = "Still loading some worktrees. Showing what was found so far.";
+const WORKTREE_TIMEOUT_MESSAGE =
+  "Worktree discovery timed out. Showing the worktrees found so far.";
 const EXECUTION_UNAVAILABLE =
   "Dedicated goal execution is unavailable: " +
   "required child goal/progress tools or execution policy are not enabled. " +
@@ -742,7 +742,9 @@ export function createWorkflowService(
     const cwd = ctx.cwd;
     if (repositoryCache?.cwd === cwd && Date.now() - repositoryCache.at < 30_000)
       return repositoryCache.value;
-    const value = await withinDiscoveryBudget(signal, () => workspaceRepositories(pi, cwd, signal));
+    const value = await withinDiscoveryBudget(signal, () =>
+      workspaceRepositories(pi, cwd, signal, { timeoutMs: WORKTREE_DISCOVERY_MS }),
+    );
     current();
     if (cwd !== ctx.cwd) throw new Error("Workspace changed during repository discovery");
     repositoryCache = { cwd, at: Date.now(), value };
@@ -1001,7 +1003,12 @@ export function createWorkflowService(
       if (!valid()) return;
       const message = WORKTREE_TIMEOUT_MESSAGE;
       completionInventory = { records: completionInventory?.records ?? [], error: message };
-      worktreeCache = { at: Date.now(), rows: mergePartialRows(), error: message };
+      worktreeCache = {
+        ...worktreeCache,
+        at: Date.now(),
+        rows: mergePartialRows(),
+        error: message,
+      };
     };
     inventorySignal.addEventListener("abort", timedOut, { once: true });
     reading = (async () => {
@@ -1170,6 +1177,15 @@ export function createWorkflowService(
               setupError:
                 owned?.state === "failed" ? (owned.error ?? "Worker launch failed") : undefined,
             });
+            // Publish completed rows without ending the single-flight background pass.
+            if (valid() && !inventorySignal.aborted)
+              worktreeCache = {
+                at: Date.now(),
+                rows: mergePartialRows(),
+                error: null,
+                repositoryCount: repositoryPaths.size,
+                container: !active,
+              };
           }
         }
         current();
@@ -1265,8 +1281,8 @@ export function createWorkflowService(
       worktreeCompletionError,
       worktrees: worktreeCache?.rows ?? [],
       worktreeError: worktreeCache?.error ?? null,
-      // Cached inventories remain usable during silent background refreshes.
-      worktreeLoading: !worktreeCache,
+      // Keep cached rows usable while clients show background progress separately.
+      worktreeLoading: !worktreeCache || !!scheduled || !!reading,
       worktreeRepositoryCount: worktreeCache?.repositoryCount ?? 0,
       worktreeContainer: worktreeCache?.container ?? false,
       goal: goal
