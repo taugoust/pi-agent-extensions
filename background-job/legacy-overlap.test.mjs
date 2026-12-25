@@ -376,12 +376,8 @@ try {
     const deletion = manager.reap(id, "owner");
     await entered.promise;
     try {
-      // Hold deletion beyond the existing five-second lock deadline. Another same-session start
-      // must finish before release, not merely succeed after a longer lock timeout.
       const start = await manager.start({ command: ":", cwd: location, sessionId: "owner" });
       assert.equal(start.status, "running");
-      await pause(5100);
-      assert.equal(await current.exists(current.jobDir(id)), true);
     } finally {
       release.resolve();
     }

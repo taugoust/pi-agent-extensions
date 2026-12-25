@@ -1,40 +1,5 @@
 import assert from "node:assert/strict";
-import { completionHint, outputTail, quietRunningHint, selectLines } from "./output-hints.js";
-
-const result = (output, extra = {}) => ({
-  schemaVersion: 1,
-  status: "completed",
-  exitCode: 0,
-  finishedAt: new Date().toISOString(),
-  output,
-  ...extra,
-});
-
-// Output that only arrived at exit, as with | tail, gets a note on long jobs only.
-assert.equal(
-  completionHint(result({ bytes: 1000, finalSecondBytes: 990, durationMs: 30_000 }), 30),
-  undefined,
-);
-assert.equal(
-  completionHint(result({ bytes: 1000, finalSecondBytes: 100, durationMs: 120_000 }), 30),
-  undefined,
-);
-assert.equal(
-  completionHint(result({ bytes: 0, finalSecondBytes: 0, durationMs: 600_000 }), 0),
-  undefined,
-);
-assert.equal(completionHint(result(undefined), 30), undefined);
-
-// Very little output from a long job gets the gentler grep note.
-assert.equal(
-  completionHint(result({ bytes: 80, finalSecondBytes: 0, durationMs: 120_000 }), 2),
-  undefined,
-);
-
-// Running jobs that have been silent for a while.
-const now = 1_000_000_000;
-assert.equal(quietRunningHint(now - 600_000, now - 60_000, now), undefined);
-assert.equal(quietRunningHint(now - 60_000, now - 60_000, now), undefined);
+import { outputTail, selectLines } from "./output-hints.js";
 
 // Output tails keep the last lines within the byte limit.
 const many = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";

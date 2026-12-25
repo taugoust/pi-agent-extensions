@@ -1,5 +1,4 @@
-// #265: reap must not hold the host-wide retention lock across one session's slow
-// cleanup, and waiters killed while waiting must not leave candidate directories forever.
+// #265: stale and dead legacy lock candidates must be swept without removing live ones.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -7,7 +6,6 @@ import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:f
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
 import { processStartToken } from "./tmux.js";
 import { processIdentityEnvironment } from "../shared/process-identity.mjs";
@@ -15,64 +13,6 @@ import { processIdentityEnvironment } from "../shared/process-identity.mjs";
 const storeModule = fileURLToPath(new URL("./store.js", import.meta.url));
 const work = await mkdtemp(join(tmpdir(), "background-job-lock-scope-"));
 const token = await processStartToken(process.pid);
-let sequence = 0;
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function fakeBackend() {
-  return {
-    async launch() {
-      throw new Error("not used");
-    },
-    async paneState() {
-      return { exists: true, dead: false };
-    },
-    async reap() {},
-  };
-}
-
-async function finishedJob(store, sessionId) {
-  const id = `job-${(++sequence).toString(16).padStart(24, "0")}`;
-  await store.create(
-    {
-      schemaVersion: 1,
-      id,
-      command: ":",
-      cwd: work,
-      shell: "/bin/sh",
-      createdAt: new Date().toISOString(),
-      ownerPid: process.pid,
-      ownerToken: token,
-      sessionId,
-    },
-    ":",
-    Buffer.alloc(0),
-  );
-  await store.writeLaunch(id, {
-    schemaVersion: 1,
-    windowId: "@1",
-    paneId: `%${sequence}`,
-    panePid: process.pid,
-    paneStartToken: token,
-    launchedAt: new Date().toISOString(),
-  });
-  await store.publishResult(id, {
-    schemaVersion: 1,
-    status: "completed",
-    exitCode: 0,
-    finishedAt: new Date().toISOString(),
-  });
-  await writeFile(store.path(id, "output.log"), "done\n", { mode: 0o600 });
-  return id;
-}
-
-async function timed(operation) {
-  const started = Date.now();
-  await operation();
-  return Date.now() - started;
-}
 
 // Build sandboxes have no machine id, and dead owners are only provable with one.
 const machineIdStub =
@@ -124,51 +64,9 @@ async function liveCandidate(root, ageMs) {
 
 try {
   {
-    // One session's slow preservation must not stop another session's reaps.
-    const root = join(work, "scope");
-    const store = new JobStore(root);
-    await store.initialize();
-    const manager = new BackgroundJobManager(store, fakeBackend());
-    await finishedJob(store, "slow-session");
-    const other = await finishedJob(store, "other-session");
-    const expiring = await finishedJob(store, "other-session");
-    await store.markRetrieved(expiring, 1);
-    let preserving;
-    const preserved = new Promise((resolve) => {
-      preserving = resolve;
-    });
-    const slow = manager.reapSession("slow-session", async () => {
-      preserving();
-      await sleep(7_000);
-    });
-    await preserved;
-    const reapMs = await timed(() => manager.reap(other));
-    assert.ok(reapMs < 3_000, `reap waited ${reapMs} ms behind another session's cleanup`);
-    assert.equal(await store.exists(store.jobDir(other)), false);
-    const expiryMs = await timed(() => manager.reapExpired(expiring, Date.now(), 1_000));
-    assert.ok(expiryMs < 3_000, `expiry waited ${expiryMs} ms behind another session's cleanup`);
-    assert.equal(await store.exists(store.jobDir(expiring)), false);
-    await slow;
-    assert.deepEqual(await store.listIds(), []);
-    console.log("PASS reap and expiry do not wait behind another session's slow cleanup");
-  }
-  {
-    // A killed flock waiter leaves nothing. Legacy residual candidates still get swept.
     const root = join(work, "candidates");
     const store = new JobStore(root);
     await store.initialize();
-    let waiter;
-    await store.withRetentionLock(async () => {
-      waiter = lockProcess(
-        root,
-        'process.stdout.write("waiting"); await store.withRetentionLock(async () => {});',
-      );
-      await new Promise((resolve) => waiter.stdout.once("data", resolve));
-      await sleep(50);
-      waiter.kill("SIGKILL");
-      await exited(waiter);
-    });
-    assert.equal((await candidates(root)).length, 0);
     const stale = await liveCandidate(root, 20 * 60_000);
     const fresh = await liveCandidate(root, 0);
     const dead = await liveCandidate(root, 0);

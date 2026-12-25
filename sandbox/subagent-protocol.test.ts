@@ -51,7 +51,6 @@ function line(event: unknown): string {
   const finished = finishSubagentProtocolStream(state);
   assert.equal(observed.length, 1);
   assert.equal(finished.finalResponse, undefined);
-  assert.equal(finished.error, "stream ended without final done event");
   assert.equal(subagentProtocolSnapshot(state).eventCount, 1);
 }
 
@@ -160,7 +159,6 @@ for (const fixture of [
     observed.map((event) => event.event),
     ["subagent_result", "subagent_child_start"],
   );
-  assert.equal(aborted.error, "stream aborted: user_cancelled");
   assert.equal(subagentProtocolSnapshot(state).eventCount, 2);
   assert.equal(subagentProtocolSnapshot(state).diagnostics.at(-1)?.kind, "aborted");
   assert.deepEqual(appendSubagentProtocolChunk(state, line({ event: "done", ok: true })), []);

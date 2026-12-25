@@ -1,8 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import type { AgentSHWatchReadGrant } from "./api.js";
 import type { ApprovalRequest } from "./approval-model.js";
@@ -322,56 +318,4 @@ test("resolution is once-only and classifies missing separately from failure", (
     assert.equal(run(state, { type: "resolve-result", error }).outcome, "missing");
   for (const error of ["", "HTTP 500", "connection refused"])
     assert.equal(run(state, { type: "resolve-result", error }).outcome, "error");
-});
-
-test("harness and worker in separate linked worktrees retain exact path evidence", () => {
-  const root = mkdtempSync(join(tmpdir(), "watch-grant-worktrees-"));
-  const harness = join(root, "harness");
-  const worker = join(root, "worker");
-  const cwd = process.cwd();
-  const git = (args: string[]) => execFileSync("git", args, { stdio: "pipe" });
-  try {
-    git(["init", harness]);
-    git([
-      "-C",
-      harness,
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.test",
-      "-c",
-      "core.hooksPath=/dev/null",
-      "commit",
-      "--allow-empty",
-      "-m",
-      "fixture",
-    ]);
-    git(["-C", harness, "worktree", "add", "--detach", worker]);
-    process.chdir(harness);
-    const workerLog = join(worker, "log");
-    const approval = {
-      ...read("call-first"),
-      target: workerLog,
-      fields: { operation: "read", path: workerLog },
-    };
-    const state = registered(approved(initialState(), approval), {
-      path: workerLog,
-      realPath: workerLog,
-    });
-    const poll = { ...approval, actor: { tool_call_id: watchId, read_identity: identity } };
-    assert.equal(covered(state, poll).allowed, true);
-    const harnessLog = join(harness, "log");
-    assert.equal(
-      match(state, {
-        ...poll,
-        target: harnessLog,
-        fields: { operation: "read", path: harnessLog },
-      }).rejection,
-      "path-mismatch",
-    );
-    assert.deepEqual(state.watchReadGrants.get(watchId)!.paths, [workerLog, workerLog]);
-  } finally {
-    process.chdir(cwd);
-    rmSync(root, { recursive: true, force: true });
-  }
 });

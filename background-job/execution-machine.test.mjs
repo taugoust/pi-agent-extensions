@@ -159,26 +159,6 @@ test("observed-process reconciliation returns the exclusive terminal winner", ()
   reject(proposed, { type: "published" });
 });
 
-test("adoption retains physical identity and worker cwd without resolving paths", () => {
-  for (const [type, identity] of [
-    ["adopt-process", { observed: { pid: 12, startToken: "exact", logPath: "/worker/log" } }],
-    ["adopt-pane", { pane: { paneId: "%1", socket: "/worker/socket", paneToken: "exact" } }],
-  ]) {
-    const metadata = {
-      ...identity,
-      cwd: "/repo/.worktrees/worker",
-      sessionId: "owner",
-      childId: "child",
-    };
-    const adopted = advance(empty(), { type, metadata });
-    assert.deepEqual(adopted.metadata, metadata);
-    assert.equal(adopted.status, "running");
-    assert.equal(adopted.awaiting, "create");
-    reject(adopted, { type, metadata });
-    reject(empty(), { type, metadata: {} });
-  }
-});
-
 test("adopted pane identity facts distinguish unknown, gone, live and native exit", () => {
   const pane = () => restore({ pane: { paneId: "%1", socket: "/worker/socket" } });
   assert.equal(

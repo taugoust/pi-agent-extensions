@@ -1690,7 +1690,7 @@ workspace and review state are bound to one target.
   extension is the sole registration and consumes the sandbox's AgentSH backend when active.
 - **Status bar**: hidden while inactive; `agentsh start…`, `agentsh …`, `agentsh ✓`,
   `agentsh net ✓`, `agentsh net ?`, `agentsh ? N`, or `agentsh ✗`
-- **Mock helper/check**: `sandbox/mock-supervisor.mjs` and `sandbox/mock-supervisor-check.mjs`
+- **Mock helper**: `sandbox/mock-supervisor.mjs`
 - **Security model**: in real AgentSH REST mode, AgentSH owns session state, approvals, and tool
   side effects over a local Unix socket. Commands use the supervisor exec path; file tools are
   workspace-confined and policy checked. The only outside-workspace read exception is an exact,
@@ -2006,12 +2006,6 @@ AGENTSH_SESSION_SUPERVISOR=unix:///path/to/sessions/<id>/supervisor.sock \
   pi --no-extensions -e ./sandbox/index.ts -e ./subagent/index.ts
 ```
 
-**Mock-driven protocol check**:
-
-```sh
-nix shell nixpkgs#nodejs --command node sandbox/mock-supervisor-check.mjs
-```
-
 **Current real REST limitations**:
 
 - `subagent` requires `AGENTSH_SUBAGENT_COMMAND` runtime configuration and streams over REST NDJSON
@@ -2183,8 +2177,7 @@ pi
 │   └── index.ts
 ├── sandbox/            # AgentSH supervisor client and approval UI
 │   ├── index.ts
-│   ├── mock-supervisor.mjs
-│   └── mock-supervisor-check.mjs
+│   └── mock-supervisor.mjs
 ├── subagent/           # Dynamic same-session child Pi processes
 │   └── index.ts
 ├── subagent-finalizer/ # Finish subagents before context compaction

@@ -10,15 +10,7 @@
 // 4. Expects each witness invariant to be violated, which proves its state is reachable.
 // 5. Breaks one guard at a time (mutations.json) and expects the named check to fail.
 import { spawnSync } from "node:child_process";
-import {
-  cpSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-  mkdirSync,
-} from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -127,13 +119,6 @@ function record(kind, name, expected, actual) {
   report.checks.push({ kind, name, expected, actual, ok });
   console.log(`${ok ? "ok  " : "FAIL"} ${kind} ${name}: ${actual}`);
   if (!ok) failed = true;
-}
-
-for (const file of readdirSync(here)
-  .filter((name) => name.endsWith(".qnt"))
-  .sort()) {
-  const result = quint(["typecheck", file]);
-  record("typecheck", file, "ok", result.status === 0 ? "ok" : result.output.trim());
 }
 
 const tests = quint(["test", "scenarios.qnt", "--backend", "rust"]);

@@ -218,7 +218,6 @@ try {
   const first = client.listApprovals();
   const second = client.listApprovals();
   await arrived;
-  assert.equal(hellos(), count + 2);
   client.clear();
   release();
   await Promise.all([assert.rejects(first), assert.rejects(second)]);

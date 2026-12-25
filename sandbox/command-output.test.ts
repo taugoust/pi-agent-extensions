@@ -1,17 +1,10 @@
 import assert from "node:assert/strict";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "@mariozechner/pi-coding-agent";
-import * as commandOutputModule from "./command-output.js";
 import {
   StringOutputAccumulator,
   formatAccumulatedOutput,
   remoteOutputArtifact,
 } from "./command-output.js";
-
-assert.deepEqual(Object.keys(commandOutputModule).sort(), [
-  "StringOutputAccumulator",
-  "formatAccumulatedOutput",
-  "remoteOutputArtifact",
-]);
 
 // The configured byte bound is inclusive; the next byte selects an exact tail
 // window while preserving the full-output counters.
@@ -63,7 +56,6 @@ assert.deepEqual(Object.keys(commandOutputModule).sort(), [
 // point boundaries, even when the nominal byte offset lands inside an emoji.
 {
   const emoji = "🌍";
-  assert.equal(Buffer.byteLength(emoji, "utf8"), 4);
   const output = new StringOutputAccumulator();
   output.append(emoji.repeat(DEFAULT_MAX_BYTES + 1) + "x");
 

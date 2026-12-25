@@ -1,9 +1,0 @@
-[
-  [true, "cancelled", false, "paused", true],
-  [false, "cancelled", false, "paused", true],
-  [true, "cancelled", false, "paused", false],
-  [true, "cancelled", false, "paused", false],
-  [true, "cancelled", true, "paused", false],
-  [true, "cancelled", true, "paused", false],
-  [true, "cancelled", true, "paused", false]
-]
