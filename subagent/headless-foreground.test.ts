@@ -2899,7 +2899,7 @@ test("headless nonwaiting prompt reports acceptance instead of a missing result"
   }
 });
 
-test("concurrent resumes hold the task lock until the admitted resume settles", async () => {
+test("a concurrent resume waits until the admitted resume settles", async () => {
   const root = await mkdtemp(join(tmpdir(), "headless-resume-lock-"));
   const owner = identity.ownerSessionId;
   const manager: any = new HeadlessForegroundManager(
@@ -2947,11 +2947,14 @@ test("concurrent resumes hold the task lock until the admitted resume settles", 
   try {
     const first = request();
     await runtimeEntered;
-    await assert.rejects(request());
+    // The second resume waits its turn instead of being refused.
+    const second = request();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(runtimeCalls, 1, "the second resume must not run next to the first");
     release();
     await assert.rejects(first);
-    await assert.rejects(request());
-    assert.equal(runtimeCalls, 2, "the refused duplicate must not inspect runtime state");
+    await assert.rejects(second);
+    assert.equal(runtimeCalls, 2, "the second resume runs only after the first settled");
   } finally {
     release();
     await manager.shutdown(false);

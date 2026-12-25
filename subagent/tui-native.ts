@@ -379,6 +379,8 @@ const BOUNDED_REFRESH_MS = 10_000;
 // A worker's status reads the whole job store. 1 s was too short while the worker or the host
 // was busy, so observation kept reporting a live worker as unavailable.
 const OBSERVATION_TIMEOUT_MS = 5_000;
+/** How long an operation waits for a reap or cancel of the same workers to finish first. */
+const RESUME_JOIN_MS = 60_000;
 /** How long reap and cancel wait for every descendant worker to be observed. */
 const DESCENDANT_OBSERVE_MS = 60_000;
 /** Reads answer from the last known state. They wait this long for a fresh view (#896). */
@@ -980,6 +982,8 @@ export class TuiNativeManager {
     return (this.piAutoBackend ??= new PiAutoGoalBackend(this));
   }
   goalStopTimeoutMs = GOAL_STOP_TIMEOUT_MS;
+  /** How long an operation waits for a reap or cancel of the same workers to finish first. */
+  reapJoinMs = RESUME_JOIN_MS;
   /** How long a new attempt waits for an automatic reap of the attempt it replaces. */
   successorReapWaitMs = OBSERVATION_TIMEOUT_MS;
   private groups = new Map<string, Group>();
@@ -988,6 +992,8 @@ export class TuiNativeManager {
   private reapingChildren = new Set<string>();
   /** Settles when the automatic reap reserved in reapingChildren ends. */
   private childReaps = new Map<string, Promise<void>>();
+  /** Group reaps in flight, so a second reap of the group joins the first. */
+  private groupReaps = new Map<string, Promise<void>>();
   private observationEpochs = new Map<string, number>();
   /** Decides which quiet worker notes were turn-end reports. */
   private turnEndNotes = new TurnEndNotes();
@@ -8115,8 +8121,10 @@ export class TuiNativeManager {
   }
   private cancelGroup(g: Group, onlyChild?: Child): Promise<number> {
     const targets = onlyChild ? [onlyChild] : g.children;
-    if (targets.some((child) => this.reapingChildren.has(child.childId)))
-      return Promise.reject(new Error("Worker cleanup is already in progress"));
+    // An automatic reap stops these workers anyway. Cancel joins it. A cancel during a group reap
+    // still goes ahead, because it interrupts verification the reap may be waiting for.
+    if (targets.some((c) => this.childReaps.has(c.childId)))
+      return this.afterReaps(g, targets, "The cancel", false).then(() => 0);
     // A second cancel of the same workers joins the one in flight. Cancel is idempotent.
     const running = targets.map((child) => this.cancellingChildren.get(child.childId));
     if (running.every((flight) => flight !== undefined && flight === running[0]))
@@ -9367,7 +9375,43 @@ export class TuiNativeManager {
     if (result.decision !== "forceReapAllowed")
       throw new Error("Force reap requires every target worker to be stopped first");
   }
-  private async reapGroup(
+  /** A second reap of the same group joins the one in flight. */
+  private reapGroup(g: Group, owner: string, descendants: Group[], params: any): Promise<void> {
+    const running = this.groupReaps.get(g.id);
+    if (running) return running;
+    const flight = this.afterReaps(g, g.children, "Starting the reap")
+      .then(() => this.reapGroupOnce(g, owner, descendants, params))
+      .finally(() => {
+        if (this.groupReaps.get(g.id) === flight) this.groupReaps.delete(g.id);
+      });
+    this.groupReaps.set(g.id, flight);
+    return flight;
+  }
+  /** Waits, up to a deadline, for reaps of this group or its workers that are in flight. */
+  private async afterReaps(g: Group, targets: Child[], what: string, group = true) {
+    const flights = [
+      group ? this.groupReaps.get(g.id) : undefined,
+      ...targets.map((target) => this.childReaps.get(target.childId)),
+    ].filter((flight): flight is Promise<void> => flight !== undefined);
+    if (!flights.length) return;
+    await withDeadline(Promise.allSettled(flights), this.reapJoinMs, {
+      what: `${what} behind the reap of ${g.id}`,
+      action: "The reap goes on in the background. Check the group with subagent operation=status.",
+    });
+  }
+  /** Waits, up to a deadline, for cancels of these workers that are in flight. */
+  private async afterCancels(targets: Child[], what: string): Promise<void> {
+    const flights = targets
+      .map((target) => this.cancellingChildren.get(target.childId))
+      .filter((flight): flight is Promise<number> => flight !== undefined);
+    if (!flights.length) return;
+    await withDeadline(Promise.allSettled(flights), this.reapJoinMs, {
+      what: `${what} behind a cancel`,
+      action:
+        "The cancel goes on in the background. Check the worker with subagent operation=status.",
+    });
+  }
+  private async reapGroupOnce(
     g: Group,
     owner: string,
     descendants: Group[],
@@ -10042,24 +10086,23 @@ export class TuiNativeManager {
       !child || ["promote", "reap"].includes(op) || (op === "cancel" && !params.child_id)
         ? g.children
         : [child];
-    if (
-      !lifecycleControlStep(
-        {
-          groupReaping: g.reaping,
-          childReaping: controlTargets.some((target) => this.reapingChildren.has(target.childId)),
-        },
-        { type: "operation", operation: op },
-      ).accepted
-    )
+    // An operation on workers that are being reaped or cancelled waits its turn. A reap joins
+    // the one in flight.
+    if (!["status", "output", "result", "cancel", "reap"].includes(op)) {
+      await this.afterReaps(g, controlTargets, `The ${op}`);
+      await this.afterCancels(controlTargets, `The ${op}`);
+    }
+    const stopped = (targets: Child[]) => targets.find((t) => this.observationSuperseded(g, t));
+    const stoppedTarget =
+      op === "promote"
+        ? stopped(g.children)
+        : child && ["verify", "idle_decision"].includes(op)
+          ? stopped([child])
+          : undefined;
+    if (stoppedTarget)
       throw new Error(
-        op === "reap"
-          ? "Group reap is already in progress"
-          : "Worker control is unavailable while group reap is in progress",
+        `Worker ${stoppedTarget.childId} was cancelled or stopped. Nothing was sent.`,
       );
-    if (op === "promote" && g.children.some((target) => this.observationSuperseded(g, target)))
-      throw new Error("Worker cancellation or stop is already in progress");
-    if (child && ["verify", "idle_decision"].includes(op) && this.observationSuperseded(g, child))
-      throw new Error("Worker cancellation or stop is already in progress");
     if (op === "verify") {
       const targets = child
         ? [child]
@@ -10296,12 +10339,9 @@ export class TuiNativeManager {
         },
       );
     }
-    if (child && ["prompt", "resume"].includes(op) && this.cancellationSuperseded(child))
-      throw new Error("Worker cancellation or stop is already in progress");
     if (op === "amend_acceptance") {
       const target = child;
-      if (!target || target.childId !== params.child_id || (target.attempt ?? 1) !== params.attempt)
-        throw new Error("Acceptance amendment target is stale");
+      if (!target) throw new Error("Acceptance amendment needs a worker");
       if (target.spec.assignedGoal)
         throw new Error("Managed Goal acceptance cannot be amended independently");
       const currentAcceptance = validateAcceptance(target.spec.acceptance);

@@ -2132,11 +2132,8 @@ export function createWorkflowService(
         "Saved-Goal controls require a new user instruction, " + "not automatic continuation",
       );
     }
-    // Pause and clear always apply (#896). The registry serializes them with other work.
-    const stops = params.action === "pause" || params.action === "clear";
-    if (!stops && (operation || toolMutation || startingReady || externalBusy())) {
-      throw new Error("Finish pending workflow/permission operations before saved-Goal mutations");
-    }
+    // Controls never refuse because other work runs (#896). The registry lane serializes them,
+    // and request IDs plus the launch admission stop a duplicate start.
     const create = params.action === "create";
     let entry = create ? undefined : findDelegatedEntry(params.goal_id);
     if (!create && !entry) throw new Error("Saved Goal not found in this owner session");
@@ -2199,7 +2196,7 @@ export function createWorkflowService(
         }
       },
     };
-    // A stop that runs next to another operation leaves that operation's fence in place.
+    // A control that runs next to another operation leaves that operation's fence in place.
     toolMutation ??= fence;
     try {
       current();

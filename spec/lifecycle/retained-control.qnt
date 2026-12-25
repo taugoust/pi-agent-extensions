@@ -5,9 +5,6 @@ module retainedControl {
     lastMove: str,
     groupReaping: bool,
     reapingChild: int,
-    controlChild: int,
-    controlOperation: str,
-    controlAccepted: bool,
     attempt: int,
     waiting: bool,
     runSequence: int,
@@ -74,9 +71,6 @@ module retainedControl {
     lastMove: "init",
     groupReaping: false,
     reapingChild: 0,
-    controlChild: 0,
-    controlOperation: "status",
-    controlAccepted: false,
     attempt: 2,
     waiting: true,
     runSequence: 4,
@@ -154,19 +148,6 @@ module retainedControl {
     canBeginGroupReap(s),
     s' = s.with("groupReaping", true).with("lastMove", "beginGroupReap"),
   }
-  pure def canReapControl(x: State, child: int, operation: str): bool =
-    Set("status", "output", "result").contains(operation) or
-    (x.reapingChild != child and
-      (not(x.groupReaping) or operation == "cancel"))
-
-  action reapControl(child: int, operation: str): bool = all {
-    s' = s
-      .with("controlChild", child)
-      .with("controlOperation", operation)
-      .with("controlAccepted", canReapControl(s, child, operation))
-      .with("lastMove", "reapControl"),
-  }
-
   action setCurrentRoot = all {
     s' = s
       .with("currentRootChild", s.requestedRootChild)

@@ -146,6 +146,9 @@ import {
 } from "./headless-control-machine.ts";
 import { validateSubagentName, canonicalSubagentName } from "./tui-names.ts";
 import type { QuietUpdate } from "../shared/quiet-state.ts";
+import { waitUntil, withDeadline } from "../shared/deadline.ts";
+/** How long a control waits for a launch, reap or resume of the same worker to finish. */
+const HEADLESS_JOIN_MS = 60_000;
 
 const exec = promisify(execFile);
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -3330,6 +3333,17 @@ export class HeadlessForegroundManager {
       truncated: page.truncated,
     };
   }
+  /** Waits until a foreground worker's initial prompt is confirmed, up to a deadline. */
+  private untilStarted(child: Child): Promise<void> {
+    return waitUntil(
+      () => child.started === true && child.initialPromptDispatching !== true,
+      HEADLESS_JOIN_MS,
+      {
+        what: `Starting foreground worker ${child.childId}`,
+        action: "Its initial prompt is not confirmed. Check it with subagent operation=status.",
+      },
+    );
+  }
   execute(request: ForegroundTaskRequest): Promise<ForegroundTaskResponse> {
     const flight = this.executeImpl(request);
     this.concurrencyTransition({ type: "execution-started", handle: flight });
@@ -3392,11 +3406,8 @@ export class HeadlessForegroundManager {
             "Foreground worker belongs to the previous parent owner. " +
               "Stop/reap it before resuming under this process",
           );
-        if (promptDecision.decision === "worker-starting")
-          throw new Error(
-            "Foreground worker is still starting. " +
-              "User input is not accepted until the initial prompt is confirmed",
-          );
+        // Input waits for the initial prompt to be confirmed instead of failing (#919).
+        if (promptDecision.decision === "worker-starting") await this.untilStarted(child);
         this.bumpGeneration(child);
         const answer = await callTuiWorker(
           manifest,
@@ -3471,10 +3482,10 @@ export class HeadlessForegroundManager {
         });
         if (stopDecision.decision === "stop-not-ready")
           throw new Error("Foreground worker is not ready for Stop yet");
-        if (stopDecision.decision === "stop-dispatching")
-          throw new Error(
-            "Initial prompt dispatch is being confirmed. Retry Stop after launch settles",
-          );
+        if (stopDecision.decision === "stop-dispatching") {
+          await this.untilStarted(child);
+          return this.executeImpl(request);
+        }
         if (stopDecision.decision === "stop-pending") {
           this.bumpGeneration(child);
           reduceHeadlessChild(child, { type: "stop-pending" });
@@ -4551,14 +4562,23 @@ export class HeadlessForegroundManager {
       child = group.children[(params.child ?? 1) - 1];
     }
     if (!group || !child) return undefined;
-    if (this.reapFlights.has(group.id)) {
+    // Controls behind a reap of the same group wait their turn. A second reap joins it.
+    const reap = this.reapFlights.get(group.id);
+    if (reap && !["list", "tasks", "status", "result", "output"].includes(op)) {
+      await withDeadline(
+        reap.catch(() => undefined),
+        HEADLESS_JOIN_MS,
+        {
+          what: `The ${op} behind the reap of ${group.id}`,
+          action: "The reap goes on in the background. A notice follows when it ends.",
+          signal,
+        },
+      );
       if (op === "reap")
         return {
-          content: [{ type: "text", text: `Reap is already running for ${group.id}.` }],
+          content: [{ type: "text", text: `Reap finished for ${group.id}.` }],
           details: { tui_subagent: true, backend: "native", operation: op, job_id: group.id },
         };
-      if (!["list", "tasks", "status", "result", "output"].includes(op))
-        throw new Error(`Reap is running for ${group.id}. Retry after its notice`);
     }
     const capabilityDecision = headlessControlStep(initialHeadlessControl(), {
       type: "operation-capability",
@@ -4916,11 +4936,7 @@ export class HeadlessForegroundManager {
             "Foreground worker belongs to the previous parent owner. " +
               "Stop/reap it before resuming under this process",
           );
-        if (promptDecision.decision === "worker-starting")
-          throw new Error(
-            "Foreground worker is still starting. " +
-              "Controls are unavailable until initial prompt acceptance",
-          );
+        if (promptDecision.decision === "worker-starting") await this.untilStarted(child);
       }
       const acquireResume = op === "resume";
       if (acquireResume) {
@@ -4947,11 +4963,16 @@ export class HeadlessForegroundManager {
           throw new Error(
             "Another attempt for this task is still active. Duplicate resume refused",
           );
-        const concurrency = this.concurrencyTransition({
-          type: "resume-admit",
-          task: child.taskId,
-        });
-        if (concurrency.rejection) throw new Error("A resume is already in progress for this task");
+        // A second resume of the task waits for the first. It then finds the new attempt.
+        const resumeFree = () =>
+          !this.concurrencyTransition({ type: "resume-admit", task: child!.taskId }).rejection;
+        if (!resumeFree()) {
+          await waitUntil(resumeFree, HEADLESS_JOIN_MS, {
+            what: `The resume of task ${child.taskId} behind another resume`,
+            signal,
+          });
+          return this.operation(params, owner, signal);
+        }
         this.concurrencyTransition({ type: "resume-started", task: child.taskId });
       }
       try {

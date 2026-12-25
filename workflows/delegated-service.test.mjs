@@ -2074,8 +2074,8 @@ test(
 );
 
 test(
-  "saved checklist controls retain owner, fresh authorization, automatic-run, busy and field " +
-    "fences",
+  "saved checklist controls retain owner, fresh authorization, automatic-run and field fences, " +
+    "and a busy owner serializes them",
   async (t) => {
     const f = discoveryFixture(t, false);
     const s = await f.send({
@@ -2130,7 +2130,8 @@ test(
         objective: "Busy owner",
       }),
       be = bs.delegatedGoals.entries[0];
-    await assert.rejects(busy.service.manageSavedGoal({ ...p, goal_id: be.id }, busy.ctx));
+    // A busy owner no longer refuses the control. The registry lane serializes it.
+    await busy.service.manageSavedGoal({ ...p, goal_id: be.id }, busy.ctx);
   },
 );
 

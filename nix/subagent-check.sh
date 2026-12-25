@@ -96,6 +96,7 @@ sources=(
   subagent/result-artifact.ts
   shared/agentsh-mode.ts
   shared/subagent-permission.ts
+  shared/deadline.ts
 )
 for file in "${sources[@]}"; do
   cp "$srcRoot/$file" "$workdir/src/$file"

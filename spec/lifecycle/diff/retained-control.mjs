@@ -540,21 +540,6 @@ export async function replay(steps) {
       covered.add("child-reap-group-admission");
     }
 
-    if (move === "reapControl") {
-      const actual = controlStep(
-        {
-          groupReaping: before.groupReaping,
-          childReaping: before.reapingChild === state.controlChild,
-        },
-        { type: "operation", operation: state.controlOperation },
-      );
-      if (actual.accepted !== state.controlAccepted)
-        mismatches.push(
-          mismatch("child-reap-control-model-diverged", index, move, JSON.stringify(actual)),
-        );
-      covered.add("child-reap-control-isolation");
-    }
-
     if (move === "retryUnresolvedStop" || move === "stopAfterNewPrompt") {
       const actual = stopRequestIdentity(state, before, move);
       const expectedSource = stopDigest(state.stopRequestSource);

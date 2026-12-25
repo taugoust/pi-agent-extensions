@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DeadlineError, deadlineSignal, settlesWithin, withDeadline } from "./deadline.ts";
+import {
+  DeadlineError,
+  deadlineSignal,
+  settlesWithin,
+  waitUntil,
+  withDeadline,
+} from "./deadline.ts";
 
 const never = () => new Promise<never>(() => {});
 
@@ -48,4 +54,14 @@ test("deadlineSignal aborts with a DeadlineError", async () => {
   await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
   assert.ok(signal.reason instanceof DeadlineError);
   dispose();
+});
+
+test("waitUntil resolves once the condition holds and fails plainly when it doesn't", async () => {
+  let ready = false;
+  setTimeout(() => (ready = true), 30);
+  await waitUntil(() => ready, 2000, { what: "The fixture" });
+  await assert.rejects(
+    waitUntil(() => false, 50, { what: "The fixture" }),
+    (error: unknown) => error instanceof DeadlineError,
+  );
 });
