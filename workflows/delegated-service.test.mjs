@@ -3228,8 +3228,9 @@ test("a restarted parent settles a Goal start that never launched a child (#707)
     },
   ]);
   const verified = [];
-  globalThis.__paeDelegatedGoalExecutorV1.verifyLaunchAbsent = async (candidate) => {
+  globalThis.__paeDelegatedGoalExecutorV1.findLaunch = async (candidate) => {
     verified.push(candidate.id);
+    return null;
   };
   const service = createWorkflowService(
     {
