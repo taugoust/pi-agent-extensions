@@ -3,7 +3,10 @@ import { Type } from "@earendil-works/pi-ai";
 import { Text } from "@mariozechner/pi-tui";
 import {
   forwardGuidance,
+  adoptGuidanceAfterReload,
+  retainGuidanceForReload,
   GuidanceBroker,
+  type GuidanceHistory,
   GUIDANCE_HISTORY_CUSTOM,
   guidanceHandle,
   guidanceListPage,
@@ -43,33 +46,49 @@ export function installGuidance(
     try {
       await broker?.close();
       if (shutDown) return;
-      broker = new GuidanceBroker(
-        ctx.sessionManager.getSessionId(),
-        root,
-        (record) => notify(ctx, record),
-        upstreamGuidance(),
-        {
-          observe: recordGuidanceQuestion,
-          archive(record) {
-            pi.appendEntry(GUIDANCE_HISTORY_CUSTOM, {
-              ownerSessionId: ctx.sessionManager.getSessionId(),
-              record,
-            });
-          },
-          hasRequest(requestId) {
-            return ctx.sessionManager
-              .getEntries()
-              .some(
-                (entry: any) =>
-                  entry.type === "custom" &&
-                  entry.customType === GUIDANCE_HISTORY_CUSTOM &&
-                  entry.data?.ownerSessionId === ctx.sessionManager.getSessionId() &&
-                  entry.data?.record?.requestId === requestId,
-              );
-          },
+      const history: GuidanceHistory = {
+        observe: recordGuidanceQuestion,
+        archive(record) {
+          pi.appendEntry(GUIDANCE_HISTORY_CUSTOM, {
+            ownerSessionId: ctx.sessionManager.getSessionId(),
+            record,
+          });
         },
-      );
-      await broker.start();
+        hasRequest(requestId) {
+          return ctx.sessionManager
+            .getEntries()
+            .some(
+              (entry: any) =>
+                entry.type === "custom" &&
+                entry.customType === GUIDANCE_HISTORY_CUSTOM &&
+                entry.data?.ownerSessionId === ctx.sessionManager.getSessionId() &&
+                entry.data?.record?.requestId === requestId,
+            );
+        },
+      };
+      const callbacks = {
+        notify: (record: GuidanceRecord) => notify(ctx, record),
+        upstream: upstreamGuidance(),
+        history,
+      };
+      broker =
+        _event.reason === "reload"
+          ? await adoptGuidanceAfterReload(root, ctx.sessionManager.getSessionId(), callbacks)
+          : undefined;
+      if (shutDown) {
+        await broker?.close();
+        return;
+      }
+      if (!broker) {
+        broker = new GuidanceBroker(
+          ctx.sessionManager.getSessionId(),
+          root,
+          callbacks.notify,
+          callbacks.upstream,
+          history,
+        );
+        await broker.start();
+      }
     } catch (error) {
       try {
         await broker?.close();
@@ -80,12 +99,13 @@ export function installGuidance(
       if (ctx.hasUI) ctx.ui.notify(`Coordinator guidance unavailable: ${String(error)}`, "warning");
     }
   });
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (event) => {
     shutDown = true;
     try {
-      await broker?.close();
+      if (event.reason === "reload" && broker) retainGuidanceForReload(root, broker);
+      else await broker?.close();
     } catch {
-      /* Old pending records recover as unavailable, never replay. */
+      await broker?.close().catch(() => undefined);
     } finally {
       broker = undefined;
     }

@@ -11,7 +11,8 @@ import {
   unlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { withDeadline } from "../shared/deadline.ts";
 import { atomicPrivateJson, privateDirectory, readPrivateJson } from "./tui-worker-store.ts";
 import { validInteractionInput, validInteractionAnswer } from "../shared/task-interactions.ts";
 import {
@@ -192,6 +193,77 @@ export function handleTarget(record: GuidanceRecord): GuidanceTarget {
   };
 }
 const owners = new Map<string, GuidanceBroker>();
+type RuntimeCallbacks = {
+  notify: (record: GuidanceRecord) => void;
+  upstream?: GuidanceUpstream;
+  history?: GuidanceHistory;
+};
+// Only live, authenticated waiters cross an in-process reload. Never reconstruct them
+// from the journal. Keep the handoff contract versioned for replacement bundles.
+type ReloadHandoff = {
+  version: number;
+  broker: GuidanceBroker;
+  finish(): void;
+  close(): Promise<void>;
+};
+const RELOAD_HANDOFFS = Symbol.for("pae.guidance-reload-handoffs");
+const reloadHandoffs: Map<string, ReloadHandoff> = ((globalThis as any)[RELOAD_HANDOFFS] ??=
+  new Map());
+const reloadKey = (root: string, owner: string) => JSON.stringify([resolve(root), owner]);
+export function retainGuidanceForReload(root: string, broker: GuidanceBroker): void {
+  const key = reloadKey(root, broker.ownerSessionId);
+  if (reloadHandoffs.has(key)) throw new Error("Guidance reload already pending");
+  broker.detachRuntime();
+  let finish!: () => void;
+  const adopted = new Promise<void>((resolve) => (finish = resolve));
+  const handoff: ReloadHandoff = {
+    version: 1,
+    broker,
+    finish,
+    close: () => broker.close(),
+  };
+  reloadHandoffs.set(key, handoff);
+  void withDeadline(adopted, 30_000, { what: "Guidance reload adoption" })
+    .catch(async () => {
+      if (reloadHandoffs.get(key) !== handoff) return;
+      reloadHandoffs.delete(key);
+      await handoff.close();
+    })
+    .catch(() => {
+      /* close still tears down sockets if journal persistence fails. */
+    });
+}
+export async function adoptGuidanceAfterReload(
+  root: string,
+  owner: string,
+  callbacks: RuntimeCallbacks,
+): Promise<GuidanceBroker | undefined> {
+  const key = reloadKey(root, owner);
+  const handoff = reloadHandoffs.get(key);
+  if (!handoff) return undefined;
+  reloadHandoffs.delete(key);
+  handoff.finish();
+  if (handoff.version !== 1) {
+    await handoff.close();
+    return undefined;
+  }
+  const broker = handoff.broker;
+  try {
+    if (owners.has(owner)) throw new Error("Guidance owner already active");
+    broker.attachRuntime(
+      callbacks,
+      () => {
+        if (owners.get(owner) === broker) owners.delete(owner);
+      },
+      () => subagentHandlers.get(owner),
+    );
+    owners.set(owner, broker);
+    return broker;
+  } catch (error) {
+    await handoff.close();
+    throw error;
+  }
+}
 /** The list page the guidance tool shows: pending first, then newest first. */
 export function guidanceListPage(records: GuidanceRecord[], offset = 0, limit = 2) {
   const sorted = [...records].sort(
@@ -281,6 +353,11 @@ export class GuidanceBroker {
   private waiters = new Map<string, { socket: Socket; abort: AbortController }>();
   private sockets = new Set<Socket>();
   private closed = false;
+  private active = false;
+  private getSubagentHandler = () => subagentHandlers.get(this.ownerSessionId);
+  private releaseOwner = () => {
+    if (owners.get(this.ownerSessionId) === this) owners.delete(this.ownerSessionId);
+  };
   private lockFile: string;
   private inFlight = new Set<string>();
   /** Lets another runtime of the same session forward parent operations. Kept in the private
@@ -506,6 +583,28 @@ export class GuidanceBroker {
     });
     chmodSync(join(this.socketDirectory, "owner.sock"), 0o600);
     owners.set(this.ownerSessionId, this);
+    this.active = true;
+  }
+  /** Replace only runtime adapters. Socket, waiter and request identities stay intact. */
+  attachRuntime(
+    callbacks: RuntimeCallbacks,
+    releaseOwner: () => void,
+    getSubagentHandler: () => ((params: Record<string, unknown>) => Promise<unknown>) | undefined,
+  ) {
+    if (this.closed || !this.server?.listening) throw new Error("Guidance owner unavailable");
+    this.notify = callbacks.notify;
+    this.upstream = callbacks.upstream;
+    this.history = callbacks.history;
+    this.releaseOwner = releaseOwner;
+    this.getSubagentHandler = getSubagentHandler;
+    this.active = true;
+  }
+  detachRuntime() {
+    if (!this.active || this.closed) throw new Error("Guidance owner unavailable");
+    this.active = false;
+    this.releaseOwner();
+    this.notify = () => {};
+    this.history = undefined;
   }
   childScope(childId: string): GuidanceScope | undefined {
     return [...this.bindings.values()].find((binding) => binding.scope.childId === childId)?.scope;
@@ -571,7 +670,7 @@ export class GuidanceBroker {
         result = this.reply(target(), parent.replyId, parent.answer);
       else if (parent?.operation === "escalate") result = await this.forward(target());
       else if (parent?.operation === "subagent") {
-        const handler = subagentHandlers.get(this.ownerSessionId);
+        const handler = this.getSubagentHandler();
         if (!handler) throw new Error("The owning runtime cannot run subagent operations");
         result = await handler(parent.params);
       } else throw new Error("This guidance operation cannot be forwarded");
@@ -879,7 +978,7 @@ export class GuidanceBroker {
   async close() {
     if (this.closed) return;
     this.closed = true;
-    if (owners.get(this.ownerSessionId) === this) owners.delete(this.ownerSessionId);
+    this.releaseOwner();
     let failure: unknown;
     for (const id of [...this.waiters.keys()]) {
       try {
