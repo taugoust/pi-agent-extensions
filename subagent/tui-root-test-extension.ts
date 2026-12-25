@@ -398,7 +398,8 @@ export default function rootTest(pi: ExtensionAPI) {
         (status.data as any).activeJobs > 0
       ) {
         const current = await execute(ctx, { operation: "status", job_id: job });
-        return current.details.group;
+        // The worker can yield before the root observes its settled phase.
+        if (current.details.group?.status === "waiting") return current.details.group;
       }
       await sleep(100);
     }
