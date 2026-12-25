@@ -1820,16 +1820,19 @@ export default function rootTest(pi: ExtensionAPI) {
       message: "One successor attempt only.",
     });
     await sleep(25);
-    await assert.rejects(
-      execute(ctx, {
-        operation: "resume",
-        task_id: foregroundId,
-        message: "Duplicate successor attempt.",
-      }),
-    );
-    const headlessAttempt3 = await concurrentResume;
+    const queuedResume = execute(ctx, {
+      operation: "resume",
+      task_id: foregroundId,
+      message: "Continue after the first successor finishes.",
+    });
+    const [headlessAttempt3, headlessAttempt4] = await Promise.all([
+      concurrentResume,
+      queuedResume,
+    ]);
     assert.equal(headlessAttempt3.details.group.children[0].attempt, 3);
+    assert.equal(headlessAttempt4.details.group.children[0].attempt, 4);
     await execute(ctx, { operation: "reap", job_id: headlessAttempt3.details.job_id });
+    await execute(ctx, { operation: "reap", job_id: headlessAttempt4.details.job_id });
     process.env.PI_TUI_TEST_HEADLESS_START_DELAY_MS = "2000";
     const startupStop = tool.execute(
       `root-test-startup-stop-${Date.now()}`,
