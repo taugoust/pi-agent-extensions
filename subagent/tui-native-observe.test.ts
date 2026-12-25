@@ -58,6 +58,7 @@ async function stopFixture(stopAfter: number, timeoutMs = 1000, hangCancel = fal
   };
   store.writeManifest(manifest);
   let releaseCancel: (() => void) | undefined;
+  let exited = false;
   const worker = new TuiWorkerServer(store, {
     isIdle: () => true,
     send() {},
@@ -67,7 +68,11 @@ async function stopFixture(stopAfter: number, timeoutMs = 1000, hangCancel = fal
           releaseCancel = resolve;
         });
     },
-    shutdown() {},
+    // Pi exits after an accepted exit request, which ends its control socket.
+    shutdown() {
+      exited = true;
+      (worker as any).server?.close();
+    },
   });
   const child: any = {
     childId,
@@ -104,7 +109,7 @@ async function stopFixture(stopAfter: number, timeoutMs = 1000, hangCancel = fal
   );
   manager.goalStopTimeoutMs = timeoutMs;
   manager.goalManifest = () => ({ g: group, c: child, m: manifest });
-  manager.tmux.inspect = async () => ({ dead: false, panePid: 1, placement: manifest.placement });
+  manager.tmux.inspect = async () => ({ dead: exited, panePid: 1, placement: manifest.placement });
   let observations = 0;
   manager.goalRequest = async () => {
     observations++;
@@ -132,6 +137,7 @@ async function stopFixture(stopAfter: number, timeoutMs = 1000, hangCancel = fal
     worker,
     root,
     observations: () => observations,
+    exited: () => exited,
     releaseCancel: () => releaseCancel?.(),
   };
 }
@@ -165,6 +171,9 @@ test(
     f.manager.refresh = async () => {};
     f.manager.completionDelivered = () => true;
     f.manager.notify = () => true;
+    // This covers reap concurrency. The cancelled sibling keeps its Pi so the later cancel
+    // during group reap still reaches it. Stopping a cancelled Pi has its own test.
+    f.manager.stopCancelledWorker = async () => undefined;
     f.manager.notifyTerminal(f.group, completed);
     f.manager.save(f.group);
     const sent: string[] = [];
@@ -596,7 +605,7 @@ test("exact direct-child cancellation is reachable and leaves siblings unchanged
   fixture.group.children.push(sibling);
   fixture.manager.save(fixture.group);
   fixture.manager.tmux.inspect = async () => ({
-    dead: false,
+    dead: fixture.exited(),
     panePid: 1,
     placement: fixture.group.caller,
   });
@@ -614,6 +623,59 @@ test("exact direct-child cancellation is reachable and leaves siblings unchanged
     await fixture.manager.shutdown(false);
     await rm(fixture.root, { recursive: true, force: true });
   }
+});
+
+test("cancel stops the worker's Pi or reports that it still runs", async (t) => {
+  // #897: a cancelled worker used to keep its Pi process running.
+  const cases = ["exits", "force-stopped", "unstoppable"] as const;
+  for (const scenario of cases)
+    await t.test(scenario, async () => {
+      const fixture = await stopFixture(3);
+      const child = fixture.group.children[0];
+      let killed = false;
+      let forceStops = 0;
+      const dead = () => killed || fixture.exited();
+      fixture.manager.tmux.inspect = async () => ({
+        dead: dead(),
+        panePid: 1,
+        placement: fixture.group.caller,
+      });
+      if (scenario !== "exits")
+        fixture.manager.exitIdleWorker = async () => {
+          throw new Error("Worker request was accepted and is still running");
+        };
+      fixture.manager.tmux.forceStopUnresponsive = async () => {
+        forceStops++;
+        if (scenario === "unstoppable") throw new Error("Process identity unavailable");
+        killed = true;
+        return { workerEpoch: "e".repeat(32), paneId: "%1", panePid: 21 };
+      };
+      try {
+        const result = await fixture.manager.operation(
+          { operation: "cancel", job_id: fixture.group.id },
+          fixture.owner,
+        );
+        assert.equal(child.state, "cancelled");
+        assert.equal(forceStops, scenario === "exits" ? 0 : 1);
+        if (scenario === "unstoppable") {
+          assert.equal(dead(), false);
+          assert.notEqual(child.exited, true);
+          assert.deepEqual(
+            result.details.processes_still_running.map((row: any) => row.child_id),
+            [child.childId],
+          );
+        } else {
+          assert.equal(dead(), true);
+          assert.equal(child.exited, true);
+          assert.equal(result.details.processes_still_running, undefined);
+          if (scenario === "force-stopped") assert.equal(child.verifiedProcessStopped, true);
+        }
+      } finally {
+        await fixture.worker.close();
+        await fixture.manager.shutdown(false);
+        await rm(fixture.root, { recursive: true, force: true });
+      }
+    });
 });
 
 test("responsive Goal refusals never authorize a process-group stop", async (t) => {
@@ -3720,6 +3782,74 @@ test("a worker that settled before it ended counts as completed, not lost", asyn
     group.children.push(coordinator);
     await manager.observe(group, coordinator);
     assert.equal(coordinator.state, "lost");
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("an unresponsive worker whose run ended in an error wakes the parent as failed", async () => {
+  // #895: the worker saved its settled error report, but its control socket never answered.
+  const root = await mkdtemp(join(tmpdir(), "pi-error-settled-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  const updates: any[] = [];
+  manager.notify = (update: any) => {
+    updates.push(update);
+    return true;
+  };
+  const child: any = {
+    childId: `subagent-child-${"a".repeat(24)}`,
+    taskId: `subagent-task-${"a".repeat(24)}`,
+    attempt: 1,
+    directory: join(root, "worker"),
+    state: "running",
+    reaped: false,
+    spec: { task: "fixture", acceptance: [] },
+  };
+  const group: any = {
+    id: `subagent-job-${"b".repeat(24)}`,
+    owner: "parent",
+    background: true,
+    children: [child],
+  };
+  await mkdir(child.directory, { recursive: true, mode: 0o700 });
+  const reportPath = join(child.directory, `report-3-${"c".repeat(16)}.json`);
+  atomicPrivateJson(join(child.directory, "state.json"), {
+    version: 1,
+    sequence: 3,
+    active: false,
+    sealed: false,
+    phase: "settled",
+    receipts: {},
+    events: [],
+    lastReport: reportPath,
+  });
+  manager.manifest = () => ({
+    sessionFile: join(child.directory, "session.jsonl"),
+    controlSocket: join(child.directory, "control.sock"),
+    workerEpoch: "e".repeat(32),
+    placement: { paneId: "%1" },
+  });
+  // Pi is still alive and idle, so this is not a dead-worker observation.
+  manager.tmux.inspect = async () => ({ dead: false, gone: false });
+  const providerError = "Codex error: Request blocked.";
+  manager.retainedArtifact = () => ({
+    assistant: { role: "assistant", stopReason: "error", errorMessage: providerError, content: [] },
+  });
+  try {
+    await manager.observe(group, child);
+    assert.equal(child.state, "failed");
+    assert.ok(child.error?.includes(providerError));
+    manager.notifyTerminal(group, child);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].completion, true);
+    assert.equal(updates[0].state, "failed");
+    assert.ok(updates[0].message?.includes(providerError));
   } finally {
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });

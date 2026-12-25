@@ -404,7 +404,13 @@ test("a successful started-worker cancel discards and reports unsent startup pro
   try {
     f.manager.owner = "parent";
     f.manager.refresh = async () => {};
-    f.manager.tmux.inspect = async () => ({ dead: false });
+    // Pi exits after it accepts the exit request that follows a cancel.
+    let exited = false;
+    (f.worker as any).adapter.shutdown = () => {
+      exited = true;
+      (f.worker as any).server?.close();
+    };
+    f.manager.tmux.inspect = async () => ({ dead: exited });
     f.manager.holdPromptAfterStart(f.group, f.child, "prompt", "DISCARD_ME", false);
     await f.manager.startPrompt(f.group, f.child, f.manifest);
     f.release();
@@ -413,12 +419,10 @@ test("a successful started-worker cancel discards and reports unsent startup pro
     const result = await f.manager.operation({ operation: "cancel", job_id: f.group.id }, "parent");
     assert.equal(result.details.prompts_discarded, 1);
     assert.equal(f.child.promptsAfterStart, undefined);
-    await f.manager.operation(
-      { operation: "prompt", child_id: f.child.childId, message: "NEW_PROMPT" },
-      "parent",
-    );
-    await until(() => f.messages.length === 2);
-    assert.equal(f.messages[1], "NEW_PROMPT");
+    assert.equal(exited, true);
+    assert.equal(f.child.exited, true);
+    assert.equal(f.messages.length, 1);
+    assert.ok(!f.messages.includes("DISCARD_ME"));
   } finally {
     await f.close();
   }
