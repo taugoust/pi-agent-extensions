@@ -71,8 +71,8 @@ export function step(prior: State, event: Event): Result {
   }
   if (prior && !sameIdentity(prior, event.identity))
     return { ok: false, reason: "Stale canonical task name authority" };
-  if (!prior || prior.revision !== event.expectedRevision)
-    return { ok: false, reason: "Canonical name revision conflict" };
+  // A rename applies to the name as it is now. The last writer wins.
+  if (!prior) return { ok: false, reason: "The task has no name to change yet" };
   if (prior.displayName === displayName)
     return { ok: true, state: prior, write: false, allocateAlias: false };
   return {
