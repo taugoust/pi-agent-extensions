@@ -9,6 +9,15 @@ nix build -L .#checks.x86_64-linux.e2e-subagent
 nix flake check   # includes every e2e-* check on Linux
 ```
 
+Run the whole VM set with `--keep-going`, so a real failure does not stop the other checks. Limit
+concurrent VMs on a shared builder to avoid CPU contention.
+
+```sh
+time timeout 1800 nix build -L --no-link --keep-going --max-jobs 4 \
+  $(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | \
+    jq -r '.[] | select(startswith("e2e-")) | ".#checks.x86_64-linux.\(.)"')
+```
+
 ## How it works
 
 - `default.nix` is the shared test lib. `mkTest` builds one VM. `checks.nix` lists the checks.
@@ -42,13 +51,15 @@ Scenarios check behaviour, not wording. They never match message prose.
 | Check               | Scenarios                                                                     |
 | ------------------- | ----------------------------------------------------------------------------- |
 | `e2e-subagent`      | single, parallel and chain, worktree, foreground, prompt modes, cancel+resume |
-| `e2e-jobs-guidance` | parent and worker background jobs, request_guidance, notify_parent            |
+| `e2e-jobs-guidance` | parent and worker jobs, guidance, notify_parent, descendant prompt #923       |
 | `e2e-goals`         | saved Goals: create, start, pause, resume, blocked, complete, clear           |
 | `e2e-reload`        | reload-on-deploy mid-run, parent first and worker first                       |
 | `e2e-faults`        | SIGSTOP, SIGKILL, silent and slow control socket, parent restart, load + Git  |
 | `e2e-bugs`          | one scenario per live bug: #895 #897 #899 #901 #902, regressions #903 #906    |
 | `e2e-routing`       | #909, with the accounts and idle-context-warning extensions                   |
-| `e2e-fuzz-a/b`      | model-based fuzzing, seeds 1-3 and 4-6                                        |
+| `e2e-idle-decision` | #913, a busy status snapshot must not lose the decision                       |
+| `e2e-stalls`        | #915 and #918, real quiet/burst/quiet periods and a cancelled queued stall    |
+| `e2e-fuzz-1`…`6`    | model-based fuzzing, one replayable seed per VM                               |
 
 ## Model-based fuzzing
 
@@ -66,7 +77,17 @@ against the Quint system model (`spec/system/system.qnt`), which runs in the Qui
 
 Between operations it injects faults (SIGSTOP of a worker, a slow control socket, CPU load). They
 must not make any tool call hang. Each seed writes `fuzz-<seed>.json` with its operations and model
-moves. Replay a failing seed with the interactive driver below and `E2E_DEV_ARGS="--seed 7"`.
+moves. Replay a failing seed with the interactive driver below and `E2E_DEV_ARGS="--seed 7"`. The
+six CI seeds each run 12 steps in a separate check, so a slow seed does not serialize the rest.
+`seed-<seed>-result.json` records its result, failure and runtime. Both the result and replay trace
+are also printed as `E2E_FUZZ_*_JSON` lines, so failed Nix builds retain them in `nix log`. Pure
+model guards are queried in one REPL expression. This keeps the same ordered operation choices
+without reparsing each guard.
+
+The runtime publishes a waiting notice when a delivered worker still owns a running job. The Quint
+system model has no move for that progress notice. The driver accepts it only in the model's Waiting
+phase. It still requires a distinct final delivery after cancellation or completion. The failures in
+seeds 1, 3 and 4 are tracked in #920 and #931. They are not expected-failure tests.
 
 ## Running against another revision
 

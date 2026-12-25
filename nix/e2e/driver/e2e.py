@@ -448,10 +448,12 @@ class Call:
             self.result = Result(self.tool, self.args, message.is_error, message.text,
                                  message.details, elapsed)
             agent.results.append(self.result)
-            agent.world.liveness(self.key, elapsed, limit, ok=True)
+            agent.world.liveness(self.key, elapsed, limit, ok=elapsed <= limit)
             agent.world.trace("result", agent=agent.channel, key=self.key,
                               error=self.result.is_error, elapsed=round(elapsed, 2),
                               text=message.text[:2000])
+            if elapsed > limit:
+                raise Violation(f"{agent.channel}: {self.key} returned after its {limit}s deadline")
             if self.result.is_error and not self.result.text.strip():
                 raise Violation(f"{agent.channel}: {self.key} was refused without a reason")
             return self.result
@@ -897,6 +899,7 @@ class SocketHijack:
 
     silent:  accept connections and never answer.
     slow:    forward every request after a delay.
+    status:  delay only status requests, like a busy worker snapshot.
     receipt: forward requests, except prompts, which get a "queued" transport receipt and a
              dropped connection without reaching the worker. That is the lost-reply case of #899.
     drop:    forward everything, but close a prompt's connection right after the worker's
@@ -929,7 +932,7 @@ class SocketHijack:
                 continue
             if self.mode == "silent":
                 held.append(client)
-            elif self.mode in {"receipt", "drop"}:
+            elif self.mode in {"receipt", "drop", "status"}:
                 threading.Thread(target=self._receipt, args=(client,), daemon=True).start()
             else:
                 threading.Thread(target=self._proxy, args=(client,), daemon=True).start()
@@ -954,6 +957,10 @@ class SocketHijack:
             request = json.loads(line)
         except json.JSONDecodeError:
             request = {}
+        if self.mode == "status":
+            delay = self.delay if request.get("operation") == "status" else 0
+            self._proxy(client, first=data, delay=delay)
+            return
         if request.get("operation") != "prompt":
             self._proxy(client, first=data, delay=0)
             return

@@ -7,7 +7,7 @@ import time
 
 from e2e import Violation, goal_call, goal_status, log, saved_goal, wait_goal, wait_until
 
-ISSUE = "#902"
+ISSUE = "#902 #921"
 
 
 def run(world, args):

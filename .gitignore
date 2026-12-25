@@ -9,6 +9,7 @@ package-lock.json
 # Temporary files
 *.log
 *.tmp
+__pycache__/
 
 # Local agent planning notes
 /plans/

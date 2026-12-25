@@ -6,6 +6,7 @@ disabled one returns false and changes nothing. Queries evaluate model expressio
 
 from __future__ import annotations
 
+import json
 import os
 import select
 import subprocess
@@ -67,6 +68,18 @@ class Oracle:
         if answer not in {"true", "false"}:
             raise QuintError(f"{predicate}: unexpected answer {answer[:300]!r}")
         return answer == "true"
+
+    def holds_many(self, predicates: list[str]) -> list[bool]:
+        """Evaluate pure guards together without a REPL round trip for each one."""
+        answer = self.eval("[" + ", ".join(predicates) + "]")
+        try:
+            values = json.loads(answer)
+        except json.JSONDecodeError as error:
+            raise QuintError(f"guard batch returned {answer[:300]!r}") from error
+        if (not isinstance(values, list) or len(values) != len(predicates)
+                or any(type(value) is not bool for value in values)):
+            raise QuintError(f"guard batch returned {answer[:300]!r}")
+        return values
 
     def value(self, expression: str) -> str:
         return self.eval(expression).strip().strip('"')

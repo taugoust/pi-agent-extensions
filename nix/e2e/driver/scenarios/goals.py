@@ -6,6 +6,9 @@ import time
 from e2e import (Await, Tool, Violation, goal_call, goal_wait_step, log, saved_goal, wait_goal)
 
 
+ISSUE = "#916"
+
+
 def said(token):
     return lambda m: m.role == "user" and token in m.text
 
@@ -33,13 +36,12 @@ def run(world, args):
     goal_id = goal.get("id")
     if created.is_error or not goal_id or goal.get("status") != "paused" or goal.get("child"):
         raise Violation(f"a created saved Goal must be paused without a coordinator: {created!r}")
-    blocked_ok = lambda r: r.ok and "rejected" not in r.text  # noqa: E731
     coordinator = world.agent("g1").play([
         goal_wait_step("Waiting for the parent."),
         Await(said("GO_ON_ONE"), "the first go-on prompt", timeout=300, mark="one"),
         Tool("goal_blocked", {"reason": "Scripted external blocker.",
                               "evidence": "Three scripted turns hit the same blocker.",
-                              "repeated_turns": 3}, check=blocked_ok, mark="blocked"),
+                              "repeated_turns": 3}, check=lambda r: r.ok, mark="blocked"),
         Await(said("GO_ON_TWO"), "the second go-on prompt", timeout=300, mark="two"),
         Tool("goal_complete", {"summary": "Scripted coordinator finished the goal."},
              check=lambda r: r.ok, mark="completed"),
@@ -58,7 +60,7 @@ def run(world, args):
     if prompt.is_error:
         raise Violation(f"prompting the coordinator failed: {prompt.text[:300]}")
     coordinator.wait_mark("blocked", timeout=180)
-    blocked = wait_goal(parent, goal_id, lambda g: g.get("status") not in {"active"}, "blocked")
+    blocked = wait_goal(parent, goal_id, lambda g: g.get("status") == "blocked", "blocked")
     log("BLOCKED STATE", json.dumps(blocked)[:800])
     state = resume(world, parent, goal_id, "blocked")
     prompt = parent.subagent(operation="prompt", child_id=state["child"]["childId"],

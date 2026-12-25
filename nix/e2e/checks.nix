@@ -19,13 +19,21 @@ let
     inherit (pkgs) quint;
   };
   inherit (e2e) mkTest;
-  # Seeds 1..n run in every CI run. Replay one with `--seed N`, see the README.
+  idleExtensions = {
+    accounts.enable = true;
+    idle-context-warning = {
+      enable = true;
+      idleMinutes = 1;
+      contextPercent = 1;
+    };
+  };
+  # One seed per VM avoids serializing the slow seeds. Replay with `--seed N`.
   fuzz =
-    name: first: count:
+    seed:
     mkTest {
-      inherit name;
+      name = "fuzz-${toString seed}";
       scenarios = [ "fuzz" ];
-      args = "--seed-base ${toString first} --seeds ${toString count} --steps 12";
+      args = "--seed ${toString seed} --steps 12";
       timeout = 1200;
     };
 in
@@ -47,6 +55,7 @@ in
       "jobs_parent"
       "jobs_worker"
       "guidance"
+      "bug_923_descendant_prompt"
     ];
   };
   e2e-goals = mkTest {
@@ -87,15 +96,21 @@ in
   e2e-routing = mkTest {
     name = "routing";
     scenarios = [ "bug_909_routing_wake" ];
-    extraExtensions = {
-      accounts.enable = true;
-      idle-context-warning = {
-        enable = true;
-        idleMinutes = 1;
-        contextPercent = 1;
-      };
-    };
+    extraExtensions = idleExtensions;
   };
-  e2e-fuzz-a = fuzz "fuzz-a" 1 3;
-  e2e-fuzz-b = fuzz "fuzz-b" 4 3;
+  e2e-idle-decision = mkTest {
+    name = "idle-decision";
+    scenarios = [ "bug_913_idle_decision" ];
+    extraExtensions = idleExtensions;
+  };
+  e2e-stalls = mkTest {
+    name = "stalls";
+    scenarios = [ "bug_915_918_stalls" ];
+  };
+  e2e-fuzz-1 = fuzz 1;
+  e2e-fuzz-2 = fuzz 2;
+  e2e-fuzz-3 = fuzz 3;
+  e2e-fuzz-4 = fuzz 4;
+  e2e-fuzz-5 = fuzz 5;
+  e2e-fuzz-6 = fuzz 6;
 }

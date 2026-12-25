@@ -24,6 +24,7 @@ from quint_oracle import Oracle
 WORKERS = ["w1", "w2", "w3"]
 JOBS = ["j1", "j2"]
 ROOT = "root"
+ISSUE = "#920 #931"
 
 # Observed child status -> model phases it may stand for.
 PHASES = {
@@ -70,9 +71,22 @@ class Seed:
             self.model.act(f'paseoSync("{c}")')
 
     def enabled(self) -> list[tuple]:
+        # These guards are pure and the model does not move while choosing an operation.
+        # One REPL evaluation keeps the same choices without dozens of parser round trips.
+        guards = []
+        for c in WORKERS:
+            guards.extend(guard.replace("@", f'"{c}"') for guard in [
+                "canLaunch(s, ROOT, @, false)", "canEndTurn(s, @)", "canCancel(s, ROOT, @)",
+                "canResume(s, ROOT, @)", "canPrompt(s, ROOT, @)", "canParentReap(s, ROOT, @)",
+                "canCrash(s, @)", *[f'canStartJob(s, @, "{j}")' for j in JOBS],
+            ])
+        for j in JOBS:
+            guards.extend([f'canStartJob(s, ROOT, "{j}")', f'canJobExit(s, "{j}")',
+                           f'canReadJob(s, "{j}")'])
+        enabled = dict(zip(guards, self.model.holds_many(guards)))
         ops = []
         for c in WORKERS:
-            q = lambda guard: self.q(guard.replace("@", f'"{c}"'))  # noqa: E731
+            q = lambda guard: enabled[guard.replace("@", f'"{c}"')]  # noqa: E731
             if q("canLaunch(s, ROOT, @, false)") and len(self.workers) < 3:
                 ops.append(("launch", c))
             if q("canEndTurn(s, @)"):
@@ -91,11 +105,11 @@ class Seed:
                 if q(f'canStartJob(s, @, "{j}")'):
                     ops.append(("job", c, j))
         for j in JOBS:
-            if self.q(f'canStartJob(s, ROOT, "{j}")'):
+            if enabled[f'canStartJob(s, ROOT, "{j}")']:
                 ops.append(("job", ROOT, j))
-            if self.q(f'canJobExit(s, "{j}")'):
+            if enabled[f'canJobExit(s, "{j}")']:
                 ops += [("exit", j), ("exit", j)]
-            if self.q(f'canReadJob(s, "{j}")'):
+            if enabled[f'canReadJob(s, "{j}")']:
                 ops.append(("read", j))
         return ops
 
@@ -182,9 +196,11 @@ class Seed:
                 if child.get("reaped") or child.get("status") == "missing":
                     if self.phase(c) != "Reaped":
                         self.move(f'autoReap("{c}")', "the worker was reaped on its own")
-            waiting = [f"start {c}" for c in WORKERS if self.q(f'canStart(s, "{c}")')]
-            waiting += [f"deliver {c}" for c in self.workers if self.q(f'canDeliver(s, "{c}")')]
-            waiting += [f"stop {j}" for j in JOBS if self.q(f'canStopJob(s, "{j}")')]
+            expected = [(f"start {c}", f'canStart(s, "{c}")') for c in WORKERS]
+            expected += [(f"deliver {c}", f'canDeliver(s, "{c}")') for c in self.workers]
+            expected += [(f"stop {j}", f'canStopJob(s, "{j}")') for j in JOBS]
+            enabled = self.model.holds_many([guard for _, guard in expected])
+            waiting = [label for (label, _), allowed in zip(expected, enabled) if allowed]
             if not waiting:
                 self.check_phases(seen)
                 return seen
@@ -368,14 +384,24 @@ def run(world, args):
         if index:
             seed_world.setup()
         started = time.monotonic()
+        result = {"seed": seed, "steps": args.steps, "status": "pass", "detail": ""}
         try:
             Seed(seed_world, seed, args.steps).run()
             seed_world.check_violations()
             log(f"seed {seed}: pass in {time.monotonic() - started:.0f}s")
         except Exception as error:  # noqa: BLE001 - every seed runs
+            result.update(status="FAIL", detail=str(error))
             log(f"seed {seed}: FAIL in {time.monotonic() - started:.0f}s: {error}")
             failures.append(f"seed {seed}: {error}")
         finally:
+            result["seconds"] = round(time.monotonic() - started, 1)
+            (seed_world.out / f"seed-{seed}-result.json").write_text(json.dumps(result, indent=2))
+            # Failed Nix outputs are discarded. Keep replay data in the retained build log too.
+            print("E2E_FUZZ_RESULT_JSON " + json.dumps(result), flush=True)
+            trace = seed_world.out / f"fuzz-{seed}.json"
+            if trace.exists():
+                print("E2E_FUZZ_TRACE_JSON " + json.dumps(json.loads(trace.read_text())),
+                      flush=True)
             if index:
                 seed_world.teardown()
     if failures:

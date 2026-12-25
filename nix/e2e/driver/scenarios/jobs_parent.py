@@ -53,5 +53,5 @@ def run(world, args):
 
     wait_until(stopped, 30, "the cancelled job's unit to stop")
     status = parent.call("background_job", {"action": "status", "job_id": second})
-    if status.is_error or "running" in status.text.lower().split()[:3]:
+    if status.is_error or status.find("status") != "cancelled":
         raise Violation(f"a cancelled job still reports running: {status.text[:200]}")
