@@ -1673,6 +1673,76 @@ test("stale start intent uses the real executor absence verifier", async () => {
   assert.equal(restored.blockedReason(entry.id), null);
 });
 
+function interruptedStart(verifyLaunchAbsent: DelegatedGoalExecutor["verifyLaunchAbsent"]) {
+  const f = fixture();
+  return f.create("recover an interrupted start").then((initial) => {
+    const entry = initial.entries[0];
+    const intent = {
+      requestId: "interrupted-start",
+      action: "goals.start",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+      previousChild: null,
+      writerEpoch: "previous-parent-epoch",
+    };
+    const journal = { value: [intent] as unknown };
+    const registry = new DelegatedGoalRegistry(
+      "parent",
+      { ...f.executor, verifyLaunchAbsent },
+      () => {},
+      initial,
+      { initial: intent, save: (value) => (journal.value = value) },
+    );
+    return { f, entry, intent, journal, registry };
+  });
+}
+
+test("an interrupted start with no coordinator resolves without user action (#902)", async () => {
+  let checks = 0;
+  const { f, entry, journal, registry } = await interruptedStart(async () => {
+    checks++;
+  });
+  assert.ok(registry.blockedReason(entry.id));
+  await registry.refresh();
+  assert.equal(checks, 1);
+  assert.equal(journal.value, null);
+  assert.equal(registry.blockedReason(entry.id), null);
+  const settled = registry.snapshot().entries[0];
+  assert.equal(settled.status, entry.status);
+  assert.ok(!settled.child);
+  const started = await registry.mutate("parent", {
+    action: "goals.start",
+    requestId: "start-after-recovery",
+    expectedGoalId: entry.id,
+    expectedEntryRevision: settled.revision,
+  });
+  assert.equal(started.entries[0].status, "active");
+  assert.equal(f.launches(), 1);
+});
+
+test("an interrupted start stays blocked when its attempt still exists", async () => {
+  const found = "A managed Goal attempt exists without a recorded identity";
+  const { f, entry, intent, journal, registry } = await interruptedStart(async () => {
+    throw new Error(found);
+  });
+  await registry.refresh();
+  const reason = registry.blockedReason(entry.id)!;
+  assert.ok(reason.includes(found));
+  assert.ok(!reason.includes("\n"), "the reason is one line");
+  assert.deepEqual(journal.value, [intent]);
+  await assert.rejects(
+    registry.mutate("parent", {
+      action: "goals.start",
+      requestId: "duplicate-start",
+      expectedGoalId: entry.id,
+      expectedEntryRevision: entry.revision,
+    }),
+    (error: Error) => error.message === registry.blockedReason(entry.id),
+  );
+  assert.equal(f.launches(), 0);
+  assert.deepEqual(journal.value, [intent]);
+});
+
 test(
   "pi-auto origins persist before Start, roll back on certified no-effect, " + "and survive reload",
   async () => {

@@ -461,18 +461,23 @@ export class DelegatedGoalRegistry {
         "A coordinator action is in progress. " + "Wait for it to finish before changing this Goal."
       );
     const { action, entryId: affectedGoalId } = intent;
+    const reason = this.machine.observations[affectedGoalId]?.reason;
+    const entry = this.state.entries.find((candidate) => candidate.id === affectedGoalId);
+    const launch = ["goals.start", "goals.resume"].includes(action);
+    // No coordinator is linked. Say what the absence check found instead.
+    if (launch && entry && !entry.child && reason) {
+      const found = reason.replace(/\.$/, "");
+      return `This Goal is blocked so its last start does not run twice. ${found}.`;
+    }
     const lines = [
       "Pi could not tell whether the last coordinator action finished.",
       "This Goal is blocked so the work does not run twice.",
     ];
     // Say why the coordinator's stop isn't proven, and how to get there.
-    const reason = this.machine.observations[affectedGoalId]?.reason;
     if (reason) lines.push(`Its coordinator's stop isn't proven: ${reason}`);
-    const entry = this.state.entries.find((candidate) => candidate.id === affectedGoalId);
-    if (action === "goals.start" && !entry?.child) {
+    if (launch && !entry?.child) {
       lines.push(
-        "No Draft is linked to this Goal.",
-        "Clear removes it once its cleanup check passes.",
+        "Pi checks for a leftover coordinator when it restarts.",
         "Other Goals still work.",
       );
     }
@@ -606,7 +611,9 @@ export class DelegatedGoalRegistry {
     const result = this.lane.then(() => {
       this.reloadCatalog();
       this.finishCommittedHumanForgetReceipts();
-      return this.observeActiveChildren();
+      const unlinked = this.unlinkedLaunches();
+      if (!unlinked.length) return this.observeActiveChildren();
+      return this.reconcileUnlinkedLaunches(unlinked).then(() => this.observeActiveChildren());
     });
     this.lane = result.catch(() => {});
     return result;
@@ -976,6 +983,21 @@ export class DelegatedGoalRegistry {
       );
     }
     this.machine = reduced.state;
+  }
+
+  /** Goals whose unknown Start or Resume left no linked coordinator or Draft. */
+  private unlinkedLaunches(): string[] {
+    return this.machine.intents.flatMap(({ intent }) => {
+      if (!["goals.start", "goals.resume"].includes(intent.action)) return [];
+      const entry = this.state.entries.find((candidate) => candidate.id === intent.entryId);
+      // Pi Auto origins mean a Draft may exist that the managed inventory cannot see.
+      return !entry || entry.child || entry.originBindings !== undefined ? [] : [entry.id];
+    });
+  }
+
+  /** The executor's absence check decides. A found attempt keeps the Goal blocked. */
+  private async reconcileUnlinkedLaunches(entryIds: string[]): Promise<void> {
+    for (const entryId of entryIds) await this.reconcileLaunchIntent(entryId);
   }
 
   private clearLaunchIntent(entryId: string): void {
