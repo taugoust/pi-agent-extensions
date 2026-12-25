@@ -69,7 +69,9 @@ have since changed. No full sandbox run on base yet.
    that is a real bug: file it and leave it failing. If the cancelled notice arrives with IDs the
    fuzzer doesn't match, fix the fuzzer. A dev run of `--seed 3` was in progress at handoff (log
    `/tmp/pae-e2e-fuzz/log-3.txt`, results in `/tmp/pae-e2e-fuzz/out/results/xchg-out/`). Look at the
-   parent inbox notices in `trace.jsonl` after the `cancel` op.
+   parent inbox notices in `trace.jsonl` after the `cancel` op. Update: that `--seed 3` run finished
+   and reproduced the failure (`deliver w3` never happened, w3 is `cancelled`). Its results are kept
+   in `/tmp/pae-e2e-fuzz/out/results/xchg-out/`.
 
 ## Next steps
 
