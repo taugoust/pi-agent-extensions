@@ -4,7 +4,7 @@ The queued job completion then wakes the worker instead of waiting behind a lost
 
 import time
 
-from e2e import (Await, Outcome, SocketHijack, Text, Tool, Violation, job_gate, job_notice,
+from e2e import (Await, Do, Outcome, SocketHijack, Text, Tool, Violation, job_gate, job_notice,
                  launch, runtime_of, worker_pid)
 
 ISSUE = "#913"
@@ -22,6 +22,7 @@ def run(world, args):
     agent = world.agent("w1").play([
         Tool("background_job", {"action": "start", "command": command}, check=remember),
         Text("Waiting for the job.", usage={"input": 20000, "totalTokens": 20001}),
+        Do(lambda agent: agent.mark("idle")),
         Await(lambda m: job_notice(holder["job"])(m), "the queued completion",
               timeout=240, mark="woken"),
         Outcome(),
@@ -29,9 +30,14 @@ def run(world, args):
     worker = launch(parent, "w1")
     worker_pid(world, worker)
     runtime = runtime_of(parent, worker)
+    agent.wait_mark("idle")
     parent.end_turn()
-    # The configured idle-context threshold is one minute, as in the routing scenario.
-    time.sleep(75)
+    # Keep the parent below its own idle threshold while the worker really waits 75 seconds.
+    # Otherwise a root UI decision could hold the worker's question before the fault is tested.
+    time.sleep(40)
+    parent.wait_turn()
+    parent.end_turn("The parent is still active.")
+    time.sleep(35)
     gate.touch()
 
     def admission(message):

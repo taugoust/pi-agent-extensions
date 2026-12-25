@@ -24,7 +24,7 @@ from quint_oracle import Oracle
 WORKERS = ["w1", "w2", "w3"]
 JOBS = ["j1", "j2"]
 ROOT = "root"
-ISSUE = "#920 #931"
+ISSUE = "#920 #931 #934"
 
 # Observed child status -> model phases it may stand for.
 PHASES = {

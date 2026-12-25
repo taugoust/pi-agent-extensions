@@ -57,6 +57,20 @@ let
       e2eWriteBundleMarker("/home/alice/e2e-worker-bundle-" + process.pid + ".json",
         JSON.stringify({ pid: process.pid, revision: "${revision}", at: Date.now() }));
       EOF
+      # Passive entry observation only. The driver still creates the race with real tmux faults.
+      ${pkgs.python3}/bin/python3 - "$out/subagent/tui-native.ts" <<'PY'
+      import pathlib, sys
+      path = pathlib.Path(sys.argv[1])
+      text = path.read_text()
+      signature = "  private async launchSuccessor("
+      assert text.count(signature) == 1
+      body = text.index("\n  ) {", text.index(signature)) + len("\n  ) {")
+      marker = (
+          '\n    writeFileSync("/home/alice/e2e-successor-" + process.pid + ".json",\n'
+          '      JSON.stringify({ childId: c.childId, at: Date.now() }));'
+      )
+      path.write_text(text[:body] + marker + text[body:])
+      PY
     '';
   paeModule =
     revision:

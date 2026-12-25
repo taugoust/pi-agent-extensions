@@ -10,7 +10,8 @@ nix flake check   # includes every e2e-* check on Linux
 ```
 
 Run the whole VM set with `--keep-going`, so a real failure does not stop the other checks. Limit
-concurrent VMs on a shared builder to avoid CPU contention.
+concurrent VMs on a shared builder to avoid CPU contention. Only the reload check builds a deploy
+specialization. Scoped source inputs keep result notes from rebuilding runtime bundles.
 
 ```sh
 time timeout 1800 nix build -L --no-link --keep-going --max-jobs 4 \
@@ -54,8 +55,8 @@ Scenarios check behaviour, not wording. They never match message prose.
 | `e2e-jobs-guidance` | parent and worker jobs, guidance, notify_parent, descendant prompt #923       |
 | `e2e-goals`         | saved Goals: create, start, pause, resume, blocked, complete, clear           |
 | `e2e-reload`        | mid-run reload in both orders, bundle A→B and a waiting coordinator #925      |
-| `e2e-faults`        | SIGSTOP, SIGKILL, silent and slow control socket, parent restart, load + Git  |
-| `e2e-bugs`          | one scenario per live bug: #895 #897 #899 #901 #902, regressions #903 #906    |
+| `e2e-faults`        | #896/#900 controls, signals, sockets, parent restart, load and slow Git       |
+| `e2e-bugs`          | #895 #897 #899 #901 #902 #934, plus regressions #903 #906                     |
 | `e2e-routing`       | #909, with the accounts and idle-context-warning extensions                   |
 | `e2e-idle-decision` | #913, a busy status snapshot must not lose the decision                       |
 | `e2e-stalls`        | #915 and #918, real quiet/burst/quiet periods and a cancelled queued stall    |
@@ -87,7 +88,7 @@ without reparsing each guard.
 The runtime publishes a waiting notice when a delivered worker still owns a running job. The Quint
 system model has no move for that progress notice. The driver accepts it only in the model's Waiting
 phase. It still requires a distinct final delivery after cancellation or completion. The failures in
-seeds 1, 3 and 4 are tracked in #920 and #931. They are not expected-failure tests.
+seeds 1, 3 and 4 are tracked in #920, #931 and #934. They are not expected-failure tests.
 
 ## Running against another revision
 
@@ -121,7 +122,9 @@ The VM fixture builds real A and B bundles from the tested revision. Only the te
 `tui-worker-extension.ts` get a passive module-load marker. No production source, policy or guard is
 changed. The deploy specialization switches Home Manager's stable extension links from A to B. The
 #925 scenario checks the marker after reload, then checks that a coordinator in `goal_wait` still
-owns its running child and receives that child's completion.
+owns its running child and receives that child's completion. A separate passive marker at
+`launchSuccessor` entry lets the resume race prove which boundary it reached. The driver creates
+that race only through real process signals and tmux commands.
 
 The VM does not load Paseo or `paseo-bridge-pi`. Bridge reload handoff issues #108/#109 are not
 covered here.

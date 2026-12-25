@@ -49,12 +49,18 @@ def run(world, args):
         world.agent("running").play([Hold(release, mark="running"), Outcome()])
         holder["worker"] = launch(agent, "running")
 
+    def reap_child(agent):
+        result = agent.subagent(operation="reap", job_id=holder["worker"].job_id)
+        if result.is_error:
+            raise Violation(f"the completed child could not be reaped. {result.text[:300]}")
+
     coordinator = world.agent("coordinator").play([
         Do(start_child),
         goal_wait_step("Waiting for the running child."),
         Do(lambda agent: agent.mark("waiting")),
         Await(lambda message: subagent_notice(holder["worker"].job_id)(message),
               "the child completion after deploy", timeout=420, mark="woken"),
+        Do(reap_child),
         Tool("goal_complete", {"summary": "The child completed after deploy."},
              check=lambda result: result.ok, mark="completed"),
     ])

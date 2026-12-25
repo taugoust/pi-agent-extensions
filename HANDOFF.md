@@ -4,109 +4,112 @@ Remove this file before final publication.
 
 ## Repository and publishing
 
-- Local branch is `test-nixos-e2e`, rebased onto origin/main `6bc15566`.
-- The branch includes `d3bbd137`, `21fb6e1b` and the four rebased original commits.
-- The old remote branch diverges. Do not force-push it. Parent authorized publishing HEAD to fresh
-  remote branch `test-nixos-e2e-v2` and opening a PR from that. Leave the old remote alone.
-- Parent owns the nix-config pin update. Do not touch another repository. Do not merge the PR.
+- Branch `test-nixos-e2e` is rebased onto origin/main `6bc15566`.
+- Commits include `30a65e3a`, `d3bbd137`, `21fb6e1b` and the four rebased original commits.
+- Current edits add #896/#900 and #934 cases, a passive successor-entry observation, and fixture
+  fixes.
+- The old remote branch diverges. Parent authorized publishing to fresh remote `test-nixos-e2e-v2`.
+  Never force-push the old branch. Open a PR and do not merge.
+- Parent owns the nix-config pin. Do not touch another repository.
 
-## Implemented
+## Implemented checks
 
-- Fifteen checks. Fuzz is now `e2e-fuzz-1` through `e2e-fuzz-6`, one seed and 12 steps per VM.
-- Added #913 idle-decision with delayed status RPC, #915/#918 real five-minute quiet periods, #923
-  ancestor prompting a descendant, and #925 deployed worker bundle A to B.
-- #925 is part of e2e-reload. The VM test builds two real source/bundle generations. Only those
-  test-built copies append a passive module-load marker to tui-worker-extension.ts. No product
-  source or policy in the repository is changed. The scenario also checks a coordinator in goal_wait
-  with a running child, and that child's completion after reload.
-- The VM does not load Paseo bridge. Its #108/#109 handoff is explicitly not covered.
-- Batched pure Quint guard queries without changing ordered operation choices. Equivalence was
-  checked across 12 lifecycle states. Reference queries took 87.333s, batched queries 4.525s.
-- Fuzz result and complete replay traces are printed as E2E*FUZZ*\*\_JSON as well as saved to files.
-- Late tool results now fail their deadline even if they arrive just before a polling read.
-- Goals waits for the scripted initial goal_wait result before exercising pause/resume. Startup
-  interruption remains a separate scenario. Structured statuses replace two prose checks.
+Fifteen checks. Fuzz is `e2e-fuzz-1` through `e2e-fuzz-6`, one seed and 12 steps per VM. Added
+scenarios for #913, #915/#918, #923, #925, #934 and #896/#900. Existing launching compatibility
+regression stays. #896/#900 is the actual #906 negative control, not that compatibility case.
 
-## Latest fixture changes
+The VM uses real Pi and pae offline through the Home Manager module. Only e2e-reload builds a second
+system specialization. Product, scripts, provider and specs use separate scoped inputs so result
+notes do not rebuild runtime bundles. The product source excludes nix/e2e and this handoff.
 
-- `default.nix` scopes source inputs with builtins.path. Product source excludes nix/e2e and this
-  handoff, so result documentation does not rebuild runtime bundles. Provider, scripts and specs
-  have separate stable source paths.
-- Only e2e-reload sets withDeploy=true. Other checks need no second Home Manager/system evaluation.
-- The resume race helper now gates tmux inspection and guarded removal, not Git. Automatic reaps
-  retain worktrees and need not call Git. It asserts the durable reap intent before releasing
-  resume. The stuck variant holds a tmux subprocess that ignores SIGTERM.
-- The slow Git load scenario now asserts that Git calls actually passed through its fault.
-- The existing E2E-only provider now re-prepends the shim directory after Pi's packaged wrapper
-  prepends Nix tools. Readiness JSON records commandPath. Parent approved this test-only change.
-- #925's descendant status now uses job_id. The public status tool rejects child_id.
-- Run nix fmt, syntax/line checks and commit, then validate the fresh drivers.
+A/B test-built bundles append a passive module-load marker to tui-worker-extension.ts. A new passive
+launchSuccessor-entry marker is also patched only into test-built copies. Parent explicitly approved
+both. There are no waits, manager state changes or product policy guards in those markers. Paseo
+bridge is not loaded. Its #108/#109 reload handoff is explicitly not covered.
 
-## Critical fixture correction
+Pure Quint guards are batched. Ordered choices were checked equal across 12 lifecycle states.
+Reference queries took 87.333s, batched 4.525s. Fuzz logs retain E2E*FUZZ*\*\_JSON result/replay
+data. Late tool results fail their deadlines. The #896 case latches a missed short deadline, then
+drains its late result so other controls also get tested on the pre-fix revision. It never clears
+failure.
 
-Some managers cache absolute executable paths, but native TuiWorkerTmux uses bare tmux. Stable
-wrappers alone still missed it because the packaged Pi puts its Nix tools ahead of the test PATH.
-World.setup installs pass-through wrappers before Pi starts and fault setters atomically replace
-separate shell fragments. The E2E-only provider must restore their PATH priority. Do not change
-product lookup. Wrapper delay/reset was unit-checked using a cached absolute Git executable.
+## Fault fixture details
 
-Both earlier #901/#903 fixture attempts missed the inspection gate. Do not count them as negative
-controls. The latest helper waits for actual automatic tmux removal and its durable reap intent.
+World installs stable git/tmux pass-through shims before Pi starts. Fault setters atomically replace
+separate shell fragments. The real packaged Pi prepends Nix tools, so the existing
+PI_E2E_CHANNEL_ROOT-only test provider re-prepends World’s shims and records commandPath in
+readiness JSON. Parent approved this test-provider change. Never change product tmux lookup.
 
-## Completed runs
+The #901 helper has not yet been proved. Its first pane-inspection hold previously tripped its own
+5s timeout before auto-reap reserved, about 10s later. Stuck-case passes from that early error are
+NOT valid negative controls. Latest helper skips the first inspection, gates the next one, holds the
+automatic reap’s first inspection after its durable prepare_reap record, and now requires the
+passive successor-entry marker. It uses no internal manager call or state replacement.
 
-Both requested pre-rebase fuzz checks were rerun, one at a time under timeout.
+Parent timeboxed this investigation to about 30 more minutes. If it remains unproved, explicitly
+mark #901 unproven in the table and finish/open the PR rather than keep chasing it indefinitely.
 
-| Seed | Result | Seconds | Detail                                                                    |
-| ---- | ------ | ------- | ------------------------------------------------------------------------- |
-| 1    | FAIL   | 223     | Resumed worker start did not arrive. Later main run reached #920 instead. |
-| 2    | pass   | 451     |                                                                           |
-| 3    | FAIL   | 283     | #931 cancelled waiting worker never delivers final notice                 |
-| 4    | FAIL   | 278     | #931                                                                      |
-| 5    | pass   | 274     |                                                                           |
-| 6    | pass   | 282     |                                                                           |
+## Results retained so far
 
-Raw logs are `/tmp/pae-e2e-pre-fuzz-a.log` and `-b.log`.
+Both requested pre-rebase fuzz checks were rerun, sequentially under timeout.
 
-A full main trial at test commit 21fb6e1b ran all 15 VMs with --max-jobs 15. Build wall clock was
-1021s. Host load reached about 70 on 12 CPUs. This was too much concurrency. Several scenarios
-failed earlier from startup/RPC timing and must be rerun at bounded concurrency without relaxing
-deadlines. The real stall scenario passed in 773.5s. Seeds 1 and 4 reproduced #920/#931, and 2, 5, 6
-passed. #902 reproduced #921. The #901/#903 injection was invalid in that trial.
+| Seed | Result | Seconds | Detail                                                      |
+| ---- | ------ | ------- | ----------------------------------------------------------- |
+| 1    | FAIL   | 223     | Resumed start missing. Later main run reached #920 instead. |
+| 2    | pass   | 451     |                                                             |
+| 3    | FAIL   | 283     | #931 cancelled waiting worker loses final notice            |
+| 4    | FAIL   | 278     | #931                                                        |
+| 5    | pass   | 274     |                                                             |
+| 6    | pass   | 282     |                                                             |
 
-Complete trial logs, summaries and fuzz traces are under `/tmp/pae-e2e-main-21fb/`. Machine-readable
-all-scenario results are `results.json`. The drv map is `/tmp/pae-e2e-main-21fb-drvs.json`.
-`/tmp/pae-e2e-summarize.py MAP OUTDIR` collects retained nix logs into the same structure.
+Logs are `/tmp/pae-e2e-pre-fuzz-a.log` and `-b.log`.
 
-## Dev fixture run
+Full main trial at test commit 21fb6e1b ran all 15 VMs with --max-jobs 15 in 1021s. Host load
+reached about 70 on 12 CPUs. Some early startup/RPC failures need a bounded-concurrency rerun.
+Stalls passed in 773.5s. Seeds 1/4 hit #920/#931; 2/5/6 passed. #902 hit #921. The #901/#903 fault
+was invalid in that run. Subagent_single and fuzz 3 hit real #934, not just load noise.
 
-Job `job-699a115a2d4065c982ab8e9c` finished. It used the older provider without PATH restoration.
-#901/#903 missed the inspection gate. #925 observed A after both idle worker reloads, as expected on
-main, but its final status call used invalid child_id and prevented the survival assertion. The
-status call is fixed. Do not count this as a completed #925 survival check.
+All trial logs, summaries and replay traces are `/tmp/pae-e2e-main-21fb/`, especially results.json.
+Drv map is `/tmp/pae-e2e-main-21fb-drvs.json`. `/tmp/pae-e2e-summarize.py MAP OUTDIR` collects nix
+logs.
 
-Artifacts are `/tmp/pae-e2e-continuation-fixtures/out-state.c9NDPN/results/xchg-out/`. The driver
-link `/tmp/pae-e2e-driver-continuation` needs rebuilding for the provider PATH change. Build
-e2e-reload.driver and e2e-routing.driver in one timed build, then run them one VM at a time. Dev
-runs must mkdir their output directory before passing -o. Use private TMPDIR and XDG_RUNTIME_DIR.
-Pass E2E_DEV_DRIVER=$PWD/nix/e2e/driver so Python edits need no VM rebuild.
+Dev artifacts are `/tmp/pae-e2e-continuation-fixtures/out-state.*/results/xchg-out/`.
 
-## Issues and remaining work
+- c9NDPN. Old provider missed #901/#903 faults. #925 saw A twice, then invalid child_id status.
+- cCu2iK. PATH fixed, but initial inspection timed out. #925 saw A twice and coordinator got its
+  child completion. goal_complete then refused because the child had not been reaped. This is now
+  fixed with coordinator-owned reap before goal_complete. Public status now uses job_id.
+- aoOO7X. Early reap barrier still hit the first inspection timeout. #934 deterministic 3s
+  capability delay reproduced the one-second-probe refusal in 1.25s. Keep it failing on main.
 
-- Open real failures remain #916, #920, #921, #931 and #925. #931 was filed this continuation.
-- Existing background output bug #783 was reconfirmed in code and commented, then labelled bug.
-  from/start and match run after boundedTail. Use nix log for complete build logs.
-- Validate the new resume race. It must pass main, fail pre-#901 (e.g. 56432c5c), and its stuck
-  variant must fail afc58799 before db1e093c bounded the wait. Do not accept a missing fault.
-- Run the full final main suite again with bounded concurrency, one nix build command at a time
-  under timeout, --keep-going and --keep-failed. Measure the whole wall clock. Aim around 20 min.
-- Run the pre-fix scenario table. Generic base 56432c5c is suitable for the old fixes, but #903's
-  bounded-wait negative control needs afc58799. New #913/#915/#918/#923 need their pre-fix evidence.
-- #925 fix branch is fetched as origin/fix-worker-extension-store-path at 0c24565c. Product fix is
-  b4852f26. Run the same reload scenario/check against it and record both main and fix results.
-- Parent also requested coverage for new Goal-start, worker-wake and jobs fixes if they land before
-  finishing. Main is still 6bc15566 as of the latest fetch. #930 is #929, not the #925 fix.
-- Keep real failures red and linked. Do not add product guards, skip cases or soften deadlines.
-- Finish a results table for every scenario, including main/pre-fix revisions, fuzz seeds/runtimes
-  and parallel wall clock. Remove this handoff, format, commit, push v2 and open an unmerged PR.
-- Report to parent in six lines and use task_outcome. Parent handles pane cleanup and the pin.
+No VM job is currently required to remain running. Parent handles pane cleanup.
+
+## Next
+
+1. Format, syntax/line-check and commit current edits. Marker transformation was smoke-tested on
+   HEAD, 56432c5c, afc58799 and the #925 fix source.
+2. Build `/tmp/pae-e2e-driver-matrix.nix` under timeout. It creates named driver links for main,
+   base, pre-bounded-reap and the #925 fix. Required env vars are E2E_ROOT, E2E_TEST_REV,
+   E2E_BASE_REV, E2E_BOUNDED_REV and E2E_BUNDLE_FIX_REV. Use full git rev-parse values.
+3. Run #901/#903 on main, then genuine pre-fix controls if the marker is reached. Use the timebox.
+   Base 56432c5c is pre-#901. afc58799 is before db1e093c bounded the stuck reap wait.
+4. Run main routing/#913. #913 now waits for the worker’s idle response and warms the parent at 40s
+   while preserving the worker’s full 75s idle period, so a root UI warning cannot hide the worker’s
+   question. Do not soften the worker’s completion or control deadlines.
+5. Run #925 on main and the fetched fix branch origin/fix-worker-extension-store-path, currently
+   0c24565c with product fix b4852f26. Check both marker B and Goal/child survival.
+6. Run every final main e2e check again, one build command at a time under timeout with
+   --keep-going/--keep-failed and bounded concurrency. Measure whole wall time near/below 20 min.
+7. Complete the pre-fix table. Run the same scenarios against 56432c5c and precise pre-fix sources
+   where needed. No false claims from older fixtures that passed without injecting a fault.
+8. Fetch main again. Parent wants new Goal-start, worker-wake and jobs fixes covered if they land.
+   #930 is #929, not the #925 fix. Main was still 6bc15566 at the last fetch.
+9. Keep open #916/#920/#921/#931/#925/#934 failures red and linked. Do not weaken or skip tests.
+10. Write the per-scenario main/pre-fix table, seeds/runtimes and parallel wall clock. Remove this
+    handoff, format, commit, push v2 and open an unmerged PR. Report to parent in six lines and
+    task_outcome. Parent owns the pin and pane cleanup.
+
+Harness findings were filed/commented, not fixed. #931 was filed here. Existing #783 output
+truncation was reconfirmed and commented. Existing #934 got the VM reproduction comment and bug
+label. #783 and #934 are both labelled bug. Use nix log for full logs because background_job
+from/match currently runs after boundedTail (#783).

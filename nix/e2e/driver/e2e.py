@@ -918,6 +918,7 @@ class SocketHijack:
     silent:  accept connections and never answer.
     slow:    forward every request after a delay.
     status:  delay only status requests, like a busy worker snapshot.
+    capabilities: delay only cleanup capability discovery.
     receipt: forward requests, except prompts, which get a "queued" transport receipt and a
              dropped connection without reaching the worker. That is the lost-reply case of #899.
     drop:    forward everything, but close a prompt's connection right after the worker's
@@ -927,6 +928,8 @@ class SocketHijack:
     def __init__(self, path: str, mode: str = "silent", delay: float = 30):
         self.path, self.mode, self.delay = path, mode, delay
         self.dropped: list[dict] = []
+        self.delayed: list[dict] = []
+        self.accepted = 0
         self.moved = path + ".e2e-orig"
         self.server: socket.socket | None = None
         self.stopped = threading.Event()
@@ -948,9 +951,10 @@ class SocketHijack:
                 client, _ = self.server.accept()
             except (socket.timeout, OSError):
                 continue
+            self.accepted += 1
             if self.mode == "silent":
                 held.append(client)
-            elif self.mode in {"receipt", "drop", "status"}:
+            elif self.mode in {"receipt", "drop", "status", "capabilities"}:
                 threading.Thread(target=self._receipt, args=(client,), daemon=True).start()
             else:
                 threading.Thread(target=self._proxy, args=(client,), daemon=True).start()
@@ -975,9 +979,11 @@ class SocketHijack:
             request = json.loads(line)
         except json.JSONDecodeError:
             request = {}
-        if self.mode == "status":
-            delay = self.delay if request.get("operation") == "status" else 0
-            self._proxy(client, first=data, delay=delay)
+        if self.mode in {"status", "capabilities"}:
+            matches = request.get("operation") == self.mode
+            if matches:
+                self.delayed.append(request)
+            self._proxy(client, first=data, delay=self.delay if matches else 0)
             return
         if request.get("operation") != "prompt":
             self._proxy(client, first=data, delay=0)

@@ -8,23 +8,29 @@ import shutil
 import signal
 from pathlib import Path
 
-from e2e import (CFG, Outcome, Text, Violation, completion_wake, launch, pid_alive, run,
-                 wait_until, worker_pid)
+from e2e import (CFG, Outcome, Text, Violation, completion_wake, launch, pid_alive, read_json,
+                 run, wait_until, worker_pid)
 
 
 def race(world, stuck=False):
     parent = world.start_parent()
     agent = world.agent("w1").play([Outcome(), Text("Finished the first attempt.")], then="stop")
-    worker = launch(parent, "w1", worktree=True)
+    worker = launch(parent, "w1")
     pid = worker_pid(world, worker)
     completion_wake(parent, worker.job_id, child_id=worker.child_id)
     agent.join()
     if not pid_alive(pid):
         raise Violation("the worker exited before the resume race could be injected")
-    intent = Path(agent.requests[-1].raw["manifest"]).parent / "reap-intent.json"
+    manifest = Path(agent.requests[-1].raw["manifest"])
+    group_file = manifest.parent.parent.parent / "groups" / f"{worker.job_id}.json"
+    initial = next(child for child in read_json(group_file)["children"]
+                   if child["childId"] == worker.child_id)
+    world.trace("race", boundary="before resume", state=initial["state"],
+                launch=(initial.get("launch") or {}).get("rec"), exited=initial.get("exited"))
 
-    # Resume's initial refresh sees an idle, finished worker with a delivered completion. Its
-    # post-admission tmux inspection then stops here. Other inspections continue normally.
+    successor = Path(f"/home/alice/e2e-successor-{world.parent_pid}.json")
+    successor.unlink(missing_ok=True)
+    before_gate = world.root / "inspect-before-gate"
     entered = world.root / "inspect-entered"
     release = world.root / "inspect-release"
     claim = world.root / "inspect-claim"
@@ -36,14 +42,17 @@ def race(world, stuck=False):
     trap = "trap '' TERM INT HUP; " if stuck else ""
     world.set_tool_fault("tmux",
         'case "$*" in *\'#{pane_dead}\'*)\n'
+        f'  if mkdir {q(before_gate)} 2>/dev/null; then exec {q(real)} "$@"; fi\n'
         f'  if mkdir {q(claim)} 2>/dev/null; then\n'
         f'    {q(real)} "$@" > {q(snapshot)} || exit $?\n'
         f'    touch {q(entered)}\n'
         f'    while ! test -e {q(release)}; do sleep 0.05; done\n'
         f'    cat {q(snapshot)}; exit 0\n'
-        '  fi;; esac\n'
-        'case " $* " in *" kill-pane "*)\n'
-        f'  if mkdir {q(reap_claim)} 2>/dev/null; then\n'
+        '  fi\n'
+        # The death-proof inspection precedes this record and must run freely. The first
+        # inspection after it belongs to the reserved automatic reap, before expensive cleanup.
+        f'  if grep -q \'"prepare_reap"\' {q(group_file)} '
+        f'&& mkdir {q(reap_claim)} 2>/dev/null; then\n'
         f'    touch {q(reaping)}; {trap}sleep {600 if stuck else 2}\n'
         '  fi;; esac\n'
         f'exec {q(real)} "$@"\n')
@@ -51,17 +60,23 @@ def race(world, stuck=False):
         call = parent.start_call("subagent", {"operation": "resume", "task_id": worker.task_id,
                                                "message": "RESUME_TOKEN continue."})
         wait_until(entered.exists, 20, "resume to inspect the prior worker")
-        # The saved tmux snapshot says live. The next fresh inspection will prove it dead.
+        world.trace("race", boundary="resume inspection")
         os.kill(pid, signal.SIGKILL)
         agent.pending = None
         wait_until(lambda: not pid_alive(pid), 10, "the prior worker to exit")
-        # Automatic reaps retain worktrees and need not call Git. Their durable intent and
-        # guarded tmux removal prove that cleanup was reserved after resume's admission.
-        wait_until(reaping.exists, 20, "the automatic reap's tmux removal", every=0.1)
-        if not intent.exists():
-            raise Violation("tmux removal started without the automatic reap's durable intent")
+        wait_until(reaping.exists, 20, "the reserved automatic reap's inspection", every=0.05)
+        group = read_json(group_file) or {}
+        child = next((child for child in group.get("children", [])
+                      if child.get("childId") == worker.child_id), {})
+        if not (child.get("cleanupRequests") or {}).get("prepare_reap"):
+            raise Violation("the automatic reap did not persist its cleanup request")
+        world.trace("race", boundary="automatic reap reserved")
         release.touch()
         result = call.wait()
+        observed = read_json(successor) or {}
+        world.trace("race", boundary="successor entry", observed=observed)
+        if observed.get("childId") != worker.child_id:
+            raise Violation("the injected race never reached the successor gate")
         if result.is_error:
             if stuck:
                 return  # A visible, bounded refusal is the correct stuck-cleanup outcome.

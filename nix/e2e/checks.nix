@@ -74,6 +74,7 @@ in
   e2e-faults = mkTest {
     name = "faults";
     scenarios = [
+      "bug_896_controls"
       "fault_sigstop"
       "fault_sigkill"
       "fault_socket"
@@ -92,6 +93,7 @@ in
       "bug_902_goal_interrupted_start"
       "regression_903_stuck_reap"
       "regression_906_launching"
+      "bug_934_cleanup_probe"
     ];
   };
   # #909 needs the accounts and idle-context-warning extensions.
