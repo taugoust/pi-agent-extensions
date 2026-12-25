@@ -134,6 +134,40 @@ test("initial prompt dispatch skips idle decision but later prompts still wait",
   }
 });
 
+test("an unanswered idle decision continues after its deadline and tells the parent", async () => {
+  const root = await mkdtemp(join(tmpdir(), "idle-decision-deadline-"));
+  const store = new TuiWorkerStore(root);
+  const manifest = manifestAt(root);
+  store.writeManifest(manifest);
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    send() {},
+    abort() {},
+    shutdown() {},
+  });
+  server.idleDecisionTimeoutMs = 20;
+  try {
+    const decision = await server.requestIdleDecision({
+      model: "provider/model",
+      idleMinutes: 66,
+      contextPercent: 20,
+    });
+    assert.equal(decision, "ignore");
+    const status = await server.handle(workerRequest(manifest, { operation: "status" }));
+    assert.equal(status.data.idleDecision, undefined);
+    assert.equal(status.data.readyForPrompts, true);
+    const notices = server.state.events.filter((event) => event.kind === "notification");
+    assert.equal(notices.length, 1);
+    const notice = JSON.parse(
+      await readFile((notices[0].data as { artifact: string }).artifact, "utf8"),
+    );
+    assert.equal(notice.requires_guidance, false);
+  } finally {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("turn state stays external to separate linked harness and worker trees", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-turn-wt-"));
   const repository = join(root, "repo");
