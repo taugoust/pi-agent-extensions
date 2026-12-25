@@ -18,6 +18,7 @@ import {
   activityInvalidatesOpenCompletion,
   completionIdentity,
   hasSequence,
+  isWakeNotice,
 } from "./quiet-state-machine.js";
 
 // Quiet harness state.
@@ -26,7 +27,7 @@ import {
 // recorded as receipts in the session log. Four kinds of update may wake the model:
 // - completions: a background job or subagent finished (sent only when idle),
 // - watch alerts: a watch has new events (sent only when idle),
-// - progress: coordinator state changed (sent only when idle),
+// - worker notes: a worker's turn-end report, or a note it marked wake_parent (idle only),
 // - guidance: a worker asks the parent for an answer (paced, may steer).
 // Idle-decision controls are a special kind of guidance that bypasses most gates.
 //
@@ -46,7 +47,8 @@ export type QuietUpdate = {
   displayName?: string;
   message?: string;
   requires_guidance?: boolean;
-  /** Producer-authored meaningful progress notice; wakes without entering guidance. */
+  /** Wakes the parent without entering guidance. Set on a worker's turn-end report, or by the
+   * producer for a note the parent must act on. */
   wake_parent?: boolean;
   stall?: import("../background-job/progress.ts").JobStall;
   stalled_jobs?: import("../background-job/progress.ts").JobProgress[];
@@ -212,7 +214,7 @@ const EXPLICIT_REAP_LINE =
 const MIXED_REAP_LINE =
   "Workers marked auto_reap are reaped on their own. Reap the others when follow-up is " +
   "complete, and leave a waiting worker until its background jobs end.\n";
-const PROGRESS_PREFIX = "Coordinator progress changed. Review the retained update.\n";
+const PROGRESS_PREFIX = "A worker sent a report or update. Review the retained update.\n";
 /** Opening line of every wake message that contains watch alerts. */
 export const WATCH_ALERT_PREFIX =
   "Watch alert. Read the new events with background_job events, then ack them.\n";
@@ -326,12 +328,6 @@ function nextPollMs(hub: Hub, delayMs: number): number {
 function isWatchAlert(data: QuietUpdate): boolean {
   return data.kind === "watch" && data.requires_guidance !== true && hasSequence(data);
 }
-/** Coordinator progress wakes the model without asking it for guidance. */
-function isProgressNotice(data: QuietUpdate): boolean {
-  return (
-    data.kind === "notification" && data.wake_parent === true && data.requires_guidance !== true
-  );
-}
 /** Guidance requests are paced and grouped per worker. */
 function guidanceGroup(data: QuietUpdate): string {
   return step({ pending: new Map(), receipts: new Map() }, { type: "update-classification", data })
@@ -344,8 +340,8 @@ function guidanceGroup(data: QuietUpdate): string {
 
 function completionPrefix(updates: QuietUpdate[]): string {
   const watches = updates.some(isWatchAlert);
-  const progress = updates.some(isProgressNotice);
-  const finished = updates.filter((u) => !isWatchAlert(u) && !isProgressNotice(u));
+  const progress = updates.some(isWakeNotice);
+  const finished = updates.filter((u) => !isWatchAlert(u) && !isWakeNotice(u));
   const prefix = watches ? WATCH_ALERT_PREFIX : "";
   if (!finished.length) return prefix + (progress ? PROGRESS_PREFIX : "");
   return prefix + (progress ? PROGRESS_PREFIX : "") + finishedPrefix(finished);

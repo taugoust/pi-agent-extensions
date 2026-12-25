@@ -159,11 +159,18 @@ export function completionIdentity(data: QuietUpdate): string {
 export function hasSequence(data: QuietUpdate): boolean {
   return Number.isSafeInteger(data.through_sequence) && data.through_sequence! >= 0;
 }
+/** A worker note that wakes the parent without asking it for guidance. The parent sets
+ * wake_parent on a worker's turn-end report, and a worker may set it on a mid-turn note. */
+export function isWakeNotice(data: QuietUpdate): boolean {
+  return (
+    data.kind === "notification" && data.wake_parent === true && data.requires_guidance !== true
+  );
+}
 export function isIdleWake(data: QuietUpdate): boolean {
   return (
     isCompletion(data) ||
     (data.kind === "watch" && data.requires_guidance !== true && hasSequence(data)) ||
-    (data.kind === "notification" && data.wake_parent === true && data.requires_guidance !== true)
+    isWakeNotice(data)
   );
 }
 export function alreadyHandled(state: State, key: string, rev: string): boolean {

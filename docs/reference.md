@@ -1119,8 +1119,9 @@ prior scope and new scope are retained in the parent record. Amendment advances 
 invalidate old outcome evidence and interrupts old verification. Fresh outcomes and configured
 verification are still required. A worker cannot waive its own criteria or runtime gates.
 
-Native workers can call `notify_parent({message, requires_guidance?})` without ending their task.
-Routine findings are retained outside model context; explicit guidance requests receive bounded,
+Native workers can call `notify_parent({message, requires_guidance?})` without ending their task. A
+TUI worker's note that ends its turn is its report and wakes a background parent once. Mid-turn
+findings are retained outside model context; explicit guidance requests receive bounded,
 rate-limited parent wake-ups. The parent replies using `subagent` `operation=prompt` and the
 supplied `child_id`. Acceptance means queued, not a parent decision; the worker does not
 automatically pause or wait. Use background workers for this interaction: in-flight parent tools are

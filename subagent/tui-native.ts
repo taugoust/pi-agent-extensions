@@ -1,5 +1,6 @@
 import { execFile, spawnSync } from "node:child_process";
 import { resultPage } from "./result-page.ts";
+import { TurnEndNotes } from "./turn-end-notes.ts";
 import { isPiAutoGoalManagedLaunch } from "./pi-auto-goal-host.ts";
 import { PiAutoGoalBackend } from "./pi-auto-goal-backend.ts";
 import {
@@ -1040,6 +1041,8 @@ export class TuiNativeManager {
   /** Settles when the automatic reap reserved in reapingChildren ends. */
   private childReaps = new Map<string, Promise<void>>();
   private observationEpochs = new Map<string, number>();
+  /** Decides which quiet worker notes were turn-end reports. */
+  private turnEndNotes = new TurnEndNotes();
   private cancelTimeoutMs = TUI_WORKER_CANCEL_TIMEOUT_MS;
   private retainedGroups = new Map<string, RetainedGroupIndex>();
   private groupIndex = new Map<string, string>();
@@ -4974,6 +4977,7 @@ export class TuiNativeManager {
             );
             this.notifyActivity(g, c, event.sequence);
           }
+          let turnEndNote: QuietUpdate | undefined;
           if (event.kind === "notification" || event.kind === "outcome") {
             const artifact = event.data?.artifact;
             if (typeof artifact === "string" && artifact.startsWith(`${c.directory}/`)) {
@@ -5019,12 +5023,26 @@ export class TuiNativeManager {
                       through_sequence: event.sequence,
                     };
               if (this.notify && !this.notify(update)) break;
+              if (event.kind === "notification") turnEndNote = update;
             }
           }
+          // A quiet note that ends the worker's turn is its report, so it wakes the parent.
+          // A foreground parent gets the report from its own call instead.
+          const reports = this.turnEndNotes.observe(
+            c,
+            m.workerEpoch,
+            event,
+            Date.now(),
+            turnEndNote,
+          );
+          if (g.background || g.guidanceYielded)
+            for (const report of reports) this.notify?.(report);
           // Completion is emitted from the current terminal snapshot below,
           // not historical settled events (which may precede a newer human turn).
           c.notifiedSequence = Math.max(c.notifiedSequence, event.sequence);
         }
+        const overdue = this.turnEndNotes.expired(c, m.workerEpoch, Date.now());
+        if (g.background || g.guidanceYielded) for (const report of overdue) this.notify?.(report);
       }
       // Only a missing receipt allows a resend. A queued prompt is already owned by the worker.
       const resendPolicy = nativeLaunchPolicy(
