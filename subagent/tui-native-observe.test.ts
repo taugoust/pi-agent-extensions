@@ -20,6 +20,47 @@ import {
   seedGoalIntents,
 } from "../tests/taskwarrior-store-fixture.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
+import { installQuietState } from "../shared/quiet-state.ts";
+
+async function parentWakes(manager: any, owner: string) {
+  const handlers = new Map<string, any>();
+  const entries: any[] = [];
+  const updates: any[] = [];
+  const ctx: any = {
+    hasUI: false,
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    sessionManager: {
+      getSessionId: () => owner,
+      getBranch: () => entries,
+      getEntries: () => entries,
+    },
+  };
+  const quiet = installQuietState(
+    {
+      on: (name: string, handler: any) => handlers.set(name, handler),
+      registerCommand() {},
+      appendEntry: (customType: string, data: any) =>
+        entries.push({ type: "custom", customType, data }),
+      sendMessage(message: any) {
+        entries.push({ type: "custom_message", ...message });
+        updates.push(...message.details.updates);
+      },
+    } as any,
+    5,
+    () => "send",
+  );
+  await handlers.get("session_start")({}, ctx);
+  manager.notify = (update: any) => quiet.enqueue(ctx, update);
+  return {
+    updates,
+    async flush() {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      await handlers.get("agent_settled")({}, ctx);
+    },
+    shutdown: () => handlers.get("session_shutdown")({ reason: "quit" }, ctx),
+  };
+}
 
 async function stopFixture(stopAfter: number, timeoutMs = 1000, hangCancel = false) {
   const root = await mkdtemp(join(tmpdir(), "pi-goal-stop-retry-"));
@@ -3973,6 +4014,125 @@ test("an unresponsive worker whose run ended in an error wakes the parent as fai
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test(
+  "a provider error waits only for live jobs and publishes each settlement once (#920)",
+  {
+    timeout: 5000,
+  },
+  async () => {
+    const f = await stopFixture(1);
+    const child = f.group.children[0];
+    const parent = await parentWakes(f.manager, f.owner);
+    let jobs = 1;
+    (f.worker as any).adapter.activeJobs = async () => jobs;
+    const assistant = { role: "assistant", stopReason: "error", errorMessage: "provider failure" };
+    try {
+      f.worker.running();
+      f.worker.settled({ assistant, activeJobs: jobs });
+      await f.manager.observe(f.group, child);
+      assert.equal(child.state, "waiting");
+      f.manager.notifyTerminal(f.group, child);
+      f.manager.notifyTerminal(f.group, child);
+      await parent.flush();
+      assert.equal(parent.updates.length, 1);
+      assert.equal(parent.updates[0].state, "waiting");
+      assert.ok(parent.updates[0].message);
+      const result = await f.manager.operation(
+        { operation: "result", child_id: child.childId },
+        f.owner,
+      );
+      assert.equal(result.details.checkpoint, true);
+      assert.equal(result.details.failed, false);
+      // The disk fallback must agree when the control socket cannot answer.
+      child.state = "running";
+      f.manager.failFromSettledError(f.group, child);
+      assert.equal(child.state, "waiting");
+      f.manager.notifyTerminal(f.group, child);
+      await parent.flush();
+      assert.equal(parent.updates.length, 1);
+
+      jobs = 0;
+      f.worker.consumeJobWake([]);
+      f.worker.running();
+      f.worker.settled({ assistant, activeJobs: jobs });
+      // Unfinished acceptance must not hide an error when nothing can wake the worker.
+      child.spec.acceptance = ["unfinished"];
+      await f.manager.observe(f.group, child);
+      assert.equal(child.state, "failed");
+      f.manager.notifyTerminal(f.group, child);
+      f.manager.notifyTerminal(f.group, child);
+      await parent.flush();
+      assert.equal(parent.updates.length, 2);
+      assert.equal(parent.updates[1].state, "failed");
+      child.state = "running";
+      f.manager.failFromSettledError(f.group, child);
+      assert.equal(child.state, "failed");
+    } finally {
+      await parent.shutdown();
+      await f.manager.shutdown(false);
+      await f.worker.close();
+      await rm(f.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "cancelling a reported waiting worker wakes its parent once (#931)",
+  { timeout: 5000 },
+  async (t) => {
+    for (const scenario of ["responsive", "forced-stop", "already-dead"])
+      await t.test(scenario, async () => {
+        const f = await stopFixture(1, 100, scenario === "forced-stop");
+        f.manager.cancelTimeoutMs = 200;
+        const child = f.group.children[0];
+        const parent = await parentWakes(f.manager, f.owner);
+        try {
+          f.worker.running();
+          f.worker.settled({ assistant: { stopReason: "stop" }, activeJobs: 1 });
+          await f.manager.observe(f.group, child);
+          assert.equal(child.state, "waiting");
+          f.manager.notifyTerminal(f.group, child);
+          await parent.flush();
+          assert.equal(parent.updates.length, 1);
+          assert.equal(parent.updates[0].state, "waiting");
+
+          f.manager.tmux.forceStopUnresponsive = async () => {
+            f.releaseCancel();
+            await f.worker.close();
+            return { workerEpoch: "e".repeat(32), paneId: "%1", panePid: 21 };
+          };
+          if (scenario === "already-dead") {
+            await f.worker.close();
+            f.manager.tmux.inspect = async () => ({ dead: true });
+            f.manager.tmux.cancelDeadJobs = async () => {};
+          }
+          await f.manager.operation({ operation: "cancel", child_id: child.childId }, f.owner);
+          assert.equal(child.state, "cancelled");
+          if (scenario === "forced-stop") assert.equal(child.verifiedProcessStopped, true);
+          f.manager.notifyTerminal(f.group, child);
+          f.manager.notifyTerminal(f.group, child);
+          await parent.flush();
+          assert.equal(parent.updates.length, 2);
+          assert.equal(parent.updates[1].state, "cancelled");
+          assert.equal(
+            parent.updates[1].through_sequence > parent.updates[0].through_sequence,
+            scenario === "responsive",
+          );
+          await f.manager.observe(f.group, child);
+          f.manager.notifyTerminal(f.group, child);
+          await parent.flush();
+          assert.equal(parent.updates.length, 2);
+        } finally {
+          await parent.shutdown();
+          f.releaseCancel();
+          await f.manager.shutdown(false);
+          await f.worker.close();
+          await rm(f.root, { recursive: true, force: true });
+        }
+      });
+  },
+);
 
 test("resume restarts an attempt that failed before writing its manifest", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-unstarted-resume-"));

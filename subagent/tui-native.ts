@@ -4470,6 +4470,7 @@ export class TuiNativeManager {
       { kind: "child", status: c.state },
       {
         type: "settleRetained",
+        waitingOnJobs: !!(state.waitingReport || state.waitingJobIds?.length),
         error: !!c.error,
         stopReason: report.assistant?.stopReason,
         cancelled: g.cancelled,
@@ -6949,8 +6950,11 @@ export class TuiNativeManager {
           ...(noticeSummary(c) ? { message: noticeSummary(c) } : {}),
           completion: true,
           ...(this.reapsAfterExit(g, c) ? { auto_reap: true } : {}),
-          through_sequence:
-            Number(c.report?.match(/report-(\d+)-[a-f0-9]{16}\.json$/)?.[1]) || c.runSequence || 0,
+          through_sequence: Math.max(
+            c.cancelledRunSequence ?? 0,
+            Number(c.report?.match(/report-(\d+)-[a-f0-9]{16}\.json$/)?.[1]) || 0,
+            c.runSequence ?? 0,
+          ),
         }) === true;
     } catch (cause) {
       error = String(cause).slice(0, 300);
@@ -9987,18 +9991,18 @@ export class TuiNativeManager {
                 : artifact.assistant?.stopReason === "toolUse" && snapshot.readyForPrompts === false
                   ? "Worker command authority unavailable"
                   : settledReportError(artifact);
-          child.state = child.error
-            ? "failed"
-            : artifact.assistant?.stopReason === "aborted"
-              ? "cancelled"
-              : unfinishedAssignment(child) ||
-                  snapshot.waitingOnJobs === true ||
-                  (Number.isSafeInteger(snapshot.activeJobs) && snapshot.activeJobs > 0) ||
-                  (child.spec.verification?.length &&
-                    snapshot.verification?.status === "checking") ||
-                  (artifact.assistant?.stopReason === "toolUse" && !child.lastOutcome)
-                ? "waiting"
-                : "completed";
+          child.state = checkpoint
+            ? "waiting"
+            : child.error
+              ? "failed"
+              : artifact.assistant?.stopReason === "aborted"
+                ? "cancelled"
+                : unfinishedAssignment(child) ||
+                    (child.spec.verification?.length &&
+                      snapshot.verification?.status === "checking") ||
+                    (artifact.assistant?.stopReason === "toolUse" && !child.lastOutcome)
+                  ? "waiting"
+                  : "completed";
           this.observeVerification(selected, child, manifest!, snapshot);
           this.currentVerification(child, manifest);
         }

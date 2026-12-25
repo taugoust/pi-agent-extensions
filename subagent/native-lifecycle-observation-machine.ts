@@ -56,13 +56,15 @@ export function step(state: State, event: Event): Result {
     case "liveActivity":
       return { accepted: true, state: { ...state, status: "running" } };
     case "liveReport": {
+      const waitingOnJobs =
+        typeof event.waiting !== "boolean" &&
+        (event.waiting.waitingOnJobs === true ||
+          (Number.isSafeInteger(event.waiting.activeJobs) &&
+            (event.waiting.activeJobs as number) > 0));
       const waiting =
         typeof event.waiting === "boolean"
           ? event.waiting
           : (event.waiting.verificationRequired && event.waiting.outcomeState !== "delivered") ||
-            event.waiting.waitingOnJobs === true ||
-            (Number.isSafeInteger(event.waiting.activeJobs) &&
-              (event.waiting.activeJobs as number) > 0) ||
             (event.waiting.verificationRequired &&
               event.waiting.verificationStatus === "checking") ||
             (event.stopReason === "toolUse" && !event.waiting.hasOutcome);
@@ -72,7 +74,7 @@ export function step(state: State, event: Event): Result {
           ...state,
           status: event.parentCancelledIdle
             ? "cancelled"
-            : event.assignedGoalIncomplete
+            : waitingOnJobs || event.assignedGoalIncomplete
               ? "waiting"
               : event.error || event.stopReason === "error"
                 ? "failed"

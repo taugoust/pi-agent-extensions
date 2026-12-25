@@ -154,7 +154,7 @@ export function isCompletion(data: QuietUpdate): boolean {
   return (data.kind === "subagent" || data.kind === "job") && data.completion === true;
 }
 export function completionIdentity(data: QuietUpdate): string {
-  return JSON.stringify([data.kind, data.job_id ?? data.id, data.child_id ?? data.id]);
+  return data.child_id ?? JSON.stringify([data.kind, data.job_id ?? data.id, data.id]);
 }
 export function hasSequence(data: QuietUpdate): boolean {
   return Number.isSafeInteger(data.through_sequence) && data.through_sequence! >= 0;
@@ -182,16 +182,13 @@ export function activityAlreadyRecorded(state: State, key: string, item: Item): 
     prior.update.through_sequence! >= item.data.through_sequence!
   );
 }
-/** Activity only needs a durable receipt while it makes an open completion stale.
+/** Activity only needs a durable receipt while it makes an open worker notice stale.
  * Otherwise only the latest sequence per worker matters, and memory is enough. */
 export function activityInvalidatesOpenCompletion(state: State, item: Item): boolean {
   const identity = completionIdentity(item.data),
     sequence = item.data.through_sequence!;
   const stale = (data: QuietUpdate) =>
-    isCompletion(data) &&
-    completionIdentity(data) === identity &&
-    hasSequence(data) &&
-    data.through_sequence! < sequence;
+    completionIdentity(data) === identity && hasSequence(data) && data.through_sequence! < sequence;
   for (const open of [...state.pending.values(), ...(state.unsent?.values() ?? [])])
     if (stale(open.data)) return true;
   for (const receipt of state.receipts.values())
@@ -205,7 +202,7 @@ export function hasActivityRetry(state: State, identity: string): boolean {
   );
 }
 export function completionSuperseded(state: State, data: QuietUpdate): boolean {
-  if (!isCompletion(data) || !hasSequence(data)) return false;
+  if (!hasSequence(data)) return false;
   const identity = completionIdentity(data),
     sequence = data.through_sequence!;
   if (
@@ -222,9 +219,9 @@ export function completionSuperseded(state: State, data: QuietUpdate): boolean {
       (update.activity === true &&
         receipt.state === "recorded" &&
         update.through_sequence! > sequence) ||
-      (isCompletion(update) &&
-        (receipt.state === "consumed" || receipt.state === "delivered") &&
-        update.through_sequence! >= sequence)
+      ((receipt.state === "consumed" || receipt.state === "delivered") &&
+        (update.through_sequence! > sequence ||
+          (update.through_sequence === sequence && update.state === data.state)))
     );
   });
 }

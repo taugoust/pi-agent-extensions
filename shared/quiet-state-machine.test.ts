@@ -67,7 +67,7 @@ test("pure predicates recognize completions, sequences, wake types, and exact id
   } as const;
   assert.equal(isCompletion(complete), true);
   assert.equal(isCompletion({ kind: "notification", id: "n", completion: true }), false);
-  assert.equal(completionIdentity(complete), '["subagent","job-a","child-a"]');
+  assert.equal(completionIdentity(complete), "child-a");
   assert.notEqual(
     completionIdentity(complete),
     completionIdentity({ ...complete, child_id: "child-b" }),
@@ -498,21 +498,21 @@ test(
     );
     const latest = item("latest", { ...old.data, through_sequence: 2 }, { queuedAt: 2 });
     const other = item("other", { ...old.data, child_id: "different", through_sequence: 1 });
-    const waiting = item("waiting", { ...old.data, job_id: "retry" });
+    const waiting = item("waiting", { ...old.data, child_id: "retry" });
     const retry = item("retry", {
       ...waiting.data,
       completion: undefined,
       activity: true,
       through_sequence: 1,
     });
-    const superseded = item("superseded", { ...old.data, job_id: "sup", through_sequence: 1 });
+    const superseded = item("superseded", { ...old.data, child_id: "sup", through_sequence: 1 });
     const activity = item("sup-activity", {
       ...superseded.data,
       completion: undefined,
       activity: true,
       through_sequence: 2,
     });
-    const dispatching = item("dispatching", { ...old.data, job_id: "dispatch" });
+    const dispatching = item("dispatching", { ...old.data, child_id: "dispatch" });
     const prior = state(
       [old, latest, other, waiting, superseded, dispatching],
       [receipt(dispatching, "dispatching"), receipt(activity, "recorded")],
