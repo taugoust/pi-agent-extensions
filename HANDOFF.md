@@ -77,7 +77,10 @@ have since changed. No full sandbox run on base yet.
 2. Rerun the fuzz checks in the sandbox:
    `timeout 1800 nix build -L --no-link .#checks.x86_64-linux.e2e-fuzz-a` (then `-b`).
 3. Measure parallel wall-clock time, which should stay at or under about 20 minutes:
-   `time timeout 2400 nix build -L --no-link --max-jobs 9 $(for c in subagent jobs-guidance goals reload faults bugs routing fuzz-a fuzz-b; do echo .#checks.x86_64-linux.e2e-$c; done)`
+   ```sh
+   time timeout 2400 nix build -L --no-link --max-jobs 9 $(for c in subagent jobs-guidance \
+     goals reload faults bugs routing fuzz-a fuzz-b; do echo .#checks.x86_64-linux.e2e-$c; done)
+   ```
 4. Run the base table with `nix/e2e/against.sh 56432c5c e2e-bugs`, plus `e2e-goals` and the others.
 5. Remove this file, push, then open the PR. Don't merge it. It needs the results table, the fuzz
    seed count (6 seeds, 12 steps each, about 1.5 to 4 minutes per seed), the wall-clock time and
