@@ -1847,8 +1847,16 @@ test("the reap reply deadline includes descendant observation (#867)", async () 
     assert.equal(result.details.reap_running, true);
     assert.ok(Date.now() - started < 1500);
     assert.equal(reaped, false);
+    let shutdownFinished = false;
+    const closing = manager.shutdown(false).then(() => {
+      shutdownFinished = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(shutdownFinished, false, "shutdown released a reap still in preflight");
     release();
     await notice;
+    await closing;
+    assert.equal(shutdownFinished, true);
     assert.equal(reaped, true);
     const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
     assert.ok(saved.retainedAt);

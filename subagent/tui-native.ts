@@ -9625,7 +9625,11 @@ export class TuiNativeManager {
   async operation(params: any, owner: string, signal?: AbortSignal): Promise<any | undefined> {
     if (params.operation !== "reap") return this.runOperation(params, owner, signal);
     // The reply budget includes observation, refresh and queue admission, not only cleanup.
-    const flight = this.runOperation(params, owner, signal);
+    // Track preflight too, so shutdown keeps the owner lease until background cleanup settles.
+    const flight = Promise.resolve().then(() => this.runOperation(params, owner, signal));
+    this.lifecycleFlight({ type: "beginReap", flight });
+    const end = () => this.lifecycleFlight({ type: "endReap", flight });
+    void flight.then(end, end);
     const settled = flight.then(
       (value) => ({ value }),
       (error: unknown) => ({ error }),
@@ -10957,18 +10961,12 @@ export class TuiNativeManager {
     }
     if (op === "promote") await this.promote(owner, g.id);
     if (op === "reap") {
-      const flight = this.reapGroup(g, owner, descendants, {
+      await this.reapGroup(g, owner, descendants, {
         ...params,
         confirmAdoptedCleanup: this.confirmAdoptedCleanup,
       });
-      this.lifecycleFlight({ type: "beginReap", flight });
-      const ended = flight.finally(() => this.lifecycleFlight({ type: "endReap", flight }));
-      // Escape stops waiting. The reap itself keeps its own safety checks and finishes or
-      // refuses in the background, so nothing is left half done.
-      const finished = ended.then(() => {
-        g.retainedAt = new Date().toISOString();
-        this.save(g);
-      });
+      g.retainedAt = new Date().toISOString();
+      this.save(g);
       const reapResult = () => {
         const cleanup = g.children
           .filter((c) => c.worktreeCleanup)
@@ -10993,7 +10991,6 @@ export class TuiNativeManager {
           },
         );
       };
-      await finished;
       const result = reapResult();
       this.evictRetainedGroups(owner);
       return result;
