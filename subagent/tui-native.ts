@@ -6731,6 +6731,42 @@ export class TuiNativeManager {
       }
     return left;
   }
+  /** An ancestor nudges a running descendant worker (#923). Its own parent still owns it. */
+  private async promptDescendant(g: Group, params: any, signal?: AbortSignal) {
+    const c = g.children.find(
+      (child) => child.childId === params.child_id || child.taskId === params.task_id,
+    );
+    if (!c) throw new Error("Descendant prompt requires an exact child_id or task_id");
+    if (
+      this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native") ||
+      !this.ready()
+    )
+      throw new Error("Current authority does not permit native child prompts");
+    const m = c.reaped || c.state === "pending" ? undefined : this.manifest(c);
+    if (!m || (await this.tmux.inspect(m)).dead)
+      throw new Error(`Descendant worker is not running. Ask its parent ${g.owner} to resume it`);
+    const result = await callTuiWorker(
+      m,
+      {
+        operation: "prompt",
+        mode: params.control_mode ?? "steer",
+        message: params.message ?? "Continue from the saved task context.",
+      },
+      { enqueueAck: true, signal },
+    );
+    if (!result.ok) throw new Error(`Worker prompt failed: ${result.code}: ${result.message}`);
+    return response(
+      result.receipt === "queued" ? "Prompt queued for delivery." : "Prompt delivered.",
+      {
+        operation: "prompt",
+        job_id: g.id,
+        child_id: c.childId,
+        descendant: true,
+        prompt_receipt: result.receipt,
+        prompt_request_id: result.requestId,
+      },
+    );
+  }
   private async abortDescendant(manifest: TuiWorkerManifest): Promise<void> {
     const aborted = await callTuiWorker(
       manifest,
@@ -9499,14 +9535,14 @@ export class TuiNativeManager {
     const descendantRead =
       ["list", "tasks", "reap"].includes(op) ||
       (op === "cancel" && !directTarget) ||
-      (!directTarget && ["status", "output", "result"].includes(op));
+      (!directTarget && ["status", "output", "result", "prompt"].includes(op));
     if (descendantRead && op !== "list" && op !== "tasks") {
       this.loadRetainedGroups(owner);
       ownedGroups = [...this.groups.values()].filter((g) => g.owner === owner);
     }
     let staleDescendants = false;
     let descendants: Group[] = [];
-    if (descendantRead && READ_OPS.has(op)) {
+    if (descendantRead && (READ_OPS.has(op) || op === "prompt")) {
       // Reads answer from the saved descendant state when observing every descendant worker
       // is slow. One slow worker must not hold the whole view (#896).
       const flight = this.observedDescendants(owner);
@@ -9546,6 +9582,7 @@ export class TuiNativeManager {
         (params.task_id && !descendant.children.some((c) => c.taskId === params.task_id))
       )
         throw new Error("Descendant target identity mismatch");
+      if (op === "prompt") return await this.promptDescendant(descendant, params, signal);
       if (op === "cancel") {
         if (params.task_id !== undefined)
           throw new Error("Descendant cancellation requires an exact child_id");

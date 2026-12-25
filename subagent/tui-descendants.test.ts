@@ -2451,3 +2451,26 @@ test("parent cancels a worker of a coordinator that died", async () => {
     await f.close();
   }
 });
+
+test("an ancestor prompts a running descendant and a non-ancestor cannot (#923)", async () => {
+  const f = await fixture();
+  try {
+    const sent: string[] = [];
+    (f.server as any).adapter.send = (message: string) => sent.push(message);
+    const target = f.manifests[2].childId;
+    const prompt = (owner: string, childId = target) =>
+      f.manager.operation({ operation: "prompt", child_id: childId, message: "nudge" }, owner);
+
+    await assert.rejects(prompt("unrelated"));
+    await assert.rejects(prompt("session-0", f.manifests[3].childId));
+    assert.deepEqual(sent, []);
+
+    const result = await prompt("session-0");
+    assert.equal(result.details.child_id, target);
+    assert.equal(result.details.descendant, true);
+    for (let i = 0; i < 100 && !sent.length; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(sent, ["nudge"]);
+  } finally {
+    await f.close();
+  }
+});
