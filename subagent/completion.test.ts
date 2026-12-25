@@ -637,7 +637,7 @@ test("#437 enqueue alone cannot reap a child before its saved delivery receipt",
   }
 });
 
-test("#699 direct reap reloads a target evicted during descendant observation", async () => {
+test("#699 direct reap reloads a target evicted during its target refresh", async () => {
   const f = await settledGroupFixture();
   f.group.version = 1;
   for (const child of f.group.children) child.operatorCapability = "c".repeat(64);
@@ -648,12 +648,13 @@ test("#699 direct reap reloads a target evicted during descendant observation", 
   const started = new Promise<void>((resolve) => (observationStarted = resolve));
   const gate = new Promise<void>((resolve) => (releaseObservation = resolve));
   let reaped = false;
-  f.manager.observeDescendants = async () => {
+  f.manager.refresh = async (owner: string, target: any) => {
+    assert.equal(owner, f.group.owner);
+    assert.equal(target, f.group);
     observationStarted();
     await gate;
     f.manager.indexRetainedGroup(f.group);
     f.manager.groups.delete(f.group.id);
-    return [];
   };
   f.manager.reapGroup = async () => {
     reaped = true;
