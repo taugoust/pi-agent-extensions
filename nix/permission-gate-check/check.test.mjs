@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { once } from "node:events";
+import { mock } from "node:test";
 import { fileURLToPath } from "node:url";
 import gate from "./out/permission-gate/index.js";
 import { registerBashCommandTransform } from "./out/shared/bash-command-transform.js";
@@ -13,6 +14,7 @@ const assert = (condition, message) => {
   if (!condition) throw new Error(message);
 };
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+const timeoutCases = new Set(["timeout", "prompt-timeout", "structured-timeout"]);
 
 const rejectsMode = (call) => {
   let failed = false;
@@ -82,6 +84,9 @@ function createContext(options = {}) {
 }
 
 async function runInheritedChild(name) {
+  // The production socket is unref'ed. Keep the fixture alive while its only
+  // pending deadlines use a virtual clock rather than real event-loop handles.
+  if (timeoutCases.has(name)) process.channel.ref();
   assert(
     process.env.AGENTSH_PERMISSION_GATE_SOCKET === undefined,
     "gate socket marker was not claimed and deleted during import",
@@ -98,7 +103,10 @@ async function runInheritedChild(name) {
     contextOptions.onSelect = async () => (++selections % 2 ? "Deny" : "Allow");
   }
   if (name === "prompt-timeout") {
-    contextOptions.onSelect = async () => await new Promise(() => {});
+    contextOptions.onSelect = async () => {
+      queueMicrotask(() => mock.timers.runAll());
+      await new Promise(() => {});
+    };
   }
   if (name === "abort" || name === "transport-eof") {
     contextOptions.onSelect = async (_title, _choices, settings, controller) => {
@@ -159,6 +167,7 @@ async function runInheritedChild(name) {
         }
         if (["structured-abort", "structured-transport-eof", "structured-timeout"].includes(name)) {
           if (name === "structured-abort") setTimeout(() => ctx.controller.abort(), 5);
+          if (name === "structured-timeout") queueMicrotask(() => mock.timers.runAll());
           await new Promise((resolve) =>
             signal.aborted ? resolve() : signal.addEventListener("abort", resolve, { once: true }),
           );
@@ -184,6 +193,14 @@ async function runInheritedChild(name) {
   }
   if (name === "invalid-command") registerBashCommandTransform("ssh-target", (command) => command);
   if (name === "broken-transform") registerBashCommandTransform("broken", () => "");
+  if (name === "timeout") {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    // The broker advances the handshake deadline only after receiving hello.
+    process.once("message", (message) => {
+      assert(message === "expire-timeout", "unexpected timeout fixture message");
+      mock.timers.runAll();
+    });
+  }
   gate(pi);
   assert(
     JSON.stringify(globalThis.__paeSubagentPermissionSelectionV1) ===
@@ -252,6 +269,11 @@ async function runInheritedChild(name) {
       else await pi.commands.get("permission-gate").handler("off", ctx);
       assert(settings.signal.aborted, "off did not dismiss pending UI");
     };
+  if (name === "prompt-timeout" || name === "structured-timeout") {
+    // Keep the real handshake budget. Expire the virtual deadline only once
+    // the selector has been entered and its abort listener has been installed.
+    mock.timers.enable({ apis: ["setTimeout"] });
+  }
   const tool = pi.handlers.get("tool_call");
   const results = [];
   if (name === "invalid-command") {
@@ -494,6 +516,7 @@ async function runInheritedChild(name) {
       notifications: ctx.notifications,
     }),
   );
+  if (timeoutCases.has(name)) process.disconnect();
 }
 
 function lineReader(socket) {
@@ -594,7 +617,7 @@ async function promptedBroker(socket, expectedFinish, fragmentedHello = false) {
   });
 }
 
-async function spawnInheritedChild(name, broker, timeout) {
+async function spawnInheritedChild(name, broker) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "permission-gate-check-"));
   const socketPath = path.join(root, "gate.sock");
   const server = net.createServer();
@@ -609,7 +632,6 @@ async function spawnInheritedChild(name, broker, timeout) {
     AGENTSH_PERMISSION_GATE_SOCKET: socketPath,
     PERMISSION_GATE_CHILD_CASE: name,
   };
-  if (timeout !== undefined) environment.PI_AGENTSH_PERMISSION_GATE_TIMEOUT_MS = String(timeout);
   for (const variable of [
     "PI_SUPERVISED",
     "PI_AUTO",
@@ -625,7 +647,7 @@ async function spawnInheritedChild(name, broker, timeout) {
 
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
     env: environment,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: timeoutCases.has(name) ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
   });
   const peer = await accepted;
   let stdout = "";
@@ -638,7 +660,11 @@ async function spawnInheritedChild(name, broker, timeout) {
   });
 
   try {
-    await broker(peer, () => stdout);
+    await broker(
+      peer,
+      () => stdout,
+      () => child.send("expire-timeout"),
+    );
     let timer;
     const [code, childSignal] = await Promise.race([
       once(child, "close"),
@@ -1077,11 +1103,7 @@ async function runInheritedChecks() {
     ["structured-mode-off", { type: "resolve", decision: "allow" }, true, 0],
     ["structured-pending-off", { type: "resolve", decision: "allow" }, true, 1],
   ]) {
-    const structured = await spawnInheritedChild(
-      name,
-      (socket) => promptedBroker(socket, finish),
-      name === "structured-timeout" ? 40 : undefined,
-    );
+    const structured = await spawnInheritedChild(name, (socket) => promptedBroker(socket, finish));
     assert(structured.allowed[0] === allowed, name + " authorization mismatch");
     assert(
       structured.structuredSelections.length === count,
@@ -1139,13 +1161,12 @@ async function runInheritedChecks() {
   );
   assert(aborted.blocked[0], "aborted AgentSH prompt did not fail closed");
 
-  const promptTimeout = await spawnInheritedChild(
-    "prompt-timeout",
-    (socket) =>
-      promptedBroker(socket, { type: "cancel", reason: "authorization prompt timed out" }),
-    40,
+  const promptTimeout = await spawnInheritedChild("prompt-timeout", (socket) =>
+    promptedBroker(socket, { type: "cancel", reason: "authorization prompt timed out" }),
   );
   assert(promptTimeout.blocked[0], "AgentSH prompt timeout did not fail closed");
+  assert(promptTimeout.selections.length === 1, "prompt timeout did not reach the terminal UI");
+  assert(promptTimeout.childAuthorityActive, "prompt timeout failed the transport");
 
   const malformed = await spawnInheritedChild("malformed", async (socket) => {
     const read = lineReader(socket);
@@ -1192,14 +1213,12 @@ async function runInheritedChecks() {
   });
   assert(eofBeforeComplete.blocked[0], "gate EOF before complete did not fail closed");
 
-  const timedOut = await spawnInheritedChild(
-    "timeout",
-    async (socket) => {
-      const read = lineReader(socket);
-      await read();
-    },
-    40,
-  );
+  const timedOut = await spawnInheritedChild("timeout", async (socket, _stdout, expireTimeout) => {
+    const read = lineReader(socket);
+    const hello = await read();
+    assert(hello.type === "hello", "timeout test did not receive hello");
+    expireTimeout();
+  });
   assert(timedOut.blocked[0], "gate timeout did not fail closed");
 
   const malformedSocket = await spawnMalformedStartup(
