@@ -3690,18 +3690,29 @@ export class TuiNativeManager {
       );
     const sameSnapshot = (left: Map<string, string>, right: Map<string, string>) =>
       left.size === right.size && [...left].every(([key, value]) => right.get(key) === value);
+    const initialWorktreeRecords = relevantRecords(await ownedWorktrees());
+    const targetPaths = [...new Set(initialWorktreeRecords.map((record) => record.path))];
+    const nestedIds = new Set([g, ...nested].map((group) => group.id));
+    // Only groups whose workers use one of these worktrees, and this reap's own groups, count.
+    // An unrelated worker updating its record must not block the reap.
     const groupSnapshot = () => {
       this.refreshGroupIndex();
       const snapshot = new Map<string, string>();
       for (const [id, owner] of this.groupIndex) {
         if (!owners.has(owner)) continue;
         const group = this.readGroupFromDisk(id);
-        if (group) snapshot.set(id, JSON.stringify(group));
+        const relevant =
+          group &&
+          (nestedIds.has(id) ||
+            group.children.some((child) => {
+              const cwd = child.activityCwd ?? pendingCheckout(child);
+              return targetPaths.some((path) => pathWithin(path, cwd));
+            }));
+        if (relevant) snapshot.set(id, JSON.stringify(group));
       }
       return snapshot;
     };
     const expectedGroups = groupSnapshot();
-    const initialWorktreeRecords = relevantRecords(await ownedWorktrees());
     const initialInventory = recordSnapshot(initialWorktreeRecords);
     const initialReapPhases = new Map(
       initialWorktreeRecords.map((record) => [
@@ -3718,25 +3729,33 @@ export class TuiNativeManager {
       childId: c.childId,
       attempt: c.attempt,
     };
+    // A worktree whose workers can't be observed is kept. The rest of the reap goes on, and the
+    // reason names the worker that blocked it.
+    const activityErrors = new Map<string, unknown>();
     for (const path of new Set(
       relevantRecords(await ownedWorktrees()).map((record) => record.path),
     )) {
       headSnapshots.set(path, this.worktreeHead(path));
       const idlePeers = new Set<string>();
-      const activity = await this.worktreeReapActivity(
-        g.owner,
-        path,
-        justReaped,
-        [g, ...nested],
-        idlePeers,
-      );
-      if (idlePeers.size) idlePeerPaths.add(path);
-      activityByPath.set(
-        path,
-        activity ||
-          (await foreground.worktreeReapActivity(g.owner, path, justReaped)) ||
-          (idlePeers.size > 0 && (await worktreeHasActiveUsers(path))),
-      );
+      try {
+        const activity = await this.worktreeReapActivity(
+          g.owner,
+          path,
+          justReaped,
+          [g, ...nested],
+          idlePeers,
+        );
+        if (idlePeers.size) idlePeerPaths.add(path);
+        activityByPath.set(
+          path,
+          activity ||
+            (await foreground.worktreeReapActivity(g.owner, path, justReaped)) ||
+            (idlePeers.size > 0 && (await worktreeHasActiveUsers(path))),
+        );
+      } catch (error) {
+        activityErrors.set(path, error);
+        activityByPath.set(path, true);
+      }
     }
     if (!sameSnapshot(recordSnapshot(await ownedWorktrees()), initialInventory))
       throw new Error("Worktree ownership changed during activity observation");
@@ -3782,6 +3801,7 @@ export class TuiNativeManager {
           hasPendingMessages: () => false,
           managedWorktreeIdlePeers: async (path) => idlePeerPaths.has(path),
           managedWorktreeActivity: async (path) => {
+            if (activityErrors.has(path)) throw activityErrors.get(path);
             const currentRecords = relevantRecords(await ownedWorktrees());
             if (!sameSnapshot(recordSnapshot(currentRecords), initialInventory))
               throw new Error("Worktree ownership changed after activity observation");
@@ -3829,6 +3849,9 @@ export class TuiNativeManager {
           type: "reapRefusalPolicy",
           cleanupEnabled: true,
           deadGoalAttempt,
+          // Worktrees kept only because a worker in them can't be observed don't stop this
+          // worker's reap. A worker that is seen running there still does.
+          activityOnly: error.report.blocked.every((row) => activityErrors.has(row.path)),
           mergedRootPolicy: options.mergedRootPolicy === true,
           root: { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
           blocked: error.report.blocked.map(
@@ -9171,8 +9194,17 @@ export class TuiNativeManager {
     const groups = new Map(
       [...this.groups.values(), ...extraGroups].map((group) => [group.id, group]),
     );
+    // Only workers that use this worktree count. A worker in another worktree nested inside it
+    // uses that one, and a worker elsewhere is never read or observed.
+    const nested = (await ownedWorktrees())
+      .map((record) => record.path)
+      .filter((path) => path !== targetPath && pathWithin(targetPath, path));
+    const usesTarget = (cwd: string) =>
+      pathWithin(targetPath, cwd) && !nested.some((path) => pathWithin(path, cwd));
     for (const group of groups.values())
       for (const child of group.children) {
+        if (child.activityCwd !== undefined && isAbsolute(child.activityCwd))
+          if (!usesTarget(child.activityCwd)) continue;
         if (
           supervisors.some(
             (self) =>
@@ -9219,7 +9251,7 @@ export class TuiNativeManager {
         // A pending worker hasn't launched, so it has no recorded checkout yet. It only
         // blocks a reap of the checkout it will launch in.
         if (!manifest && child.state === "pending") {
-          if (pathWithin(targetPath, pendingCheckout(child)))
+          if (usesTarget(pendingCheckout(child)))
             return { jobId: group.id, childId: child.childId, name: this.canonicalTitle(child) };
           continue;
         }
@@ -9252,7 +9284,7 @@ export class TuiNativeManager {
         }
         // Attribute by recorded launch identity before touching a possibly
         // removed, unrelated historical checkout.
-        if (!pathWithin(targetPath, activityCwd)) continue;
+        if (!usesTarget(activityCwd)) continue;
         let physicalCwd: { path: string; exists: boolean };
         try {
           physicalCwd = physicalPath(activityCwd);

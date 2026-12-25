@@ -132,3 +132,26 @@ test("borrowed roots stay distinct while configured and explicit cleanup keep me
     mergedRootPolicy: true,
   });
 });
+
+test("a worktree kept only because its worker can't be observed doesn't stop the reap", () => {
+  const event = {
+    type: "reapRefusalPolicy" as const,
+    cleanupEnabled: true,
+    deadGoalAttempt: false,
+    mergedRootPolicy: true,
+    root: { ownerSessionId: "owner", taskId: "root", childId: "root-child" },
+    blocked: [{ ownerSessionId: "owner", taskId: "root", childId: "root-child" }],
+  };
+  assert.deepEqual(refusalPolicy({ ...event, activityOnly: true }).decision, { keepRefused: true });
+  assert.deepEqual(refusalPolicy({ ...event, activityOnly: false }).decision, {
+    keepRefused: false,
+  });
+  assert.deepEqual(
+    refusalPolicy({
+      ...event,
+      activityOnly: true,
+      blocked: [{ ...event.blocked[0], remainingFiles: true }],
+    }).decision,
+    { keepRefused: false },
+  );
+});

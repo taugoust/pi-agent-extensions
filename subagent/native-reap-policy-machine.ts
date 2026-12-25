@@ -20,6 +20,8 @@ export type ReapRefusalPolicyEvent = {
   type: "reapRefusalPolicy";
   cleanupEnabled: boolean;
   deadGoalAttempt: boolean;
+  /** Every blocked worktree is kept only because a worker in it can't be observed. */
+  activityOnly?: boolean;
   mergedRootPolicy: boolean;
   root: { ownerSessionId: string; taskId: string; childId: string };
   blocked: {
@@ -65,7 +67,8 @@ export function step(event: Event): TransitionResult {
     return {
       accepted: true,
       decision: {
-        keepRefused: event.cleanupEnabled && event.deadGoalAttempt && !dirtyRefused,
+        keepRefused:
+          event.cleanupEnabled && !dirtyRefused && (event.deadGoalAttempt || !!event.activityOnly),
       },
     };
   }

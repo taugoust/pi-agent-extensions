@@ -529,3 +529,74 @@ test("reserved manager target projection is exact and emits no profile policy fi
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("managed activity never reads or observes a worker in an unrelated checkout", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worktree-reap-unrelated-activity-"));
+  const owner = "owner",
+    c = child(root, "a", true),
+    unrelatedWorker: any = child(root, "b", true);
+  const checkout = join(root, "reaped-checkout"),
+    elsewhere = join(root, "other-checkout");
+  await mkdir(checkout);
+  await mkdir(elsewhere);
+  c.directory = join(root, "workers", "1".repeat(24));
+  (c as any).operatorCapability = "1".repeat(64);
+  unrelatedWorker.directory = join(root, "workers", "2".repeat(24));
+  unrelatedWorker.operatorCapability = "2".repeat(64);
+  c.spec.cwd = checkout;
+  (c as any).activityCwd = checkout;
+  unrelatedWorker.spec.cwd = elsewhere;
+  unrelatedWorker.activityCwd = elsewhere;
+  unrelatedWorker.state = "running";
+  const group: any = { version: 1, id: `subagent-job-${"c".repeat(24)}`, owner, children: [c] };
+  const other: any = {
+    version: 1,
+    id: `subagent-job-${"d".repeat(24)}`,
+    owner,
+    children: [unrelatedWorker],
+  };
+  const setup: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  atomicPrivateJson(join(root, "groups", `${group.id}.json`), group);
+  atomicPrivateJson(join(root, "groups", `${other.id}.json`), other);
+  await setup.shutdown(false);
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  manager.owner = owner;
+  manager.reapReserved = true;
+  const touched: string[] = [];
+  manager.manifest = (observed: any) => {
+    if (observed.childId === unrelatedWorker.childId) {
+      touched.push("manifest");
+      throw new Error("unreadable unrelated manifest");
+    }
+    return undefined;
+  };
+  manager.observe = async (_g: any, observed: any) => {
+    if (observed.childId === unrelatedWorker.childId) touched.push("observe");
+    observed.observationError = "Worker request was accepted and is still running.";
+  };
+  try {
+    assert.equal(
+      await manager.worktreeReapActivity(owner, checkout, {
+        ownerSessionId: owner,
+        taskId: c.taskId,
+        childId: c.childId,
+        attempt: c.attempt,
+      }),
+      false,
+    );
+    assert.deepEqual(touched, [], "the unrelated worker was read or observed");
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
