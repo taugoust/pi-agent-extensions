@@ -838,6 +838,19 @@ function keptAfterRefusal(report: ReapReport): ReapReport {
   };
 }
 const outcomeState = (child: Child) => (child.lastOutcome as any)?.state;
+/** The error a settled report records, if any. A run that ended in a model error carries the
+ * provider's message on its last assistant reply. */
+function settledReportError(report: any): string | undefined {
+  if (typeof report?.error === "string") return report.error.slice(0, 2000);
+  if (report?.wakeStopReason === "error" || report?.wakeStopReason === "aborted")
+    return `Notification wake ended with ${report.wakeStopReason}`;
+  if (report?.assistant?.stopReason !== "error") return undefined;
+  const detail = String(report.assistant.errorMessage ?? "").trim();
+  return (detail ? `Worker run ended with an error. ${detail}` : "Worker reported an error").slice(
+    0,
+    2000,
+  );
+}
 /** Longest report summary carried in a completion notice. */
 const NOTICE_SUMMARY_CHARS = 900;
 /** The worker's own summary of its finished run, short enough for a completion notice, so the
@@ -848,8 +861,11 @@ function noticeSummary(child: Child): string | undefined {
     try {
       text = reportText(child, readPrivateJson(child.report)).trim();
     } catch {
-      return undefined;
+      text = "";
     }
+  // A failed run leads with its error, so the parent sees why without a result call.
+  if (child.state === "failed" && child.error)
+    text = text ? `${child.error}\n\n${text}` : child.error;
   if (!text) return undefined;
   if (text.length <= NOTICE_SUMMARY_CHARS) return text;
   return `${text.slice(0, NOTICE_SUMMARY_CHARS - 1)}…`;
@@ -3546,10 +3562,13 @@ export class TuiNativeManager {
       if (finalized.kind !== "child") throw new Error("Invalid child reap finalization");
       c.reaped = finalized.reaped === true;
       await persistGroup();
-    } else if (cleanup) {
+    } else {
+      // An earlier reap removed the pane. A process that outlived it still carries the
+      // worker's identity, so a later reap stops it too (#897).
+      stopWorkerLeftovers(c.childId);
       // A forced prior reap deliberately retained discoverable worktrees. A
       // later normal retry still reconciles them instead of silently succeeding.
-      await reconcile();
+      if (cleanup) await reconcile();
     }
     // Reaping releases the worker lease after guarded root/descendant cleanup or retention.
     if (c.spec.worktree) await releaseWorktree(g.owner, c.taskId, c.childId);
@@ -4402,12 +4421,7 @@ export class TuiNativeManager {
     if (!state.lastReport || (requireIdle && state.active)) return false;
     const report = this.retainedArtifact(c, state.lastReport, "report");
     c.report = state.lastReport;
-    c.error =
-      typeof report.error === "string"
-        ? report.error.slice(0, 2000)
-        : report.wakeStopReason
-          ? `Notification wake ended with ${report.wakeStopReason}`
-          : undefined;
+    c.error = settledReportError(report);
     const scopeRevision = c.spec.acceptanceRevision ?? 1;
     const outcomeCurrent =
       (state.acceptanceScope?.revision ?? scopeRevision) === scopeRevision &&
@@ -4451,6 +4465,22 @@ export class TuiNativeManager {
       throw new Error("Invalid retained settlement transition");
     c.state = settled.state.status;
     return true;
+  }
+  /** A live worker whose run ended in an error already saved its settled report. Read it from
+   * disk when the worker doesn't answer, so a slow or stuck control socket can't hide the
+   * failure from the parent (#895). The terminal notice then goes out as for any other run. */
+  private failFromSettledError(g: Group, c: Child): void {
+    if (!active(c) || c.state === "pending" || c.state === "launching") return;
+    if (g.cancelled || c.spec.assignedGoal || this.cancellationPending(c)) return;
+    try {
+      const state = new TuiWorkerStore(c.directory).readState();
+      if (state.active || !state.lastReport || this.observationSuperseded(g, c, state.sequence))
+        return;
+      if (!settledReportError(this.retainedArtifact(c, state.lastReport, "report"))) return;
+      this.settleFromRetained(g, c, true);
+    } catch {
+      /* Without readable saved evidence the worker stays as last observed. */
+    }
   }
   private cancellationPending(c: Child): boolean {
     return this.cancellingChildren?.has(c.childId) === true;
@@ -4684,6 +4714,7 @@ export class TuiNativeManager {
       if (cancellationSuperseded()) return;
       if (!result.ok) {
         this.recordObservationError(c, result.code);
+        if (!observationOnly) this.failFromSettledError(g, c);
         return;
       }
       if (isRetainedWorkerStatus(result)) {
@@ -4805,12 +4836,7 @@ export class TuiNativeManager {
         // Pi settlement is an idle turn boundary, not necessarily task completion.
         // Tool-only outcomes are legitimate, but an unreported yield/wait must
         // not advance a chain, wake the parent as complete, or claim activity.
-        c.error =
-          typeof report.error === "string"
-            ? report.error.slice(0, 2000)
-            : report.wakeStopReason === "error" || report.wakeStopReason === "aborted"
-              ? `Notification wake ended with ${report.wakeStopReason}`
-              : undefined;
+        c.error = settledReportError(report);
         if (verificationFailedForDelivery(c))
           c.error =
             `Runtime verification ${state.verification?.status ?? "unavailable"}. ` +
@@ -5017,6 +5043,7 @@ export class TuiNativeManager {
       } catch {
         /* Retain the causal error and the separate observation failure. */
       }
+      if (!observationOnly && !cancellationSuperseded()) this.failFromSettledError(g, c);
       // Parent/observer failure alone never marks a live TUI lost.
     }
   }
@@ -7451,6 +7478,46 @@ export class TuiNativeManager {
       if (!/Unknown worker operation/.test(String(error))) throw error;
     }
   }
+  /** Ends the Pi of a worker the parent cancelled. A worker that refuses or doesn't answer is
+   * stopped through its verified process identity. Its dead pane is removed by reap, or on its
+   * own once the parent got the notice. Returns why the process still runs, if it does.
+   * A coordinator's cancel already ended its Pi together with its Goal. */
+  private async stopCancelledWorker(g: Group, c: Child): Promise<string | undefined> {
+    if (c.state !== "cancelled" || c.reaped || c.exited || c.spec.assignedGoal) return;
+    try {
+      const m = this.manifest(c);
+      if (!m) return;
+      if (!(await this.tmux.inspect(m)).dead) {
+        // Reap runs configured checks on the live worker, so such a worker keeps its Pi until
+        // reap, as a finished one does.
+        if (c.spec.verification?.length)
+          return "It has configured checks, so its Pi stays until reap";
+        try {
+          await this.exitIdleWorker(m);
+        } catch {
+          const stopProof = await this.tmux.forceStopUnresponsive(m);
+          const recorded = lifecycleControlTransition(lifecycleControlState(c, g), {
+            type: "verifiedForceStop",
+            identityVerified: true,
+            processDead: true,
+            cancelGroup: false,
+            publishCancellation: false,
+            ...(c.runSequence === undefined ? {} : { lastSequence: c.runSequence }),
+          });
+          if (recorded.decision !== "forceStopPublished")
+            throw new Error("Verified worker stop was not accepted by lifecycle policy");
+          applyLifecycleControl(recorded, c, g);
+          c.forceStopProof = stopProof;
+        }
+      }
+      stopWorkerLeftovers(c.childId);
+      publishLifecycleControl(c, g, { type: "publishExit", exited: true });
+      this.save(g);
+      return;
+    } catch (error) {
+      return String(error instanceof Error ? error.message : error).slice(0, 300);
+    }
+  }
   /** A resumed Goal runs again in this worker, so a stop's cancelled mark no longer applies. */
   goalResumed(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { g, c } = this.goalManifest(owner, child, entryId, true);
@@ -9817,9 +9884,7 @@ export class TuiNativeManager {
                 ? `Notification wake ended with ${artifact.wakeStopReason}`
                 : artifact.assistant?.stopReason === "toolUse" && snapshot.readyForPrompts === false
                   ? "Worker command authority unavailable"
-                  : artifact.assistant?.stopReason === "error"
-                    ? "Worker reported an error"
-                    : undefined;
+                  : settledReportError(artifact);
           child.state = child.error
             ? "failed"
             : artifact.assistant?.stopReason === "aborted"
@@ -10688,7 +10753,16 @@ export class TuiNativeManager {
       const discarded = await this.cancelGroup(g, params.child_id ? child : undefined);
       const noun = discarded === 1 ? "prompt" : "prompts";
       const left = await this.stopDescendantWorkers(workers, signal);
+      // A cancelled worker has nothing left to run, so its Pi ends too (#897).
+      const running: { child_id: string; error: string }[] = [];
+      for (const target of params.child_id && child ? [child] : g.children) {
+        const error = await this.stopCancelledWorker(g, target);
+        if (error) running.push({ child_id: target.childId, error });
+      }
       const notes =
+        running
+          .map((row) => `\nCancelled worker ${row.child_id} is still running. ${row.error}`)
+          .join("") +
         (listError ? `\nCould not list the workers it launched: ${listError}` : "") +
         (left.length ? `\nWorkers it launched that are still running: ${left.join(", ")}` : "");
       return response(this.text(g) + `\nDiscarded ${discarded} unsent ${noun}.` + notes, {
@@ -10697,6 +10771,7 @@ export class TuiNativeManager {
         ...(params.child_id ? { child_id: child?.childId } : {}),
         group: this.publicGroup(g),
         prompts_discarded: discarded,
+        ...(running.length ? { processes_still_running: running } : {}),
         ...(left.length ? { descendants_still_running: left } : {}),
       });
     }
