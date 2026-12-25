@@ -91,6 +91,8 @@ in
       "bug_899_prompt_lost"
       "bug_901_resume_successor"
       "bug_902_goal_interrupted_start"
+      "bug_929_lost_live_start"
+      "bug_894_cancelled_start"
       "regression_903_stuck_reap"
       "regression_906_launching"
       "bug_934_cleanup_probe"

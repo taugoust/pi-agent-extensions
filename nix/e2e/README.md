@@ -56,7 +56,7 @@ Scenarios check behaviour, not wording. They never match message prose.
 | `e2e-goals`         | saved Goals: create, start, pause, resume, blocked, complete, clear           |
 | `e2e-reload`        | mid-run reload in both orders, bundle A→B and a waiting coordinator #925      |
 | `e2e-faults`        | #896/#900 controls, signals, sockets, parent restart, load and slow Git       |
-| `e2e-bugs`          | #895 #897 #899 #901 #902 #934, plus regressions #903 #906                     |
+| `e2e-bugs`          | #894 #895 #897 #899 #901 #902 #929 #934, regressions #903 #906                |
 | `e2e-routing`       | #909, with the accounts and idle-context-warning extensions                   |
 | `e2e-idle-decision` | #913, a busy status snapshot must not lose the decision                       |
 | `e2e-stalls`        | #915 and #918, real quiet/burst/quiet periods and a cancelled queued stall    |
