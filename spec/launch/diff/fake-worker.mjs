@@ -138,7 +138,12 @@ const server = createServer((socket) => {
     if (newline < 0) return;
     let response;
     try {
-      response = handle(JSON.parse(buffer.slice(0, newline)));
+      const request = JSON.parse(buffer.slice(0, newline));
+      response = handle(request);
+      // A queued transport acknowledgement is not the final durable prompt receipt.
+      // Match the real worker's two-frame mutation exchange, even when both are queued.
+      if (request.operation === "prompt" && response.ok)
+        socket.write(`${JSON.stringify(reply(request, { receipt: "queued" }))}\n`);
     } catch (error) {
       response = { protocol: 1, ok: false, code: "invalid", message: String(error) };
     }

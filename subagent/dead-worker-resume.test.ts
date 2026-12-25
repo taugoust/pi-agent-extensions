@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
@@ -14,6 +13,9 @@ import { ownedWorktrees, worktreeGit } from "../shared/subagent-worktrees.ts";
 import { isDelegatedGoalLaunchFailure } from "../shared/delegated-goal-errors.ts";
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+// Worker manifests include socket paths even when tmux is mocked. Keep every
+// fixture below the Unix socket limit regardless of a Nix builder's TMPDIR.
+const temporaryRoot = () => mkdtemp("/tmp/pi-dwr-");
 
 /** Sets environment variables for one test and returns a function that restores them. */
 function withEnvironment(values: Record<string, string>): () => void {
@@ -52,7 +54,7 @@ async function waitUntil(what: string, predicate: () => boolean | Promise<boolea
 }
 
 test("Goal coordinator preflight rejects tmux, concurrency and dirty-checkout issues", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-goal-launch-preflight-"));
+  const root = await temporaryRoot();
   const repo = join(root, "repo");
   await mkdir(repo);
   gitRepository(repo);
@@ -94,7 +96,7 @@ test("Goal coordinator preflight rejects tmux, concurrency and dirty-checkout is
 });
 
 test("live legacy Goal Resume leaves the shared cwd before opening an owned worktree", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-goal-legacy-resume-worktree-"));
+  const root = await temporaryRoot();
   const restoreGoals = goalStoreFixture(root);
   const restore = withEnvironment({
     HOME: join(root, "home"),
@@ -321,7 +323,7 @@ test("live legacy Goal Resume leaves the shared cwd before opening an owned work
 });
 
 test("a recorded Goal worktree creation keeps tmux failure behind the launch fence", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-goal-worktree-effect-boundary-"));
+  const root = await temporaryRoot();
   const restore = withEnvironment({
     HOME: join(root, "home"),
     PI_CODING_AGENT_DIR: join(root, "agent"),
@@ -389,7 +391,7 @@ test("a recorded Goal worktree creation keeps tmux failure behind the launch fen
 for (const failureStage of ["store", "save"] as const)
   for (const goalLaunch of [false, true])
     test(`${goalLaunch ? "Goal" : "ordinary"} ${failureStage} failure retains state`, async () => {
-      const root = await mkdtemp(join(tmpdir(), "pi-launch-store-effect-"));
+      const root = await temporaryRoot();
       const restoreGoals = goalStoreFixture(root);
       const restore = withEnvironment({
         HOME: join(root, "home"),
@@ -524,7 +526,7 @@ for (const failureStage of ["store", "save"] as const)
     });
 
 async function resumeDeadWorker(goalLaunch = false, goalStatus: "paused" | "blocked" = "paused") {
-  const root = await mkdtemp(join(tmpdir(), "pi-dead-worker-resume-"));
+  const root = await temporaryRoot();
   const restore = withEnvironment({
     HOME: join(root, "home"),
     PI_CODING_AGENT_DIR: join(root, "agent"),
@@ -718,7 +720,7 @@ test("a stopped Goal resumes in its worktree before its old attempt is reaped (#
 });
 
 test("resume refuses while the earlier attempt's process may still run", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-live-worker-resume-"));
+  const root = await temporaryRoot();
   const manager: any = new TuiNativeManager(
     root,
     () => "native",
@@ -796,7 +798,7 @@ test("resume refuses while the earlier attempt's process may still run", async (
 });
 
 test("resume of a cancelled worker continues while its automatic reap ends", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-cancelled-worker-resume-"));
+  const root = await temporaryRoot();
   const manager: any = new TuiNativeManager(
     root,
     () => "native",

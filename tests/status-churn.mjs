@@ -5,13 +5,20 @@
 // key receives the same value twice in a row.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const [pi, seconds, ...extensions] = process.argv.slice(2);
 assert.ok(pi && Number(seconds) > 0 && extensions.length, "usage: PI SECONDS EXTENSION...");
 const home = await mkdtemp(join(tmpdir(), "pi-status-churn-"));
+// Loading workflows/progress must not touch the user's persistent Goal backend.
+const defaults = join(home, "agent", "defaults");
+await mkdir(defaults, { recursive: true });
+await writeFile(
+  join(defaults, "workflows.json"),
+  JSON.stringify({ goals: { taskData: join(home, "tasks") } }),
+);
 const child = spawn(
   pi,
   [
@@ -43,6 +50,14 @@ const child = spawn(
   },
 );
 let exited = false;
+let observing = false;
+let readyResolve;
+let readyReject;
+const ready = new Promise((resolve, reject) => {
+  readyResolve = resolve;
+  readyReject = reject;
+});
+child.once("error", (error) => readyReject(error));
 const closed = new Promise((resolve) =>
   child.once("close", (code) => ((exited = true), resolve(code))),
 );
@@ -63,6 +78,11 @@ child.stdout.on("data", (data) => {
     } catch {
       continue;
     }
+    if (frame.type === "response" && frame.id === "status-churn-ready") {
+      if (frame.success && frame.data?.commands?.length > 0) readyResolve();
+      else readyReject(new Error(`Extension readiness failed. ${line}`));
+    }
+    if (frame.type === "extension_error") readyReject(new Error(line));
     if (frame.type !== "extension_ui_request") continue;
     let key;
     if (frame.method === "setStatus") key = `status ${frame.statusKey}`;
@@ -70,14 +90,43 @@ child.stdout.on("data", (data) => {
     else continue;
     const value = JSON.stringify(frame.statusText ?? frame.widgetLines ?? frame.text ?? null);
     calls.set(key, (calls.get(key) ?? 0) + 1);
-    if (last.has(key) && last.get(key) === value) repeats.set(key, (repeats.get(key) ?? 0) + 1);
+    if (observing && last.has(key) && last.get(key) === value)
+      repeats.set(key, (repeats.get(key) ?? 0) + 1);
     last.set(key, value);
   }
 });
-await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, Number(seconds) * 1000))]);
-assert.ok(!exited, `Pi exited before the idle period ended\n${stderr}`);
-child.kill("SIGTERM");
-await closed;
+// Loading the full bundle can take longer than the idle interval. RPC commands are
+// answered only after session_start has finished, so observe idle time after this barrier.
+child.stdin.write(`${JSON.stringify({ type: "get_commands", id: "status-churn-ready" })}\n`);
+let startupTimer;
+let idleTimer;
+try {
+  await Promise.race([
+    ready,
+    closed.then(() => {
+      throw new Error(`Pi exited during startup\n${stderr}`);
+    }),
+    new Promise((_, reject) => {
+      startupTimer = setTimeout(() => reject(new Error(`Pi startup timed out\n${stderr}`)), 90_000);
+    }),
+  ]);
+  clearTimeout(startupTimer);
+  observing = true;
+  await Promise.race([
+    closed,
+    new Promise((resolve) => (idleTimer = setTimeout(resolve, Number(seconds) * 1000))),
+  ]);
+  assert.ok(!exited, `Pi exited before the idle period ended\n${stderr}`);
+} finally {
+  clearTimeout(startupTimer);
+  clearTimeout(idleTimer);
+  observing = false;
+  child.kill("SIGTERM");
+  const killTimer = setTimeout(() => child.kill("SIGKILL"), 5000);
+  await closed;
+  clearTimeout(killTimer);
+  await rm(home, { recursive: true, force: true });
+}
 const summary = [...calls].map(
   ([key, n]) => `${key}: ${n} calls, ${repeats.get(key) ?? 0} unchanged`,
 );

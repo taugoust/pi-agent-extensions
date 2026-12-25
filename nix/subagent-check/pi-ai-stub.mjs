@@ -1,3 +1,11 @@
+// Command-registration fixtures load these helpers but never classify provider errors.
+export function isContextOverflow() {
+  throw new Error("Provider error classification is unavailable in the test double");
+}
+export function isRetryableAssistantError() {
+  throw new Error("Provider error classification is unavailable in the test double");
+}
+
 const optional = Symbol.for("TypeBox.Optional");
 export const Type = {
   String: (options = {}) => ({ type: "string", ...options }),

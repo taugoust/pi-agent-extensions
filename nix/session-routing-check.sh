@@ -52,4 +52,6 @@ mkdir -p "$pi"
 echo '{"type":"module","main":"./index.js"}' >"$pi/package.json"
 echo 'export const getAgentDir = () => process.env.HOME;' >"$pi/index.js"
 
-node --test "${compiled[@]}"
+for file in "${compiled[@]}"; do
+  timeout -k 10s 180s node --test "$file"
+done

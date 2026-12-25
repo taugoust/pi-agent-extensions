@@ -498,7 +498,8 @@ module scenarios {
       .then(move("goalWake", canWake(s), doWake(s)))
       .expect(not(s.goal.waiting) and coordinatorRunning(s))
 
-  // #797 observations never finish work. Output and CPU each rearm, unknown breaks continuity.
+  // #797 observations never finish work. Output and CPU rearm observation, unknown breaks
+  // continuity. The one stall notice per run stays consumed across all of them (#917).
   run stalledWorkerJobsTest =
     init
       .then(move("launch", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)))
@@ -523,9 +524,10 @@ module scenarios {
       .expect(not(jobStalled(s, "j1")))
       .then(move("jobQuiet", canJobQuiet(s, "j1"), doJobQuiet(s, "j1")))
       .then(move("jobQuiet", canJobQuiet(s, "j1"), doJobQuiet(s, "j1")))
-      .then(move("jobStallNotify", canJobStallNotify(s, "j1"), doJobStallNotify(s, "j1")))
+      .expect(jobStalled(s, "j1") and job(s, "j1").stallNotified)
+      .then(refused(canJobStallNotify(s, "j1")))
       .then(move("jobOutput", canJobOutput(s, "j1"), doJobOutput(s, "j1")))
-      .expect(not(waitingOnStalledJobs(s, p1)) and not(job(s, "j1").stallNotified) and safety)
+      .expect(not(waitingOnStalledJobs(s, p1)) and job(s, "j1").stallNotified and safety)
 
   // Recovery from a messy state: the parent died with a running Goal, a worker and a job.
   run recoveryCleansUpTest =

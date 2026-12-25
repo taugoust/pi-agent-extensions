@@ -113,7 +113,7 @@ export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) =>
       const routing = (globalThis as any).__paeSubagentRoutingV1;
       const selected = await routing.getSnapshot({ sessionId: owner });
       const provider = selected.selection?.providerId ?? "offline-profile-fixture";
-      assert.equal(first.spec.model, `${provider}/gpt-6-luna:low`);
+      assert.equal(first.spec.model, `${provider}/gpt-6.1-sol:high`);
       assert.equal(first.spec.cleanupWorktreesOnReap, true);
       await executor.pause(entry);
       await executor.verifyStopped(entry);

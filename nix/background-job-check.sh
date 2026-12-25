@@ -214,7 +214,7 @@ env -i PATH="$PATH" HOME="$workdir/home" TMPDIR="$workdir/tmp" TEST_TMUX="$TEST_
   PI_CODING_AGENT_DIR="$workdir/reap-agent" \
   PI_BACKGROUND_JOB_STORE_ROOT="$workdir/reap-agent/state/background-jobs-v1" \
   XDG_DATA_HOME="$workdir/reap-data" XDG_STATE_HOME="$workdir/reap-state" \
-  node "$outdir/background-job/systemd-unpublished-reap.test.mjs"
+  timeout -k 10s 180s node "$outdir/background-job/systemd-unpublished-reap.test.mjs"
 
 earendil="$outdir/node_modules/@earendil-works/pi-coding-agent"
 mkdir -p "$earendil"

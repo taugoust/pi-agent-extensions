@@ -11,6 +11,8 @@ pkgs.runCommand "status-churn-check"
       pkgs.coreutils
       pkgs.nodejs
       pkgs.git
+      pkgs.taskwarrior3
+      pkgs.util-linux
     ];
   }
   ''
@@ -22,6 +24,8 @@ pkgs.runCommand "status-churn-check"
       [ "$name" = mac-system-theme ] && continue
       [ -f "$dir/index.ts" ] && extensions+=("''${dir%/}")
     done
+    STATUS_CHURN_SCRIPT=${../tests/status-churn.mjs} \
+      timeout 30s node --test ${../tests/status-churn.test.mjs}
     timeout 120s node ${../tests/status-churn.mjs} ${piPackage}/bin/pi 12 "''${extensions[@]}"
     touch "$out"
   ''

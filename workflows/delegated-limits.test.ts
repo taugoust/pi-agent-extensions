@@ -241,7 +241,10 @@ test(
     );
     assert.ok(intent);
     assert.ok(registry.blockedReason());
-    assert.deepEqual(registry.snapshot().entries[0], original);
+    assert.deepEqual(registry.snapshot().entries[0], {
+      ...original,
+      observation: { state: "unavailable" },
+    });
   },
 );
 test(
