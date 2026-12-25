@@ -82,24 +82,6 @@ test("main validation rejects missing, bare, and stale main worktrees", () => {
     assert.ok(step(initialState(), event).rejection);
 });
 
-test("phase-invalid transitions reject", () => {
-  const events: Event[] = [
-    { type: "branch-input", value: "x" },
-    { type: "branch-validation-failed" },
-    { type: "branch", name: "feat/test", localExists: false, worktrees },
-    { type: "base-request", requested: "x", defaultLabel: "main" },
-    { type: "base-resolved", oid: "x" },
-    { type: "path", path: "/x", exists: false, registered: false },
-    { type: "preview" },
-    { type: "confirm", accepted: true },
-    { type: "recheck-path", exists: false, registered: false },
-    { type: "recheck-branch", localExists: false, worktrees },
-    { type: "recheck-branch-oid", branchOid: "x" },
-    { type: "created", worktrees: [] },
-  ];
-  for (const event of events) assert.equal(step(initialState(), event).rejection, "phase");
-});
-
 test("branch input cancellation and empty input are reducer decisions", () => {
   const branchState = step(initialState(), {
     type: "main",

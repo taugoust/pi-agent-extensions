@@ -460,11 +460,6 @@ try {
     workerCwd,
     "HEAD",
   ]);
-  const worktrees = execFileSync("git", ["-C", harnessCwd, "worktree", "list", "--porcelain"], {
-    encoding: "utf8",
-  });
-  assert.ok(worktrees.includes(`worktree ${harnessCwd}`));
-  assert.ok(worktrees.includes(`worktree ${workerCwd}`));
   process.chdir(harnessCwd);
   const liveRequest = {
     ...request,

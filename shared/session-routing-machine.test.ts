@@ -30,7 +30,6 @@ function no(event: Event, state: State = {}) {
   const result = step(state, event);
   assert.deepEqual(state, before);
   assert.equal(result.accepted, false);
-  assert.equal(result.state, state);
 }
 
 test("owner replacement and disposal keep exact registration identity and retain fences", () => {

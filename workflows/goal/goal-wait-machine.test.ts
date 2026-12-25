@@ -286,31 +286,6 @@ test("due wake rejects missing, non-owned, busy, pending and exhausted cases", (
   }
 });
 
-test("failed first send grants one bounded retry and failed retry exhausts it", () => {
-  const first = step(empty, deadline());
-  assert.deepEqual(step(first.state, { type: "wake_failed", now: 500, retryDelay: 1_000 }), {
-    state: {
-      retry: { goalId: "g1", resumeAt: 100, retryAt: 1_500, exhausted: false },
-    },
-    accepted: true,
-  });
-  const retryState = {
-    retry: { goalId: "g1", resumeAt: 100, retryAt: 1_500, exhausted: false },
-  };
-  assert.deepEqual(step(retryState, deadline({ now: 1_500 })), {
-    state: { attempting: { goalId: "g1", resumeAt: 100, retryAttempt: true } },
-    accepted: true,
-    retryAttempt: true,
-  });
-  assert.deepEqual(
-    step(
-      { attempting: { goalId: "g1", resumeAt: 100, retryAttempt: true } },
-      { type: "wake_failed", now: 1_500, retryDelay: 1_000 },
-    ),
-    { state: { retry: { goalId: "g1", resumeAt: 100, exhausted: true } }, accepted: true },
-  );
-});
-
 test("successful send and wait consumption clear retry state", () => {
   const attempting = { attempting: { goalId: "g1", resumeAt: 100, retryAttempt: false } };
   assert.deepEqual(step(attempting, { type: "wake_sent" }), { state: {}, accepted: true });

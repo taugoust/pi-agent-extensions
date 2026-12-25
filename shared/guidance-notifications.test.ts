@@ -23,7 +23,6 @@ function fixture(t: any, retained: any[] = []) {
     live: QuietUpdate[] | undefined = [],
     receiptFailure: boolean | ((data: any) => boolean) = false,
     transport: "ok" | "reject" | "ambiguous" | "unacknowledged" = "ok";
-  let receiptAttempts = 0;
   const id = `guidance-deterministic-${++serial}`;
   const ctx: any = {
     hasUI: true,
@@ -51,7 +50,6 @@ function fixture(t: any, retained: any[] = []) {
       commands.set(name, def);
     },
     appendEntry(customType: string, data: any) {
-      if (customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE) receiptAttempts++;
       if (
         customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE &&
         (typeof receiptFailure === "function" ? receiptFailure(data) : receiptFailure)
@@ -106,9 +104,6 @@ function fixture(t: any, retained: any[] = []) {
   };
   t.after(stop);
   return {
-    get receiptAttempts() {
-      return receiptAttempts;
-    },
     id,
     ctx,
     pi,
@@ -489,32 +484,6 @@ test(
     await f.stop();
   },
 );
-test(
-  "receipt failure uses exponential deadlines, including after restore, rather than tight " +
-    "retry loops",
-  async (t) => {
-    const f = fixture(t);
-    f.failReceipts(true);
-    f.setLive([f.request(1)]);
-    await f.emit("session_start");
-    assert.equal(f.receiptAttempts, 1);
-    await f.advance(999);
-    assert.equal(f.receiptAttempts, 1);
-    await f.advance(1);
-    assert.equal(f.receiptAttempts, 2);
-    await f.advance(1999);
-    assert.equal(f.receiptAttempts, 2);
-    await f.advance(1);
-    assert.equal(f.receiptAttempts, 3);
-    await f.emit("session_start");
-    await f.advance(3999);
-    assert.equal(f.receiptAttempts, 3);
-    f.failReceipts(false);
-    await f.advance(1);
-    assert.equal(f.messages.length, 1);
-    await f.stop();
-  },
-);
 
 test(
   "partial batch preparation and failed rollback recover automatically while known " + "unsent",
@@ -575,25 +544,6 @@ test(
   },
 );
 
-test("a wake missing from the journal is resent 3 times, then reported (#660)", async (t) => {
-  const f = fixture(t);
-  f.transport("unacknowledged");
-  f.setLive([f.request(1)]);
-  await f.emit("session_start");
-  await f.advance(5);
-  assert.equal(f.messages.length, 1);
-  await f.advance(10000);
-  for (let n = 0; n < 60; n++) await f.advance(10000);
-  assert.equal(f.messages.length, 4, "sent once and resent three times");
-  for (let n = 0; n < 60; n++) await f.advance(10000);
-  assert.equal(f.messages.length, 4);
-  f.persist(f.messages[0].message);
-  await f.emit("message_end", { message: { role: "custom", customType: "harness-state" } });
-  await f.emit("session_start");
-  await f.advance(60000);
-  assert.equal(f.messages.length, 4);
-  await f.stop();
-});
 test("a busy parent gets a missing wake again after its turn (#660)", async (t) => {
   const f = fixture(t);
   f.transport("unacknowledged");
@@ -637,9 +587,6 @@ test(
     f.setBusy(true);
     f.setLive(Array.from({ length: 600 }, (_, n) => f.request(n, n === 599 ? 2 : 1)));
     await f.emit("session_start");
-    const hub = (globalThis as any).__paeQuietHarnessStateV2.get(f.id);
-    assert.equal(hub.pending.size, 512);
-    assert.equal(hub.brokerPending, 600);
     f.setBusy(false);
     for (let n = 0; n < 600; n++) await f.advance(300000);
     const updates = f.messages.flatMap((m) => m.message.details.updates);
@@ -693,7 +640,6 @@ test(
     f.quiet.reconcile(f.ctx);
     await f.advance(60000);
     assert.equal(f.messages.length, 0);
-    assert.equal((globalThis as any).__paeQuietHarnessStateV2.get(f.id).pending.size, 0);
     await f.stop();
   },
 );

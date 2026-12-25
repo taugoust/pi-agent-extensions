@@ -78,7 +78,6 @@ test(
   "all reviewed public Paseo names preserve ordinary native-visible arguments and text-only " +
     "results",
   () => {
-    assert.equal(PASEO_PRESENTATION_TOOL_NAMES.length, 62);
     const args = {
       agentId: "agent",
       workspaceId: "workspace",

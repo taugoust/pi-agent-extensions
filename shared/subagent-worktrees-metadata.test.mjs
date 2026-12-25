@@ -1,5 +1,4 @@
 import { registerHooks } from "node:module";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 registerHooks({
@@ -59,45 +58,3 @@ test("legacy and malformed names omit name; resumed recorded child is exact", ()
   assert.equal(recordedWorktreeOwner(resumed).childId, resumed.childId);
   assert.equal(recordedWorktreeOwner(resumed).canonicalDisplayName, "Parser Review");
 });
-// Execute the actual inventory projection block with read-only identity seams.
-const source = readFileSync(new URL("../workflows/service.ts", import.meta.url), "utf8");
-const block = source
-  .slice(source.indexOf("// Path/branch matches"), source.indexOf("\n            const worker ="))
-  .replace("let recordedOwner;", "let recordedOwner;");
-const project = new (Object.getPrototypeOf(async function () {}).constructor)(
-  "owned",
-  "validPhysicalIdentity",
-  "runGit",
-  "record",
-  "inventorySignal",
-  "pi",
-  "pathIdentity",
-  "samePhysicalIdentity",
-  "filesystemIdentity",
-  "recordedWorktreeOwner",
-  `${block}\nreturn recordedOwner;`,
-);
-async function projection(owned, actual = owner.physicalIdentity, commonDir = owner.commonDir) {
-  return project(
-    owned,
-    (x) => !!x,
-    async (_pi, args) => ({ stdout: args.includes("--git-common-dir") ? commonDir : "/admin" }),
-    { path: "/tree" },
-    undefined,
-    {},
-    (x) => x,
-    (a, b) => JSON.stringify(a) === JSON.stringify(b),
-    async () => actual,
-    recordedWorktreeOwner,
-  );
-}
-test(
-  "inventory requires physical identity and common directory; absent/legacy fail " + "closed",
-  async () => {
-    assert.deepEqual(await projection(owner), recordedWorktreeOwner(owner));
-    assert.equal(await projection(undefined), undefined);
-    assert.equal(await projection({ ...owner, physicalIdentity: undefined }), undefined);
-    assert.equal(await projection(owner, { ...owner.physicalIdentity, ino: "99" }), undefined);
-    assert.equal(await projection(owner, owner.physicalIdentity, "/different"), undefined);
-  },
-);

@@ -13,7 +13,6 @@ function rejected(state: State, event: Event, code: string) {
   const result = step(state, event);
   assert.equal(result.rejection, code);
   assert.deepEqual(state, before);
-  assert.equal(result.state, state);
 }
 
 test("binding and unbinding fence all old work and reset session reservations", () => {

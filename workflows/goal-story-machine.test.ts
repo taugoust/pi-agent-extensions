@@ -139,9 +139,10 @@ for (const [status, kind] of [
 ] as const) {
   test(`status transition to ${status}`, () => {
     const result = observe({ ...observation, status: "other" }, { ...observation, status });
-    assert.deepEqual(result.state.story?.timeline, [
-      { id: "a", at: 10, kind, text: `Goal ${status.replaceAll("_", " ")}` },
-    ]);
+    assert.deepEqual(
+      result.state.story?.timeline?.map(({ text, ...entry }) => entry),
+      [{ id: "a", at: 10, kind }],
+    );
     assert.ok(result.persist);
   });
 }

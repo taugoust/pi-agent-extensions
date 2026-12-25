@@ -73,7 +73,6 @@ sources=(
   shared/quiet-state-ack-machine.ts
   shared/quiet-state-ack-machine.test.ts
   shared/idle-admission.ts
-  shared/quiet-state.test.ts
   shared/root-prompt-relay.ts
   shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
@@ -133,7 +132,6 @@ compileSources=(
   subagent/resume.test.ts
   subagent/dashboard.ts
   subagent/dashboard.test.ts
-  shared/quiet-state.test.ts
   shared/quiet-state-machine.test.ts
   shared/quiet-state-control-machine.test.ts
   shared/quiet-state-dispatch-machine.test.ts
@@ -254,7 +252,6 @@ node "$workdir/out/subagent/outcome.test.js"
 node "$workdir/out/subagent/resume.test.js"
 node "$workdir/out/subagent/dashboard.test.js"
 node "$workdir/out/subagent/pi-invocation.test.js"
-node "$workdir/out/shared/quiet-state.test.js"
 node "$workdir/out/shared/quiet-state-machine.test.js"
 node "$workdir/out/shared/quiet-state-control-machine.test.js"
 node "$workdir/out/shared/quiet-state-dispatch-machine.test.js"

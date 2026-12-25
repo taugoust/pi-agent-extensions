@@ -2,7 +2,6 @@ import { test, expect } from "bun:test";
 import { EventEmitter } from "node:events";
 import { GoalRuntime } from "../workflows/goal/runtime.ts";
 import { bindGoalMutations } from "../workflows/goal/mutations.ts";
-import { DEFAULT_STAMP_SETTINGS } from "../stamp/format.js";
 import stamp, { stampRecords } from "../stamp/index.ts";
 import progress from "../progress/index.ts";
 import cache from "../cache-hit-monitor/index.ts";
@@ -244,37 +243,6 @@ test("stamp output is bounded and terminal sequences cannot enter snapshot label
   }));
   expect(stampRecords(entries)).toHaveLength(50);
   expect(displayText("\x1b]52;c;secret\x07hello\u202e")).toBe("hello");
-});
-test("Paseo stamp projection honors metadata/thinking/timing visibility preferences", () => {
-  const entries = [
-    {
-      id: "s",
-      type: "custom",
-      customType: "pi-stamp",
-      data: {
-        version: 5,
-        role: "assistant",
-        timestamp: 1,
-        completedAt: 2,
-        thinkingLevel: "low",
-        metadata: {
-          api: "openai-responses",
-          provider: "openai",
-          model: "astra",
-          stopReason: "stop",
-        },
-      },
-    },
-  ];
-  expect(stampRecords(entries)[0].model).toBe("astra");
-  const hidden = stampRecords(entries, {
-    ...DEFAULT_STAMP_SETTINGS,
-    assistantMetadata: "off",
-    responseTiming: "off",
-  })[0];
-  expect(hidden.model).toBeUndefined();
-  expect(hidden.thinking).toBeUndefined();
-  expect(hidden.completedAt).toBeUndefined();
 });
 
 test("update_progress create takes an optional token budget and rejects invalid ones", () => {

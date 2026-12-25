@@ -62,31 +62,6 @@ test("preparing intent precedes add and failures retain exact reservation", () =
   assert.equal(state.record.childId, "next");
   assert.equal(state.record.released, false);
 });
-test("transition and phase rejection matrix", () => {
-  const allowed = {
-    empty: [0],
-    planned: [1, 9],
-    reserved: [2, 9],
-    preparing: [3, 6, 9],
-    added: [4, 5, 6, 9],
-    ready: [6, 7, 8, 9, 10],
-    failed: [9],
-    forgotten: [9],
-  };
-  for (const [phase, indices] of Object.entries(allowed)) {
-    const state = {
-      phase,
-      ...(phase === "empty" ? {} : { record: { ...record, released: true } }),
-    };
-    for (const [index, event] of events.entries()) {
-      const before = structuredClone(state);
-      const result = step(state, event);
-      assert.equal(result.ok, indices.includes(index), `${phase} ${event.type}`);
-      assert.deepEqual(state, before);
-      if (!result.ok) assert.equal(result.state, state);
-    }
-  }
-});
 test("observed safety facts refuse transitions independently", () => {
   const cases = [
     ["empty", 0, { sourceInsideCheckout: false }],

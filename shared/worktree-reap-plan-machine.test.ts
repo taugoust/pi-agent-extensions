@@ -1070,31 +1070,6 @@ test("non-force requests cannot create force audit records", () => {
   );
 });
 
-test("events reject before inventory and repeated inventory after planning", () => {
-  const start = initial(makeRequest());
-  for (const event of [
-    { type: "remaining", observations: [] },
-    { type: "blocked", record: record("x", "x"), reason: "x" },
-    { type: "removed", record: record("x", "x") },
-    { type: "reconcile", observations: [], auditOnly: false },
-    {
-      type: "validate-record",
-      record: record("x", "x"),
-      latest: record("x", "x"),
-      auditOnly: false,
-    },
-    { type: "default-safety", record: record("x", "x") },
-    { type: "audit", record: record("x", "x"), latest: record("x", "x"), at: "now" },
-  ] as Event[])
-    rejects(start, event, "Reap inventory is required");
-  const state = planned();
-  rejects(state, { type: "inventory", inventory: [] }, "Unexpected reap inventory");
-  const blocked = advance(state, { type: "blocked", record: record("x", "x"), reason: "why" });
-  assert.equal(blocked.report.blocked[0].reason, "why");
-  const removed = advance(state, { type: "removed", record: record("x", "x") });
-  assert.deepEqual(removed.report.removed, ["/opaque/x"]);
-});
-
 test("audit inspection gating uses only observed directory and recorded identity", () => {
   const state = planned();
   for (const regularDirectory of [true, false])

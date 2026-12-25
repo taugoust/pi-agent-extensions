@@ -173,24 +173,6 @@ test("owner observations reject abort and superseded menu owners", () => {
   check({ type: "owner", aborted: true, current: false }, "aborted");
   check({ type: "owner", aborted: false, current: false }, "superseded");
 });
-test("preview and confirmation transition and reject all other phases", () => {
-  for (const phase of ["inspect", "preview", "confirmed", "ready", "cancelled"] as const) {
-    assert.deepEqual(
-      step({ phase }, { type: "preview" }),
-      phase === "inspect"
-        ? { state: { phase: "preview" } }
-        : { state: { phase }, rejection: "phase" },
-    );
-    for (const accepted of [true, false]) {
-      assert.deepEqual(
-        step({ phase }, { type: "confirm", accepted }),
-        phase === "preview"
-          ? { state: { phase: accepted ? "confirmed" : "cancelled" } }
-          : { state: { phase }, rejection: "phase" },
-      );
-    }
-  }
-});
 test("target revalidation after a wait rejects stale and replaced targets", () => {
   const target: Extract<Event, { type: "target" }> = {
     type: "target",

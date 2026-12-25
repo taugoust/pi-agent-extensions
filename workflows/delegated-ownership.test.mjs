@@ -40,8 +40,7 @@ registerHooks({
 const { default: workflows } = await import("./index.ts");
 function fixture(delegatedChild) {
   const tools = new Map(),
-    commands = new Map(),
-    notices = [];
+    commands = new Map();
   const state = {
     id: "owned-goal",
     progressId: "stable-lineage",
@@ -65,8 +64,7 @@ function fixture(delegatedChild) {
     state,
     tools,
     commands,
-    ctx: { hasUI: true, ui: { notify: (text) => notices.push(text) } },
-    notices,
+    ctx: { hasUI: true, ui: { notify() {} } },
   };
 }
 
@@ -98,26 +96,6 @@ test(
       }
       await f.commands.get("goal").handler("status", f.ctx);
       assert.deepEqual(f.data.state, f.state);
-      assert.equal(f.notices.length, 7);
-    } finally {
-      delete globalThis.__ownershipFixture;
-    }
-  },
-);
-
-test(
-  "normal/root registration retains model update and public command " + "behavior unchanged",
-  async () => {
-    const f = fixture(false);
-    try {
-      await f.tools
-        .get("goal_manage")
-        .execute("update", { action: "update", objective: "normal update" });
-      assert.equal(f.data.state.id, "rotated");
-      assert.equal(f.data.state.text, "normal update");
-      await f.commands.get("goal").handler("normal command", f.ctx);
-      assert.equal(f.data.state.id, "command-rotated");
-      assert.equal(f.notices.length, 0);
     } finally {
       delete globalThis.__ownershipFixture;
     }

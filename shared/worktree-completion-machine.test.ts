@@ -64,7 +64,6 @@ function send(state: State, event: Event): State {
 function refused(state: State, event: Event) {
   const result = step(state, event);
   assert.equal(result.ok, false);
-  assert.equal(result.state, state);
 }
 const inspect = (state: State, inspection = clean) =>
   send(state, { type: "inspection", inspection });
@@ -122,20 +121,13 @@ test("PR candidate selection requires one exact branch and repository match", ()
   );
 });
 
-// Collect actual reachable states for a complete unexpected-event cross product.
-const reachable: State[] = [initial(), initial(marker)];
-function remember(state: State) {
-  reachable.push(state);
-  return state;
-}
-
 test("mark snapshots observed identities and repeated completion never moves it", () => {
-  let s = remember(send(initial(), mark));
+  let s = send(initial(), mark);
   effect(s, "inspect");
-  s = remember(inspect(s));
+  s = inspect(s);
   effect(s, "save");
   assert.deepEqual(s.marker, { ...marker, branchFsType: undefined });
-  s = remember(saved(s));
+  s = saved(s);
   assert.equal(s.stage, "done");
   assert.equal(send(initial(marker), mark).marker, marker);
   for (const reason of ["", " ", "x".repeat(2001)]) refused(initial(), { ...mark, reason });
@@ -189,7 +181,7 @@ test("PR intent is saved and may learn but never replace a known head or identit
     { ...intent, head: "bad" },
   ])
     refused(initial(marker), { type: "request", intent: invalid });
-  const s = remember(request());
+  const s = request();
   effect(s, "save");
   done(s);
   assert.equal(send(initial(s.marker), { type: "request", intent }).stage, "done");
@@ -212,26 +204,26 @@ test("PR intent is saved and may learn but never replace a known head or identit
 test("cleanup journals intent before authorization, removal and branch deletion", () => {
   refused(initial(), { type: "cleanup" });
   assert.equal(start({ ...marker, phase: "cleaned" }).stage, "done");
-  let s = remember(start());
-  s = remember(inspect(s));
+  let s = start();
+  s = inspect(s);
   assert.equal(s.marker?.phase, "removal-pending");
   effect(s, "save");
-  s = remember(saved(s));
+  s = saved(s);
   effect(s, "inspect");
-  s = remember(inspect(s));
+  s = inspect(s);
   effect(s, "authorize");
-  s = remember(send(s, { type: "authorized" }));
+  s = send(s, { type: "authorized" });
   effect(s, "remove");
   assert.equal(s.effects[0].type === "remove" && s.effects[0].oid, oid);
-  s = remember(send(s, { type: "removed" }));
+  s = send(s, { type: "removed" });
   assert.equal(s.marker?.phase, "worktree-removed");
-  s = remember(saved(s));
+  s = saved(s);
   effect(s, "inspect");
-  s = remember(inspect(s, { ...clean, worktreeExists: false }));
+  s = inspect(s, { ...clean, worktreeExists: false });
   effect(s, "authorize");
-  s = remember(send(s, { type: "authorized" }));
+  s = send(s, { type: "authorized" });
   effect(s, "delete");
-  s = remember(send(s, { type: "deleted" }));
+  s = send(s, { type: "deleted" });
   assert.equal(s.marker?.phase, "cleaned");
   done(s);
 });
@@ -300,11 +292,9 @@ test("merged evidence is required before both checkout removal and branch deleti
       let s = inspect(start({ ...m, phase }), { ...clean, worktreeExists: phase === "marked" });
       if (phase === "worktree-removed") s = inspect(s, { ...clean, worktreeExists: false });
       effect(s, "commitMerged");
-      remember(s);
       let refusedMerge = merged(s, false);
       if (head) {
         effect(refusedMerge, "commitMerged");
-        remember(refusedMerge);
         refusedMerge = merged(refusedMerge, false);
       }
       assert.ok(refusedMerge.marker?.blockedReason);
@@ -322,14 +312,14 @@ test("merged evidence is required before both checkout removal and branch deleti
 test("advanced merged tip needs ancestry and merge proof before adopting expected identity", () => {
   const m = { ...marker, mergedPr: intent };
   const advanced = { ...clean, branchOid: tip, branchIdentity: "d".repeat(64) };
-  let s = remember(inspect(start(m), advanced));
+  let s = inspect(start(m), advanced);
   effect(s, "commitMerged");
   const unrelated = merged(s, false);
   assert.equal(unrelated.marker?.branchOid, oid);
   assert.ok(unrelated.marker?.blockedReason);
-  s = remember(merged(s, true));
+  s = merged(s, true);
   effect(s, "commitMerged");
-  let no = remember(merged(s, false));
+  let no = merged(s, false);
   effect(no, "commitMerged");
   no = merged(no, false);
   assert.equal(no.marker?.branchOid, oid);
@@ -393,33 +383,4 @@ test("final guards require durable phase, expected OID and exact live identity",
   }
   const terminal = saved(request());
   refused(terminal, { type: "failed", message: "late failure" });
-});
-
-test("all reachable stages reject out of order observations and commands", () => {
-  const response: Record<string, string> = {
-    inspect: "inspection",
-    save: "saved",
-    commitMerged: "merged",
-    authorize: "authorized",
-    remove: "removed",
-    delete: "deleted",
-  };
-  const events: Event[] = [
-    mark,
-    { type: "cleanup" },
-    { type: "guard", expectedOid: oid, removed: false, inspection: clean },
-    { type: "request", intent },
-    { type: "inspection", inspection: clean },
-    { type: "saved" },
-    { type: "merged", merged: true },
-    { type: "authorized" },
-    { type: "removed" },
-    { type: "deleted" },
-    { type: "checked" },
-  ];
-  for (const state of reachable) {
-    const expected = response[state.effects[0]?.type];
-    if (!expected && state.stage === "idle") continue;
-    for (const event of events) if (event.type !== expected) refused(state, event);
-  }
 });

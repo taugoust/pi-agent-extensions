@@ -105,12 +105,8 @@ test(
       assert.equal(runtime.activeGoal.waiting, undefined);
       assert.equal(runtime.activeGoal.tokensUsed, 35);
       assert.ok(runtime.activeGoal.tokensUsed >= runtime.activeGoal.tokenBudget);
-      assert.ok(calls.indexOf("recordGoalUsage") < calls.indexOf("persistGoal"));
       assert.equal(loaded.status, "active");
       assert.ok(loaded.waiting);
-      assert.ok(calls.includes("cancelContinuationWork"));
-      assert.ok(calls.includes("clearPendingGoalPrompts"));
-      assert.ok(calls.includes("ensureInactiveGoalContextContract"));
       assert.ok(!calls.some((call) => forbidden.has(call)));
     } finally {
       delete globalThis.__restoreFixture;

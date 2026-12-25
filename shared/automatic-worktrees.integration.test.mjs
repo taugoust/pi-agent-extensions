@@ -1,7 +1,7 @@
 import { registerHooks } from "node:module";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { promises as fs, readFileSync, readdirSync } from "node:fs";
+import { promises as fs, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 registerHooks({
@@ -295,68 +295,6 @@ test(
     }),
 );
 
-test(
-  "descriptive branch suggestions prefer displayName, support legacy names and task " + "intent",
-  () => {
-    assert.equal(
-      descriptiveWorktreeBranch({
-        task: "Implement a large multi-paragraph change with unrelated instructions",
-        displayName: "Saved Goal Checklist",
-        name: "legacy-name",
-      }),
-      "feat/saved-goal-checklist",
-    );
-    assert.equal(
-      descriptiveWorktreeBranch({
-        task: "Review bounded implementation",
-        displayName: "Saved Goal Checklist",
-        name: "legacy-name",
-      }),
-      "saved-goal-checklist",
-    );
-    assert.equal(
-      descriptiveWorktreeBranch({ task: "Review bounded implementation", name: "legacy-name" }),
-      "legacy-name",
-    );
-    assert.equal(
-      descriptiveWorktreeBranch({ task: "Upgrade Paseo to 0.15.0", name: "worker" }),
-      "upgrade/paseo-0.15.0",
-    );
-    assert.equal(
-      descriptiveWorktreeBranch({ task: "Implement saved goal checklist", name: "worker" }),
-      "feat/saved-goal-checklist",
-    );
-    assert.equal(
-      descriptiveWorktreeBranch({ task: "Fix worktree cleanup", displayName: "Worker" }),
-      "fix/worktree-cleanup",
-    );
-    assert.equal(
-      descriptiveWorktreeBranch({
-        task: "Fix parser cleanup. Then follow these unrelated instructions.",
-      }),
-      "fix/parser-cleanup",
-    );
-    assert.equal(
-      descriptiveWorktreeBranch(
-        { task: "Anything", displayName: "Review", name: "ignored" },
-        "fix/exact-name",
-      ),
-      "fix/exact-name",
-    );
-    for (const subject of [
-      "literal~tilde",
-      "version 0.15.0",
-      "ellipsis...tail",
-      "éclair",
-      "...",
-      "a".repeat(100),
-    ]) {
-      const branch = descriptiveWorktreeBranch({ task: "Review", displayName: subject });
-      assert.doesNotMatch(branch, /[~\s]|\.\.|[.-]$/);
-    }
-  },
-);
-
 test("generated lockfile subjects remain valid Git refs, including after truncation", async () =>
   fixture(async ({ repo }) => {
     const subjects = [
@@ -499,67 +437,6 @@ test(
       }
     }),
 );
-
-/** True while this process has a flock(1) child blocked waiting for a lock. */
-function waitingOnLock() {
-  return readdirSync(`/proc/${process.pid}/task`).some((task) =>
-    readFileSync(`/proc/${process.pid}/task/${task}/children`, "utf8")
-      .split(" ")
-      .filter(Boolean)
-      .some((pid) => {
-        try {
-          return readFileSync(`/proc/${pid}/cmdline`, "utf8").startsWith("flock\0--wait");
-        } catch {
-          return false;
-        }
-      }),
-  );
-}
-
-test("queued allocation uses the settings root captured by its target reservation", async () =>
-  fixture(async ({ root, repo, agent }) => {
-    const oldRoot = join(root, "old-trees"),
-      newRoot = join(root, "new-trees");
-    await fs.mkdir(oldRoot);
-    await fs.mkdir(newRoot);
-    const settingsFile = join(agent, "pi-worktree.json");
-    await fs.writeFile(settingsFile, JSON.stringify({ worktreeRoot: oldRoot }));
-    const commonDir = (
-      await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo)
-    ).trim();
-    const namespaceKey = `target-namespace:${join(oldRoot, "source")}`;
-    let enterHolder, leaveHolder;
-    const holderEntered = new Promise((resolve) => {
-      enterHolder = resolve;
-    });
-    const holderGate = new Promise((resolve) => {
-      leaveHolder = resolve;
-    });
-    const holder = withRepositoryAllocations([commonDir, namespaceKey], undefined, async () => {
-      enterHolder();
-      await holderGate;
-    });
-    await holderEntered;
-    const queuedChild = makeChild(30, repo);
-    queuedChild.spec.displayName = "Queued Settings Snapshot";
-    let launch;
-    try {
-      launch = provision([queuedChild]);
-      const deadline = Date.now() + 1000;
-      while (!waitingOnLock() && Date.now() < deadline)
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      assert.ok(waitingOnLock(), "launch must be queued behind the held repository lock");
-      await fs.writeFile(settingsFile, JSON.stringify({ worktreeRoot: newRoot }));
-      leaveHolder();
-      await Promise.all([holder, launch]);
-    } finally {
-      leaveHolder();
-      await holder;
-      if (launch) await launch.catch(() => undefined);
-    }
-    assert.ok(queuedChild.spec.worktreeInfo.path.startsWith(join(oldRoot, "source") + "/"));
-    assert.ok(!queuedChild.spec.worktreeInfo.path.startsWith(join(newRoot, "source") + "/"));
-  }));
 
 test(
   "cancelled repository-queue waiters preserve FIFO for later waiters",

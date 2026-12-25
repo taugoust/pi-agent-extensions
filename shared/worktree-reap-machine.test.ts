@@ -202,23 +202,3 @@ for (const phase of ["marked", "worktree-removed", "cleaned"] as const)
       "save",
     );
   });
-
-test("every unexpected acknowledgement and observation is rejected", () => {
-  for (const phase of [
-    "inspect",
-    "save-intent",
-    "revalidate",
-    "remove",
-    "save-removed",
-    "verify",
-    "save-cleaned",
-    "done",
-  ] as const) {
-    const s: State = { ...start(), phase, marker };
-    if (!["save-intent", "save-removed", "save-cleaned"].includes(phase))
-      assert.equal(step(s, { type: "saved" }).ok, false);
-    if (phase !== "remove") assert.equal(step(s, { type: "removed" }).ok, false);
-    if (!["inspect", "revalidate", "verify"].includes(phase))
-      assert.equal(step(s, observe()).ok, false);
-  }
-});

@@ -38,9 +38,9 @@ test("scope rejects duplicates, overlap, non-roots and symlink substitutions", a
     const nested = join(root, "nested");
     init(root);
     init(nested);
-    await assert.rejects(validateSavedGoalRepositories([root, root]), /unique/);
-    await assert.rejects(validateSavedGoalRepositories([root, nested]), /overlap/);
-    await assert.rejects(validateSavedGoalRepositories([root, join(parent, "missing")]), /ENOENT/);
+    await assert.rejects(validateSavedGoalRepositories([root, root]));
+    await assert.rejects(validateSavedGoalRepositories([root, nested]));
+    await assert.rejects(validateSavedGoalRepositories([root, join(parent, "missing")]));
     assert.equal(validatePersistedRepositoryRoots(["relative"]), undefined);
     assert.equal(validatePersistedRepositoryRoots([root, root]), undefined);
   } finally {

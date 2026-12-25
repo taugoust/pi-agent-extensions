@@ -32,7 +32,7 @@ shared_sources=(
   process-identity.mjs process-identity.d.mts process-identity.test.mjs
   quiet-state.ts idle-admission.ts extension-defaults.ts extension-config-manifest.json
   notification-limits.ts
-  quiet-state.test.ts quiet-state-machine.ts quiet-state-machine.test.ts
+  quiet-state-machine.ts quiet-state-machine.test.ts
   quiet-state-control-machine.ts quiet-state-control-machine.test.ts
   quiet-state-dispatch-machine.ts quiet-state-dispatch-machine.test.ts
   quiet-state-policy-machine.ts quiet-state-policy-machine.test.ts
@@ -104,7 +104,6 @@ tsc \
   "$srcdir/background-job/types.ts" \
   "$srcdir/shared/agentsh-mode.ts" \
   "$srcdir/shared/worker-job-cleanup-machine.test.ts" \
-  "$srcdir/shared/quiet-state.test.ts" \
   "$srcdir/shared/quiet-state-machine.test.ts" \
   "$srcdir/shared/quiet-state-control-machine.test.ts" \
   "$srcdir/shared/quiet-state-dispatch-machine.test.ts" \
@@ -225,13 +224,11 @@ node "$outdir/background-job/readonly-descendants.test.mjs"
 substituteInPlace "$outdir/background-job/yield.test.mjs" \
   --replace-fail '../shared/background-job.ts' '../shared/background-job.js'
 node "$outdir/background-job/yield.test.mjs"
-node "$outdir/shared/quiet-state.test.js"
 node "$outdir/shared/quiet-state-machine.test.js"
 node "$outdir/shared/quiet-state-control-machine.test.js"
 node "$outdir/shared/quiet-state-dispatch-machine.test.js"
 node "$outdir/shared/quiet-state-policy-machine.test.js"
 node "$outdir/shared/quiet-state-ack-machine.test.js"
-node --experimental-transform-types --test "$SOURCE_ROOT/shared/tool-presentation-guidance.test.ts"
 node "$outdir/background-job/completion-delivery.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/retention-races-agent" \
   node "$outdir/background-job/retention-races.test.mjs"

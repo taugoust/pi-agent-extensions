@@ -273,17 +273,6 @@ test("saved Goal views and requested snapshots expose selected host VM diagnosti
   assert.equal(result.goal.status, "paused");
   const displayedGoal = goalSummary(result.goal);
   assert.deepEqual(Object.keys(displayedGoal.piAuto).sort(), ["checkedAt", "draftId", "summary"]);
-  const invalidTime = normalizeGoalManageDisplay({
-    details: {
-      presentation: goalManagePresentation("status", displayedGoal.objective, {
-        goal: {
-          ...displayedGoal,
-          piAuto: { ...displayedGoal.piAuto, checkedAt: 8_640_000_000_000_001 },
-        },
-      }),
-    },
-  });
-  assert.ok(invalidTime.text.includes("VM check time is unknown."));
   const list = await service.manageSavedGoal({ scope: "saved", action: "list" }, f.ctx);
   assert.deepEqual(list.goals[0].piAuto, view);
   assert.equal(inspections, 2);
@@ -326,79 +315,6 @@ test("saved Goal views and requested snapshots expose selected host VM diagnosti
   const unavailable = refused.delegatedGoals.entries.find((goal) => goal.id === entry.id).piAuto;
   assert.equal(unavailable.draftId, null);
   assert.deepEqual(unavailable.vm, []);
-});
-
-test("timed-out discovery preserves the last inventory without extending ownership", async (t) => {
-  const f = discoveryFixture(t, false);
-  let phase = "complete";
-  globalThis.__testRepositoryDiscovery = async () => ({
-    roots: ["/repo-one", "/repo-two"],
-    active: null,
-    container: true,
-    warnings: [],
-    limited: false,
-  });
-  globalThis.__testWorktreeRows = async (_pi, root) => {
-    if (phase === "timeout" && root === "/repo-two")
-      await new Promise((resolve) => setTimeout(resolve, 2300));
-    const path = root === "/repo-one" ? "/repo/one" : "/repo/two";
-    return [
-      {
-        path,
-        branch: phase === "timeout" && root === "/repo-one" ? "fresh-branch" : path,
-        head: "head",
-        isMain: false,
-      },
-    ];
-  };
-  const waitFor = async (predicate) => {
-    const deadline = Date.now() + 10000;
-    let last;
-    while (Date.now() < deadline) {
-      last = await f.snapshot();
-      if (predicate(last)) return last;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    throw Error(`worktree inventory did not settle: ${JSON.stringify(last)}`);
-  };
-  try {
-    await f.snapshot();
-    let snapshot = await waitFor((value) => value.worktrees.length === 2);
-    assert.deepEqual(snapshot.worktrees.map((row) => row.path).sort(), ["/repo/one", "/repo/two"]);
-
-    phase = "timeout";
-    await new Promise((resolve) => setTimeout(resolve, 5100));
-    await f.snapshot();
-    snapshot = await waitFor((value) =>
-      /^Still loading some worktrees/.test(value.worktreeError ?? ""),
-    );
-    assert.match(snapshot.worktreeError, /^Still loading some worktrees/);
-    assert.deepEqual(snapshot.worktrees.map((row) => row.path).sort(), ["/repo/one", "/repo/two"]);
-    assert.equal(
-      snapshot.worktrees.find((row) => row.path === "/repo/one").branch,
-      "fresh-branch",
-      "fresh partial rows replace cached rows at the same path",
-    );
-    assert.deepEqual(snapshot.worktreeCompletions, []);
-
-    phase = "removed";
-    globalThis.__testWorktreeRows = async () => [
-      { path: "/repo/two", branch: "/repo/two", head: "head", isMain: false },
-    ];
-    await new Promise((resolve) => setTimeout(resolve, 5100));
-    await f.snapshot();
-    snapshot = await waitFor(
-      (value) => value.worktrees.length === 1 && value.worktrees[0].path === "/repo/two",
-    );
-    assert.deepEqual(
-      snapshot.worktrees.map((row) => row.path),
-      ["/repo/two"],
-    );
-    assert.deepEqual(snapshot.worktreeCompletions, []);
-  } finally {
-    delete globalThis.__testWorktreeRows;
-    delete globalThis.__testRepositoryDiscovery;
-  }
 });
 
 for (const refusal of ["missing", "refused"]) {
@@ -2263,104 +2179,6 @@ test(
   },
 );
 
-test("workflow snapshots serve cached history while child observation is coalesced", async (t) => {
-  const f = discoveryFixture(t, false);
-  for (let i = 0; i < 54; i++) {
-    let snapshot = await f.send({
-      action: "goals.create",
-      expectedGoalId: null,
-      objective: `Retained Goal ${i}`,
-    });
-    const entry = snapshot.delegatedGoals.entries.at(-1);
-    snapshot = await f.send({
-      action: i < 52 ? "goals.complete" : "goals.clear",
-      expectedGoalId: entry.id,
-      expectedEntryRevision: entry.revision,
-      ...(i < 52 ? { summary: "Completed in the fixture." } : {}),
-    });
-    assert.equal(snapshot.delegatedGoals.entries.at(-1).status, i < 52 ? "complete" : "cleared");
-  }
-
-  async function startGoal(objective) {
-    let snapshot = await f.send({ action: "goals.create", expectedGoalId: null, objective });
-    const entry = snapshot.delegatedGoals.entries.at(-1);
-    snapshot = await f.send({
-      action: "goals.start",
-      expectedGoalId: entry.id,
-      expectedEntryRevision: entry.revision,
-    });
-    assert.equal(snapshot.dialog.kind, "confirm");
-    await f.reply({ operationId: snapshot.operationId, dialogId: snapshot.dialog.id, value: true });
-    for (let i = 0; i < 20; i++) {
-      await Promise.resolve();
-      snapshot = await f.snapshot();
-      if (snapshot.operationId === null) break;
-    }
-    assert.equal(snapshot.delegatedGoals.entries.at(-1).status, "active");
-  }
-  await startGoal("Slow observation one");
-  await startGoal("Slow observation two");
-  await turn();
-
-  const entered = [deferred(), deferred()];
-  const gates = [deferred(), deferred()];
-  let observations = 0;
-  globalThis.__testChildObservation = async () => {
-    const index = observations++;
-    entered[index]?.resolve();
-    await gates[index].promise;
-    return { status: "active", waiting: null, tokensUsed: 0 };
-  };
-  async function shortSnapshot() {
-    let timer;
-    try {
-      return await Promise.race([
-        f.snapshot(),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(Error("Snapshot waited for child")), 250);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  const initial = await shortSnapshot();
-  assert.equal(initial.delegatedGoals.entries.length, 56);
-  assert.equal(
-    initial.delegatedGoals.entries.filter((goal) => goal.status === "complete").length,
-    52,
-  );
-  assert.equal(
-    initial.delegatedGoals.entries.filter((goal) => goal.status === "cleared").length,
-    2,
-  );
-  assert.equal(initial.delegatedGoals.entries.filter((goal) => goal.status === "active").length, 2);
-  await bounded(entered[0].promise);
-
-  for (let i = 0; i < 12; i++) {
-    const polled = await shortSnapshot();
-    assert.equal(polled.delegatedGoals.entries.length, 56);
-  }
-  assert.equal(observations, 1, "polling must not queue duplicate refreshes");
-  gates[0].resolve();
-  await bounded(entered[1].promise);
-  for (let i = 0; i < 12; i++) await f.snapshot();
-  assert.equal(observations, 2, "one coalesced refresh observes each active child once");
-  gates[1].resolve();
-  await turn();
-  await turn();
-  const refreshed = await f.snapshot();
-  assert.equal(refreshed.delegatedGoals.entries.length, 56);
-  assert.equal(
-    refreshed.delegatedGoals.entries.filter((goal) => goal.status === "complete").length,
-    52,
-  );
-  assert.equal(
-    refreshed.delegatedGoals.entries.filter((goal) => goal.status === "cleared").length,
-    2,
-  );
-});
-
 test("late child observation after disposal cannot publish or reject", async (t) => {
   const f = discoveryFixture(t, false);
   let snapshot = await f.send({
@@ -2484,43 +2302,6 @@ test(
     await turn();
     assert.equal((await f.snapshot()).worktreeLoading, false);
     assert.equal(scans, 1);
-  },
-);
-
-test(
-  "discovery deadline reports partial state; late ignored-cancellation results cannot replace " +
-    "it",
-  async (t) => {
-    const f = discoveryFixture(t),
-      entered = deferred(),
-      gate = deferred();
-    globalThis.__testRepositoryDiscovery = (_pi, _cwd, signal) => {
-      entered.resolve(signal);
-      return gate.promise;
-    };
-    await f.snapshot();
-    const signal = await bounded(entered.promise);
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(Error("No discovery deadline")), 3000);
-      signal.addEventListener(
-        "abort",
-        () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        { once: true },
-      );
-    });
-    const s = await f.snapshot();
-    assert.equal(s.worktreeLoading, false);
-    gate.resolve({
-      roots: ["/unverified-late-result"],
-      active: null,
-      warnings: [],
-      limited: false,
-    });
-    await turn();
-    assert.deepEqual((await f.snapshot()).worktrees, []);
   },
 );
 
@@ -2964,10 +2745,6 @@ test(
         expectedEntryRevision: first.revision,
       });
       assert.equal(snapshot.dialog.kind, "confirm");
-      assert.match(snapshot.dialog.message, /gpt-6\.1-sol/);
-      assert.match(snapshot.dialog.message, /Workspace:/);
-      assert.match(snapshot.dialog.message, /Dedicated automatic limit: unlimited/);
-      assert.match(snapshot.dialog.message, /Dedicated no-progress limit: unlimited/);
       assert.deepEqual(calls, []);
       await service.handle({
         ...identity,

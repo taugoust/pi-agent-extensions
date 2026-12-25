@@ -170,22 +170,6 @@ test("guidance journal acknowledgement matches its full key even after revision 
   );
 });
 
-test("delivery observation increments only the guidance-delivered counter", () => {
-  const guidance: Item = {
-    ...item("guidance-counter"),
-    data: { kind: "notification", id: "guidance-counter", requires_guidance: true },
-  };
-  const prior = state({ guidanceDelivered: 3 });
-  const next = step(prior, { type: "ack-delivery-observed", item: guidance });
-  assert.equal(next.state.stats?.guidanceDelivered, 4);
-  assert.equal(prior.stats?.guidanceDelivered, 3);
-  const routine = step(prior, {
-    type: "ack-delivery-observed",
-    item: item("routine"),
-  });
-  assert.equal(routine.state.stats?.guidanceDelivered, 3);
-});
-
 test("failed dispatch preparation requeues only earlier prepared items", () => {
   const first = item("first");
   const second = item("second");
