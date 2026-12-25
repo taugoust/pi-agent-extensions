@@ -90,6 +90,23 @@ export class WorktreeReapError extends Error {
     this.name = "WorktreeReapError";
   }
 }
+/** Worker retirement keeps every checkout that its deletion plan could not remove. */
+export function keptWorktreeReapReport(report: ReapReport): ReapReport {
+  const kept = new Map<string, ReapIdentity & { reason: string }>(
+    (report.retainedWorktrees ?? []).map((row) => [row.path, { ...row }]),
+  );
+  for (const row of report.remainingWorktrees)
+    if (!kept.has(row.path))
+      kept.set(row.path, { ...row, reason: "Cleanup stopped after another worktree was kept" });
+  for (const { requestedRoot: _root, ...row } of report.blocked) kept.set(row.path, row);
+  return {
+    ...report,
+    blocked: [],
+    remaining: [],
+    remainingWorktrees: [],
+    retainedWorktrees: [...kept.values()],
+  };
+}
 type ReapHost = WorktreeReapHost;
 
 /** Authenticated exact-record cleanup. Never marks completion. Branch removal is limited to the

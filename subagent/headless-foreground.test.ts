@@ -1664,7 +1664,7 @@ test(
       assert.equal(sealed, true);
       mergedRootPolicy = options.mergedRootPolicy;
       cleanups++;
-      if (blocked) throw new Error("dirty shared evidence retained");
+      if (blocked) throw new Error("Worker cleanup metadata persistence failed");
     };
     manager.persist = () => {};
     try {
@@ -1685,14 +1685,17 @@ test(
   },
 );
 
-test("headless owned-root reap refuses dirty files and preserves the checkout", async () => {
+test("plain headless reap keeps dirty files and retires the worker", async () => {
   await headlessWorktreeFixture("unmerged", async (fixture) => {
     const changed = join(fixture.checkout, "partial-change.txt");
     await writeFile(changed, "keep this change\n");
-    await assert.rejects(
-      fixture.manager.sealAndReap(fixture.group, fixture.child, fixture.manifest),
-      Error,
+    fixture.manager.manifest = () => fixture.manifest;
+    const result = await fixture.manager.operation(
+      { operation: "reap", job_id: fixture.group.id },
+      identity.ownerSessionId,
     );
+    assert.equal(result.details.worktree_cleanup[0].retainedWorktrees[0].path, fixture.checkout);
+    assert.ok(result.content[0].text.includes("partial-change.txt"));
     assert.equal(await readFile(changed, "utf8"), "keep this change\n");
     assert.equal((await lstat(fixture.checkout)).isDirectory(), true);
     assert.equal(
@@ -1702,7 +1705,7 @@ test("headless owned-root reap refuses dirty files and preserves the checkout", 
       }).trim(),
       fixture.head,
     );
-    assert.equal(fixture.child.reaped, false);
+    assert.equal(fixture.child.reaped, true);
   });
 });
 

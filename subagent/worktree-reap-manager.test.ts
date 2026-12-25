@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
 import { atomicPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
+import { keptWorktreeReapReport } from "../shared/worktree-reap.ts";
 
 function child(root: string, id: string, cleanupWorktreesOnReap: boolean, attempt = 1) {
   return {
@@ -22,6 +23,27 @@ function child(root: string, id: string, cleanupWorktreesOnReap: boolean, attemp
     started: true,
   };
 }
+
+test("kept worktree reports preserve each existing and refused reason", () => {
+  const root = { ownerSessionId: "owner", taskId: "root", childId: "root-child", path: "/root" };
+  const peer = { ownerSessionId: "owner", taskId: "peer", childId: "peer-child", path: "/peer" };
+  const retained = { ...root, reason: "existing root reason" };
+  const blocked = { ...peer, reason: "peer deletion refusal" };
+  const report = keptWorktreeReapReport({
+    scope: "registered-harness-worktrees-only",
+    limitation: "Externally created or unregistered worktrees are not inventoried or removed",
+    removed: [],
+    blocked: [blocked],
+    remaining: [root.path, peer.path],
+    remainingWorktrees: [root, peer],
+    retainedParentWorktrees: [],
+    retainedWorktrees: [retained],
+    audited: false,
+  });
+  assert.deepEqual(report.blocked, []);
+  assert.deepEqual(report.remaining, []);
+  assert.deepEqual(report.retainedWorktrees, [retained, blocked]);
+});
 
 test(
   "manager attributes before-remove cleanup only to the opted-in worker and retains it on " +

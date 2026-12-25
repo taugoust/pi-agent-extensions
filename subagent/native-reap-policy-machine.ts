@@ -9,32 +9,15 @@ export type WorktreePolicyEvent = {
 export type Decision = { cleanup: boolean; mergedRootPolicy: boolean };
 export type Result = { accepted: true; decision: Decision };
 export type ReapOutcome = { notifyRefusal: boolean; keepWorkerListed: boolean };
-export type ReapRefusalPolicy = { keepRefused: boolean };
 export type ReapOutcomeEvent = {
   type: "reapOutcome";
   automatic: boolean;
   refused: boolean;
   workerReaped: boolean;
 };
-export type ReapRefusalPolicyEvent = {
-  type: "reapRefusalPolicy";
-  cleanupEnabled: boolean;
-  deadGoalAttempt: boolean;
-  /** Every blocked worktree is kept only because a worker in it can't be observed. */
-  activityOnly?: boolean;
-  mergedRootPolicy: boolean;
-  root: { ownerSessionId: string; taskId: string; childId: string };
-  blocked: {
-    ownerSessionId: string;
-    taskId: string;
-    childId: string;
-    remainingFiles?: boolean;
-  }[];
-};
-export type Event = WorktreePolicyEvent | ReapOutcomeEvent | ReapRefusalPolicyEvent;
+export type Event = WorktreePolicyEvent | ReapOutcomeEvent;
 type OutcomeResult = { accepted: true; decision: ReapOutcome };
-type RefusalResult = { accepted: true; decision: ReapRefusalPolicy };
-type TransitionResult = Result | OutcomeResult | RefusalResult;
+type TransitionResult = Result | OutcomeResult;
 export type ReapRefusalNoticeEvent = {
   type: "reapRefusalNotice";
   id: string;
@@ -49,7 +32,6 @@ export type ReapRefusalNoticeEvent = {
 /** Decide reap scope and refusal handling from authenticated child policy facts. */
 export function step(event: WorktreePolicyEvent): Result;
 export function step(event: ReapOutcomeEvent): OutcomeResult;
-export function step(event: ReapRefusalPolicyEvent): RefusalResult;
 export function step(event: Event): TransitionResult;
 export function step(event: Event): TransitionResult {
   if (event.type === "reapOutcome") {
@@ -59,16 +41,6 @@ export function step(event: Event): TransitionResult {
       decision: {
         notifyRefusal: event.automatic && keepWorkerListed,
         keepWorkerListed,
-      },
-    };
-  }
-  if (event.type === "reapRefusalPolicy") {
-    const dirtyRefused = event.blocked.some((record) => record.remainingFiles === true);
-    return {
-      accepted: true,
-      decision: {
-        keepRefused:
-          event.cleanupEnabled && !dirtyRefused && (event.deadGoalAttempt || !!event.activityOnly),
       },
     };
   }
@@ -86,10 +58,6 @@ export function step(event: Event): TransitionResult {
 
 /** A failed automatic reap remains actionable and explains the refusal to the parent. */
 export function reapOutcome(event: ReapOutcomeEvent): OutcomeResult {
-  return step(event);
-}
-
-export function refusalPolicy(event: ReapRefusalPolicyEvent): RefusalResult {
   return step(event);
 }
 

@@ -70,12 +70,6 @@ export type Event =
       childReaped: boolean;
       status: Status;
     }
-  | {
-      type: "deadGoalAttempt";
-      assignedGoal: boolean;
-      goalLeft: boolean | "unknown";
-      process: boolean | "unknown";
-    }
   | { type: "descendantsReaped"; groups: boolean[][] | "unknown" }
   | {
       type: "settledReapCandidate";
@@ -258,16 +252,6 @@ export function step(state: State, event: Event): Result {
           event.assignedGoal &&
           !event.childReaped &&
           !["pending", "launching", "running", "waiting"].includes(event.status),
-      };
-    case "deadGoalAttempt":
-      return {
-        accepted: true,
-        decision:
-          !event.assignedGoal || event.goalLeft === false || event.process === false
-            ? false
-            : event.goalLeft === "unknown" || event.process === "unknown"
-              ? "unknown"
-              : true,
       };
     case "descendantsReaped":
       return { accepted: true, decision: descendantsAreReaped(event.groups) };

@@ -35,7 +35,12 @@ import {
 } from "./launch-record.ts";
 import type { SubagentControlMode } from "./control.ts";
 import { stopWorkerLeftovers } from "../shared/worker-leftovers.ts";
-import { reapOwnedWorktrees, type ReapReport } from "../shared/worktree-reap.ts";
+import {
+  reapOwnedWorktrees,
+  WorktreeReapError,
+  keptWorktreeReapReport,
+  type ReapReport,
+} from "../shared/worktree-reap.ts";
 import { guidanceLaunchEnvironment, pendingGuidance } from "./guidance.ts";
 import { nativeResultReport } from "./result-report.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -146,7 +151,7 @@ import {
 } from "./headless-control-machine.ts";
 import { validateSubagentName, canonicalSubagentName } from "./tui-names.ts";
 import type { QuietUpdate } from "../shared/quiet-state.ts";
-import { waitUntil, withDeadline } from "../shared/deadline.ts";
+import { settlesWithin, waitUntil, withDeadline } from "../shared/deadline.ts";
 /** How long a control waits for a launch, reap or resume of the same worker to finish. */
 const HEADLESS_JOIN_MS = 60_000;
 
@@ -3670,7 +3675,10 @@ export class HeadlessForegroundManager {
       } catch {
         /* Retain the original refusal even when evidence storage fails. */
       }
-      throw error;
+      if (!(error instanceof WorktreeReapError)) throw error;
+      child.worktreeCleanup = keptWorktreeReapReport(error.report);
+      this.persist(group);
+      return child.worktreeCleanup;
     }
   }
   private async verifyDeadCleanup(
@@ -4789,12 +4797,17 @@ export class HeadlessForegroundManager {
           .filter((child) => child.worktreeCleanup)
           .map((child) => ({ child_id: child.childId, ...child.worktreeCleanup! }));
         const retained = cleanup.flatMap((report) => report.retainedParentWorktrees ?? []);
+        const kept = cleanup.flatMap((report) => report.retainedWorktrees ?? []);
         if (cleanup.length) result.details.worktree_cleanup = cleanup;
         if (retained.length)
           result.content[0].text +=
             `\nRetained parent-owned worktrees ` +
             `(borrower detached. Original owner remains responsible): ` +
             `${retained.map((row) => row.path).join(", ")}`;
+        if (kept.length)
+          result.content[0].text +=
+            "\nKept worktrees and branches.\n" +
+            kept.map((row) => `${row.path}. ${row.reason}`).join("\n");
         return result;
       };
       // Worktree cleanup can take a long time on a large checkout. A reap that is not done
@@ -4802,21 +4815,46 @@ export class HeadlessForegroundManager {
       const flight = runReap();
       this.reapFlights.set(group.id, flight);
       void flight.finally(() => this.reapFlights.delete(group.id)).catch(() => undefined);
-      const done = await Promise.race([
-        flight.then(() => true),
-        new Promise<false>((resolve) => setTimeout(() => resolve(false), this.reapWaitMs).unref()),
-      ]);
-      if (done) return flight;
-      void flight
-        .then(
-          (result) => result.content[0].text,
-          (error) =>
-            `Reap was refused for ${group.id}. ${error instanceof Error ? error.message : error}`,
-        )
-        .then((message) =>
-          this.notify?.(cleanupReapNotice(group.id, group.children[0]?.childId, message)),
-        )
-        .catch(() => undefined);
+      const settled = flight.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      const report = () => {
+        void flight
+          .then(
+            (result) => result.content[0].text,
+            (error) =>
+              `Reap was refused for ${group.id}. ${error instanceof Error ? error.message : error}`,
+          )
+          .then((message) => {
+            if (
+              this.notify?.(cleanupReapNotice(group.id, group.children[0]?.childId, message)) !==
+              true
+            )
+              console.error(message);
+          })
+          .catch((error) =>
+            console.error(`Reporting the foreground reap failed. ${String(error)}`),
+          );
+      };
+      try {
+        if (
+          await settlesWithin(
+            settled,
+            this.reapWaitMs,
+            signal,
+            "Stopped waiting for the reap. It continues in the background",
+          )
+        ) {
+          const result = await settled;
+          if ("error" in result) throw result.error;
+          return result.value;
+        }
+      } catch (error) {
+        if (signal?.aborted) report();
+        throw error;
+      }
+      report();
       return {
         content: [
           {

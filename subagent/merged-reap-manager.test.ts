@@ -182,13 +182,13 @@ async function dirtyRootFixture() {
 }
 
 async function assertDirtyRootRetained(f: Awaited<ReturnType<typeof dirtyRootFixture>>) {
-  assert.equal(f.child.reaped, false);
+  assert.equal(f.child.reaped, true);
   assert.equal(
     (f.manager.publicGroup(f.group).children as any[]).some(
-      (listed) => listed.child_id === childId && listed.reaped === false,
+      (listed) => listed.child_id === childId && listed.reaped === true,
     ),
     true,
-    "an unreaped child stays in the public manager listing",
+    "the retained record records successful worker retirement",
   );
   assert.equal(await readFile(join(f.checkout, changedName), "utf8"), "keep this dirty file\n");
   assert.ok((await stat(f.checkout)).isDirectory());
@@ -243,15 +243,16 @@ test("automatic reap keeps unfinished checkout and Goal evidence (#932)", async 
   }
 });
 
-test("explicit default manager reap refuses a dirty owned root without force", async () => {
+test("plain manager reap keeps a dirty owned root and retires the worker", async () => {
   const f = await dirtyRootFixture();
   f.manager.completionDelivered = () => false;
   try {
-    await assert.rejects(
-      f.manager.operation({ operation: "reap", job_id: f.group.id }, owner),
-      Error,
-    );
+    const result = await f.manager.operation({ operation: "reap", job_id: f.group.id }, owner);
     await assertDirtyRootRetained(f);
+    const kept = result.details.worktree_cleanup[0].retainedWorktrees;
+    assert.equal(kept[0].path, f.checkout);
+    assert.ok(kept[0].reason.includes(changedName));
+    assert.ok(result.content[0].text.includes(changedName));
   } finally {
     await f.cleanup();
   }
@@ -352,58 +353,65 @@ test("finished dead workers can reap after one checkout was removed by hand", as
   }
 });
 
-test("reap promptly keeps a worktree reused by a launching worker (#867)", async () => {
-  const f = await dirtyRootFixture();
-  const launching = {
-    ...f.child,
-    taskId: `subagent-task-${"f".repeat(24)}`,
-    childId: `subagent-child-${"f".repeat(24)}`,
-    directory: join(f.root, "workers", "f".repeat(24)),
-    spec: { task: "new worker reusing the checkout", cwd: f.checkout },
-    state: "launching",
-    exited: false,
-    started: false,
-    launch: { rec: "launching", epoch: "launch-fixture", deadline: Date.now() + 60_000 },
-  };
-  const reused = {
-    ...f.group,
-    id: `subagent-job-${"f".repeat(24)}`,
-    children: [launching],
-  };
-  const notices: any[] = [];
-  f.manager.notify = (notice: any) => {
-    notices.push(notice);
-    return true;
-  };
-  f.manager.groups.set(reused.id, reused);
-  f.manager.save(reused);
-  delete f.manager.worktreeReapActivity;
-  f.manager.refresh = async () => {};
-  f.manager.descendantGroups = () => [];
-  f.manager.reapWaitMs = 2000;
-  f.manager.manifest = () => undefined;
-  f.manager.observe = async (_group: any, c: any) => {
-    assert.notEqual(c.childId, launching.childId, "reap waited for the new launch");
-  };
-  try {
-    await rm(join(f.checkout, changedName));
-    const started = Date.now();
-    const result = await f.manager.operation(
-      { operation: "reap", job_id: f.group.id },
-      owner,
-      AbortSignal.timeout(3000),
-    );
-    assert.ok(Date.now() - started < 2500);
-    assert.equal(result.details.reap_running, undefined);
-    assert.equal(f.child.reaped, true);
-    assert.equal(launching.reaped, false);
-    assert.ok((await stat(f.checkout)).isDirectory());
-    const kept = result.details.worktree_cleanup[0].retainedWorktrees;
-    assert.equal(kept[0].path, f.checkout);
-    assert.ok(kept[0].reason.includes(launching.childId));
-    assert.deepEqual(notices, []);
-  } finally {
-    await f.cleanup();
+test("reap keeps clean or dirty checkouts reused by launching workers (#867)", async () => {
+  for (const dirty of [false, true]) {
+    const f = await dirtyRootFixture();
+    const launching = {
+      ...f.child,
+      taskId: `subagent-task-${"f".repeat(24)}`,
+      childId: `subagent-child-${"f".repeat(24)}`,
+      directory: join(f.root, "workers", "f".repeat(24)),
+      spec: { task: "new worker reusing the checkout", cwd: f.checkout },
+      state: "launching",
+      exited: false,
+      started: false,
+      launch: { rec: "launching", epoch: "launch-fixture", deadline: Date.now() + 60_000 },
+    };
+    const reused = {
+      ...f.group,
+      id: `subagent-job-${"f".repeat(24)}`,
+      children: [launching],
+    };
+    const notices: any[] = [];
+    f.manager.notify = (notice: any) => {
+      notices.push(notice);
+      return true;
+    };
+    f.manager.groups.set(reused.id, reused);
+    f.manager.save(reused);
+    delete f.manager.worktreeReapActivity;
+    f.manager.refresh = async () => {};
+    f.manager.descendantGroups = () => [];
+    f.manager.reapWaitMs = 2000;
+    f.manager.manifest = () => undefined;
+    f.manager.observe = async (_group: any, c: any) => {
+      assert.notEqual(c.childId, launching.childId, "reap waited for the new launch");
+    };
+    try {
+      if (!dirty) await rm(join(f.checkout, changedName));
+      const started = Date.now();
+      const result = await f.manager.operation(
+        { operation: "reap", job_id: f.group.id },
+        owner,
+        AbortSignal.timeout(3000),
+      );
+      assert.ok(Date.now() - started < 2500);
+      assert.equal(result.details.reap_running, undefined);
+      assert.equal(f.child.reaped, true);
+      assert.equal(launching.reaped, false);
+      assert.ok((await stat(f.checkout)).isDirectory());
+      const kept = result.details.worktree_cleanup[0].retainedWorktrees;
+      assert.equal(kept[0].path, f.checkout);
+      assert.ok(kept[0].reason.includes(launching.childId));
+      if (dirty)
+        assert.equal(
+          await readFile(join(f.checkout, changedName), "utf8"),
+          "keep this dirty file\n",
+        );
+      assert.deepEqual(notices, []);
+    } finally {
+      await f.cleanup();
+    }
   }
 });
 
@@ -442,8 +450,9 @@ test("finished co-tenants retain their tree until guarded cleanup", async () => 
   };
   const reapRoot = () => f.manager.reapChild(f.group, f.child);
   try {
-    await assert.rejects(reapRoot(), Error);
-    assert.equal(f.child.reaped, false, "dirty files still refuse reap");
+    await reapRoot();
+    assert.equal(f.child.reaped, true);
+    assert.equal(f.child.worktreeCleanup.retainedWorktrees[0].path, f.checkout);
     await rm(join(f.checkout, changedName));
     peer.state = "running";
     await reapRoot();
@@ -465,7 +474,7 @@ test("finished co-tenants retain their tree until guarded cleanup", async () => 
       user.once("error", reject);
     });
     try {
-      await assert.rejects(reapRoot(), Error);
+      await reapRoot();
       assert.ok((await stat(f.checkout)).isDirectory(), "an independent live process keeps it");
     } finally {
       const closed = new Promise((resolve) => user.once("close", resolve));
@@ -479,7 +488,7 @@ test("finished co-tenants retain their tree until guarded cleanup", async () => 
         { ownerSessionId: owner, taskId: peer.taskId, childId: peer.childId, released: false },
       ],
     });
-    await assert.rejects(reapRoot(), Error);
+    await reapRoot();
     assert.ok((await stat(f.checkout)).isDirectory(), "an unreleased borrower keeps it");
     await saveOwnedWorktree(record);
     await reapRoot();
