@@ -561,7 +561,7 @@ test("oversized sockets refuse Goal Start before assignment and allow clear", as
     assert.deepEqual(await readdir(join(root, "groups")), []);
     assert.deepEqual(await readdir(join(root, "workers")), []);
     assert.deepEqual(calls, []);
-    manager.verifyGoalLaunchAbsent("owner", goal.id);
+    assert.equal(manager.findGoalLaunch("owner", goal.id), null);
     await registry.mutate("owner", {
       action: "goals.clear",
       requestId: "socket-clear",

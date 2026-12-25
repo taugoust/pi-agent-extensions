@@ -184,17 +184,27 @@ test("launch reconciliation plans and proofs stay inside the reducer", () => {
       type: "launch-reconcile-plan",
       entry: noChild,
       runtimeEpoch: "current-epoch",
-      canVerifyAbsent: true,
+      canFind: true,
       canObserve: true,
     }).launchPlan?.type,
-    "verify-absent",
+    "find",
+  );
+  assert.equal(
+    reduce(state, {
+      type: "launch-reconcile-plan",
+      entry: { ...entry, status: "active" },
+      runtimeEpoch: "current-epoch",
+      canFind: true,
+      canObserve: true,
+    }).launchPlan?.type,
+    "find",
   );
   assert.equal(
     reduce(state, {
       type: "launch-reconcile-plan",
       entry: noChild,
       runtimeEpoch: "old-epoch",
-      canVerifyAbsent: true,
+      canFind: true,
       canObserve: true,
     }).launchPlan?.type,
     "none",
@@ -204,7 +214,7 @@ test("launch reconciliation plans and proofs stay inside the reducer", () => {
       type: "launch-reconcile-plan",
       entry: { ...entry, status: "paused" },
       runtimeEpoch: "current-epoch",
-      canVerifyAbsent: false,
+      canFind: false,
       canObserve: true,
     }).launchPlan?.type,
     "observe",
@@ -214,7 +224,7 @@ test("launch reconciliation plans and proofs stay inside the reducer", () => {
       type: "launch-reconcile-plan",
       entry: undefined,
       runtimeEpoch: "current-epoch",
-      canVerifyAbsent: true,
+      canFind: true,
       canObserve: true,
     }).launchPlan?.type,
     "none",

@@ -480,12 +480,11 @@ export function createWorkflowService(
         await executor.verifyPublishedPr(entry, pr);
         return { pr, check: gateResult(parsed.ref, check) };
       },
-      // Lets a restarted parent settle a start that never produced a child (#707).
-      verifyLaunchAbsent: (entry) => {
+      // Lets a restarted parent settle a start whose outcome it lost (#707).
+      findLaunch: (entry) => {
         const executor = childExecutor();
-        if (!executor.verifyLaunchAbsent)
-          throw new Error("Goal launch absence verification is unavailable");
-        return executor.verifyLaunchAbsent(entry);
+        if (!executor.findLaunch) throw new Error("The Goal coordinator inventory is unavailable");
+        return executor.findLaunch(entry);
       },
       observe: (entry) => {
         try {

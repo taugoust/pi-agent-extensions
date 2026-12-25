@@ -116,7 +116,7 @@ export function createDelegatedGoalExecutor(options: {
   ): Promise<unknown>;
   recover?(entry: Readonly<DelegatedGoalEntry>): Promise<GoalChildHandle | null>;
   verifyStopped?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
-  verifyLaunchAbsent?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
+  findLaunch?(entry: Readonly<DelegatedGoalEntry>): Promise<DelegatedGoalChild | null>;
   verifyClearable?(context: DelegatedGoalClearVerification): Promise<void>;
   verifyLegacyForget?(
     entry: Readonly<DelegatedGoalEntry>,
@@ -538,11 +538,10 @@ export function createDelegatedGoalExecutor(options: {
       return freeze(structuredClone(view));
     },
     verifyStopped: (entry: Readonly<DelegatedGoalEntry>) => serialize(() => verifyStopped(entry)),
-    verifyLaunchAbsent: (entry: Readonly<DelegatedGoalEntry>) =>
+    findLaunch: (entry: Readonly<DelegatedGoalEntry>) =>
       serialize(async () => {
-        if (!options.verifyLaunchAbsent)
-          throw new Error("Dedicated Goal launch absence verification is unavailable");
-        await options.verifyLaunchAbsent(entry);
+        if (!options.findLaunch) throw new Error("The Goal coordinator inventory is unavailable");
+        return await options.findLaunch(entry);
       }),
     verifyLegacyForget: (
       goal: Readonly<DelegatedGoalEntry>,
