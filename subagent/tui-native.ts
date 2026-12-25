@@ -5213,16 +5213,17 @@ export class TuiNativeManager {
     operation: "prompt" | "resume",
     message: string,
     stale: boolean,
+    unconfirmed?: { id: string; note: string },
   ) {
     if (!message.trim() || Buffer.byteLength(message) > TUI_WORKER_MAX_MESSAGE_BYTES)
       throw new Error("Invalid bounded startup prompt");
     if ((c.promptsAfterStart?.length ?? 0) >= MAX_HELD_PROMPTS)
       throw new Error("Too many prompts are waiting for the initial task");
-    const prompt = { id: randomBytes(12).toString("hex"), message };
+    const prompt = { id: unconfirmed?.id ?? randomBytes(12).toString("hex"), message };
     c.promptsAfterStart = [...(c.promptsAfterStart ?? []), prompt];
     this.save(g);
     return withStaleNote(
-      response("The prompt is held for delivery after the initial task.", {
+      response(unconfirmed?.note ?? "The prompt is held for delivery after the initial task.", {
         operation,
         group: this.publicGroup(g),
         job_id: g.id,
@@ -5232,6 +5233,32 @@ export class TuiNativeManager {
       }),
       stale,
     );
+  }
+  /** A prompt whose reply was lost is checked against the worker's durable receipt. Undefined
+   * means the worker never recorded it, so sending it again with the same ID cannot copy it. */
+  private async recordedPromptReceipt(
+    c: Child,
+    m: TuiWorkerManifest,
+    requestId: string,
+  ): Promise<TuiWorkerResponse | "uncertain" | undefined> {
+    try {
+      const lookup = await lookupTuiWorkerReceipt(m, requestId, { timeoutMs: 2000 });
+      const data = lookup.data as { found?: unknown; receipt?: TuiWorkerResponse } | undefined;
+      if (lookup.ok && data?.found === false) return undefined;
+      if (lookup.ok && data?.found === true && data.receipt) return data.receipt;
+    } catch {
+      // An unreachable worker leaves its saved receipts on disk.
+    }
+    try {
+      const key = `model:${requestId}`;
+      const state = new TuiWorkerStore(c.directory).readState(false);
+      const saved = state.receipts[key];
+      if (saved?.response) return saved.response;
+      if (saved || workerReceiptWasPruned(state, key)) return "uncertain";
+      return undefined;
+    } catch {
+      return "uncertain";
+    }
   }
   private async sendPromptsAfterStart(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
     const wrapperPolicy = nativeLaunchPolicy(
@@ -10515,15 +10542,41 @@ export class TuiNativeManager {
         if (!compacted.ok)
           throw new Error(`Resume compaction failed: ${compacted.code}: ${compacted.message}`);
       }
-      let result = await callTuiWorker(
-        m!,
-        {
-          operation: "prompt",
-          mode: params.control_mode ?? "steer",
-          message: params.message ?? "Continue from the saved task context.",
-        },
-        { enqueueAck: true },
-      );
+      // A held-prompt request ID lets a lost reply be checked and redelivered without a copy.
+      const promptId = randomBytes(12).toString("hex");
+      const promptRequestId = `after-start:${c.childId}:${promptId}`;
+      const promptMode = params.control_mode ?? "steer";
+      const promptMessage = params.message ?? "Continue from the saved task context.";
+      let result: TuiWorkerResponse;
+      try {
+        result = await callTuiWorker(
+          m!,
+          { operation: "prompt", mode: promptMode, message: promptMessage },
+          { requestId: promptRequestId, enqueueAck: true },
+        );
+      } catch (error) {
+        if (signal?.aborted || this.cancellationSuperseded(c)) throw error;
+        const recorded = await this.recordedPromptReceipt(c, m!, promptRequestId);
+        const detail = error instanceof Error ? error.message : String(error);
+        if (recorded === "uncertain")
+          throw new Error(
+            "Prompt delivery is not confirmed. Check the worker before sending it again. " + detail,
+            { cause: error },
+          );
+        if (recorded) result = recorded;
+        else if (promptMode !== "steer")
+          throw new Error(
+            "The prompt was not delivered. The worker never recorded it. Send it again. " + detail,
+            { cause: error },
+          );
+        else
+          return this.holdPromptAfterStart(g, c, op, promptMessage, stale, {
+            id: promptId,
+            note:
+              "The worker disconnected before it recorded the prompt. " +
+              "The prompt is held and is sent again once the worker answers.",
+          });
+      }
       if (params.wait_for_response || params.control_mode === "interrupt")
         result = await awaitTuiWorkerPromptDispatch(m!, result, signal);
       if (this.cancellationSuperseded(c))

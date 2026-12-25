@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:net";
 import { TuiNativeManager } from "./tui-native.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
@@ -198,6 +199,132 @@ test("a prompt to a pending worker is held and sent with its task", async () => 
     await assert.rejects(manager.operation({ ...request, message: "  " }, "parent"));
   } finally {
     manager.groups.clear();
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a prompt lost after the worker's receipt is held and delivered once (#899)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-prompt-lost-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const store = new TuiWorkerStore(join(root, "worker"), true);
+  const manifest: any = {
+    protocol: 1,
+    ownerSessionId: "parent",
+    taskId: `subagent-task-${"a".repeat(24)}`,
+    runtimeId: "runtime",
+    groupId: `subagent-job-${"b".repeat(24)}`,
+    childId: `subagent-child-${"c".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: "d".repeat(32),
+    controlToken: "e".repeat(64),
+    controlSocket: store.path("control.sock"),
+    sessionFile: store.path("session.jsonl"),
+    launchMode: "none",
+    presentation: "background",
+    placement: {
+      socketPath: "/tmp/tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "f".repeat(64),
+    },
+  };
+  store.writeManifest(manifest);
+  const messages: string[] = [];
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    send(message) {
+      messages.push(message);
+    },
+    abort() {},
+    shutdown() {},
+  });
+  // A worker that is going away sends its transport receipt, then drops the
+  // connection before it records the request.
+  const dropping = createServer((socket) => {
+    socket.once("data", (bytes) => {
+      const request = JSON.parse(bytes.toString("utf8"));
+      socket.write(
+        `${JSON.stringify({
+          protocol: 1,
+          requestId: request.requestId,
+          workerEpoch: manifest.workerEpoch,
+          ok: true,
+          receipt: "queued",
+          sequence: 0,
+        })}\n`,
+      );
+      socket.destroy();
+    });
+  });
+  const now = new Date().toISOString();
+  const child: any = {
+    childId: manifest.childId,
+    taskId: manifest.taskId,
+    attempt: 1,
+    directory: store.directory,
+    spec: { task: "saved task", cwd: root },
+    state: "running",
+    started: true,
+    createdAt: now,
+    updatedAt: now,
+    notifiedSequence: 0,
+    operatorCapability: "f".repeat(64),
+  };
+  const group = {
+    id: manifest.groupId,
+    owner: "parent",
+    background: true,
+    mode: "single",
+    launchMode: "none",
+    createdAt: now,
+    caller: manifest.placement,
+    children: [child],
+  };
+  manager.owner = "parent";
+  manager.groups.set(group.id, group);
+  manager.manifest = () => ({ ...manifest, runtimePid: process.pid });
+  manager.refresh = async () => {};
+  manager.save = () => {};
+  manager.persist = () => {};
+  manager.tmux.inspect = async () => ({ dead: false });
+  manager.launch = async () => {
+    throw new Error("unexpected relaunch");
+  };
+  try {
+    await new Promise<void>((resolve) => dropping.listen(manifest.controlSocket, resolve));
+    const result = await manager.operation(
+      { operation: "prompt", child_id: child.childId, message: "continue" },
+      "parent",
+    );
+    assert.equal(result.details.prompt_receipt, "held", "a lost prompt was reported as sent");
+    assert.equal(child.promptsAfterStart?.length, 1);
+    await new Promise<void>((resolve) => dropping.close(() => resolve()));
+    // The worker comes back. Observation redelivers the held prompt.
+    await worker.start();
+    await manager.sendPromptsAfterStart(group, child, manifest);
+    assert.equal(child.promptsAfterStart, undefined);
+    const deadline = Date.now() + 2000;
+    while (!messages.length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(messages, ["continue"]);
+    // Sending the same request again replays the worker's receipt, never a second copy.
+    child.promptsAfterStart = [
+      { id: result.details.prompt_request_id.split(":").at(-1), message: "continue" },
+    ];
+    await manager.sendPromptsAfterStart(group, child, manifest);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(messages, ["continue"]);
+  } finally {
+    manager.groups.clear();
+    if (dropping.listening) await new Promise<void>((resolve) => dropping.close(() => resolve()));
+    await worker.close();
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
   }
