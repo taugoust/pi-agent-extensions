@@ -143,12 +143,24 @@ class Seed:
                                                                        worker.child_id)(m)]
             if not matched or getattr(worker, "delivered_seen", 0) >= len(matched):
                 continue
+            fresh = matched[getattr(worker, "delivered_seen", 0):]
             worker.delivered_seen = len(matched)
+            states = {n.get("state") for m in fresh for n in m.notices
+                      if n.get("kind") == "subagent" and n.get("child_id") == worker.child_id}
+            if states == {"waiting"}:
+                # A progress notice for a worker that delivered its outcome and waits for its
+                # jobs. The model has no move for it, but the worker must be waiting.
+                if self.phase(c) != "Waiting":
+                    raise Violation(f"seed {self.seed}: the parent got a waiting notice for {c}, "
+                                    f"which the model says is {self.phase(c)}")
+                continue
             if self.q(f'canDeliver(s, "{c}")'):
                 self.move(f'deliver("{c}")', "the parent got the terminal notice")
             elif self.phase(c) in {"Running", "Waiting", "Launching"}:
+                notice = [n for n in matched[-1].notices if n.get("kind") == "subagent"]
                 raise Violation(f"seed {self.seed}: the parent got a terminal notice for {c}, "
-                                f"which the model says is {self.phase(c)}")
+                                f"which the model says is {self.phase(c)}: "
+                                f"{json.dumps(notice)[:400]}")
 
     def settle(self, timeout: float = WAKE_DEADLINE) -> dict:
         """Wait until the real system made every harness move the model expects."""
@@ -294,7 +306,9 @@ class Seed:
             worker = self.workers[c]
             worker.child_id = found[0]["child_id"]
             worker.job_id = result.find("job_id") or worker.job_id
-            worker.delivered_seen = 0
+            # Notices already in the inbox for these IDs belong to earlier runs.
+            worker.delivered_seen = len([m for m in self.parent.inbox if subagent_notice(
+                worker.job_id, worker.child_id)(m)])
 
     def fault(self) -> None:
         live = [c for c in self.workers if self.pid(c)]
