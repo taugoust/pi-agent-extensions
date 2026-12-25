@@ -140,6 +140,10 @@ module finite {
     if (phaseOf(x, id) == Pending) doAbandon(x, id)
     else doObserveDeath(doCrash(x, id), id)
 
+  // A completed public cancel includes the worker RPC, its process exit and death observation.
+  pure def cancelledStop(x: S, id: AttemptId): S =
+    doObserveDeath(doCrash(doCancel(x, id), id), id)
+
   action workerPrefix = {
     val a = ("t3", 1)
     val a2 = ("t3", 2)
@@ -152,13 +156,16 @@ module finite {
       all { Set(1, 3, 8).contains(SLICE),
         setupMove(5, "settle", canSettleWith(s, a), doSettle(s, a, Partial)) },
       all { SLICE == 2, any {
-        setupMove(5, "stopFirst", canUserStop(s, a), witnessedStop(s, a)),
+        setupMove(5, "cancelAndExitFirst", canCancel(s, a), cancelledStop(s, a)),
         setupMove(6, "reapFirst", canReapBy(s, a), doReap(s, a)),
-        setupMove(7, "resumeNewAttempt", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)),
-        setupMove(8, "stopSecond", canUserStop(s, a2), witnessedStop(s, a2)),
-        setupMove(9, "reapSecond", canReapBy(s, a2), doReap(s, a2)),
-        setupMove(10, "removeStart", canRemoveStart(s, "w2"), doRemoveStart(s, "w2")),
-        setupMove(11, "removeDone", canRemoveDone(s, "w2"), doRemoveDone(s, "w2")),
+        setupMove(7, "promptNewAttempt", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)),
+        setupMove(8, "commitResumed", canCommit(s, a2), doCommit(s, a2)),
+        setupMove(9, "releaseResumed", canReleaseGate(s, a2), doReleaseGate(s, a2)),
+        setupMove(10, "firstPromptResumed", canFirstPrompt(s, a2), doFirstPrompt(s, a2)),
+        setupMove(11, "cancelAndExitSecond", canCancel(s, a2), cancelledStop(s, a2)),
+        setupMove(12, "reapSecond", canReapBy(s, a2), doReap(s, a2)),
+        setupMove(13, "removeStart", canRemoveStart(s, "w2"), doRemoveStart(s, "w2")),
+        setupMove(14, "removeDone", canRemoveDone(s, "w2"), doRemoveDone(s, "w2")),
       } },
       all { SLICE == 4, any {
         setupMove(5, "edit", canEdit(s, a), doEdit(s, a)),
@@ -226,8 +233,8 @@ module finite {
   action envelopePrefix = all { not(m.recovering), any {
     all { SLICE == 1, pc == 6,
       change("receiptUndecided", "setup", m.with("fence", true).with("pc", 7)) },
-    all { SLICE == 2, pc == 12,
-      change("oldBatchRoot", "setup", m.with("batch", 1).with("pc", 13)) },
+    all { SLICE == 2, pc == 15,
+      change("oldBatchRoot", "setup", m.with("batch", 1).with("pc", 16)) },
     all { SLICE == 3, pc == 6,
       change("wait", "setup", m.with("waiting", true).with("pc", 7)) },
   } }
@@ -635,13 +642,25 @@ module finite {
       .with("watchStop", x.watchStop.exclude(owned))
   }
 
+  // Assigned Goal cancellation pauses the Goal before the manager exits its coordinator.
+  pure def cancelledRunState(x: S, id: AttemptId): S = {
+    val stopped = doCancel(x, id)
+    if (isCoordinator(id._1) and x.goal.recorded == id._2 and x.goal.status == GoalActive)
+      doPause(stopped)
+    else stopped
+  }
+
   action handleRpc(id: AttemptId): bool = all {
     rpcResponseReady(m, id),
     any {
       handleJobRpc(id),
+      // The public manager first stops the run, then asks this same Pi to exit (#907).
+      // Keep that exit pending until its own response. Job controls cannot use a dead endpoint.
       all { m.rpc.get(id) == "cancel",
-        change("cancelResponse", "rpc-response", m.with("s", doCancel(s, id))
-          .with("rpc", m.rpc.remove(id))) },
+        change("cancelResponse", "rpc-response", m.with("s", cancelledRunState(s, id))
+          .with("rpc", m.rpc.put(id, "cancel-exit"))) },
+      all { m.rpc.get(id) == "cancel-exit",
+        change("cancelExitResponse", "rpc-response", finishRpc(exitState(m, id), id)) },
       all { m.rpc.get(id) == "prepare", exitReady(m, id),
         change("prepareReapResponse", "rpc-response", beginExit(m, id)) },
       all { m.rpc.get(id) == "prepare", not(exitReady(m, id)),
@@ -760,10 +779,11 @@ module finite {
       .with("noticeContent", m.waitingContent).with("deliveryBit", not(m.deliveryBit))),
   }
   // Every responsive command burst has a strictly decreasing nonnegative rank. Unwatch
-  // first enables one stop-file response. Prepare enables one exit response. Other RPCs end.
+  // enables a stop-file response. Prepare and cancel each enable an exit response.
   val responseRank = m.rpc.keys().fold(0, (total, id) => total +
-      (if (m.rpc.get(id) == "prepare") 3
-        else if (Set("exit", "jobUnwatch", "daemonCancel").contains(m.rpc.get(id))) 2 else 1))
+      (if (Set("prepare", "cancel").contains(m.rpc.get(id))) 3
+        else if (Set("exit", "cancel-exit", "jobUnwatch", "daemonCancel")
+          .contains(m.rpc.get(id))) 2 else 1))
     + JOBS.fold(0, (total, j) => total +
       (if (m.watchStop.contains(j) and activeWatch(m, j))
         (if (m.runnerAlive.contains(j)) 1 else 2) else 0))
@@ -784,7 +804,7 @@ module finite {
   val coverage =
     if (SLICE == 0) pc == 2 and s.goal.intent == LaunchIntent(1)
     else if (SLICE == 1) pc == 7 and m.fence and att(s, ("t3", 1)).proc
-    else if (SLICE == 2) pc == 13 and m.batch == 1 and latest(s, "t3") == 2
+    else if (SLICE == 2) pc == 16 and m.batch == 1 and latest(s, "t3") == 2
       and tree(s, "w2").phase == Removed and tree(s, "w2").creator == 2
     else if (SLICE == 3) pc == 7 and ordinaryWaiting
     else if (SLICE == 4) pc == 11 and tree(s, "w2").dirty

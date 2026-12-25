@@ -22,6 +22,12 @@ test("issued RPCs preserve process proof and handle refusal and hang races", () 
     { cwd: root, encoding: "utf8", timeout: 180_000 },
   );
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-  assert.ok(result.stdout.includes("12 passing"), result.stdout);
-  assert.ok(result.stdout.includes("prepareRefusalDoesNotSuppressHungRetryTest passed"));
+  for (const name of [
+    "prepareRefusalDoesNotSuppressHungRetryTest",
+    "cancelAcknowledgementPrecedesWorkerExitTest",
+    "promptAfterCancelStartsNewAttemptTest",
+    "hangAfterCancelBeforeExitTest",
+    "cancelSettlesHungWatchWithoutReadingOutputTest",
+  ])
+    assert.ok(result.stdout.includes(name), result.stdout);
 });

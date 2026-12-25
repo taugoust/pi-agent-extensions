@@ -8,7 +8,9 @@
  *
  * watchInfrastructureHiddenFromJobsList Runner is hidden from job listing and active counts.
  * hungWatchUnwatchOnlyRequestsStop     Authenticated unwatch leaves the durable record running.
- * hungWatchWorkerCancelLeavesInfrastructure Worker cancel excludes the infrastructure runner.
+ * hungWatchIdleWorkerKeepsInfrastructure A settled turn leaves Pi and its watch service alive.
+ * workerCancelStopsAndSettlesWatch Public cancel exits Pi and settles its owned watch.
+ * workerCancelRejectsLocalJobsRpc The exited worker no longer accepts child-local jobs RPC.
  * hungWatchNormalAndForceReapBlocked   Real worker/controller admission rejects active watches.
  * hungWatchKnownRunnerCancelKillsButWatchRuns Known-ID job cancel kills runner, not watch state.
  * hungWatchKilledRunnerStillBlocksReap Immediate reap after kill still sees a running watch.
@@ -20,7 +22,7 @@
  * hungWatchDeadForceReapSucceedsWithStoppedWatch Goal shutdown settles before dead-worker reap.
  * hungWatchClearedGoalCannotResume      Persisted terminal Goal rejects its Resume dispatch.
  * hungWatchNativeGoalResumeRejected    Native Resume cannot bypass assigned Goal control.
- * ordinaryResumeCanCarryOrphanWatchSession Ordinary Resume preserves the saved session contract.
+ * ordinaryPromptAfterCancelStartsNewAttempt A prompt preserves session history in a fresh attempt.
  * hungWatchGoalExitSettlesWatch Goal shutdown consumes cancellation and preserves unread output.
  * hungWatchTrace                      Command/evidence trace. Responsive forks are labelled.
  * pendingDescendantPausedOwnerVerified Real paused Goal and stopped-owner policy agree.
@@ -42,8 +44,8 @@
  * unresponsiveForceReapAfterVerifiedStopSucceeds Reap finalizes only after the stop proof.
  * unresponsiveStopUsesOneCancelRpc   Timed-out cancellation is not misread as a kill attempt.
  * responsiveCancelStopsRun           A successful cancel stops the run and marks it cancelled.
- * cancelDoesNotKillProcess           Successful cancel leaves the process and endpoint alive.
- * guardedReapAfterCancelExitsProcess Subsequent ordinary reap performs separate pane teardown.
+ * cancelStopsWorkerProcess           Successful cancel exits the process and closes its endpoint.
+ * guardedReapAfterCancelRemovesPane   Subsequent ordinary reap removes the already-dead pane.
  * sameRuntimeUnallocatedStartClearBlocked  A failed Start without a child still fences Clear.
  * forceReapPreservesFiles             Dirty files and unmerged branch survive forced reap.
  * forceReapReportsRemaining           The public reap response inventories the kept tree.
@@ -544,7 +546,7 @@ async function workerStopProbe(m, root, responsive = false) {
     alive = false;
     if (responsive) {
       for (const socket of sockets) socket.destroy();
-      await new Promise((resolve) => server.close(resolve));
+      await new Promise((resolve) => (server.listening ? server.close(resolve) : resolve()));
     }
   };
   manager.tmux.reap = kill;
@@ -594,6 +596,19 @@ async function workerStopProbe(m, root, responsive = false) {
             sequence: 1,
           }) + "\n",
         );
+      } else if (responsive && request.operation === "exit") {
+        alive = false;
+        socket.end(
+          JSON.stringify({
+            protocol: 1,
+            requestId: request.requestId,
+            workerEpoch: manifest.workerEpoch,
+            ok: true,
+            receipt: "applied",
+            sequence: 2,
+          }) + "\n",
+          () => server.close(),
+        );
       } else if (responsive) {
         socket.destroy();
       }
@@ -614,7 +629,7 @@ async function workerStopProbe(m, root, responsive = false) {
       ),
     );
     const cancelReachedRpc =
-      requests.length === 1 &&
+      requests.filter((request) => request.operation === "cancel").length === 1 &&
       requests[0].operation === "cancel" &&
       requests[0].childId === child.childId &&
       requests[0].workerEpoch === manifest.workerEpoch;
@@ -625,12 +640,14 @@ async function workerStopProbe(m, root, responsive = false) {
         !runActive &&
         child.state === "cancelled" &&
         !child.reaped;
-      const cancelDoesNotKillProcess =
+      const cancelStopsWorkerProcess =
         responsiveCancelStopsRun &&
-        alive &&
+        !alive &&
+        child.exited === true &&
         teardown === 0 &&
-        server.listening &&
-        !(await manager.tmux.inspect(manifest)).dead;
+        !server.listening &&
+        (await manager.tmux.inspect(manifest)).dead &&
+        requests.filter((request) => request.operation === "exit").length === 1;
       const reaped = await attempt(() =>
         manager.operation(
           {
@@ -642,16 +659,16 @@ async function workerStopProbe(m, root, responsive = false) {
       );
       return {
         responsiveCancelStopsRun,
-        cancelDoesNotKillProcess,
+        cancelStopsWorkerProcess,
         // Only this external pane/process effect is scripted. Reap admission/finalization is real.
-        guardedReapAfterCancelExitsProcess:
+        guardedReapAfterCancelRemovesPane:
           reaped.accepted &&
           child.reaped === true &&
           !alive &&
           !runActive &&
           !server.listening &&
           teardown === 1 &&
-          requests.length === 1,
+          requests.length === 2,
       };
     }
     alive = await m.processIsAlive(target.pid, paneProcessToken);
@@ -1163,32 +1180,40 @@ async function hungWatchProbe(m, root) {
     });
     return result;
   };
-  try {
+  const startBackgroundInstance = async () => {
+    // Each fork models a fresh process, including its own cleanup reservation.
+    handlers.clear();
     // Freeze only autonomous polling. A hung daemon never executes scanWatch in this branch.
     globalThis.setInterval = (callback, ms, ...args) =>
       ms === 2000 ? { unref() {} } : intervals(callback, ms, ...args);
-    m.backgroundExtension({
-      registerTool() {},
-      registerCommand() {},
-      appendEntry() {},
-      sendMessage() {},
-      getActiveTools: () => ["background_job"],
-      on(name, handler) {
-        handlers.set(name, [...(handlers.get(name) ?? []), handler]);
-      },
-    });
-    for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
-    globalThis.setInterval = intervals;
-    controller = globalThis.__paeLocalJobControllerV1;
-    assert.equal(controller.sessionId, owner);
+    try {
+      m.backgroundExtension({
+        registerTool() {},
+        registerCommand() {},
+        appendEntry() {},
+        sendMessage() {},
+        getActiveTools: () => ["background_job"],
+        on(name, handler) {
+          handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+        },
+      });
+      for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
+      controller = globalThis.__paeLocalJobControllerV1;
+      assert.equal(controller.sessionId, owner);
+    } finally {
+      globalThis.setInterval = intervals;
+    }
+  };
+  try {
+    await startBackgroundInstance();
     const group = scriptedGroup(join(root, "manager"), "3"),
       child = group.children[0];
     child.state = "running";
     child.started = true;
     child.launch = { rec: "started", confirmedBy: "dispatch" };
     manager = managerFixture(m, join(root, "manager"), group);
-    const store = new m.TuiWorkerStore(child.directory, true);
-    const manifest = {
+    let store = new m.TuiWorkerStore(child.directory, true);
+    let manifest = {
       protocol: 1,
       ...rootIdentity({ ...child, ownerSessionId: group.owner }),
       groupId: group.id,
@@ -1215,6 +1240,25 @@ async function hungWatchProbe(m, root) {
       JSON.stringify({ type: "session", id: owner }) + "\n",
       { mode: 0o600 },
     );
+    const forkWorkerStore = async (label) => {
+      const session = await fs.readFile(manifest.sessionFile);
+      // Independent process forks need independent writer locks, not reuse of an exited Pi's
+      // directory. Only the saved session and initial manifest belong to the frozen prefix.
+      child.directory = join(
+        root,
+        "manager",
+        "workers",
+        (label === "cancel" ? "6" : "5").repeat(24),
+      );
+      store = new m.TuiWorkerStore(child.directory, true);
+      manifest = {
+        ...manifest,
+        controlSocket: store.path("control.sock"),
+        sessionFile: store.path("session.jsonl"),
+      };
+      store.writeManifest(manifest);
+      await fs.writeFile(manifest.sessionFile, session, { mode: 0o600 });
+    };
     let idle = false,
       workerAlive = true,
       workerTeardown = 0,
@@ -1267,17 +1311,17 @@ async function hungWatchProbe(m, root) {
       stopped.accepted &&
       stopped.value.details.status === "stopping" &&
       m.watchRunner.readWatch(watchFile).status === "running";
-    const cancelled = await run("ordinary parent worker cancel", () =>
-      manager.operation(
-        {
-          operation: "cancel",
-          job_id: group.id,
-        },
-        group.owner,
-      ),
-    );
-    const hungWatchWorkerCancelLeavesInfrastructure =
-      cancelled.accepted && runnerAlive && child.state === "cancelled" && effects.length === 0;
+    // A turn settling is not public subagent cancellation. Pi stays available for jobs RPC.
+    const settledRun = await run("environment control. Worker settles with a live watch", () => {
+      idle = true;
+      worker.settled({
+        assistant: { stopReason: "stop", content: [{ type: "text", text: "Waiting for input" }] },
+      });
+    });
+    // Scheduler observation is scripted, as in the other manager probes.
+    child.state = "completed";
+    const hungWatchIdleWorkerKeepsInfrastructure =
+      settledRun.accepted && runnerAlive && workerAlive && effects.length === 0;
     const reap = async (force = false) =>
       manager.operation(
         {
@@ -1310,6 +1354,7 @@ async function hungWatchProbe(m, root) {
     const removed = await run("authenticated jobs reap known terminal infrastructure ID", () =>
       jobs({ action: "reap", job_id: runner }),
     );
+    assert.equal(removed.accepted, true, JSON.stringify(trace));
     const afterRemoval = await run("force worker reap after infrastructure record removal", () =>
       reap(true),
     );
@@ -1319,7 +1364,7 @@ async function hungWatchProbe(m, root) {
       !(await jobStore.exists(jobStore.jobDir(runner))) &&
       m.watchRunner.readWatch(watchFile).status === "running";
 
-    // Fork the exact post-cancel snapshot, before the independent known-ID record-removal test.
+    // Fork the exact post-daemon-cancel snapshot after proving its independent removal.
     // Host supervisor recovery and the replacement scan are explicit continuations, not user steps.
     runner = cancelledRunner.metadata.id;
     await jobStore.create(
@@ -1375,9 +1420,94 @@ async function hungWatchProbe(m, root) {
       responsiveWatchScanCompletesStop &&
       responsiveWatchReapSucceeds;
 
+    // Independent fork. Ordinary public cancel exits Pi and runs its real owner shutdown.
+    await worker.close();
+    for (const handler of handlers.get("session_shutdown") ?? [])
+      await handler({ reason: "quit" }, ctx);
+    await startBackgroundInstance();
+    branch = 1;
+    await forkWorkerStore("cancel");
+    runner = `job-${"8".repeat(24)}`;
+    runnerLabels.set(runner, "cancel-exit-runner");
+    metadata = { ...metadata, id: runner, createdAt: new Date().toISOString() };
+    await fs.writeFile(join(watches.root, "service"), runner, { mode: 0o600 });
+    await fs.rm(store.path("state.json"), { force: true });
+    await jobStore.create(metadata, metadata.command, Buffer.alloc(0));
+    await jobStore.writeLaunch(runner, launch);
+    runnerAlive = workerAlive = true;
+    responsive = idle = false;
+    child.reaped = false;
+    delete child.exited;
+    child.state = "running";
+    group.cancelled = false;
+    m.atomicPrivateJson(join(manager.root, "groups", `${group.id}.json`), group);
+    manager.groups.set(group.id, group);
+    manager.retainedGroups.delete(group.id);
+    manager.save = m.TuiNativeManager.prototype.save.bind(manager);
+    m.watchRunner.saveWatch(watchFile, {
+      ...m.watchRunner.readWatch(watchFile),
+      status: "running",
+    });
+    const beforeCancel = m.watchRunner.readWatch(watchFile);
+    const outputBeforeCancel = await fs.readFile(log, "utf8");
+    let cancelShutdown;
+    worker = new m.TuiWorkerServer(store, {
+      ...adapter,
+      shutdown() {
+        cancelShutdown = (async () => {
+          for (const handler of handlers.get("session_shutdown") ?? [])
+            await handler({ reason: "quit" }, ctx);
+          await closeTransport(worker);
+          workerAlive = false;
+        })();
+      },
+    });
+    await worker.start();
+    worker.running(true);
+    const publicCancel = await run("fork only. Public cancel exits Pi and settles watches", () =>
+      manager.operation({ operation: "cancel", job_id: group.id }, group.owner),
+    );
+    await cancelShutdown;
+    const cancelledWorker = structuredClone(child);
+    const cancelledGroup = group.cancelled;
+    const cancelledWatch = m.watchRunner.readWatch(watchFile);
+    const workerCancelStopsAndSettlesWatch =
+      publicCancel.accepted &&
+      child.state === "cancelled" &&
+      child.exited === true &&
+      !workerAlive &&
+      !runnerAlive &&
+      !(await jobStore.exists(jobStore.jobDir(runner))) &&
+      cancelledWatch.status === "stopped" &&
+      cancelledWatch.offset === beforeCancel.offset &&
+      cancelledWatch.sequence > beforeCancel.sequence &&
+      cancelledWatch.events.some(
+        (event) => event.kind === "stopped" && event.reason === "session-shutdown",
+      ) &&
+      (await fs.readFile(log, "utf8")) === outputBeforeCancel;
+    Object.assign(trace.at(-1), {
+      workerAlive,
+      workerExited: child.exited,
+      watchOffsetBefore: beforeCancel.offset,
+      watchOffsetAfter: cancelledWatch.offset,
+      unreadBytesPreserved: (await fs.readFile(log, "utf8")) === outputBeforeCancel,
+      runnerRecordExists: await jobStore.exists(jobStore.jobDir(runner)),
+    });
+    const unavailableJobs = await run("jobs RPC is unavailable after public cancel", () =>
+      jobs({ action: "list" }),
+    );
+    const workerCancelRejectsLocalJobsRpc = !unavailableJobs.accepted && !workerAlive;
+    assert.equal(workerCancelStopsAndSettlesWatch, true, JSON.stringify(trace));
+    assert.equal(workerCancelRejectsLocalJobsRpc, true, JSON.stringify(trace));
+
     // Independent fork of the hung prefix. Exercise real public Goal exit and shutdown hooks.
     await worker.close();
-    branch = 1;
+    branch = 2;
+    await forkWorkerStore("goal");
+    delete child.exited;
+    group.cancelled = false;
+    // The previous fork disposed its owning extension context. Rebind a fresh one.
+    await startBackgroundInstance();
     runner = `job-${"9".repeat(24)}`;
     runnerLabels.set(runner, "goal-exit-runner");
     metadata = { ...metadata, id: runner, createdAt: new Date().toISOString() };
@@ -1441,10 +1571,9 @@ async function hungWatchProbe(m, root) {
     child.spec.assignedGoal = assignment;
     child.assignedGoalStatus = "paused";
     store.writeManifest({ ...manifest, assignedGoal: assignment, tools: assignment.goalTools });
-    m.atomicPrivateJson(join(manager.root, "groups", `${group.id}.json`), group);
     manager.groups.set(group.id, group);
     manager.retainedGroups.delete(group.id);
-    manager.save = m.TuiNativeManager.prototype.save.bind(manager);
+    manager.save(group);
     goalServer = await m.serveGoalWorker({
       path: store.path("goal.sock"),
       token: manifest.controlToken,
@@ -1624,7 +1753,9 @@ async function hungWatchProbe(m, root) {
     // scheduler remains stopped. The saved session launch contract can restore this watch owner.
     const ordinaryTask = scriptedGroup(manager.root, "4"),
       previous = ordinaryTask.children[0];
-    previous.state = "cancelled";
+    ordinaryTask.cancelled = cancelledGroup;
+    previous.state = cancelledWorker.state;
+    previous.exited = cancelledWorker.exited;
     previous.started = previous.reaped = true;
     previous.launch = { rec: "started", confirmedBy: "dispatch" };
     const priorStore = new m.TuiWorkerStore(previous.directory, true);
@@ -1658,8 +1789,11 @@ async function hungWatchProbe(m, root) {
     process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
     let resumed;
     try {
-      resumed = await run("control only. Ordinary task resume carries original session file", () =>
-        manager.operation({ operation: "resume", task_id: previous.taskId }, ordinaryTask.owner),
+      resumed = await run("control only. Post-cancel prompt starts a saved-session attempt", () =>
+        manager.operation(
+          { operation: "prompt", task_id: previous.taskId, message: "Continue after cancellation" },
+          ordinaryTask.owner,
+        ),
       );
     } finally {
       if (savedLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
@@ -1668,15 +1802,20 @@ async function hungWatchProbe(m, root) {
       else process.env.PI_TUI_WORKER_LAUNCH_MODE = savedMode;
     }
     const next = resumed.accepted && manager.groups.get(resumed.value.details.job_id)?.children[0];
-    const ordinaryResumeCanCarryOrphanWatchSession =
+    const ordinaryPromptAfterCancelStartsNewAttempt =
+      ordinaryTask.cancelled &&
       resumed.accepted &&
       successorCalls === 1 &&
       next?.taskId === previous.taskId &&
+      next.childId !== previous.childId &&
       next.attempt === 2 &&
       next.resumeSessionFile === priorManifest.sessionFile &&
       forbiddenWorkerLaunches === 0;
     Object.assign(trace.at(-1), {
       successorAllocated: !!next,
+      previousAttempt: previous.attempt,
+      nextAttempt: next?.attempt,
+      childIdentityChanged: next?.childId !== previous.childId,
       sessionFilePreserved: next?.resumeSessionFile === priorManifest.sessionFile,
       inheritedOwnerVerified:
         JSON.parse((await fs.readFile(priorManifest.sessionFile, "utf8")).split("\n", 1)[0]).id ===
@@ -1687,7 +1826,9 @@ async function hungWatchProbe(m, root) {
       facts: {
         watchInfrastructureHiddenFromJobsList,
         hungWatchUnwatchOnlyRequestsStop,
-        hungWatchWorkerCancelLeavesInfrastructure,
+        hungWatchIdleWorkerKeepsInfrastructure,
+        workerCancelStopsAndSettlesWatch,
+        workerCancelRejectsLocalJobsRpc,
         hungWatchNormalAndForceReapBlocked,
         hungWatchKnownRunnerCancelKillsButWatchRuns,
         hungWatchKilledRunnerStillBlocksReap,
@@ -1716,7 +1857,7 @@ async function hungWatchProbe(m, root) {
         hungWatchDeadForceReapSucceedsWithStoppedWatch,
         hungWatchClearedGoalCannotResume,
         hungWatchNativeGoalResumeRejected,
-        ordinaryResumeCanCarryOrphanWatchSession,
+        ordinaryPromptAfterCancelStartsNewAttempt,
       },
       trace,
     };

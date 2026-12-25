@@ -6,10 +6,10 @@ import { probeProductConformance } from "./product-conformance.mjs";
 // assertions until the finite main envelope and its expected counterexamples are updated together.
 const facts = await probeProductConformance();
 
-test("hung watch stop and worker cancellation preserve the runner and watch admission", () => {
+test("a settled worker retains its watch until explicit cleanup", () => {
   assert.equal(facts.watchInfrastructureHiddenFromJobsList, true);
   assert.equal(facts.hungWatchUnwatchOnlyRequestsStop, true);
-  assert.equal(facts.hungWatchWorkerCancelLeavesInfrastructure, true);
+  assert.equal(facts.hungWatchIdleWorkerKeepsInfrastructure, true);
   assert.equal(facts.hungWatchNormalAndForceReapBlocked, true);
 });
 
@@ -76,9 +76,12 @@ test("cleared Goal metadata and native assigned-task controls both reject Resume
   assert.equal(terminal.resumeDispatches, 0);
 });
 
-test("ordinary task Resume carries the saved owner session without starting a worker", () => {
-  assert.equal(facts.ordinaryResumeCanCarryOrphanWatchSession, true);
+test("a prompt after cancellation allocates a new attempt with the saved session", () => {
+  assert.equal(facts.ordinaryPromptAfterCancelStartsNewAttempt, true);
   const ordinary = facts.hungWatchTrace.find((step) => step.successorAllocated !== undefined);
+  assert.equal(ordinary.previousAttempt, 1);
+  assert.equal(ordinary.nextAttempt, 2);
+  assert.equal(ordinary.childIdentityChanged, true);
   assert.equal(ordinary.sessionFilePreserved, true);
   assert.equal(ordinary.inheritedOwnerVerified, true);
   assert.equal(ordinary.workerLaunches, 0);
@@ -90,7 +93,12 @@ test("watch trace normalizes verified identities to stable runner roles", () => 
   assert.equal(recovery.replacementRunner, "replacement-runner");
   const effects = facts.hungWatchTrace.find((step) => step.processEffects)?.processEffects ?? [];
   assert.ok(effects.length > 0);
-  const roles = new Set(["original-runner", "replacement-runner", "goal-exit-runner"]);
+  const roles = new Set([
+    "original-runner",
+    "replacement-runner",
+    "cancel-exit-runner",
+    "goal-exit-runner",
+  ]);
   assert.ok(effects.every((effect) => roles.has(effect.id)));
   assert.deepEqual(
     effects.map((effect) => effect.id),
@@ -155,10 +163,22 @@ test("timed-out direct-owner cancel proves the exact process stopped before reap
   assert.equal(facts.unresponsiveStopUsesOneCancelRpc, true);
 });
 
-test("public cancel stops only the run and guarded reap separately exits the pane", () => {
+test("public cancel exits the worker and later guarded reap removes its dead pane", () => {
   assert.equal(facts.responsiveCancelStopsRun, true);
-  assert.equal(facts.cancelDoesNotKillProcess, true);
-  assert.equal(facts.guardedReapAfterCancelExitsProcess, true);
+  assert.equal(facts.cancelStopsWorkerProcess, true);
+  assert.equal(facts.guardedReapAfterCancelRemovesPane, true);
+});
+
+test("public cancel settles owned watches and closes child-local jobs authority", () => {
+  assert.equal(facts.workerCancelStopsAndSettlesWatch, true);
+  assert.equal(facts.workerCancelRejectsLocalJobsRpc, true);
+  const cancelled = facts.hungWatchTrace.find((step) => step.workerExited !== undefined);
+  assert.equal(cancelled.workerAlive, false);
+  assert.equal(cancelled.workerExited, true);
+  assert.equal(cancelled.runnerRecordExists, false);
+  assert.equal(cancelled.watchStatus, "stopped");
+  assert.equal(cancelled.watchOffsetBefore, cancelled.watchOffsetAfter);
+  assert.equal(cancelled.unreadBytesPreserved, true);
 });
 
 test("same-runtime unallocated Start cannot Clear or ask the absence verifier", () => {
