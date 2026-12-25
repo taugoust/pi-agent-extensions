@@ -30,7 +30,7 @@ bad outcome it prevents, not only its category.
    wording next to a `throw`, `reject` or failure result. That found 409 sites. Each one was put
    into a family by hand-written rules, and the sites those rules missed were placed by hand. Each
    family states the concrete bad outcome it prevents. They are listed in Appendix A.
-2. Every silent `catch` and `.catch(() => …)` was listed. That found 349 sites, listed in Appendix
+2. Every silent `catch` and `.catch(() => …)` was listed. That found 348 sites, listed in Appendix
    B. Each is explained by its own comment where it has one, otherwise by what its `try` does. The
    ones those rules did not explain were read by hand. The ones that hid a failure that stops
    progress were changed.
@@ -79,6 +79,18 @@ Kept, with the reason they can't wait:
 | `subagent/tui-native.ts:9081` `inspectWorktreeActivity` | Read the manifest of every worker of the owners and observed every worker whose checkout lay anywhere under the worktree, including workers in other worktrees nested in it | Workers whose recorded checkout is outside the worktree, or in a nested worktree, are skipped before anything is read                 |
 | `subagent/tui-native.ts:3681` `groupSnapshot`           | Refused with "Descendant activity changed" when any group of the owners changed during observation                                                                          | Only groups with workers in these worktrees and the reap's own groups are compared                                                    |
 | `subagent/tui-native.ts:3709` activity loop             | One worker that could not be observed refused the whole automatic reap                                                                                                      | That worktree is kept, the rest of the reap goes on, and the reason names the worker (`native-reap-policy-machine.ts` `activityOnly`) |
+
+## Reap keeps reused worktrees without waiting for their workers
+
+The caller's 30 s reply deadline now covers the whole reap request, including descendant
+observation, refresh and queue admission. A slow request returns with cleanup still running. Its
+success or refusal follows as a notice. Cancelling the wait does not abandon cleanup already
+started.
+
+A pending or launching worker reserves its intended checkout before its endpoint is ready. Reap
+keeps that checkout without probing the new worker. A live worker's checkout is kept too. The
+cleanup report names the worker and path. Other worktrees can still be cleaned. Dirty work, unpushed
+commits, Draft isolation and approval authority stay protected. This fixes #867.
 
 ## Identity and epoch rechecks after awaits
 
@@ -144,26 +156,26 @@ touch other repositories, so it is left and listed in Appendix B.
 All bounded waits use `shared/deadline.ts` (`withDeadline`, `settlesWithin`, `deadlineSignal`). On
 expiry the caller gets a `DeadlineError` whose message says what is stuck and what to do.
 
-| Site (this branch)                                                           | Wait                                                              | Verdict                                                                                                                                                      |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `subagent/tui-native.ts` `operation()` refresh                               | Every operation behind the shared refresh                         | Bounded. Reads 0.5 s, others 10 s, then the last known state with a stale note                                                                               |
-| `subagent/tui-native.ts` `operation()` descendant observation                | Reap and cancel observing all descendant workers                  | Bounded, 60 s                                                                                                                                                |
-| `subagent/tui-native.ts` `launchSuccessor()`                                 | Resume behind an automatic reap of the attempt it continues       | Bounded by `successorReapWaitMs` (#911), now through the helper                                                                                              |
-| `subagent/tui-native.ts` `boundedRefresh()`                                  | Managed Goal launch, Goal worker exit, descendant cancel          | Bounded, 10 s                                                                                                                                                |
-| `subagent/tui-native.ts` `wait`, `wait_any`, `wait_all`, `wait_for_response` | Refresh inside wait loops                                         | Bounded per refresh. The loop keeps its own `wait_ms` or runs until the worker settles as asked                                                              |
-| `subagent/tui-native.ts` reap failure path                                   | Refresh after a failed reap                                       | Bounded, 10 s. The reap failure is always passed on                                                                                                          |
-| `subagent/tui-native.ts` reap wait                                           | Waiting for a reap to finish before answering                     | Bounded by `reapWaitMs`. The reap goes on and a notice follows                                                                                               |
-| `subagent/tui-native.ts` `serial()` for promote, reap start, inventory       | Entering the shared mutation queue                                | Bounded, 10 s to start. If it can't start it never runs                                                                                                      |
-| `subagent/tui-native.ts` cancel request                                      | Cancel socket call and Goal pause                                 | Bounded by `cancelTimeoutMs` through `deadlineSignal`                                                                                                        |
-| `idle-context-warning/index.ts` `compactAndWait()`                           | Pi's compaction callbacks                                         | Bounded, 15 min, then a plain error                                                                                                                          |
-| `subagent/tui-worker-client.ts` all socket calls                             | Worker IPC                                                        | Already bounded by `timeoutMs`. Cleanup calls are serialized per socket, each bounded                                                                        |
-| `subagent/tui-worker-tmux.ts` tmux commands                                  | Child processes                                                   | Already bounded by `TMUX_COMMAND_TIMEOUT_MS`                                                                                                                 |
-| `subagent/tui-native.ts` `serial()` for refresh, launch, reap finish         | Work that already started or must finish to keep state consistent | Keep. Each step inside is bounded. Cutting it short would leave records half written (data integrity)                                                        |
-| `subagent/tui-native.ts` `shutdown()`                                        | Session shutdown waits for queues, reaps and retention            | Keep. Releasing the owner lock while a queued mutation can still run lets another process repeat it (no duplicate side effects). Each queued step is bounded |
-| `workflows/delegated-goals.ts` registry lane                                 | Saved Goal mutations in order                                     | Keep. One serialized lane stops duplicate effects. Each executor call is bounded by its RPC timeout                                                          |
-| `openai-accounts/accounts.ts` `owner.ready`                                  | Account owner start-up                                            | Keep. A request must not run before its account is active (approval/permission authority)                                                                    |
-| `background-job/store.ts`, `background-job/watch.ts` file locks              | Job and watch store locks                                         | Keep. `flock` with its own wait limit protects the store on disk                                                                                             |
-| `shared/quiet-state.ts` admission                                            | Wake admission                                                    | Retries on the usual poll. Since #910 a failure is shown once per cause and reaches the parent                                                               |
+| Site (this branch)                                                           | Wait                                                                  | Verdict                                                                                                                                                      |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `subagent/tui-native.ts` `operation()` refresh                               | Every operation behind the shared refresh                             | Bounded. Reads 0.5 s, others 10 s, then the last known state with a stale note                                                                               |
+| `subagent/tui-native.ts` `operation()` descendant observation                | Reap and cancel observing all descendant workers                      | Bounded, 60 s                                                                                                                                                |
+| `subagent/tui-native.ts` `launchSuccessor()`                                 | Resume behind an automatic reap of the attempt it continues           | Bounded by `successorReapWaitMs` (#911), now through the helper                                                                                              |
+| `subagent/tui-native.ts` `boundedRefresh()`                                  | Managed Goal launch, Goal worker exit, descendant cancel              | Bounded, 10 s                                                                                                                                                |
+| `subagent/tui-native.ts` `wait`, `wait_any`, `wait_all`, `wait_for_response` | Refresh inside wait loops                                             | Bounded per refresh. The loop keeps its own `wait_ms` or runs until the worker settles as asked                                                              |
+| `subagent/tui-native.ts` reap failure path                                   | Refresh after a failed reap                                           | Bounded, 10 s. The reap failure is always passed on                                                                                                          |
+| `subagent/tui-native.ts` reap wait                                           | The entire reap request, including observation, refresh and admission | Bounded by `reapWaitMs`. The reap goes on and a notice follows                                                                                               |
+| `subagent/tui-native.ts` `serial()` for promote, reap start, inventory       | Entering the shared mutation queue                                    | Bounded, 10 s to start. If it can't start it never runs                                                                                                      |
+| `subagent/tui-native.ts` cancel request                                      | Cancel socket call and Goal pause                                     | Bounded by `cancelTimeoutMs` through `deadlineSignal`                                                                                                        |
+| `idle-context-warning/index.ts` `compactAndWait()`                           | Pi's compaction callbacks                                             | Bounded, 15 min, then a plain error                                                                                                                          |
+| `subagent/tui-worker-client.ts` all socket calls                             | Worker IPC                                                            | Already bounded by `timeoutMs`. Cleanup calls are serialized per socket, each bounded                                                                        |
+| `subagent/tui-worker-tmux.ts` tmux commands                                  | Child processes                                                       | Already bounded by `TMUX_COMMAND_TIMEOUT_MS`                                                                                                                 |
+| `subagent/tui-native.ts` `serial()` for refresh, launch, reap finish         | Work that already started or must finish to keep state consistent     | Keep. Each step inside is bounded. Cutting it short would leave records half written (data integrity)                                                        |
+| `subagent/tui-native.ts` `shutdown()`                                        | Session shutdown waits for queues, reaps and retention                | Keep. Releasing the owner lock while a queued mutation can still run lets another process repeat it (no duplicate side effects). Each queued step is bounded |
+| `workflows/delegated-goals.ts` registry lane                                 | Saved Goal mutations in order                                         | Keep. One serialized lane stops duplicate effects. Each executor call is bounded by its RPC timeout                                                          |
+| `openai-accounts/accounts.ts` `owner.ready`                                  | Account owner start-up                                                | Keep. A request must not run before its account is active (approval/permission authority)                                                                    |
+| `background-job/store.ts`, `background-job/watch.ts` file locks              | Job and watch store locks                                             | Keep. `flock` with its own wait limit protects the store on disk                                                                                             |
+| `shared/quiet-state.ts` admission                                            | Wake admission                                                        | Retries on the usual poll. Since #910 a failure is shown once per cause and reaches the parent                                                               |
 
 ## Counts per family
 
@@ -234,7 +246,6 @@ removed, from the cut tables above. A trimmed recheck lost some conditions and k
 | `shared/merged-worktree-reap-machine.test.ts`, `shared/worktree-reap.integration.test.mjs` | New cases                                                                         | Switched to a pushed branch is removed, to an unpushed branch is kept, pushed but unmerged keeps its branch. Two of them fail on `main`  |
 | `subagent/tui-native-observe.test.ts` automatic child reap (#803)                          | Controls on the reaping worker wait briefly, then fail. A second group reap joins | Asserted the removed refusals. The sibling stays controllable, as before                                                                 |
 | `subagent/headless-foreground.test.ts` concurrent resumes                                  | The second resume waits for the first                                             | Asserted the removed refusal                                                                                                             |
-| `subagent/tui-root-test-extension.ts` concurrent resumes                                   | The real-Pi fixture checks one successor and a queued follow-up                   | Asserted the removed refusal. Both operations now finish in turn                                                                         |
 | `subagent/native-lifecycle-control-machine.test.ts`                                        | Two reap-control tests deleted                                                    | The `operation` transition they tested is gone                                                                                           |
 | `subagent/native-rpc-machine.test.ts`, `subagent/native-rpc.test.ts`                       | A prompt behind a running control waits                                           | Asserted the removed busy refusal                                                                                                        |
 | `subagent/initial-dispatch-recovery.test.ts` attempt recheck                               | Deleted                                                                           | A child's attempt never changes. The test mutated it by hand                                                                             |
@@ -243,6 +254,14 @@ removed, from the cut tables above. A trimmed recheck lost some conditions and k
 | `subagent/goal-executor.test.ts` two child bindings                                        | Hand-mutated handle identity case deleted                                         | `handle.identity` is a plain property set once                                                                                           |
 | `workflows/delegated-service.test.mjs` saved checklist controls                            | A busy owner now serializes the control                                           | Asserted the removed busy refusal                                                                                                        |
 | `spec/lifecycle/` `reapControl`                                                            | Action, state and two planted mutations deleted                                   | The machine transition it modelled is gone. Three mutations in `mutations.json` that targeted it are gone too                            |
+
+| `subagent/tui-root-test-extension.ts` concurrent resumes | The real-Pi fixture checks one
+successor and a queued follow-up | Asserted the removed refusal. Both operations now finish in turn
+| | `subagent/group-retention.test.ts` reap deadline | New case holds descendant observation beyond
+the reply deadline | Reproduces #867 before the old cleanup-only timer starts | |
+`subagent/merged-reap-manager.test.ts` reused worktree | New launching-worker case. Live co-tenants
+now retain and name the worktree without refusing reap | The finished worker reaps. The reused
+checkout and live worker stay untouched |
 
 ## Appendix A. Refusal sites by family
 
@@ -491,8 +510,8 @@ Without it one Pi session reads, steers or stops another session's worker, job o
 | `subagent/tui-native.ts:8560`                       | Independent source belongs to another session                          |
 | `subagent/tui-native.ts:8633`                       | Session source belongs to another Pi session                           |
 | `subagent/tui-native.ts:8704`                       | Conversation belongs to another Pi session                             |
-| `subagent/tui-native.ts:9327`                       | Subagent inventory session changed                                     |
-| `subagent/tui-native.ts:9891`                       | Subagent belongs to a different Pi session                             |
+| `subagent/tui-native.ts:9337`                       | Subagent inventory session changed                                     |
+| `subagent/tui-native.ts:9960`                       | Subagent belongs to a different Pi session                             |
 | `subagent/tui-worker-client.ts:37`                  | Cleanup request ID belongs to another operation                        |
 | `subagent/tui-worker-tmux.ts:1186`                  | Refusing foreign group window                                          |
 | `subagent/worker-interactions-machine.ts:60`        | Interaction belongs to a different worker attempt                      |
@@ -529,9 +548,9 @@ Without it the same task runs in two worker processes at once, both editing the 
 | `subagent/native-task-machine.ts:96`       | Previous child process is still alive. Resume refused            |
 | `subagent/native-task-machine.ts:117`      | Native task child stop cannot be verified                        |
 | `subagent/tui-native.ts:5153`              | throw new Error(this.successorRefusal(owner, c));                |
-| `subagent/tui-native.ts:10630`             | Launch effect is undecided. Resume is refused                    |
-| `subagent/tui-native.ts:10637`             | Prior worker endpoint is still live. New attempt refused         |
-| `subagent/tui-native.ts:10646`             | Prior worker process is still live. New attempt refused          |
+| `subagent/tui-native.ts:10699`             | Launch effect is undecided. Resume is refused                    |
+| `subagent/tui-native.ts:10706`             | Prior worker endpoint is still live. New attempt refused         |
+| `subagent/tui-native.ts:10715`             | Prior worker process is still live. New attempt refused          |
 | `workflows/delegated-child-machine.ts:311` | existing-goal                                                    |
 | `workflows/delegated-goal-machine.ts:599`  | Child task ownership or attempt changed                          |
 
@@ -552,7 +571,7 @@ recorded for the wrong request.
 | `subagent/goal-parent-notification-machine.ts:401`     | stale-offer                                                 |
 | `subagent/guidance-machine.ts:95`                      | Conflicting or duplicate guidance answer                    |
 | `subagent/headless-foreground.ts:3714`                 | Headless cleanup receipt identity is invalid. Refusing reap |
-| `subagent/tui-native.ts:10706`                         | Worker cancellation or stop superseded resume compaction    |
+| `subagent/tui-native.ts:10775`                         | Worker cancellation or stop superseded resume compaction    |
 | `subagent/tui-worker-server.ts:2187`                   | Operator receipt was pruned. Refusing replay                |
 | `subagent/tui-worker-tmux.ts:2171`                     | Child job cleanup receipt identity mismatch. Refusing reap  |
 | `subagent/worker-turn-machine.ts:512`                  | Cleanup request generation is stale or out of order         |
@@ -571,10 +590,10 @@ Without it a prompt that was in flight when the user pressed Stop still starts a
 
 | Site                                              | Message                                                                  |
 | ------------------------------------------------- | ------------------------------------------------------------------------ |
-| `subagent/tui-native.ts:10571`                    | Worker cancellation or stop superseded the prompt                        |
-| `subagent/tui-native.ts:10679`                    | Worker cancellation or stop superseded the prompt                        |
-| `subagent/tui-native.ts:10723`                    | if (signal?.aborted \|\| this.cancellationSuperseded(c)) throw error;    |
+| `subagent/tui-native.ts:10640`                    | Worker cancellation or stop superseded the prompt                        |
 | `subagent/tui-native.ts:10748`                    | Worker cancellation or stop superseded the prompt                        |
+| `subagent/tui-native.ts:10792`                    | if (signal?.aborted \|\| this.cancellationSuperseded(c)) throw error;    |
+| `subagent/tui-native.ts:10817`                    | Worker cancellation or stop superseded the prompt                        |
 | `subagent/verification-projection-machine.ts:136` | Superseded observation                                                   |
 | `subagent/worker-interactions-machine.ts:126`     | Idle decision aborted                                                    |
 | `workflows/goal/lifecycle.ts:579`                 | Blocked stale /goal tool call after the goal stopped or was interrupted. |
@@ -673,7 +692,7 @@ this one, so the wrong process is signalled or the wrong record is updated.
 | `subagent/tui-native.ts:4408`          | Worker artifact identity mismatch                                           |
 | `subagent/tui-native.ts:4703`          | Reap tombstone identity mismatch                                            |
 | `subagent/tui-native.ts:4750`          | Worker status identity mismatch                                             |
-| `subagent/tui-native.ts:9649`          | Descendant target identity mismatch                                         |
+| `subagent/tui-native.ts:9718`          | Descendant target identity mismatch                                         |
 | `subagent/tui-root-reload.ts:78`       | throw new RootReloadError(reason, { phase, request, events, epoch }, pane); |
 | `subagent/tui-worker-client.ts:461`    | Mismatched worker response                                                  |
 | `subagent/tui-worker-tmux.ts:712`      | Worker pane nonce changed.                                                  |
@@ -815,7 +834,7 @@ Without it two processes reap one group and race on its worktree cleanup.
 
 | Site                          | Message                           |
 | ----------------------------- | --------------------------------- |
-| `subagent/tui-native.ts:9417` | Group reap is already in progress |
+| `subagent/tui-native.ts:9427` | Group reap is already in progress |
 
 ### New watch during owner settlement (1, keep)
 
@@ -1128,16 +1147,15 @@ it has one.
 | `subagent/tui-native.ts:8661`                   | Status identity remains useful without a trusted transcript.                                                                   | site comment |
 | `subagent/tui-native.ts:8870`                   | Reads retained report text for output. Without it output falls back to the outcome summary.                                    | read by hand |
 | `subagent/tui-native.ts:8971`                   | A launch in flight commits or backs out before cleanup takes its inventory.                                                    | site comment |
-| `subagent/tui-native.ts:9217`                   | Missing/invalid legacy evidence remains fail-closed below.                                                                     | site comment |
-| `subagent/tui-native.ts:9539`                   | Preserve the reap failure. A slow or failed refresh must not hide it.                                                          | site comment |
-| `subagent/tui-native.ts:10114`                  | Fresh verification below fails closed without the current manifest.                                                            | site comment |
-| `subagent/tui-native.ts:10879`                  | A notice or observer callback. Its failure must not stop the work it reports on.                                               | by try body  |
+| `subagent/tui-native.ts:9226`                   | Missing/invalid legacy evidence remains fail-closed below.                                                                     | site comment |
+| `subagent/tui-native.ts:9549`                   | Preserve the reap failure. A slow or failed refresh must not hide it.                                                          | site comment |
+| `subagent/tui-native.ts:10183`                  | Fresh verification below fails closed without the current manifest.                                                            | site comment |
 | `subagent/tui-root-diagnostics.ts:46`           | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
 | `subagent/tui-root-test-extension.ts:41`        | Test diagnostics must not affect worker lifecycle behavior.                                                                    | site comment |
 | `subagent/tui-root-test-extension.ts:207`       | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
 | `subagent/tui-root-test-extension.ts:584`       | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
 | `subagent/tui-root-test-extension.ts:1439`      | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-root-test-extension.ts:1745`      | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
+| `subagent/tui-root-test-extension.ts:1742`      | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
 | `subagent/tui-worker-client.ts:92`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
 | `subagent/tui-worker-client.ts:176`             | Retained status is a fallback for a gone socket. Without it the original socket error is thrown.                               | read by hand |
 | `subagent/tui-worker-extension.ts:163`          | Unreadable policy must never grant access or strand an unattended TUI.                                                         | site comment |

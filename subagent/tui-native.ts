@@ -9248,11 +9248,19 @@ export class TuiNativeManager {
             `Managed worker launch-time checkout identity changed for ` +
               `${group.owner}/${group.id}/${child.childId}`,
           );
-        // A pending worker hasn't launched, so it has no recorded checkout yet. It only
-        // blocks a reap of the checkout it will launch in.
-        if (!manifest && child.state === "pending") {
-          if (usesTarget(pendingCheckout(child)))
-            return { jobId: group.id, childId: child.childId, name: this.canonicalTitle(child) };
+        const inUse = () => {
+          if (idlePeers)
+            throw new Error(
+              `Worktree ${targetPath} is used by ${child.state} worker ` +
+                `${group.owner}/${group.id}/${child.childId}`,
+            );
+          return { jobId: group.id, childId: child.childId, name: this.canonicalTitle(child) };
+        };
+        // A launch already reserves its intended checkout. Do not wait for its endpoint or
+        // initial prompt before keeping that worktree (#867).
+        if (child.state === "pending" || child.state === "launching") {
+          if (usesTarget(child.activityCwd ?? manifest?.activityCwd ?? pendingCheckout(child)))
+            return inUse();
           continue;
         }
         let activityCwd = child.activityCwd ?? manifest?.activityCwd;
@@ -9308,6 +9316,7 @@ export class TuiNativeManager {
             `Managed worker physical checkout identity is unavailable for ` +
               `${group.owner}/${group.id}/${child.childId}`,
           );
+        if (active(child)) return inUse();
         await this.observe(group, child, true);
         if (child.observationError)
           throw new Error(
@@ -9323,8 +9332,7 @@ export class TuiNativeManager {
           idlePeers.add(child.childId);
           continue;
         }
-        if (child.reaped !== true || active(child))
-          return { jobId: group.id, childId: child.childId, name: this.canonicalTitle(child) };
+        if (child.reaped !== true || active(child)) return inUse();
       }
     return undefined;
   }
@@ -9599,6 +9607,65 @@ export class TuiNativeManager {
     }
   }
   async operation(params: any, owner: string, signal?: AbortSignal): Promise<any | undefined> {
+    if (params.operation !== "reap") return this.runOperation(params, owner, signal);
+    // The reply budget includes observation, refresh and queue admission, not only cleanup.
+    const flight = this.runOperation(params, owner, signal);
+    const settled = flight.then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    const group = () =>
+      [...this.groups.values()]
+        .filter((g) => g.owner === owner)
+        .find((g) =>
+          params.job_id
+            ? g.id === params.job_id
+            : g.children.some((c) => c.childId === params.child_id || c.taskId === params.task_id),
+        );
+    const jobId = () => group()?.id ?? params.job_id ?? params.task_id ?? params.child_id;
+    const report = () => {
+      void flight
+        .then(
+          (result) => result?.content?.[0]?.text ?? `Reap finished for ${jobId()}.`,
+          (error) =>
+            `Reap was refused for ${jobId()}. ${error instanceof Error ? error.message : error}`,
+        )
+        .then((message) =>
+          this.notify?.(cleanupReapNotice(jobId(), group()?.children[0]?.childId, message)),
+        )
+        .catch((error) => this.reportBackgroundFailure("Reporting the reap result", error));
+    };
+    try {
+      const done = await settlesWithin(
+        settled,
+        this.reapWaitMs,
+        signal,
+        "Stopped waiting for the reap. It continues in the background and finishes or " +
+          "refuses on its own",
+      );
+      if (done) {
+        const result = await settled;
+        if ("error" in result) throw result.error;
+        return result.value;
+      }
+    } catch (error) {
+      if (signal?.aborted) report();
+      throw error;
+    }
+    report();
+    const current = group();
+    return response(`Reap is still running for ${jobId()}. A notice follows when it ends.`, {
+      operation: "reap",
+      job_id: jobId(),
+      reap_running: true,
+      ...(current ? { group: this.publicGroup(current) } : {}),
+    });
+  }
+  private async runOperation(
+    params: any,
+    owner: string,
+    signal?: AbortSignal,
+  ): Promise<any | undefined> {
     const op = params.operation;
     if (!op) return;
     if (params.force !== undefined && (op !== "reap" || typeof params.force !== "boolean"))
@@ -10906,37 +10973,7 @@ export class TuiNativeManager {
           },
         );
       };
-      // Worktree cleanup can take a long time on a large checkout. A reap that is not done
-      // soon keeps running in the background and reports through a notice (#699).
-      const done = await settlesWithin(
-        finished,
-        this.reapWaitMs,
-        signal,
-        "Stopped waiting for the reap. It continues in the background and finishes or " +
-          "refuses on its own",
-      );
-      if (!done) {
-        void finished
-          .then(
-            () => {
-              const text = reapResult().content[0].text;
-              this.evictRetainedGroups(owner);
-              return text;
-            },
-            (error) =>
-              `Reap was refused for ${g.id}. ${error instanceof Error ? error.message : error}`,
-          )
-          .then((message) =>
-            this.notify?.(cleanupReapNotice(g.id, g.children[0]?.childId, message)),
-          )
-          .catch(() => undefined);
-        return response(`Reap is still running for ${g.id}. A notice follows when it ends.`, {
-          operation: op,
-          job_id: g.id,
-          reap_running: true,
-          group: this.publicGroup(g),
-        });
-      }
+      await finished;
       const result = reapResult();
       this.evictRetainedGroups(owner);
       return result;
