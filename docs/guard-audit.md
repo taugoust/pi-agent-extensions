@@ -1177,11 +1177,11 @@ it has one.
 | `subagent/tui-native.ts:9565`                   | Preserve the reap failure. A slow or failed refresh must not hide it.                                                          | site comment |
 | `subagent/tui-native.ts:10203`                  | Fresh verification below fails closed without the current manifest.                                                            | site comment |
 | `subagent/tui-root-diagnostics.ts:46`           | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-root-test-extension.ts:41`        | Test diagnostics must not affect worker lifecycle behavior.                                                                    | site comment |
-| `subagent/tui-root-test-extension.ts:207`       | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-root-test-extension.ts:584`       | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
-| `subagent/tui-root-test-extension.ts:1439`      | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-root-test-extension.ts:1748`      | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
+| `subagent/tui-root-test-extension.ts:42`        | Test diagnostics must not affect worker lifecycle behavior.                                                                    | site comment |
+| `subagent/tui-root-test-extension.ts:208`       | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/tui-root-test-extension.ts:585`       | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
+| `subagent/tui-root-test-extension.ts:1440`      | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
+| `subagent/tui-root-test-extension.ts:1765`      | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
 | `subagent/tui-worker-client.ts:93`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
 | `subagent/tui-worker-client.ts:177`             | Retained status is a fallback for a gone socket. Without it the original socket error is thrown.                               | read by hand |
 | `subagent/tui-worker-extension.ts:163`          | Unreadable policy must never grant access or strand an unattended TUI.                                                         | site comment |
