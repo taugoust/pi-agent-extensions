@@ -194,7 +194,7 @@ async function assertDirtyRootRetained(f: Awaited<ReturnType<typeof dirtyRootFix
   assert.ok((await stat(f.checkout)).isDirectory());
 }
 
-test("automatic manager reap refuses a dirty owned root and keeps the worker listed", async () => {
+test("automatic manager reap keeps a dirty owned root and reports it (#932)", async () => {
   const f = await dirtyRootFixture();
   const notices: any[] = [];
   f.manager.notify = (notice: any) => {
@@ -203,16 +203,49 @@ test("automatic manager reap refuses a dirty owned root and keeps the worker lis
   };
   try {
     await f.manager.refresh(owner);
-    await assertDirtyRootRetained(f);
-    const refusal = notices.find((notice) => notice.id.endsWith(":reap-refusal"));
-    assert.ok(refusal, "automatic refusal is sent as a notification");
+    await Promise.allSettled([...f.manager.reapFlights]);
+    assert.equal(f.child.reaped, true);
+    assert.equal(await readFile(join(f.checkout, changedName), "utf8"), "keep this dirty file\n");
+    assert.ok((await stat(f.checkout)).isDirectory());
+    assert.equal(f.child.worktreeCleanup.retainedWorktrees[0].path, f.checkout);
+    assert.ok(notices.some((notice) => notice.message?.includes(f.checkout)));
   } finally {
     await f.cleanup();
   }
 });
 
+test("automatic reap keeps unfinished checkout and Goal evidence (#932)", async () => {
+  for (const state of ["partial", "blocked", "checkpointed"]) {
+    const f = await dirtyRootFixture();
+    f.child.lastOutcome = { version: 1, state, summary: "Continue from saved work" };
+    f.child.spec.assignedGoal = { entryId: "saved-goal" };
+    f.child.assignedGoalStatus = "paused";
+    f.child.workerSessionId = "saved-coordinator-session";
+    const evidence = JSON.stringify([f.child.spec.assignedGoal, f.child.lastOutcome]);
+    const notices: any[] = [];
+    f.manager.notify = (notice: any) => {
+      notices.push(notice);
+      return true;
+    };
+    try {
+      await rm(join(f.checkout, changedName));
+      await f.manager.refresh(owner);
+      await Promise.allSettled([...f.manager.reapFlights]);
+      assert.equal(f.child.reaped, true);
+      assert.ok((await stat(f.checkout)).isDirectory());
+      assert.equal(f.child.worktreeCleanup.retainedWorktrees[0].path, f.checkout);
+      assert.ok(f.child.worktreeCleanup.retainedWorktrees[0].reason.includes(state));
+      assert.equal(JSON.stringify([f.child.spec.assignedGoal, f.child.lastOutcome]), evidence);
+      assert.ok(notices.some((notice) => notice.message?.includes(f.checkout)));
+    } finally {
+      await f.cleanup();
+    }
+  }
+});
+
 test("explicit default manager reap refuses a dirty owned root without force", async () => {
   const f = await dirtyRootFixture();
+  f.manager.completionDelivered = () => false;
   try {
     await assert.rejects(
       f.manager.operation({ operation: "reap", job_id: f.group.id }, owner),

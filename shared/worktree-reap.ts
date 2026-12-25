@@ -50,6 +50,8 @@ export type WorktreeReapRequest = {
   };
   /** Apply dirty/merge cleanup policy to this authenticated root without narrowing descendants. */
   mergedRootPolicy?: boolean;
+  /** Automatic worker cleanup leaves unmerged worktrees for the next attempt. */
+  keepUnmerged?: boolean;
   /** Explicit request to remove a borrowed physical root rather than release its attachment. */
   cleanupBorrowedRoot?: boolean;
   force?: boolean;
@@ -330,7 +332,13 @@ export async function reapOwnedWorktrees(
         root,
         rootRecord.ownerSessionId,
       );
-      preflight = await decideMergedWorktreeReap(host, latest!, false, inspection);
+      preflight = await decideMergedWorktreeReap(
+        host,
+        latest!,
+        false,
+        inspection,
+        supplied.keepUnmerged === true,
+      );
     });
     rootAbsenceOnly =
       preflight?.decision === "reconcile-root" ||
@@ -356,7 +364,13 @@ export async function reapOwnedWorktrees(
         const inspection = await inspectRecord(record, root);
         const mergedDecision =
           request.mergedRootPolicy && root
-            ? await decideMergedWorktreeReap(host, latest!, false, inspection)
+            ? await decideMergedWorktreeReap(
+                host,
+                latest!,
+                false,
+                inspection,
+                supplied.keepUnmerged === true,
+              )
             : undefined;
         let machine = initial(latest!, root, {
           ...(rootAbsenceOnly ||

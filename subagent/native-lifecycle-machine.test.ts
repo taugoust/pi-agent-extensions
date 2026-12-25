@@ -433,19 +433,10 @@ test("settled and explicit reap decisions cover staged evidence and rechecks", (
     reapReserved: false,
     childReaped: false,
     status: "completed" as const,
-    goalAssigned: false,
-    hasVerification: false,
-    cleanupWorktreeRequested: false,
-    cleanupWorktreesOnReap: false,
-    unfinishedWorktree: false,
   };
   assert.equal(decide(candidate), true);
-  assert.equal(decide({ ...candidate, unfinishedWorktree: true }), false);
   assert.equal(decide({ type: "settledReapNotificationProof", notificationCurrent: true }), true);
   assert.equal(decide({ type: "settledReapNotificationProof", notificationCurrent: false }), false);
-  assert.equal(decide({ ...candidate, hasVerification: true }), false);
-  assert.equal(decide({ ...candidate, cleanupWorktreeRequested: true }), false);
-  assert.equal(decide({ ...candidate, cleanupWorktreesOnReap: true }), false);
   assert.equal(
     decide({ type: "settledReapProcessProof", exited: false, neverLaunched: true }),
     true,
@@ -462,11 +453,6 @@ test("settled and explicit reap decisions cover staged evidence and rechecks", (
       background: false,
       childReaped: false,
       status: "completed",
-      goalAssigned: false,
-      hasVerification: false,
-      cleanupWorktreeRequested: false,
-      cleanupWorktreesOnReap: false,
-      unfinishedWorktree: false,
     }),
     false,
   );
@@ -475,14 +461,8 @@ test("settled and explicit reap decisions cover staged evidence and rechecks", (
     background: true,
     childReaped: false,
     status: "completed" as const,
-    goalAssigned: false,
-    hasVerification: false,
-    cleanupWorktreeRequested: false,
-    cleanupWorktreesOnReap: false,
-    unfinishedWorktree: false,
   };
   assert.equal(decide(exitCandidate), true);
-  assert.equal(decide({ ...exitCandidate, unfinishedWorktree: true }), false);
   assert.equal(
     decide({ type: "reapChildAdmission", status: "running", allowFinishedWaiter: true }),
     false,

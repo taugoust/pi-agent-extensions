@@ -859,6 +859,41 @@ test(
   },
 );
 
+test("finished workers with checks, Goals or cleanup reap automatically (#932)", async () => {
+  const variants = [
+    { verification: [{ command: "true" }] },
+    { assignedGoal: { entryId: "saved-goal" } },
+    { cleanupWorktreesOnReap: true },
+    { worktreeInfo: { path: "/retained-checkpoint", branch: "topic" } },
+  ];
+  for (const spec of variants) {
+    const f = await settledGroupFixture();
+    const child: any = f.children[0];
+    child.spec = { ...child.spec, ...spec };
+    child.verification = { status: "passed", runs: [] };
+    f.manager.currentVerification = () => {};
+    child.lastOutcome = { version: 1, state: "checkpointed", summary: "Saved work" };
+    child.cleanupWorktreeRequested = true;
+    const evidence = JSON.stringify([
+      child.spec.assignedGoal,
+      child.lastOutcome,
+      child.verification,
+    ]);
+    try {
+      await f.manager.refresh("parent");
+      await Promise.allSettled([...f.manager.reapFlights]);
+      assert.equal(child.reaped, true);
+      assert.equal(
+        JSON.stringify([child.spec.assignedGoal, child.lastOutcome, child.verification]),
+        evidence,
+      );
+    } finally {
+      await f.manager.shutdown(false);
+      await rm(f.root, { recursive: true, force: true });
+    }
+  }
+});
+
 test("#437 enqueue alone cannot reap a child before its saved delivery receipt", async () => {
   const f = await settledGroupFixture();
   let delivered = false;
@@ -1016,14 +1051,14 @@ test("#699 a long explicit reap returns after its wait and notifies when done", 
     await rm(f.root, { recursive: true, force: true });
   }
 });
-test("#437 requested worktree cleanup keeps its guard without blocking siblings", async () => {
+test("requested worktree cleanup no longer prevents automatic reap (#932)", async () => {
   const f = await settledGroupFixture();
   (f.children[0].spec as any).cleanupWorktreesOnReap = true;
   try {
     await f.manager.refresh("parent");
     assert.deepEqual(
       f.children.map((child) => child.reaped),
-      [false, true, true],
+      [true, true, true],
     );
     (f.children[0].spec as any).cleanupWorktreesOnReap = false;
     await f.manager.refresh("parent");
@@ -1087,7 +1122,7 @@ test("a coordinator waiting under an active Goal is not reported finished", asyn
     manager.currentVerification = () => {};
     manager.notifyTerminal(groupOf(checked), checked);
     assert.equal(updates.length, 3);
-    assert.notEqual(updates[2].auto_reap, true, "a checked worker waits for an explicit reap");
+    assert.equal(updates[2].auto_reap, true, "a finished checked worker reaps automatically");
 
     // A worker that still waits on its background jobs is not reaped on its own either.
     const waiting: any = worker("d", {}, "waiting");

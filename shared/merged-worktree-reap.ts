@@ -45,6 +45,7 @@ export async function decideMergedWorktreeReap(
   record: OwnedWorktree,
   force = false,
   observedInspection?: CompletionInspection,
+  keepUnmerged = false,
 ): Promise<MergedReapDecision> {
   const start = step(initial(), { type: "start", force, applyMergedRoot: true });
   if (!start.ok) throw new Error(start.error);
@@ -107,5 +108,16 @@ export async function decideMergedWorktreeReap(
   };
   const result = step(start.state, observed);
   if (!result.ok) throw new Error(result.error);
+  if (
+    keepUnmerged &&
+    result.state.decision === "remove" &&
+    result.state.deleteBranchAfterReconcile === false
+  )
+    return {
+      ...result.state,
+      decision: "retain",
+      reason: "Worktree is kept because its branch is not merged",
+      inspection,
+    };
   return { ...result.state, inspection };
 }

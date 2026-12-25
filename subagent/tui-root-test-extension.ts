@@ -1832,6 +1832,12 @@ export default function rootTest(pi: ExtensionAPI) {
       queuedFollowUp.details.group.children[0].child_id,
       headlessAttempt3.details.group.children[0].child_id,
     );
+    const queuedSettled = await execute(ctx, {
+      operation: "wait",
+      job_id: queuedFollowUp.details.job_id,
+      wait_ms: 10_000,
+    });
+    assert.equal(queuedSettled.details.group.children[0].status, "completed");
     await execute(ctx, { operation: "reap", job_id: headlessAttempt3.details.job_id });
     process.env.PI_TUI_TEST_HEADLESS_START_DELAY_MS = "2000";
     const startupStop = tool.execute(

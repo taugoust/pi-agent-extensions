@@ -964,8 +964,7 @@ function taskChecks(
   });
 }
 
-/** A worker that owns a worktree and reported partial, blocked or checkpointed work expects to be
- * resumed in that worktree. Reaping removes it, so only its owner may reap it (#656). */
+/** An unfinished worker's checkout stays available for its next attempt (#656, #932). */
 function unfinishedWorktree(c: Child): boolean {
   const state = (c.lastOutcome as { state?: string } | undefined)?.state;
   return (
@@ -3376,6 +3375,7 @@ export class TuiNativeManager {
     options: {
       force?: true;
       reason?: string;
+      automatic?: true;
       cleanupWorktree?: boolean;
       allowFinishedWaiters?: true;
       confirmAdoptedCleanup?: (
@@ -3586,6 +3586,26 @@ export class TuiNativeManager {
     }
     // Reaping releases the worker lease after guarded root/descendant cleanup or retention.
     if (c.spec.worktree) await releaseWorktree(g.owner, c.taskId, c.childId);
+    if (options.automatic) {
+      const kept = [
+        ...(c.worktreeCleanup?.retainedWorktrees ?? []),
+        ...(c.worktreeCleanup?.retainedParentWorktrees ?? []).map((row) => ({
+          ...row,
+          reason: "The parent still owns this worktree",
+        })),
+      ];
+      if (kept.length) {
+        const message =
+          "Worker reaped. Kept worktrees.\n" +
+          kept.map((row) => `${row.path}. ${row.reason}`).join("\n");
+        try {
+          if (this.notify?.(cleanupReapNotice(g.id, c.childId, message)) !== true)
+            this.reportTerminalFailure?.(message);
+        } catch (error) {
+          this.reportBackgroundFailure("Reporting retained worktrees", error);
+        }
+      }
+    }
   }
   /** One past every attempt of the task that took effect, so a resume never reuses an
    * orphan's number. A no-effect attempt's number is free to reuse. */
@@ -3625,6 +3645,7 @@ export class TuiNativeManager {
     options: {
       force?: true;
       reason?: string;
+      automatic?: true;
       allowFinishedWaiters?: true;
       mergedRootPolicy?: boolean;
     },
@@ -3789,6 +3810,7 @@ export class TuiNativeManager {
         actorSessionId: g.owner,
         cleanupBorrowedRoot: c.cleanupWorktreeRequested === true,
         mergedRootPolicy: options.mergedRootPolicy === true,
+        keepUnmerged: options.automatic === true,
         root: { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
         descendants: [
           ...this.worktreeTargets(nested),
@@ -3801,6 +3823,10 @@ export class TuiNativeManager {
           hasPendingMessages: () => false,
           managedWorktreeIdlePeers: async (path) => idlePeerPaths.has(path),
           managedWorktreeActivity: async (path) => {
+            if (options.automatic && unfinishedWorktree(c))
+              throw new Error(
+                `Worktree ${path} is kept for unfinished ${c.lastOutcome?.state} work`,
+              );
             if (activityErrors.has(path)) throw activityErrors.get(path);
             const currentRecords = relevantRecords(await ownedWorktrees());
             if (!sameSnapshot(recordSnapshot(currentRecords), initialInventory))
@@ -3845,24 +3871,25 @@ export class TuiNativeManager {
       }
       const keepRefused =
         error instanceof WorktreeReapError &&
-        nativeReapRefusalPolicy({
-          type: "reapRefusalPolicy",
-          cleanupEnabled: true,
-          deadGoalAttempt,
-          // Worktrees kept only because a worker in them can't be observed don't stop this
-          // worker's reap. A worker that is seen running there still does.
-          activityOnly: error.report.blocked.every((row) => activityErrors.has(row.path)),
-          mergedRootPolicy: options.mergedRootPolicy === true,
-          root: { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
-          blocked: error.report.blocked.map(
-            ({ ownerSessionId, taskId, childId, remainingFiles }) => ({
-              ownerSessionId,
-              taskId,
-              childId,
-              remainingFiles,
-            }),
-          ),
-        }).decision.keepRefused;
+        (options.automatic === true ||
+          nativeReapRefusalPolicy({
+            type: "reapRefusalPolicy",
+            cleanupEnabled: true,
+            deadGoalAttempt,
+            // Worktrees kept only because a worker in them can't be observed don't stop this
+            // worker's reap. A worker that is seen running there still does.
+            activityOnly: error.report.blocked.every((row) => activityErrors.has(row.path)),
+            mergedRootPolicy: options.mergedRootPolicy === true,
+            root: { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
+            blocked: error.report.blocked.map(
+              ({ ownerSessionId, taskId, childId, remainingFiles }) => ({
+                ownerSessionId,
+                taskId,
+                childId,
+                remainingFiles,
+              }),
+            ),
+          }).decision.keepRefused);
       if (!keepRefused || !(error instanceof WorktreeReapError)) throw error;
       c.worktreeCleanup = keptAfterRefusal(error.report);
       await this.persistDeadOwnerGroup(g, [g, ...nested]);
@@ -6093,14 +6120,15 @@ export class TuiNativeManager {
         }
         for (const c of g.children) this.notifyTerminal(g, c);
         this.save(g);
-        for (const c of g.children)
-          if (!this.autoReapRefused(c) && this.reapsOnItsOwn(owner, g, c))
-            autoReapChildren.push({ group: g, child: c });
         if (
           !g.children.some((c) => this.autoReapRefused(c)) &&
           (await this.goalAttemptReapsOnItsOwn(owner, g))
         )
           autoReap.push(g);
+        else
+          for (const c of g.children)
+            if (!this.autoReapRefused(c) && this.reapsOnItsOwn(owner, g, c))
+              autoReapChildren.push({ group: g, child: c });
       }
       if (
         [...this.groups.values()].some(
@@ -6338,11 +6366,6 @@ export class TuiNativeManager {
           this.reapReserved || this.reapingChildren.has(c.childId) || this.resuming.has(c.taskId),
         childReaped: c.reaped === true,
         status: c.state,
-        goalAssigned: !!c.spec?.assignedGoal,
-        hasVerification: !!c.spec?.verification?.length,
-        cleanupWorktreeRequested: c.cleanupWorktreeRequested === true,
-        cleanupWorktreesOnReap: c.spec?.cleanupWorktreesOnReap === true,
-        unfinishedWorktree: unfinishedWorktree(c),
       }) !== true
     )
       return false;
@@ -6540,7 +6563,7 @@ export class TuiNativeManager {
       )
         return;
       try {
-        await this.reapChild(g, c);
+        await this.reapChild(g, c, { automatic: true });
       } catch (error) {
         this.notifyAutomaticReapRefusal(g, c, error);
       }
@@ -6579,8 +6602,7 @@ export class TuiNativeManager {
       }) === true
     );
   }
-  /** Whether a completion notice may say the worker is reaped on its own. Coordinators,
-   * workers with checks or cleanup, and waiting workers wait for an explicit reap. */
+  /** Finished background workers reap automatically. Waiting workers still own active work. */
   private reapsAfterExit(g: Group, c: Child): boolean {
     if (
       lifecycleDecision({
@@ -6588,11 +6610,6 @@ export class TuiNativeManager {
         background: g.background,
         childReaped: c.reaped === true,
         status: c.state,
-        goalAssigned: !!c.spec?.assignedGoal,
-        hasVerification: !!c.spec?.verification?.length,
-        cleanupWorktreeRequested: c.cleanupWorktreeRequested === true,
-        cleanupWorktreesOnReap: c.spec?.cleanupWorktreesOnReap === true,
-        unfinishedWorktree: unfinishedWorktree(c),
       }) !== true
     )
       return false;
@@ -8142,7 +8159,6 @@ export class TuiNativeManager {
         reaping: g.reaping,
         isGoal: !!c.spec.assignedGoal,
         goalLeftAttempt: !c.spec.assignedGoal || this.goalLeftAttempt(g, c),
-        hasVerification: !!c.spec.verification?.length,
         needsAttention: !!c.needsAttention || !!c.observationError,
         hasPendingPrompts: !!c.promptsAfterStart?.length,
         cancelled: c.state === "cancelled",
@@ -9575,6 +9591,7 @@ export class TuiNativeManager {
         await this.reapChild(g, c, {
           ...(params.force === true ? { force: true, reason: params.reason } : {}),
           ...(params.cleanup_worktree === true ? { cleanupWorktree: true } : {}),
+          ...(params.automaticReap === true ? { automatic: true } : {}),
           ...(params.confirmAdoptedCleanup
             ? { confirmAdoptedCleanup: params.confirmAdoptedCleanup }
             : {}),
@@ -9630,9 +9647,10 @@ export class TuiNativeManager {
           (error) =>
             `Reap was refused for ${jobId()}. ${error instanceof Error ? error.message : error}`,
         )
-        .then((message) =>
-          this.notify?.(cleanupReapNotice(jobId(), group()?.children[0]?.childId, message)),
-        )
+        .then((message) => {
+          const notice = cleanupReapNotice(jobId(), group()?.children[0]?.childId, message);
+          if (this.notify?.(notice) !== true) this.reportTerminalFailure?.(message);
+        })
         .catch((error) => this.reportBackgroundFailure("Reporting the reap result", error));
     };
     try {

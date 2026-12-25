@@ -75,7 +75,6 @@ export type Event =
       reaping: boolean;
       isGoal: boolean;
       goalLeftAttempt: boolean;
-      hasVerification: boolean;
       needsAttention: boolean;
       hasPendingPrompts: boolean;
       cancelled: boolean;
@@ -333,7 +332,6 @@ export function step(state: State, event: Event): Result {
           !event.exited &&
           !event.reaping &&
           (!event.isGoal || event.goalLeftAttempt) &&
-          !event.hasVerification &&
           !event.needsAttention &&
           !event.hasPendingPrompts &&
           (event.cancelled || event.hasReport) &&

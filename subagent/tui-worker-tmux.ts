@@ -2114,6 +2114,7 @@ export class TuiWorkerTmux {
     options: {
       force?: true;
       reason?: string;
+      automatic?: true;
       beforeRemove?: () => Promise<void>;
       confirmAdoptedCleanup?: (
         records: Array<{ id: string; kind: "pane" | "observed" }>,
@@ -2265,7 +2266,7 @@ export class TuiWorkerTmux {
       });
       return;
     }
-    if (info.dead && manifest.verification?.length && !options.force)
+    if (info.dead && manifest.verification?.length && !options.force && !options.automatic)
       throw new Error(
         "Configured verification cannot be freshly run on a dead worker. Use force:true with an " +
           "audited reason to bypass verification only",

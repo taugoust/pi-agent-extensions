@@ -390,7 +390,6 @@ test("finished-worker exit checks every independent blocker", () => {
     reaping: false,
     isGoal: false,
     goalLeftAttempt: false,
-    hasVerification: false,
     needsAttention: false,
     hasPendingPrompts: false,
     cancelled: false,
@@ -404,7 +403,6 @@ test("finished-worker exit checks every independent blocker", () => {
     "reaped",
     "exited",
     "reaping",
-    "hasVerification",
     "needsAttention",
     "hasPendingPrompts",
   ];
