@@ -526,6 +526,91 @@ assert.equal(
 );
 await historic.emit("session_shutdown", { reason: "quit" });
 
+// #891. A restart must not replay legacy queued notices after a newer child delivery or prompt.
+entries = [];
+sessionName = `quiet-stale-child-${process.pid}`;
+const staleChild = "subagent-child-" + "8".repeat(24);
+const promptedChild = "subagent-child-" + "9".repeat(24);
+const staleNotice = {
+  kind: "notification" as const,
+  id: "old-progress",
+  child_id: staleChild,
+  wake_parent: true,
+  through_sequence: 10,
+};
+const answeredNotice = {
+  kind: "notification" as const,
+  id: "old-decision",
+  child_id: promptedChild,
+  requires_guidance: true,
+  through_sequence: 20,
+};
+const backlog = fixture();
+const backlogQuiet = installQuietState(backlog.pi, 5);
+await backlog.emit("session_start");
+backlogQuiet.enqueue(ctx, {
+  kind: "subagent",
+  id: "new-completion",
+  child_id: staleChild,
+  job_id: "old-job",
+  completion: true,
+  state: "completed",
+  through_sequence: 11,
+});
+await pause(80);
+assert.equal(backlog.messages.length, 1);
+// Reproduce old versions that left these receipts queued even after a newer delivery.
+for (const update of [staleNotice, answeredNotice])
+  entries.push({
+    type: "custom",
+    customType: QUIET_STATE_RECEIPT_CUSTOM_TYPE,
+    data: {
+      v: 1,
+      key: `notification:${update.id}`,
+      revision: "legacy",
+      state: "queued",
+      at: 1,
+      update,
+    },
+  });
+// An accepted parent prompt records new worker activity and settles its earlier decision.
+await backlog.emit("agent_settled");
+backlogQuiet.enqueue(ctx, {
+  kind: "subagent",
+  id: "prompted-job:activity",
+  job_id: "prompted-job",
+  child_id: promptedChild,
+  activity: true,
+  through_sequence: 21,
+});
+await backlog.emit("session_shutdown", { reason: "quit" });
+(globalThis as any).__paeQuietHarnessStateV2.delete(sessionName);
+const backlogRestart = fixture();
+const restartedQuiet = installQuietState(backlogRestart.pi, 5);
+await backlogRestart.emit("session_start");
+await pause(80);
+assert.equal(backlogRestart.messages.length, 0);
+const backlogHub = (globalThis as any).__paeQuietHarnessStateV2.get(sessionName);
+assert.equal(backlogHub.pending.size, 0);
+// A genuinely new completion is not discarded, and replaying producers does not wake twice.
+restartedQuiet.enqueue(ctx, {
+  kind: "subagent",
+  id: "fresh-completion",
+  child_id: staleChild,
+  job_id: "old-job",
+  completion: true,
+  state: "completed",
+  through_sequence: 12,
+});
+await pause(80);
+assert.equal(backlogRestart.messages.length, 1);
+restartedQuiet.enqueue(ctx, staleNotice);
+restartedQuiet.enqueue(ctx, answeredNotice);
+await backlogRestart.emit("agent_settled");
+await pause(80);
+assert.equal(backlogRestart.messages.length, 1);
+await backlogRestart.emit("session_shutdown", { reason: "quit" });
+
 // Receipt persistence failure fails closed: no successful enqueue/dedup claim and no wakeup.
 entries = [];
 sessionName = `quiet-fail-${process.pid}`;

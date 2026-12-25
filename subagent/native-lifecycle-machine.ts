@@ -40,6 +40,7 @@ export type GoalEvidence =
 export type Event =
   | {
       type: "settleRetained";
+      waitingOnJobs?: boolean;
       error: boolean;
       stopReason?: string;
       cancelled: boolean;
@@ -216,8 +217,9 @@ export function step(state: State, event: Event): Result {
         accepted: true,
         state: {
           ...state,
-          status:
-            event.error || event.stopReason === "error"
+          status: event.waitingOnJobs
+            ? "waiting"
+            : event.error || event.stopReason === "error"
               ? "failed"
               : event.stopReason === "aborted" || event.cancelled
                 ? "cancelled"
