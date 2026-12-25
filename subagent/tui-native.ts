@@ -3569,7 +3569,17 @@ export class TuiNativeManager {
           reason: "The parent still owns this worktree",
         })),
       ];
-      if (kept.length) {
+      const keptCheckout = kept.some((row) => {
+        const path = row.path === "unknown" ? c.spec.worktreeInfo?.path : row.path;
+        if (!path) return true;
+        try {
+          lstatSync(path);
+          return true;
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code !== "ENOENT";
+        }
+      });
+      if (keptCheckout) {
         const message =
           "Worker reaped. Kept worktrees.\n" +
           kept.map((row) => `${row.path}. ${row.reason}`).join("\n");
@@ -3687,6 +3697,70 @@ export class TuiNativeManager {
       left.size === right.size && [...left].every(([key, value]) => right.get(key) === value);
     const initialWorktreeRecords = relevantRecords(await ownedWorktrees());
     const targetPaths = [...new Set(initialWorktreeRecords.map((record) => record.path))];
+    // Reconcile reporting only. Absence never authorizes deleting a checkout or its branch.
+    const withoutMissingWorktrees = async (report: ReapReport): Promise<ReapReport> => {
+      const rows = [
+        ...report.blocked,
+        ...report.remainingWorktrees,
+        ...report.retainedParentWorktrees,
+        ...(report.retainedWorktrees ?? []),
+      ];
+      if (!rows.length) return report;
+      const records = await ownedWorktrees();
+      const gone = new Map<string, string>();
+      for (const row of rows) {
+        if (gone.has(row.path)) continue;
+        const path =
+          row.path === "unknown" && row.ownerSessionId === g.owner && row.taskId === c.taskId
+            ? c.spec.worktreeInfo?.path
+            : row.path;
+        if (!path || !isAbsolute(path)) continue;
+        const absent = () => {
+          try {
+            lstatSync(path);
+            return false;
+          } catch (error) {
+            return (error as NodeJS.ErrnoException).code === "ENOENT";
+          }
+        };
+        if (!absent()) continue;
+        try {
+          let registered = false;
+          for (const commonDir of new Set(
+            records.filter((record) => record.path === path).map((record) => record.commonDir),
+          )) {
+            const trees = await worktreeGit(["worktree", "list", "--porcelain", "-z"], commonDir);
+            registered ||= trees.split("\0").includes(`worktree ${path}`);
+          }
+          // No ownership record and no directory also means nothing was kept.
+          if (!registered && absent()) gone.set(row.path, path);
+        } catch {
+          // Unavailable Git evidence is not proof of deregistration.
+        }
+      }
+      if (!gone.size) return report;
+      return {
+        ...report,
+        removed: [...new Set([...report.removed, ...gone.values()])],
+        blocked: report.blocked.filter((row) => !gone.has(row.path)),
+        remaining: report.remaining.filter((path) => !gone.has(path)),
+        remainingWorktrees: report.remainingWorktrees.filter((row) => !gone.has(row.path)),
+        retainedParentWorktrees: report.retainedParentWorktrees.filter(
+          (row) => !gone.has(row.path),
+        ),
+        ...(report.retainedWorktrees
+          ? {
+              retainedWorktrees: report.retainedWorktrees.map((row) => {
+                if (!gone.has(row.path)) return row;
+                const branch = records.find((record) => record.path === row.path)?.branch;
+                return branch
+                  ? { ...row, reason: `Branch ${branch} kept. Checkout already removed.` }
+                  : row;
+              }),
+            }
+          : {}),
+      };
+    };
     const nestedIds = new Set([g, ...nested].map((group) => group.id));
     // Only groups whose workers use one of these worktrees, and this reap's own groups, count.
     // An unrelated worker updating its record must not block the reap.
@@ -3831,10 +3905,19 @@ export class TuiNativeManager {
         },
         ...options,
       });
-      c.worktreeCleanup = report;
+      c.worktreeCleanup = await withoutMissingWorktrees(report);
       await this.persistDeadOwnerGroup(g, [g, ...nested]);
-      return report;
+      return c.worktreeCleanup;
     } catch (error) {
+      if (error instanceof WorktreeReapError) {
+        const report = await withoutMissingWorktrees(error.report);
+        if (!report.blocked.length && !report.remaining.length) {
+          c.worktreeCleanup = report;
+          await this.persistDeadOwnerGroup(g, [g, ...nested]);
+          return report;
+        }
+        error = new WorktreeReapError(error.message, report);
+      }
       try {
         const artifact = new TuiWorkerStore(c.directory).retainWorktreeReapFailure(error);
         if (error instanceof Error)
@@ -4331,6 +4414,7 @@ export class TuiNativeManager {
           terminal_notification_failure: c.terminalNotificationFailure,
           cwd: c.spec.cwd,
           ...(c.spec.worktreeInfo ? { worktree: c.spec.worktreeInfo } : {}),
+          ...(c.worktreeCleanup ? { worktree_cleanup: c.worktreeCleanup } : {}),
           worktree_reap_policy: {
             enabled: c.spec.cleanupWorktreesOnReap === true,
             scope: "registered-harness-worktrees-only",

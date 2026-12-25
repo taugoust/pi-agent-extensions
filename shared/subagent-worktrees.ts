@@ -387,10 +387,16 @@ export async function ownedWorktrees(
   for (const file of names) {
     signal?.throwIfAborted();
     const path = join(registry(), file);
-    if (!privateRecord(await fs.lstat(path))) throw new Error("Invalid worktree ownership record");
-    const record = JSON.parse(
-      await fs.readFile(path, { encoding: "utf8", signal }),
-    ) as OwnedWorktree;
+    let record: OwnedWorktree;
+    try {
+      if (!privateRecord(await fs.lstat(path)))
+        throw new Error("Invalid worktree ownership record");
+      record = JSON.parse(await fs.readFile(path, { encoding: "utf8", signal })) as OwnedWorktree;
+    } catch (error) {
+      // Finished records may be pruned after the directory inventory was read.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
     if (
       record.version !== 1 ||
       !/^subagent-task-[a-f0-9]{24}$/.test(record.taskId) ||

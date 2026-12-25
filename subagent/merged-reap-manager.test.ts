@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { promises as fs } from "node:fs";
 import {
   mkdtemp,
   mkdir,
@@ -238,6 +240,78 @@ test("automatic reap keeps unfinished checkout and Goal evidence (#932)", async 
       assert.equal(JSON.stringify([f.child.spec.assignedGoal, f.child.lastOutcome]), evidence);
       assert.ok(notices.some((notice) => notice.message?.includes(f.checkout)));
     } finally {
+      await f.cleanup();
+    }
+  }
+});
+
+test("automatic reap quietly reconciles worktrees removed out of band (#959)", async () => {
+  for (const variant of [
+    "unfinished",
+    "missing-record",
+    "stale-root",
+    "stale-retained",
+    "pruned",
+    "branch-only",
+  ]) {
+    const f = await dirtyRootFixture();
+    const notices: any[] = [];
+    const lstat = fs.lstat;
+    f.manager.notify = (notice: any) => {
+      notices.push(notice);
+      return true;
+    };
+    if (variant !== "branch-only")
+      f.child.lastOutcome = { version: 1, state: "checkpointed", summary: "Saved work" };
+    const record = (await ownedWorktree(owner, taskId))!;
+    const file = join(
+      f.root,
+      "agent",
+      "state",
+      "subagent-worktrees-v1",
+      `${createHash("sha256").update(`${owner}\0${taskId}`).digest("hex")}.json`,
+    );
+    try {
+      await rm(join(f.checkout, changedName));
+      git(["worktree", "remove", f.checkout], record.repo);
+      if (variant === "missing-record") await rm(file);
+      if (variant.startsWith("stale"))
+        await saveOwnedWorktree({
+          ...record,
+          childId: `subagent-child-${"f".repeat(24)}`,
+          released: variant === "stale-retained",
+          ...(variant === "stale-retained" ? { retain: true } : {}),
+        });
+      if (variant === "pruned")
+        fs.lstat = (async (...args: Parameters<typeof fs.lstat>) => {
+          if (args[0] === file) {
+            fs.lstat = lstat;
+            await rm(file);
+          }
+          return lstat(...args);
+        }) as typeof fs.lstat;
+      await f.manager.refresh(owner);
+      await Promise.allSettled([...f.manager.reapFlights]);
+      assert.equal(f.child.reaped, true, variant);
+      assert.deepEqual(f.child.worktreeCleanup.blocked, [], variant);
+      assert.deepEqual(f.child.worktreeCleanup.remaining, [], variant);
+      if (variant === "branch-only") {
+        assert.equal(f.child.worktreeCleanup.retainedWorktrees.length, 1);
+        assert.equal(f.child.worktreeCleanup.retainedWorktrees[0].path, f.checkout);
+        const listed = f.manager.publicGroup(f.group).children[0];
+        assert.deepEqual(listed.worktree_cleanup, f.child.worktreeCleanup);
+      } else assert.deepEqual(f.child.worktreeCleanup.retainedWorktrees ?? [], [], variant);
+      assert.deepEqual(f.child.worktreeCleanup.retainedParentWorktrees, [], variant);
+      assert.deepEqual(f.child.worktreeCleanup.removed, [f.checkout], variant);
+      assert.equal(
+        notices.some((notice) => notice.wake_parent === true),
+        false,
+        variant,
+      );
+      await assert.rejects(stat(f.checkout), { code: "ENOENT" });
+      assert.equal(git(["rev-parse", record.branch], record.repo), record.baseCommit);
+    } finally {
+      fs.lstat = lstat;
       await f.cleanup();
     }
   }
