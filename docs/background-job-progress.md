@@ -18,7 +18,9 @@ gain no new control authority from being observed.
 The `stall` evidence includes the observation interval, output count, command CPU count and its
 source. Where available it also includes cgroup CPU. Notifications and their episode markers are
 durable. Routine status reads and extension reloads do not replay an already queued alert. New
-output or CPU progress clears the stall and rearms a later episode.
+output or CPU progress clears the stall label. A job run gets at most one stall notice, for its
+owner and for the parent, however often it goes quiet again. A stall notice still queued when its
+job ends is dropped.
 
 An idle worker waiting only on stalled jobs reports `stalledJobs` in its authenticated status. Its
 parent receives a `waiting-on-stalled-jobs` notification and exposes `stalled_jobs` on the child. An
@@ -27,8 +29,7 @@ information, never a successful task outcome or completion claim.
 
 Failed queries, unreadable subtrees and missing CPU accounting remain unknown. Unknown gaps break
 the observation interval and clear the current stall label. A fresh complete interval is required
-before classifying a stall again. They do not prove progress or death. An episode that was already
-reported stays suppressed until actual progress is observed.
+before classifying a stall again. They do not prove progress or death.
 
 Supervised commands run outside the local runner's process tree. Without authoritative command CPU
 they remain unknown, though available authorized output evidence can clear an older episode. Legacy

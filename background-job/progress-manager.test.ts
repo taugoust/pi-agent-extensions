@@ -142,7 +142,7 @@ test("owner stall delivery survives status reads and reload without duplicates",
   assert.equal(f.stops(), 0);
 });
 
-test("failed enqueue retries and output or CPU progress rearms episodes", async (t) => {
+test("failed enqueue retries and later quiet stretches of the same job stay silent", async (t) => {
   const f = await fixture(t);
   const service = f.manager();
   await service.observeProgress(f.record);
@@ -165,8 +165,7 @@ test("failed enqueue retries and output or CPU progress rearms episodes", async 
     f.setTime(time + 100);
     await deliverJobStall(service, f.record, enqueue);
   }
-  assert.equal(notices.length, 3);
-  assert.equal(new Set(notices.map((notice) => notice.id)).size, 3);
+  assert.equal(notices.length, 1);
   assert.equal(f.stops(), 0);
 });
 
@@ -210,16 +209,16 @@ test("adopted process and pane stalls clear on output or tree CPU progress", asy
     assert.equal(f.record.stall, undefined);
     f.setTime(210);
     await deliverJobStall(service, f.record, enqueue);
-    assert.equal(notices.length, 2);
+    assert.ok(f.record.stall);
+    assert.equal(notices.length, 1);
     f.setCpu(undefined);
     f.setTime(220);
     await writeFile(logPath, "new output");
     await deliverJobStall(service, f.record, enqueue);
     assert.equal(f.record.stall, undefined);
-    assert.equal((await f.store.readProgress(f.record.metadata.id))?.reported, false);
     f.setTime(1000);
     await deliverJobStall(service, f.record, enqueue);
-    assert.equal(notices.length, 2);
+    assert.equal(notices.length, 1);
     assert.equal(f.stops(), 0);
   }
 });

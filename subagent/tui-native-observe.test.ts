@@ -4369,8 +4369,7 @@ test("stalled-only job waits surface nonterminal evidence to the parent", async 
       },
     ];
     await fixture.manager.observe(fixture.group, child);
-    assert.equal(notices.length, 2);
-    assert.notEqual(notices[0].id, notices[1].id);
+    assert.equal(notices.length, 1, "a later quiet stretch of the same job does not wake again");
     (fixture.worker as any).adapter.jobProgress = async () => {
       throw new Error("unknown");
     };
@@ -4381,7 +4380,7 @@ test("stalled-only job waits surface nonterminal evidence to the parent", async 
     jobs.push({ job_id: `job-${"2".repeat(24)}`, status: "unavailable" });
     await fixture.manager.observe(fixture.group, child);
     assert.equal(child.needsAttention, false);
-    assert.equal(notices.length, 2);
+    assert.equal(notices.length, 1);
   } finally {
     await fixture.worker.close();
     await fixture.manager.shutdown(false);

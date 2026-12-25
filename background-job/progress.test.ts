@@ -23,14 +23,16 @@ test("silence needs both unchanged cumulative output and cgroup CPU for the full
   assert.equal(observe(stalled, 200).notify, false);
 });
 
-test("output-only and CPU-only progress clear and rearm repeated stalls", () => {
+test("output-only and CPU-only progress clear a stall without a second notice", () => {
   for (const patch of [{ outputBytes: 2097152 }, { cpuUsec: 43 }]) {
     const stalled = observe(observe(undefined, 0), 100);
     const resumed = observe(stalled, 110, patch);
     assert.equal(resumed.stall, undefined);
     assert.equal(resumed.notify, false);
     assert.equal(observe(resumed, 209, patch).stall, undefined);
-    assert.equal(observe(resumed, 210, patch).notify, true);
+    const quietAgain = observe(resumed, 210, patch);
+    assert.ok(quietAgain.stall);
+    assert.equal(quietAgain.notify, false);
   }
 });
 
@@ -56,9 +58,8 @@ test("known output progress clears an episode even when CPU is unavailable", () 
     100,
   );
   assert.equal(outputOnly.stall, undefined);
-  assert.equal(outputOnly.reported, false);
   const baseline = observe(outputOnly, 200, { outputBytes: 2097152 });
-  assert.equal(observe(baseline, 300, { outputBytes: 2097152 }).notify, true);
+  assert.equal(observe(baseline, 300, { outputBytes: 2097152 }).notify, false);
 });
 
 test("only an idle worker waiting solely on confirmed stalled jobs is surfaced", () => {

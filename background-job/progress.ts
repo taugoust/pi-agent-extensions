@@ -37,7 +37,8 @@ export function stepProgress(
         (previous.cpuUsec !== sample.cpuUsec ||
           previous.cpuEpoch !== sample.cpuEpoch ||
           previous.cpuWaitedTicks !== sample.cpuWaitedTicks)));
-  const reported = changed ? false : !!prior?.reported;
+  // One notice per job run. Bursty builds go quiet again and again (#915).
+  const reported = !!prior?.reported;
   if (!sample || sample.cpuUsec === undefined)
     return { last: changed ? undefined : previous, reported, notify: false };
   const known = sample as ProgressSample;

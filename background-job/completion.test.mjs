@@ -306,6 +306,30 @@ try {
   assert.equal(notified.has(delayedId), true);
   assert.equal(h.messages.length, 0);
   await h.emit("session_shutdown", { reason: "exit" });
+
+  // A stall notice still queued when its job is cancelled is dropped, never delivered later.
+  h = harness();
+  await h.emit("session_start");
+  await pause();
+  const stalled = record("running");
+  stalled.stall = { since: 0, observedAt: 300000, durationMs: 300000, identity: "unit" };
+  records = [stalled];
+  const observeProgress = BackgroundJobManager.prototype.observeProgress;
+  BackgroundJobManager.prototype.observeProgress = async (r) => r.status === "running";
+  BackgroundJobManager.prototype.markStallNotified = async () => {};
+  idle = false;
+  poll();
+  await pause(200);
+  BackgroundJobManager.prototype.observeProgress = observeProgress;
+  stalled.status = "cancelled";
+  stalled.result = { status: "cancelled", exitCode: null };
+  delete stalled.stall;
+  await h.call({ action: "cancel", job_id: stalled.metadata.id });
+  idle = true;
+  poll();
+  await pause(3300);
+  assert.equal(h.messages.length, 0, "a cancelled job's queued stall notice was delivered");
+  await h.emit("session_shutdown", { reason: "exit" });
   console.log("background-job completion producer tests passed");
 } finally {
   globalThis.setInterval = originalInterval;

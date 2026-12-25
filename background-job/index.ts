@@ -940,6 +940,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
       activeSession: sessionContext === ctx,
       outputRead: true,
     });
+    // A stall notice still waiting for delivery is moot once the job has ended.
+    quietState.consume(ctx, "notification", `${id}:stall`);
     if (effects.some((effect) => effect.type === "deliver-completion"))
       quietState.enqueue(
         ctx,
@@ -2080,11 +2082,15 @@ export default function backgroundJob(pi: ExtensionAPI) {
         }
         if (response?.details && params.action !== "yield") {
           const detail = response.details as any;
+          const ended = (id: string) => {
+            quietState.consume(ctx, "job", id);
+            quietState.consume(ctx, "notification", `${id}:stall`);
+          };
           if (detail.job_id && ["completed", "failed", "cancelled", "lost"].includes(detail.status))
-            quietState.consume(ctx, "job", detail.job_id);
+            ended(detail.job_id);
           for (const item of detail.jobs ?? [])
             if (["completed", "failed", "cancelled", "lost"].includes(item.status))
-              quietState.consume(ctx, "job", item.job_id);
+              ended(item.job_id);
           if (params.action === "events")
             quietState.consume(ctx, "watch", params.watch_id!, detail.next_sequence);
           if (params.action === "ack")
