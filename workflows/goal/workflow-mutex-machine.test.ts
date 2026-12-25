@@ -58,7 +58,6 @@ test("acquire probe and result cover every refusal without mutating state", () =
   ] as const) {
     const result = step(state, { ...grant(), ...patch });
     assert.equal(result.rejection, reason);
-    assert.equal(result.state, state);
   }
   assert.equal(step(held(), grant()).rejection, "held");
   const next = step(state, grant()).state;

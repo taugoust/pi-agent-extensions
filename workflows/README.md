@@ -315,25 +315,22 @@ Actual installed-Pi checks use an offline deterministic provider and temporary h
 and registry directories (no user credentials or sessions):
 
 ```sh
-PI_DELEGATED_PARENT_RUNTIME_TEST=1 PI_TUI_TEST_PI=/nix/store/.../libexec/pi/pi \
-  node workflows/delegated-parent-runtime.test.mjs
 PI_DEDICATED_TEST_PI=/nix/store/.../libexec/pi/pi \
   node tests/dedicated-goals-runtime.mjs
 ```
 
 Use an immutable **raw Pi executable**, not an AgentSH wrapper. Guarded execution also supports an
 immutable Node/Bun interpreter running the immutable CLI declared by an authenticated Pi package
-manifest; it never selects a runtime or CLI from PATH or `PI_SUBAGENT_BIN`. The first check creates
-two paused entries during a real non-idle parent turn, with no executor or additional prompts. The
-second exercises the actual parent service → registry → native executor → child Goal engine path:
-denied tools, explicit confirmation, reload without automatic wake, same-task/new-attempt resume,
-paused metadata synchronization, stale completion rejection, completion before the Start reply,
-delivered bookkeeping, and owned-process exit recovery. It confirms inherited 7/5 defaults and an
-independent 11/6 per-goal override, then exercises a real child questionnaire, stale-epoch
-rejection, direct answer delivery, explicit activity and completion history. All inference is local
-fixture code; it does not call a provider API. This test exercises the native unguarded launch path;
-an actual guarded Permission Gate launch remains a separate integration check against an immutable
-packaged candidate.
+manifest; it never selects a runtime or CLI from PATH or `PI_SUBAGENT_BIN`. The check exercises the
+actual parent service → registry → native executor → child Goal engine path: denied tools, explicit
+confirmation, reload without automatic wake, same-task/new-attempt resume, paused metadata
+synchronization, stale completion rejection, completion before the Start reply, delivered
+bookkeeping, and owned-process exit recovery. It confirms inherited 7/5 defaults and an independent
+11/6 per-goal override, then exercises a real child questionnaire, stale-epoch rejection, direct
+answer delivery, explicit activity and completion history. All inference is local fixture code; it
+does not call a provider API. This test exercises the native unguarded launch path; an actual
+guarded Permission Gate launch remains a separate integration check against an immutable packaged
+candidate.
 
 ## One Goal domain, ordinary task execution
 

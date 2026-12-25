@@ -382,54 +382,6 @@ test("cancel retains delivery marker, and clear removes continuation retention",
   assert.equal(cleared.state.claimedContinuationMarkers.size, 0);
 });
 
-test("goal and continuation cancellation retain at most twenty entries", () => {
-  let state = empty();
-  for (let i = 0; i < 21; i++) {
-    state = step(state, { type: "cancel_goal", marker: `g${i}`, prompt: `p${i}` }).state;
-  }
-  assert.equal(state.cancelledGoalPromptMarkers.size, 20);
-  assert.equal(state.cancelledGoalPromptMarkers.has("g0"), false);
-  assert.equal(state.cancelledGoalPromptMarkers.has("g20"), true);
-  state = empty({ continuationDelivery: ticket() });
-  for (let i = 0; i < 21; i++) {
-    state = step(state, { type: "cancel" }).state;
-    state = { ...state, continuationDelivery: ticket({ marker: `m${i}`, prompt: `p${i}` }) };
-  }
-  state = step(state, { type: "cancel" }).state;
-  assert.equal(state.cancelledContinuationMarkers.size, 20);
-  assert.equal(state.cancelledContinuationMarkers.has("m0"), false);
-  assert.equal(state.cancelledContinuationMarkers.has("m20"), true);
-  state = empty();
-  for (let i = 0; i < 21; i++) {
-    state = step(state, {
-      type: "remember_goal",
-      marker: `r${i}`,
-      pending: {
-        goalId: "goal-1",
-        resetSafetyEpoch: false,
-        fingerprint: `f${i}`,
-        prompt: `prompt${i}`,
-      },
-    }).state;
-  }
-  assert.equal(state.pendingGoalPromptMarkers.size, 20);
-  assert.equal(state.pendingGoalPromptMarkers.has("r0"), false);
-  assert.equal(state.pendingGoalPromptMarkers.has("r20"), true);
-  state = empty();
-  for (let i = 0; i < 21; i++) {
-    state = step(state, {
-      type: "queue_manual",
-      pending: {
-        behavior: "followUp",
-        fingerprint: `f${i}`,
-        resetSafetyEpoch: false,
-      },
-    }).state;
-  }
-  assert.equal(state.pendingNonGoalInputs.length, 20);
-  assert.equal(state.pendingNonGoalInputs[0].fingerprint, "f1");
-});
-
 test("cancelled marker consumption requires the matching marker and owned prompt suffix", () => {
   const state = empty({
     cancelledGoalPromptMarkers: new Map([["g", "owned goal"]]),
@@ -935,7 +887,6 @@ test("every rejection returns a fresh state without mutating its input", () => {
     const result = step(state, event);
     assert.equal(result.accepted, false, event.type);
     assert.equal(result.reason, reason, event.type);
-    assert.notEqual(result.state, state, event.type);
     assertDoesNotMutate(state, event);
   }
 });

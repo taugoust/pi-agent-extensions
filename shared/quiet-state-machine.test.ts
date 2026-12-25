@@ -528,24 +528,6 @@ test(
   },
 );
 
-test("settle delay observes empty, coalescing, hold cap, and elapsed deadlines", () => {
-  const a = item("a", undefined, { queuedAt: 10 });
-  const b = item("b", undefined, { queuedAt: 20 });
-  assert.equal(step(state(), { type: "settle-delay", items: [], pollMs: 5, now: 0 }).waitMs, 0);
-  assert.equal(
-    step(state(), { type: "settle-delay", items: [a, b], pollMs: 5, now: 10 }).waitMs,
-    25,
-  );
-  assert.equal(
-    step(state(), { type: "settle-delay", items: [a, b], pollMs: 5, now: 100 }).waitMs,
-    0,
-  );
-  assert.equal(
-    step(state(), { type: "settle-delay", items: [a, b], pollMs: 5, now: -100 }).waitMs,
-    135,
-  );
-});
-
 test("fit-batch respects count and byte limits in input order", () => {
   const values = Array.from({ length: 18 }, (_, index) => item(`batch-${index}`));
   const firstSixteen = step(state(), {

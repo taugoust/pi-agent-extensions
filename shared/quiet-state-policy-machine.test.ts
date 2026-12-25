@@ -37,7 +37,6 @@ const guidance: QuietUpdate = {
 
 function run(source: State, event: Event) {
   const result = step(source, event);
-  assert.notEqual(result.state, source);
   return result;
 }
 

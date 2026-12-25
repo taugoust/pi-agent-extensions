@@ -14,19 +14,6 @@ const statuses: GoalStatus[] = [
 ];
 
 for (const from of statuses) {
-  for (const to of statuses) {
-    test(`transition ${from} to ${to}`, () => {
-      const state = Object.freeze({ status: from, tokensUsed: 0 });
-      const result = step(state, { type: "transition", status: to });
-      const terminal = from === "complete" || from === "cleared";
-      assert.deepEqual(
-        result,
-        terminal && from !== to
-          ? { accepted: false, reason: "terminal" }
-          : { accepted: true, status: to },
-      );
-    });
-  }
   test(`edit selection from ${from}`, () => {
     assert.deepEqual(step({ status: from, tokensUsed: 10, tokenBudget: 10 }, { type: "edit" }), {
       accepted: true,

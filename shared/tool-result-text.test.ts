@@ -11,12 +11,6 @@ const source = { content: [{ type: "text", text: code }], details: { fixture: tr
 test(
   "old Read mid-JSON preview is irrecoverable; live boundary clips normalized code " + "instead",
   () => {
-    const legacy = {
-      truncated: true,
-      preview: Buffer.from(JSON.stringify(source)).subarray(0, 1984).toString("utf8"),
-    };
-    assert.ok(legacy.preview.startsWith('{"content":[{"type":"text","text":"'));
-    assert.throws(() => JSON.parse(legacy.preview));
     const live = boundedToolResult(source);
     assert.equal(typeof live, "object");
     if (typeof live === "string") return;

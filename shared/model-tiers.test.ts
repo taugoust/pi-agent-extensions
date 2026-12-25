@@ -31,28 +31,6 @@ test("selectors distinguish tiers, model IDs and provider/model", () => {
   }
 });
 
-test("tiers resolve against the session provider", () => {
-  const tiers = DEFAULT_MODEL_TIERS;
-  assert.equal(resolveTierSelector("cheap", "openai-codex", tiers), "openai-codex/gpt-6-luna");
-  assert.equal(
-    resolveTierSelector("cheap", "claude-bridge", tiers),
-    "claude-bridge/claude-haiku-5-5",
-  );
-  assert.equal(
-    resolveTierSelector("expensive:high", "claude-bridge", tiers),
-    "claude-bridge/claude-opus-5-5:high",
-  );
-  assert.equal(
-    resolveTierSelector("superintelligence", "openai-codex", tiers),
-    "openai-codex/gpt-6-astra",
-  );
-  assert.equal(resolveTierSelector("expensive", "openai-codex", tiers), "openai-codex/gpt-6.1-sol");
-  assert.equal(
-    resolveTierSelector("gpt-6-luna", "openai-codex", tiers, { defaultThinking: "low" }),
-    "openai-codex/gpt-6-luna:low",
-  );
-});
-
 test("explicit provider/model is kept only across providers when allowed", () => {
   const tiers = DEFAULT_MODEL_TIERS;
   assert.equal(

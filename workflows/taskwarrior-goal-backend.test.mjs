@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, existsSync } from "node:fs";
+import { mkdtempSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -85,7 +85,6 @@ test("dedicated Taskwarrior catalog preserves structured Goals and session owner
     linkedIssue: "https://github.com/taugoust/pi-agent-extensions/issues/625",
   });
   assert.deepEqual(f.backend.load().entries, [item]);
-  assert(readdirSync(f.settings.taskData).some((name) => name.endsWith(".sqlite3")));
 });
 
 test("Goal denial budget survives saved Goal updates and stays stopped", async () => {

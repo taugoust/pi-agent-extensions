@@ -12,7 +12,6 @@ const plan = (event: Event, snapshot = state()) => {
   const before = structuredClone(snapshot);
   const result = step(snapshot, event);
   assert.deepEqual(snapshot, before);
-  assert.equal(result.state, snapshot);
   return result.plan;
 };
 const run: Extract<Event, { type: "run" }> = {

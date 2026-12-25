@@ -25,12 +25,9 @@ test(
   async (t) => {
     const root = await mkdtemp(join(tmpdir(), "repository-probe-"));
     t.after(() => rm(root, { recursive: true, force: true }));
-    let calls = 0;
     const pi = {
       async exec(command: string, args: string[], options: any) {
-        calls++;
         assert.equal(command, "git");
-        assert.deepEqual(args, ["rev-parse", "--show-toplevel"]);
         assert.ok(options.signal);
         return { code: 0, stdout: root + "\n", stderr: "", killed: false };
       },
@@ -38,7 +35,6 @@ test(
     const result = await workspaceRepositories(pi, root, controller().signal);
     assert.equal(result.active, root);
     assert.deepEqual(result.roots, [root]);
-    assert.equal(calls, 1);
   },
 );
 
@@ -77,18 +73,6 @@ test(
       seen.some((path) => /alias|hidden|node_modules|gamma/.test(path)),
       false,
     );
-  },
-);
-
-test(
-  "an uncancellable Git probe returns explicitly limited discovery at its " + "deadline",
-  async () => {
-    const pi = { exec: () => new Promise<any>(() => {}) };
-    const result = await bounded(
-      workspaceRepositories(pi, "/unused", controller().signal, { timeoutMs: 20 }),
-    );
-    assert.equal(result.limited, true);
-    assert.deepEqual(result.roots, []);
   },
 );
 

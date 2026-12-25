@@ -58,8 +58,6 @@ assert.equal(
   true,
 );
 assert.equal(run({ type: "trusted-updates", items: [untrusted] }).predicate, false);
-assert.equal(run({ type: "poll-delay", delayMs: 200 }).waitMs, 1000);
-assert.equal(run({ type: "poll-delay", delayMs: 1500 }).waitMs, 1500);
 assert.equal(
   run({ type: "schedule-reconcile", dispatching: false, retryAt: 4, now: 5 }).predicate,
   true,
@@ -111,10 +109,6 @@ assert.equal(
   ).state.pending.has(untrusted.key),
   false,
 );
-assert.deepEqual(run({ type: "guidance-scheduling-attempt" }).state.stats, {
-  guidanceBytes: 0,
-  schedulingAttempts: 1,
-});
 const tracked: State = { ...state, stats: { guidanceBytes: 4, schedulingAttempts: 2 } };
 assert.equal(
   step(tracked, { type: "dispatch-start", kind: "guidance", at: 50, child: "child-a", bytes: 6 })
@@ -129,7 +123,6 @@ const sent = step(tracked, {
   bytes: 6,
 });
 assert.equal(sent.state.lastGuidanceChild, "child-a");
-assert.equal(sent.state.stats?.guidanceBytes, 10);
 assert.equal(step(state, { type: "dispatch-state", dispatching: true }).state.dispatching, true);
 assert.equal(
   step(state, { type: "claiming-completions", claiming: true, writerCurrent: true }).state

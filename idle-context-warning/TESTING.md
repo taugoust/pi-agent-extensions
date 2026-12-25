@@ -14,7 +14,7 @@ agent_dir=$(mktemp -d)
 trap 'rm -rf "$agent_dir"' EXIT
 
 env -u PI_SESSION_ROUTING_FILE -u PI_SESSION_ROUTING_OWNER_SESSION -u PI_PROVIDER \
-  PI_CODING_AGENT_DIR="$agent_dir" bun test idle-context-warning shared/quiet-state.test.ts
+  PI_CODING_AGENT_DIR="$agent_dir" bun test idle-context-warning
 
 env -u PI_SESSION_ROUTING_FILE -u PI_SESSION_ROUTING_OWNER_SESSION -u PI_PROVIDER \
   PI_CODING_AGENT_DIR="$agent_dir" node --test \
