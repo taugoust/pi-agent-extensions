@@ -4,7 +4,7 @@ import net from "node:net";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { exchangeTuiWorker, workerRequest } from "./tui-worker-client.ts";
+import { callTuiWorker, exchangeTuiWorker, workerRequest } from "./tui-worker-client.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 
@@ -98,6 +98,67 @@ test("cleanup request IDs carry stable generation fences across retries", async 
     assert.equal(stale.requestId, first.requestId);
     assert.equal(stale.cleanupGeneration, 1);
   } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a slow cleanup capability probe uses the caller's deadline (#934)", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "slow-cleanup-capabilities-"));
+  const manifest: TuiWorkerManifest = {
+    protocol: 1,
+    ownerSessionId: "parent",
+    taskId: "task-1",
+    runtimeId: "runtime-1",
+    groupId: `subagent-job-${"a".repeat(24)}`,
+    childId: `subagent-child-${"b".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: "c".repeat(32),
+    controlToken: "d".repeat(64),
+    controlSocket: join(directory, "control.sock"),
+    sessionFile: join(directory, "session.jsonl"),
+    presentation: "background",
+    placement: {
+      socketPath: "/tmp/tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "e".repeat(64),
+    },
+  };
+  new TuiWorkerStore(directory).writeManifest(manifest);
+  const requests: string[] = [];
+  const server = net.createServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", (frame) => {
+      const request = JSON.parse(String(frame));
+      requests.push(request.operation);
+      const reply = () =>
+        socket.end(
+          JSON.stringify({
+            protocol: 1,
+            requestId: request.requestId,
+            workerEpoch: manifest.workerEpoch,
+            ok: true,
+            sequence: requests.length,
+            receipt: "applied",
+            data: { capabilities: { cleanupReceiptGenerations: true } },
+          }) + "\n",
+        );
+      if (request.operation === "capabilities") {
+        const timer = setTimeout(reply, 2200);
+        socket.once("close", () => clearTimeout(timer));
+      } else reply();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(manifest.controlSocket, resolve));
+  try {
+    const result = await callTuiWorker(manifest, { operation: "cancel" }, { timeoutMs: 8000 });
+    assert.equal(result.ok, true);
+    assert.deepEqual(requests, ["capabilities", "cancel"]);
+    assert.ok(result.requestId.startsWith("cleanup-cancel-1:"));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
   }
 });
