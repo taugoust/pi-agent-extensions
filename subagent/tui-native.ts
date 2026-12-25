@@ -1031,6 +1031,8 @@ export class TuiNativeManager {
   private notify?: (update: QuietUpdate) => boolean;
   private completionDelivered?: (id: string) => boolean;
   private reportTerminalFailure?: (message: string) => void;
+  /** The last background failure reported, so a repeating one is reported once. */
+  private backgroundFailure?: string;
   private foregroundWaits = new Set<string>();
   private generation = 0;
   private ownerLock?: NativeOwnerLock;
@@ -1962,21 +1964,37 @@ export class TuiNativeManager {
             this.notifyActivity(g, c, c.pendingActivitySequence!);
         }
     if (this.timer) clearInterval(this.timer);
-    this.timer = setInterval(() => {
-      void this.refresh(owner).catch(() => undefined);
-    }, 1000);
+    this.timer = setInterval(() => this.backgroundRefresh(owner), 1000);
     this.timer.unref?.();
     if (this.retentionTimer) clearInterval(this.retentionTimer);
     const maintenance = () => {
       void this.cleanupExpiredGroups()
-        .catch(() => undefined)
+        .catch((error) => this.reportBackgroundFailure("Cleaning up expired worker groups", error))
         .then(() => this.reapDeadOwnerGroups(owner))
-        .catch(() => undefined);
+        .catch((error) => this.reportBackgroundFailure("Reaping dead owners' workers", error));
     };
     this.retentionTimer = setInterval(maintenance, 6 * 60 * 60 * 1000);
     this.retentionTimer.unref?.();
     maintenance();
-    void this.refresh(owner).catch(() => undefined);
+    this.backgroundRefresh(owner);
+  }
+  /** A refresh nobody waits for. It retries every second, and a new failure is reported once. */
+  private backgroundRefresh(owner: string): void {
+    void this.refresh(owner).then(
+      () => (this.backgroundFailure = undefined),
+      (error) => this.reportBackgroundFailure("Refreshing workers", error),
+    );
+  }
+  private reportBackgroundFailure(what: string, error: unknown): void {
+    const cause = error instanceof Error ? error.message : String(error);
+    const message = `${what} failed and is retried. ${cause}`;
+    if (this.backgroundFailure === message) return;
+    this.backgroundFailure = message;
+    try {
+      this.reportTerminalFailure?.(message.slice(0, 1000));
+    } catch {
+      /* The message stays in backgroundFailure for the next attempt. */
+    }
   }
   private liveOperatorMode(owner: string): boolean {
     const service = (globalThis as any).__PAE_PERMISSION_GATE_OPERATOR_V1__;
@@ -7226,7 +7244,7 @@ export class TuiNativeManager {
         throw error;
       }
     });
-    void this.refresh(owner).catch(() => undefined);
+    this.backgroundRefresh(owner);
     if (g.background)
       return response(this.text(g), {
         operation: "start",
@@ -7243,7 +7261,9 @@ export class TuiNativeManager {
       if (abort.decision === "abortForeground") {
         applyLifecycleControl(abort, undefined, g);
         this.save(g);
-        void this.serial(() => this.cancelGroup(g)).catch(() => undefined);
+        void this.serial(() => this.cancelGroup(g)).catch((error) =>
+          this.reportBackgroundFailure(`Cancelling foreground worker group ${g.id}`, error),
+        );
       }
     };
     signal?.addEventListener("abort", abortForeground, { once: true });

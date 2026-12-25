@@ -446,7 +446,17 @@ export default function accountsExtension(
         request.method,
         false,
       )
-        .catch(() => undefined)
+        // The request already returned. A failed sign-in is shown instead of dropped.
+        .catch((error) => {
+          try {
+            owner.context.ui.notify(
+              `Sign-in for "${name}" failed: ${redactTokenText(errorMessage(error))}`,
+              "error",
+            );
+          } catch {
+            /* The UI is gone with its session. */
+          }
+        })
         .finally(() => paseoLoginInFlight.delete(key));
       return { ok: true as const, sessionId: owner.sessionId, accountId: name };
     }

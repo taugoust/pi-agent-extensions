@@ -551,6 +551,8 @@ export class HeadlessForegroundManager {
   private ready: () => boolean;
   private groupLimit: number;
   private notify?: (update: QuietUpdate) => boolean;
+  /** The last refresh failure reported, so a repeating one is reported once. */
+  private refreshFailure?: string;
   private routingEnvironment: (model?: string) => Record<string, string>;
   private resolveRoleModel: (model: string | undefined) => string | undefined;
   constructor(
@@ -700,11 +702,28 @@ export class HeadlessForegroundManager {
     this.shutdownPromise = undefined;
     this.closed = false;
     if (this.observerTimer) clearInterval(this.observerTimer);
-    this.observerTimer = setInterval(() => {
-      void this.refresh(owner).catch(() => undefined);
-    }, 1000);
+    this.observerTimer = setInterval(() => this.backgroundRefresh(owner), 1000);
     this.observerTimer.unref?.();
-    void this.refresh(owner).catch(() => undefined);
+    this.backgroundRefresh(owner);
+  }
+  /** A refresh nobody waits for. It retries every second, and a new failure is reported once. */
+  private backgroundRefresh(owner: string): void {
+    void this.refresh(owner).then(
+      () => (this.refreshFailure = undefined),
+      (error) => {
+        const message = `Refreshing foreground workers failed and is retried. ${
+          error instanceof Error ? error.message : error
+        }`.slice(0, 1000);
+        if (this.refreshFailure === message) return;
+        this.refreshFailure = message;
+        this.notify?.({
+          kind: "notification",
+          id: `headless-refresh:${createHash("sha256").update(message).digest("hex").slice(0, 16)}`,
+          message,
+          wake_parent: true,
+        });
+      },
+    );
   }
   private async awaitOwnerShutdown(owner: string, closing: Promise<void>): Promise<void> {
     const handover = admissionStep(initialAdmissionState(), {
