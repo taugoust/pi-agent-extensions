@@ -7376,16 +7376,31 @@ export class TuiNativeManager {
     const { c, m } = this.goalManifest(owner, child, entryId, true);
     return !c.reaped && !(await this.tmux.inspect(m)).dead;
   }
-  verifyGoalLaunchAbsent(owner: string, entryId: string): void {
+  /** The newest coordinator attempt assigned to this Goal, recorded or not. Reaped attempts
+   * and launches that never ran a Pi are left out. */
+  findGoalLaunch(owner: string, entryId: string): DelegatedGoalChild | null {
     if (!this.lifecycleContext(owner, undefined, false))
       throw new Error("Managed Goal owner context changed");
+    // Loading retained groups puts them in the live map.
     this.loadRetainedGroups(owner);
-    const matching = [...this.groups.values(), ...this.retainedGroups.values()].some(
-      (group) =>
-        group.owner === owner &&
-        group.children.some((child) => child.spec.assignedGoal?.entryId === entryId),
+    const attempts = [...this.groups.values()].flatMap((group) =>
+      group.owner !== owner
+        ? []
+        : group.children
+            .filter(
+              (child) =>
+                child.spec.assignedGoal?.entryId === entryId &&
+                !child.reaped &&
+                !child.launchNoEffect,
+            )
+            .map((child) => ({ group, child })),
     );
-    if (matching) throw new Error("A managed Goal attempt exists without a recorded identity");
+    const newest = attempts.sort(
+      (a, b) =>
+        a.group.createdAt.localeCompare(b.group.createdAt) || a.child.attempt - b.child.attempt,
+    );
+    const last = newest.at(-1);
+    return last ? this.goalChild(last.group, last.child) : null;
   }
   private async reconcileVerifiedStoppedGoal(
     g: Group,

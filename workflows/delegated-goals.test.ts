@@ -1629,7 +1629,7 @@ test("failed start records the exact launched attempt for intent reconciliation"
   assert.equal(f.registry.blockedReason(initial.id), null);
 });
 
-test("stale start intent uses the real executor absence verifier", async () => {
+test("stale start intent uses the real executor coordinator inventory", async () => {
   const f = fixture();
   await f.create("resume a parent-crashed launch");
   const initial = f.registry.snapshot();
@@ -1672,9 +1672,10 @@ test("stale start intent uses the real executor absence verifier", async () => {
     async launch() {
       return handle;
     },
-    async verifyLaunchAbsent(observed) {
+    async findLaunch(observed) {
       assert.equal(observed.id, entry.id);
       verified++;
+      return null;
     },
   });
   const restored = new DelegatedGoalRegistry("parent", executor, () => {}, initial, {
@@ -1700,7 +1701,10 @@ test("stale start intent uses the real executor absence verifier", async () => {
   assert.equal(restored.blockedReason(entry.id), null);
 });
 
-function interruptedStart(verifyLaunchAbsent: DelegatedGoalExecutor["verifyLaunchAbsent"]) {
+function interruptedStart(
+  findLaunch: DelegatedGoalExecutor["findLaunch"],
+  extra: Partial<DelegatedGoalExecutor> = {},
+) {
   const f = fixture();
   return f.create("recover an interrupted start").then((initial) => {
     const entry = initial.entries[0];
@@ -1715,7 +1719,7 @@ function interruptedStart(verifyLaunchAbsent: DelegatedGoalExecutor["verifyLaunc
     const journal = { value: [intent] as unknown };
     const registry = new DelegatedGoalRegistry(
       "parent",
-      { ...f.executor, verifyLaunchAbsent },
+      { ...f.executor, findLaunch, ...extra },
       () => {},
       initial,
       { initial: intent, save: (value) => (journal.value = value) },
@@ -1728,6 +1732,7 @@ test("an interrupted start with no coordinator resolves without user action (#90
   let checks = 0;
   const { f, entry, journal, registry } = await interruptedStart(async () => {
     checks++;
+    return null;
   });
   assert.ok(registry.blockedReason(entry.id));
   await registry.refresh();
@@ -1747,27 +1752,49 @@ test("an interrupted start with no coordinator resolves without user action (#90
   assert.equal(f.launches(), 1);
 });
 
-test("an interrupted start stays blocked when its attempt still exists", async () => {
-  const found = "A managed Goal attempt exists without a recorded identity";
-  const { f, entry, intent, journal, registry } = await interruptedStart(async () => {
-    throw new Error(found);
+test("an interrupted start links the coordinator it left instead of staying blocked", async () => {
+  const found = { taskId: "task:left", childId: "child:left", jobId: "job:left", attempt: 1 };
+  let observed = 0;
+  let answer: { status: "active"; executionStopped: false; waiting: null } | null = {
+    status: "active",
+    executionStopped: false,
+    waiting: null,
+  };
+  const { f, entry, journal, registry } = await interruptedStart(async () => found, {
+    async observe(linked) {
+      assert.deepEqual(linked.child, found);
+      observed++;
+      return answer;
+    },
   });
   await registry.refresh();
-  const reason = registry.blockedReason(entry.id)!;
-  assert.ok(reason.includes(found));
-  assert.ok(!reason.includes("\n"), "the reason is one line");
-  assert.deepEqual(journal.value, [intent]);
+  assert.ok(observed > 0);
+  assert.equal(journal.value, null);
+  assert.equal(registry.blockedReason(entry.id), null);
+  const linked = registry.snapshot().entries[0];
+  assert.deepEqual(linked.child, found);
+  assert.equal(linked.status, "active");
+  // The linked coordinator is the Goal's own, so a second Start cannot run the work twice.
   await assert.rejects(
     registry.mutate("parent", {
       action: "goals.start",
       requestId: "duplicate-start",
       expectedGoalId: entry.id,
-      expectedEntryRevision: entry.revision,
+      expectedEntryRevision: linked.revision,
     }),
-    (error: Error) => error.message === registry.blockedReason(entry.id),
   );
   assert.equal(f.launches(), 0);
-  assert.deepEqual(journal.value, [intent]);
+  // An unobservable coordinator still leaves an ordinary active Goal that Pause can stop.
+  answer = null;
+  await registry.refresh();
+  assert.equal(registry.blockedReason(entry.id), null);
+  const paused = await registry.mutate("parent", {
+    action: "goals.pause",
+    requestId: "pause-linked",
+    expectedGoalId: entry.id,
+    expectedEntryRevision: registry.snapshot().entries[0].revision,
+  });
+  assert.equal(paused.entries[0].status, "paused");
 });
 
 test(
@@ -3165,8 +3192,9 @@ test(
       async verifyCleanup() {
         resourceCalls++;
       },
-      async verifyLaunchAbsent() {
+      async findLaunch() {
         resourceCalls++;
+        return null;
       },
       async pause() {
         resourceCalls++;

@@ -2226,8 +2226,13 @@ export default function rootTest(pi: ExtensionAPI) {
       beforeJobs.sequence,
       "Job controls must not start a model turn",
     );
+    // Stopping the job does not stop its waiting worker.
+    await execute(ctx, { operation: "cancel", job_id: localJobs.details.job_id });
     await execute(ctx, { operation: "reap", job_id: localJobs.details.job_id });
-    const cleanup = new TuiWorkerStore(dirname(jobsWorker.sessionFile)).readState().jobCleanup;
+    const jobsStore = new TuiWorkerStore(dirname(jobsWorker.sessionFile));
+    const cleanup =
+      jobsStore.readState().jobCleanup ??
+      (readPrivateJson(jobsStore.path("dead-job-cleanup.json")) as any);
     assert.ok(cleanup, "parent reap must retain the child-local job cleanup receipt");
     assert.match(await readFile(cleanup.artifact, "utf8"), /child-job-marker/);
     const panes = (

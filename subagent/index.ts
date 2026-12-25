@@ -3907,11 +3907,11 @@ export default function (pi: ExtensionAPI) {
             }
             assertCurrentParent();
           },
-          async verifyLaunchAbsent(entry) {
+          async findLaunch(entry) {
             assertCurrentParent();
             const manager = nativeTui(ctx);
             if (!manager) throw new Error("Managed Goal inventory is unavailable");
-            manager.verifyGoalLaunchAbsent(sessionId, entry.id);
+            return manager.findGoalLaunch(sessionId, entry.id);
           },
           async reviewRoot(entry) {
             if (entry.child?.backend === "pi-auto")

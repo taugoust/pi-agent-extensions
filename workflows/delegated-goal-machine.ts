@@ -93,7 +93,7 @@ export type Event =
       type: "launch-reconcile-plan";
       entry?: DelegatedGoalEntry;
       runtimeEpoch: string;
-      canVerifyAbsent: boolean;
+      canFind: boolean;
       canObserve: boolean;
     }
   | {
@@ -156,7 +156,7 @@ export type Result =
       reconcilePause?: boolean;
       retryablePause?: boolean;
       journalChanged?: boolean;
-      launchPlan?: { type: "none" | "verify-absent" | "observe"; intent?: DelegatedGoalIntent };
+      launchPlan?: { type: "none" | "find" | "observe"; intent?: DelegatedGoalIntent };
       requestPlan?: { type: "none" | "observe-pause" | "reconcile-launch"; entryId?: string };
       noop?: boolean;
       candidates?: Array<{ entry: DelegatedGoalEntry; pause: boolean }>;
@@ -427,7 +427,8 @@ export function step(state: State, event: Event): Result {
           event.request.action === "goals.clear" &&
           intent.action === "goals.start" &&
           intent.previousChild === null &&
-          (!event.entry?.child || event.entry.child.backend === "pi-auto")
+          (event.entry?.child?.backend === "pi-auto" ||
+            (!event.entry?.child && event.entry?.originBindings !== undefined))
         )
           return { ok: true, state, requestPlan: { type: "none" } };
         return {
@@ -453,16 +454,15 @@ export function step(state: State, event: Event): Result {
           : undefined;
         if (!event.entry || !intent || !["goals.start", "goals.resume"].includes(intent.action))
           return { ok: true, state, launchPlan: { type: "none" } };
-        if (event.entry.status === "active")
+        // Another runtime's launch is settled from the coordinators that exist, linked or not.
+        if (
+          intent.writerEpoch !== event.runtimeEpoch &&
+          event.canFind &&
+          event.entry.child?.backend !== "pi-auto"
+        )
+          return { ok: true, state, launchPlan: { type: "find", intent } };
+        if (event.entry.status === "active" || !event.entry.child)
           return { ok: true, state, launchPlan: { type: "none", intent } };
-        if (!event.entry.child) {
-          const canProveAbsent = intent.writerEpoch !== event.runtimeEpoch && event.canVerifyAbsent;
-          return {
-            ok: true,
-            state,
-            launchPlan: { type: canProveAbsent ? "verify-absent" : "none", intent },
-          };
-        }
         return {
           ok: true,
           state,

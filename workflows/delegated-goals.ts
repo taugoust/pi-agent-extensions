@@ -320,7 +320,8 @@ export interface DelegatedGoalExecutor {
     requestId: string,
   ): Promise<DelegatedGoalObservation>;
   verifyStopped?(entry: ReadonlyEntry): Promise<void>;
-  verifyLaunchAbsent?(entry: ReadonlyEntry): Promise<void>;
+  /** The newest coordinator attempt assigned to this Goal, linked or not. Null when none. */
+  findLaunch?(entry: ReadonlyEntry): Promise<DelegatedGoalChild | null>;
   /** Clear-only proof for an exact unresolved initial pi-auto Start. */
   verifyClearable?(context: DelegatedGoalClearVerification): Promise<void>;
   /** Read-only eligibility after automatic recovery refuses. This is not cleanup proof. */
@@ -461,27 +462,24 @@ export class DelegatedGoalRegistry {
         "A coordinator action is in progress. " + "Wait for it to finish before changing this Goal."
       );
     const { action, entryId: affectedGoalId } = intent;
-    const reason = this.machine.observations[affectedGoalId]?.reason;
-    const entry = this.state.entries.find((candidate) => candidate.id === affectedGoalId);
-    const launch = ["goals.start", "goals.resume"].includes(action);
-    // No coordinator is linked. Say what the absence check found instead.
-    if (launch && entry && !entry.child && reason) {
-      const found = reason.replace(/\.$/, "");
-      return `This Goal is blocked so its last start does not run twice. ${found}.`;
+    const reason = this.machine.observations[affectedGoalId]?.reason?.replace(/\.$/, "");
+    const child = this.state.entries.find((candidate) => candidate.id === affectedGoalId)?.child;
+    // Every notice names what Pi waits for and what settles it.
+    if (!child) {
+      if (["goals.start", "goals.resume"].includes(action))
+        return (
+          "This Goal is blocked so its last start does not run twice. " +
+          (reason ? `${reason}.` : "Pi checks for a leftover coordinator when it restarts.")
+        );
+      return "Pi is settling the last change to this Goal. It finishes on the next refresh.";
     }
     const lines = [
-      "Pi could not tell whether the last coordinator action finished.",
-      "This Goal is blocked so the work does not run twice.",
+      child.backend === "pi-auto"
+        ? "Pi could not tell whether this Goal's Pi Auto coordinator stopped."
+        : `Pi could not tell whether coordinator job ${child.jobId} stopped.`,
     ];
-    // Say why the coordinator's stop isn't proven, and how to get there.
-    if (reason) lines.push(`Its coordinator's stop isn't proven: ${reason}`);
-    if (launch && !entry?.child) {
-      lines.push(
-        "Pi checks for a leftover coordinator when it restarts.",
-        "Other Goals still work.",
-      );
-    }
-    if (entry?.child?.backend === "pi-auto" && reason) {
+    if (reason) lines.push(`${reason}.`);
+    if (child.backend === "pi-auto") {
       lines.push(
         "A Pi Auto Goal can keep VM resources after its host worker exits.",
         "Repair or discard the Goal's Draft, then Pause it again.",
@@ -490,11 +488,10 @@ export class DelegatedGoalRegistry {
           "volume or worktree from it is left.",
         "Other Goals still work.",
       );
-    }
-    if (action === "goals.pause" && entry?.child && entry.child.backend !== "pi-auto") {
+    } else {
       lines.push(
-        `Cancel the coordinator with subagent operation=cancel job_id=${entry.child.jobId},` +
-          " then pause the goal again.",
+        `Cancel it with subagent operation=cancel job_id=${child.jobId}.`,
+        "Pi settles this Goal once the coordinator stops.",
       );
     }
     return lines.join("\n");
@@ -611,9 +608,7 @@ export class DelegatedGoalRegistry {
     const result = this.lane.then(() => {
       this.reloadCatalog();
       this.finishCommittedHumanForgetReceipts();
-      const unlinked = this.unlinkedLaunches();
-      if (!unlinked.length) return this.observeActiveChildren();
-      return this.reconcileUnlinkedLaunches(unlinked).then(() => this.observeActiveChildren());
+      return this.settleUncertainIntents().then(() => this.observeActiveChildren());
     });
     this.lane = result.catch(() => {});
     return result;
@@ -835,12 +830,12 @@ export class DelegatedGoalRegistry {
     this.state = next;
   }
 
-  private async observeActiveChildren(): Promise<void> {
+  private async observeActiveChildren(only?: string): Promise<void> {
     if (!this.executor.observe) return;
     const candidates = this.transition({
       type: "observe-candidates",
       goals: this.state,
-    }).candidates!;
+    }).candidates!.filter(({ entry }) => only === undefined || entry.id === only);
     const next = copy(this.state);
     let changed = false;
     const reconciled: string[] = [];
@@ -938,20 +933,11 @@ export class DelegatedGoalRegistry {
       type: "launch-reconcile-plan",
       entry,
       runtimeEpoch: this.runtimeEpoch,
-      canVerifyAbsent: !!this.executor.verifyLaunchAbsent,
+      canFind: !!this.executor.findLaunch,
       canObserve: !!this.executor.observe,
     }).launchPlan!;
     if (plan.type === "none") return;
-    if (plan.type === "verify-absent") {
-      try {
-        await this.executor.verifyLaunchAbsent!(copy(entry!));
-      } catch (error) {
-        this.markObservationUnavailable(entryId, error);
-        return;
-      }
-      this.clearLaunchIntent(entryId);
-      return;
-    }
+    if (plan.type === "find") return this.linkFoundLaunch(entry!);
 
     let observed: DelegatedGoalObservation | null;
     let unavailableReason: string | undefined;
@@ -985,19 +971,66 @@ export class DelegatedGoalRegistry {
     this.machine = reduced.state;
   }
 
-  /** Goals whose unknown Start or Resume left no linked coordinator or Draft. */
-  private unlinkedLaunches(): string[] {
-    return this.machine.intents.flatMap(({ intent }) => {
-      if (!["goals.start", "goals.resume"].includes(intent.action)) return [];
-      const entry = this.state.entries.find((candidate) => candidate.id === intent.entryId);
-      // Pi Auto origins mean a Draft may exist that the managed inventory cannot see.
-      return !entry || entry.child || entry.originBindings !== undefined ? [] : [entry.id];
+  /** A Start or Resume whose outcome is unknown ends with the coordinator it left linked, or
+   * released when none is left. The linked Goal is active until its observation says otherwise,
+   * so Pause, Resume and Clear act on it as on any other Goal. */
+  private async linkFoundLaunch(entry: DelegatedGoalEntry): Promise<void> {
+    let found: DelegatedGoalChild | null;
+    try {
+      found = await this.executor.findLaunch!(copy(entry));
+    } catch (error) {
+      this.markObservationUnavailable(entry.id, error);
+      return;
+    }
+    // A finished or cleared Goal has no work left to run twice.
+    if (!found || ["complete", "cleared"].includes(entry.status))
+      return this.clearLaunchIntent(entry.id);
+    const action = this.transition({ type: "pending-intent", entryId: entry.id }).intent!.action;
+    const linked = step(this.machine, {
+      type: "launched",
+      action: action as "goals.start" | "goals.resume",
+      entry,
+      child: found,
     });
+    // Pi Auto keeps VM resources the managed inventory cannot see, so it is not adopted.
+    if (!linked.ok || found.backend === "pi-auto" || entry.originBindings !== undefined) {
+      const why = linked.ok ? "It is a Pi Auto attempt" : linked.reason;
+      this.markObservationUnavailable(
+        entry.id,
+        `Pi found coordinator job ${found.jobId} but cannot link it. ${why}`,
+      );
+      return;
+    }
+    const next = copy(this.state);
+    const current = next.entries.find((candidate) => candidate.id === entry.id)!;
+    Object.assign(current, linked.entry);
+    Object.assign(
+      current,
+      this.transition({ type: "entry-revised", entry: current, action }).entry,
+    );
+    Object.assign(next, this.transition({ type: "registry-revision", registry: next }).registry!);
+    this.commit(next);
+    this.clearLaunchIntent(entry.id);
+    await this.observeActiveChildren(entry.id);
   }
 
-  /** The executor's absence check decides. A found attempt keeps the Goal blocked. */
-  private async reconcileUnlinkedLaunches(entryIds: string[]): Promise<void> {
-    for (const entryId of entryIds) await this.reconcileLaunchIntent(entryId);
+  /** Settles every uncertain intent whose Goal has no coordinator that could still act on it. */
+  private async settleUncertainIntents(): Promise<void> {
+    for (const { intent } of [...this.machine.intents]) {
+      const entry = this.state.entries.find((candidate) => candidate.id === intent.entryId);
+      // Pi Auto Drafts and VM resources stay on their own manual recovery path.
+      if (!entry || entry.originBindings !== undefined || entry.child?.backend === "pi-auto")
+        continue;
+      if (["goals.start", "goals.resume"].includes(intent.action)) {
+        await this.reconcileLaunchIntent(entry.id);
+        continue;
+      }
+      // A pending Pause settles from its coordinator's observation after this.
+      if (intent.action === "goals.pause" && entry.child) continue;
+      if (entry.child && !(await this.stopProven(entry, "Its coordinator may still apply it")))
+        continue;
+      this.releaseIntents([entry.id]);
+    }
   }
 
   private clearLaunchIntent(entryId: string): void {
