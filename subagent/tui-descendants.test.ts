@@ -451,6 +451,62 @@ test("automatic reap leaves a running descendant tree alone", async () => {
   }
 });
 
+test("direct group reap ignores an unrelated descendant that never answers (#962)", async () => {
+  for (const byChild of [false, true]) {
+    const f = await fixture();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2000);
+    try {
+      const target = f.groups[3];
+      target.owner = "session-0";
+      const child = target.children[0];
+      child.state = "completed";
+      child.reaped = false;
+      child.exited = true;
+      child.report = f.stores[3].report(1, {
+        assistant: { stopReason: "stop", content: "independent finished work" },
+      });
+      f.stores[3].writeManifest({ ...f.manifests[3], ownerSessionId: target.owner });
+      f.manager.groups.set(target.id, target);
+      f.manager.save(target);
+      f.manager.tmux.inspect = async () => ({ dead: true });
+      f.manager.ownerProcessGone = async () => true;
+      const observe = f.manager.observe.bind(f.manager);
+      let descendantProbes = 0;
+      let targetProbes = 0;
+      f.manager.observe = (group: any, worker: any, ...args: any[]) => {
+        if (group.id === f.groups[2].id) {
+          descendantProbes++;
+          return new Promise(() => {});
+        }
+        if (group.id === target.id) targetProbes++;
+        return observe(group, worker, ...args);
+      };
+      assert.deepEqual(
+        f.manager.descendantGroups("session-0").map((group: any) => group.id),
+        f.groups.slice(1, 3).map((group) => group.id),
+      );
+      const result = await f.manager.operation(
+        {
+          operation: "reap",
+          ...(byChild ? { child_id: child.childId } : { job_id: target.id }),
+        },
+        "session-0",
+        controller.signal,
+      );
+      assert.equal(result.details.job_id, target.id);
+      assert.equal(result.details.group.children[0].reaped, true);
+      assert.deepEqual(f.reaped, [child.childId]);
+      assert.equal(descendantProbes, 0);
+      assert.ok(targetProbes > 0);
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+      await f.close();
+    }
+  }
+});
+
 test("intermediate reap names its idle waiting descendant without cancelling it", async () => {
   const f = await fixture();
   try {

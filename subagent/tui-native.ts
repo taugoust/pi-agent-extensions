@@ -3338,8 +3338,13 @@ export class TuiNativeManager {
     }
     return flight;
   }
-  private async observeDescendants(owner: string, freshInventory = true): Promise<Group[]> {
-    const groups = this.descendantGroups(owner, undefined, undefined, false, freshInventory);
+  private async observeDescendants(
+    owner: string,
+    freshInventory = true,
+    targets?: Group[],
+  ): Promise<Group[]> {
+    const groups =
+      targets ?? this.descendantGroups(owner, undefined, undefined, false, freshInventory);
     for (const session of new Set(groups.map((g) => g.owner))) {
       const processGone = await this.ownerProcessGone(session, groups);
       if (processGone === "unknown") continue;
@@ -5913,14 +5918,15 @@ export class TuiNativeManager {
       action: "Another worker operation holds the queue. Check subagent operation=list and retry.",
     });
   }
-  async refresh(owner: string): Promise<void> {
+  async refresh(owner: string, reapTarget?: Group): Promise<void> {
     // A timer tick (or an impatient caller) joins the in-flight pass instead of
     // appending another full-group scan to the serialized mutation queue.
+    // Explicit reap refreshes only its own group and never joins an unrelated scan.
     const admission = publicationStep(
       { kind: "flights", refresh: this.refreshFlight, reaps: [...this.reapFlights] },
       { type: "inspectRefresh" },
     );
-    if (!admission.accepted) return this.refreshFlight;
+    if (!reapTarget && !admission.accepted) return this.refreshFlight;
     const autoReap: Group[] = [];
     const autoReapChildren: { group: Group; child: Child }[] = [];
     const flight = this.serial(async () => {
@@ -5936,7 +5942,7 @@ export class TuiNativeManager {
         ).accepted
       )
         return;
-      for (const g of this.groups.values()) {
+      for (const g of reapTarget ? [reapTarget] : this.groups.values()) {
         const scanState = { kind: "refresh" as const, closed: false, owner };
         if (
           !publicationStep(scanState, {
@@ -6157,6 +6163,7 @@ export class TuiNativeManager {
               autoReapChildren.push({ group: g, child: c });
       }
       if (
+        !reapTarget &&
         [...this.groups.values()].some(
           (group) => group.owner === owner && group.children.some((child) => child.reaped !== true),
         )
@@ -6164,11 +6171,12 @@ export class TuiNativeManager {
         await this.observeDescendants(owner, false);
       this.evictRetainedGroups(owner);
     });
-    this.lifecycleFlight({ type: "beginRefresh", flight });
+    // A target-only refresh is part of reap cleanup, not the shared scheduler refresh.
+    this.lifecycleFlight({ type: reapTarget ? "beginReap" : "beginRefresh", flight });
     try {
       await flight;
     } finally {
-      this.lifecycleFlight({ type: "endRefresh", flight });
+      this.lifecycleFlight({ type: reapTarget ? "endReap" : "endRefresh", flight });
     }
     // Reap cleanup runs outside refresh so list and other read-only observations stay responsive.
     // Track these flights so shutdown still waits for their durable completion.
@@ -9643,7 +9651,7 @@ export class TuiNativeManager {
         });
         if (params.automaticReap !== true) {
           // Preserve the reap failure. A slow or failed refresh must not hide it.
-          await settlesWithin(this.refresh(owner), BOUNDED_REFRESH_MS).catch(() => undefined);
+          await settlesWithin(this.refresh(owner, g), BOUNDED_REFRESH_MS).catch(() => undefined);
         }
       }
       throw error;
@@ -9750,15 +9758,18 @@ export class TuiNativeManager {
     if (op === "reap" && params.force === true && directGroup)
       this.requireForceReapAdmission(directGroup);
     const descendantRead =
-      ["list", "tasks", "reap"].includes(op) ||
-      (op === "cancel" && !directTarget) ||
+      ["list", "tasks"].includes(op) ||
+      (["cancel", "reap"].includes(op) && !directTarget) ||
       (!directTarget && ["status", "output", "result", "prompt"].includes(op));
     if (descendantRead && op !== "list" && op !== "tasks") {
       this.loadRetainedGroups(owner);
       ownedGroups = [...this.groups.values()].filter((g) => g.owner === owner);
     }
     let staleDescendants = false;
-    let descendants: Group[] = [];
+    // Direct reap uses saved ancestry for admission and stopped-owner cleanup. The target's
+    // prepare_reap and worktree activity checks still guard its own cleanup.
+    let descendants: Group[] =
+      op === "reap" && directGroup ? this.descendantGroups(owner, [directGroup]) : [];
     if (descendantRead && (READ_OPS.has(op) || op === "prompt")) {
       // Reads answer from the saved descendant state when observing every descendant worker
       // is slow. One slow worker must not hold the whole view (#896).
@@ -9771,13 +9782,29 @@ export class TuiNativeManager {
         descendants = this.descendantGroups(owner, undefined, undefined, false, true);
         staleDescendants = true;
       }
-    } else if (descendantRead)
-      descendants = await withDeadline(this.observeDescendants(owner), DESCENDANT_OBSERVE_MS, {
-        what: "Observing descendant workers",
-        action: "A descendant worker is not answering. Check it with subagent operation=status.",
-        signal,
-        cancelled: `${op} cancelled. Nothing was changed`,
-      });
+    } else if (descendantRead) {
+      let targets: Group[] | undefined;
+      if (op === "reap") {
+        const target = this.descendantGroups(owner).find((group) =>
+          params.job_id
+            ? group.id === params.job_id
+            : group.children.some(
+                (child) => child.childId === params.child_id || child.taskId === params.task_id,
+              ),
+        );
+        targets = target ? [target, ...this.descendantGroups(target.owner, [target])] : [];
+      }
+      descendants = await withDeadline(
+        this.observeDescendants(owner, true, targets),
+        DESCENDANT_OBSERVE_MS,
+        {
+          what: "Observing descendant workers",
+          action: "A descendant worker is not answering. Check it with subagent operation=status.",
+          signal,
+          cancelled: `${op} cancelled. Nothing was changed`,
+        },
+      );
+    }
     if (directTarget) {
       this.loadRetainedTarget(owner, params);
       ownedGroups = [...this.groups.values()].filter((group) => group.owner === owner);
@@ -10170,7 +10197,7 @@ export class TuiNativeManager {
       // No operation waits behind other workers' refresh for long (#896). Reads answer at once
       // from the last known state, the rest after a bounded wait. The refresh goes on.
       const settled = await settlesWithin(
-        this.refresh(owner),
+        this.refresh(owner, op === "reap" ? directGroup : undefined),
         READ_OPS.has(op) ? READ_REFRESH_MS : BOUNDED_REFRESH_MS,
         signal,
         `${op} cancelled. Nothing was changed`,
