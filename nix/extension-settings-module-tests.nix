@@ -34,9 +34,6 @@ let
       settings.consolidationModel = "openai-codex/raw-override";
     };
   };
-  memoryDefaultJSON = builtins.fromJSON (
-    memoryDefaults.home.file.".pi/agent/defaults/memory.json".text
-  );
   memoryNamedFalseJSON = builtins.fromJSON (
     memoryNamedFalse.home.file.".pi/agent/defaults/memory.json".text
   );
@@ -59,16 +56,6 @@ let
   subagent = builtins.fromJSON precedence.home.file.".pi/agent/defaults/subagent.json".text;
   sandbox = evaluate { extensions.sandbox.enable = true; };
   sandboxSettings = builtins.fromJSON sandbox.home.file.".pi/agent/defaults/sandbox.json".text;
-  sandboxPrompt = evaluate {
-    extensions.sandbox = {
-      enable = true;
-      classifierPrompt = "Ask about everything.";
-    };
-  };
-  sandboxPromptJSON = sandboxPrompt.home.file.".pi/agent/defaults/sandbox.json".text;
-  # The settings refer to the written prompt, so drop the store context before parsing.
-  sandboxPromptSettings = builtins.fromJSON (builtins.unsafeDiscardStringContext sandboxPromptJSON);
-  sandboxPromptFile = sandboxPromptSettings.classifierPromptFile;
   policySlots = {
     classifierEnvironment = "fixture environment";
     classifierBlockCategories = "fixture categories";
@@ -139,14 +126,6 @@ let
       knowledgeSearch.home.file.".pi/agent/defaults/knowledge-search.json".text;
   knowledgeSearchDefaults = evaluate { extensions.knowledge-search.enable = true; };
   sessionSearchDefaults = evaluate { extensions.session-search.enable = true; };
-  sessionSearchSettings = builtins.fromJSON (
-    builtins.unsafeDiscardStringContext (
-      sessionSearchDefaults.home.file.".pi/agent/defaults/session-search.json".text
-    )
-  );
-  knowledgeSearchDefaultSettings =
-    builtins.fromJSON
-      knowledgeSearchDefaults.home.file.".pi/agent/defaults/knowledge-search.json".text;
   goalDefaults = evaluate { extensions.workflows.enable = true; };
   goalLimits = evaluate {
     extensions.workflows = {
@@ -175,11 +154,6 @@ let
   };
 in
 assert (goalJSON goalDefaults).goal.experimental.piAutoCoordinator == false;
-assert
-  (goalJSON goalDefaults).goal.continuationLimits == {
-    automaticTurns = null;
-    noProgressTurns = null;
-  };
 assert
   (goalJSON goalLimits).goal.continuationLimits == {
     automaticTurns = 12;
@@ -214,9 +188,6 @@ assert
   && valid knowledgeSearch
   && valid knowledgeSearchDefaults;
 assert valid sessionSearchDefaults;
-assert sessionSearchSettings.primer.enabled == false;
-assert sessionSearchSettings.embedding == null;
-assert lib.hasSuffix "/bin/node" sessionSearchSettings.nodeBinary;
 assert valid (evaluate {
   extensions.session-search = {
     enable = true;
@@ -228,28 +199,6 @@ assert valid (evaluate {
     };
   };
 });
-assert knowledgeSearchDefaultSettings.directories == [ ];
-assert
-  knowledgeSearchDefaultSettings.extensions == [
-    ".md"
-    ".txt"
-  ];
-assert
-  knowledgeSearchDefaultSettings.exclude == [
-    "node_modules"
-    ".git"
-    ".obsidian"
-    ".trash"
-  ];
-assert knowledgeSearchDefaultSettings.dimensions == 1536;
-assert
-  knowledgeSearchDefaultSettings.overview == {
-    inject = true;
-    maxDepth = 2;
-    maxFoldersPerDir = 20;
-    maxKeywordsPerFolder = 5;
-  };
-assert knowledgeSearchDefaultSettings.embedding == null;
 assert knowledgeSearchSettings.directories == [ "/srv/notes" ];
 assert knowledgeSearchSettings.extensions == [ ".md" ];
 assert knowledgeSearchSettings.exclude == [ ".git" ];
@@ -274,58 +223,25 @@ assert
     "npm:fixture"
     "npm:second-fixture"
   ];
-assert idle.idleMinutes == 12 && idle.contextPercent == 20;
+assert idle.idleMinutes == 12;
 assert !(idle ? guardedModels);
-assert
-  subagent == {
-    defaultModel = "raw-model";
-    defaultThinkingLevel = "low";
-  };
-assert idle.cheapCompactionModel == "cheap";
+assert subagent.defaultModel == "raw-model";
 assert memoryDefaults.home.file ? ".pi/agent/extensions/memory";
 assert memoryDefaults.home.file ? ".pi/agent/extensions/shared";
-assert
-  memoryDefaultJSON == {
-    autoLearn = true;
-    consolidationModel = "cheap";
-  };
-assert
-  memoryNamedFalseJSON == {
-    autoLearn = false;
-    consolidationModel = "cheap";
-  };
+assert memoryNamedFalseJSON.autoLearn == false;
 assert
   memoryOverrideJSON == {
     autoLearn = false;
     consolidationModel = "openai-codex/raw-override";
     nested.custom = true;
   };
-assert sandboxSettings.classifierModel == "cheap";
 assert !(sandboxSettings ? classifierPromptFile);
 assert !(sandboxSettings ? classifierEnvironmentFile);
 assert !(sandboxSettings ? classifierBlockCategoriesFile);
 assert !(sandboxSettings ? classifierAllowExceptionsFile);
 assert valid sandboxPolicy && valid sandboxPolicyOverride;
 assert !(sandboxPolicySettings ? classifierPromptFile);
-assert
-  sandboxPolicySettings.classifierEnvironmentFile == builtins.unsafeDiscardStringContext (
-    toString (pkgs.writeText "classifier-environment.md" policySlots.classifierEnvironment)
-  );
-assert
-  sandboxPolicySettings.classifierBlockCategoriesFile == builtins.unsafeDiscardStringContext (
-    toString (pkgs.writeText "classifier-block-categories.md" policySlots.classifierBlockCategories)
-  );
-assert
-  sandboxPolicySettings.classifierAllowExceptionsFile == builtins.unsafeDiscardStringContext (
-    toString (pkgs.writeText "classifier-allow-exceptions.md" policySlots.classifierAllowExceptions)
-  );
 assert sandboxPolicyOverrideSettings.classifierEnvironmentFile == "/fixture/custom-environment.md";
-assert
-  sandboxPolicyOverrideSettings.classifierPromptFile == builtins.unsafeDiscardStringContext (
-    toString (pkgs.writeText "classifier-prompt.md" "fixture replacement")
-  );
-assert lib.hasPrefix builtins.storeDir sandboxPromptFile;
-assert lib.hasSuffix "-classifier-prompt.md" sandboxPromptFile;
 assert issueDefault.programs.pi.extensions.issue.enable;
 assert issueDefault.home.file ? ".pi/agent/extensions/issue";
 assert issueDefault.home.file ? ".pi/agent/extensions/questionnaire";

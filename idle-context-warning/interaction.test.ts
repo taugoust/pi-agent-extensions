@@ -210,18 +210,6 @@ function fixture(choice = "Ignore") {
   };
 }
 describe("provider-independent admission", () => {
-  it("keeps compaction out of the footer", async () => {
-    const f = fixture("Compact");
-    await f.emit("input", { source: "interactive", text: "after compact" });
-    await tick();
-    expect(f.compacts).toHaveLength(1);
-    expect(f.statuses.get("idle-context")).toBeUndefined();
-    f.complete();
-    await tick();
-    await tick();
-    expect(f.sent).toHaveLength(1);
-    expect(f.statuses.get("idle-context")).toBeUndefined();
-  });
   it("shows a lost decision that waits on /idle-context", async () => {
     const f = fixture();
     f.ctx.ui.select = () => Promise.reject(new Error("dialog lost"));

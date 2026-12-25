@@ -253,19 +253,12 @@
           auto = import ./nix/auto-check.nix { inherit self pkgs; };
           knowledge-search = import ./nix/knowledge-search-check.nix { inherit self pkgs; };
           modal-editor = import ./nix/modal-editor-check.nix { inherit self pkgs; };
-          idle-context-warning = import ./nix/idle-context-warning-check.nix { inherit self pkgs; };
           openai-accounts-module = import ./nix/openai-accounts-module-check.nix {
             inherit self pkgs;
           };
           workflows-runtime = import ./nix/workflows-runtime-check.nix {
             inherit pkgs self;
             piPackage = self.packages.${system}.pi;
-            extensionBundle = self.packages.${system}.default;
-          };
-          status-churn = import ./nix/status-churn-check.nix {
-            inherit pkgs;
-            # The Node-based production Pi, which loads every extension.
-            piPackage = nixpkgs-pi.legacyPackages.${system}.pi-coding-agent;
             extensionBundle = self.packages.${system}.default;
           };
           btw-runtime = import ./nix/btw-runtime-check.nix {

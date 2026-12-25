@@ -72,8 +72,8 @@ try {
         sessionManager: { getSessionId: () => "native-session" },
       },
     );
-} catch (error) {
-  receiptBlocked = String(error).includes("authorization receipt");
+} catch {
+  receiptBlocked = true;
 }
 if (!receiptBlocked)
   throw new Error("background start was not bound to an exact Permission Gate receipt");

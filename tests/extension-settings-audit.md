@@ -10,14 +10,8 @@ Scope: `shared/extension-defaults.ts`, `shared/snapshot-extension-settings.mjs`,
   defaults/snapshot/security contracts.
 - `progress/settings.test.ts` is genuine behavioral coverage: production normalization,
   flat-vs-nested field precedence, read-only loading, invalid inputs, missing files, and filesystem
-  non-effects. It is not a snapshot or native activation test. `stamp/format.test.ts` and
-  `stamp/metadata.test.ts` similarly exercise formatting/metadata, not defaults transport.
-- `nix/idle-context-warning-check.nix` checks evaluated generated JSON and file wiring, not
-  production JSON reads. Its harness is stale: running
-  `nix build .#checks.x86_64-linux.idle-context-warning --no-link -L` fails during evaluation
-  because its minimal `lib.evalModules` harness does not declare the `assertions` option now used by
-  `module.nix`. Its expected config filename also still uses `extensions/idle-context-warning.json`,
-  not the defaults path.
+  non-effects. It is not a snapshot or native activation test. `stamp/metadata.test.ts` exercises
+  metadata, not defaults transport.
 - `nix/observability-check.nix` evaluates module wiring and tests source file existence; that cannot
   prove defaults precedence, validation or safe copying.
 - `nix/subagent-check.nix` mixes real runtime tests with source-shape assertions (e.g.
@@ -78,29 +72,11 @@ account/provider/network/service/deployment activity.
 - Observability invokes `progress-settings-check.nix`. The Progress tests execute production
   settings readers/writers with the release's actual SDK `withFileMutationQueue`, not a replacement
   scheduler. Only the agent-root locator is controlled. Concurrent saves preserve independent
-  explicit edits; saving cannot copy inherited defaults into mutable preferences. The latter
-  regression is deliberately mutated and must fail its named assertion.
+  explicit edits. Saving cannot copy inherited defaults into mutable preferences.
 - Account and workflows immutable-load checks now query the actual standalone Pi RPC process and
   require their extension commands to be registered. A normal CLI exit or source-file presence is no
-  longer sufficient. A missing-command negative control must fail specifically at registration.
-  These are offline package-load tests, not account login/quota or full Goal UI tests.
-
-## Mutation-sensitivity evidence
-
-`extension-settings-mutations.py` runs inside the same hermetic check. It copies source/tests into
-disposable temporary directories, mutates only those copies, and requires failure of the
-specifically named behavioral test (not merely a nonzero process exit). Both mutants were killed:
-
-1. Replace native `if path.exists(): continue` with `if path.exists(): path.unlink()`:
-   `test_seed_once_private_complete_files_without_unrelated_changes` fails when existing user
-   settings are replaced.
-2. Add deletion of destination `auth.json` to snapshot missing-source cleanup:
-   `empty source cleans only approved stale files, never cwd or unrelated files` fails because
-   unrelated data disappeared.
-
-The unmutated focused check passed 18 Node tests, five Python tests, module-output assertions, and
-both expected mutation failures using
-`nix build .#checks.x86_64-linux.extension-settings --no-link -L`.
+  longer sufficient. These are offline package-load tests, not account login/quota or full Goal UI
+  tests.
 
 ## Limits and result
 

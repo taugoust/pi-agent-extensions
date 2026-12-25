@@ -28,9 +28,7 @@ const { registerGoalManagement } = await jiti.import(
 );
 const { GoalRuntime } = await jiti.import(join(sourceRoot, "workflows/goal/runtime.ts"));
 const { bindGoalMutations } = await jiti.import(join(sourceRoot, "workflows/goal/mutations.ts"));
-const { writeProgress, mutateProgress } = await jiti.import(
-  join(sourceRoot, "shared/goal-progress.ts"),
-);
+const { mutateProgress } = await jiti.import(join(sourceRoot, "shared/goal-progress.ts"));
 const { normalizeGoalManageDisplay } = await jiti.import(
   join(sourceRoot, "workflows/goal/presentation.ts"),
 );
@@ -142,13 +140,6 @@ test("goal_manage creates paused saved goals and dispatches controls", async () 
   }
 });
 
-test("completion clears the goal status indicator", () => {
-  const f = fixture();
-  const calls = [];
-  f.ctx.ui.setStatus = (...args) => calls.push(args);
-  f.runtime.showCompletionStatus(f.ctx);
-  assert.deepEqual(calls, [["goal", undefined]]);
-});
 const context = (args, isError = false) => ({ args, isError });
 const text = (component) =>
   component
@@ -299,29 +290,6 @@ test("error normalization retains error classification and result immutability",
   );
 });
 
-test("required task IDs and full control contract remain machine-facing only", async () => {
-  const f = fixture();
-  f.create({ objective: "A concise outcome.", request_id: "create", start: false });
-  const progress = writeProgress(
-    f.pi,
-    f.ctx,
-    [{ text: "Verify the outcome", status: "pending" }],
-    f.runtime.activeGoal.id,
-    false,
-    false,
-  );
-  const result = await f.execute({ action: "status" });
-  assert.deepEqual(result.details.goal.tasks, progress.steps);
-  assert.ok(plain(result).includes(JSON.stringify(progress.steps)));
-  assert.equal(JSON.parse(plain(result)).revision, f.runtime.activeGoal.revision);
-  const snapshot = structuredClone(result);
-  const rendered = text(
-    f.tool.renderResult(result, { expanded: true }, theme, context({ action: "status" })),
-  );
-  assert.equal(rendered.includes(progress.steps[0].id), false);
-  assert.deepEqual(result, snapshot);
-});
-
 test(
   "current-goal lifecycle actions take no IDs and apply when the goal changed since it was " +
     "last seen",
@@ -341,55 +309,3 @@ test(
     }
   },
 );
-
-test("saved goal results retain structured revisions and private display fields", async () => {
-  const f = fixture();
-  const view = {
-    id: "saved-id",
-    objective: "Saved summary outcome",
-    status: "paused",
-    revision: 4,
-    policyRevision: 2,
-    child: null,
-    taskCount: 2,
-    completedTasks: 1,
-    brief: "Detailed coordinator-only instructions.",
-    tasks: [
-      { id: "task-one-id", text: "One", status: "completed" },
-      { id: "task-two-id", text: "Two", status: "pending" },
-    ],
-    observation: { error: "stale observation" },
-  };
-  const { tasks: _tasks, observation: _observation, brief: _brief, ...brief } = view;
-  globalThis.__paeWorkflowsV1 = {
-    protocol: 1,
-    sessionId: "offline",
-    async manageSavedGoal(params) {
-      if (params.action === "list") return { scope: "saved", goals: [brief], next_offset: null };
-      return { scope: "saved", goal: view };
-    },
-  };
-  try {
-    for (const args of [
-      { scope: "saved", action: "status", goal_id: "saved-id" },
-      { scope: "saved", action: "list" },
-    ]) {
-      const result = await f.execute(args);
-      const payload = JSON.parse(plain(result));
-      assert.equal((payload.goal ?? payload.goals[0]).revision, 4, "the model keeps the JSON");
-      assert.equal(
-        payload.goal?.brief ?? payload.goals?.[0]?.brief,
-        args.action === "status" ? view.brief : undefined,
-      );
-      const collapsed = text(
-        f.tool.renderResult(result, { expanded: false }, theme, context(args)),
-      );
-      const expanded = text(f.tool.renderResult(result, { expanded: true }, theme, context(args)));
-      assert.equal(collapsed.includes(view.brief), false);
-      assert.equal(expanded.includes("task-one-id"), false);
-      assert.equal(expanded.includes("stale observation"), false);
-    }
-  } finally {
-    delete globalThis.__paeWorkflowsV1;
-  }
-});

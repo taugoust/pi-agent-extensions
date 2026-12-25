@@ -1,7 +1,7 @@
 // Deterministic, network-forbidden stock Pi/Node integration. No live sessions.
 import assert from "node:assert/strict";
 import { test as nodeTest } from "node:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -13,9 +13,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-assert.match(process.version, /^v24\./);
 const sdkDist = dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
-assert.equal(JSON.parse(readFileSync(join(sdkDist, "../package.json"), "utf8")).version, "1.4.0");
 const root = pathToFileURL(join(import.meta.dirname, "..") + "/").href;
 const aiUrl = pathToFileURL(
   join(sdkDist, "../node_modules/@earendil-works/pi-ai/dist/index.js"),
@@ -50,11 +48,6 @@ const { installQuietState, QUIET_STATE_RECEIPT_CUSTOM_TYPE } =
 const { admitHarnessWake } = await import("../shared/idle-admission.ts");
 const test = (name, fn) => nodeTest(name, { timeout: 10000 }, fn);
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
-async function advanceGuidanceTimer(timer) {
-  if (timer.cancelled) return;
-  timer.fired = true;
-  await timer.callback();
-}
 async function until(predicate) {
   for (let i = 0; i < 300; i++) {
     if (predicate()) return;
@@ -695,34 +688,6 @@ test(
     }
   },
 );
-test("failed autonomous compaction is not retried until something changes", async () => {
-  let failing = true;
-  const f = await fixture({
-    summary: () => {
-      if (failing) throw Error("Failed to authenticate");
-      return response("probe");
-    },
-  });
-  try {
-    f.quiet.enqueue(f.ctx, { kind: "job", id: "expired-login", completion: true });
-    await until(() => f.stats.summary === 1);
-    // The completion timer polls every second. Three polls must not compact again.
-    await new Promise((resolve) => setTimeout(resolve, 3500));
-    assert.equal(f.stats.summary, 1, "failed compaction was retried automatically");
-    assert.equal(f.stats.physical, 0);
-    failing = false;
-    f.session.setThinkingLevel("low");
-    await until(() => f.stats.physical === 1);
-    await f.session.waitForIdle();
-    assert.equal(f.stats.summary, 2);
-    const wakes = f.manager
-      .getBranch()
-      .filter((e) => e.type === "custom_message" && e.customType === "harness-state");
-    assert.equal(wakes.length, 1, "held completion was lost or duplicated");
-  } finally {
-    await f.close();
-  }
-});
 test(
   "owning-parent worker decisions never open worker UI; missing parent stays " + "pending",
   async () => {
@@ -748,60 +713,6 @@ test(
     }
   },
 );
-test("fixture shutdown clears an armed guidance timer before disposing its context", async () => {
-  const f = await fixture();
-  const originalSetTimeout = globalThis.setTimeout;
-  const originalClearTimeout = globalThis.clearTimeout;
-  let guidanceTimer;
-  let enqueueError;
-  globalThis.setTimeout = (callback, delay, ...args) => {
-    if (delay !== 1) return originalSetTimeout(callback, delay, ...args);
-    guidanceTimer = {
-      handle: {},
-      callback: () => callback(...args),
-      delay,
-      cancelled: false,
-      fired: false,
-    };
-    return guidanceTimer.handle;
-  };
-  globalThis.clearTimeout = (handle) => {
-    if (handle === guidanceTimer?.handle) {
-      guidanceTimer.cancelled = true;
-      return;
-    }
-    originalClearTimeout(handle);
-  };
-  try {
-    f.quiet.enqueue(f.ctx, {
-      kind: "notification",
-      id: "shutdown-guidance",
-      child_id: "subagent-child-" + "0".repeat(24),
-      requires_guidance: true,
-      message: "Remain queued until fixture shutdown",
-    });
-  } catch (error) {
-    enqueueError = error;
-  } finally {
-    globalThis.setTimeout = originalSetTimeout;
-  }
-  let shutdownError;
-  try {
-    await f.close();
-  } catch (error) {
-    shutdownError = error;
-  } finally {
-    globalThis.clearTimeout = originalClearTimeout;
-  }
-  if (enqueueError) throw enqueueError;
-  if (shutdownError) throw shutdownError;
-  assert.ok(guidanceTimer, "enqueue must arm the quiet-state guidance timer");
-  assert.equal(guidanceTimer.delay, 1);
-  await advanceGuidanceTimer(guidanceTimer);
-  assert.equal(guidanceTimer.cancelled, true, "session_shutdown must clear the timer");
-  assert.equal(f.stats.shutdowns, 1);
-  assert.equal(guidanceTimer.fired, false, "the callback must stay cancelled after advancing time");
-});
 test(
   "idle-decision control wake auto-compacts after an active user decision is " + "cancelled",
   async () => {

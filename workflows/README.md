@@ -773,9 +773,3 @@ Deterministic SDK tests: `node --test tests/workflows-sdk.mjs`. They exercise re
 actual tool/settlement pipeline with fake providers, including destructive-preview races,
 completion, hard limits, cancellation and reopen. The bridge has compiled client/server/socket tests
 and an open-agent removal guard test.
-
-The opt-in `PI_WORKFLOWS_LIVE=1 node tests/workflows-live.mjs` creates a disposable local Paseo
-workspace/Pi session and makes live Luna calls. It verifies native workspace opening, Git guards and
-branch preservation, then a real Goal-generated/read-back artifact. It cleans up only its owned
-resources and records evidence under ignored `plans/`. Native device visual/gesture review remains
-separate.

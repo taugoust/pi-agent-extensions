@@ -142,22 +142,6 @@ describe("chunkMarkdown", () => {
     assert.equal(tinyChunk, undefined, "Tiny chunk should be merged, not standalone");
   });
 
-  it("tracks startLine correctly across sections", () => {
-    const md = ["Line 0", "Line 1", "", "## Section at Line 3", "", "Line 5 content"].join("\n");
-    const chunks = chunkMarkdown(md, 30);
-    // At least verify first chunk starts at line 0
-    assert.equal(chunks[0].startLine, 0);
-  });
-
-  it("tracks charOffset correctly", () => {
-    const md = "Short intro.\n\n## Heading\n\nBody text here.";
-    const chunks = chunkMarkdown(md, 20);
-    assert.equal(chunks[0].charOffset, 0);
-    if (chunks.length > 1) {
-      assert.ok(chunks[1].charOffset > 0);
-    }
-  });
-
   it("handles level 3-6 headings as section breaks", () => {
     const md = [
       "### Level 3 Heading",

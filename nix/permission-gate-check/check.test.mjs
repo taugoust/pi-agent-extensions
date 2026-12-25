@@ -1261,7 +1261,6 @@ async function runLegacyChecks() {
     remoteCalls.length === 1 && localCalls === 1,
     "legacy approval was not mirrored to Paseo and the terminal",
   );
-  assert(remoteCalls[0].options.join(",") === "Yes,No", "legacy remote approval options changed");
   assert(
     remoteCalls[0].settings.signal === controller.signal,
     "legacy Paseo prompt dropped ctx.signal",

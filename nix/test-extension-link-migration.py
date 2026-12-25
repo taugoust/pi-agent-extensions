@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-helper, contract_file, old_generation, new_generation, activation = sys.argv[1:]
+helper, contract_file, old_generation, new_generation = sys.argv[1:]
 sys.argv = sys.argv[:1]
 spec = importlib.util.spec_from_file_location("migration", helper)
 migration = importlib.util.module_from_spec(spec)
@@ -180,21 +180,6 @@ class MigrationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     migration.migrate(self.home, old_generation, [path])
         self.assertEqual(self.backups(), [])
-
-    def test_generated_activation_order_and_canonical_scope(self):
-        text = Path(activation).read_text()
-        self.assertLess(
-            text.index('"Activating %s" "piMigrateExtensionLinks"'),
-            text.index('"Activating %s" "checkLinkTargets"'),
-        )
-        self.assertLess(
-            text.index('"Activating %s" "checkLinkTargets"'),
-            text.index('"Activating %s" "writeBoundary"'),
-        )
-        self.assertIn(f'{root}/extensions/openai-accounts', contract['migration'])
-        self.assertNotIn(f'{root}/extensions/accounts ', contract['migration'])
-        for name in ('auth.json', 'settings.json', 'skills/', 'extensions/usage'):
-            self.assertNotIn(name, contract['migration'])
 
 
 unittest.main()

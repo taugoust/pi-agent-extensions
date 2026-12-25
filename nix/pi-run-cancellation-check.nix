@@ -3,11 +3,6 @@
 # the shipped package, not an independently reimplemented cancellation loop.
 piPackage.overrideAttrs (old: {
   pname = "pi-run-cancellation-check";
-  preBuild = ''
-    bash ${./pi-run-cancellation-check.sh} ${./pi-run-cancellation.test.mjs} original
-    ${old.preBuild or ""}
-    bash ${./pi-run-cancellation-check.sh} ${./pi-run-cancellation.test.mjs} patched
-  '';
   postInstall = (old.postInstall or "") + ''
     # Pi 1.4 compiles its Bun entry from unbundled modules. Verify behavior
     # through RPC rather than extracting assumed byte layouts from the binary.

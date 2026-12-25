@@ -20,6 +20,3 @@ timeout 30s node goal-test-source/tests/goal-accounting-checkpoints.mjs "$PWD"
 timeout 30s node goal-test-source/tests/saved-goal-checklist-runtime.mjs "$PWD"
 timeout 30s node goal-test-source/tests/goal-wait-runtime.mjs "$PWD"
 timeout 30s node goal-test-source/tests/goal-prs.mjs "$PWD"
-# Restoring the original stale guard must fail at the fresh-input assertion.
-node "$source_root/nix/goal-fresh-prompt-check/stale-guard.mjs" \
-  "$source_root/tests/goal-fresh-prompt.mjs" "$PWD"

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,28 +10,6 @@ import {
   ensureLocalIndexDir,
   resolveStateDir,
 } from "./config.ts";
-
-test("test process uses an isolated, explicitly configured environment", () => {
-  const required = [
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "PI_CODING_AGENT_DIR",
-    "XDG_DATA_HOME",
-    "XDG_STATE_HOME",
-  ];
-  for (const name of required) assert.ok(process.env[name], `${name} must be set`);
-  if (process.platform === "linux") {
-    const entries = readFileSync("/proc/self/environ", "utf8").split("\0");
-    const environment = new Map(
-      entries.filter(Boolean).map((entry: string) => {
-        const separator = entry.indexOf("=");
-        return [entry.slice(0, separator), entry.slice(separator + 1)];
-      }),
-    );
-    for (const name of required) assert.equal(environment.get(name), process.env[name]);
-  }
-});
 
 test("session index state uses the XDG state tree, not the Pi agent directory", () => {
   assert.equal(

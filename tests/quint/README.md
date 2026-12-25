@@ -29,10 +29,8 @@ automatically activate the shell.
 nix build .#checks.x86_64-linux.subagent-quint --no-link -L
 ```
 
-The check runs the existing resume regression test, typechecks the model, replays 128 seeded traces
-of 40 transitions plus a history-boundary trace, and checks that deliberately broken implementation
-copies are detected. Its output contains `report.json` and the three mutation counterexample
-prefixes.
+The check runs the existing resume regression test, typechecks the model and replays 128 seeded
+traces of 40 transitions plus a history-boundary trace. Its output contains `report.json`.
 
 For a different seed/corpus, or inspectable local artifacts:
 
@@ -62,8 +60,7 @@ requiring an editor:
 nix build .#checks.x86_64-linux.quint-language-server --no-link -L
 ```
 
-Mutation counterexamples intentionally fail only against their matching broken copy; replay against
-the unchanged implementation should pass. Prefix retention is not a general-purpose trace minimizer.
+Prefix retention is not a general-purpose trace minimizer.
 
 ## Contract and limits
 
@@ -75,9 +72,7 @@ update an already idle attempt; it is **not** modeled as an idempotent, once-onl
 
 The adapter compares attempt, child, running/idle state, history, checkpoint and summary provenance.
 It additionally checks unchanged session contents/identity, retained task/tool policy and the public
-list projection. Mutation qualification removes the stale-child guard, disables attempt increments
-and introduces a history-retention off-by-one error in temporary source copies. Import/I/O errors do
-not count as successful mutation detection.
+list projection.
 
 This does **not** model cancellation, worker execution, Goal state, OS-process crashes,
 cross-process lock contention, live child-process recovery or cleanup grace periods. Competing
