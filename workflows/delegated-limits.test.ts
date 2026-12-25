@@ -90,7 +90,7 @@ test("saved budget raise preserves stopped state and cumulative usage", async ()
 });
 
 test(
-  "active and paused limits-only edits propagate with exact revision and preserve all " +
+  "active and paused limits-only edits propagate, last writer wins, and preserve all " +
     "accounting and scope",
   async () => {
     for (const status of ["active", "paused"] as const) {
@@ -145,7 +145,10 @@ test(
         state,
         "same request does not redeliver",
       );
-      await assert.rejects(registry.mutate("session", { ...request, requestId: randomUUID() }));
+      // A later edit from an older view still applies. The last writer wins.
+      await registry.mutate("session", { ...request, requestId: randomUUID(), tokenBudget: 60 });
+      assert.equal(registry.snapshot().entries[0].tokenBudget, 60);
+      const delivered = deliveries.length;
       await assert.rejects(registry.mutate("foreign", { ...request, requestId: randomUUID() }));
       await assert.rejects(
         registry.mutate("session", {
@@ -155,12 +158,13 @@ test(
           objective: "Scope change forbidden",
         }),
       );
-      assert.equal(deliveries.length, 1);
+      assert.equal(deliveries.length, delivered);
     }
   },
 );
 test(
-  "accounting/task observations do not stale a limit editor; policy and ownership changes " + "do",
+  "accounting/task observations do not stale a limit editor, and policy changes bump the " +
+    "policy revision",
   async () => {
     const original = entry();
     let status: "active" | "paused" = "active";
@@ -197,7 +201,6 @@ test(
     await registry.mutate("session", request);
     const changed = registry.snapshot().entries[0];
     assert.ok(changed.policyRevision! > before.policyRevision!);
-    await assert.rejects(registry.mutate("session", { ...request, requestId: randomUUID() }));
     status = "paused";
     await registry.refresh();
     assert.ok(registry.snapshot().entries[0].policyRevision! > changed.policyRevision!);

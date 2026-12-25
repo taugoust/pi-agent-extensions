@@ -1883,7 +1883,7 @@ test("saved controls apply while the coordinator updates its checklist (#896)", 
   assert.equal(edited.goal.brief, "Revised brief");
   assert.equal(edited.goal.tasks[0].text, "first, revised");
   assert.ok(steered.length > 0, "the running coordinator hears about the edit");
-  // Someone else changes the brief. An edit of the brief from the older view is refused.
+  // Someone else changes the brief. A later edit of the brief from the older view wins.
   const current = (await f.snapshot()).delegatedGoals.entries.find((entry) => entry.id === id);
   await f.send({
     action: "goals.tasks",
@@ -1891,7 +1891,8 @@ test("saved controls apply while the coordinator updates its checklist (#896)", 
     expectedEntryRevision: current.revision,
     brief: "Brief from the Work tab",
   });
-  await assert.rejects(control({ action: "update", goal_id: id, brief: "Overwrite" }));
+  const overwritten = await control({ action: "update", goal_id: id, brief: "Overwrite" });
+  assert.equal(overwritten.goal.brief, "Overwrite");
   // Pause applies even though the model's view is old.
   taskStatus = "pending";
   await control({ action: "status", goal_id: other.goal.id });
@@ -2035,8 +2036,8 @@ test(
     );
     assert.equal(removal.goal.status, original.status);
     assert.equal(f.starts(), 0);
-    // A change the model hasn't seen only rejects an edit of the same task. Adding a task
-    // doesn't conflict with a task someone else added (#896).
+    // A change the model hasn't seen never rejects its edit. Adding a task doesn't conflict
+    // with a task someone else added (#896).
     await f.send({
       action: "goals.add_task",
       expectedGoalId: e.id,
@@ -2061,14 +2062,7 @@ test(
       expectedEntryRevision: latest.revision,
       taskEdits: [{ id: userTask.id, text: "Renamed by the user" }],
     });
-    await assert.rejects(
-      control({
-        action: "update",
-        goal_id: e.id,
-        request_id: "conflicting-edit",
-        task_edits: [{ id: userTask.id, text: "Renamed by the model" }],
-      }),
-    );
+    // The model's later rename wins over the user's, as for any last writer.
     const retried = await control({
       action: "update",
       goal_id: e.id,
@@ -2868,17 +2862,6 @@ test(
       await assert.rejects(service.handle(duplicate));
       // replay must retain rejection, never snapshot-as-success
       await assert.rejects(service.handle(duplicate));
-      const staleEdit = {
-        ...identity,
-        requestId: randomUUID(),
-        operation: "start",
-        action: "goals.edit",
-        expectedGoalId: first.id,
-        expectedEntryRevision: first.revision + 99,
-        objective: "must not apply",
-      };
-      await assert.rejects(service.handle(staleEdit));
-      await assert.rejects(service.handle(staleEdit));
       snapshot = await snap();
       assert.deepEqual(snapshot.delegatedGoals, afterAdd);
       snapshot = await request({
@@ -3022,9 +3005,8 @@ test(
         text: "Explicit registered source",
       });
       await assert.rejects(service.handle({ ...previewRequest, path: "/etc/passwd" }));
-      await assert.rejects(
-        service.handle({ ...previewRequest, expectedEntryRevision: first.revision - 1 }),
-      );
+      // A read-only preview no longer checks the revision the caller saw.
+      await service.handle({ ...previewRequest, expectedEntryRevision: first.revision - 1 });
       await assert.rejects(service.handle({ ...previewRequest, referenceId: randomUUID() }));
       writeFileSync(join(root, "spec.md"), "Changed source");
       await assert.rejects(service.handle(previewRequest));

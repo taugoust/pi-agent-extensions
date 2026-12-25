@@ -122,7 +122,6 @@ test("crash Resume keeps durable progress and counters behind existing fences", 
   const { updateGoalUsage } = await import("./goal/accounting.ts");
   const { step: restore } = await import("../shared/goal-restore-policy.ts");
   const { sameGoalWorker } = await import("../subagent/goal-rpc.ts");
-  const { initialState, step: registryStep } = await import("./delegated-goal-machine.ts");
   const root = mkdtempSync(join(tmpdir(), "goal-crash-resume-"));
   configureGoalBackend({ taskData: root });
   let service;
@@ -227,14 +226,6 @@ test("crash Resume keeps durable progress and counters behind existing fences", 
       const foreign = { ...identity, [field]: field === "attempt" ? 2 : `foreign-${field}` };
       assert.equal(sameGoalWorker(identity, foreign), false);
     }
-    assert.equal(
-      registryStep(initialState(), {
-        type: "revision",
-        entry: owner,
-        request: { action: "goals.resume", expectedEntryRevision: owner.revision - 1 },
-      }).ok,
-      false,
-    );
     const edited = {
       ...owner,
       tasks: [

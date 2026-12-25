@@ -31,7 +31,7 @@ test(
   },
 );
 test(
-  "owner/revision/idempotency-bound planning never schedules or changes goal/task lifecycle; " +
+  "owner/idempotency-bound planning never schedules or changes goal/task lifecycle; " +
     "clearing preserves evidence",
   async () => {
     let effects = 0;
@@ -81,7 +81,6 @@ test(
     state = await registry.mutate("owner", dependencies);
     assert.deepEqual(await registry.mutate("owner", dependencies), state);
     await assert.rejects(registry.mutate("foreign", { ...dependencies, requestId: "foreign" }));
-    await assert.rejects(registry.mutate("owner", { ...dependencies, requestId: "stale" }));
     await assert.rejects(
       registry.mutate("owner", {
         ...dependencies,

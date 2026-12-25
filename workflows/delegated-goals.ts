@@ -383,7 +383,7 @@ type IntentJournal = {
   save: (intents: DelegatedGoalIntent[] | null) => void;
 };
 
-/** Rejected before this request's entry action or effect fence was entered. */
+/** A host PR registration was checked against an older Goal revision. Nothing was changed. */
 export class DelegatedGoalRevisionError extends Error {
   constructor(message: string) {
     super(message);
@@ -593,7 +593,6 @@ export class DelegatedGoalRegistry {
       const entry = this.state.entries.find((candidate) => candidate.id === request.expectedGoalId);
       if (!entry) throw new Error("Saved Goal not found");
       this.decide({ type: "validate-request", request });
-      this.decide({ type: "revision", request, entry });
       this.decide({
         type: "launch",
         action: request.action as "goals.start" | "goals.resume",
@@ -1092,12 +1091,8 @@ export class DelegatedGoalRegistry {
       Object.assign(next, created.registry!);
       changed = created.entry!;
     } else {
-      // Pause and clear act on the Goal as it is now. A running coordinator updates its checklist
-      // all the time, so the revision a caller saw is almost always old (#896).
-      if (r.action === "goals.pause" || r.action === "goals.clear") {
-        const current = next.entries.find((entry) => entry.id === r.expectedGoalId);
-        if (current) r = { ...r, expectedEntryRevision: current.revision };
-      }
+      // Every action applies to the Goal as it is now. The revision a caller saw is not checked
+      // (#896). A coordinator updates its checklist all the time.
       changed = await this.changeEntry(next, r, () => {
         performedEffect = true;
       });
@@ -1163,8 +1158,9 @@ export class DelegatedGoalRegistry {
     r: DelegatedGoalRequest,
     onEffect: () => void,
   ): Promise<DelegatedGoalEntry | null> {
-    const entry = next.entries.find((e) => e.id === r.expectedGoalId)!;
-    this.decide({ type: "revision", request: r, entry });
+    const entry = next.entries.find((e) => e.id === r.expectedGoalId);
+    if (!entry) throw new Error("Saved Goal not found");
+    if (r.action === "goals.pr") this.decide({ type: "revision", request: r, entry });
     let gate = this.transition({ type: "entry-gate", entry, request: r });
     if (gate.directive === "observe") {
       const observed = await this.executor.observe?.(copy(entry));
