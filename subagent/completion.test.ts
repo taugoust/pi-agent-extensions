@@ -950,6 +950,30 @@ test("#699 direct reap reloads a target evicted during descendant observation", 
     await rm(f.root, { recursive: true, force: true });
   }
 });
+test("a reap retry reattaches the record evicted by its own refresh", async () => {
+  const f = await settledGroupFixture();
+  f.group.version = 1;
+  for (const child of f.children) {
+    child.reaped = true;
+    (child as any).operatorCapability = "c".repeat(64);
+  }
+  f.manager.save(f.group);
+  f.manager.refresh = async () => f.manager.evictRetainedGroups(f.group.owner);
+  f.manager.reapGroup = async (group: any) => {
+    assert.equal(f.manager.groups.get(group.id), group);
+  };
+  try {
+    const result = await f.manager.operation(
+      { operation: "reap", job_id: f.group.id },
+      f.group.owner,
+    );
+    assert.equal(result.details.job_id, f.group.id);
+  } finally {
+    await f.manager.shutdown(false);
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
 test("#699 refresh and list return while automatic worktree cleanup is still running", async () => {
   const f = await settledGroupFixture();
   (f.children[0].spec as any).cleanupWorktreesOnReap = true;

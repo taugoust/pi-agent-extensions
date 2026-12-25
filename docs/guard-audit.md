@@ -273,9 +273,10 @@ removed, from the cut tables above. A trimmed recheck lost some conditions and k
 | `subagent/group-retention.test.ts` reap deadline                                                                                | New case holds descendant observation beyond the reply deadline                                   | Reproduces #867 before the old cleanup-only timer starts                                                                                 |
 | `subagent/merged-reap-manager.test.ts` reused worktree                                                                          | New launching-worker case. Live co-tenants now retain and name the worktree without refusing reap | The finished worker reaps. The reused checkout and live worker stay untouched                                                            |
 | `subagent/completion.test.ts`, `subagent/native-lifecycle-machine.test.ts`, `subagent/native-lifecycle-control-machine.test.ts` | Finished workers with recorded checks, Goals or cleanup reap automatically                        | Asserted the removed automatic-reap exclusions. Waiting and live work stays protected                                                    |
-| `subagent/merged-reap-manager.test.ts` automatic retention                                                                      | Dirty and unfinished trees are kept while the worker reaps                                        | New regressions cover partial, blocked and checkpointed outcomes and preserved Goal evidence                                             |
+| `subagent/merged-reap-manager.test.ts`, `subagent/goal-attempt-reap.test.ts` automatic retention                                | Dirty and unfinished trees are kept while the worker reaps                                        | New regressions cover partial, blocked and checkpointed outcomes, a paused coordinator and preserved saved Goal evidence                 |
 | `shared/merged-worktree-reap.test.ts`, `shared/worktree-reap.integration.test.mjs` automatic unmerged retention                 | Automatic cleanup keeps pushed but unmerged worktrees and continues with independent merged trees | Manual cleanup still removes a pushed checkout while keeping the branch                                                                  |
 | `subagent/tui-worker-tmux-reap-policy.test.ts` historical checks                                                                | Automatic dead-worker cleanup keeps recorded verification evidence                                | No new verification run or bypass is fabricated                                                                                          |
+| `subagent/completion.test.ts` retained cleanup retry                                                                            | The record evicted by the request's own refresh is reattached before mutation                     | Reproduces #944. The paused-Goal test also covers later manual cleanup of a retained dirty tree                                          |
 
 ## Appendix A. Refusal sites by family
 
@@ -562,9 +563,9 @@ Without it the same task runs in two worker processes at once, both editing the 
 | `subagent/native-task-machine.ts:96`       | Previous child process is still alive. Resume refused            |
 | `subagent/native-task-machine.ts:117`      | Native task child stop cannot be verified                        |
 | `subagent/tui-native.ts:5179`              | throw new Error(this.successorRefusal(owner, c));                |
-| `subagent/tui-native.ts:10716`             | Launch effect is undecided. Resume is refused                    |
-| `subagent/tui-native.ts:10723`             | Prior worker endpoint is still live. New attempt refused         |
-| `subagent/tui-native.ts:10732`             | Prior worker process is still live. New attempt refused          |
+| `subagent/tui-native.ts:10720`             | Launch effect is undecided. Resume is refused                    |
+| `subagent/tui-native.ts:10727`             | Prior worker endpoint is still live. New attempt refused         |
+| `subagent/tui-native.ts:10736`             | Prior worker process is still live. New attempt refused          |
 | `workflows/delegated-child-machine.ts:311` | existing-goal                                                    |
 | `workflows/delegated-goal-machine.ts:599`  | Child task ownership or attempt changed                          |
 
@@ -585,7 +586,7 @@ recorded for the wrong request.
 | `subagent/goal-parent-notification-machine.ts:401`     | stale-offer                                                 |
 | `subagent/guidance-machine.ts:95`                      | Conflicting or duplicate guidance answer                    |
 | `subagent/headless-foreground.ts:3714`                 | Headless cleanup receipt identity is invalid. Refusing reap |
-| `subagent/tui-native.ts:10792`                         | Worker cancellation or stop superseded resume compaction    |
+| `subagent/tui-native.ts:10796`                         | Worker cancellation or stop superseded resume compaction    |
 | `subagent/tui-worker-server.ts:2187`                   | Operator receipt was pruned. Refusing replay                |
 | `subagent/tui-worker-tmux.ts:2172`                     | Child job cleanup receipt identity mismatch. Refusing reap  |
 | `subagent/worker-turn-machine.ts:512`                  | Cleanup request generation is stale or out of order         |
@@ -604,10 +605,10 @@ Without it a prompt that was in flight when the user pressed Stop still starts a
 
 | Site                                              | Message                                                                  |
 | ------------------------------------------------- | ------------------------------------------------------------------------ |
-| `subagent/tui-native.ts:10657`                    | Worker cancellation or stop superseded the prompt                        |
-| `subagent/tui-native.ts:10765`                    | Worker cancellation or stop superseded the prompt                        |
-| `subagent/tui-native.ts:10809`                    | if (signal?.aborted \|\| this.cancellationSuperseded(c)) throw error;    |
-| `subagent/tui-native.ts:10834`                    | Worker cancellation or stop superseded the prompt                        |
+| `subagent/tui-native.ts:10661`                    | Worker cancellation or stop superseded the prompt                        |
+| `subagent/tui-native.ts:10769`                    | Worker cancellation or stop superseded the prompt                        |
+| `subagent/tui-native.ts:10813`                    | if (signal?.aborted \|\| this.cancellationSuperseded(c)) throw error;    |
+| `subagent/tui-native.ts:10838`                    | Worker cancellation or stop superseded the prompt                        |
 | `subagent/verification-projection-machine.ts:136` | Superseded observation                                                   |
 | `subagent/worker-interactions-machine.ts:126`     | Idle decision aborted                                                    |
 | `workflows/goal/lifecycle.ts:579`                 | Blocked stale /goal tool call after the goal stopped or was interrupted. |
@@ -1163,7 +1164,7 @@ it has one.
 | `subagent/tui-native.ts:8986`                   | A launch in flight commits or backs out before cleanup takes its inventory.                                                    | site comment |
 | `subagent/tui-native.ts:9241`                   | Missing/invalid legacy evidence remains fail-closed below.                                                                     | site comment |
 | `subagent/tui-native.ts:9565`                   | Preserve the reap failure. A slow or failed refresh must not hide it.                                                          | site comment |
-| `subagent/tui-native.ts:10200`                  | Fresh verification below fails closed without the current manifest.                                                            | site comment |
+| `subagent/tui-native.ts:10204`                  | Fresh verification below fails closed without the current manifest.                                                            | site comment |
 | `subagent/tui-root-diagnostics.ts:46`           | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
 | `subagent/tui-root-test-extension.ts:41`        | Test diagnostics must not affect worker lifecycle behavior.                                                                    | site comment |
 | `subagent/tui-root-test-extension.ts:207`       | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |

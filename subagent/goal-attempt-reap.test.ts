@@ -69,7 +69,7 @@ function saveGoal(owner: string, entryId: string, status: string, group: any) {
   savedGoalStore(owner).save(registry as any);
 }
 
-test("a paused Goal coordinator's dirty owned root refuses reap until force audit", async () => {
+test("a paused Goal coordinator reaps automatically and keeps its dirty root (#932)", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-goal-attempt-dirty-"));
   const restoreGoals = goalStoreFixture(root);
   const restore = withEnvironment({
@@ -179,36 +179,37 @@ test("a paused Goal coordinator's dirty owned root refuses reap until force audi
     await assert.rejects(manager.operation({ operation: "reap", job_id: group.id }, owner));
     assert.notEqual(child.reaped, true);
 
-    // Once the Goal is paused, automatic reap still refuses the dirty owned root.
+    // Pausing releases the worker while dirty files and the saved Goal evidence remain.
     saveGoal(owner, entryId, "paused", group);
+    const goalEvidence = JSON.stringify(savedGoalStore(owner).load());
     await manager.refresh(owner);
-    // Automatic worktree cleanup runs in the background (#699). Wait for its refusal notice.
-    await waitUntil("the automatic reap refusal", () =>
-      notices.some((notice) => notice.id.endsWith(":reap-refusal")),
-    );
+    await waitUntil("the automatic reap", () => child.reaped === true);
     await waitUntil("the automatic reap to settle", () => manager.reapFlights.size === 0);
-    assert.notEqual(child.reaped, true);
+    assert.ok(reaped.includes(child.childId));
+    assert.ok(notices.some((notice) => notice.message?.includes(worktree)));
+    assert.equal(JSON.stringify(savedGoalStore(owner).load()), goalEvidence);
     assert.equal(readFileSync(join(worktree, ".dev", "evidence.txt"), "utf8"), "keep me\n");
     const listed = await manager.operation({ operation: "list" }, owner);
-    assert.ok(
+    assert.equal(
       listed.details.groups.some((item: any) =>
         item.children.some(
           (listedChild: any) => listedChild.child_id === child.childId && !listedChild.reaped,
         ),
       ),
+      false,
     );
     assert.ok(existsSync(join(child.directory, "session.jsonl")));
 
-    // Explicit ordinary reap also refuses. Force audits the leftover and keeps the file.
+    // A manual retry cannot delete dirty files. Force only audits the retained checkout.
     await assert.rejects(manager.operation({ operation: "reap", job_id: group.id }, owner));
-    assert.notEqual(child.reaped, true);
+    assert.equal(child.reaped, true);
     const result = await manager.operation(
       { operation: "reap", job_id: group.id, force: true, reason: "Preserve the dirty root" },
       owner,
     );
     assert.equal(result.isError, undefined);
     assert.equal(child.reaped, true);
-    assert.equal(child.worktreeCleanup.audited, true);
+    assert.equal(result.details.worktree_cleanup[0].audited, true);
     const audited = (await ownedWorktrees(owner)).find((row) => row.taskId === child.taskId);
     assert.ok(audited?.reapAudits?.some((entry) => entry.path === worktree));
     assert.ok(existsSync(join(worktree, ".dev", "evidence.txt")));

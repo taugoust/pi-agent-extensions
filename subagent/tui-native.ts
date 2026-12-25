@@ -10200,6 +10200,9 @@ export class TuiNativeManager {
         { operation: op, ...waited },
       );
     }
+    // Refresh can evict an already reaped target. Reattach its canonical record before retrying
+    // cleanup, so activity inspection and the reap mutate the same group (#699).
+    if (op === "reap" && selected) selected = this.loadRetainedGroup(selected.id) ?? selected;
     const g = selected!;
     const controlTargets =
       !child || ["promote", "reap"].includes(op) || (op === "cancel" && !params.child_id)
