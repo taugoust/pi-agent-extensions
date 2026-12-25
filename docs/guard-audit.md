@@ -99,11 +99,12 @@ from automatic reap. Process-exit, completion-delivery and descendant-cleanup ev
 A live Goal coordinator or a worker waiting on jobs is not a finished worker.
 
 Automatic cleanup keeps dirty, unfinished, unmerged or reused worktrees and reports each path with
-its reason. Manual cleanup keeps its existing safety policy and may remove a clean pushed checkout
-while keeping its unmerged branch. A dead worker's recorded checks remain historical evidence.
-Automatic cleanup neither reruns those checks nor fabricates a verification bypass. Goal records,
-outcomes, sessions and reports stay available for inspection and later resume. The completion notice
-no longer tells the parent to reap finished workers by hand. This fixes #932.
+its reason. A retained descendant no longer stops cleanup of independent merged trees. Manual
+cleanup keeps its existing safety policy and may remove a clean pushed checkout while keeping its
+unmerged branch. A dead worker's recorded checks remain historical evidence. Automatic cleanup
+neither reruns those checks nor fabricates a verification bypass. Goal records, outcomes, sessions
+and reports stay available for inspection and later resume. The completion notice no longer tells
+the parent to reap finished workers by hand. This fixes #932.
 
 ## Identity and epoch rechecks after awaits
 
@@ -234,8 +235,8 @@ removed, from the cut tables above. A trimmed recheck lost some conditions and k
 | Concurrency refusals, now join or wait                          |     16 |       0 |
 | Identity and epoch rechecks after awaits                        |     16 |       5 |
 | Silent catches that hid a stop                                  |      9 |       0 |
-| Automatic-reap exclusions for checks, Goals and worktree policy |     11 |       1 |
-| **Total cut**                                                   | **82** |   **6** |
+| Automatic-reap exclusions for checks, Goals and worktree policy |     11 |       3 |
+| **Total cut**                                                   | **82** |   **8** |
 
 ## Tests changed
 
@@ -273,7 +274,7 @@ removed, from the cut tables above. A trimmed recheck lost some conditions and k
 | `subagent/merged-reap-manager.test.ts` reused worktree                                                                          | New launching-worker case. Live co-tenants now retain and name the worktree without refusing reap | The finished worker reaps. The reused checkout and live worker stay untouched                                                            |
 | `subagent/completion.test.ts`, `subagent/native-lifecycle-machine.test.ts`, `subagent/native-lifecycle-control-machine.test.ts` | Finished workers with recorded checks, Goals or cleanup reap automatically                        | Asserted the removed automatic-reap exclusions. Waiting and live work stays protected                                                    |
 | `subagent/merged-reap-manager.test.ts` automatic retention                                                                      | Dirty and unfinished trees are kept while the worker reaps                                        | New regressions cover partial, blocked and checkpointed outcomes and preserved Goal evidence                                             |
-| `shared/merged-worktree-reap.test.ts` automatic unmerged retention                                                              | Automatic cleanup keeps pushed but unmerged worktrees                                             | Manual cleanup still removes their checkout while keeping the branch                                                                     |
+| `shared/merged-worktree-reap.test.ts`, `shared/worktree-reap.integration.test.mjs` automatic unmerged retention                 | Automatic cleanup keeps pushed but unmerged worktrees and continues with independent merged trees | Manual cleanup still removes a pushed checkout while keeping the branch                                                                  |
 | `subagent/tui-worker-tmux-reap-policy.test.ts` historical checks                                                                | Automatic dead-worker cleanup keeps recorded verification evidence                                | No new verification run or bypass is fabricated                                                                                          |
 
 ## Appendix A. Refusal sites by family
@@ -317,8 +318,8 @@ commits, another worker in it, or a path that now points at a different director
 | `shared/worktree-reap.ts:285`                 | blocked                                                              |
 | `shared/worktree-reap.ts:290`                 | if (report().blocked.length) throw reportError(report());            |
 | `shared/worktree-reap.ts:351`                 | Worktree cleanup was refused                                         |
-| `shared/worktree-reap.ts:384`                 | Worktree cleanup was refused                                         |
-| `shared/worktree-reap.ts:498`                 | if (report().blocked.length) throw reportError(report());            |
+| `shared/worktree-reap.ts:389`                 | Worktree cleanup was refused                                         |
+| `shared/worktree-reap.ts:504`                 | if (report().blocked.length) throw reportError(report());            |
 | `subagent/retained-worktree-audit.ts:169`     | Recorded repository no longer matches Git                            |
 | `workflows/worktree/add-flow.ts:68`           | Worktree branch validation was refused.                              |
 | `workflows/worktree/add-flow.ts:107`          | Worktree base selection was refused.                                 |
@@ -350,7 +351,7 @@ registration is gone.
 | ---------------------------------- | ------------------------------------------------------------------------- |
 | `subagent/tui-native.ts:780`       | Kept after worktree cleanup was refused                                   |
 | `subagent/tui-native.ts:2085`      | Worker trusted automatic worktree policy mismatch                         |
-| `subagent/tui-native.ts:3760`      | Worktree ownership changed during activity observation                    |
+| `subagent/tui-native.ts:3761`      | Worktree ownership changed during activity observation                    |
 | `subagent/tui-native.ts:3811`      | Worktree ownership changed after activity observation                     |
 | `subagent/tui-native.ts:3871`      | if (!keepRefused \|\| !(error instanceof WorktreeReapError)) throw error; |
 | `subagent/tui-native.ts:7705`      | Retained Goal integration worktree is no longer Git-backed                |
@@ -1004,7 +1005,7 @@ it has one.
 | `shared/quiet-state.ts:854`                     | A notice or observer callback. Its failure must not stop the work it reports on.                                               | by try body  |
 | `shared/quiet-state.ts:1547`                    | An unknown claim result leaves the completion pending for the next pass.                                                       | read by hand |
 | `shared/session-routing.ts:223`                 | Missing current publication may still use the original descriptor.                                                             | site comment |
-| `shared/worktree-reap.ts:484`                   | Preserve the last authenticated observation when ownership or inspection is unavailable.                                       | site comment |
+| `shared/worktree-reap.ts:489`                   | Preserve the last authenticated observation when ownership or inspection is unavailable.                                       | site comment |
 | `subagent/acceptance.ts:602`                    | Observation unavailable.                                                                                                       | site comment |
 | `subagent/background.ts:723`                    | Malformed records are ignored, never trusted or removed automatically.                                                         | site comment |
 | `subagent/background.ts:758`                    | A V3 owner may be between its atomic write and rename. Keep the last.                                                          | site comment |

@@ -400,6 +400,33 @@ const remoteDefault = async (target, oid) => {
   await git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], target.repo);
 };
 
+test("automatic cleanup keeps an unmerged descendant and removes merged trees (#932)", async () =>
+  fixture(async (_root, records) => {
+    for (const record of [records[0], records[2]]) await remoteDefault(record, record.unmergedOid);
+    const unmerged = records[1];
+    await remoteDefault(unmerged, unmerged.baseCommit);
+    await git(
+      ["update-ref", `refs/remotes/origin/${unmerged.branch}`, unmerged.unmergedOid],
+      unmerged.repo,
+    );
+    await assert.rejects(
+      reapOwnedWorktrees(req(records, { mergedRootPolicy: true, automatic: true })),
+      (error) => {
+        assert.ok(error instanceof WorktreeReapError);
+        assert.deepEqual(
+          error.report.blocked.map((row) => row.path),
+          [unmerged.path],
+        );
+        assert.deepEqual(
+          new Set(error.report.removed),
+          new Set([records[0].path, records[2].path]),
+        );
+        return true;
+      },
+    );
+    assert.ok((await fs.stat(unmerged.path)).isDirectory());
+  }));
+
 test("a clean merged root that switched to a pushed branch is removed", async () =>
   fixture(async (_root, records) => {
     const target = records[0];

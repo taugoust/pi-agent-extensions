@@ -3810,7 +3810,6 @@ export class TuiNativeManager {
         actorSessionId: g.owner,
         cleanupBorrowedRoot: c.cleanupWorktreeRequested === true,
         mergedRootPolicy: options.mergedRootPolicy === true,
-        keepUnmerged: options.automatic === true,
         root: { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
         descendants: [
           ...this.worktreeTargets(nested),

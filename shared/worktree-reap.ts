@@ -50,8 +50,8 @@ export type WorktreeReapRequest = {
   };
   /** Apply dirty/merge cleanup policy to this authenticated root without narrowing descendants. */
   mergedRootPolicy?: boolean;
-  /** Automatic worker cleanup leaves unmerged worktrees for the next attempt. */
-  keepUnmerged?: boolean;
+  /** Automatic cleanup retains unfinished or unsafe trees and continues with independent ones. */
+  automatic?: boolean;
   /** Explicit request to remove a borrowed physical root rather than release its attachment. */
   cleanupBorrowedRoot?: boolean;
   force?: boolean;
@@ -337,14 +337,14 @@ export async function reapOwnedWorktrees(
         latest!,
         false,
         inspection,
-        supplied.keepUnmerged === true,
+        supplied.automatic === true,
       );
     });
     rootAbsenceOnly =
       preflight?.decision === "reconcile-root" ||
       preflight?.decision === "retry-branch" ||
       preflight?.decision === "done";
-    if (preflight?.decision === "refuse") {
+    if (preflight?.decision === "refuse" && !supplied.automatic) {
       dispatch({
         type: "blocked",
         record: rootRecord,
@@ -369,9 +369,14 @@ export async function reapOwnedWorktrees(
                 latest!,
                 false,
                 inspection,
-                supplied.keepUnmerged === true,
+                supplied.automatic === true,
               )
             : undefined;
+        if (supplied.automatic && !root) {
+          const automatic = await decideMergedWorktreeReap(host, latest!, false, inspection, true);
+          if (automatic.decision === "retain")
+            throw new Error(automatic.reason ?? "Unmerged worktree is kept for follow-up");
+        }
         let machine = initial(latest!, root, {
           ...(rootAbsenceOnly ||
           mergedDecision?.decision === "reconcile-root" ||
@@ -491,6 +496,7 @@ export async function reapOwnedWorktrees(
         inspection: inspections.get(record),
       });
       await collectRemaining(selected.slice(index));
+      if (supplied.automatic) continue;
       break;
     }
   }
