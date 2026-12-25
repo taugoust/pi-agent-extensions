@@ -17,7 +17,8 @@ const seams = {
     "export function recordedWorktreeOwner(){}; export async function " +
     "ownedWorktrees(...args){return globalThis.__testOwnershipDiscovery ? " +
     "globalThis.__testOwnershipDiscovery(...args) : []}; export async function " +
-    "worktreeGit(){return {stdout:''}}",
+    "worktreeGit(...args){return globalThis.__testWorktreeGit ? " +
+    "globalThis.__testWorktreeGit(...args) : {stdout:''}}",
   "../shared/harness-readonly.ts": "export function harnessReadOnlyRegistry(){return {}}",
   "../shared/goal-progress.ts":
     "export function readGoalTasks(){return []};export function addGoalTask(){throw " +
@@ -149,6 +150,8 @@ function discoveryFixture(t, busy = true) {
     service.dispose();
     delete globalThis.__testOwnershipDiscovery;
     delete globalThis.__testRepositoryDiscovery;
+    delete globalThis.__testWorktreeRows;
+    delete globalThis.__testWorktreeGit;
     delete globalThis.__testChildObservation;
     delete globalThis.__paeDelegatedGoalExecutorV1;
     rmSync(root, { recursive: true, force: true });
@@ -2304,6 +2307,93 @@ test(
     assert.equal(scans, 1);
   },
 );
+
+test("slow worktree discovery survives refreshes and publishes rows incrementally", async (t) => {
+  const { workspaceRepositories } = await import("./worktree/repositories.ts");
+  const f = discoveryFixture(t),
+    probing = deferred(),
+    repository = deferred(),
+    listing = deferred(),
+    worktrees = deferred(),
+    checkingSecond = deferred(),
+    secondStatus = deferred();
+  // Drive discovery deadlines explicitly. No wall-clock waits or live Git processes.
+  let now = 0;
+  const deadlines = [];
+  t.mock.method(AbortSignal, "timeout", (delay) => {
+    const controller = new AbortController();
+    deadlines.push({ at: now + delay, controller });
+    return controller.signal;
+  });
+  const advance = (amount) => {
+    now += amount;
+    for (const { at, controller } of deadlines)
+      if (at <= now) controller.abort(new DOMException("Deadline expired", "TimeoutError"));
+  };
+  let scans = 0,
+    lists = 0;
+  globalThis.__testRepositoryDiscovery = (_pi, cwd, signal, options) => {
+    scans++;
+    return workspaceRepositories(
+      {
+        exec(_command, _args, options) {
+          probing.resolve(options.signal);
+          return repository.promise;
+        },
+      },
+      cwd,
+      signal,
+      options,
+    );
+  };
+  globalThis.__testWorktreeRows = (_pi, _root, signal) => {
+    lists++;
+    listing.resolve(signal);
+    return worktrees.promise;
+  };
+  const paths = [join(f.root, "one"), join(f.root, "two")];
+  globalThis.__testWorktreeGit = (_args, path) => {
+    if (path === paths[1]) {
+      checkingSecond.resolve();
+      return secondStatus.promise;
+    }
+    return "";
+  };
+  await f.snapshot();
+  const probeSignal = await bounded(probing.promise);
+  advance(2001);
+  await turn();
+  assert.equal(probeSignal.aborted, false);
+  assert.equal((await f.snapshot()).worktreeLoading, true);
+  repository.resolve({ code: 0, stdout: f.root + "\n", stderr: "", killed: false });
+  const listSignal = await bounded(listing.promise);
+  advance(2001);
+  await turn();
+  assert.equal(listSignal.aborted, false);
+  worktrees.resolve(paths.map((path) => ({ path, isMain: false, bare: false, detached: false })));
+  await bounded(checkingSecond.promise);
+  for (let i = 0; i < 10; i++) {
+    const partial = await f.snapshot();
+    assert.deepEqual(
+      partial.worktrees.map((row) => row.path),
+      [paths[0]],
+    );
+    assert.equal(partial.worktreeLoading, true);
+    assert.equal(partial.worktreeError, null);
+  }
+  assert.equal(scans, 1);
+  assert.equal(lists, 1);
+  secondStatus.resolve("");
+  await turn();
+  const finished = await f.snapshot();
+  assert.deepEqual(
+    finished.worktrees.map((row) => row.path),
+    paths,
+  );
+  assert.equal(finished.worktreeLoading, false);
+  assert.equal(scans, 1);
+  assert.equal(lists, 1);
+});
 
 test(
   "context changes abort old discovery and cannot publish old cache into the new " + "workspace",

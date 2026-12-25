@@ -33,7 +33,8 @@ export async function workspaceRepositories(
   signal: AbortSignal,
   options: { timeoutMs?: number } = {},
 ) {
-  const timeoutMs = Math.max(1, Math.min(2000, options.timeoutMs ?? 2000));
+  // Background inventories can opt into a longer pass. Other callers keep the short default.
+  const timeoutMs = Math.max(1, Math.min(120_000, options.timeoutMs ?? 2000));
   const scan = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
   const roots: string[] = [],
     warnings: string[] = [];
