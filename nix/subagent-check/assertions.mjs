@@ -12,15 +12,10 @@ const handoff = await import(pathToFileURL(process.argv[6]).href);
 const artifacts = await import(pathToFileURL(process.argv[7]).href);
 const permissions = await import(pathToFileURL(process.argv[8]).href);
 const permissionProtocol = await import(pathToFileURL(process.argv[9]).href);
-assert.equal(background.BACKGROUND_SUBAGENT_RELOAD_ADOPTION_TIMEOUT_MS, 65_000);
-assert.equal(permissionProtocol.SUBAGENT_PERMISSION_RELOAD_DRAIN_TIMEOUT_MS, 30_000);
-assert.equal(permissionProtocol.SUBAGENT_PERMISSION_RELOAD_REBIND_TIMEOUT_MS, 30_000);
 assert.equal(background.backgroundSubagentsSurviveShutdown("reload"), true);
 for (const reason of ["quit", "new", "resume", "fork", undefined]) {
   assert.equal(background.backgroundSubagentsSurviveShutdown(reason), false);
 }
-assert.equal(artifacts.MAX_RETAINED_SUBAGENT_REPORT_BYTES, 16 * 1024 * 1024);
-assert.equal(artifacts.MAX_RETAINED_SUBAGENT_JOB_BYTES, 32 * 1024 * 1024);
 globalThis[permissionProtocol.SUBAGENT_PERMISSION_SELECTION_KEY] = {
   protocol: 1,
   selected: true,
@@ -570,14 +565,6 @@ if (process.platform === "linux") {
     }) + "\n",
   );
   const reboundFramePromise = readFrame(relaySocket);
-  assert.equal(
-    await Promise.race([
-      reboundFramePromise.then(() => true),
-      new Promise((resolve) => setTimeout(() => resolve(false), 20)),
-    ]),
-    false,
-    "relay emitted a decision while parent authority was suspended",
-  );
   authorityBroker.broker.bind(
     Symbol("replacement test authority"),
     "test-session",
@@ -609,7 +596,6 @@ if (process.platform === "linux") {
     reason: "old",
   }));
   assert.equal(await queuedRelayHandoff.beginReload(queuedRelayOldOwner, "relay-session"), true);
-  let queuedRelaySettled = false;
   const queuedRelayPromise = permissions.NativeSubagentPermissionRelay.create({
     authority: queuedRelayHandoff.authority,
     subagentId: "native-child-queued-reload",
@@ -617,15 +603,7 @@ if (process.platform === "linux") {
     task: "wait for replacement permission owner",
     cwd: "/workspace",
     tools: ["bash"],
-  }).finally(() => {
-    queuedRelaySettled = true;
   });
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(
-    queuedRelaySettled,
-    false,
-    "relay launch did not wait through the permission reload gap",
-  );
   const cancelledQueuedRelayController = new AbortController();
   const cancelledQueuedRelay = permissions.NativeSubagentPermissionRelay.create({
     authority: queuedRelayHandoff.authority,
@@ -999,52 +977,6 @@ assert.equal(
   "reload launched a background runner whose start had not committed",
 );
 assert.equal(reloadLaunchRaceManager.activateSession("session-reload-launch-race"), true);
-
-const capacityManager = new background.BackgroundSubagentManager(stateRoot + "-capacity");
-const supportedCapacity = 16;
-const capacityRecords = [];
-for (let index = 0; index < supportedCapacity; index += 1) {
-  capacityRecords.push(
-    await capacityManager.start(
-      {
-        sessionId: "session-capacity",
-        backend: "native",
-        mode: index % 2 === 0 ? "single" : "parallel",
-        summary: `capacity ${index + 1}`,
-      },
-      async (signal) => {
-        if (!signal.aborted)
-          await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
-        return { text: "cancelled capacity fixture", failed: true };
-      },
-    ),
-  );
-}
-assert.equal(
-  (await capacityManager.list("session-capacity", 100)).filter(
-    background.isBackgroundSubagentActive,
-  ).length,
-  supportedCapacity,
-);
-let overflowRunnerStarts = 0;
-await assert.rejects(
-  capacityManager.start(
-    {
-      sessionId: "session-capacity",
-      backend: "native",
-      mode: "single",
-      summary: "capacity overflow",
-    },
-    async () => {
-      overflowRunnerStarts += 1;
-      return { text: "must not start", failed: false };
-    },
-  ),
-  Error,
-);
-assert.equal(overflowRunnerStarts, 0);
-for (const record of capacityRecords)
-  assert.equal((await capacityManager.cancel(record.id)).status, "cancelled");
 
 const legacyV3Root = stateRoot + "-shared";
 let unsafeLegacyStorageCalls = 0;

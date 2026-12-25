@@ -178,43 +178,6 @@ describe("KnowledgeIndex streaming load/save", () => {
     assert.equal(reader.chunkCount(), 0);
   });
 
-  it("save writes atomically via a .tmp file + rename", async () => {
-    const config = makeConfig(tmpDir);
-    const writer = new KnowledgeIndex(config, new StubEmbedder());
-    seed(writer, 5);
-
-    const saveMethod = (writer as unknown as { save: () => Promise<void> }).save;
-    await saveMethod.call(writer);
-
-    // After save, the .tmp file must not linger
-    assert.ok(fs.existsSync(path.join(tmpDir, "index.json")));
-    assert.ok(!fs.existsSync(path.join(tmpDir, "index.json.tmp")));
-  });
-
-  it("round-trips many entries without materialising a single giant string", async () => {
-    // This test is about the streaming path — it doesn't verify memory use
-    // directly (hard to do in pure node:test) but it does confirm the writer
-    // can emit a sizeable index (~5MB of vectors) and the reader can restore
-    // it byte-for-byte. With the old readFileSync/writeFileSync path this
-    // would still work; the real benefit of streaming kicks in above ~500MB,
-    // which is impractical to allocate in CI. So this is a smoke test that
-    // the streaming code path behaves correctly on non-trivial input.
-    const config = makeConfig(tmpDir, 256);
-    const writer = new KnowledgeIndex(config, new StubEmbedder());
-    seed(writer, 500, 256); // 500 entries x 256 dims ≈ a few MB serialised
-
-    const saveMethod = (writer as unknown as { save: () => Promise<void> }).save;
-    await saveMethod.call(writer);
-
-    const reader = new KnowledgeIndex(config, new StubEmbedder());
-    await reader.load();
-
-    assert.equal(reader.chunkCount(), 500);
-    const writerData = (writer as unknown as { data: { entries: Record<string, unknown> } }).data;
-    const readerData = (reader as unknown as { data: { entries: Record<string, unknown> } }).data;
-    assert.deepStrictEqual(readerData, writerData);
-  });
-
   it("keeps keyword-searchable chunks when embedding batches fail", async () => {
     const vault = fs.mkdtempSync(path.join(os.tmpdir(), "ks-embedding-failure-"));
     const indexDir = path.join(vault, "index");

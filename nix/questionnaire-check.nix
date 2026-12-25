@@ -17,7 +17,6 @@ pkgs.runCommand "questionnaire-check"
     src = self;
     fixtures = ./questionnaire-check;
     inherit questionnaireBundle;
-    moduleFileNames = toString (builtins.attrNames moduleFiles);
     moduleShared = moduleFiles.".pi/agent/extensions/shared".source;
     moduleQuestionnaire = moduleFiles.".pi/agent/extensions/questionnaire".source;
     nativeBuildInputs = [

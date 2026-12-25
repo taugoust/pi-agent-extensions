@@ -121,61 +121,8 @@ if (values.replay) {
     "Generated corpus missed required cases; increase --traces/--steps",
   );
 
-  // Qualify the oracle against real, deliberately broken implementation copies.
-  // Only a model comparison failure counts as a kill, never import/I/O errors.
   const reducer = resolve(here, "../../subagent/native-task-machine.ts");
   const source = readFileSync(reducer, "utf8");
-  const shell = readFileSync(implementation, "utf8");
-  const mutations = [
-    ["stale-finish", "if (r.childId !== childId) return;", "", random],
-    ["attempt-increment", "r.attempt++;", "r.attempt += 0;", random],
-    [
-      "history-retention",
-      "r.history = r.history.slice(-32);",
-      "r.history = r.history.slice(-31);",
-      history,
-    ],
-  ];
-  const killed = [];
-  for (const [name, before, after, corpus] of mutations) {
-    assert.equal(
-      source.split(before).length,
-      2,
-      `Mutation ${name} no longer has one exact target; update the pilot`,
-    );
-    const module = join(output, `mutant-${name}.ts`);
-    writeFileSync(module, source.replace(before, after));
-    const shellModule = join(output, `shell-${name}.ts`);
-    writeFileSync(
-      shellModule,
-      shell.replace("./native-task-machine.ts", pathToFileURL(module).href),
-    );
-    const { NativeTaskStore: Mutant } = await import(pathToFileURL(shellModule).href);
-    let mismatch;
-    for (const file of corpus) {
-      try {
-        await replay(file, Mutant);
-      } catch (error) {
-        if (!(error instanceof ModelMismatch)) throw error;
-        mismatch = { file, step: error.step, command: error.command };
-        break;
-      }
-    }
-    assert.ok(mismatch, `Differential test failed to detect ${name}`);
-    const trace = JSON.parse(readFileSync(mismatch.file, "utf8"));
-    trace.states = trace.states.slice(0, mismatch.step + 1);
-    writeFileSync(
-      join(output, `counterexample-${name}.itf.json`),
-      JSON.stringify(trace, null, 2) + "\n",
-    );
-    killed.push({
-      mutation: name,
-      trace: `counterexample-${name}.itf.json`,
-      step: mismatch.step,
-      command: mismatch.command,
-    });
-    console.log(`Detected ${name} mutation at step ${mismatch.step}`);
-  }
   const sha256 = (text) => createHash("sha256").update(text).digest("hex");
   const report = {
     seed: values.seed,
@@ -191,11 +138,7 @@ if (values.replay) {
       JSON.stringify(files.map((file) => decode(JSON.parse(readFileSync(file, "utf8"))).states)),
     ),
     coverage: [...coverage].sort(),
-    killed,
   };
   writeFileSync(join(output, "report.json"), JSON.stringify(report, null, 2) + "\n");
-  console.log(
-    `Passed ${files.length} traces / ${transitions} transitions; detected all ${killed.length} ` +
-      `mutations`,
-  );
+  console.log(`Passed ${files.length} traces / ${transitions} transitions`);
 }

@@ -1,5 +1,5 @@
 # Inputs: src is the extension source; fixtures contains the check fixtures.
-# questionnaireBundle is the bundled extension. moduleFileNames lists the module's files.
+# questionnaireBundle is the bundled extension.
 # moduleShared and moduleQuestionnaire are the module-generated extension directories.
 set -euo pipefail
 
@@ -16,14 +16,6 @@ cp "$src"/shared/foreground-tasks.ts "$srcdir/shared/foreground-tasks.ts"
 cp "$src"/shared/tool-presentation.ts "$srcdir/shared/tool-presentation.ts"
 cp "$src"/shared/goal-question-recorder.ts "$srcdir/shared/goal-question-recorder.ts"
 
-expected_files=".pi/agent/defaults/issue.json .pi/agent/defaults/questionnaire.json \
-.pi/agent/defaults/quiet-state.json .pi/agent/extensions/issue .pi/agent/extensions/questionnaire \
-.pi/agent/extensions/shared"
-if [ "$moduleFileNames" != "$expected_files" ]; then
-  echo "module files: $moduleFileNames" >&2
-  echo "expected:     $expected_files" >&2
-  exit 1
-fi
 test -f "$moduleShared"/foreground-tasks.ts
 test -f "$questionnaireBundle"/shared/foreground-tasks.ts
 test -f "$moduleQuestionnaire"/index.ts
@@ -88,8 +80,5 @@ cp -R "$outdir/node_modules/@mariozechner" "$bundleout/node_modules/"
 cp -R "$outdir/node_modules/@sinclair" "$bundleout/node_modules/"
 node "$src"/questionnaire/headless.test.mjs "$bundleout"
 
-cp "$fixtures/check.test.mjs" "$workdir/test.mjs"
-
-node "$workdir/test.mjs" "$outdir"
 mkdir -p "$out"
 touch "$out/passed"

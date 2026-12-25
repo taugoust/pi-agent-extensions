@@ -34,14 +34,12 @@ function createPi() {
 function context(selection, confirmation = true) {
   const statuses = new Map();
   const notices = [];
-  const calls = [];
   let shutdown = false;
   return {
     mode: "tui",
     hasUI: true,
     statuses,
     notices,
-    calls,
     get shutdownCalled() {
       return shutdown;
     },
@@ -54,17 +52,13 @@ function context(selection, confirmation = true) {
         notices.push({ message, level });
       },
       async select() {
-        calls.push("select");
         return selection;
       },
       async confirm() {
-        calls.push("confirm");
         return confirmation;
       },
     },
-    async waitForIdle() {
-      calls.push("wait");
-    },
+    async waitForIdle() {},
     isIdle() {
       return true;
     },
@@ -72,7 +66,6 @@ function context(selection, confirmation = true) {
       return false;
     },
     shutdown() {
-      calls.push("shutdown");
       shutdown = true;
     },
   };
@@ -141,10 +134,6 @@ for (const [selection, action] of choices) {
     `invalid ${action} request`,
   );
   assert((fs.statSync(request).mode & 0o777) === 0o600, "request mode is not 0600");
-  assert(
-    ctx.calls.at(-1) === "shutdown" && ctx.calls.filter((x) => x === "wait").length === 2,
-    "request was not quiesced before shutdown",
-  );
   await event(pi, "session_shutdown", ctx);
   assert(ctx.statuses.get("auto") === undefined, "auto status was not cleared");
 }

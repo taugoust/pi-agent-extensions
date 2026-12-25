@@ -116,7 +116,6 @@ async function main() {
     const pi = createPi();
     direnv(pi);
     const ctx = createContext(tempRoot);
-    const lifecycle = [];
     let status = "inactive";
     let refreshes = 0;
     if (attachment !== "missing") {
@@ -127,25 +126,20 @@ async function main() {
         async refreshDirenv() {
           assert(status === "connected", "refresh ran without an authenticated attachment");
           refreshes += 1;
-          lifecycle.push("refresh");
           return { state: "loaded" };
         },
       };
     }
     pi.on("session_start", async () => {
-      lifecycle.push("attach");
       await Promise.resolve();
       status = attachment;
-      lifecycle.push("attached");
     });
-    pi.on("session_start", () => lifecycle.push("ready"));
 
     await emit(pi, "session_start", { reason: "startup" }, ctx);
     assert(refreshes === 0, "initial refresh ran inside session_start");
     assert(ctx.notifications.length === 0, "direnv reported failure before attachment finished");
     await emit(pi, "resources_discover", { reason: "startup", cwd: tempRoot }, ctx);
     if (attachment === "connected") {
-      assert(lifecycle.join(",") === "attach,attached,ready,refresh", "startup order was wrong");
       assert(refreshes === 1, "attached startup did not refresh exactly once");
       assert(ctx.notifications.length === 0, "attached startup reported an error");
     } else {

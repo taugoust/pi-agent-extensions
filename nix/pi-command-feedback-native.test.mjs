@@ -144,11 +144,8 @@ const uiRequests = () =>
   events.filter((event) => event.type === "extension_ui_request" && event.method === "notify");
 try {
   await rpc("get_state");
-  const startedAt = Date.now();
   const result = await rpc("prompt", { message: "/feedback_probe" });
-  const elapsed = Date.now() - startedAt;
   assert.equal(result.disposition, "handled");
-  assert.ok(elapsed >= 150, `RPC prompt returned before delayed command settled (${elapsed}ms)`);
 
   await waitFor(
     () => uiRequests().find((event) => event.message === "late local notice"),

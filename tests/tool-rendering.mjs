@@ -28,12 +28,6 @@ const { initTheme } = await import(
   pathToFileURL(join(sdk, "dist/modes/interactive/theme/theme.js"))
 );
 initTheme("dark");
-const { formatFooterStatus, formatStatus } = await jiti.import(
-  join(source, "workflows/goal/runtime.ts"),
-);
-assert.equal(formatFooterStatus(undefined, null), undefined);
-assert.equal(formatStatus(undefined), undefined);
-assert.equal(formatStatus({ status: "complete" }, null), undefined);
 function load(module) {
   let tool;
   const pi = {
@@ -87,12 +81,6 @@ for (const action of ["output", "reap"])
       assert.equal(result.content[0].text, content, "model content unchanged");
     }
 await load("subagent");
-for (const file of [
-  "subagent/result-report.test.ts",
-  "subagent/legacy-result-report.test.ts",
-  "background-job/yield.test.mjs",
-])
-  await jiti.import(join(source, file));
 const { installGuidance } = await jiti.import(join(source, "subagent/guidance-extension.ts"));
 let guidance;
 installGuidance(

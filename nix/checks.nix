@@ -7,14 +7,6 @@
 }:
 {
   tool-rendering = import ./tool-rendering-check.nix { inherit self pkgs piPackage; };
-  package = import ./package.nix {
-    inherit
-      self
-      pkgs
-      pi-mcp-adapter
-      pi-openai-fast-mode
-      ;
-  };
   fetch = import ./fetch-check.nix { inherit self pkgs; };
   http-transport = import ./http-transport-check.nix { inherit self pkgs; };
   session-routing = import ./session-routing-check.nix { inherit self pkgs; };

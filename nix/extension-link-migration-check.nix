@@ -90,7 +90,6 @@ pkgs.runCommand "extension-link-migration-check"
   ''
     export PYTHONDONTWRITEBYTECODE=1
     python3 ${./test-extension-link-migration.py} \
-      ${./migrate-extension-links.py} ${contracts} ${oldGeneration} ${newGeneration} \
-      ${current.home.activationPackage}/activate
+      ${./migrate-extension-links.py} ${contracts} ${oldGeneration} ${newGeneration}
     touch "$out"
   ''

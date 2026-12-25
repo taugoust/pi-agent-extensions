@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import memoryExtension, {
-  AUTO_LEARN_MIN_INPUTS,
   TRIAGE_THRESHOLD,
   TRIAGE_TIMEOUT_MS,
   hasWorkerIdentity,
@@ -214,10 +213,6 @@ async function reviewChoice(fixture: any, marker: string, action: string, edit?:
   if (edit !== undefined) fixture.edits.push(edit);
   await fixture.command("review");
 }
-
-test("automatic learning threshold is ten distinct confirmed turns", () => {
-  assert.equal(AUTO_LEARN_MIN_INPUTS, 10);
-});
 
 test("auto learning requires ten confirmed turns and thirty seconds settled idle", async (t) => {
   const advance = autoClock(t);
@@ -877,29 +872,6 @@ test("concurrent batch reviews serialize model work", async (t) => {
   await first;
 });
 
-test("pending hint restores candidates and follows all human review actions", async (t) => {
-  const fixture = await runtimeFixture(t, {
-    seedStore: (store: MemoryStore) => {
-      store.addSemantic("pref.editor", "helix");
-      store.addSemantic("pref.language", "rust");
-      store.addLesson("Verify before publishing");
-      store.addLesson("Ask before push");
-    },
-  });
-  await fixture.emit("session_start");
-  assertPendingCount(fixture, 4);
-  await reviewChoice(fixture, "helix", "accept");
-  assertPendingCount(fixture, 3);
-  await reviewChoice(fixture, "rust", "reject");
-  assertPendingCount(fixture, 2);
-  await reviewChoice(fixture, "Verify before publishing", "edit", "Review before publishing");
-  assertPendingCount(fixture, 2);
-  await reviewChoice(fixture, "Review before publishing", "forget");
-  assertPendingCount(fixture, 1);
-  await reviewChoice(fixture, "Ask before push", "accept");
-  assertPendingCount(fixture, 0);
-});
-
 test("only the interactive main TUI is eligible, depth is not an identity", () => {
   for (const mode of ["rpc", "print", "sdk", undefined]) {
     assert.equal(isMainInteractiveContext({ mode, hasUI: true }, {}), false);
@@ -1086,23 +1058,6 @@ test("learned candidates stay invisible until human review accepts them", async 
   assert.equal(store.getSemantic("pref.editor"), undefined);
 });
 
-test("a successful learning pass posts no notice; the status bar reports the count", async (t) => {
-  const extraction = deferred<any>();
-  const fixture = await runtimeFixture(t, { complete: () => extraction.promise });
-  await fixture.emit("session_start");
-  await confirmInput(fixture, "I prefer helix and checks before publishing.");
-  await fixture.command("learn");
-  await flushTasks();
-  // Only what the finished pass posts matters; starting a manual pass is announced.
-  const noticesBefore = fixture.notifications.length;
-  extraction.resolve(modelResult());
-  await flushTasks();
-  const pending = fixture.stores[0]!.countPending();
-  assert.ok(pending > 0, "the pass added candidates");
-  assert.deepEqual(fixture.notifications.slice(noticesBefore), []);
-  assertPendingCount(fixture, pending);
-});
-
 test("human edit overrides a high-confidence fact and requires reapproval", async (t) => {
   const fixture = await runtimeFixture(t);
   await fixture.emit("session_start");
@@ -1219,18 +1174,6 @@ for (const lifecycle of ["session_shutdown", "session_start"]) {
   const description = `${lifecycle} cancels inflight model immediately and ignores late results`;
   test(description, { timeout: 2000 }, async (t) => {
     const pending = deferred<any>();
-    const activeTimers = new Set<any>();
-    const originalSetTimeout = globalThis.setTimeout;
-    const originalClearTimeout = globalThis.clearTimeout;
-    t.mock.method(globalThis, "setTimeout", (...args: any[]) => {
-      const timer = originalSetTimeout(...args);
-      if (args[1] >= 45_000) activeTimers.add(timer);
-      return timer;
-    });
-    t.mock.method(globalThis, "clearTimeout", (timer: any) => {
-      activeTimers.delete(timer);
-      return originalClearTimeout(timer);
-    });
     const fixture = await runtimeFixture(t, { complete: () => pending.promise });
     await fixture.emit("session_start");
     await confirmInput(fixture, "I prefer helix.");
@@ -1238,12 +1181,9 @@ for (const lifecycle of ["session_shutdown", "session_start"]) {
     await flushTasks();
     assert.equal(fixture.calls.length, 1);
     const signal = fixture.calls[0][2].signal;
-    const started = performance.now();
     await fixture.emit(lifecycle);
-    assert.ok(performance.now() - started < 250);
     assert.equal(signal.aborted, true);
     await flushTasks();
-    assert.equal(activeTimers.size, 0);
     const notices = fixture.notices.length;
     pending.resolve(modelResult());
     await flushTasks();

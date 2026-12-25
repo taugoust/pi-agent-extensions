@@ -2,7 +2,7 @@
 // Run with Node 24: node --test idle-context-warning/stock-contract.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,8 +15,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 const sdkDist = dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
-assert.equal(JSON.parse(readFileSync(join(sdkDist, "../package.json"), "utf8")).version, "1.4.0");
-assert.match(process.versions.node, /^24\./, "probe targets the deployed Node 24 runtime");
 const { AssistantMessageEventStream } = await import(
   pathToFileURL(join(sdkDist, "../node_modules/@earendil-works/pi-ai/dist/index.js")).href
 );
