@@ -1,0 +1,90 @@
+--- a/src/skills.ts
++++ b/src/skills.ts
+@@ -1,2 +1,10 @@
+ export const MCP_SERVER_NAME = "custom-tools";
+-export const MCP_TOOL_PREFIX = `mcp__${MCP_SERVER_NAME}__`;
+\ No newline at end of file
++export const MCP_TOOL_PREFIX = `mcp__${MCP_SERVER_NAME}__`;
++
++/** Pi's discovery result advertises Pi names, but Claude calls the MCP-served names. */
++export function toolSearchText(toolName: unknown, text: string): string {
++	return toolName === "tool_search"
++		? text.replace(/^(- )([\w.-]+)(:)/gm,
++			(_match, bullet, name, colon) => `${bullet}${MCP_TOOL_PREFIX}${name}${colon}`)
++		: text;
++}
+\ No newline at end of file
+--- a/src/extract-tool-results.ts
++++ b/src/extract-tool-results.ts
+@@ -5,6 +5,8 @@
+ // (turn boundary).
+ // Extracted from index.ts so tests can import without activating the extension.
+ 
++import { toolSearchText } from "./skills.js";
++
+ type McpContent = Array<
+ 	| { type: "text"; text: string }
+ 	| { type: "image"; data: string; mimeType: string }
+@@ -19,12 +21,13 @@ export interface McpResult {
+ 
+ function toolResultToMcpContent(
+ 	content: string | Array<{ type: string; text?: string; data?: string; mimeType?: string }>,
++	toolName: unknown,
+ ): McpContent {
+-	if (typeof content === "string") return [{ type: "text", text: content || "" }];
++	if (typeof content === "string") return [{ type: "text", text: toolSearchText(toolName, content) }];
+ 	if (!Array.isArray(content)) return [{ type: "text", text: "" }];
+ 	const blocks: McpContent = [];
+ 	for (const block of content) {
+-		if (block.type === "text" && block.text) blocks.push({ type: "text", text: block.text });
++		if (block.type === "text" && block.text) blocks.push({ type: "text", text: toolSearchText(toolName, block.text) });
+ 		else if (block.type === "image" && block.data && block.mimeType) blocks.push({ type: "image", data: block.data, mimeType: block.mimeType });
+ 	}
+ 	return blocks.length ? blocks : [{ type: "text", text: "" }];
+@@ -37,7 +40,7 @@ export function extractAllToolResults(
+ 	for (let i = messages.length - 1; i >= 0; i--) {
+ 		const msg = messages[i];
+ 		if (msg.role === "toolResult") {
+-			results.unshift({ content: toolResultToMcpContent(msg.content as string | Array<{ type: string; text?: string; data?: string; mimeType?: string }>), isError: msg.isError, toolCallId: msg.toolCallId });
++			results.unshift({ content: toolResultToMcpContent(msg.content as string | Array<{ type: string; text?: string; data?: string; mimeType?: string }>, msg.toolName), isError: msg.isError, toolCallId: msg.toolCallId });
+ 		} else if (msg.role === "assistant") break;
+ 		// user messages: skip (steer/followUp injected mid-tool-execution)
+ 	}
+--- a/src/convert.ts
++++ b/src/convert.ts
+@@ -3,7 +3,7 @@
+ 
+ import type { Message as PiMessage } from "@earendil-works/pi-ai";
+ import type { Message as SessionMessage, ToolResultBlock } from "cc-session-io";
+-import { MCP_TOOL_PREFIX } from "./skills.js";
++import { MCP_TOOL_PREFIX, toolSearchText } from "./skills.js";
+ 
+ export const PROVIDER_ID = "claude-bridge";
+ 
+@@ -61,13 +61,14 @@ export function messageContentToText(
+ // one keeps the block array shape instead (also what CC writes for screenshots).
+ function toolResultContent(
+ 	content: string | Array<{ type: string; text?: string; data?: string; mimeType?: string }>,
++	toolName: string,
+ ): string | Array<Record<string, unknown>> {
+-	if (typeof content === "string" || !Array.isArray(content)) return messageContentToText(content) || "";
++	if (typeof content === "string" || !Array.isArray(content)) return toolSearchText(toolName, messageContentToText(content));
+ 	const images = content.filter((b) => b.type === "image" && b.data && b.mimeType);
+-	if (!images.length) return messageContentToText(content) || "";
++	if (!images.length) return toolSearchText(toolName, messageContentToText(content));
+ 	const blocks: Array<Record<string, unknown>> = [];
+ 	for (const block of content) {
+-		if (block.type === "text" && block.text) blocks.push({ type: "text", text: block.text });
++		if (block.type === "text" && block.text) blocks.push({ type: "text", text: toolSearchText(toolName, block.text) });
+ 		else if (block.type === "image" && block.data && block.mimeType) {
+ 			blocks.push({ type: "image", source: { type: "base64", media_type: block.mimeType, data: block.data } });
+ 		} else if (block.type !== "text" && block.type !== "image") {
+@@ -85,7 +86,7 @@ function nonEmptyToolResultContent(
+ 	msg: Extract<PiMessage, { role: "toolResult" }>,
+ 	customToolNameToSdk: ReadonlyMap<string, string>,
+ ): string | Array<Record<string, unknown>> {
+-	const content = toolResultContent(msg.content);
++	const content = toolResultContent(msg.content, msg.toolName);
+ 	if (typeof content !== "string" || content.trim()) return content;
+ 	return msg.isError ? "Command failed with no output" : `(${mapPiToolNameToSdk(msg.toolName, customToolNameToSdk)} completed with no output)`;
+ }
