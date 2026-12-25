@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { getCurrentTools } from "@earendil-works/pi-ai";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
 
 /** Explicit integration-test fixture only. Never auto-discovered or deployed. */
@@ -255,6 +255,58 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
             },
           ];
       }
+      // A Goal coordinator that keeps a worker running while a deploy reloads both.
+      if (
+        process.env.PI_DEDICATED_GOAL_CHILD === "1" &&
+        source.includes("DEPLOY_RELOAD_GOAL_FIXTURE")
+      ) {
+        const state = (globalThis as any).__paeDelegatedChildGoalV1?.snapshot();
+        const launch = results.find(
+          (r: any) => r.toolName === "subagent" && r.details?.operation === "start",
+        );
+        const last = results.at(-1);
+        const call = (name: string, args: any) => [
+          { type: "toolCall", id: `deploy-reload-${results.length}`, name, arguments: args },
+        ];
+        if (last?.isError)
+          content = [{ type: "text", text: `DEPLOY_RELOAD_ERROR ${JSON.stringify(last)}` }];
+        else if (!launch)
+          content = call("subagent", {
+            task: "DEPLOY_RELOAD_LEAF_FIXTURE",
+            model: "harness-test/mock:off",
+            background: true,
+            acceptance: ["Finish once the deploy fixture releases it"],
+          });
+        else if (last?.toolName === "update_progress" || last?.toolName === "goal_complete")
+          content = state.goal.tasks.some((step: any) => step.status !== "completed")
+            ? call("update_progress", {
+                action: "update",
+                steps: state.goal.tasks.map((step: any) => ({ ...step, status: "completed" })),
+              })
+            : last.toolName === "goal_complete"
+              ? [{ type: "text", text: "DEPLOY_RELOAD_GOAL_DONE" }]
+              : call("goal_complete", {
+                  summary: "The worker finished after a deploy reloaded the coordinator.",
+                });
+        else if (last?.toolName === "subagent" && last.details?.operation === "status")
+          content =
+            last.details.group?.status === "completed"
+              ? call("update_progress", {
+                  action: "update",
+                  steps: state.goal.tasks.map((step: any) => ({ ...step, status: "completed" })),
+                })
+              : [
+                  ...call("goal_wait", { reason: "Wait for the deploy fixture worker" }),
+                  { type: "text", text: "DEPLOY_RELOAD_WAIT" },
+                ];
+        else if (last?.toolName === "goal_wait")
+          content = call("subagent", { operation: "status", job_id: launch.details.job_id });
+        else
+          content = [
+            ...call("goal_wait", { reason: "Wait for the deploy fixture worker" }),
+            { type: "text", text: "DEPLOY_RELOAD_WAIT" },
+          ];
+      }
       if (process.env.PI_DEDICATED_GOAL_CHILD === "1" && source.includes("MANAGED_GOAL_FIXTURE")) {
         const state = (globalThis as any).__paeDelegatedChildGoalV1?.snapshot();
         if (!state?.childGoalId) throw new Error("Managed Goal fixture missing engine binding");
@@ -352,6 +404,17 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
               options?.signal?.addEventListener("abort", abort, { once: true });
               if (options?.signal?.aborted) done();
             });
+          }
+          // The deploy fixture worker stays busy until the test releases it.
+          else if (
+            process.env.PI_DEDICATED_GOAL_CHILD === "0" &&
+            source.includes("DEPLOY_RELOAD_LEAF_FIXTURE") &&
+            !results.length
+          ) {
+            const release = `${process.env.PI_TUI_ROOT_RESULT}.deploy-release`;
+            const deadline = Date.now() + 300_000;
+            while (!existsSync(release) && Date.now() < deadline && !options?.signal?.aborted)
+              await new Promise((resolve) => setTimeout(resolve, 100));
           }
           // Long enough to exercise active reaping against genuine direct turns.
           else if (source.includes("OWNER_LOSS_HEADLESS")) {

@@ -17,6 +17,10 @@ import { resolveAgentProfileLaunch } from "./profiles.ts";
 import parentNotifications from "./notify-proxy.ts";
 import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
 import { MAX_TASK_OUTCOME_ARTIFACTS, MAX_TASK_OUTCOME_SUMMARY_BYTES } from "./outcome.ts";
+import {
+  createReloadableSubagentPermissionAuthority,
+  SUBAGENT_PERMISSION_AUTHORITY_KEY,
+} from "../shared/subagent-permission.ts";
 
 test("RPC reporting proxies advertise model-sized payloads", async () => {
   const tools = new Map<string, any>();
@@ -1328,4 +1332,108 @@ test("only an accepted goal_complete counts as a completion to prove", () => {
     isAcceptedGoalCompletion({ toolName: "goal_wait", details: { accepted: true } }),
     false,
   );
+});
+
+test("a turn that starts while a reload hands over the AgentSH guard waits for it", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-guard-reload-"));
+  const directory = join(root, "workers", "a".repeat(24));
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const store = new TuiWorkerStore(directory);
+  const sessionFile = store.path("session.jsonl");
+  await writeFile(sessionFile, "", { mode: 0o600 });
+  const manifest: TuiWorkerManifest = {
+    protocol: 1,
+    ownerSessionId: "parent",
+    taskId: "task",
+    runtimeId: "runtime",
+    groupId: `subagent-job-${"a".repeat(24)}`,
+    childId: `subagent-child-${"b".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: "c".repeat(32),
+    controlToken: "d".repeat(64),
+    controlSocket: store.path("control.sock"),
+    sessionFile,
+    launchMode: "guard-only",
+    presentation: "background",
+    placement: {
+      socketPath: "/tmp/tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "e".repeat(64),
+    },
+  };
+  store.writeManifest(manifest);
+  const authority = createReloadableSubagentPermissionAuthority();
+  const delegate = async () => ({ approved: true }) as any;
+  const owner = Symbol("old runtime");
+  authority.bind(owner, "child-session", delegate);
+  const previous = {
+    manifest: process.env.PI_TUI_WORKER_MANIFEST,
+    authority: (globalThis as any)[SUBAGENT_PERMISSION_AUTHORITY_KEY],
+  };
+  process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
+  (globalThis as any)[SUBAGENT_PERMISSION_AUTHORITY_KEY] = authority.authority;
+  const handlers = new Map<string, Function>();
+  let stopped = 0;
+  const ctx = {
+    mode: "tui",
+    cwd: root,
+    hasUI: false,
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    abort() {
+      stopped++;
+    },
+    shutdown() {
+      stopped++;
+    },
+    getContextUsage: () => undefined,
+    sessionManager: {
+      getSessionFile: () => sessionFile,
+      getSessionId: () => "child-session",
+      getLeafId: () => null,
+      getSessionName: () => undefined,
+    },
+  };
+  const wake = {
+    messageType: "custom",
+    message: { customType: "harness-state", details: {} },
+    systemPrompt: "base",
+  };
+  try {
+    workerExtension({
+      registerTool() {},
+      on: (name: string, fn: Function) => handlers.set(name, fn),
+    } as any);
+    await handlers.get("session_start")!({}, ctx);
+    assert.equal(await authority.beginReload(owner, "child-session"), true);
+    // The wake starts its turn before the new runtime has taken over the guard.
+    let settled = false;
+    const turn = Promise.resolve(handlers.get("before_agent_start")!(wake, ctx)).finally(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(settled, false);
+    assert.equal(stopped, 0);
+    const reloaded = Symbol("new runtime");
+    authority.bind(reloaded, "child-session", delegate);
+    assert.match((await turn).systemPrompt, /^base/);
+    assert.equal(stopped, 0);
+    assert.equal(store.readState().phase, "running");
+    // A handoff that fails still ends the worker.
+    assert.equal(await authority.beginReload(reloaded, "child-session"), true);
+    authority.fail(new Error("fixture handoff failed"));
+    await handlers.get("before_agent_start")!(wake, ctx);
+    assert.ok(stopped > 0);
+  } finally {
+    await handlers.get("session_shutdown")?.({}, ctx);
+    if (previous.manifest === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
+    else process.env.PI_TUI_WORKER_MANIFEST = previous.manifest;
+    if (previous.authority === undefined)
+      delete (globalThis as any)[SUBAGENT_PERMISSION_AUTHORITY_KEY];
+    else (globalThis as any)[SUBAGENT_PERMISSION_AUTHORITY_KEY] = previous.authority;
+    await rm(root, { recursive: true, force: true });
+  }
 });
