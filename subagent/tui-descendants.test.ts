@@ -23,6 +23,7 @@ import { createDelegatedGoalExecutor } from "./goal-executor.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 import { goalStoreFixture, savedGoalStore } from "../tests/taskwarrior-store-fixture.ts";
 import { openRetainedSession } from "./retained-session.ts";
+import { processIdentity } from "./process-identity.ts";
 
 /** True while some process holds the flock on `path`. */
 function lockHeld(path: string) {
@@ -273,6 +274,79 @@ test("dead-owner sweep reaps finished groups but leaves live work alone", async 
     }
     assert.equal(liveWorkerGroup.children[0].reaped, false);
     assert.equal(f.groups[3].children[0].reaped, false);
+  } finally {
+    await f.close();
+  }
+});
+
+test("one dead-owner pass reaches roots and lost Goal coordinators past 64 groups", async () => {
+  const f = await fixture();
+  try {
+    const manager = f.manager;
+    manager.owner = "current-root";
+    manager.observe = async () => {};
+    manager.tmux.inspect = async (manifest: any) => ({
+      dead: manifest.childId !== f.manifests[3].childId,
+    });
+    const notices: string[] = [];
+    manager.reportTerminalFailure = (message: string) => notices.push(message);
+    // A mismatched start token proves the saved owner is gone, even if its PID was reused.
+    const deadToken = `${process.pid}:0`;
+    for (const [index, group] of f.groups.slice(0, 3).entries()) {
+      group.parentOwnerToken = deadToken;
+      group.children[0].state = index === 0 ? "lost" : "completed";
+      group.children[0].reaped = false;
+      if (index === 0) {
+        group.children[0].spec.assignedGoal = { entryId: "lost-active-goal" };
+        group.children[0].assignedGoalStatus = "active";
+      }
+      atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
+    }
+    const extras = [];
+    for (let i = 1; i <= 72; i++) {
+      const suffix = i.toString(16).padStart(24, "0");
+      const group = {
+        ...f.groups[0],
+        id: `subagent-job-${suffix}`,
+        owner: i === 72 ? "live-root" : "session-0",
+        parentOwnerToken: i === 72 ? await processIdentity(process.pid) : deadToken,
+        children: [
+          {
+            childId: `subagent-child-${suffix}`,
+            taskId: `subagent-task-${suffix}`,
+            attempt: 1,
+            directory: join(f.root, "workers", suffix),
+            spec: { task: "finished before launch", cwd: f.root },
+            state: "completed",
+            reaped: false,
+            started: i === 71, // Missing manifest refuses this one without blocking the pass.
+            operatorCapability: "a".repeat(64),
+            notifiedSequence: 0,
+          },
+        ],
+      };
+      extras.push(group);
+      atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
+    }
+    await manager.reapDeadOwnerGroups("current-root");
+    for (const group of [...extras.slice(0, 70), ...f.groups.slice(0, 3)]) {
+      const saved = readPrivateJson(join(f.root, "groups", `${group.id}.json`)) as any;
+      assert.equal(saved.children[0].reaped, true, group.id);
+    }
+    assert.deepEqual(
+      f.reaped,
+      f.groups
+        .slice(0, 3)
+        .reverse()
+        .map((group) => group.children[0].childId),
+    );
+    for (const group of extras.slice(70)) {
+      const saved = readPrivateJson(join(f.root, "groups", `${group.id}.json`)) as any;
+      assert.equal(saved.children[0].reaped, false);
+    }
+    assert.equal(notices.length, 1);
+    await manager.reapDeadOwnerGroups("current-root");
+    assert.equal(notices.length, 1);
   } finally {
     await f.close();
   }

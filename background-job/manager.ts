@@ -426,7 +426,7 @@ export class BackgroundJobManager {
               sample = {
                 identity: `${observed.pid}:${observed.startToken}`,
                 outputBytes: info.size,
-                outputVersion: `${info.ino}:${info.mtimeMs}`,
+                outputVersion: JSON.stringify([info.ino, info.mtimeMs, cpu?.outputVersion]),
                 cpuUsec: cpu?.cpuUsec,
                 cpuEpoch: cpu?.identity,
                 cpuWaitedTicks: cpu?.waitedTicks,
@@ -444,7 +444,10 @@ export class BackgroundJobManager {
             sample = {
               identity: `${pane.socket}:${pane.paneId}:${root?.startToken}`,
               outputBytes: text.length,
-              outputVersion: createHash("sha256").update(text).digest("hex"),
+              outputVersion: JSON.stringify([
+                createHash("sha256").update(text).digest("hex"),
+                cpu?.outputVersion,
+              ]),
               cpuUsec: cpu?.cpuUsec,
               cpuEpoch: cpu?.identity,
               cpuWaitedTicks: cpu?.waitedTicks,
@@ -466,6 +469,7 @@ export class BackgroundJobManager {
               sample = {
                 identity: `${record.launch.unit}:${record.launch.invocationId}`,
                 outputBytes: position.start + position.size,
+                outputVersion: cpu?.outputVersion,
                 cpuUsec: cpu?.cpuUsec,
                 cpuEpoch: cpu?.identity,
                 cpuWaitedTicks: cpu?.waitedTicks,
