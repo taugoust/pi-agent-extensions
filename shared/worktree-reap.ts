@@ -50,6 +50,8 @@ export type WorktreeReapRequest = {
   };
   /** Apply dirty/merge cleanup policy to this authenticated root without narrowing descendants. */
   mergedRootPolicy?: boolean;
+  /** Automatic cleanup retains unfinished or unsafe trees and continues with independent ones. */
+  automatic?: boolean;
   /** Explicit request to remove a borrowed physical root rather than release its attachment. */
   cleanupBorrowedRoot?: boolean;
   force?: boolean;
@@ -87,6 +89,23 @@ export class WorktreeReapError extends Error {
     this.report = report;
     this.name = "WorktreeReapError";
   }
+}
+/** Worker retirement keeps every checkout that its deletion plan could not remove. */
+export function keptWorktreeReapReport(report: ReapReport): ReapReport {
+  const kept = new Map<string, ReapIdentity & { reason: string }>(
+    (report.retainedWorktrees ?? []).map((row) => [row.path, { ...row }]),
+  );
+  for (const row of report.remainingWorktrees)
+    if (!kept.has(row.path))
+      kept.set(row.path, { ...row, reason: "Cleanup stopped after another worktree was kept" });
+  for (const { requestedRoot: _root, ...row } of report.blocked) kept.set(row.path, row);
+  return {
+    ...report,
+    blocked: [],
+    remaining: [],
+    remainingWorktrees: [],
+    retainedWorktrees: [...kept.values()],
+  };
 }
 type ReapHost = WorktreeReapHost;
 
@@ -330,13 +349,19 @@ export async function reapOwnedWorktrees(
         root,
         rootRecord.ownerSessionId,
       );
-      preflight = await decideMergedWorktreeReap(host, latest!, false, inspection);
+      preflight = await decideMergedWorktreeReap(
+        host,
+        latest!,
+        false,
+        inspection,
+        supplied.automatic === true,
+      );
     });
     rootAbsenceOnly =
       preflight?.decision === "reconcile-root" ||
       preflight?.decision === "retry-branch" ||
       preflight?.decision === "done";
-    if (preflight?.decision === "refuse") {
+    if (preflight?.decision === "refuse" && !supplied.automatic) {
       dispatch({
         type: "blocked",
         record: rootRecord,
@@ -356,8 +381,19 @@ export async function reapOwnedWorktrees(
         const inspection = await inspectRecord(record, root);
         const mergedDecision =
           request.mergedRootPolicy && root
-            ? await decideMergedWorktreeReap(host, latest!, false, inspection)
+            ? await decideMergedWorktreeReap(
+                host,
+                latest!,
+                false,
+                inspection,
+                supplied.automatic === true,
+              )
             : undefined;
+        if (supplied.automatic && !root) {
+          const automatic = await decideMergedWorktreeReap(host, latest!, false, inspection, true);
+          if (automatic.decision === "retain")
+            throw new Error(automatic.reason ?? "Unmerged worktree is kept for follow-up");
+        }
         let machine = initial(latest!, root, {
           ...(rootAbsenceOnly ||
           mergedDecision?.decision === "reconcile-root" ||
@@ -424,7 +460,8 @@ export async function reapOwnedWorktrees(
           }
         }
         const deleteRootBranch =
-          mergedDecision?.decision === "remove" ||
+          (mergedDecision?.decision === "remove" &&
+            mergedDecision.deleteBranchAfterReconcile !== false) ||
           mergedDecision?.decision === "retry-branch" ||
           (mergedDecision?.decision === "reconcile-root" &&
             mergedDecision.deleteBranchAfterReconcile === true);
@@ -440,7 +477,8 @@ export async function reapOwnedWorktrees(
         }
         dispatch({ type: "removed", record });
         if (
-          mergedDecision?.decision === "reconcile-root" &&
+          (mergedDecision?.decision === "reconcile-root" ||
+            mergedDecision?.decision === "remove") &&
           mergedDecision.deleteBranchAfterReconcile === false
         ) {
           mergedPolicy = mergedReapStep(mergedDecision, { type: "retained-reported" });
@@ -475,6 +513,7 @@ export async function reapOwnedWorktrees(
         inspection: inspections.get(record),
       });
       await collectRemaining(selected.slice(index));
+      if (supplied.automatic) continue;
       break;
     }
   }

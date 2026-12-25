@@ -1477,7 +1477,8 @@ test("headless reap RPC budget includes configured verification and job cleanup"
       await manager.sealAndReap(group, child, manifest);
     });
     const expectedBudget = 90_000;
-    assert.deepEqual(delays, [expectedBudget]);
+    // Capability inspection and cleanup use the same configured RPC budget.
+    assert.deepEqual(new Set(delays), new Set([expectedBudget]));
     assert.equal(cleanupFinished, true);
     assert.equal(verificationStarts, manifest.verification.length);
     assert.equal(child.reaped, true);
@@ -1663,7 +1664,7 @@ test(
       assert.equal(sealed, true);
       mergedRootPolicy = options.mergedRootPolicy;
       cleanups++;
-      if (blocked) throw new Error("dirty shared evidence retained");
+      if (blocked) throw new Error("Worker cleanup metadata persistence failed");
     };
     manager.persist = () => {};
     try {
@@ -1684,14 +1685,17 @@ test(
   },
 );
 
-test("headless owned-root reap refuses dirty files and preserves the checkout", async () => {
+test("plain headless reap keeps dirty files and retires the worker", async () => {
   await headlessWorktreeFixture("unmerged", async (fixture) => {
     const changed = join(fixture.checkout, "partial-change.txt");
     await writeFile(changed, "keep this change\n");
-    await assert.rejects(
-      fixture.manager.sealAndReap(fixture.group, fixture.child, fixture.manifest),
-      Error,
+    fixture.manager.manifest = () => fixture.manifest;
+    const result = await fixture.manager.operation(
+      { operation: "reap", job_id: fixture.group.id },
+      identity.ownerSessionId,
     );
+    assert.equal(result.details.worktree_cleanup[0].retainedWorktrees[0].path, fixture.checkout);
+    assert.ok(result.content[0].text.includes("partial-change.txt"));
     assert.equal(await readFile(changed, "utf8"), "keep this change\n");
     assert.equal((await lstat(fixture.checkout)).isDirectory(), true);
     assert.equal(
@@ -1701,7 +1705,7 @@ test("headless owned-root reap refuses dirty files and preserves the checkout", 
       }).trim(),
       fixture.head,
     );
-    assert.equal(fixture.child.reaped, false);
+    assert.equal(fixture.child.reaped, true);
   });
 });
 
@@ -2899,7 +2903,7 @@ test("headless nonwaiting prompt reports acceptance instead of a missing result"
   }
 });
 
-test("concurrent resumes hold the task lock until the admitted resume settles", async () => {
+test("a concurrent resume waits until the admitted resume settles", async () => {
   const root = await mkdtemp(join(tmpdir(), "headless-resume-lock-"));
   const owner = identity.ownerSessionId;
   const manager: any = new HeadlessForegroundManager(
@@ -2947,11 +2951,14 @@ test("concurrent resumes hold the task lock until the admitted resume settles", 
   try {
     const first = request();
     await runtimeEntered;
-    await assert.rejects(request());
+    // The second resume waits its turn instead of being refused.
+    const second = request();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(runtimeCalls, 1, "the second resume must not run next to the first");
     release();
     await assert.rejects(first);
-    await assert.rejects(request());
-    assert.equal(runtimeCalls, 2, "the refused duplicate must not inspect runtime state");
+    await assert.rejects(second);
+    assert.equal(runtimeCalls, 2, "the second resume runs only after the first settled");
   } finally {
     release();
     await manager.shutdown(false);

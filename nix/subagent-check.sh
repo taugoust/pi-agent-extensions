@@ -96,6 +96,7 @@ sources=(
   subagent/result-artifact.ts
   shared/agentsh-mode.ts
   shared/subagent-permission.ts
+  shared/deadline.ts
 )
 for file in "${sources[@]}"; do
   cp "$srcRoot/$file" "$workdir/src/$file"
@@ -326,6 +327,7 @@ runtimeTests=(
   subagent/pi-auto-goal-manager.test.ts
   subagent/pi-auto-goal-clear-manager.test.ts
   shared/tool-result-text.test.ts
+  shared/deadline.test.ts
   subagent/guidance.test.ts
   subagent/guidance-machine.test.ts
   subagent/guidance-handle.test.ts

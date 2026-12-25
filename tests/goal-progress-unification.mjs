@@ -729,8 +729,8 @@ for (const draft of [true, false])
     },
   );
 test(
-  "paused completion fails closed on unfinished tasks, a goal changed since last seen, and " +
-    "automatic origin",
+  "paused completion fails closed on unfinished tasks, a foreign goal ID, and automatic " +
+    "origin",
   async () => {
     const f = fixture(),
       created = f.create({ start: false });
@@ -748,11 +748,6 @@ test(
       await rejectUnchanged({});
     }
     f.update({ steps: [{ ...created.steps[0], status: "completed" }] });
-    f.runtime.modelSeenGoal = {
-      ...f.runtime.modelSeenGoal,
-      revision: f.runtime.activeGoal.revision - 1,
-    };
-    await rejectUnchanged({});
     await rejectUnchanged({ goal_id: "foreign" });
     for (const action of ["status", "update", "pause"]) {
       const beforePrControl = structuredClone(f.runtime.activeGoal);
@@ -908,7 +903,8 @@ test(
   },
 );
 test(
-  "task, scope, lifecycle, activation and policy changes still invalidate control " + "revisions",
+  "task, scope, lifecycle, activation and policy changes advance control revisions, and only " +
+    "a new activation refuses an update",
   () => {
     const f = fixture();
     f.create();
@@ -938,7 +934,9 @@ test(
       change(f.runtime.activeGoal);
       f.runtime.persistGoal(f.runtime.activeGoal);
       assert.equal(f.runtime.activeGoal.revision, revision + 1);
-      assert.throws(() => f.update({ request_id: `stale-${revision}` }));
+      // A newer revision of the same run is not stale. A new activation is another run.
+      if (f.runtime.modelSeenGoal.activationId !== f.runtime.activeGoal.activationId)
+        assert.throws(() => f.update({ request_id: `stale-${revision}` }));
       f.runtime.activeGoal.automaticModelTurns++;
       f.runtime.persistGoal(f.runtime.activeGoal);
       assert.equal(

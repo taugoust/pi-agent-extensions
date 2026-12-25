@@ -140,17 +140,14 @@ function validateRoutingProfile(value: unknown, expectedOwner: string): RoutingP
   return routingProfileValidator(value, expectedOwner);
 }
 
-function sameRoutingProfile(
-  left: RoutingProfile | undefined,
-  right: RoutingProfile | undefined,
-): boolean {
+/** The same owner, provider and account. A new revision of the same route is not a change. */
+function sameRoute(left: RoutingProfile | undefined, right: RoutingProfile | undefined): boolean {
   return (
     !!left &&
     !!right &&
     left.ownerSessionId === right.ownerSessionId &&
     left.providerId === right.providerId &&
-    left.accountId === right.accountId &&
-    left.revision === right.revision
+    left.accountId === right.accountId
   );
 }
 
@@ -164,11 +161,10 @@ async function assertBoundRoutingProfile(
   if (bound.providerId !== providerId)
     throw new Error("Inherited request provider changed after routing. Request blocked.");
   const current = await prepareSessionRoutingRequest(ctx);
-  if (
-    !sameRoutingProfile(bound, current) ||
-    !sameRoutingProfile(bound, getSessionRoutingProfile(ctx))
-  )
-    throw new Error("Inherited account/provider revision changed after routing. Request blocked.");
+  if (!sameRoute(bound, current) || !sameRoute(bound, getSessionRoutingProfile(ctx)))
+    throw new Error(
+      "The inherited account or provider changed after routing. Request blocked. Send it again.",
+    );
 }
 
 function assertBoundRoutingProfileSnapshot(
@@ -181,12 +177,9 @@ function assertBoundRoutingProfileSnapshot(
   if (bound.providerId !== providerId)
     throw new Error("Inherited request provider changed before dispatch. Request blocked.");
   const current = readInheritedSessionRoutingProfile(ctx) ?? getSessionRoutingProfile(ctx);
-  if (
-    !sameRoutingProfile(bound, current) ||
-    !sameRoutingProfile(bound, getSessionRoutingProfile(ctx))
-  )
+  if (!sameRoute(bound, current) || !sameRoute(bound, getSessionRoutingProfile(ctx)))
     throw new Error(
-      "Inherited account/provider revision changed before dispatch. Request blocked.",
+      "The inherited account or provider changed before dispatch. Request blocked. Send it again.",
     );
 }
 
@@ -453,7 +446,17 @@ export default function accountsExtension(
         request.method,
         false,
       )
-        .catch(() => undefined)
+        // The request already returned. A failed sign-in is shown instead of dropped.
+        .catch((error) => {
+          try {
+            owner.context.ui.notify(
+              `Sign-in for "${name}" failed: ${redactTokenText(errorMessage(error))}`,
+              "error",
+            );
+          } catch {
+            /* The UI is gone with its session. */
+          }
+        })
         .finally(() => paseoLoginInFlight.delete(key));
       return { ok: true as const, sessionId: owner.sessionId, accountId: name };
     }

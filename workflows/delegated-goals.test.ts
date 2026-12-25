@@ -1175,7 +1175,7 @@ test(
   },
 );
 
-test("session, stale revision, idempotency, and in-flight serialization guards", async () => {
+test("session, idempotency, and in-flight serialization guards", async () => {
   const f = fixture();
   await f.create("one");
   const entry = f.registry.snapshot().entries[0];
@@ -1193,8 +1193,6 @@ test("session, stale revision, idempotency, and in-flight serialization guards",
   assert.equal(f.launches(), 1);
   await assert.rejects(f.registry.mutate("foreign", request));
   await assert.rejects(f.registry.mutate("parent", { ...request, action: "goals.pause" }));
-  // A content edit from an old revision is still refused. Pause and clear are not (#896).
-  await assert.rejects(f.act(entry, "goals.edit", { objective: "stale" }));
   await assert.rejects(
     f.registry.mutate("parent", {
       action: "goals.create",

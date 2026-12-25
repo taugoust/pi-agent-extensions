@@ -57,9 +57,8 @@ test("every competing identity component rejects claim and rename", () => {
     assert.equal(step(prior, rename({ identity: competitor })).ok, false);
   }
 });
-test("rename rejects missing and stale revision, and empty names reject either operation", () => {
+test("rename rejects a missing record, and empty names reject either operation", () => {
   assert.equal(step(undefined, rename()).ok, false);
-  assert.equal(step(record(), rename({ expectedRevision: 2 })).ok, false);
   assert.equal(step(undefined, claim(identity, "")).ok, false);
   assert.equal(step(record(), rename({ name: "" })).ok, false);
   assert.equal(step(record(), rename({ name: undefined })).ok, false);

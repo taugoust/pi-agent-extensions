@@ -174,6 +174,17 @@ async function fixture() {
   };
 }
 
+function prepareFinishedWorktreeProbe(f: any) {
+  // Known live workers are retained without a probe. Exercise a finished worker's probe.
+  f.groups[2].children[0].state = "completed";
+  f.server.settled({ assistant: { stopReason: "stop", content: "nested child done" } });
+  const unrelated = f.groups[3];
+  unrelated.children[0].activityCwd = f.root;
+  f.stores[3].writeManifest({ ...f.manifests[3], activityCwd: f.root });
+  atomicPrivateJson(join(f.root, "groups", `${unrelated.id}.json`), unrelated);
+  f.manager.groups.set(unrelated.id, unrelated);
+}
+
 function prepareAutoReapTree(f: any) {
   const parent = f.groups[0].children[0];
   const descendants = f.groups.slice(1, 3);
@@ -372,10 +383,14 @@ test("automatic reap also clears undelivered descendants after their owner exits
   }
 });
 
-test("automatic reap keeps an unfinished worker worktree (#656)", async () => {
+test("unfinished worktrees do not exclude automatic worker reap (#656, #932)", async () => {
   const f = await fixture();
   try {
-    const { parent } = prepareAutoReapTree(f);
+    const { parent, descendants } = prepareAutoReapTree(f);
+    for (const group of descendants) {
+      group.children[0].reaped = true;
+      atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
+    }
     f.manager.completionDelivered = () => true;
     f.manager.notify = () => true;
     f.manager.tmux.inspect = async () => ({ dead: true });
@@ -387,8 +402,9 @@ test("automatic reap keeps an unfinished worker worktree (#656)", async () => {
     };
     for (const state of ["checkpointed", "partial", "blocked"]) {
       parent.lastOutcome = { state, next_action: "resume" };
-      assert.equal(f.manager.reapsOnItsOwn("session-0", f.groups[0], parent), false, state);
-      assert.equal(f.manager.reapsAfterExit(f.groups[0], parent), false, state);
+      f.manager.notifyTerminal(f.groups[0], parent);
+      assert.equal(f.manager.reapsOnItsOwn("session-0", f.groups[0], parent), true, state);
+      assert.equal(f.manager.reapsAfterExit(f.groups[0], parent), true, state);
     }
     parent.lastOutcome = { state: "delivered" };
     f.manager.notifyTerminal(f.groups[0], parent);
@@ -1349,6 +1365,7 @@ test(
     process.env.PI_CODING_AGENT_DIR = agentDir;
     const nested = f.groups[2];
     const nestedChild = nested.children[0];
+    prepareFinishedWorktreeProbe(f);
     nestedChild.activityCwd = checkout;
     f.stores[2].writeManifest({ ...f.manifests[2], activityCwd: checkout });
     atomicPrivateJson(join(f.root, "groups", `${nested.id}.json`), nested);
@@ -1405,7 +1422,7 @@ test(
       assert.equal(lockHeld(worktreeLock), false);
       resume.resolve();
       const report = await cleanup;
-      assert.equal(report.activity, true);
+      assert.equal(report.activity, false);
     } finally {
       resume.resolve();
       if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
@@ -1436,6 +1453,7 @@ test(
     const initialHead = git("rev-parse", "HEAD").trim();
     process.env.PI_CODING_AGENT_DIR = agentDir;
     const nested = f.groups[2];
+    prepareFinishedWorktreeProbe(f);
     nested.children[0].activityCwd = checkout;
     f.stores[2].writeManifest({ ...f.manifests[2], activityCwd: checkout });
     atomicPrivateJson(join(f.root, "groups", `${nested.id}.json`), nested);
@@ -1537,7 +1555,7 @@ test(
         f.groups[1].children[0],
         {},
       );
-      assert.equal(authorized.activity, true, "same-flight cleanup may reconcile its removal");
+      assert.equal(authorized.activity, false, "same-flight cleanup may reconcile its removal");
       assert.equal(existsSync(checkout), false);
     } finally {
       resume.resolve();
@@ -1751,6 +1769,7 @@ test("worktree cleanup observes a child without holding its scheduler owner leas
   process.env.PI_CODING_AGENT_DIR = agentDir;
   const nested = f.groups[2];
   const child = nested.children[0];
+  prepareFinishedWorktreeProbe(f);
   child.activityCwd = path;
   const manifest = { ...f.manifests[2], activityCwd: path };
   f.stores[2].writeManifest(manifest);
@@ -1789,7 +1808,7 @@ test("worktree cleanup observes a child without holding its scheduler owner leas
   };
   f.manager.runWorktreeReap = async (request: any) => {
     const active = await request.context.managedWorktreeActivity(path);
-    assert.equal(active, true);
+    assert.equal(active, false);
     return { active };
   };
   try {

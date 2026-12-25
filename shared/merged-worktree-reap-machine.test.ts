@@ -260,6 +260,20 @@ test("clean unmerged worktree is retained and report transition is explicit", ()
   assert.equal(transition(state, { type: "retained-reported" }).decision, "retained-reported");
 });
 
+test("a clean pushed but unmerged worktree is removed and its local branch kept", () => {
+  const state = decide(observed({ baseMerged: false, branchPushed: true }));
+  assert.equal(state.decision, "remove");
+  assert.equal(state.deleteBranchAfterReconcile, false);
+  assert.equal(transition(state, { type: "retained-reported" }).decision, "retained-reported");
+});
+
+test("a switched checkout with unsaved work refuses with its own reason", () => {
+  const reason = "The worktree has branch other checked out, and its commit is not pushed";
+  const state = decide(observed({ identityChanged: true, checkoutUnsaved: reason }));
+  assert.equal(state.decision, "refuse");
+  assert.equal(state.reason, reason);
+});
+
 test("missing authenticated root record refuses cleanup", () => {
   const started = transition(initial(), {
     type: "start",

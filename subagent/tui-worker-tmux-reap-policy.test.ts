@@ -476,6 +476,28 @@ test("#436 dead worker reap removes finished jobs and panes and keeps their outp
   }
 });
 
+test("automatic dead-worker cleanup keeps recorded verification evidence (#932)", async () => {
+  const f = await deadJobFixture(true);
+  f.manifest.verification = [{ command: "must not run again" }];
+  const state = f.store.readState();
+  (state as any).verification = {
+    status: "failed",
+    runs: [{ status: "failed", stdout: "recorded check output" }],
+  };
+  f.store.writeState(state);
+  const evidence = JSON.stringify(f.store.readState().verification);
+  try {
+    await assert.rejects(f.tmux.reap(f.manifest), Error);
+    await f.tmux.reap(f.manifest, undefined, { automatic: true });
+    assert.ok(f.calls.includes("kill-pane"));
+    assert.equal(JSON.stringify(f.store.readState().verification), evidence);
+    assert.equal(f.store.readState().verificationBypasses, undefined);
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
 test("#628 dead-owner reap settles watches without a shutdown hook or daemon record", async () => {
   const f = await deadJobFixture(true);
   try {

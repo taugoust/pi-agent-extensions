@@ -44,7 +44,6 @@ import {
 } from "./native-lifecycle-machine.ts";
 import {
   refusalNotice as nativeReapRefusalNotice,
-  refusalPolicy as nativeReapRefusalPolicy,
   step as nativeReapPolicyStep,
 } from "./native-reap-policy-machine.ts";
 import {
@@ -217,7 +216,7 @@ import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import {
   WorktreeReapError,
   reapOwnedWorktrees,
-  type ReapIdentity,
+  keptWorktreeReapReport,
   type ReapReport,
 } from "../shared/worktree-reap.ts";
 import { worktreeHasActiveUsers } from "../shared/worktree-completion-host.ts";
@@ -283,6 +282,7 @@ import {
 } from "./acceptance.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { TUI_WORKER_CANCEL_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
+import { deadlineSignal, settlesWithin, withDeadline } from "../shared/deadline.ts";
 import {
   subagentTmuxName,
   validateSubagentName,
@@ -344,8 +344,6 @@ const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
 /** Worktree cleanup can be slow, so automatic reaps that do it run in the background (#699). */
 const cleansWorktree = (c: Child) =>
   c.cleanupWorktreeRequested === true || c.spec.cleanupWorktreesOnReap === true;
-/** Resolves after ms without keeping the process alive. */
-const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.());
 /** Wakes the parent once a reap that ran in the background finishes or is refused. */
 export function cleanupReapNotice(
   jobId: string,
@@ -380,54 +378,15 @@ const BOUNDED_REFRESH_MS = 10_000;
 // A worker's status reads the whole job store. 1 s was too short while the worker or the host
 // was busy, so observation kept reporting a live worker as unavailable.
 const OBSERVATION_TIMEOUT_MS = 5_000;
-/** These operations check their own target, so a slow refresh of other workers can't hold them. */
-const BOUNDED_REFRESH_OPS = new Set(["prompt", "status", "output", "list", "tasks", "reap"]);
+/** How long an operation waits for a reap or cancel of the same workers to finish first. */
+const RESUME_JOIN_MS = 60_000;
+/** How long reap and cancel wait for every descendant worker to be observed. */
+const DESCENDANT_OBSERVE_MS = 60_000;
 /** Reads answer from the last known state. They wait this long for a fresh view (#896). */
 const READ_REFRESH_MS = 500;
 const READ_OPS = new Set(["status", "output", "list", "tasks"]);
 const STALE_VIEW_NOTE =
   "\nOther workers' state may be out of date: a subagent operation is still running.";
-/** Settles like work, or rejects with message as soon as signal aborts. The work keeps running. */
-export function untilAborted<T>(
-  work: Promise<T>,
-  signal: AbortSignal | undefined,
-  message: string,
-): Promise<T> {
-  if (!signal) return work;
-  if (signal.aborted) {
-    work.catch(() => {});
-    return Promise.reject(new Error(message));
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      work.catch(() => {});
-      reject(new Error(message));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    work.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
-}
-/** True when work settles within ms. The work keeps running either way. */
-export async function settlesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), ms);
-  });
-  try {
-    return await Promise.race([work.then(() => true), late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 /** Add the stale-view note to a tool response's text. */
 function withStaleNote<
   T extends { content: Array<{ type: string; text?: string }>; details?: unknown },
@@ -446,8 +405,6 @@ function withStaleNote<
   };
 }
 const GOAL_SETTLE_TIMEOUT_MS = 10_000;
-const OBSERVER_LEASE_WAIT_MS = 120_000;
-const OBSERVER_LEASE_RETRY_MS = 50;
 
 export class ResumePromptNotSentError extends Error {
   readonly code = "RESUME_PROMPT_NOT_SENT";
@@ -477,14 +434,6 @@ function sessionNotWrittenYet(
   return missing.code === "ENOENT" && missing.path === path;
 }
 
-function boundedOperationSignal(timeoutMs: number) {
-  const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(new Error("Worker lifecycle request timed out")),
-    timeoutMs,
-  );
-  return { signal: controller.signal, dispose: () => clearTimeout(timer) };
-}
 function timedOutLifecycleRequest(error: unknown, signal: AbortSignal): boolean {
   const code = (error as NodeJS.ErrnoException)?.code;
   return (
@@ -825,20 +774,6 @@ const pathWithin = (root: string, path: string) => {
   const part = relative(root, path);
   return !part || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
 };
-/** A refused cleanup's worktrees, kept rather than removed. Nothing is left blocked. */
-function keptAfterRefusal(report: ReapReport): ReapReport {
-  const kept = new Map<string, ReapIdentity & { reason: string }>();
-  for (const row of report.remainingWorktrees)
-    kept.set(row.path, { ...row, reason: "Kept after worktree cleanup was refused" });
-  for (const { requestedRoot: _root, ...row } of report.blocked) kept.set(row.path, row);
-  return {
-    ...report,
-    blocked: [],
-    remaining: [],
-    remainingWorktrees: [],
-    retainedWorktrees: [...kept.values()],
-  };
-}
 const outcomeState = (child: Child) => (child.lastOutcome as any)?.state;
 /** The error a settled report records, if any. A run that ended in a model error carries the
  * provider's message on its last assistant reply. */
@@ -1014,8 +949,7 @@ function taskChecks(
   });
 }
 
-/** A worker that owns a worktree and reported partial, blocked or checkpointed work expects to be
- * resumed in that worktree. Reaping removes it, so only its owner may reap it (#656). */
+/** An unfinished worker's checkout stays available for its next attempt (#656, #932). */
 function unfinishedWorktree(c: Child): boolean {
   const state = (c.lastOutcome as { state?: string } | undefined)?.state;
   return (
@@ -1032,14 +966,18 @@ export class TuiNativeManager {
     return (this.piAutoBackend ??= new PiAutoGoalBackend(this));
   }
   goalStopTimeoutMs = GOAL_STOP_TIMEOUT_MS;
+  /** How long an operation waits for a reap or cancel of the same workers to finish first. */
+  reapJoinMs = RESUME_JOIN_MS;
   /** How long a new attempt waits for an automatic reap of the attempt it replaces. */
   successorReapWaitMs = OBSERVATION_TIMEOUT_MS;
   private groups = new Map<string, Group>();
   private groupDiskSnapshots = new WeakMap<Group, string>();
-  private cancellingChildren = new Set<string>();
+  private cancellingChildren = new Map<string, Promise<number>>();
   private reapingChildren = new Set<string>();
   /** Settles when the automatic reap reserved in reapingChildren ends. */
   private childReaps = new Map<string, Promise<void>>();
+  /** Group reaps in flight, so a second reap of the group joins the first. */
+  private groupReaps = new Map<string, Promise<void>>();
   private observationEpochs = new Map<string, number>();
   /** Decides which quiet worker notes were turn-end reports. */
   private turnEndNotes = new TurnEndNotes();
@@ -1077,6 +1015,8 @@ export class TuiNativeManager {
   private notify?: (update: QuietUpdate) => boolean;
   private completionDelivered?: (id: string) => boolean;
   private reportTerminalFailure?: (message: string) => void;
+  /** The last background failure reported, so a repeating one is reported once. */
+  private backgroundFailure?: string;
   private foregroundWaits = new Set<string>();
   private generation = 0;
   private ownerLock?: NativeOwnerLock;
@@ -1687,10 +1627,35 @@ export class TuiNativeManager {
     }, 60_000);
     this.groupIndexTimer.unref?.();
   }
-  private serial<T>(run: () => Promise<T>): Promise<T> {
-    const next = this.queue.catch(() => undefined).then(run);
+  /** Runs after the queued operations. With `what`, it gives up with a plain error when it can't
+   * start within BOUNDED_REFRESH_MS, and then never runs. */
+  private serial<T>(run: () => Promise<T>, what?: string): Promise<T> {
+    if (!what) {
+      const next = this.queue.catch(() => undefined).then(run);
+      this.queue = next;
+      return next;
+    }
+    const gate = deadlineSignal(
+      BOUNDED_REFRESH_MS,
+      what,
+      "Other subagent operations hold the queue. Check subagent operation=list and retry.",
+    );
+    let started = false;
+    const next = this.queue
+      .catch(() => undefined)
+      .then(() => {
+        gate.dispose();
+        if (gate.signal.aborted) throw gate.signal.reason;
+        started = true;
+        return run();
+      });
     this.queue = next;
-    return next;
+    return new Promise<T>((resolve, reject) => {
+      gate.signal.addEventListener("abort", () => !started && reject(gate.signal.reason), {
+        once: true,
+      });
+      next.then(resolve, reject);
+    });
   }
   /** Orders launch commits with each other, cleanup reservation and shutdown. */
   private launchSerial<T>(run: () => Promise<T>): Promise<T> {
@@ -1983,21 +1948,37 @@ export class TuiNativeManager {
             this.notifyActivity(g, c, c.pendingActivitySequence!);
         }
     if (this.timer) clearInterval(this.timer);
-    this.timer = setInterval(() => {
-      void this.refresh(owner).catch(() => undefined);
-    }, 1000);
+    this.timer = setInterval(() => this.backgroundRefresh(owner), 1000);
     this.timer.unref?.();
     if (this.retentionTimer) clearInterval(this.retentionTimer);
     const maintenance = () => {
       void this.cleanupExpiredGroups()
-        .catch(() => undefined)
+        .catch((error) => this.reportBackgroundFailure("Cleaning up expired worker groups", error))
         .then(() => this.reapDeadOwnerGroups(owner))
-        .catch(() => undefined);
+        .catch((error) => this.reportBackgroundFailure("Reaping dead owners' workers", error));
     };
     this.retentionTimer = setInterval(maintenance, 6 * 60 * 60 * 1000);
     this.retentionTimer.unref?.();
     maintenance();
-    void this.refresh(owner).catch(() => undefined);
+    this.backgroundRefresh(owner);
+  }
+  /** A refresh nobody waits for. It retries every second, and a new failure is reported once. */
+  private backgroundRefresh(owner: string): void {
+    void this.refresh(owner).then(
+      () => (this.backgroundFailure = undefined),
+      (error) => this.reportBackgroundFailure("Refreshing workers", error),
+    );
+  }
+  private reportBackgroundFailure(what: string, error: unknown): void {
+    const cause = error instanceof Error ? error.message : String(error);
+    const message = `${what} failed and is retried. ${cause}`;
+    if (this.backgroundFailure === message) return;
+    this.backgroundFailure = message;
+    try {
+      this.reportTerminalFailure?.(message.slice(0, 1000));
+    } catch {
+      /* The message stays in backgroundFailure for the next attempt. */
+    }
   }
   private liveOperatorMode(owner: string): boolean {
     const service = (globalThis as any).__PAE_PERMISSION_GATE_OPERATOR_V1__;
@@ -3363,10 +3344,8 @@ export class TuiNativeManager {
       const processGone = await this.ownerProcessGone(session, groups);
       if (processGone === "unknown") continue;
       for (let index = 0; index < groups.length; index++) {
-        if (groups[index].owner !== session) continue;
         const g = groups[index];
-        if (!g || g.owner !== session)
-          throw new Error("Descendant ownership changed during reconciliation");
+        if (g.owner !== session) continue;
         const snapshot = this.groupDiskSnapshots.get(g) ?? JSON.stringify(g);
         for (const c of g.children) await this.observe(g, c, true);
         if (!processGone) continue;
@@ -3381,13 +3360,13 @@ export class TuiNativeManager {
     options: {
       force?: true;
       reason?: string;
+      automatic?: true;
       cleanupWorktree?: boolean;
       allowFinishedWaiters?: true;
       confirmAdoptedCleanup?: (
         records: Array<{ id: string; kind: "pane" | "observed" }>,
       ) => Promise<boolean>;
     } = {},
-    provenDeadGoalAttempt?: boolean,
   ): Promise<void> {
     if (
       !lifecycleDecision({
@@ -3414,20 +3393,11 @@ export class TuiNativeManager {
       cleanupConfigured: c.spec.cleanupWorktreesOnReap === true,
     }).decision;
     const cleanup = worktreePolicy.cleanup;
-    // Legacy descendant-only cleanup may retain refused trees while reaping a dead Goal. Owned
-    // roots always propagate cleanup refusal so dirty work remains actionable.
-    const deadGoalAttempt =
-      cleanup && (provenDeadGoalAttempt ?? (await this.deadGoalAttempt(g, c)));
     const reconcile = () =>
-      this.reconcileWorktrees(
-        g,
-        c,
-        {
-          ...options,
-          ...(worktreePolicy.mergedRootPolicy ? { mergedRootPolicy: true } : {}),
-        },
-        deadGoalAttempt,
-      );
+      this.reconcileWorktrees(g, c, {
+        ...options,
+        ...(worktreePolicy.mergedRootPolicy ? { mergedRootPolicy: true } : {}),
+      });
     if (!c.reaped) {
       const manifest = this.manifest(c);
       if (manifest?.assignedGoal && !c.workerSessionId) {
@@ -3467,17 +3437,13 @@ export class TuiNativeManager {
         if (!unresolvedReapRequest && !(await persistGroup()))
           throw new Error("Reap identity changed before cleanup request persistence");
         const persistReapRequestId = async (requestId: string) => {
-          const current = c.cleanupRequests?.prepare_reap;
-          if (
-            !current ||
-            preservePriorReapRequest ||
-            current.operationKey !== reapOperationKey ||
-            current.logicalRequestId !== logicalReapRequestId ||
-            current.workerEpoch !== manifest.workerEpoch ||
-            current.attempt !== (c.attempt ?? 1)
-          )
-            throw new Error("prepare_reap identity cannot be rebound before dispatch");
-          current.requestId = requestId;
+          // An unresolved request of another kind keeps its ID, so the worker never gets a
+          // second cleanup request for one generation.
+          if (preservePriorReapRequest)
+            throw new Error(
+              "An earlier reap request of this worker is unresolved. Reap it the same way again.",
+            );
+          reapControl.requestId = requestId;
           if (!(await persistGroup()))
             throw new Error("Reap identity changed before canonical ID persistence");
         };
@@ -3595,6 +3561,26 @@ export class TuiNativeManager {
     }
     // Reaping releases the worker lease after guarded root/descendant cleanup or retention.
     if (c.spec.worktree) await releaseWorktree(g.owner, c.taskId, c.childId);
+    if (options.automatic) {
+      const kept = [
+        ...(c.worktreeCleanup?.retainedWorktrees ?? []),
+        ...(c.worktreeCleanup?.retainedParentWorktrees ?? []).map((row) => ({
+          ...row,
+          reason: "The parent still owns this worktree",
+        })),
+      ];
+      if (kept.length) {
+        const message =
+          "Worker reaped. Kept worktrees.\n" +
+          kept.map((row) => `${row.path}. ${row.reason}`).join("\n");
+        try {
+          if (this.notify?.(cleanupReapNotice(g.id, c.childId, message)) !== true)
+            this.reportTerminalFailure?.(message);
+        } catch (error) {
+          this.reportBackgroundFailure("Reporting retained worktrees", error);
+        }
+      }
+    }
   }
   /** One past every attempt of the task that took effect, so a resume never reuses an
    * orphan's number. A no-effect attempt's number is free to reuse. */
@@ -3634,10 +3620,10 @@ export class TuiNativeManager {
     options: {
       force?: true;
       reason?: string;
+      automatic?: true;
       allowFinishedWaiters?: true;
       mergedRootPolicy?: boolean;
     },
-    deadGoalAttempt = false,
   ) {
     const owners = new Set<string>();
     const nested = this.descendantGroups(g.owner, [{ ...g, children: [c] }], owners, true);
@@ -3699,18 +3685,29 @@ export class TuiNativeManager {
       );
     const sameSnapshot = (left: Map<string, string>, right: Map<string, string>) =>
       left.size === right.size && [...left].every(([key, value]) => right.get(key) === value);
+    const initialWorktreeRecords = relevantRecords(await ownedWorktrees());
+    const targetPaths = [...new Set(initialWorktreeRecords.map((record) => record.path))];
+    const nestedIds = new Set([g, ...nested].map((group) => group.id));
+    // Only groups whose workers use one of these worktrees, and this reap's own groups, count.
+    // An unrelated worker updating its record must not block the reap.
     const groupSnapshot = () => {
       this.refreshGroupIndex();
       const snapshot = new Map<string, string>();
       for (const [id, owner] of this.groupIndex) {
         if (!owners.has(owner)) continue;
         const group = this.readGroupFromDisk(id);
-        if (group) snapshot.set(id, JSON.stringify(group));
+        const relevant =
+          group &&
+          (nestedIds.has(id) ||
+            group.children.some((child) => {
+              const cwd = child.activityCwd ?? pendingCheckout(child);
+              return targetPaths.some((path) => pathWithin(path, cwd));
+            }));
+        if (relevant) snapshot.set(id, JSON.stringify(group));
       }
       return snapshot;
     };
     const expectedGroups = groupSnapshot();
-    const initialWorktreeRecords = relevantRecords(await ownedWorktrees());
     const initialInventory = recordSnapshot(initialWorktreeRecords);
     const initialReapPhases = new Map(
       initialWorktreeRecords.map((record) => [
@@ -3727,25 +3724,33 @@ export class TuiNativeManager {
       childId: c.childId,
       attempt: c.attempt,
     };
+    // A worktree whose workers can't be observed is kept. The rest of the reap goes on, and the
+    // reason names the worker that blocked it.
+    const activityErrors = new Map<string, unknown>();
     for (const path of new Set(
       relevantRecords(await ownedWorktrees()).map((record) => record.path),
     )) {
-      headSnapshots.set(path, this.worktreeHead(path));
       const idlePeers = new Set<string>();
-      const activity = await this.worktreeReapActivity(
-        g.owner,
-        path,
-        justReaped,
-        [g, ...nested],
-        idlePeers,
-      );
-      if (idlePeers.size) idlePeerPaths.add(path);
-      activityByPath.set(
-        path,
-        activity ||
-          (await foreground.worktreeReapActivity(g.owner, path, justReaped)) ||
-          (idlePeers.size > 0 && (await worktreeHasActiveUsers(path))),
-      );
+      try {
+        headSnapshots.set(path, this.worktreeHead(path));
+        const activity = await this.worktreeReapActivity(
+          g.owner,
+          path,
+          justReaped,
+          [g, ...nested],
+          idlePeers,
+        );
+        if (idlePeers.size) idlePeerPaths.add(path);
+        activityByPath.set(
+          path,
+          activity ||
+            (await foreground.worktreeReapActivity(g.owner, path, justReaped)) ||
+            (idlePeers.size > 0 && (await worktreeHasActiveUsers(path))),
+        );
+      } catch (error) {
+        activityErrors.set(path, error);
+        activityByPath.set(path, true);
+      }
     }
     if (!sameSnapshot(recordSnapshot(await ownedWorktrees()), initialInventory))
       throw new Error("Worktree ownership changed during activity observation");
@@ -3791,6 +3796,11 @@ export class TuiNativeManager {
           hasPendingMessages: () => false,
           managedWorktreeIdlePeers: async (path) => idlePeerPaths.has(path),
           managedWorktreeActivity: async (path) => {
+            if (options.automatic && unfinishedWorktree(c))
+              throw new Error(
+                `Worktree ${path} is kept for unfinished ${c.lastOutcome?.state} work`,
+              );
+            if (activityErrors.has(path)) throw activityErrors.get(path);
             const currentRecords = relevantRecords(await ownedWorktrees());
             if (!sameSnapshot(recordSnapshot(currentRecords), initialInventory))
               throw new Error("Worktree ownership changed after activity observation");
@@ -3832,25 +3842,14 @@ export class TuiNativeManager {
       } catch {
         /* Retain the original refusal even when evidence storage fails. */
       }
-      const keepRefused =
-        error instanceof WorktreeReapError &&
-        nativeReapRefusalPolicy({
-          type: "reapRefusalPolicy",
-          cleanupEnabled: true,
-          deadGoalAttempt,
-          mergedRootPolicy: options.mergedRootPolicy === true,
-          root: { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
-          blocked: error.report.blocked.map(
-            ({ ownerSessionId, taskId, childId, remainingFiles }) => ({
-              ownerSessionId,
-              taskId,
-              childId,
-              remainingFiles,
-            }),
-          ),
-        }).decision.keepRefused;
-      if (!keepRefused || !(error instanceof WorktreeReapError)) throw error;
-      c.worktreeCleanup = keptAfterRefusal(error.report);
+      if (!(error instanceof WorktreeReapError)) throw error;
+      c.worktreeCleanup = keptWorktreeReapReport(error.report);
+      for (const row of c.worktreeCleanup.retainedWorktrees ?? [])
+        if (activityErrors.has(row.path)) {
+          const cause = activityErrors.get(row.path);
+          const reason = cause instanceof Error ? cause.message : String(cause);
+          if (!row.reason.includes(reason)) row.reason += `. ${reason}`;
+        }
       await this.persistDeadOwnerGroup(g, [g, ...nested]);
       return c.worktreeCleanup;
     } finally {
@@ -3969,21 +3968,6 @@ export class TuiNativeManager {
   private async processGone(c: Child): Promise<boolean> {
     return (await this.processEvidence(c)) === true;
   }
-  /** A coordinator attempt whose process is gone, of a Goal that no longer runs in it. */
-  private async deadGoalAttempt(g: Group, c: Child): Promise<boolean> {
-    if (!c.spec.assignedGoal) return false;
-    const goalLeft = this.goalLeftAttempt(g, c);
-    if (!goalLeft) return false;
-    const process = await this.processEvidence(c);
-    return (
-      lifecycleDecision({
-        type: "deadGoalAttempt",
-        assignedGoal: true,
-        goalLeft,
-        process,
-      }) === true
-    );
-  }
   private async reapStoppedDescendants(
     groups: Group[],
     options: {
@@ -4017,7 +4001,6 @@ export class TuiNativeManager {
         processGone.set(nested.owner, await this.ownerProcessGone(nested.owner, actionGroups));
     if ([...processGone.values()].some((gone) => gone === "unknown")) return false;
     if (options.requireAll && [...processGone.values()].some((gone) => gone !== true)) return false;
-    const deadGoalAttempts = new Map<Child, boolean>();
     for (const nested of actionGroups) {
       if (processGone.get(nested.owner) === "unknown") continue;
       for (const child of nested.children) {
@@ -4029,7 +4012,6 @@ export class TuiNativeManager {
         )
           continue;
         await this.observe(nested, child, true);
-        deadGoalAttempts.set(child, await this.deadGoalAttempt(nested, child));
       }
     }
     const verifiedGone = new Map<string, boolean | "unknown">();
@@ -4127,10 +4109,11 @@ export class TuiNativeManager {
           if (child.report) this.retainedArtifact(child, child.report, "report");
           const childOptions = {
             ...(options.force ? { force: true as const, reason: options.reason } : {}),
+            ...(options.automatic ? { automatic: true as const } : {}),
             ...(options.allowFinishedWaiters ? { allowFinishedWaiters: true as const } : {}),
             ...(options.cleanupWorktreeGroupId === nested.id ? { cleanupWorktree: true } : {}),
           };
-          await this.reapChild(nested, child, childOptions, deadGoalAttempts.get(child));
+          await this.reapChild(nested, child, childOptions);
         }
       }
       return true;
@@ -5161,17 +5144,12 @@ export class TuiNativeManager {
     // hold resume forever, so the wait is bounded.
     const reap = this.childReaps.get(c.childId);
     if (reap) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const settled = await Promise.race([
-        reap.then(() => true),
-        new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(false), this.successorReapWaitMs);
-        }),
-      ]).finally(() => clearTimeout(timer));
-      if (!settled)
-        throw new Error(
-          `Cleanup of worker ${c.childId} is still running. Try the resume again shortly.`,
-        );
+      await withDeadline(reap, this.successorReapWaitMs, {
+        what: `Cleanup of worker ${c.childId}`,
+        action: "It goes on in the background. Try the resume again shortly.",
+        signal,
+        cancelled: "Resume cancelled while the stopped attempt was being reaped. Nothing started.",
+      });
       // A finished reap may evict the group. Its stopped attempt must stay visible.
       if (!this.groups.has(g.id)) this.loadRetainedGroup(g.id);
     }
@@ -5844,6 +5822,13 @@ export class TuiNativeManager {
     c.terminalNotificationRetry = state.retry;
     c.terminalNotificationFailure = state.failure;
   }
+  /** A refresh the caller needs. It fails with a plain error instead of waiting forever. */
+  private boundedRefresh(owner: string, what: string): Promise<void> {
+    return withDeadline(this.refresh(owner), BOUNDED_REFRESH_MS, {
+      what,
+      action: "Another worker operation holds the queue. Check subagent operation=list and retry.",
+    });
+  }
   async refresh(owner: string): Promise<void> {
     // A timer tick (or an impatient caller) joins the in-flight pass instead of
     // appending another full-group scan to the serialized mutation queue.
@@ -6077,14 +6062,15 @@ export class TuiNativeManager {
         }
         for (const c of g.children) this.notifyTerminal(g, c);
         this.save(g);
-        for (const c of g.children)
-          if (!this.autoReapRefused(c) && this.reapsOnItsOwn(owner, g, c))
-            autoReapChildren.push({ group: g, child: c });
         if (
           !g.children.some((c) => this.autoReapRefused(c)) &&
           (await this.goalAttemptReapsOnItsOwn(owner, g))
         )
           autoReap.push(g);
+        else
+          for (const c of g.children)
+            if (!this.autoReapRefused(c) && this.reapsOnItsOwn(owner, g, c))
+              autoReapChildren.push({ group: g, child: c });
       }
       if (
         [...this.groups.values()].some(
@@ -6322,11 +6308,6 @@ export class TuiNativeManager {
           this.reapReserved || this.reapingChildren.has(c.childId) || this.resuming.has(c.taskId),
         childReaped: c.reaped === true,
         status: c.state,
-        goalAssigned: !!c.spec?.assignedGoal,
-        hasVerification: !!c.spec?.verification?.length,
-        cleanupWorktreeRequested: c.cleanupWorktreeRequested === true,
-        cleanupWorktreesOnReap: c.spec?.cleanupWorktreesOnReap === true,
-        unfinishedWorktree: unfinishedWorktree(c),
       }) !== true
     )
       return false;
@@ -6524,7 +6505,7 @@ export class TuiNativeManager {
       )
         return;
       try {
-        await this.reapChild(g, c);
+        await this.reapChild(g, c, { automatic: true });
       } catch (error) {
         this.notifyAutomaticReapRefusal(g, c, error);
       }
@@ -6563,8 +6544,7 @@ export class TuiNativeManager {
       }) === true
     );
   }
-  /** Whether a completion notice may say the worker is reaped on its own. Coordinators,
-   * workers with checks or cleanup, and waiting workers wait for an explicit reap. */
+  /** Finished background workers reap automatically. Waiting workers still own active work. */
   private reapsAfterExit(g: Group, c: Child): boolean {
     if (
       lifecycleDecision({
@@ -6572,11 +6552,6 @@ export class TuiNativeManager {
         background: g.background,
         childReaped: c.reaped === true,
         status: c.state,
-        goalAssigned: !!c.spec?.assignedGoal,
-        hasVerification: !!c.spec?.verification?.length,
-        cleanupWorktreeRequested: c.cleanupWorktreeRequested === true,
-        cleanupWorktreesOnReap: c.spec?.cleanupWorktreesOnReap === true,
-        unfinishedWorktree: unfinishedWorktree(c),
       }) !== true
     )
       return false;
@@ -7251,7 +7226,7 @@ export class TuiNativeManager {
         throw error;
       }
     });
-    void this.refresh(owner).catch(() => undefined);
+    this.backgroundRefresh(owner);
     if (g.background)
       return response(this.text(g), {
         operation: "start",
@@ -7268,7 +7243,9 @@ export class TuiNativeManager {
       if (abort.decision === "abortForeground") {
         applyLifecycleControl(abort, undefined, g);
         this.save(g);
-        void this.serial(() => this.cancelGroup(g)).catch(() => undefined);
+        void this.serial(() => this.cancelGroup(g)).catch((error) =>
+          this.reportBackgroundFailure(`Cancelling foreground worker group ${g.id}`, error),
+        );
       }
     };
     signal?.addEventListener("abort", abortForeground, { once: true });
@@ -7854,7 +7831,7 @@ export class TuiNativeManager {
             ) {
               effectStarted = true;
               await this.exitGoalWorker(owner, previous, assignment.entryId);
-              await this.refresh(owner);
+              await this.boundedRefresh(owner, "Refreshing workers after the Goal worker exited");
             }
             await releaseWorktree(owner, previous.taskId, previous.childId);
             legacySession = m.sessionFile;
@@ -8006,7 +7983,7 @@ export class TuiNativeManager {
     if (typeof responseJobId === "string") jobId = responseJobId;
     try {
       if (!jobId) throw new Error("Managed Goal launch did not return a job identity");
-      await this.refresh(owner);
+      await this.boundedRefresh(owner, "Refreshing workers after the Goal worker launched");
       const { group, child } = allocatedAttempt() ?? {};
       if (
         goalEvidenceDecision({
@@ -8124,7 +8101,6 @@ export class TuiNativeManager {
         reaping: g.reaping,
         isGoal: !!c.spec.assignedGoal,
         goalLeftAttempt: !c.spec.assignedGoal || this.goalLeftAttempt(g, c),
-        hasVerification: !!c.spec.verification?.length,
         needsAttention: !!c.needsAttention || !!c.observationError,
         hasPendingPrompts: !!c.promptsAfterStart?.length,
         cancelled: c.state === "cancelled",
@@ -8142,20 +8118,28 @@ export class TuiNativeManager {
   }
   private cancelGroup(g: Group, onlyChild?: Child): Promise<number> {
     const targets = onlyChild ? [onlyChild] : g.children;
-    if (targets.some((child) => this.reapingChildren.has(child.childId)))
-      return Promise.reject(new Error("Worker cleanup is already in progress"));
-    if (targets.some((child) => this.cancellingChildren.has(child.childId)))
-      return Promise.reject(new Error("Worker cancellation is already in progress"));
-    for (const child of targets) {
+    // An automatic reap stops these workers anyway. Cancel joins it. A cancel during a group reap
+    // still goes ahead, because it interrupts verification the reap may be waiting for.
+    if (targets.some((c) => this.childReaps.has(c.childId)))
+      return this.afterReaps(g, targets, "The cancel", false).then(() => 0);
+    // A second cancel of the same workers joins the one in flight. Cancel is idempotent.
+    const running = targets.map((child) => this.cancellingChildren.get(child.childId));
+    if (running.every((flight) => flight !== undefined && flight === running[0]))
+      return running[0]!;
+    if (running.some((flight) => flight !== undefined))
+      return Promise.all(running.filter(Boolean)).then(() => this.cancelGroup(g, onlyChild));
+    for (const child of targets)
       this.observationEpochs.set(
         child.childId,
         (this.observationEpochs.get(child.childId) ?? 0) + 1,
       );
-      this.cancellingChildren.add(child.childId);
-    }
-    return this.cancelGroupBody(g, onlyChild).finally(() => {
-      for (const child of targets) this.cancellingChildren.delete(child.childId);
+    const flight = this.cancelGroupBody(g, onlyChild).finally(() => {
+      for (const child of targets)
+        if (this.cancellingChildren.get(child.childId) === flight)
+          this.cancellingChildren.delete(child.childId);
     });
+    for (const child of targets) this.cancellingChildren.set(child.childId, flight);
+    return flight;
   }
   private async cancelGroupBody(g: Group, onlyChild?: Child): Promise<number> {
     if (!onlyChild)
@@ -8223,7 +8207,11 @@ export class TuiNativeManager {
         }
         let goal: ChildGoalSnapshot | undefined;
         const ref = this.goalChild(g, c);
-        const bounded = boundedOperationSignal(this.cancelTimeoutMs);
+        const bounded = deadlineSignal(
+          this.cancelTimeoutMs,
+          `The cancel request to worker ${c.childId}`,
+          "The worker is stopped by force instead.",
+        );
         let forceStopRequired = false;
         let cancellationSequence: number | undefined;
         const existingCancel = c.cleanupRequests?.cancel;
@@ -8232,8 +8220,6 @@ export class TuiNativeManager {
           existingCancel?.workerEpoch === m.workerEpoch &&
           existingCancel.attempt === (c.attempt ?? 1) &&
           !existingCancel.settled;
-        if (reuseCancel && existingCancel.operationKey !== cancelOperationKey)
-          throw new Error("Unresolved cancellation identity belongs to another operation");
         const logicalCancelRequestId = reuseCancel
           ? existingCancel!.logicalRequestId
           : `native-cancel:${c.childId}:${m.workerEpoch}:${randomBytes(12).toString("hex")}`;
@@ -8249,25 +8235,14 @@ export class TuiNativeManager {
         cleanupRequests.cancel = cancelControl;
         c.cleanupRequests = cleanupRequests;
         this.save(g);
+        // Cancels of one worker join, so this flow alone owns its cancel record.
         const persistCancelRequestId = (requestId: string) => {
-          if (
-            c.cleanupRequests?.cancel?.operationKey !== cancelOperationKey ||
-            c.cleanupRequests.cancel.logicalRequestId !== logicalCancelRequestId ||
-            c.cleanupRequests.cancel.workerEpoch !== m.workerEpoch ||
-            c.cleanupRequests.cancel.attempt !== (c.attempt ?? 1)
-          )
-            throw new Error("Worker cancellation identity changed before dispatch");
-          c.cleanupRequests.cancel.requestId = requestId;
+          cancelControl.requestId = requestId;
           this.save(g);
         };
         const settleCancelRequest = () => {
-          if (
-            c.cleanupRequests?.cancel?.operationKey === cancelOperationKey &&
-            c.cleanupRequests.cancel.logicalRequestId === logicalCancelRequestId
-          ) {
-            c.cleanupRequests.cancel.settled = true;
-            this.save(g);
-          }
+          cancelControl.settled = true;
+          this.save(g);
         };
         let cancelResponse: Awaited<ReturnType<typeof callTuiWorker>> | undefined;
         try {
@@ -8395,7 +8370,7 @@ export class TuiNativeManager {
       if (manifests.length) await this.tmux.promote(manifests, g.caller);
       g.promotionPending = false;
       this.save(g);
-    });
+    }, "Promoting the worker");
   }
   async promoteForeground(owner: string): Promise<number> {
     const ids = [...this.foregroundWaits].filter((key) => this.groups.get(key)?.owner === owner);
@@ -9177,8 +9152,17 @@ export class TuiNativeManager {
     const groups = new Map(
       [...this.groups.values(), ...extraGroups].map((group) => [group.id, group]),
     );
+    // Only workers that use this worktree count. A worker in another worktree nested inside it
+    // uses that one, and a worker elsewhere is never read or observed.
+    const nested = (await ownedWorktrees())
+      .map((record) => record.path)
+      .filter((path) => path !== targetPath && pathWithin(targetPath, path));
+    const usesTarget = (cwd: string) =>
+      pathWithin(targetPath, cwd) && !nested.some((path) => pathWithin(path, cwd));
     for (const group of groups.values())
       for (const child of group.children) {
+        if (child.activityCwd !== undefined && isAbsolute(child.activityCwd))
+          if (!usesTarget(child.activityCwd)) continue;
         if (
           supervisors.some(
             (self) =>
@@ -9222,11 +9206,19 @@ export class TuiNativeManager {
             `Managed worker launch-time checkout identity changed for ` +
               `${group.owner}/${group.id}/${child.childId}`,
           );
-        // A pending worker hasn't launched, so it has no recorded checkout yet. It only
-        // blocks a reap of the checkout it will launch in.
-        if (!manifest && child.state === "pending") {
-          if (pathWithin(targetPath, pendingCheckout(child)))
-            return { jobId: group.id, childId: child.childId, name: this.canonicalTitle(child) };
+        const inUse = () => {
+          if (idlePeers)
+            throw new Error(
+              `Worktree ${targetPath} is used by ${child.state} worker ` +
+                `${group.owner}/${group.id}/${child.childId}`,
+            );
+          return { jobId: group.id, childId: child.childId, name: this.canonicalTitle(child) };
+        };
+        // A launch already reserves its intended checkout. Do not wait for its endpoint or
+        // initial prompt before keeping that worktree (#867).
+        if (child.state === "pending" || child.state === "launching") {
+          if (usesTarget(child.activityCwd ?? manifest?.activityCwd ?? pendingCheckout(child)))
+            return inUse();
           continue;
         }
         let activityCwd = child.activityCwd ?? manifest?.activityCwd;
@@ -9258,7 +9250,7 @@ export class TuiNativeManager {
         }
         // Attribute by recorded launch identity before touching a possibly
         // removed, unrelated historical checkout.
-        if (!pathWithin(targetPath, activityCwd)) continue;
+        if (!usesTarget(activityCwd)) continue;
         let physicalCwd: { path: string; exists: boolean };
         try {
           physicalCwd = physicalPath(activityCwd);
@@ -9282,6 +9274,7 @@ export class TuiNativeManager {
             `Managed worker physical checkout identity is unavailable for ` +
               `${group.owner}/${group.id}/${child.childId}`,
           );
+        if (active(child)) return inUse();
         await this.observe(group, child, true);
         if (child.observationError)
           throw new Error(
@@ -9297,8 +9290,7 @@ export class TuiNativeManager {
           idlePeers.add(child.childId);
           continue;
         }
-        if (child.reaped !== true || active(child))
-          return { jobId: group.id, childId: child.childId, name: this.canonicalTitle(child) };
+        if (child.reaped !== true || active(child)) return inUse();
       }
     return undefined;
   }
@@ -9363,7 +9355,7 @@ export class TuiNativeManager {
         for (const child of group.children) await this.observe(group, child, true);
         this.save(group);
       }
-    });
+    }, "Reading the subagent inventory");
     const descendants = await this.observeDescendants(owner);
     return {
       groups: [...this.groups.values()]
@@ -9384,7 +9376,43 @@ export class TuiNativeManager {
     if (result.decision !== "forceReapAllowed")
       throw new Error("Force reap requires every target worker to be stopped first");
   }
-  private async reapGroup(
+  /** A second reap of the same group joins the one in flight. */
+  private reapGroup(g: Group, owner: string, descendants: Group[], params: any): Promise<void> {
+    const running = this.groupReaps.get(g.id);
+    if (running) return running;
+    const flight = this.afterReaps(g, g.children, "Starting the reap")
+      .then(() => this.reapGroupOnce(g, owner, descendants, params))
+      .finally(() => {
+        if (this.groupReaps.get(g.id) === flight) this.groupReaps.delete(g.id);
+      });
+    this.groupReaps.set(g.id, flight);
+    return flight;
+  }
+  /** Waits, up to a deadline, for reaps of this group or its workers that are in flight. */
+  private async afterReaps(g: Group, targets: Child[], what: string, group = true) {
+    const flights = [
+      group ? this.groupReaps.get(g.id) : undefined,
+      ...targets.map((target) => this.childReaps.get(target.childId)),
+    ].filter((flight): flight is Promise<void> => flight !== undefined);
+    if (!flights.length) return;
+    await withDeadline(Promise.allSettled(flights), this.reapJoinMs, {
+      what: `${what} behind the reap of ${g.id}`,
+      action: "The reap goes on in the background. Check the group with subagent operation=status.",
+    });
+  }
+  /** Waits, up to a deadline, for cancels of these workers that are in flight. */
+  private async afterCancels(targets: Child[], what: string): Promise<void> {
+    const flights = targets
+      .map((target) => this.cancellingChildren.get(target.childId))
+      .filter((flight): flight is Promise<number> => flight !== undefined);
+    if (!flights.length) return;
+    await withDeadline(Promise.allSettled(flights), this.reapJoinMs, {
+      what: `${what} behind a cancel`,
+      action:
+        "The cancel goes on in the background. Check the worker with subagent operation=status.",
+    });
+  }
+  private async reapGroupOnce(
     g: Group,
     owner: string,
     descendants: Group[],
@@ -9485,7 +9513,7 @@ export class TuiNativeManager {
             c.acceptedDelivery = false;
           }
         this.save(g);
-      });
+      }, "Starting the reap");
       // Do not keep the manager's mutation queue held while the child runs its
       // potentially long verification/cleanup flight. Status and cancellation
       // can proceed; g.reaping prevents prompts, launches and duplicate reap.
@@ -9505,6 +9533,7 @@ export class TuiNativeManager {
         await this.reapChild(g, c, {
           ...(params.force === true ? { force: true, reason: params.reason } : {}),
           ...(params.cleanup_worktree === true ? { cleanupWorktree: true } : {}),
+          ...(params.automaticReap === true ? { automatic: true } : {}),
           ...(params.confirmAdoptedCleanup
             ? { confirmAdoptedCleanup: params.confirmAdoptedCleanup }
             : {}),
@@ -9529,17 +9558,78 @@ export class TuiNativeManager {
           this.save(g);
         });
         if (params.automaticReap !== true) {
-          try {
-            await this.refresh(owner);
-          } catch {
-            /* Preserve the reap failure; status remains fail-closed. */
-          }
+          // Preserve the reap failure. A slow or failed refresh must not hide it.
+          await settlesWithin(this.refresh(owner), BOUNDED_REFRESH_MS).catch(() => undefined);
         }
       }
       throw error;
     }
   }
   async operation(params: any, owner: string, signal?: AbortSignal): Promise<any | undefined> {
+    if (params.operation !== "reap") return this.runOperation(params, owner, signal);
+    // The reply budget includes observation, refresh and queue admission, not only cleanup.
+    // Track preflight too, so shutdown keeps the owner lease until background cleanup settles.
+    const flight = Promise.resolve().then(() => this.runOperation(params, owner, signal));
+    this.lifecycleFlight({ type: "beginReap", flight });
+    const end = () => this.lifecycleFlight({ type: "endReap", flight });
+    void flight.then(end, end);
+    const settled = flight.then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    const group = () =>
+      [...this.groups.values()]
+        .filter((g) => g.owner === owner)
+        .find((g) =>
+          params.job_id
+            ? g.id === params.job_id
+            : g.children.some((c) => c.childId === params.child_id || c.taskId === params.task_id),
+        );
+    const jobId = () => group()?.id ?? params.job_id ?? params.task_id ?? params.child_id;
+    const report = () => {
+      void flight
+        .then(
+          (result) => result?.content?.[0]?.text ?? `Reap finished for ${jobId()}.`,
+          (error) =>
+            `Reap was refused for ${jobId()}. ${error instanceof Error ? error.message : error}`,
+        )
+        .then((message) => {
+          const notice = cleanupReapNotice(jobId(), group()?.children[0]?.childId, message);
+          if (this.notify?.(notice) !== true) this.reportTerminalFailure?.(message);
+        })
+        .catch((error) => this.reportBackgroundFailure("Reporting the reap result", error));
+    };
+    try {
+      const done = await settlesWithin(
+        settled,
+        this.reapWaitMs,
+        signal,
+        "Stopped waiting for the reap. It continues in the background and finishes or " +
+          "refuses on its own",
+      );
+      if (done) {
+        const result = await settled;
+        if ("error" in result) throw result.error;
+        return result.value;
+      }
+    } catch (error) {
+      if (signal?.aborted) report();
+      throw error;
+    }
+    report();
+    const current = group();
+    return response(`Reap is still running for ${jobId()}. A notice follows when it ends.`, {
+      operation: "reap",
+      job_id: jobId(),
+      reap_running: true,
+      ...(current ? { group: this.publicGroup(current) } : {}),
+    });
+  }
+  private async runOperation(
+    params: any,
+    owner: string,
+    signal?: AbortSignal,
+  ): Promise<any | undefined> {
     const op = params.operation;
     if (!op) return;
     if (params.force !== undefined && (op !== "reap" || typeof params.force !== "boolean"))
@@ -9561,19 +9651,6 @@ export class TuiNativeManager {
       throw new Error("cleanup_worktree is a boolean reap-only option");
     if (!this.lifecycleContext())
       throw new Error("Native TUI controller is closing or cleanup reserved");
-    if (op === "reap") {
-      const inventory = new TuiNativeManager(
-        this.root,
-        this.disposition,
-        () => false,
-        this.groupLimit,
-      );
-      if (inventory.inventoryErrors.length)
-        throw new Error(
-          `Subagent inventory is unverifiable: ` +
-            `${inventory.inventoryErrors.slice(0, 16).join(", ")}`,
-        );
-    }
     if (op === "list" || op === "tasks") this.loadRetainedGroups(owner);
     else this.loadRetainedTarget(owner, params);
     this.resolveReapingCompletions(owner);
@@ -9603,10 +9680,7 @@ export class TuiNativeManager {
       // is slow. One slow worker must not hold the whole view (#896).
       const flight = this.observedDescendants(owner);
       if (
-        await settlesWithin(
-          untilAborted(flight, signal, `${op} cancelled. Nothing was changed`),
-          READ_REFRESH_MS,
-        )
+        await settlesWithin(flight, READ_REFRESH_MS, signal, `${op} cancelled. Nothing was changed`)
       )
         descendants = await flight;
       else {
@@ -9614,11 +9688,12 @@ export class TuiNativeManager {
         staleDescendants = true;
       }
     } else if (descendantRead)
-      descendants = await untilAborted(
-        this.observeDescendants(owner),
+      descendants = await withDeadline(this.observeDescendants(owner), DESCENDANT_OBSERVE_MS, {
+        what: "Observing descendant workers",
+        action: "A descendant worker is not answering. Check it with subagent operation=status.",
         signal,
-        `${op} cancelled. Nothing was changed`,
-      );
+        cancelled: `${op} cancelled. Nothing was changed`,
+      });
     if (directTarget) {
       this.loadRetainedTarget(owner, params);
       ownedGroups = [...this.groups.values()].filter((group) => group.owner === owner);
@@ -9642,7 +9717,7 @@ export class TuiNativeManager {
       if (op === "cancel") {
         if (params.task_id !== undefined)
           throw new Error("Descendant cancellation requires an exact child_id");
-        await this.refresh(owner);
+        await this.boundedRefresh(owner, "Refreshing workers before the descendant cancel");
         let target = descendant.children.find(
           (c) => c.childId === params.child_id || c.taskId === params.task_id,
         );
@@ -10007,16 +10082,17 @@ export class TuiNativeManager {
     } else if (op === "cancel" || (op === "reap" && params.force === true)) {
       // User stop and explicit force-reap must not wait behind refresh observation.
       stale = true;
-    } else if (BOUNDED_REFRESH_OPS.has(op)) {
-      // A slow operation in the shared queue (a launch, a cancel) must not hold a prompt for
-      // hours. Go ahead with the last known state instead.
-      // Reads answer at once from the last known state and the refresh goes on in the background.
+    } else {
+      // No operation waits behind other workers' refresh for long (#896). Reads answer at once
+      // from the last known state, the rest after a bounded wait. The refresh goes on.
       const settled = await settlesWithin(
-        untilAborted(this.refresh(owner), signal, `${op} cancelled. Nothing was changed`),
+        this.refresh(owner),
         READ_OPS.has(op) ? READ_REFRESH_MS : BOUNDED_REFRESH_MS,
+        signal,
+        `${op} cancelled. Nothing was changed`,
       );
       stale ||= !settled;
-    } else await this.refresh(owner);
+    }
     if (op === "list" || op === "tasks")
       return withStaleNote(
         response(
@@ -10038,7 +10114,7 @@ export class TuiNativeManager {
     if (op === "wait_any" || op === "wait_all") {
       const waited = await waitForGroupSnapshot(
         async () => {
-          await this.refresh(owner);
+          await settlesWithin(this.refresh(owner), BOUNDED_REFRESH_MS, signal);
           return ownedGroups.map((g) => this.publicGroup(g));
         },
         op,
@@ -10050,29 +10126,31 @@ export class TuiNativeManager {
         { operation: op, ...waited },
       );
     }
+    // Refresh can evict an already reaped target. Reattach its canonical record before retrying
+    // cleanup, so activity inspection and the reap mutate the same group (#699).
+    if (op === "reap" && selected) selected = this.loadRetainedGroup(selected.id) ?? selected;
     const g = selected!;
     const controlTargets =
       !child || ["promote", "reap"].includes(op) || (op === "cancel" && !params.child_id)
         ? g.children
         : [child];
-    if (
-      !lifecycleControlStep(
-        {
-          groupReaping: g.reaping,
-          childReaping: controlTargets.some((target) => this.reapingChildren.has(target.childId)),
-        },
-        { type: "operation", operation: op },
-      ).accepted
-    )
+    // An operation on workers that are being reaped or cancelled waits its turn. A reap joins
+    // the one in flight.
+    if (!["status", "output", "result", "cancel", "reap"].includes(op)) {
+      await this.afterReaps(g, controlTargets, `The ${op}`);
+      await this.afterCancels(controlTargets, `The ${op}`);
+    }
+    const stopped = (targets: Child[]) => targets.find((t) => this.observationSuperseded(g, t));
+    const stoppedTarget =
+      op === "promote"
+        ? stopped(g.children)
+        : child && ["verify", "idle_decision"].includes(op)
+          ? stopped([child])
+          : undefined;
+    if (stoppedTarget)
       throw new Error(
-        op === "reap"
-          ? "Group reap is already in progress"
-          : "Worker control is unavailable while group reap is in progress",
+        `Worker ${stoppedTarget.childId} was cancelled or stopped. Nothing was sent.`,
       );
-    if (op === "promote" && g.children.some((target) => this.observationSuperseded(g, target)))
-      throw new Error("Worker cancellation or stop is already in progress");
-    if (child && ["verify", "idle_decision"].includes(op) && this.observationSuperseded(g, child))
-      throw new Error("Worker cancellation or stop is already in progress");
     if (op === "verify") {
       const targets = child
         ? [child]
@@ -10135,67 +10213,31 @@ export class TuiNativeManager {
     }
     if (op === "recover_initial") {
       const target = child;
-      if (
-        !target ||
-        !g.children.includes(target) ||
-        target.childId !== params.child_id ||
-        (target.attempt ?? 1) !== params.attempt
-      )
-        throw new Error("Initial dispatch recovery target is stale");
+      if (!target) throw new Error("Initial dispatch recovery needs a worker");
       const manifest = this.manifest(target);
-      if (
-        !manifest ||
-        manifest.ownerSessionId !== owner ||
-        manifest.groupId !== g.id ||
-        manifest.childId !== target.childId ||
-        manifest.taskId !== target.taskId ||
-        manifest.attempt !== (target.attempt ?? 1) ||
-        manifest.workerEpoch !== params.worker_epoch
-      )
-        throw new Error("Initial dispatch recovery worker identity is stale");
+      if (!manifest) throw new Error(`Worker ${target.childId} has no manifest to recover from`);
+      // A refresh may record the launch meanwhile. Reconciling from the old record would undo it
+      // and let a second attempt start next to the running worker. A reap or session cleanup
+      // that took its inventory must not see the launch record change under it.
       const oldLaunch = JSON.stringify(target.launch);
       const recheckIdentity = () => {
-        if (!this.lifecycleContext(owner, signal))
-          throw new Error("Initial dispatch recovery authority changed during inspection");
         if (
-          !lifecycleControlStep(
-            { groupReaping: g.reaping, childReaping: this.reapingChildren.has(target.childId) },
-            { type: "operation", operation: op },
-          ).accepted
+          !this.lifecycleContext(owner, signal) ||
+          g.reaping ||
+          target.reaped ||
+          this.reapingChildren.has(target.childId) ||
+          JSON.stringify(target.launch) !== oldLaunch
         )
           throw new Error(
-            "Initial dispatch recovery is unavailable while group reap is in progress",
+            `Worker ${target.childId} is being reaped or its launch was recorded meanwhile. ` +
+              "Inspect it again.",
           );
-        const current = this.byChild(owner, target.childId);
-        const currentManifest = this.manifest(target);
-        if (
-          current?.group !== g ||
-          current?.child !== target ||
-          !g.children.includes(target) ||
-          target.reaped ||
-          (target.attempt ?? 1) !== params.attempt ||
-          !this.isCurrentTaskAttempt(owner, g, target) ||
-          JSON.stringify(target.launch) !== oldLaunch ||
-          !currentManifest ||
-          JSON.stringify(currentManifest) !== JSON.stringify(manifest)
-        )
-          throw new Error("Initial dispatch recovery identity changed during inspection");
       };
       const process = await this.tmux.inspect(manifest);
       recheckIdentity();
       let dispatch: InitialDispatch | "undecided" = "undecided";
       let liveStatus: any;
       if (process.dead) {
-        const diskManifest = new TuiWorkerStore(target.directory).readManifest();
-        if (
-          diskManifest.ownerSessionId !== manifest.ownerSessionId ||
-          diskManifest.groupId !== manifest.groupId ||
-          diskManifest.taskId !== manifest.taskId ||
-          diskManifest.childId !== manifest.childId ||
-          diskManifest.attempt !== manifest.attempt ||
-          diskManifest.workerEpoch !== manifest.workerEpoch
-        )
-          throw new Error("Retained initial dispatch belongs to another worker epoch");
         try {
           dispatch = readInitialDispatch(target.directory, target.childId, manifest.workerEpoch);
         } catch {
@@ -10309,12 +10351,9 @@ export class TuiNativeManager {
         },
       );
     }
-    if (child && ["prompt", "resume"].includes(op) && this.cancellationSuperseded(child))
-      throw new Error("Worker cancellation or stop is already in progress");
     if (op === "amend_acceptance") {
       const target = child;
-      if (!target || target.childId !== params.child_id || (target.attempt ?? 1) !== params.attempt)
-        throw new Error("Acceptance amendment target is stale");
+      if (!target) throw new Error("Acceptance amendment needs a worker");
       if (target.spec.assignedGoal)
         throw new Error("Managed Goal acceptance cannot be amended independently");
       const currentAcceptance = validateAcceptance(target.spec.acceptance);
@@ -10345,16 +10384,7 @@ export class TuiNativeManager {
       )
         throw new Error("Acceptance amendment requires a reason of 1–1000 bytes");
       const m = this.manifest(target);
-      if (
-        !m ||
-        m.ownerSessionId !== owner ||
-        m.groupId !== g.id ||
-        m.childId !== target.childId ||
-        m.taskId !== target.taskId ||
-        m.attempt !== (target.attempt ?? 1) ||
-        m.workerEpoch !== params.worker_epoch
-      )
-        throw new Error("Acceptance amendment worker identity is stale");
+      if (!m) throw new Error(`Worker ${target.childId} has no manifest to amend`);
       const requestId = pending?.requestId ?? `acceptance-amend:${target.childId}:${revision + 1}`;
       const operation = {
         operation: "amend_acceptance" as const,
@@ -10363,26 +10393,19 @@ export class TuiNativeManager {
         criteria,
         reason: params.reason,
       };
+      // A second amendment from the same revision would overwrite this one. A reap or session
+      // cleanup that took its inventory must not see acceptance change under it.
       const currentAmendment = () => {
-        const found = this.byChild(owner, target.childId);
         if (
           !this.lifecycleContext(owner, signal) ||
-          !lifecycleControlStep(
-            {
-              groupReaping: g.reaping === true,
-              childReaping: this.reapingChildren.has(target.childId),
-            },
-            { type: "operation", operation: op },
-          ).accepted ||
+          g.reaping === true ||
           target.reaped === true ||
-          !this.isCurrentTaskAttempt(owner, g, target) ||
-          found?.group !== g ||
-          found?.child !== target ||
-          (target.attempt ?? 1) !== params.attempt ||
-          (target.spec.acceptanceRevision ?? 1) !== revision ||
-          JSON.stringify(this.manifest(target)) !== JSON.stringify(m)
+          this.reapingChildren.has(target.childId) ||
+          (target.spec.acceptanceRevision ?? 1) !== revision
         )
-          throw new Error("Acceptance amendment identity changed during inspection");
+          throw new Error(
+            `Worker ${target.childId} is being reaped or was amended meanwhile. Inspect it again.`,
+          );
       };
       const amendmentAudit = (at: string) => ({
         revision: revision + 1,
@@ -10417,19 +10440,10 @@ export class TuiNativeManager {
       currentAmendment();
       if (process.dead) {
         if (!pending) throw new Error("Acceptance amendment requires the exact live worker");
-        const store = new TuiWorkerStore(target.directory);
-        const retainedManifest = store.readManifest();
-        if (
-          JSON.stringify(retainedManifest) !== JSON.stringify(m) ||
-          retainedManifest.workerEpoch !== pending.workerEpoch ||
-          retainedManifest.childId !== target.childId ||
-          retainedManifest.taskId !== target.taskId ||
-          retainedManifest.attempt !== (target.attempt ?? 1)
-        )
-          throw new Error("Retained acceptance state belongs to another worker identity");
-        const retained = store.readState(false);
-        if (retained.events.some((event) => event.workerEpoch !== m.workerEpoch))
-          throw new Error("Retained acceptance state crosses worker epochs");
+        // Evidence of another worker run could clear the fence of an amendment that was applied.
+        if (m.workerEpoch !== pending.workerEpoch)
+          throw new Error("The retained worker is not the run the pending amendment was sent to");
+        const retained = new TuiWorkerStore(target.directory).readState(false);
         const scope = retained.acceptanceScope;
         if (!scope || !Array.isArray(scope.audit))
           throw new Error(
@@ -10552,26 +10566,13 @@ export class TuiNativeManager {
             ? "Worker acceptance revision could not be confirmed"
             : `Acceptance amendment was not confirmed. ${amended.code}: ${amended.message}`,
         );
-      const current = this.byChild(owner, target.childId);
-      const afterManifest = this.manifest(target);
-      if (
-        current?.group !== g ||
-        current?.child !== target ||
-        (target.attempt ?? 1) !== params.attempt ||
-        (target.spec.acceptanceRevision ?? 1) !== revision ||
-        target.pendingAcceptanceAmendment?.requestId !== requestId ||
-        !afterManifest ||
-        JSON.stringify(afterManifest) !== JSON.stringify(m)
-      )
-        throw new Error("Acceptance amendment identity changed before publication");
+      currentAmendment();
       return publishAmendment(amendmentAudit(new Date().toISOString()));
     }
     if (op === "idle_decision") {
+      // The worker answers only its own pending request ID, so no recheck is needed here.
       const m = this.manifest(child!);
-      if (!m || child!.childId !== params.child_id || m.workerEpoch !== params.worker_epoch)
-        throw new Error("Idle decision target is stale");
-      // The worker itself refuses a stale or unknown request. A separate status probe only
-      // added a short timeout that dropped decisions from busy workers.
+      if (!m) throw new Error(`Worker ${child!.childId} has no manifest`);
       let result;
       try {
         result = await callTuiWorker(
@@ -10594,9 +10595,7 @@ export class TuiNativeManager {
             "Repeat the same idle_decision call, which is safe to retry.",
         );
       }
-      if (this.cancellationSuperseded(child!))
-        throw new Error("Worker cancellation or stop superseded the idle decision");
-      if (!result.ok) throw new Error(`Idle decision rejected: ${result.code}`);
+      if (!result.ok) throw new Error(`Idle decision rejected: ${result.code}: ${result.message}`);
       return response(
         `Resolved idle decision ${params.request_id} for ${child!.childId}: ${params.choice}.`,
         { operation: op, child_id: child!.childId, request_id: params.request_id },
@@ -10828,7 +10827,7 @@ export class TuiNativeManager {
         while (active(c)) {
           if (signal?.aborted) throw new Error("Prompt observation cancelled. Child continues");
           await pause(200);
-          await this.refresh(owner);
+          await settlesWithin(this.refresh(owner), BOUNDED_REFRESH_MS, signal);
         }
       }
       return withStaleNote(
@@ -10884,18 +10883,12 @@ export class TuiNativeManager {
     }
     if (op === "promote") await this.promote(owner, g.id);
     if (op === "reap") {
-      const flight = this.reapGroup(g, owner, descendants, {
+      await this.reapGroup(g, owner, descendants, {
         ...params,
         confirmAdoptedCleanup: this.confirmAdoptedCleanup,
       });
-      this.lifecycleFlight({ type: "beginReap", flight });
-      const ended = flight.finally(() => this.lifecycleFlight({ type: "endReap", flight }));
-      // Escape stops waiting. The reap itself keeps its own safety checks and finishes or
-      // refuses in the background, so nothing is left half done.
-      const finished = ended.then(() => {
-        g.retainedAt = new Date().toISOString();
-        this.save(g);
-      });
+      g.retainedAt = new Date().toISOString();
+      this.save(g);
       const reapResult = () => {
         const cleanup = g.children
           .filter((c) => c.worktreeCleanup)
@@ -10909,8 +10902,8 @@ export class TuiNativeManager {
                 `Original owner remains responsible): ${retained.map((row) => row.path).join(", ")}`
               : "") +
             (kept.length
-              ? `\nKept worktrees whose cleanup was refused. Review them by hand: ` +
-                kept.map((row) => row.path).join(", ")
+              ? "\nKept worktrees and branches.\n" +
+                kept.map((row) => `${row.path}. ${row.reason}`).join("\n")
               : ""),
           {
             operation: op,
@@ -10920,36 +10913,6 @@ export class TuiNativeManager {
           },
         );
       };
-      // Worktree cleanup can take a long time on a large checkout. A reap that is not done
-      // soon keeps running in the background and reports through a notice (#699).
-      const done = await untilAborted(
-        Promise.race([finished.then(() => true), delay(this.reapWaitMs).then(() => false)]),
-        signal,
-        "Stopped waiting for the reap. It continues in the background and finishes or " +
-          "refuses on its own",
-      );
-      if (!done) {
-        void finished
-          .then(
-            () => {
-              const text = reapResult().content[0].text;
-              this.evictRetainedGroups(owner);
-              return text;
-            },
-            (error) =>
-              `Reap was refused for ${g.id}. ${error instanceof Error ? error.message : error}`,
-          )
-          .then((message) =>
-            this.notify?.(cleanupReapNotice(g.id, g.children[0]?.childId, message)),
-          )
-          .catch(() => undefined);
-        return response(`Reap is still running for ${g.id}. A notice follows when it ends.`, {
-          operation: op,
-          job_id: g.id,
-          reap_running: true,
-          group: this.publicGroup(g),
-        });
-      }
       const result = reapResult();
       this.evictRetainedGroups(owner);
       return result;
@@ -10959,7 +10922,7 @@ export class TuiNativeManager {
       while (g.children.some(active) && Date.now() < deadline) {
         if (signal?.aborted) throw new Error("Wait cancelled. Worker continues");
         await pause(100);
-        await this.refresh(owner);
+        await settlesWithin(this.refresh(owner), Math.max(100, deadline - Date.now()), signal);
       }
     }
     if (op === "result") {

@@ -70,12 +70,6 @@ export type Event =
       childReaped: boolean;
       status: Status;
     }
-  | {
-      type: "deadGoalAttempt";
-      assignedGoal: boolean;
-      goalLeft: boolean | "unknown";
-      process: boolean | "unknown";
-    }
   | { type: "descendantsReaped"; groups: boolean[][] | "unknown" }
   | {
       type: "settledReapCandidate";
@@ -84,12 +78,6 @@ export type Event =
       reapReserved: boolean;
       childReaped: boolean;
       status: Status;
-      goalAssigned: boolean;
-      hasVerification: boolean;
-      cleanupWorktreeRequested: boolean;
-      cleanupWorktreesOnReap: boolean;
-      /** Owns a worktree and its last outcome asks for a next action. */
-      unfinishedWorktree: boolean;
     }
   | { type: "settledReapNotificationProof"; notificationCurrent: boolean }
   | { type: "settledReapProcessProof"; exited: boolean; neverLaunched: boolean }
@@ -119,12 +107,6 @@ export type Event =
       background: boolean;
       childReaped: boolean;
       status: Status;
-      goalAssigned: boolean;
-      hasVerification: boolean;
-      cleanupWorktreeRequested: boolean;
-      cleanupWorktreesOnReap: boolean;
-      /** Owns a worktree and its last outcome asks for a next action. */
-      unfinishedWorktree: boolean;
     }
   | {
       type: "prepareReapAdmission";
@@ -271,16 +253,6 @@ export function step(state: State, event: Event): Result {
           !event.childReaped &&
           !["pending", "launching", "running", "waiting"].includes(event.status),
       };
-    case "deadGoalAttempt":
-      return {
-        accepted: true,
-        decision:
-          !event.assignedGoal || event.goalLeft === false || event.process === false
-            ? false
-            : event.goalLeft === "unknown" || event.process === "unknown"
-              ? "unknown"
-              : true,
-      };
     case "descendantsReaped":
       return { accepted: true, decision: descendantsAreReaped(event.groups) };
     case "settledReapCandidate":
@@ -291,12 +263,7 @@ export function step(state: State, event: Event): Result {
           !event.groupReaping &&
           !event.reapReserved &&
           !event.childReaped &&
-          !["pending", "launching", "running", "waiting"].includes(event.status) &&
-          !event.goalAssigned &&
-          !event.hasVerification &&
-          !event.cleanupWorktreeRequested &&
-          !event.cleanupWorktreesOnReap &&
-          !event.unfinishedWorktree,
+          !["pending", "launching", "running", "waiting"].includes(event.status),
       };
     case "settledReapNotificationProof":
       return { accepted: true, decision: event.notificationCurrent };
@@ -340,12 +307,7 @@ export function step(state: State, event: Event): Result {
         decision:
           event.background &&
           !event.childReaped &&
-          !["pending", "launching", "running", "waiting"].includes(event.status) &&
-          !event.goalAssigned &&
-          !event.hasVerification &&
-          !event.cleanupWorktreeRequested &&
-          !event.cleanupWorktreesOnReap &&
-          !event.unfinishedWorktree,
+          !["pending", "launching", "running", "waiting"].includes(event.status),
       };
     case "prepareReapAdmission":
       return {

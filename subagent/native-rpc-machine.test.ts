@@ -102,7 +102,6 @@ test("control admission, pause and clean drain", () => {
   assert.equal(isRpcActive(s), true);
   s = apply(s, { type: "control_request", waitForResponse: false });
   assert.equal(s.controlReservations, 1);
-  assert.equal(step(s, { type: "control_request", waitForResponse: false }).rejection, "busy");
   s = apply(s, { type: "control_request", waitForResponse: true });
   assert.equal(s.controlReservations, 2);
   s = apply(s, { type: "control_channel" });

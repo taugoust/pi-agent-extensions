@@ -79,9 +79,8 @@ export async function serveGoalWorker(options: {
         )
           throw new Error("Stale goal worker identity");
         acceptedRequest = input.request;
-        const result = await options.handle(input.request);
-        if (closed || !options.isCurrent()) throw new Error("Goal worker changed during request");
-        return result;
+        // The request already ran. Reporting a failure now would make the caller run it again.
+        return await options.handle(input.request);
       });
       lane = work.catch(() => {});
       void work.then(

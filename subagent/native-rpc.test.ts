@@ -732,15 +732,12 @@ async function exerciseNonBlockingPrompts() {
     const blocking = session.rpc.control("steer", "explicitly wait for full response");
     // Termination can win before dispatch, during a pending RPC command, or
     // while waiting for the logical run. All must reject, not hang or succeed.
-    const rejected = assert.rejects(blocking, {
-      name: "Error",
-    });
-    await assert.rejects(
-      session.rpc.acceptPrompt("steer", "do not queue behind a full run"),
-      (error: any) => error.code === "busy",
-    );
+    const rejected = assert.rejects(blocking);
+    // A prompt behind a full run waits its turn and fails once the run ends without it.
+    const queued = assert.rejects(session.rpc.acceptPrompt("steer", "queued behind a full run"));
     session.rpc.terminate();
     await rejected;
+    await queued;
   } finally {
     session.rpc.terminate();
     await withTimeout(exited, "non-blocking test child did not exit");

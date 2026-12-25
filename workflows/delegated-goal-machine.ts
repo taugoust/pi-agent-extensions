@@ -555,6 +555,8 @@ export function step(state: State, event: Event): Result {
           };
         return accept();
       }
+      // Only Pi Auto host PR registration is bound to the revision it was checked against. Its
+      // stopped attempt and origins must not change under it (Draft isolation).
       case "revision": {
         const matches =
           event.request.action === "goals.limits"

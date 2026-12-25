@@ -1815,6 +1815,58 @@ test("reap doesn't wait without limit for a stuck refresh of other workers (#662
   }
 });
 
+test("the reap reply deadline includes descendant observation (#867)", async () => {
+  const { root } = fixture();
+  let release!: () => void;
+  try {
+    const record = retainedReport(root, group(root, 1));
+    persist(root, record);
+    const manager = stuckReapManager(root, record);
+    manager.reapWaitMs = 20;
+    manager.refresh = async () => {};
+    manager.observeDescendants = async () => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return [];
+    };
+    let reaped = false;
+    manager.reapGroup = async () => {
+      reaped = true;
+    };
+    let noticed!: () => void;
+    const notice = new Promise<void>((resolve) => (noticed = resolve));
+    manager.notify = () => {
+      noticed();
+      return true;
+    };
+    const started = Date.now();
+    const result = await manager.operation(
+      { operation: "reap", job_id: record.id },
+      record.owner,
+      AbortSignal.timeout(2000),
+    );
+    assert.equal(result.details.reap_running, true);
+    assert.ok(Date.now() - started < 1500);
+    assert.equal(reaped, false);
+    let shutdownFinished = false;
+    const closing = manager.shutdown(false).then(() => {
+      shutdownFinished = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(shutdownFinished, false, "shutdown released a reap still in preflight");
+    release();
+    await notice;
+    await closing;
+    assert.equal(shutdownFinished, true);
+    assert.equal(reaped, true);
+    const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    assert.ok(saved.retainedAt);
+    await manager.shutdown(false);
+  } finally {
+    release?.();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("Escape stops a reap stuck behind refresh and changes nothing (#662)", async () => {
   const { root } = fixture();
   try {

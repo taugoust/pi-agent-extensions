@@ -446,14 +446,14 @@ export function goalStaleReason(
   seen: { id: string; activationId: string; revision: number } | undefined,
 ) {
   if (!goal || !seen) return undefined;
+  // Only a different Goal or run is refused. A newer revision of the same run is the Goal as it
+  // is now, and the call applies to it.
   const reason =
     seen.id !== goal.id
       ? "the goal was replaced"
       : seen.activationId !== (goal.activationId ?? goal.id)
         ? "the goal was resumed or its objective changed"
-        : seen.revision !== (goal.revision ?? 0)
-          ? "the goal changed"
-          : undefined;
+        : undefined;
   if (!reason) return undefined;
   const now = `now: ${goal.status}, objective "${goal.text}", revision ${goal.revision ?? 0}`;
   return `${reason} since you last saw it (${now}). Check it still applies and call again`;

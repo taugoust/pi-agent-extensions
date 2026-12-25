@@ -561,7 +561,7 @@ test("mutation updates use status, stale evidence and child scope", () => {
       text: "objective",
       status: "active",
     },
-    seen: { id: "goal", activationId: "activation", revision: 2 },
+    seen: { id: "goal", activationId: "earlier-activation", revision: 3 },
   });
   assert.equal(stale.accepted, false);
   if (!stale.accepted) {

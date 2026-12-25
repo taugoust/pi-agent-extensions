@@ -208,30 +208,6 @@
     "testFile": "retained-control-scenarios.qnt"
   },
   {
-    "name": "automatic child cleanup blocks its sibling",
-    "file": "retained-control.qnt",
-    "find": ["    (x.reapingChild != child and"],
-    "replace": ["    (x.reapingChild == 0 and"],
-    "test": "automaticReapReservesOnlyItsChildTest",
-    "testFile": "retained-control-scenarios.qnt"
-  },
-  {
-    "name": "automatic child cleanup permits its target controls",
-    "file": "retained-control.qnt",
-    "find": ["    (x.reapingChild != child and"],
-    "replace": ["    (true and"],
-    "test": "automaticReapReservesOnlyItsChildTest",
-    "testFile": "retained-control-scenarios.qnt"
-  },
-  {
-    "name": "group cleanup permits prompts",
-    "file": "retained-control.qnt",
-    "find": ["      (not(x.groupReaping) or operation == \"cancel\"))"],
-    "replace": ["      true)"],
-    "test": "automaticReapReservesOnlyItsChildTest",
-    "testFile": "retained-control-scenarios.qnt"
-  },
-  {
     "name": "waiting self-wakes change the notification key",
     "file": "retained-control.qnt",
     "find": ["      x.summary != x.publishedSummary or"],

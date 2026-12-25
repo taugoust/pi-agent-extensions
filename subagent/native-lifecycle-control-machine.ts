@@ -7,14 +7,11 @@ export type State = {
   childExited?: boolean;
   verifiedProcessStopped?: boolean;
   cancelledRunSequence?: number;
-  groupReaping?: boolean;
-  childReaping?: boolean;
   finishedSince?: { token: string; at: number };
   exitAttempt?: string;
 };
 
 export type Event =
-  | { type: "operation"; operation: string }
   | { type: "exitGrace"; token: string; now: number; graceMs: number }
   | { type: "publishExitAttempt"; token: string }
   | { type: "abortForeground"; background: boolean; closed: boolean }
@@ -78,7 +75,6 @@ export type Event =
       reaping: boolean;
       isGoal: boolean;
       goalLeftAttempt: boolean;
-      hasVerification: boolean;
       needsAttention: boolean;
       hasPendingPrompts: boolean;
       cancelled: boolean;
@@ -98,7 +94,6 @@ export type Event =
     };
 
 export type Decision =
-  | "operationAllowed"
   | "stampExitGrace"
   | "waitExitGrace"
   | "exitGraceElapsed"
@@ -157,7 +152,7 @@ export type Result =
   | { accepted: true; decision: Decision; state: State }
   | {
       accepted: false;
-      reason: "groupReaping" | "childReaping" | "controllerClosed" | "pendingDescendantUnavailable";
+      reason: "controllerClosed" | "pendingDescendantUnavailable";
     };
 
 const accepted = (state: State, decision: Decision, nextState: State = state): Result => ({
@@ -188,12 +183,6 @@ export function step(state: State, event: Event): Result {
     case "foregroundContinuation":
       if (event.closed) return { accepted: false, reason: "controllerClosed" };
       return accepted(state, event.aborted ? "cancelForeground" : "continueForeground");
-    case "operation":
-      if (state.childReaping && !["status", "output", "result"].includes(event.operation))
-        return { accepted: false, reason: "childReaping" };
-      if (state.groupReaping && !["status", "output", "result", "cancel"].includes(event.operation))
-        return { accepted: false, reason: "groupReaping" };
-      return accepted(state, "operationAllowed");
     case "cancelPendingDescendant":
       if (
         !event.exactGroup ||
@@ -343,7 +332,6 @@ export function step(state: State, event: Event): Result {
           !event.exited &&
           !event.reaping &&
           (!event.isGoal || event.goalLeftAttempt) &&
-          !event.hasVerification &&
           !event.needsAttention &&
           !event.hasPendingPrompts &&
           (event.cancelled || event.hasReport) &&

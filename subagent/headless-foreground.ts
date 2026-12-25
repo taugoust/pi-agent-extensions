@@ -35,7 +35,12 @@ import {
 } from "./launch-record.ts";
 import type { SubagentControlMode } from "./control.ts";
 import { stopWorkerLeftovers } from "../shared/worker-leftovers.ts";
-import { reapOwnedWorktrees, type ReapReport } from "../shared/worktree-reap.ts";
+import {
+  reapOwnedWorktrees,
+  WorktreeReapError,
+  keptWorktreeReapReport,
+  type ReapReport,
+} from "../shared/worktree-reap.ts";
 import { guidanceLaunchEnvironment, pendingGuidance } from "./guidance.ts";
 import { nativeResultReport } from "./result-report.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -146,6 +151,9 @@ import {
 } from "./headless-control-machine.ts";
 import { validateSubagentName, canonicalSubagentName } from "./tui-names.ts";
 import type { QuietUpdate } from "../shared/quiet-state.ts";
+import { settlesWithin, waitUntil, withDeadline } from "../shared/deadline.ts";
+/** How long a control waits for a launch, reap or resume of the same worker to finish. */
+const HEADLESS_JOIN_MS = 60_000;
 
 const exec = promisify(execFile);
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -548,6 +556,8 @@ export class HeadlessForegroundManager {
   private ready: () => boolean;
   private groupLimit: number;
   private notify?: (update: QuietUpdate) => boolean;
+  /** The last refresh failure reported, so a repeating one is reported once. */
+  private refreshFailure?: string;
   private routingEnvironment: (model?: string) => Record<string, string>;
   private resolveRoleModel: (model: string | undefined) => string | undefined;
   constructor(
@@ -697,11 +707,28 @@ export class HeadlessForegroundManager {
     this.shutdownPromise = undefined;
     this.closed = false;
     if (this.observerTimer) clearInterval(this.observerTimer);
-    this.observerTimer = setInterval(() => {
-      void this.refresh(owner).catch(() => undefined);
-    }, 1000);
+    this.observerTimer = setInterval(() => this.backgroundRefresh(owner), 1000);
     this.observerTimer.unref?.();
-    void this.refresh(owner).catch(() => undefined);
+    this.backgroundRefresh(owner);
+  }
+  /** A refresh nobody waits for. It retries every second, and a new failure is reported once. */
+  private backgroundRefresh(owner: string): void {
+    void this.refresh(owner).then(
+      () => (this.refreshFailure = undefined),
+      (error) => {
+        const message = `Refreshing foreground workers failed and is retried. ${
+          error instanceof Error ? error.message : error
+        }`.slice(0, 1000);
+        if (this.refreshFailure === message) return;
+        this.refreshFailure = message;
+        this.notify?.({
+          kind: "notification",
+          id: `headless-refresh:${createHash("sha256").update(message).digest("hex").slice(0, 16)}`,
+          message,
+          wake_parent: true,
+        });
+      },
+    );
   }
   private async awaitOwnerShutdown(owner: string, closing: Promise<void>): Promise<void> {
     const handover = admissionStep(initialAdmissionState(), {
@@ -3330,6 +3357,17 @@ export class HeadlessForegroundManager {
       truncated: page.truncated,
     };
   }
+  /** Waits until a foreground worker's initial prompt is confirmed, up to a deadline. */
+  private untilStarted(child: Child): Promise<void> {
+    return waitUntil(
+      () => child.started === true && child.initialPromptDispatching !== true,
+      HEADLESS_JOIN_MS,
+      {
+        what: `Starting foreground worker ${child.childId}`,
+        action: "Its initial prompt is not confirmed. Check it with subagent operation=status.",
+      },
+    );
+  }
   execute(request: ForegroundTaskRequest): Promise<ForegroundTaskResponse> {
     const flight = this.executeImpl(request);
     this.concurrencyTransition({ type: "execution-started", handle: flight });
@@ -3392,11 +3430,8 @@ export class HeadlessForegroundManager {
             "Foreground worker belongs to the previous parent owner. " +
               "Stop/reap it before resuming under this process",
           );
-        if (promptDecision.decision === "worker-starting")
-          throw new Error(
-            "Foreground worker is still starting. " +
-              "User input is not accepted until the initial prompt is confirmed",
-          );
+        // Input waits for the initial prompt to be confirmed instead of failing (#919).
+        if (promptDecision.decision === "worker-starting") await this.untilStarted(child);
         this.bumpGeneration(child);
         const answer = await callTuiWorker(
           manifest,
@@ -3471,10 +3506,10 @@ export class HeadlessForegroundManager {
         });
         if (stopDecision.decision === "stop-not-ready")
           throw new Error("Foreground worker is not ready for Stop yet");
-        if (stopDecision.decision === "stop-dispatching")
-          throw new Error(
-            "Initial prompt dispatch is being confirmed. Retry Stop after launch settles",
-          );
+        if (stopDecision.decision === "stop-dispatching") {
+          await this.untilStarted(child);
+          return this.executeImpl(request);
+        }
         if (stopDecision.decision === "stop-pending") {
           this.bumpGeneration(child);
           reduceHeadlessChild(child, { type: "stop-pending" });
@@ -3640,7 +3675,10 @@ export class HeadlessForegroundManager {
       } catch {
         /* Retain the original refusal even when evidence storage fails. */
       }
-      throw error;
+      if (!(error instanceof WorktreeReapError)) throw error;
+      child.worktreeCleanup = keptWorktreeReapReport(error.report);
+      this.persist(group);
+      return child.worktreeCleanup;
     }
   }
   private async verifyDeadCleanup(
@@ -4551,14 +4589,23 @@ export class HeadlessForegroundManager {
       child = group.children[(params.child ?? 1) - 1];
     }
     if (!group || !child) return undefined;
-    if (this.reapFlights.has(group.id)) {
+    // Controls behind a reap of the same group wait their turn. A second reap joins it.
+    const reap = this.reapFlights.get(group.id);
+    if (reap && !["list", "tasks", "status", "result", "output"].includes(op)) {
+      await withDeadline(
+        reap.catch(() => undefined),
+        HEADLESS_JOIN_MS,
+        {
+          what: `The ${op} behind the reap of ${group.id}`,
+          action: "The reap goes on in the background. A notice follows when it ends.",
+          signal,
+        },
+      );
       if (op === "reap")
         return {
-          content: [{ type: "text", text: `Reap is already running for ${group.id}.` }],
+          content: [{ type: "text", text: `Reap finished for ${group.id}.` }],
           details: { tui_subagent: true, backend: "native", operation: op, job_id: group.id },
         };
-      if (!["list", "tasks", "status", "result", "output"].includes(op))
-        throw new Error(`Reap is running for ${group.id}. Retry after its notice`);
     }
     const capabilityDecision = headlessControlStep(initialHeadlessControl(), {
       type: "operation-capability",
@@ -4750,12 +4797,17 @@ export class HeadlessForegroundManager {
           .filter((child) => child.worktreeCleanup)
           .map((child) => ({ child_id: child.childId, ...child.worktreeCleanup! }));
         const retained = cleanup.flatMap((report) => report.retainedParentWorktrees ?? []);
+        const kept = cleanup.flatMap((report) => report.retainedWorktrees ?? []);
         if (cleanup.length) result.details.worktree_cleanup = cleanup;
         if (retained.length)
           result.content[0].text +=
             `\nRetained parent-owned worktrees ` +
             `(borrower detached. Original owner remains responsible): ` +
             `${retained.map((row) => row.path).join(", ")}`;
+        if (kept.length)
+          result.content[0].text +=
+            "\nKept worktrees and branches.\n" +
+            kept.map((row) => `${row.path}. ${row.reason}`).join("\n");
         return result;
       };
       // Worktree cleanup can take a long time on a large checkout. A reap that is not done
@@ -4763,21 +4815,46 @@ export class HeadlessForegroundManager {
       const flight = runReap();
       this.reapFlights.set(group.id, flight);
       void flight.finally(() => this.reapFlights.delete(group.id)).catch(() => undefined);
-      const done = await Promise.race([
-        flight.then(() => true),
-        new Promise<false>((resolve) => setTimeout(() => resolve(false), this.reapWaitMs).unref()),
-      ]);
-      if (done) return flight;
-      void flight
-        .then(
-          (result) => result.content[0].text,
-          (error) =>
-            `Reap was refused for ${group.id}. ${error instanceof Error ? error.message : error}`,
-        )
-        .then((message) =>
-          this.notify?.(cleanupReapNotice(group.id, group.children[0]?.childId, message)),
-        )
-        .catch(() => undefined);
+      const settled = flight.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      const report = () => {
+        void flight
+          .then(
+            (result) => result.content[0].text,
+            (error) =>
+              `Reap was refused for ${group.id}. ${error instanceof Error ? error.message : error}`,
+          )
+          .then((message) => {
+            if (
+              this.notify?.(cleanupReapNotice(group.id, group.children[0]?.childId, message)) !==
+              true
+            )
+              console.error(message);
+          })
+          .catch((error) =>
+            console.error(`Reporting the foreground reap failed. ${String(error)}`),
+          );
+      };
+      try {
+        if (
+          await settlesWithin(
+            settled,
+            this.reapWaitMs,
+            signal,
+            "Stopped waiting for the reap. It continues in the background",
+          )
+        ) {
+          const result = await settled;
+          if ("error" in result) throw result.error;
+          return result.value;
+        }
+      } catch (error) {
+        if (signal?.aborted) report();
+        throw error;
+      }
+      report();
       return {
         content: [
           {
@@ -4916,11 +4993,7 @@ export class HeadlessForegroundManager {
             "Foreground worker belongs to the previous parent owner. " +
               "Stop/reap it before resuming under this process",
           );
-        if (promptDecision.decision === "worker-starting")
-          throw new Error(
-            "Foreground worker is still starting. " +
-              "Controls are unavailable until initial prompt acceptance",
-          );
+        if (promptDecision.decision === "worker-starting") await this.untilStarted(child);
       }
       const acquireResume = op === "resume";
       if (acquireResume) {
@@ -4947,11 +5020,16 @@ export class HeadlessForegroundManager {
           throw new Error(
             "Another attempt for this task is still active. Duplicate resume refused",
           );
-        const concurrency = this.concurrencyTransition({
-          type: "resume-admit",
-          task: child.taskId,
-        });
-        if (concurrency.rejection) throw new Error("A resume is already in progress for this task");
+        // A second resume of the task waits for the first. It then finds the new attempt.
+        const resumeFree = () =>
+          !this.concurrencyTransition({ type: "resume-admit", task: child!.taskId }).rejection;
+        if (!resumeFree()) {
+          await waitUntil(resumeFree, HEADLESS_JOIN_MS, {
+            what: `The resume of task ${child.taskId} behind another resume`,
+            signal,
+          });
+          return this.operation(params, owner, signal);
+        }
         this.concurrencyTransition({ type: "resume-started", task: child.taskId });
       }
       try {

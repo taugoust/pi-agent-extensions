@@ -257,15 +257,15 @@ test(
       assert.equal(f.manager.reapsOnItsOwn(f.owner, f.group, completed), false);
       // A new attempt waits only a bounded time for the blocked reap, then is refused.
       f.manager.successorReapWaitMs = 50;
+      // Controls on the worker being reaped wait their turn, here only briefly, then fail.
+      f.manager.reapJoinMs = 50;
       await assert.rejects(f.manager.launchSuccessor(f.owner, f.group, completed, undefined, {}));
       assert.equal(f.manager.reapingChildren.has(completed.childId), true);
       const status = await operation("status");
       assert.notEqual(status.details.group.reaping, true);
       assert.equal(sibling.state, "running");
-      for (const control of ["prompt", "resume", "verify", "cancel", "reap"])
+      for (const control of ["prompt", "resume", "verify", "cancel"])
         await assert.rejects(operation(control, completed.childId, { message: "not sent" }));
-      await assert.rejects(operation("reap"));
-      await assert.rejects(operation("reap", sibling.childId));
       await assert.rejects(operation("promote", sibling.childId));
       await assert.rejects(operation("cancel"));
       await assert.rejects(operation("cancel", undefined, { task_id: sibling.taskId }));
@@ -284,7 +284,7 @@ test(
       assert.equal(cancellations, 1);
       assert.equal(sibling.state, "cancelled");
       assert.equal(completed.reaped, false);
-      await assert.rejects(operation("reap"));
+      // A group reap waits for the automatic reap of its worker, here only briefly.
       await assert.rejects(f.manager.reapGroup(f.group, f.owner, [], {}));
       release();
       await autoReap;
@@ -305,13 +305,16 @@ test(
       ]);
       assert.equal((await operation("status")).details.group.reaping, true);
       for (const target of [completed, sibling])
-        for (const control of ["prompt", "resume", "verify", "promote", "reap"])
+        for (const control of ["prompt", "resume", "verify", "promote"])
           await assert.rejects(operation(control, target.childId, { message: "not sent" }));
+      // A second reap of the group joins the one in flight.
+      const joinedReap = operation("reap", sibling.childId);
       // Actual group reap keeps its existing cancellation lane for interrupting verification.
       await operation("cancel", sibling.childId);
       assert.equal(cancellations, 2);
       release();
       await groupReap;
+      await joinedReap;
       assert.equal(sibling.reaped, true);
       assert.notEqual(f.group.reaping, true);
       assert.deepEqual(sent, ["steer the live sibling"]);
@@ -896,15 +899,15 @@ test("hung Goal RPC force-stops, reconciles parent state, then reaps", async () 
       fixture.owner,
     );
     await new Promise((resolve) => setTimeout(resolve, 10));
-    await assert.rejects(
-      fixture.manager.operation(
-        { operation: "cancel", child_id: fixture.child.childId },
-        fixture.owner,
-      ),
+    // A second cancel of the same worker joins the one in flight.
+    const joinedCancel = fixture.manager.operation(
+      { operation: "cancel", child_id: fixture.child.childId },
+      fixture.owner,
     );
     await fixture.manager.refresh(fixture.owner);
     const cancelled = await pendingCancel;
     assert.equal(cancelled.details.child_id, fixture.child.childId);
+    assert.equal((await joinedCancel).details.child_id, fixture.child.childId);
     assert.equal(fixture.group.children[0].state, "cancelled");
     assert.equal(sibling.state, "completed");
     assert.equal(fixture.group.cancelled, false);

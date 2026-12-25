@@ -36,6 +36,7 @@ import { callTuiWorker } from "./tui-worker-client.ts";
 import { ownedWorktrees, worktreeGit } from "../shared/subagent-worktrees.ts";
 import { canonicalSubagentName } from "./tui-names.ts";
 import { observeTerminal } from "./tui-root-observe.ts";
+import { withDeadline } from "../shared/deadline.ts";
 
 /** Explicit real-root integration fixture. Never enabled outside tests. */
 function rootTrace(stage: string, value: Record<string, unknown> = {}) {
@@ -1814,21 +1815,70 @@ export default function rootTest(pi: ExtensionAPI) {
     assert.equal(headlessResume.details.group.children[0].task_id, foregroundId);
     assert.equal(headlessResume.details.group.children[0].attempt, 2);
     await execute(ctx, { operation: "reap", job_id: headlessResume.details.job_id });
+    let successorManifest!: TuiWorkerManifest;
+    let successorReport!: string;
     const concurrentResume = execute(ctx, {
       operation: "resume",
       task_id: foregroundId,
       message: "One successor attempt only.",
+    }).then((result: any) => {
+      successorManifest = discoverTuiWorkers(
+        join(process.env.PI_TUI_WORKER_STATE_ROOT!, "workers"),
+        ctx.sessionManager.getSessionId(),
+      ).find((worker) => worker.childId === result.details.group.children[0].child_id)!;
+      assert.ok(successorManifest);
+      successorReport = new TuiWorkerStore(dirname(successorManifest.sessionFile)).readState()
+        .lastReport!;
+      assert.equal(typeof successorReport, "string");
+      return result;
     });
     await sleep(25);
-    await assert.rejects(
-      execute(ctx, {
-        operation: "resume",
-        task_id: foregroundId,
-        message: "Duplicate successor attempt.",
-      }),
-    );
-    const headlessAttempt3 = await concurrentResume;
+    const queuedResume = execute(ctx, {
+      operation: "resume",
+      task_id: foregroundId,
+      message: "Continue after the first successor finishes.",
+    });
+    const [headlessAttempt3, queuedFollowUp] = await Promise.all([concurrentResume, queuedResume]);
     assert.equal(headlessAttempt3.details.group.children[0].attempt, 3);
+    assert.equal(queuedFollowUp.details.group.children[0].attempt, 3);
+    assert.equal(
+      queuedFollowUp.details.group.children[0].child_id,
+      headlessAttempt3.details.group.children[0].child_id,
+    );
+    await withDeadline(
+      async (signal) => {
+        while (!signal.aborted) {
+          const status = await callTuiWorker(
+            successorManifest,
+            { operation: "status" },
+            { signal },
+          );
+          const snapshot = status.data as any;
+          if (
+            status.ok &&
+            !snapshot.active &&
+            typeof snapshot.lastReport === "string" &&
+            snapshot.lastReport !== successorReport
+          ) {
+            const page = await service.execute({
+              sessionId: service.sessionId,
+              epoch: service.epoch,
+              operation: "list",
+            });
+            if (
+              page.tasks?.some(
+                (task: any) =>
+                  task.childId === successorManifest.childId && task.status === "completed",
+              )
+            )
+              return;
+          }
+          await sleep(100);
+        }
+      },
+      60_000,
+      { what: "The queued headless follow-up" },
+    );
     await execute(ctx, { operation: "reap", job_id: headlessAttempt3.details.job_id });
     process.env.PI_TUI_TEST_HEADLESS_START_DELAY_MS = "2000";
     const startupStop = tool.execute(

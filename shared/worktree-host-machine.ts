@@ -83,6 +83,8 @@ export type Event =
         | "branchOid"
         | "branchIdentity"
         | "branchFsType"
+        | "branchPushed"
+        | "checkoutUnsaved"
       >;
     }
   | { type: "permission"; outcome: { ok: true } | { ok: false; error: unknown } }
@@ -103,6 +105,8 @@ export type Result =
       cursor?: string;
       flag?: boolean;
       registered?: boolean;
+      /** The worktree is in place but has another branch, or a detached HEAD, checked out. */
+      switched?: boolean;
       repository?: string;
       remaining?: string[];
       effect?: "skip" | "recurse" | "retain";
@@ -182,14 +186,14 @@ export function step(state: State, event: Event): Result {
     case "trees": {
       const { record: r, trees, exists } = event;
       const own = trees.find((t) => t.path === r.path);
+      // Checking out another branch doesn't change which worktree this is. Its work is judged
+      // by what is checked out, like any other dirty or unmerged work.
       return accept({
         registered: !!own,
+        switched: exists && !!own && own.branch !== r.branch,
         flag:
           (exists
-            ? !own ||
-              own.branch !== r.branch ||
-              own.lockedReason !== undefined ||
-              own.prunableReason !== undefined
+            ? !own || own.lockedReason !== undefined || own.prunableReason !== undefined
             : !!own) ||
           trees.some((t) => t.path !== r.path && (t.branch === r.branch || t.overlaps)),
       });

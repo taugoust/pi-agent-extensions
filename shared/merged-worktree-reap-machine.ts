@@ -78,6 +78,10 @@ export type Event =
         released: boolean;
       }[];
       identityChanged: boolean;
+      /** Why a worktree that switched branches can't go. Its commit isn't merged or pushed. */
+      checkoutUnsaved?: string;
+      /** The recorded branch tip is in a remote-tracking branch. */
+      branchPushed?: boolean;
       dirty: boolean;
       dirtyPaths?: string[];
       worktreeExists: boolean;
@@ -95,6 +99,7 @@ export type Event =
       active: boolean;
       activityUnavailable?: string;
       identityChanged: boolean;
+      checkoutUnsaved?: string;
       worktreeExists: boolean;
       worktreeRegistered?: boolean;
       branchOid?: string;
@@ -156,7 +161,10 @@ export function step(state: State, event: Event): Result {
   if (event.type === "retained-reported") {
     if (
       state.decision !== "retain" &&
-      !(state.decision === "reconcile-root" && state.deleteBranchAfterReconcile === false)
+      !(
+        (state.decision === "reconcile-root" || state.decision === "remove") &&
+        state.deleteBranchAfterReconcile === false
+      )
     )
       return { ok: false, error: "Unexpected retained worktree report" };
     return { ok: true, state: { ...state, decision: "retained-reported" } };
@@ -186,7 +194,7 @@ export function step(state: State, event: Event): Result {
         : event.active
           ? "An agent, process, or user is still using the worktree"
           : event.identityChanged
-            ? "Worktree identity changed"
+            ? (event.checkoutUnsaved ?? "Worktree identity changed")
             : event.worktreeExists
               ? "Worktree still exists after cleanup"
               : event.worktreeRegistered !== false
@@ -239,7 +247,10 @@ export function step(state: State, event: Event): Result {
       state: { decision: "refuse", reason: "Worktree is shared with another worker" },
     };
   if (event.identityChanged)
-    return { ok: true, state: { decision: "refuse", reason: "Worktree identity changed" } };
+    return {
+      ok: true,
+      state: { decision: "refuse", reason: event.checkoutUnsaved ?? "Worktree identity changed" },
+    };
   if (event.dirty)
     return {
       ok: true,
@@ -308,9 +319,21 @@ export function step(state: State, event: Event): Result {
   if (
     !isMerged(event.subject, event.recordedPr, event.branchOid, event.prAncestry, event.baseMerged)
   )
-    return {
-      ok: true,
-      state: { decision: "retain", reason: "Branch contains commits not in the base branch" },
-    };
+    return event.branchPushed
+      ? {
+          ok: true,
+          state: {
+            decision: "remove",
+            deleteBranchAfterReconcile: false,
+            reason: "Keeping the local branch because it is not merged. Its commits are pushed",
+          },
+        }
+      : {
+          ok: true,
+          state: {
+            decision: "retain",
+            reason: "Branch has commits that are neither merged nor pushed",
+          },
+        };
   return { ok: true, state: { decision: "remove" } };
 }

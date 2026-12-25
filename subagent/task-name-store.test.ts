@@ -43,7 +43,6 @@ test(
         2,
         "echo is a no-op",
       );
-      await assert.rejects(first.rename("Lost Rename", 1, "pi"));
       const nextIdentity = {
         ...identity,
         groupId: "group-two",

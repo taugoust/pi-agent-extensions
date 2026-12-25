@@ -70,6 +70,19 @@ test("unmerged clean branch is retained", async () => {
   assert.equal(result.decision, "retain");
 });
 
+test("automatic cleanup keeps a pushed but unmerged worktree (#932)", async () => {
+  const h = host({ branchPushed: true }, false);
+  assert.equal((await decideMergedWorktreeReap(h, record)).decision, "remove");
+  assert.equal(
+    (await decideMergedWorktreeReap(h, record, false, undefined, true)).decision,
+    "retain",
+  );
+  assert.equal(
+    (await decideMergedWorktreeReap(host(), record, false, undefined, true)).decision,
+    "remove",
+  );
+});
+
 test("exact recorded PR task and branch head ancestry authorizes cleanup", async () => {
   const completed = {
     ...record,

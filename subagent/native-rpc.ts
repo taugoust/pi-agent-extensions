@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { withDeadline } from "../shared/deadline.js";
 import {
   SubagentControlError,
   type NativeSubagentControlHandle,
@@ -27,6 +28,8 @@ import {
 } from "./native-rpc-machine.js";
 
 const MAX_RPC_FRAME_BYTES = 32 * 1024 * 1024;
+/** How long a prompt that does not wait for a response waits behind another control request. */
+const PROMPT_QUEUE_MS = 30_000;
 const RPC_COMMAND_TIMEOUT_MS = 30_000;
 const RPC_SHUTDOWN_TIMEOUT_MS = 5_000;
 const MAX_NATIVE_SUBAGENT_CONTROL_MS = 24 * 60 * 60 * 1000;
@@ -769,15 +772,6 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
       );
     }
 
-    if (admission.rejection === "busy") {
-      throw new SubagentControlError(
-        "busy",
-        "Another child control request is in progress. This prompt was not sent. Continue " +
-          "supervising rather than waiting on that request.",
-        "native",
-      );
-    }
-
     // Events have no originating prompt ID. Reserve the channel immediately,
     // then execute every accepted parent prompt in one deterministic sequence.
     this.machine = admission.state;
@@ -796,7 +790,13 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
       // reservation. Once the first RPC frame is dispatched, however, the
       // session keeps owning the reservation until that logical command reaches
       // a terminal boundary (or the transport fails closed).
-      await raceSignal(preceding, signal);
+      // A prompt that doesn't wait for a response waits its turn only briefly.
+      if (waitForResponse) await raceSignal(preceding, signal);
+      else
+        await withDeadline(raceSignal(preceding, signal), PROMPT_QUEUE_MS, {
+          what: "A prompt behind another control request of this worker",
+          action: "That request is still running. This prompt was not sent.",
+        });
       this.requireOpenControlChannel();
       await this.waitForInitialRun(signal);
       if (signal?.aborted) throw abortError(signal);

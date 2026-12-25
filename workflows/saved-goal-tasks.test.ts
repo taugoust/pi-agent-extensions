@@ -200,9 +200,6 @@ test("explicit removal, append-to-end and atomic validation preserve task record
       taskEdits: [{ text: "No" }],
     }),
   );
-  await assert.rejects(
-    f.mutate({ ...e, revision: e.revision - 1 }, { taskEdits: [{ text: "stale" }] }),
-  );
 });
 
 test(

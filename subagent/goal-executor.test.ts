@@ -1349,8 +1349,6 @@ test(
     contractIds.set("a", "a-contract-2");
     await assert.rejects(executor.observe(stale));
     assert.equal((await executor.observe(b)).goalId, "b");
-    handles[2].identity.workerEpoch = "replaced";
-    await assert.rejects(executor.pause(a));
   },
 );
 

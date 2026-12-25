@@ -50,7 +50,10 @@ export function blockerReason(state: CompletionInspection, root = false): string
   if (state.active) return "An active agent, process, or user is still using the worktree";
   if (!root && !state.released) return "Worktree lifecycle is not released";
   if (state.identityChanged)
-    return "Worktree path, physical identity, repository, or branch identity changed";
+    return (
+      state.checkoutUnsaved ??
+      "Worktree path, physical identity, repository, or branch identity changed"
+    );
   if (state.remainingFiles)
     return (
       "Worktree contains remaining files or protected repository state" +

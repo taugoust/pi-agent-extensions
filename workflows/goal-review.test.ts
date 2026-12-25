@@ -164,8 +164,8 @@ test(
 );
 
 test(
-  "review registry registration is revision-bound, idempotent, bounded, and never changes " +
-    "terminal outcome",
+  "review registry registration is idempotent, bounded, applies to the current revision, and " +
+    "never changes terminal outcome",
   async () => {
     const root = await mkdtemp(join(tmpdir(), "goal-review-registry-"));
     try {
@@ -206,7 +206,6 @@ test(
       assert.deepEqual(await registry.mutate("owner", request), registered);
       assert.equal(reads, 1);
       await assert.rejects(registry.mutate("foreign", { ...request, requestId: "other" }));
-      await assert.rejects(registry.mutate("owner", { ...request, requestId: "stale" }));
       await assert.rejects(
         registry.mutate("owner", {
           ...request,

@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { processIsAlive } from "./process-identity.ts";
+import { DeadlineError, withDeadline } from "../shared/deadline.ts";
 import {
   TUI_WORKER_MAX_FRAME_BYTES,
   parseTuiWorkerRequest,
@@ -119,7 +120,7 @@ async function callTuiWorkerUnserialized(
         manifest.controlSocket,
         workerRequest(manifest, { operation: "capabilities" }),
         manifest.workerEpoch,
-        { ...options, timeoutMs: Math.min(options.timeoutMs ?? 10_000, 1000) },
+        options,
       );
       if (!capabilities.ok) {
         if (capabilities.code === "unauthorized") return { ...capabilities, requestId };
@@ -143,7 +144,7 @@ async function callTuiWorkerUnserialized(
         manifest.controlSocket,
         workerRequest(manifest, { operation: "capabilities" }),
         manifest.workerEpoch,
-        { ...options, timeoutMs: Math.min(options.timeoutMs ?? 10_000, 1000) },
+        options,
       );
       if (!capabilities.ok && capabilities.code === "unauthorized")
         return { ...capabilities, requestId };
@@ -368,54 +369,21 @@ export async function exchangeTuiWorker(
   const frame = `${JSON.stringify(request)}\n`;
   if (Buffer.byteLength(frame) > TUI_WORKER_MAX_FRAME_BYTES)
     throw new Error("Worker request is oversized");
-  return await new Promise((resolve, reject) => {
+  let acknowledged = false;
+  let finish!: (error?: Error, value?: TuiWorkerResponse) => void;
+  const response = new Promise<TuiWorkerResponse>((resolve, reject) => {
     const socket = net.createConnection(socketPath);
     let settled = false,
-      acknowledged = false,
       buffer = Buffer.alloc(0);
-    const finish = (error?: Error, value?: TuiWorkerResponse) => {
+    finish = (error?: Error, value?: TuiWorkerResponse) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
       options.signal?.removeEventListener("abort", abort);
       socket.destroy();
       if (error) reject(error);
       else resolve(value!);
     };
     const abort = () => finish(new Error("Worker observation cancelled. Execution is unchanged"));
-    const readProgress = () => {
-      try {
-        return options.readProgress?.();
-      } catch {
-        return undefined;
-      }
-    };
-    let progress = readProgress();
-    // Unrelated worker activity cannot hold one uncertain request forever.
-    const deadline = Date.now() + timeoutMs * 6;
-    let timer = setTimeout(onTimeout, timeoutMs);
-    function onTimeout() {
-      const next = readProgress();
-      // A progressing worker may still be persisting or dispatching the one
-      // request. Extend observation only. Never resend an uncertain mutation.
-      if (
-        progress !== undefined &&
-        next !== undefined &&
-        next > progress &&
-        Date.now() < deadline
-      ) {
-        progress = next;
-        timer = setTimeout(onTimeout, Math.min(timeoutMs, deadline - Date.now()));
-        return;
-      }
-      finish(
-        new Error(
-          acknowledged
-            ? "Worker request was accepted and is still running. No result arrived before timeout."
-            : "Worker request was not delivered. No receipt arrived before the timeout.",
-        ),
-      );
-    }
     options.signal?.addEventListener("abort", abort, { once: true });
     socket.on("error", (cause) => {
       const error = new Error(
@@ -479,6 +447,42 @@ export async function exchangeTuiWorker(
       }
     });
   });
+  const readProgress = () => {
+    try {
+      return options.readProgress?.();
+    } catch {
+      return undefined;
+    }
+  };
+  let progress = readProgress();
+  // Progress can extend observation of the same request, never replay it or wait forever.
+  const deadline = Date.now() + timeoutMs * 6;
+  for (;;) {
+    try {
+      return await withDeadline(response, Math.min(timeoutMs, Math.max(1, deadline - Date.now())), {
+        what: "The worker response",
+      });
+    } catch (error) {
+      if (!(error instanceof DeadlineError)) throw error;
+      const next = readProgress();
+      if (
+        progress !== undefined &&
+        next !== undefined &&
+        next > progress &&
+        Date.now() < deadline
+      ) {
+        progress = next;
+        continue;
+      }
+      const timeout = new Error(
+        acknowledged
+          ? "Worker request was accepted and is still running. No result arrived before timeout."
+          : "Worker request was not delivered. No receipt arrived before the timeout.",
+      );
+      finish(timeout);
+      throw timeout;
+    }
+  }
 }
 
 /** Trusted operator caller only. Capability must never flow into model tools. */

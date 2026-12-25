@@ -85,7 +85,6 @@ export function step(s: RpcState, e: RpcEvent): RpcTransition {
   switch (e.type) {
     case "control_request":
       if (!isRpcActive(s)) return reject("inactive");
-      if (!e.waitForResponse && s.controlReservations > 0) return reject("busy");
       patch = { controlReservations: s.controlReservations + 1 };
       break;
     case "control_channel":
