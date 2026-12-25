@@ -214,7 +214,10 @@ test(
         autoReap.then(() => assert.fail("Cleanup did not block")),
       ]);
       assert.equal(f.manager.reapsOnItsOwn(f.owner, f.group, completed), false);
+      // A new attempt waits only a bounded time for the blocked reap, then is refused.
+      f.manager.successorReapWaitMs = 50;
       await assert.rejects(f.manager.launchSuccessor(f.owner, f.group, completed, undefined, {}));
+      assert.equal(f.manager.reapingChildren.has(completed.childId), true);
       const status = await operation("status");
       assert.notEqual(status.details.group.reaping, true);
       assert.equal(sibling.state, "running");

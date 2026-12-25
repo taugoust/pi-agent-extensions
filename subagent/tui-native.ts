@@ -1030,6 +1030,8 @@ export class TuiNativeManager {
     return (this.piAutoBackend ??= new PiAutoGoalBackend(this));
   }
   goalStopTimeoutMs = GOAL_STOP_TIMEOUT_MS;
+  /** How long a new attempt waits for an automatic reap of the attempt it replaces. */
+  successorReapWaitMs = OBSERVATION_TIMEOUT_MS;
   private groups = new Map<string, Group>();
   private groupDiskSnapshots = new WeakMap<Group, string>();
   private cancellingChildren = new Set<string>();
@@ -5108,10 +5110,21 @@ export class TuiNativeManager {
     resume: ResumeFrom,
   ) {
     // An automatic reap of this stopped attempt may have started while resume checked it.
-    // Let it end first. Resume continues a reaped attempt as well (#901).
+    // Let it end first. Resume continues a reaped attempt as well (#901). A stuck reap must not
+    // hold resume forever, so the wait is bounded.
     const reap = this.childReaps.get(c.childId);
     if (reap) {
-      await reap;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const settled = await Promise.race([
+        reap.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), this.successorReapWaitMs);
+        }),
+      ]).finally(() => clearTimeout(timer));
+      if (!settled)
+        throw new Error(
+          `Cleanup of worker ${c.childId} is still running. Try the resume again shortly.`,
+        );
       // A finished reap may evict the group. Its stopped attempt must stay visible.
       if (!this.groups.has(g.id)) this.loadRetainedGroup(g.id);
     }
