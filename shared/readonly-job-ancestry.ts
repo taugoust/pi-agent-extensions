@@ -73,8 +73,47 @@ function consume(budget: ByteBudget, bytes: number): void {
     throw new AncestryCapacityError("Read-only job ancestry byte capacity exceeded");
   budget.remaining -= bytes;
 }
-function readEvidence(path: string, budget: ByteBudget): any {
-  privateEvidenceDirectory(dirname(path));
+type RetainedGroups = Map<string, { identity: string; value: any }>;
+/** Keep only settled group payloads. Reachable worker identity evidence is always read fresh. */
+export function createJobAncestryReader(root: string, owner: string): () => JobAncestry {
+  const retained: RetainedGroups = new Map();
+  return () => readJobAncestry(root, owner, MAX_READONLY_SNAPSHOT_BYTES, retained);
+}
+function readGroupEvidence(path: string, budget: ByteBudget, retained?: RetainedGroups): any {
+  // The caller already validated this private group directory. Include permissions and ctime
+  // so replacement, in-place writes and unsafe evidence never reuse an old ownership grant.
+  const stat = lstatSync(path);
+  const identity = JSON.stringify([
+    stat.dev,
+    stat.ino,
+    stat.size,
+    stat.mtimeMs,
+    stat.ctimeMs,
+    stat.mode,
+    stat.uid,
+    stat.nlink,
+  ]);
+  const cached = retained?.get(path);
+  if (cached?.identity === identity) {
+    consume(budget, stat.size);
+    return cached.value;
+  }
+  retained?.delete(path);
+  const value = readEvidence(path, budget, true);
+  if (
+    Array.isArray(value?.children) &&
+    value.children.length > 0 &&
+    value.children.every(
+      (child: any) =>
+        child.reaped === true ||
+        ["completed", "failed", "cancelled", "lost", "skipped"].includes(child.state),
+    )
+  )
+    retained?.set(path, { identity, value });
+  return value;
+}
+function readEvidence(path: string, budget: ByteBudget, directoryValidated = false): any {
+  if (!directoryValidated) privateEvidenceDirectory(dirname(path));
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd),
@@ -115,6 +154,7 @@ export function readJobAncestry(
   root: string,
   owner: string,
   maxBytes = MAX_READONLY_SNAPSHOT_BYTES,
+  retained?: RetainedGroups,
 ): JobAncestry {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_READONLY_SNAPSHOT_BYTES)
     throw new Error("Invalid read-only ancestry byte bound");
@@ -131,6 +171,7 @@ export function readJobAncestry(
   }
   root = privateEvidenceDirectory(root);
   const byOwner = new Map<string, any[]>();
+  const present = new Set<string>();
   let groupCount = 0,
     unavailable = false;
   for (const directory of ["groups", "headless-groups"]) {
@@ -147,8 +188,10 @@ export function readJobAncestry(
     groupCount += files.length;
     if (groupCount > MAX_GROUPS) throw new Error("Read-only job ancestry group capacity exceeded");
     for (const file of files) {
+      const path = join(groupsDir, file);
+      present.add(path);
       try {
-        const group = readEvidence(join(groupsDir, file), budget);
+        const group = readGroupEvidence(path, budget, retained);
         // Attribute readable records before validating their schema: legacy or
         // malformed records from unrelated sessions must not taint this scope.
         // The owner field alone never grants authority; validation still happens
@@ -170,6 +213,7 @@ export function readJobAncestry(
       }
     }
   }
+  if (retained) for (const path of retained.keys()) if (!present.has(path)) retained.delete(path);
   const queue = [owner],
     seen = new Set(queue),
     identities = new Set<string>();

@@ -16,7 +16,11 @@ import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { atomicPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
-import { readJobAncestry, ownsJob } from "../shared/readonly-job-ancestry.ts";
+import {
+  readJobAncestry,
+  createJobAncestryReader,
+  ownsJob,
+} from "../shared/readonly-job-ancestry.ts";
 function fixture(depth = 3) {
   const root = mkdtempSync(join(tmpdir(), "job-ancestry-"));
   mkdirSync(join(root, "groups"), { mode: 0o700 });
@@ -157,6 +161,52 @@ test(
     }
   },
 );
+test("repeated polls read live evidence, not unchanged settled group history", () => {
+  const f = fixture(256);
+  const readSync = fs.readSync;
+  const alloc = Buffer.alloc;
+  let reads = 0;
+  let allocated = 0;
+  try {
+    for (const [index, group] of f.groups.entries()) {
+      group.owner = index === 0 ? "session-0" : "unrelated";
+      group.children[0].state = index === 0 ? "running" : "completed";
+      group.children[0].reaped = index !== 0;
+      atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
+    }
+    fs.readSync = ((...args: any[]) => {
+      reads++;
+      return (readSync as any)(...args);
+    }) as any;
+    Buffer.alloc = ((size: number, ...args: any[]) => {
+      allocated += size;
+      return (alloc as any)(size, ...args);
+    }) as any;
+    syncBuiltinESMExports();
+    const poll = createJobAncestryReader(f.root, "session-0");
+    const first = poll();
+    assert.ok(reads > 256);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      reads = allocated = 0;
+      assert.deepEqual(poll(), first);
+      assert.ok(reads <= 3, `Poll performed ${reads} evidence reads`);
+      assert.ok(allocated < 20 * 1024, `Poll allocated ${allocated} buffer bytes`);
+    }
+    // A changed retained record must be revalidated before it grants another branch.
+    f.groups[1].owner = "session-1";
+    atomicPrivateJson(join(f.root, "groups", `${f.groups[1].id}.json`), f.groups[1]);
+    assert.ok(ownsJob(poll().owners, { sessionId: "session-2" }));
+    chmodSync(join(f.root, "groups", `${f.groups[1].id}.json`), 0o666);
+    assert.equal(ownsJob(poll().owners, { sessionId: "session-2" }), false);
+    assert.equal(poll().unavailable, true);
+  } finally {
+    fs.readSync = readSync;
+    Buffer.alloc = alloc;
+    syncBuiltinESMExports();
+    f.close();
+  }
+});
+
 test("iterative ancestry crosses old depth32 limit, retaining idle/reaped evidence", () => {
   const f = fixture(45);
   try {
