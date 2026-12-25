@@ -348,6 +348,33 @@ export default function rootTest(pi: ExtensionAPI) {
     );
     return reports;
   };
+  // A status read answers from the last known state and can return before the worker's socket
+  // is up (#906). Direct socket probes retry until the worker answers.
+  const workerStatusWhenReady = async (manifest: TuiWorkerManifest, timeoutMs = 30_000) => {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      try {
+        return await callTuiWorker(manifest, { operation: "status" });
+      } catch (error) {
+        if (Date.now() >= deadline) throw error;
+        await sleep(100);
+      }
+    }
+  };
+  // The first worker of a job once its turn is running, so keys sent to its pane reach that turn.
+  const activeWorker = async (ctx: any, job: string) => {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const group = (await execute(ctx, { operation: "status", job_id: job })).details.group;
+      if (group?.children?.[0]?.runtime?.sessionFile) {
+        const manifest = manifestFor(group);
+        const status = await workerStatusWhenReady(manifest);
+        if (status.ok && (status.data as any).active === true) return manifest;
+      }
+      assert.ok(Date.now() < deadline, `The worker of ${job} never started its turn`);
+      await sleep(100);
+    }
+  };
   const waitForWaitingJob = async (ctx: any, job: string) => {
     const initial = await execute(ctx, { operation: "status", job_id: job });
     const group = initial.details.group;
@@ -355,7 +382,7 @@ export default function rootTest(pi: ExtensionAPI) {
     const manifest = manifestFor(group);
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
-      const status = await callTuiWorker(manifest, { operation: "status" });
+      const status = await workerStatusWhenReady(manifest);
       if (
         status.ok &&
         (status.data as any).waitingOnJobs === true &&
@@ -1401,7 +1428,7 @@ export default function rootTest(pi: ExtensionAPI) {
           ctx.sessionManager.getSessionId(),
         ).find((item) => item.taskId === child.task_id);
         if (pausedWorker) {
-          pausedState = await callTuiWorker(pausedWorker, { operation: "status" });
+          pausedState = await workerStatusWhenReady(pausedWorker);
           try {
             pausedMarker = JSON.parse(
               await readFile(
@@ -2322,11 +2349,9 @@ export default function rootTest(pi: ExtensionAPI) {
       ],
       background: true,
     });
-    const waiting = (
-      await execute(ctx, { operation: "status", job_id: cancelledChain.details.job_id })
-    ).details.group;
+    const waiting = await activeWorker(ctx, cancelledChain.details.job_id);
     await sleep(400);
-    await keys(manifestFor(waiting), "Escape");
+    await keys(waiting, "Escape");
     const cancelled = (await terminalSnapshot(ctx, cancelledChain.details.job_id)).details.group;
     assert.equal(cancelled.children[0].status, "cancelled");
     assert.equal(cancelled.children[1].status, "skipped");
