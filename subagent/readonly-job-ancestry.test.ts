@@ -195,7 +195,12 @@ test("repeated polls read live evidence, not unchanged settled group history", (
     // A changed retained record must be revalidated before it grants another branch.
     f.groups[1].owner = "session-1";
     atomicPrivateJson(join(f.root, "groups", `${f.groups[1].id}.json`), f.groups[1]);
-    assert.ok(ownsJob(poll().owners, { sessionId: "session-2" }));
+    const changed = poll();
+    assert.ok(ownsJob(changed.owners, { sessionId: "session-2" }));
+    const unrelated = f.groups.at(-1);
+    unrelated.children = [null];
+    atomicPrivateJson(join(f.root, "groups", `${unrelated.id}.json`), unrelated);
+    assert.deepEqual(poll(), changed);
     chmodSync(join(f.root, "groups", `${f.groups[1].id}.json`), 0o666);
     assert.equal(ownsJob(poll().owners, { sessionId: "session-2" }), false);
     assert.equal(poll().unavailable, true);

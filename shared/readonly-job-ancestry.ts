@@ -105,8 +105,8 @@ function readGroupEvidence(path: string, budget: ByteBudget, retained?: Retained
     value.children.length > 0 &&
     value.children.every(
       (child: any) =>
-        child.reaped === true ||
-        ["completed", "failed", "cancelled", "lost", "skipped"].includes(child.state),
+        child?.reaped === true ||
+        ["completed", "failed", "cancelled", "lost", "skipped"].includes(child?.state),
     )
   )
     retained?.set(path, { identity, value });
