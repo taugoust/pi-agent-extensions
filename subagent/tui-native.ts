@@ -3311,10 +3311,8 @@ export class TuiNativeManager {
       const processGone = await this.ownerProcessGone(session, groups);
       if (processGone === "unknown") continue;
       for (let index = 0; index < groups.length; index++) {
-        if (groups[index].owner !== session) continue;
         const g = groups[index];
-        if (!g || g.owner !== session)
-          throw new Error("Descendant ownership changed during reconciliation");
+        if (g.owner !== session) continue;
         const snapshot = this.groupDiskSnapshots.get(g) ?? JSON.stringify(g);
         for (const c of g.children) await this.observe(g, c, true);
         if (!processGone) continue;
@@ -9518,19 +9516,6 @@ export class TuiNativeManager {
       throw new Error("cleanup_worktree is a boolean reap-only option");
     if (!this.lifecycleContext())
       throw new Error("Native TUI controller is closing or cleanup reserved");
-    if (op === "reap") {
-      const inventory = new TuiNativeManager(
-        this.root,
-        this.disposition,
-        () => false,
-        this.groupLimit,
-      );
-      if (inventory.inventoryErrors.length)
-        throw new Error(
-          `Subagent inventory is unverifiable: ` +
-            `${inventory.inventoryErrors.slice(0, 16).join(", ")}`,
-        );
-    }
     if (op === "list" || op === "tasks") this.loadRetainedGroups(owner);
     else this.loadRetainedTarget(owner, params);
     this.resolveReapingCompletions(owner);
@@ -9541,6 +9526,27 @@ export class TuiNativeManager {
         : g.children.some((c) => c.childId === params.child_id || c.taskId === params.task_id),
     );
     const directTarget = directGroup !== undefined;
+    // An unreadable record of another worker only matters when this reap may delete a
+    // worktree that worker could be using. Other reaps go ahead.
+    if (
+      op === "reap" &&
+      (params.cleanup_worktree === true ||
+        !directGroup ||
+        directGroup.children.some(cleansWorktree))
+    ) {
+      const inventory = new TuiNativeManager(
+        this.root,
+        this.disposition,
+        () => false,
+        this.groupLimit,
+      );
+      if (inventory.inventoryErrors.length)
+        throw new Error(
+          `Worktree cleanup is refused because some worker records can't be read: ` +
+            `${inventory.inventoryErrors.slice(0, 16).join(", ")}. ` +
+            "Reap without cleanup_worktree, or fix or remove those records.",
+        );
+    }
     if (op === "reap" && params.force === true && directGroup?.children.some(active))
       await this.cancelGroup(directGroup);
     if (op === "reap" && params.force === true && directGroup)
