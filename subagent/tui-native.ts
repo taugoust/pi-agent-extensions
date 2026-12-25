@@ -1011,6 +1011,8 @@ export class TuiNativeManager {
   private groupDiskSnapshots = new WeakMap<Group, string>();
   private cancellingChildren = new Set<string>();
   private reapingChildren = new Set<string>();
+  /** Settles when the automatic reap reserved in reapingChildren ends. */
+  private childReaps = new Map<string, Promise<void>>();
   private observationEpochs = new Map<string, number>();
   private cancelTimeoutMs = TUI_WORKER_CANCEL_TIMEOUT_MS;
   private retainedGroups = new Map<string, RetainedGroupIndex>();
@@ -2082,6 +2084,23 @@ export class TuiNativeManager {
     skipStopped = false,
     recorded = false,
   ): boolean {
+    const { latest, ambiguous } = this.latestTaskAttempt(owner, child, skipStopped, recorded);
+    return (
+      !ambiguous &&
+      latest?.groupId === group.id &&
+      latest.childId === child.childId &&
+      latest.attempt === (child.attempt ?? 1)
+    );
+  }
+  private latestTaskAttempt(
+    owner: string,
+    child: Child,
+    skipStopped = false,
+    recorded = false,
+  ): {
+    latest?: { groupId: string; childId: string; attempt: number };
+    ambiguous: boolean;
+  } {
     let latest: { groupId: string; childId: string; attempt: number } | undefined;
     let ambiguous = false;
     // A stopped later attempt never supersedes the attempt its Goal recorded, even once that
@@ -2131,12 +2150,7 @@ export class TuiNativeManager {
         })),
       });
     }
-    return (
-      !ambiguous &&
-      latest?.groupId === group.id &&
-      latest.childId === child.childId &&
-      latest.attempt === (child.attempt ?? 1)
-    );
+    return { latest, ambiguous };
   }
   /** Derive reachability only from validated worker identity and its exact retained
    * session header. Pane names, cwd and model-supplied owner IDs confer no authority. */
@@ -5028,6 +5042,14 @@ export class TuiNativeManager {
     signal: AbortSignal | undefined,
     resume: ResumeFrom,
   ) {
+    // An automatic reap of this stopped attempt may have started while resume checked it.
+    // Let it end first. Resume continues a reaped attempt as well (#901).
+    const reap = this.childReaps.get(c.childId);
+    if (reap) {
+      await reap;
+      // A finished reap may evict the group. Its stopped attempt must stay visible.
+      if (!this.groups.has(g.id)) this.loadRetainedGroup(g.id);
+    }
     if (
       !nativeLaunchAuthorized(
         {},
@@ -5041,7 +5063,7 @@ export class TuiNativeManager {
         },
       )
     )
-      throw new Error("Task already has a successor attempt");
+      throw new Error(this.successorRefusal(owner, c));
     this.resuming.add(c.taskId);
     try {
       const leasePolicy = nativeLaunchPolicy(
@@ -5070,6 +5092,21 @@ export class TuiNativeManager {
     } finally {
       this.resuming.delete(c.taskId);
     }
+  }
+  /** Says why a new attempt was refused and how to reach the attempt that blocks it. */
+  private successorRefusal(owner: string, c: Child): string {
+    if (this.resuming.has(c.taskId))
+      return `Task ${c.taskId} is already resuming. Check it with subagent operation=status.`;
+    if (this.reapingChildren.has(c.childId))
+      return `Worker ${c.childId} is being reaped. Resume its task again once the reap ends.`;
+    const { latest, ambiguous } = this.latestTaskAttempt(owner, c);
+    if (ambiguous || !latest || latest.childId === c.childId)
+      return `Task ${c.taskId} has no single latest attempt. Resume is refused.`;
+    return (
+      `Task ${c.taskId} already has attempt ${latest.attempt} as child ${latest.childId} ` +
+      `in job ${latest.groupId}. Use that child_id with subagent operation=status or prompt, ` +
+      `or resume by task_id.`
+    );
   }
   /** Attempts of a task that can no longer run: reaped, ended, or never started. */
   private stoppedAttempts(owner: string, taskId: string): AttemptIdentity[] {
@@ -6289,6 +6326,8 @@ export class TuiNativeManager {
   private async reapSettledChild(owner: string, g: Group, c: Child): Promise<void> {
     if (this.autoReapRefused(c)) return;
     let reserved = false;
+    let endReap = () => {};
+    const reapEnded = new Promise<void>((resolve) => (endReap = resolve));
     await this.serial(async () => {
       if (
         lifecycleDecision(
@@ -6305,6 +6344,7 @@ export class TuiNativeManager {
       this.reapingChildren.add(c.childId);
       reserved = true;
       this.save(g);
+      this.childReaps.set(c.childId, reapEnded);
     });
     if (!reserved) return;
     try {
@@ -6337,12 +6377,17 @@ export class TuiNativeManager {
         this.notifyAutomaticReapRefusal(g, c, error);
       }
     } finally {
-      await this.serial(async () => {
-        this.reapingChildren.delete(c.childId);
-        if (g.children.every((child) => child.reaped)) g.retainedAt ??= new Date().toISOString();
-        this.save(g);
-        this.evictRetainedGroups(owner);
-      });
+      try {
+        await this.serial(async () => {
+          this.reapingChildren.delete(c.childId);
+          if (g.children.every((child) => child.reaped)) g.retainedAt ??= new Date().toISOString();
+          this.save(g);
+          this.evictRetainedGroups(owner);
+        });
+      } finally {
+        if (this.childReaps.get(c.childId) === reapEnded) this.childReaps.delete(c.childId);
+        endReap();
+      }
     }
   }
   private descendantReapEvidence(

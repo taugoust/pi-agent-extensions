@@ -723,3 +723,104 @@ test("resume refuses while the earlier attempt's process may still run", async (
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("resume of a cancelled worker continues while its automatic reap ends", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-cancelled-worker-resume-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const directory = join(root, "workers", "a".repeat(24));
+  const store = new TuiWorkerStore(directory, true);
+  const manifest: any = {
+    protocol: 1,
+    ownerSessionId: "parent",
+    taskId: `subagent-task-${"b".repeat(24)}`,
+    runtimeId: "runtime",
+    groupId: `subagent-job-${"c".repeat(24)}`,
+    childId: `subagent-child-${"d".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: "e".repeat(32),
+    controlToken: "f".repeat(64),
+    controlSocket: join(directory, "control.sock"),
+    sessionFile: join(directory, "session.jsonl"),
+    launchMode: "none",
+    presentation: "background",
+    placement: {
+      socketPath: "/tmp/tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "1".repeat(64),
+    },
+  };
+  store.writeManifest(manifest);
+  // The worker was cancelled and its Pi has exited.
+  const child: any = {
+    childId: manifest.childId,
+    taskId: manifest.taskId,
+    attempt: 1,
+    directory,
+    state: "cancelled",
+    started: true,
+    exited: true,
+    reaped: false,
+    launch: { rec: "started" },
+    spec: { task: "work", cwd: root },
+    operatorCapability: "2".repeat(64),
+    notifiedSequence: 0,
+  };
+  const group: any = {
+    id: manifest.groupId,
+    owner: "parent",
+    background: true,
+    cancelled: true,
+    mode: "single",
+    launchMode: "none",
+    children: [child],
+  };
+  manager.owner = "parent";
+  manager.groups.set(group.id, group);
+  manager.refresh = async () => {};
+  manager.lifecycleContext = () => true;
+  manager.tmux.cancelDeadJobs = async () => {};
+  manager.reapsOnItsOwn = () => true;
+  manager.descendantsReaped = () => true;
+  manager.completionDelivered = () => true;
+  let endReap = () => {};
+  const reapRuns = new Promise<void>((resolve) => (endReap = resolve));
+  manager.reapChild = async () => {
+    await reapRuns;
+  };
+  // An automatic reap of the cancelled worker starts while resume checks that it is gone.
+  let reap: Promise<void> | undefined;
+  manager.tmux.inspect = async () => {
+    reap ??= manager.reapSettledChild("parent", group, child);
+    await waitUntil("the reap to start", () => manager.reapingChildren.has(child.childId));
+    return { dead: true };
+  };
+  const launchSuccessor = manager.launchSuccessor.bind(manager);
+  manager.launchSuccessor = (...args: any[]) => {
+    const launched = launchSuccessor(...args);
+    endReap();
+    return launched;
+  };
+  const launches: any[] = [];
+  manager.launch = async (...args: any[]) => {
+    launches.push(args);
+    return { details: { job_id: `subagent-job-${"9".repeat(24)}` } };
+  };
+  try {
+    await manager.operation({ operation: "resume", task_id: child.taskId }, "parent");
+    await reap;
+    assert.equal(launches.length, 1);
+    assert.equal(launches[0][5].child, child, "the cancelled attempt is continued");
+  } finally {
+    endReap();
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
