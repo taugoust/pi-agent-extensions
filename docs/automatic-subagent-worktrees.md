@@ -103,14 +103,16 @@ Goal coordinators without their own worktree. Force reap records the leftovers i
 inventory and never removes the trees. A clean branch contained in a locally recorded remote default
 branch, or whose head is an ancestor of its exact authenticated recorded merged PR head, is removed
 with its worktree and local branch after activity, sharing, ownership and immutable identity guards
-pass. Merge evidence is rechecked immediately before both checkout removal and local branch
-deletion. This does not fetch remote refs or add selected-base provisioning metadata. A clean
-unmerged branch is retained and reported. `cleanup_worktree: true` explicitly requests guarded
-cleanup across owned descendant trees. It does not override the worker root's dirty/merge decision.
-Once requested, cleanup intent stays durable. A blocked retry cannot accidentally close the worker
-by omitting the flag. Dirty/untracked/ empty-directory artifacts, shared attachments, active/unknown
-managed users, retention, ownership changes and branch/path changes block cleanup with remaining
-paths. Cleanup never deletes commits or remote branches.
+pass. Squash merges also qualify when every path changed since the merge base has the same exact
+content and mode in the remote default tree. Deleted paths must remain absent. Later changes to
+those paths conservatively keep the worktree. Merge evidence is rechecked immediately before both
+checkout removal and local branch deletion. This does not fetch remote refs or add selected-base
+provisioning metadata. A clean unmerged branch is retained and reported. `cleanup_worktree: true`
+explicitly requests guarded cleanup across owned descendant trees. It does not override the worker
+root's dirty/merge decision. Once requested, cleanup intent stays durable. A blocked retry cannot
+accidentally close the worker by omitting the flag. Dirty/untracked/ empty-directory artifacts,
+shared attachments, active/unknown managed users, retention, ownership changes and branch/path
+changes block cleanup with remaining paths. Cleanup never deletes commits or remote branches.
 
 The coordinator's existing `cleanupWorktreesOnReap` policy remains mandatory on normal reap, even if
 `cleanup_worktree` is false. It cleans guarded owned descendant trees across authenticated nested

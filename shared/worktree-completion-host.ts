@@ -654,6 +654,53 @@ async function isAncestor(
   }
 }
 
+/** A squash is contained only when every changed path still has its exact final blob and mode.
+ * Later edits to those paths, including reverted squashes, conservatively keep the worktree. */
+async function treeChangesContained(
+  oid: string,
+  head: string,
+  repository: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    const trees = (
+      await worktreeGit(["rev-parse", `${oid}^{tree}`, `${head}^{tree}`], repository, signal)
+    )
+      .trim()
+      .split("\n");
+    if (trees[0] === trees[1]) return true;
+    const bases = (await worktreeGit(["merge-base", "--all", oid, head], repository, signal))
+      .trim()
+      .split("\n");
+    if (bases.length !== 1 || !bases[0]) return false;
+    const diffOptions = [
+      "--no-ext-diff",
+      "--no-textconv",
+      "--no-renames",
+      "--no-relative",
+      "--ignore-submodules=none",
+    ];
+    const changed = await worktreeGit(
+      ["diff", ...diffOptions, "--name-only", "-z", bases[0], oid, "--"],
+      repository,
+      signal,
+    );
+    // The Git transport decodes UTF-8. Never guess a path if decoding lost bytes.
+    if (changed.includes("\ufffd")) return false;
+    const paths = changed.split("\0").filter(Boolean);
+    if (paths.length === 0) return true;
+    await worktreeGit(
+      ["--literal-pathspecs", "diff", ...diffOptions, "--quiet", oid, head, "--", ...paths],
+      repository,
+      signal,
+    );
+    return true;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return false;
+  }
+}
+
 /** Use locally recorded remote defaults, not a provisioning selected base or a remote fetch. */
 async function inRemoteDefaultBranch(
   oid: string,
@@ -667,7 +714,18 @@ async function inRemoteDefaultBranch(
   );
   const defaults = symrefs.split("\n").filter(Boolean);
   for (const branch of defaults) {
-    if (await isAncestor(oid, branch, repository, signal)) return true;
+    try {
+      const head = (
+        await worktreeGit(["rev-parse", "--verify", `${branch}^{commit}`], repository, signal)
+      ).trim();
+      if (
+        (await isAncestor(oid, head, repository, signal)) ||
+        (await treeChangesContained(oid, head, repository, signal))
+      )
+        return true;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+    }
   }
   return false;
 }

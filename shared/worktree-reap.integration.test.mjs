@@ -427,6 +427,74 @@ test("automatic cleanup keeps an unmerged descendant and removes merged trees (#
     assert.ok((await fs.stat(unmerged.path)).isDirectory());
   }));
 
+test("squash reap requires every branch change in the current base (#973)", async (t) => {
+  for (const scenario of [
+    "merged",
+    "unmerged",
+    "edited",
+    "reverted",
+    "deleted",
+    "restored",
+    "dirty",
+  ])
+    await t.test(scenario, async () =>
+      fixture(async (_root, records) => {
+        const target = records[0],
+          deleted = scenario === "deleted" || scenario === "restored",
+          removed = scenario === "merged" || scenario === "deleted";
+        if (deleted) await git(["rm", "tracked"], target.path);
+        else await fs.writeFile(join(target.path, "tracked"), "worker change\n");
+        await git(["add", "-A"], target.path);
+        await git(["commit", "-m", "second worker change"], target.path);
+        const head = (await git(["rev-parse", "HEAD"], target.path)).trim();
+        if (scenario !== "unmerged") {
+          await git(["merge", "--squash", target.branch], target.repo);
+          if (scenario === "edited") {
+            await fs.writeFile(join(target.repo, "tracked"), "worker  change\n");
+            await git(["add", "tracked"], target.repo);
+          }
+          await git(["commit", "-m", "Squash worker changes"], target.repo);
+          if (scenario === "reverted") await git(["revert", "--no-edit", "HEAD"], target.repo);
+          if (scenario === "restored") {
+            await fs.writeFile(join(target.repo, "tracked"), "fixture\n");
+            await git(["add", "tracked"], target.repo);
+            await git(["commit", "-m", "Restore deleted file"], target.repo);
+          }
+        }
+        await fs.writeFile(join(target.repo, "unrelated"), "later base work\n");
+        await git(["add", "unrelated"], target.repo);
+        await git(["commit", "-m", "Unrelated base change"], target.repo);
+        const base = (await git(["rev-parse", "HEAD"], target.repo)).trim();
+        await remoteDefault(target, base);
+        await assert.rejects(git(["merge-base", "--is-ancestor", head, base], target.repo));
+        assert.equal((await git(["status", "--porcelain"], target.path)).trim(), "");
+        if (scenario === "dirty")
+          await fs.writeFile(join(target.path, "unfinished"), "preserve untracked work\n");
+        const request = req(records, {
+          mergedRootPolicy: true,
+          automatic: true,
+          descendants: [],
+          ownedSessionIds: [],
+        });
+        if (scenario === "dirty") await assert.rejects(reapOwnedWorktrees(request));
+        else {
+          const report = await reapOwnedWorktrees(request);
+          assert.equal(report.removed.includes(target.path), removed);
+          assert.equal(
+            report.retainedWorktrees?.some((row) => row.path === target.path) ?? false,
+            !removed,
+          );
+        }
+        assert.equal(await exists(target.path), !removed);
+        if (removed)
+          await assert.rejects(
+            git(["show-ref", "--verify", `refs/heads/${target.branch}`], target.repo),
+          );
+        else assert.equal((await git(["rev-parse", target.branch], target.repo)).trim(), head);
+      }),
+    );
+});
+
 test("a clean merged root that switched to a pushed branch is removed", async () =>
   fixture(async (_root, records) => {
     const target = records[0];
