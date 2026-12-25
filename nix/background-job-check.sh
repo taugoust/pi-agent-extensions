@@ -31,7 +31,7 @@ shared_sources=(
   task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
   process-identity.mjs process-identity.d.mts process-identity.test.mjs
   quiet-state.ts idle-admission.ts extension-defaults.ts extension-config-manifest.json
-  notification-limits.ts
+  notification-limits.ts deadline.ts
   quiet-state-machine.ts quiet-state-machine.test.ts
   quiet-state-control-machine.ts quiet-state-control-machine.test.ts
   quiet-state-dispatch-machine.ts quiet-state-dispatch-machine.test.ts
@@ -40,7 +40,7 @@ shared_sources=(
   status-line.ts worktree-lock.ts process-owner.ts process-owner-evidence.ts
 )
 background_sources=(
-  index.ts manager.ts cleanup-owner.ts cleanup-owner.test.ts publication.ts
+  index.ts manager.ts cleanup-owner.ts cleanup-owner.test.ts publication.ts cancel-deadline.test.ts
   systemd.ts systemd.test.mjs systemd-unpublished-reap.test.mjs
   progress.ts progress-notification.ts progress.test.ts progress-manager.test.ts
   progress-systemd.test.ts process-progress.ts process-progress.test.ts
@@ -88,6 +88,7 @@ tsc \
   "$srcdir/background-job/index.ts" \
   "$srcdir/background-job/manager.ts" \
   "$srcdir/background-job/cleanup-owner.test.ts" \
+  "$srcdir/background-job/cancel-deadline.test.ts" \
   "$srcdir/background-job/progress.test.ts" \
   "$srcdir/background-job/progress-manager.test.ts" \
   "$srcdir/background-job/progress-systemd.test.ts" \
@@ -220,6 +221,7 @@ cp "$FIXTURES/typebox.mjs" "$outdir/node_modules/@sinclair/typebox/index.js"
 cp "$FIXTURES/coding-agent.mjs" "$outdir/node_modules/@mariozechner/pi-coding-agent/index.js"
 cp "$FIXTURES/tui.mjs" "$outdir/node_modules/@mariozechner/pi-tui/index.js"
 node --test "$outdir/background-job/platform.test.js"
+node --test "$outdir/background-job/cancel-deadline.test.js"
 node "$outdir/background-job/readonly-descendants.test.mjs"
 substituteInPlace "$outdir/background-job/yield.test.mjs" \
   --replace-fail '../shared/background-job.ts' '../shared/background-job.js'
