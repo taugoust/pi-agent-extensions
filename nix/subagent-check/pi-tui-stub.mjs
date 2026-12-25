@@ -1,4 +1,7 @@
+import { stripVTControlCharacters } from "node:util";
+
 // Narrow render double for loading subagent/index.ts without the real TUI package.
+export const stripTerminalSequences = stripVTControlCharacters;
 export class Container {
   constructor() {
     this.children = [];
@@ -27,3 +30,18 @@ export class Text {
   }
 }
 export class Markdown extends Text {}
+
+// Questionnaire integration uses its headless adapter, never these TUI methods.
+// Export them so loading the real questionnaire does not require the live SDK.
+export class Editor {
+  constructor() {
+    throw new Error("Interactive editor is unavailable in the headless test double");
+  }
+}
+export const Key = {};
+export function matchesKey() {
+  throw new Error("Interactive keys are unavailable in the headless test double");
+}
+export function truncateToWidth() {
+  throw new Error("Interactive truncation is unavailable in the headless test double");
+}

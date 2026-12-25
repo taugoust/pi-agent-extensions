@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { TuiNativeManager } from "./tui-native.ts";
+import { atomicPrivateJson } from "./tui-worker-store.ts";
 
 const childMode = process.env.PI_OWNER_LOCK_CHILD === "1";
 const activationChildMode = process.env.PI_OWNER_LOCK_ACTIVATE_CHILD === "1";
@@ -143,15 +144,13 @@ async function runLeaseChild(manager: any) {
   } catch {
     staleReleaseRejected = true;
   }
-  writeFileSync(
-    resultPath,
-    JSON.stringify({
-      acquired: Boolean(lease),
-      ownerFile: lease?.ownerFile,
-      staleReleaseRejected,
-    }),
-    { mode: 0o600 },
-  );
+  // Existence is the parent's readiness signal. Publish the entire JSON result
+  // atomically so it cannot observe the empty file between open and write.
+  atomicPrivateJson(resultPath, {
+    acquired: Boolean(lease),
+    ownerFile: lease?.ownerFile,
+    staleReleaseRejected,
+  });
   while (!existsSync(join(barrier, "release-hold")))
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
   if (lease) manager.releaseOwnerLease(lease);
@@ -208,9 +207,7 @@ if (activationChildMode) {
     );
     await runLeaseChild(manager);
   })().catch((error) => {
-    writeFileSync(process.env.PI_OWNER_LOCK_RESULT!, JSON.stringify({ error: String(error) }), {
-      mode: 0o600,
-    });
+    atomicPrivateJson(process.env.PI_OWNER_LOCK_RESULT!, { error: String(error) });
     process.exitCode = 1;
   });
 } else {

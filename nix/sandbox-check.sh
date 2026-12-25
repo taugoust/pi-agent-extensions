@@ -147,7 +147,7 @@ node "$outdir/sandbox/workspace-paths.test.js"
 export PI_TEST_AGENT_DIR="$TMPDIR/background-wait-agent"
 mkdir -p "$PI_TEST_AGENT_DIR"
 printf '%s\n' '{"fixture-provider":{"cheap":"gpt-6-luna"}}' >"$PI_TEST_AGENT_DIR/model-tiers.json"
-node "$outdir/subagent/background-wait.test.js"
+timeout -k 10s 180s node "$outdir/subagent/background-wait.test.js"
 unset PI_TEST_AGENT_DIR
 
 cp "$fixtures/check.test.mjs" "$workdir/test.mjs"

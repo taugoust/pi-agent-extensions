@@ -23,8 +23,8 @@ module jobs {
   pure def canJobOutput(s: S, j: str): bool =
     job(s, j).phase == JobRunning and job(s, j).log < MAX_LOG
 
+  // Progress rearms stall observation, not its one notice per job run (#917).
   pure def progress(x: Job): Job = x.with("quiet", 0).with("progressKnown", true)
-    .with("stallNotified", false)
 
   pure def doJobOutput(s: S, j: str): S =
     setJob(s, j, progress(job(s, j)).with("log", job(s, j).log + 1))
@@ -54,13 +54,13 @@ module jobs {
   pure def canJobFinish(s: S, j: str): bool = job(s, j).phase == JobRunning
 
   pure def doJobFinish(s: S, j: str): S =
-    setJob(s, j, progress(job(s, j)).with("phase", JobFinished))
+    setJob(s, j, progress(job(s, j)).with("phase", JobFinished).with("stallNotified", false))
 
   pure def canJobCancel(s: S, j: str): bool =
     job(s, j).phase == JobRunning and canAct(s, job(s, j).owner)
 
   pure def doJobCancel(s: S, j: str): S =
-    setJob(s, j, progress(job(s, j)).with("phase", JobCancelled))
+    setJob(s, j, progress(job(s, j)).with("phase", JobCancelled).with("stallNotified", false))
 
   // The completion reaches the owner exactly once. The flag lives with the job, not with one
   // session branch, so a reload or a branch switch can't repeat it.

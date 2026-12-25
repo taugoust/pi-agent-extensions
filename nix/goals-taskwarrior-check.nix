@@ -31,7 +31,7 @@ pkgs.runCommand "pi-goals-taskwarrior-check"
       XDG_DATA_HOME="$TMPDIR/data" XDG_STATE_HOME="$TMPDIR/state" \
       XDG_RUNTIME_DIR="$TMPDIR/run" PI_CODING_AGENT_DIR="$TMPDIR/agent" \
       TASK_BINARY=${pkgs.taskwarrior3}/bin/task FLOCK_BINARY=${pkgs.util-linux}/bin/flock \
-      node --experimental-transform-types --test "$@"
+      timeout -k 10s 180s node --experimental-transform-types --test "$@"
     }
     run_tests ${self}/workflows/taskwarrior-goal-backend.test.mjs
     run_tests --test-name-pattern '^Taskwarrior' ${self}/workflows/delegated-service.test.mjs

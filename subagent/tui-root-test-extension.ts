@@ -1924,7 +1924,9 @@ export default function rootTest(pi: ExtensionAPI) {
       if (orphanManifest) {
         try {
           const status = await callTuiWorker(orphanManifest, { operation: "status" });
-          if (status.ok && (status.data as any).active) break;
+          // The worker can be active before the parent records the initial prompt receipt.
+          // Wait for the foreground service's authoritative user-input capability (#919).
+          if (status.ok && (status.data as any).active && child?.canPrompt === true) break;
         } catch (error) {
           orphanStatusError = String(error);
         }
@@ -1949,6 +1951,7 @@ export default function rootTest(pi: ExtensionAPI) {
         operation: "list",
       })
     ).tasks.find((task: any) => task.childId === orphanManifest!.childId)!;
+    assert.equal(orphanTaskDto.canPrompt, true, "initial prompt must be confirmed before input");
     const orphanTarget = {
       taskId: orphanTaskDto.taskId,
       childId: orphanTaskDto.childId,

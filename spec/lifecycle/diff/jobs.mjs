@@ -1019,11 +1019,10 @@ const moves = {
   async jobStallNotify(t, step) {
     const job = t.jobs.get(step.picks.j);
     await pollOnce(t.instances.get(job.owner));
-    const since = readJson(jobPath(t, job.id, "progress.json"))?.stall?.since;
     const delivered = await waitFor(
       () =>
         t.messages.some(({ message }) =>
-          message.details?.updates?.some((u) => u.id === `${job.id}:stall:${since}`),
+          message.details?.updates?.some((u) => u.id === `${job.id}:stall`),
         ),
       12_000,
     );

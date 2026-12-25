@@ -200,6 +200,11 @@ mkdir -p "$piTui"
 printf '%s\n' '{ "name": "@mariozechner/pi-tui", "type": "module", "main": "./index.js" }' \
   >"$piTui/package.json"
 cp "$fixtureRoot/pi-tui-stub.mjs" "$piTui/index.js"
+# Current workflow helpers use the renamed SDK package directly.
+currentPiTui="$workdir/out/node_modules/@earendil-works/pi-tui"
+mkdir -p "$currentPiTui"
+printf '%s\n' '{ "type": "module", "main": "./index.js" }' >"$currentPiTui/package.json"
+cp "$fixtureRoot/pi-tui-stub.mjs" "$currentPiTui/index.js"
 typebox="$workdir/out/node_modules/@sinclair/typebox"
 mkdir -p "$typebox"
 printf '%s\n' '{ "name": "@sinclair/typebox", "type": "module", "main": "./index.js" }' \
@@ -217,7 +222,7 @@ node --test "$workdir/out/subagent/background-machine.test.js"
 node --test "$workdir/out/subagent/process-identity.test.js"
 node --test "$workdir/out/subagent/platform.test.js"
 node --test "$workdir/out/subagent/legacy-reap.test.js"
-node "$workdir/out/subagent/control.test.js"
+timeout -k 10s 180s node "$workdir/out/subagent/control.test.js"
 node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
 node "$workdir/out/subagent/child-control-machine.test.js"
 node --test "$workdir/out/shared/root-prompt-relay.test.js"
@@ -256,7 +261,7 @@ node "$workdir/out/shared/quiet-state-policy-machine.test.js"
 node "$workdir/out/shared/quiet-state-ack-machine.test.js"
 node --test "$workdir/out/shared/guidance-notifications.test.js"
 node --test "$workdir/out/subagent/native-rpc-machine.test.js"
-TEST_MKFIFO="$mkfifoBin" node "$workdir/out/subagent/native-rpc.test.js"
+TEST_MKFIFO="$mkfifoBin" timeout -k 10s 180s node "$workdir/out/subagent/native-rpc.test.js"
 
 # Native TUI tests need TS transformation, including constructor parameter properties.
 # The real Pi, when supplied, uses a local provider: no model/API requests.
@@ -283,9 +288,10 @@ python3 "$fixtureRoot/rewrite-ts-imports.py" "$workdir/tui-runtime"
 substituteInPlace "$workdir/tui-runtime/shared/extension-defaults.ts" \
   --replace-fail "from $manifest;" "from $manifest with { type: \"json\" };"
 if [[ -n "$piBin" ]]; then
-  PI_TUI_TEST_PI="$piBin" node --experimental-transform-types --test \
-    "$workdir/tui-runtime/subagent/pi-auto-goal-launch.test.ts" \
-    "$workdir/tui-runtime/subagent/pi-auto-goal-environment.test.ts"
+  for file in pi-auto-goal-launch pi-auto-goal-environment; do
+    PI_TUI_TEST_PI="$piBin" timeout -k 10s 180s node --experimental-transform-types --test \
+      "$workdir/tui-runtime/subagent/$file.test.ts"
+  done
 fi
 if [[ -n "$piBin" ]]; then
   PI_BIN="$piBin" python3 "$srcRoot/background-job/reload.test.py"
@@ -308,12 +314,13 @@ export PATH="$workdir/systemd-bin:$PATH"
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-transform-types"
 rootTracePreload="${fixtureRoot}/worker-trace-preload.mjs"
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$rootTracePreload"
-node --experimental-transform-types --test \
-  --test-name-pattern="direct and escalated guidance" \
-  "$workdir/tui-runtime/subagent/guidance-integration.test.ts"
-node --experimental-transform-types --test \
-  "$workdir/tui-runtime/subagent/pi-auto-bootstrap-effects.test.ts"
 runtimeTests=(
+  progress/goal-backend.test.ts
+  subagent/guidance-integration.test.ts
+  subagent/goal-executor.test.ts
+  subagent/pi-auto-bootstrap-effects.test.ts
+  workflows/delegated-limits.test.ts
+  workflows/human-goal-forget-command.test.ts
   background-job/adopted-dead-cleanup.test.ts
   subagent/pi-auto-goal-host.test.ts
   subagent/pi-auto-goal-manager.test.ts
@@ -417,26 +424,32 @@ runtimeTests=(
   subagent/tui-root.test.ts
   subagent/tui-root-reload.test.ts
 )
-runtimePaths=()
+# One process per file keeps failures attributable and bounds leaked handles. The
+# real-root fixture needs time for several worker lifecycles, not an unbounded run.
 for file in "${runtimeTests[@]}"; do
-  runtimePaths+=("$workdir/tui-runtime/$file")
+  echo "Running $file"
+  runtimeTimeout=180s
+  [ "$file" = subagent/tui-root.test.ts ] && runtimeTimeout=900s
+  runtimeLog="$workdir/$(basename "$file").log"
+  # Retain the native Bun crash workaround (#96), but retry only the affected file.
+  for runtimeAttempt in 1 2 3; do
+    if timeout -k 10s "$runtimeTimeout" node --experimental-transform-types --test \
+      "$workdir/tui-runtime/$file" 2>&1 | tee "$runtimeLog"; then
+      break
+    fi
+    grep -q "Bun has crashed" "$runtimeLog" || exit 1
+    if [ "$runtimeAttempt" -eq 3 ]; then
+      echo "Bun crashed in all three runs of $file (#96)."
+      exit 1
+    fi
+    echo "Bun crashed in $file (#96). Running it again."
+  done
 done
-# The compiled Bun Pi used here segfaults now and then (#96). Production runs the Node build.
-# Rerun only when the log shows that crash, so a real failure still fails at once. It crashed
-# twice in a row on 2026-12-13, so allow three runs.
-runtimeLog="$workdir/runtime-tests.log"
-for runtimeAttempt in 1 2 3; do
-  if node --experimental-transform-types --test --test-concurrency=1 "${runtimePaths[@]}" \
-    2>&1 | tee "$runtimeLog"; then
-    break
-  fi
-  grep -q "Bun has crashed" "$runtimeLog" || exit 1
-  if [ "$runtimeAttempt" -eq 3 ]; then
-    echo "Bun crashed in all three runtime test runs (#96)."
-    exit 1
-  fi
-  echo "Bun crashed in the runtime tests (#96). Running them again."
-done
+# Regress the Nix-builder path length independently of the caller's TMPDIR.
+longTmp="$workdir/$(printf '%080d' 0)"
+mkdir -p "$longTmp"
+TMPDIR="$longTmp" timeout -k 10s 180s node --experimental-transform-types --test \
+  "$workdir/tui-runtime/subagent/dead-worker-resume.test.ts"
 
 node "$fixtureRoot/assertions.mjs" \
   "$workdir/out/subagent/parallel-result.js" \
