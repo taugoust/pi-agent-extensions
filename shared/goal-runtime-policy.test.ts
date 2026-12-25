@@ -91,20 +91,21 @@ test("replacement activation uses injected identity and time", () => {
   assert.equal(step(undefined, { type: "same_activation", left: next, right: goal }), false);
 });
 
-test("stale model observations fence identity and revision but not accounting", () => {
+test("stale model observations fence identity but not revision or accounting", () => {
   const seen = { id: goal.id, activationId: goal.activationId!, revision: 3 };
   assert.equal(step(undefined, { type: "stale_revision", goal }), undefined);
   assert.equal(step(undefined, { type: "stale_revision", goal, seen }), undefined);
-  for (const patch of [{ id: "other" }, { activationId: "next" }, { revision: 4 }]) {
+  for (const patch of [{ id: "other" }, { activationId: "next" }]) {
     assert.notEqual(
       step(undefined, { type: "stale_revision", goal: { ...goal, ...patch }, seen }),
       undefined,
     );
   }
-  assert.equal(
-    step(undefined, { type: "stale_revision", goal: { ...goal, tokensUsed: 100 }, seen }),
-    undefined,
-  );
+  for (const patch of [{ tokensUsed: 100 }, { revision: 4 }])
+    assert.equal(
+      step(undefined, { type: "stale_revision", goal: { ...goal, ...patch }, seen }),
+      undefined,
+    );
 });
 
 test("control revision advances only for control changes and retains the greatest revision", () => {

@@ -323,7 +323,7 @@ test("required task IDs and full control contract remain machine-facing only", a
 });
 
 test(
-  "current-goal lifecycle actions take no IDs and reject a call when the goal changed since " +
+  "current-goal lifecycle actions take no IDs and apply when the goal changed since it was " +
     "last seen",
   async () => {
     const f = fixture();
@@ -331,10 +331,8 @@ test(
       f.create({ objective: "No ID contract.", request_id: "create", start: false });
       const goal = f.runtime.activeGoal,
         shape = { action: "resume" };
+      // A newer revision than the model saw is not a reason to refuse.
       f.runtime.modelSeenGoal = { ...f.runtime.modelSeenGoal, revision: goal.revision - 1 };
-      await assert.rejects(f.execute(shape));
-      assert.equal(f.runtime.activeGoal.revision, goal.revision, "rejected call changed nothing");
-      // The rejection showed the current state, so a deliberate retry goes through.
       await f.execute(shape);
       assert.equal(f.runtime.activeGoal.status, "active");
       await assert.rejects(f.execute(shape));
