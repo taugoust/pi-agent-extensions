@@ -5,7 +5,7 @@ reap code in `shared/`, the `openai-accounts` routing checks, `workflows/`, `bac
 `idle-context-warning/`. It lists every place that refuses, blocks, waits or retries silently, says
 what it protects and gives a verdict.
 
-Line numbers before the change refer to `main` at `4f360ebc`. The branch is rebased on `81c2350a`.
+Line numbers before the change refer to `main` at `4f360ebc`. The branch is rebased on `6bc15566`.
 Line numbers in the appendices refer to this branch.
 
 ## Rule
@@ -234,6 +234,7 @@ removed, from the cut tables above. A trimmed recheck lost some conditions and k
 | `shared/merged-worktree-reap-machine.test.ts`, `shared/worktree-reap.integration.test.mjs` | New cases                                                                         | Switched to a pushed branch is removed, to an unpushed branch is kept, pushed but unmerged keeps its branch. Two of them fail on `main`  |
 | `subagent/tui-native-observe.test.ts` automatic child reap (#803)                          | Controls on the reaping worker wait briefly, then fail. A second group reap joins | Asserted the removed refusals. The sibling stays controllable, as before                                                                 |
 | `subagent/headless-foreground.test.ts` concurrent resumes                                  | The second resume waits for the first                                             | Asserted the removed refusal                                                                                                             |
+| `subagent/tui-root-test-extension.ts` concurrent resumes                                   | The real-Pi fixture checks successive attempts 3 and 4                            | Asserted the removed refusal. Both operations now finish in turn                                                                         |
 | `subagent/native-lifecycle-control-machine.test.ts`                                        | Two reap-control tests deleted                                                    | The `operation` transition they tested is gone                                                                                           |
 | `subagent/native-rpc-machine.test.ts`, `subagent/native-rpc.test.ts`                       | A prompt behind a running control waits                                           | Asserted the removed busy refusal                                                                                                        |
 | `subagent/initial-dispatch-recovery.test.ts` attempt recheck                               | Deleted                                                                           | A child's attempt never changes. The test mutated it by hand                                                                             |
@@ -1136,7 +1137,7 @@ it has one.
 | `subagent/tui-root-test-extension.ts:207`       | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
 | `subagent/tui-root-test-extension.ts:584`       | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
 | `subagent/tui-root-test-extension.ts:1439`      | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/tui-root-test-extension.ts:1739`      | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
+| `subagent/tui-root-test-extension.ts:1742`      | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
 | `subagent/tui-worker-client.ts:92`              | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
 | `subagent/tui-worker-client.ts:176`             | Retained status is a fallback for a gone socket. Without it the original socket error is thrown.                               | read by hand |
 | `subagent/tui-worker-extension.ts:163`          | Unreadable policy must never grant access or strand an unattended TUI.                                                         | site comment |
