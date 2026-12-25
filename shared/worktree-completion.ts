@@ -55,6 +55,10 @@ export interface CompletionInspection {
   branchIdentity?: string;
   branchName?: string;
   branchFsType?: string;
+  /** The recorded branch tip is in a remote-tracking branch. */
+  branchPushed?: boolean;
+  /** Why the checked-out commit of a worktree that switched branches is not safe to remove. */
+  checkoutUnsaved?: string;
   /** Durable guarded reap proof for reconciling an already-removed checkout. */
   reap?: {
     phase: "intent" | "worktree-removed" | "cleaned";

@@ -124,17 +124,24 @@ test("idle reserved root classification", () => {
           reserved && idle && !pending,
         );
 });
-test("tree inventory classifies missing replaced locked prunable and overlapping trees", () => {
+test("tree inventory classifies missing, locked, prunable, overlapping and switched trees", () => {
   const own = { path: record.path, branch: record.branch, overlaps: true };
   for (const exists of [true, false]) {
     assert.equal(accept({ type: "trees", record, exists, trees: [] }).flag, exists);
     assert.equal(accept({ type: "trees", record, exists, trees: [own] }).flag, !exists);
   }
-  for (const patch of [{ branch: "other" }, { lockedReason: "" }, { prunableReason: "" }])
+  for (const patch of [{ lockedReason: "" }, { prunableReason: "" }])
     assert.equal(
       accept({ type: "trees", record, exists: true, trees: [{ ...own, ...patch }] }).flag,
       true,
     );
+  // Another branch checked out is not a different worktree. The host judges its commit.
+  for (const branch of ["other", undefined]) {
+    const switched = accept({ type: "trees", record, exists: true, trees: [{ ...own, branch }] });
+    assert.equal(switched.flag, false);
+    assert.equal(switched.switched, true);
+  }
+  assert.equal(accept({ type: "trees", record, exists: true, trees: [own] }).switched, false);
   for (const overlaps of [true, false])
     for (const branch of ["worker", "other"])
       assert.equal(

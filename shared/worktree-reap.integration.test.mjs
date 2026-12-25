@@ -383,6 +383,63 @@ test("clean merged root reap removes its checkout and guarded local branch", asy
     await assert.rejects(git(["show-ref", "--verify", `refs/heads/${target.branch}`], target.repo));
   }));
 
+const commitIn = async (path) => {
+  await git(
+    ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"].concat([
+      "commit",
+      "--allow-empty",
+      "-m",
+      "switched work",
+    ]),
+    path,
+  );
+  return (await git(["rev-parse", "HEAD"], path)).trim();
+};
+const remoteDefault = async (target, oid) => {
+  await git(["update-ref", "refs/remotes/origin/main", oid], target.repo);
+  await git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], target.repo);
+};
+
+test("a clean merged root that switched to a pushed branch is removed", async () =>
+  fixture(async (_root, records) => {
+    const target = records[0];
+    await remoteDefault(target, target.unmergedOid);
+    await git(["switch", "-c", "fixture-other"], target.path);
+    const head = await commitIn(target.path);
+    await git(["update-ref", "refs/remotes/origin/fixture-other", head], target.repo);
+    const report = await reapOwnedWorktrees(req(records, { mergedRootPolicy: true }));
+    assert.ok(report.removed.includes(target.path));
+    await assert.rejects(fs.lstat(target.path), { code: "ENOENT" });
+    assert.equal((await git(["rev-parse", "refs/heads/fixture-other"], target.repo)).trim(), head);
+  }));
+
+test("a root that switched to an unpushed branch is kept", async () =>
+  fixture(async (_root, records) => {
+    const target = records[0];
+    await remoteDefault(target, target.unmergedOid);
+    await git(["switch", "-c", "fixture-local"], target.path);
+    await commitIn(target.path);
+    await assert.rejects(reapOwnedWorktrees(req(records, { mergedRootPolicy: true })));
+    assert.ok((await fs.lstat(target.path)).isDirectory());
+  }));
+
+test("a clean pushed but unmerged root is removed and keeps its local branch", async () =>
+  fixture(async (_root, records) => {
+    const target = records[0];
+    await remoteDefault(target, target.baseCommit);
+    await git(
+      ["update-ref", `refs/remotes/origin/${target.branch}`, target.unmergedOid],
+      target.repo,
+    );
+    const report = await reapOwnedWorktrees(req(records, { mergedRootPolicy: true }));
+    assert.ok(report.removed.includes(target.path));
+    await assert.rejects(fs.lstat(target.path), { code: "ENOENT" });
+    assert.equal(
+      (await git(["rev-parse", `refs/heads/${target.branch}`], target.repo)).trim(),
+      target.unmergedOid,
+    );
+  }));
+
 test("recorded exact PR head ancestry permits a squash-style merged branch reap", async () =>
   fixture(async (_root, records) => {
     const target = records[0];

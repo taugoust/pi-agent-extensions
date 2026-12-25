@@ -273,6 +273,20 @@ export function ownedWorktreeCompletionHost(
     });
     let identityChanged = treeObservation.flag!;
     const registeredWorktree = treeObservation.registered!;
+    // A worktree that switched to another branch is judged by the commit it has checked out.
+    // It may go only when that commit is merged or pushed.
+    let checkoutUnsaved: string | undefined;
+    if (treeObservation.switched) {
+      const checkedOut = trees.find((t) => t.path === r.path)?.branch;
+      const head = (await worktreeGit(["rev-parse", "HEAD"], r.path, signal)).trim();
+      // Any remote-tracking branch, the default one included, holds merged or pushed work.
+      if (!(await inRemoteBranch(head, r.commonDir, signal))) {
+        identityChanged = true;
+        checkoutUnsaved =
+          `The worktree has ${checkedOut ? `branch ${checkedOut}` : "a detached HEAD"} ` +
+          `checked out, and its commit ${head.slice(0, 12)} is neither merged nor pushed`;
+      }
+    }
     const idleReservedRoot = decide({
       type: "idle-root",
       reserved: reservedRoot,
@@ -405,6 +419,8 @@ export function ownedWorktreeCompletionHost(
       }
       branchIdentity = digest.digest("hex");
     }
+    const branchPushed =
+      branchOid !== undefined && (await inRemoteBranch(branchOid, r.commonDir, signal));
     const inspection = decide({
       type: "inspection",
       record: r,
@@ -426,6 +442,8 @@ export function ownedWorktreeCompletionHost(
         branchOid,
         branchIdentity,
         branchFsType,
+        branchPushed,
+        ...(checkoutUnsaved ? { checkoutUnsaved } : {}),
       },
     }).inspection!;
     return inspection;
@@ -522,6 +540,8 @@ export function ownedWorktreeCompletionHost(
         released: borrower.released,
       })),
       identityChanged: inspection.identityChanged,
+      checkoutUnsaved: inspection.checkoutUnsaved,
+      branchPushed: inspection.branchPushed === true,
       dirty: inspection.remainingFiles,
       dirtyPaths: inspection.remainingPaths,
       worktreeExists: inspection.worktreeExists,
@@ -591,6 +611,7 @@ export function ownedWorktreeCompletionHost(
         active: inspection.active,
         activityUnavailable: inspection.activityUnavailable,
         identityChanged: inspection.identityChanged,
+        checkoutUnsaved: inspection.checkoutUnsaved,
         worktreeExists: inspection.worktreeExists,
         worktreeRegistered: inspection.registeredWorktree,
         branchOid: inspection.branchOid,
@@ -649,6 +670,25 @@ async function inRemoteDefaultBranch(
     if (await isAncestor(oid, branch, repository, signal)) return true;
   }
   return false;
+}
+
+/** True when a remote-tracking branch contains the commit, so the work is pushed. */
+async function inRemoteBranch(
+  oid: string,
+  repository: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    const refs = await worktreeGit(
+      ["for-each-ref", "--format=%(refname)", "--contains", oid, "refs/remotes/"],
+      repository,
+      signal,
+    );
+    return refs.trim().length > 0;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return false;
+  }
 }
 
 async function removeIgnoredWorktreeFiles(path: string, signal?: AbortSignal): Promise<void> {

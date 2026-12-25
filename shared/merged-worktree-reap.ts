@@ -94,6 +94,8 @@ export async function decideMergedWorktreeReap(
       released: borrower.released,
     })),
     identityChanged: inspection.identityChanged,
+    ...(inspection.checkoutUnsaved ? { checkoutUnsaved: inspection.checkoutUnsaved } : {}),
+    branchPushed: inspection.branchPushed === true,
     dirty: inspection.remainingFiles,
     ...(inspection.remainingPaths ? { dirtyPaths: inspection.remainingPaths } : {}),
     worktreeExists: inspection.worktreeExists,

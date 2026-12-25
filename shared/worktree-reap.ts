@@ -424,7 +424,8 @@ export async function reapOwnedWorktrees(
           }
         }
         const deleteRootBranch =
-          mergedDecision?.decision === "remove" ||
+          (mergedDecision?.decision === "remove" &&
+            mergedDecision.deleteBranchAfterReconcile !== false) ||
           mergedDecision?.decision === "retry-branch" ||
           (mergedDecision?.decision === "reconcile-root" &&
             mergedDecision.deleteBranchAfterReconcile === true);
@@ -440,7 +441,8 @@ export async function reapOwnedWorktrees(
         }
         dispatch({ type: "removed", record });
         if (
-          mergedDecision?.decision === "reconcile-root" &&
+          (mergedDecision?.decision === "reconcile-root" ||
+            mergedDecision?.decision === "remove") &&
           mergedDecision.deleteBranchAfterReconcile === false
         ) {
           mergedPolicy = mergedReapStep(mergedDecision, { type: "retained-reported" });

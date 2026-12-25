@@ -38,7 +38,8 @@ export function blocker(s: CompletionInspection, marker: WorktreeCompletion): st
   if (s.activityUnavailable) return s.activityUnavailable;
   if (s.active || !s.released)
     return s.activeReason ?? "An agent or user may still be using the worktree";
-  if (s.identityChanged) return "Worktree or branch identity changed or is linked elsewhere";
+  if (s.identityChanged)
+    return s.checkoutUnsaved ?? "Worktree or branch identity changed or is linked elsewhere";
   if (s.remainingFiles)
     return (
       "Worktree contains remaining files or protected repository state" +
