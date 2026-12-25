@@ -12,7 +12,7 @@ import { authenticationBinding, supervisorAuthenticationHeaders } from "./superv
 import { homedir } from "node:os";
 import {
   ancestryStateRoot as nativeTuiStateRoot,
-  readJobAncestry,
+  createJobAncestryReader,
   ownsJob,
   privateEvidenceDirectory as privateDirectory,
 } from "../shared/readonly-job-ancestry.ts";
@@ -1110,6 +1110,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
       watchNotified.set(id, sequence);
     const owner = sessionId(ctx);
     const readonlyGeneration = deliveryState.generation;
+    const readAncestry = createJobAncestryReader(nativeTuiStateRoot(process.env, homedir()), owner);
     let readonlyJobs!: HarnessReadOnlyJobs;
     const assertReadonlyOwner = () => {
       if (
@@ -1143,7 +1144,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
             Buffer.from(input.cursor, "base64url").toString("utf8"),
           ).fingerprint;
         }
-        const ancestry = readJobAncestry(nativeTuiStateRoot(process.env, homedir()), owner);
+        const ancestry = readAncestry();
         // A later page of the same recent listing reuses it when ownership is unchanged.
         const reused =
           listSnapshot &&
@@ -1154,11 +1155,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
             : undefined;
         const all = reused ? reused.all : await service.listReadOnlyOwners(ancestry.owners);
         assertReadonlyOwner();
-        if (
-          !reused &&
-          readJobAncestry(nativeTuiStateRoot(process.env, homedir()), owner).fingerprint !==
-            ancestry.fingerprint
-        )
+        if (!reused && readAncestry().fingerprint !== ancestry.fingerprint)
           throw new Error("Read-only job ancestry changed. Retry");
         const fingerprint = createHash("sha256")
           .update(ancestry.fingerprint)
@@ -1244,7 +1241,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
           throw new Error("Invalid read-only job output request");
         const service = await readonlyManager();
         assertReadonlyOwner();
-        const ancestry = readJobAncestry(nativeTuiStateRoot(process.env, homedir()), owner);
+        const ancestry = readAncestry();
         privateDirectory(service.store.jobDir(input.jobId));
         const metadata = await service.store.readMetadata(input.jobId);
         if (metadata.id !== input.jobId || !ownsJob(ancestry.owners, metadata))
@@ -1260,7 +1257,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
         const record = await service.get(input.jobId, false, authorize);
         const snapshot = await service.outputReadOnly(input.jobId, authorize);
         assertReadonlyOwner();
-        const currentAncestry = readJobAncestry(nativeTuiStateRoot(process.env, homedir()), owner);
+        const currentAncestry = readAncestry();
         privateDirectory(service.store.jobDir(input.jobId));
         const currentMetadata = await service.store.readMetadata(input.jobId);
         if (

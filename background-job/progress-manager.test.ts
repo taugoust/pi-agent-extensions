@@ -8,6 +8,7 @@ import { JobStore } from "./store.ts";
 import { deliverJobStall } from "./progress-notification.ts";
 import { waitingOnlyOnStalledJobs } from "./progress.ts";
 import { processStartToken } from "./tmux.ts";
+import { processTreeProgress } from "./process-progress.ts";
 import type { JobRecord } from "./types.ts";
 
 async function fixture(t: any) {
@@ -65,13 +66,14 @@ async function fixture(t: any) {
       stops++;
     },
   } as any;
-  const manager = () =>
+  const manager = (treeProgress?: typeof processTreeProgress) =>
     new BackgroundJobManager(
       store,
       backend,
       () => now,
       100,
-      async () => (cpu === undefined ? undefined : { identity: "tree-epoch", cpuUsec: cpu }),
+      treeProgress ??
+        (async () => (cpu === undefined ? undefined : { identity: "tree-epoch", cpuUsec: cpu })),
     );
   async function output(start = 0) {
     await writeFile(store.path(id, "output.log"), "tail");
@@ -262,6 +264,47 @@ test("a live adopted job prevents solely-stalled worker classification", async (
     ),
     [],
   );
+});
+
+test("a daemon build's redirected log growth prevents stalls with idle command CPU", async (t) => {
+  const f = await fixture(t);
+  const log = join(f.record.metadata.cwd, "build.log");
+  await writeFile(log, "place stage\n");
+  const fields = Array(30).fill("0");
+  fields[0] = "S";
+  fields[19] = "123";
+  const procStat = `123 (nix build) ${fields.join(" ")}`;
+  const service = f.manager((root) =>
+    processTreeProgress(root, {
+      read: async (path) =>
+        path.endsWith("/stat") ? procStat : path.endsWith("/schedstat") ? "42000 0 1" : "",
+      list: async () => ["123"],
+      stat: async (path) => {
+        if (path !== "/proc/123/fd/1") throw new Error("Not a file output");
+        return stat(log);
+      },
+    }),
+  );
+  const notices: unknown[] = [];
+  const enqueue = (notice: unknown) => {
+    notices.push(notice);
+    return true;
+  };
+  await deliverJobStall(service, f.record, enqueue);
+  for (const time of [100, 200, 300]) {
+    f.setTime(time);
+    await writeFile(log, "route stage\n".repeat(time));
+    await deliverJobStall(service, f.record, enqueue);
+    assert.equal(f.record.stall, undefined);
+  }
+  assert.equal(notices.length, 0);
+  // The log is evidence of progress, not an exemption from stall detection.
+  f.setTime(400);
+  await deliverJobStall(service, f.record, enqueue);
+  assert.equal(notices.length, 1);
+  assert.ok(f.record.stall);
+  assert.equal(f.record.stall.cpuUsec, 42);
+  assert.equal(f.stops(), 0);
 });
 
 test("strict worker inventory refuses incomplete owned observations", async (t) => {

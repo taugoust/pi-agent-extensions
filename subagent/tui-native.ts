@@ -2323,24 +2323,24 @@ export class TuiNativeManager {
       }).effect === "held"
     );
   }
+  // Maintenance already retries every six hours. Deduplicate each refusal cause in memory,
+  // without leaving a persistent refusal that could prevent recovery after a restart.
+  private readonly deadOwnerReapFailures = new Map<string, string>();
   private async reapDeadOwnerGroups(owner: string): Promise<void> {
     if (this.inventoryErrors.length) return;
+    const refused = (id: string, error: unknown) => {
+      const cause = error instanceof Error ? error.message : String(error);
+      if (this.deadOwnerReapFailures.get(id) === cause) return;
+      this.deadOwnerReapFailures.set(id, cause);
+      try {
+        this.reportTerminalFailure?.(`Dead owner cleanup was refused for ${id}. ${cause}`);
+      } catch {}
+    };
     try {
       this.refreshGroupIndex();
-      const allNames = [...this.groupIndex.keys()].map((id) => `${id}.json`).sort();
-      let cursor: string | undefined;
-      try {
-        const saved = readPrivateJson(join(this.root, ".group-retention-cursor.json")) as any;
-        if (/^subagent-job-[a-f0-9]{24}\.json$/.test(saved.after)) cursor = saved.after;
-      } catch {}
-      const start = cursor ? allNames.findIndex((name) => name > cursor!) : -1;
-      const rotated =
-        start < 0 ? allNames : [...allNames.slice(start), ...allNames.slice(0, start)];
-      const candidates = rotated
-        .slice(0, MAX_RETENTION_SWEEP_GROUPS)
-        .map((name) => name.slice(0, -5));
+      // Pane cleanup must visit the entire inventory, independently of the bounded history GC.
+      const candidates = [...this.groupIndex.keys()].sort();
       const covered = new Set<string>();
-      let processedGroups = 0;
       for (const id of candidates) {
         if (covered.has(id)) continue;
         let root: Group | undefined;
@@ -2358,12 +2358,11 @@ export class TuiNativeManager {
         let descendants: Group[];
         try {
           descendants = this.descendantGroups(root.owner, [root]);
-        } catch {
+        } catch (error) {
+          refused(id, error);
           continue;
         }
         const groups = [root, ...descendants];
-        if (processedGroups + groups.length > MAX_RETENTION_SWEEP_GROUPS) continue;
-        processedGroups += groups.length;
         groups.forEach((group) => covered.add(group.id));
         let finished = true;
         for (const group of groups) {
@@ -2381,14 +2380,20 @@ export class TuiNativeManager {
         }
         if (finished) {
           try {
-            await this.reapStoppedDescendants(groups, { automatic: true });
-          } catch {
-            // A refused group must not block other finished owners in this batch.
+            const reaped = await this.reapStoppedDescendants(groups, {
+              automatic: true,
+              requireAll: true,
+            });
+            if (reaped) this.deadOwnerReapFailures.delete(id);
+            else refused(id, new Error("Cleanup could not verify every stopped descendant"));
+          } catch (error) {
+            // A refused group must not block other finished owners in this pass.
+            refused(id, error);
           }
         }
       }
     } catch {
-      // A later session activation retries the bounded sweep.
+      // A later maintenance pass retries the sweep.
     }
   }
   /** Resolve the exact worker process that owns a session before any dead-owner takeover. */
@@ -2415,7 +2420,19 @@ export class TuiNativeManager {
                 ? workerSessionId(join(candidate.directory, "session.jsonl"))
                 : undefined)) === owner,
         );
-      if (!children.length) return "unknown";
+      if (!children.length) {
+        // Root Pi owners have no worker record. Their exact saved process identities still
+        // prove death, while a resumed live owner refuses the existing observer lease.
+        const tokens = [...candidates.values()]
+          .filter((group) => group.owner === owner)
+          .map((group) => group.parentOwnerToken);
+        if (!tokens.length || tokens.some((token) => !/^[1-9][0-9]*:[0-9]+$/.test(token)))
+          return "unknown";
+        const live = await Promise.all(
+          [...new Set(tokens)].map((token) => processIsAlive(Number(token.split(":")[0]), token)),
+        );
+        return !live.some(Boolean);
+      }
       const evidence = await Promise.all(children.map((child) => this.processEvidence(child)));
       if (evidence.some((item) => item === false)) return false;
       return evidence.every((item) => item === true) ? true : "unknown";

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
+import type { Stats } from "node:fs";
 import { processStartToken } from "./tmux.ts";
 
 /** Linux descendant accounting. Any incomplete subtree is unknown, never zero CPU. */
@@ -8,11 +9,14 @@ export async function processTreeProgress(
   io: {
     read: (path: string) => Promise<string>;
     list: (path: string) => Promise<string[]>;
+    stat?: (path: string) => Promise<Stats>;
   } = {
     read: (path) => readFile(path, "utf8"),
     list: (path) => readdir(path),
   },
-): Promise<{ identity: string; cpuUsec: number; waitedTicks?: number } | undefined> {
+): Promise<
+  { identity: string; cpuUsec: number; waitedTicks?: number; outputVersion?: string } | undefined
+> {
   try {
     const token = (pid: number) =>
       processStartToken(pid, {
@@ -23,6 +27,7 @@ export async function processTreeProgress(
     const pending = [root.pid];
     const seen = new Set<number>();
     const identities: string[] = [];
+    const outputFiles = new Set<string>();
     let waitedTicks = 0;
     let runtimeNs = 0n;
     while (pending.length) {
@@ -39,6 +44,17 @@ export async function processTreeProgress(
       if (!fields[19] || usage.some((n) => !Number.isFinite(n))) return undefined;
       waitedTicks += usage.reduce((sum, n) => sum + n, 0);
       identities.push(`${pid}:${birth}`);
+      // Shell redirections can bypass captured output. Follow only this command tree's
+      // stdout/stderr, not arbitrary cwd files or unrelated nix-daemon builds.
+      for (const fd of [1, 2]) {
+        try {
+          const info = await (io.stat ?? stat)(`/proc/${pid}/fd/${fd}`);
+          if (info.isFile())
+            outputFiles.add(`${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`);
+        } catch {
+          // Pipes, closed descriptors and inaccessible files add no progress evidence.
+        }
+      }
       // Children belong to individual threads, not necessarily the process's main thread.
       for (const tid of await io.list(`/proc/${pid}/task`)) {
         const task = `/proc/${pid}/task/${tid}`;
@@ -63,6 +79,13 @@ export async function processTreeProgress(
       identity: createHash("sha256").update(identities.sort().join(",")).digest("hex"),
       cpuUsec: Number(runtimeNs) / 1000,
       waitedTicks,
+      ...(outputFiles.size
+        ? {
+            outputVersion: createHash("sha256")
+              .update([...outputFiles].sort().join(","))
+              .digest("hex"),
+          }
+        : {}),
     };
   } catch {
     return undefined;
