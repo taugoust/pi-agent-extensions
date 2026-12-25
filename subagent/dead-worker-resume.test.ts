@@ -523,7 +523,7 @@ for (const failureStage of ["store", "save"] as const)
       }
     });
 
-test("resume of a worker whose process died passes the worktree activity check", async () => {
+async function resumeDeadWorker(goalLaunch = false, goalStatus: "paused" | "blocked" = "paused") {
   const root = await mkdtemp(join(tmpdir(), "pi-dead-worker-resume-"));
   const restore = withEnvironment({
     HOME: join(root, "home"),
@@ -537,6 +537,12 @@ test("resume of a worker whose process died passes the worktree activity check",
   await mkdir(repo);
   gitRepository(repo);
   const owner = "parent";
+  const restoreGoals = goalStoreFixture(root);
+  const assignment = {
+    entryId: "99999999-9999-4999-8999-999999999999",
+    policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+    goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+  };
   const placement = {
     socketPath: join(root, "tmux.sock"),
     serverEpoch: "1:2",
@@ -586,6 +592,8 @@ test("resume of a worker whose process died passes the worktree activity check",
       placement: { ...placement, paneId: `%${launches}` },
       activityCwd: input.activityCwd,
       cleanupWorktreesOnReap: input.cleanupWorktreesOnReap,
+      assignedGoal: input.assignedGoal,
+      tools: input.tools,
     };
     store.writeManifest(manifest);
     launched.push(input);
@@ -606,6 +614,7 @@ test("resume of a worker whose process died passes the worktree activity check",
     const started = await manager.launch(
       {
         task: "work in a worktree",
+        ...(goalLaunch ? { tools: assignment.goalTools } : {}),
         worktree: true,
         cleanupWorktreesOnReap: true,
         background: true,
@@ -613,27 +622,82 @@ test("resume of a worker whose process died passes the worktree activity check",
       },
       owner,
       repo,
+      undefined,
+      undefined,
+      undefined,
+      goalLaunch ? assignment : undefined,
     );
     const jobId = started.details.job_id;
     const child = () => manager.groups.get(jobId).children[0];
-    await waitUntil("the first attempt to start", () => child().started === true);
+    await waitUntil("the first attempt to start", () => {
+      assert.equal(child().error, undefined);
+      return child().started === true;
+    });
     const server = servers[0];
     server.settled({
       assistant: { stopReason: "stop", content: [{ type: "text", text: "done" }] },
     });
-    await waitUntil("the first attempt to finish", async () => {
-      await manager.refresh(owner);
-      return child().state === "completed";
-    });
+    if (!goalLaunch)
+      await waitUntil("the first attempt to finish", async () => {
+        await manager.refresh(owner);
+        return child().state === "completed";
+      });
     // Its Pi is killed: nothing listens on its control socket any more.
     await server.close();
     servers.length = 0;
 
-    const resumed = await manager.operation(
-      { operation: "resume", task_id: child().taskId, message: "Continue" },
-      owner,
-    );
-    assert.notEqual(resumed.details.job_id, jobId);
+    let resumedJob: string;
+    if (goalLaunch) {
+      child().state = "cancelled";
+      child().assignedGoalStatus = goalStatus;
+      manager.save(manager.groups.get(jobId));
+      const previous = {
+        taskId: child().taskId,
+        childId: child().childId,
+        jobId,
+        attempt: child().attempt,
+      };
+      const store = savedGoalStore(owner);
+      store.save({
+        version: 1,
+        revision: 1,
+        entries: [
+          {
+            id: assignment.entryId,
+            revision: 1,
+            text: "Resume the stopped Goal",
+            status: goalStatus,
+            tasks: [],
+            child: previous,
+            tokenBudget: null,
+            tokensUsed: 0,
+            automaticTurns: 0,
+            noProgressTurns: 0,
+            summary: null,
+            waiting: null,
+          },
+        ],
+      });
+      manager.verifyGoalStopped = async () => {};
+      const resumed = await manager.launchGoal(
+        owner,
+        repo,
+        child().spec,
+        assignment,
+        previous,
+        launched[0].directory + "/session.jsonl",
+        true,
+      );
+      resumedJob = resumed.jobId;
+      assert.notEqual(child().reaped, true);
+    } else {
+      const resumed = await manager.operation(
+        { operation: "resume", task_id: child().taskId, message: "Continue" },
+        owner,
+      );
+      resumedJob = resumed.details.job_id;
+    }
+    assert.notEqual(resumedJob, jobId);
     await waitUntil("the new attempt to launch", () => launches === 2);
     assert.equal(launched[1].taskId, child().taskId);
     assert.equal(launched[1].attempt, 2);
@@ -641,9 +705,16 @@ test("resume of a worker whose process died passes the worktree activity check",
   } finally {
     for (const server of servers) await server.close();
     await manager.shutdown(false);
+    restoreGoals();
     restore();
     await rm(root, { recursive: true, force: true });
   }
+}
+
+test("resume of a worker whose process died passes the worktree activity check", () =>
+  resumeDeadWorker());
+test("a stopped Goal resumes in its worktree before its old attempt is reaped (#916)", async () => {
+  for (const status of ["paused", "blocked"] as const) await resumeDeadWorker(true, status);
 });
 
 test("resume refuses while the earlier attempt's process may still run", async () => {

@@ -48,6 +48,7 @@ import {
   worktreeOption,
   type WorktreeOption,
   type WorktreeInfo,
+  type WorktreeConflict,
 } from "../shared/subagent-worktrees.ts";
 import { promisify } from "node:util";
 import {
@@ -2056,7 +2057,8 @@ export class HeadlessForegroundManager {
           workerWorktreeContext(owner),
           resume?.previousChildId,
           async (path, supervisors) => {
-            if (await this.worktreeReuseActivity(path, supervisors)) return true;
+            const conflict = await this.worktreeReuseActivity(path, supervisors);
+            if (conflict) return conflict;
             return new TuiNativeManager(
               this.root,
               this.disposition,
@@ -3934,13 +3936,13 @@ export class HeadlessForegroundManager {
     });
     if (!authorization.accepted)
       throw new Error("Worktree cleanup requires the owning foreground reservation");
-    return this.worktreeReuseActivity(path, justReaped ? [justReaped] : []);
+    return Boolean(await this.worktreeReuseActivity(path, justReaped ? [justReaped] : []));
   }
   /** Read-only provisioning gate; callers supply verified supervisor attachments only. */
   async worktreeReuseActivity(
     path: string,
     supervisors: (WorktreeIdentity & { attempt?: number })[],
-  ): Promise<boolean> {
+  ): Promise<WorktreeConflict | undefined> {
     const inventory = new HeadlessForegroundManager(
       this.root,
       this.disposition,
@@ -4098,7 +4100,12 @@ export class HeadlessForegroundManager {
             physicalIdentityValid: false,
             observationUnavailable: false,
           });
-          if (pendingCheck.decision === "block-activity") return true;
+          if (pendingCheck.decision === "block-activity")
+            return {
+              jobId: group.id,
+              childId: child.childId,
+              name: inventory.canonicalTitle(child),
+            };
           continue;
         }
         const activityCwd = child.activityCwd ?? manifest?.activityCwd;
@@ -4188,9 +4195,10 @@ export class HeadlessForegroundManager {
             `Managed foreground physical checkout identity is unavailable ` +
               `for ${group.owner}/${group.id}/${child.childId}`,
           );
-        if (activityDecision.decision === "block-activity") return true;
+        if (activityDecision.decision === "block-activity")
+          return { jobId: group.id, childId: child.childId, name: inventory.canonicalTitle(child) };
       }
-    return false;
+    return undefined;
   }
   /** Internal ancestry reader: owners must come from validated manifest/session traversal. */
   retainedWorktreeReapTargets(verifiedOwners: string[]) {
