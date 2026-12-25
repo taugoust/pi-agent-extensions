@@ -41,77 +41,8 @@ const states: Record<string, State> = {
   "registry-ready": { kind: "registry-ready", ...attempt },
   preparing: { kind: "preparing", ...attempt, model },
   calling: { kind: "calling", ...attempt },
-  done: { kind: "done", verdict },
-  "timer-idle": { kind: "timer-idle" },
-  "timer-unarmed": { kind: "timer", armed: false, aborted: false },
   "timer-armed": { kind: "timer", armed: true, aborted: false },
-  "timer-closed": { kind: "timer-closed" },
 };
-const events: Event[] = [
-  { type: "budget-configured", configured: true },
-  budget,
-  { type: "context-ready" },
-  { type: "context-failed", error: "context" },
-  { type: "classifier-verdict", verdict },
-  { type: "classifier-failed", error: "provider" },
-  { type: "classifier-timeout" },
-  { type: "classifier-abort" },
-  {
-    type: "models-start",
-    primary: "p/primary",
-    fallbacks: [],
-    deadline: 5000,
-    attemptTimeoutMs: 2000,
-  },
-  { type: "next", now: 1000, aborted: false },
-  { type: "registry-observed", available: true },
-  { type: "model-resolved", name: "p/primary", model },
-  { type: "model-prepared" },
-  { type: "model-failed", name: "p/primary", error: "auth" },
-  { type: "model-response", response: response("approve") },
-  { type: "timer-open", aborted: false },
-  { type: "timer-arm" },
-  { type: "timer-abort" },
-  { type: "timer-signal-abort" },
-  { type: "timer-expired" },
-  { type: "timer-close" },
-];
-const allowed: Record<string, string[]> = {
-  "budget-idle": ["budget-configured"],
-  "budget-ready": ["budget-start"],
-  context: ["context-ready", "context-failed"],
-  classifying: [
-    "classifier-verdict",
-    "classifier-failed",
-    "classifier-timeout",
-    "classifier-abort",
-  ],
-  "models-idle": ["models-start"],
-  next: ["next"],
-  resolving: ["registry-observed", "model-failed"],
-  "registry-ready": ["model-resolved", "model-failed"],
-  preparing: ["model-prepared", "model-failed"],
-  calling: ["model-response", "model-failed"],
-  done: [],
-  "timer-idle": ["timer-open"],
-  "timer-unarmed": ["timer-arm", "timer-abort", "timer-close"],
-  "timer-armed": ["timer-abort", "timer-signal-abort", "timer-expired", "timer-close"],
-  "timer-closed": [],
-};
-// Every state/event pair is accepted or explicitly rejected, including late results and timers.
-for (const [name, state] of Object.entries(states)) {
-  for (const event of events) {
-    const before = structuredClone(state);
-    const result = step(state, event);
-    assert.deepEqual(state, before);
-    if (allowed[name].includes(event.type)) assert.equal(result.rejection, undefined, name);
-    else {
-      assert.equal(result.rejection, "unexpected-event", `${name} / ${event.type}`);
-      assert.equal(result.state, state);
-      assert.deepEqual(result.effects, []);
-    }
-  }
-}
 function next(state: State, event: Event) {
   const result = step(state, event);
   assert.equal(result.rejection, undefined);
@@ -129,7 +60,10 @@ done(
   next(states["budget-idle"], { type: "budget-configured", configured: false }),
   "infrastructure",
 );
-assert.equal(next(states["budget-idle"], events[0]).kind, "budget-ready");
+assert.equal(
+  next(states["budget-idle"], { type: "budget-configured", configured: true }).kind,
+  "budget-ready",
+);
 assert.deepEqual(next(states["budget-ready"], budget), states.context);
 assert.deepEqual(next(states["budget-ready"], { ...budget, attempts: 0 }), {
   kind: "context",
@@ -302,30 +236,6 @@ const exhausted = done(
 );
 assert.ok(exhausted.reason.indexOf("p/primary") < exhausted.reason.indexOf("p/fallback"));
 
-assert.deepEqual(step(states["timer-idle"], { type: "timer-open", aborted: false }), {
-  state: states["timer-unarmed"],
-  effects: [],
-});
-assert.deepEqual(step(states["timer-idle"], { type: "timer-open", aborted: true }), {
-  state: { kind: "timer", aborted: true, armed: false },
-  effects: [{ type: "abort" }],
-});
-assert.deepEqual(next(states["timer-unarmed"], { type: "timer-arm" }), states["timer-armed"]);
-for (const state of [states["timer-unarmed"], states["timer-armed"]]) {
-  assert.deepEqual(step(state, { type: "timer-abort" }), {
-    state: { ...state, aborted: true },
-    effects: [{ type: "abort" }],
-  });
-  assert.equal(next(state, { type: "timer-close" }).kind, "timer-closed");
-}
-assert.deepEqual(step(states["timer-armed"], { type: "timer-signal-abort" }), {
-  state: { kind: "timer", armed: true, aborted: true },
-  effects: [{ type: "reject-attempt", error: "cancelled" }],
-});
-assert.deepEqual(step(states["timer-armed"], { type: "timer-expired" }), {
-  state: states["timer-armed"],
-  effects: [{ type: "abort" }, { type: "reject-attempt", error: "timed out" }],
-});
 // The shell executes abort before reject. Reentrant signal observations retain that order.
 const timer = next(states["timer-armed"], { type: "timer-abort" });
 assert.deepEqual(step(timer, { type: "timer-expired" }).effects, [

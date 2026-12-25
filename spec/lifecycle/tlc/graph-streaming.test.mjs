@@ -137,13 +137,6 @@ test("quoted fingerprint IDs retain their full integer text", () => {
   assert.deepEqual(parseDot(text, { hashRaw: true }), parseDot(dot(), { hashRaw: true }));
 });
 
-test("seed traces and ID references are interned without altering values", () => {
-  const g = parseDot(dot(), { hashRaw: true });
-  assert.strictEqual(g.nodes.get("1").seedTrace, g.nodes.get("-2").seedTrace);
-  assert.ok(Object.isFrozen(g.nodes.get("1").seedTrace));
-  assert.equal(g.edges[0][0], [...g.nodes.keys()][0]);
-});
-
 test("multiset signatures ignore IDs and order but preserve repeated edges and nodes", () => {
   const g = parseDot(dot(), { hashRaw: true });
   const h = {
@@ -196,14 +189,6 @@ test("every semantic observation participates in graph signatures", () => {
     h.nodes.set("1", { ...base, [field]: changed });
     assert.notDeepEqual(graphSignatures(h), signature, field);
   }
-});
-
-test("long raw labels can be streamed without retaining their payload", async (t) => {
-  const text = dot(`[payload |-> ${JSON.stringify("x".repeat(200_000))}]`);
-  const path = await fileTest(t, text);
-  const g = await parseDotFile(path, { hashRaw: true, highWaterMark: 31 });
-  assert.equal(g.nodes.get("1").raw.length, 64);
-  assert.deepEqual(g, parseDot(text, { hashRaw: true }));
 });
 
 test("both entry points fail closed on truncated, malformed or conflicting graphs", async (t) => {

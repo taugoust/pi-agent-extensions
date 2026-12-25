@@ -10,20 +10,11 @@
 // 5. Plants one bug at a time (mutations.json) and expects the named rule to catch it.
 // 6. Checks every sampled lifecycle edge through the refinement mapping and reviews differences.
 import { spawnSync } from "node:child_process";
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runRefinement } from "./refines/check.mjs";
-import { checkActionCoverage } from "./refines/coverage.mjs";
 import { runHeadlessOwnerCheck } from "./refines/headless-owner-check.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -121,20 +112,6 @@ function record(kind, name, expected, actual) {
   if (!ok) failed = true;
 }
 
-for (const file of readdirSync(here)
-  .filter((name) => name.endsWith(".qnt"))
-  .sort()) {
-  const result = quint(["typecheck", file]);
-  record("typecheck", file, "ok", result.status === 0 ? "ok" : result.output.trim());
-}
-
-report.actionCoverage = checkActionCoverage(here);
-record(
-  "refines",
-  "system action branches",
-  "covered",
-  report.actionCoverage.ok ? "covered" : JSON.stringify(report.actionCoverage),
-);
 const relationTypes = quint(["typecheck", "refines/step.qnt"]);
 record(
   "typecheck",

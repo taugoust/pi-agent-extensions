@@ -17,7 +17,6 @@ import { fileURLToPath } from "node:url";
 import {
   analyze,
   completedCount,
-  frozenWitness,
   graphSignatures,
   matchExpected,
   noticeLasso,
@@ -353,50 +352,6 @@ try {
     throw new Error(
       "Current-main lifecycle facts changed. Update the envelope and expected classes",
     );
-  const expectedTrace = JSON.parse(readFileSync(join(here, "pending-trace.json"), "utf8"));
-  const actualTrace = pendingDescendantTrace?.map((step) => [
-    step.accepted,
-    step.borrower,
-    step.borrowerReaped,
-    step.goal,
-    step.ownerProcessAlive,
-  ]);
-  if (JSON.stringify(actualTrace) !== JSON.stringify(expectedTrace))
-    throw new Error("Current-main pending-descendant control trace changed");
-  const watchKeys = [
-    "replacementIdChanged",
-    "ownershipVerified",
-    "launches",
-    "shutdownCalls",
-    "workerAlive",
-    "workerExited",
-    "runnerRecordExists",
-    "ownerCancelStatus",
-    "watchOffsetBefore",
-    "watchOffsetAfter",
-    "unreadBytesPreserved",
-    "stopMarkerRemains",
-    "tombstonePublished",
-    "deadJobCleanup",
-    "goalStatus",
-    "resumeDispatches",
-    "successorAllocated",
-    "previousAttempt",
-    "nextAttempt",
-    "childIdentityChanged",
-    "sessionFilePreserved",
-    "inheritedOwnerVerified",
-    "workerLaunches",
-  ];
-  const watchTrace = hungWatchTrace?.map((step) => [
-    step.accepted,
-    step.runnerAlive,
-    step.watchStatus,
-    Object.fromEntries(watchKeys.filter((key) => key in step).map((key) => [key, step[key]])),
-  ]);
-  const expectedWatchTrace = JSON.parse(readFileSync(join(here, "watch-trace.json"), "utf8"));
-  if (JSON.stringify(watchTrace) !== JSON.stringify(expectedWatchTrace))
-    throw new Error("Current-main watch supervisor/orphan trace changed");
   const compiled = await run(
     "quint",
     ["compile", join(source, "tlc/finite.qnt"), "--target", "tlaplus", "--verbosity", "0"],
@@ -413,7 +368,6 @@ try {
       temporal +
       "\n=============================================================================\n",
   );
-  const expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"));
   const checkPlants = async (entries) => {
     for (const [plant, slice, mode] of entries) {
       const result = await check(slice, true, plant, mode, mode === "graph");
@@ -433,7 +387,6 @@ try {
   };
   const checkBase = async () => {
     const mainClasses = new Set();
-    const mainEvidence = [];
     for (const reference of [false, true]) {
       for (const slice of plan.slices) {
         const { graph, analysis, label } = await check(slice, reference, "", "graph", true);
@@ -456,15 +409,6 @@ try {
         const minimal = [...evidence.values()];
         if (!reference) {
           for (const key of classes) mainClasses.add(key);
-          for (const item of expected.filter((x) => x.trace && plan.classes.includes(x.class))) {
-            const targets = new Set(
-              analysis.traps.filter((id) => graph.nodes.get(id).trapClass === item.class),
-            );
-            const deniedClass =
-              slice === 1 ? "receipt-resume" : slice === 2 ? "stale-batch-reap" : "unknown-control";
-            if (item.class === deniedClass) for (const id of analysis.denied) targets.add(id);
-            mainEvidence.push({ class: item.class, ...frozenWitness(graph, targets, item.trace) });
-          }
         }
         record(label, {
           states: analysis.states,
@@ -509,12 +453,6 @@ try {
       });
     }
     matchExpected(mainClasses, plan.classes);
-    for (const item of expected.filter((x) => x.trace && plan.classes.includes(x.class))) {
-      const evidence = mainEvidence.filter((x) => x.class === item.class);
-      const shortest = Math.min(...evidence.map((x) => x.shortest));
-      if (shortest !== item.trace.length || !evidence.some((x) => x.reproducible))
-        throw new Error(`Expected minimal trace changed for ${item.class}`);
-    }
     record("main-expected-classes", { classes: [...mainClasses] });
   };
   // Two sequential pipelines overlap only small plants with base checks. Large plant

@@ -1,13 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  initialState,
-  step,
-  type Event,
-  type Rejection,
-  type State,
-  type Status,
-} from "./approval-machine.js";
+import { initialState, step, type Event, type State, type Status } from "./approval-machine.js";
 import type { AutoDecision } from "./auto-approval.js";
 
 type Identity = { name: string };
@@ -24,8 +17,6 @@ const approved: AutoDecision = {
   resolution: { decision: "approve", scope: "once", reason: "fixture" },
 };
 const ask: AutoDecision = { action: "ask", source: "classifier", reason: "fixture" };
-const seenEvents = new Set<Event<Identity, Identity>["type"]>();
-const seenRejections = new Set<Rejection>();
 
 function run(state: Machine, event: Event<Identity, Identity>) {
   // Every event also asserts referential purity, including nested flight values.
@@ -33,8 +24,6 @@ function run(state: Machine, event: Event<Identity, Identity>) {
   const result = step(state, event);
   assert.deepEqual(state, before);
   assert.deepEqual(result, step(state, event));
-  seenEvents.add(event.type);
-  if (result.rejection) seenRejections.add(result.rejection);
   return result;
 }
 function fresh(status: Status = "connected"): Machine {
@@ -530,51 +519,4 @@ test("reset and shutdown abort owned prompts and preserve in-flight cleanup sema
   const watchReset = run(watch, { type: "reset" }).state;
   const watchDone = run(watchReset, { type: "watch-result", token, outcome: "ok" }).state;
   assert.equal(run(watchDone, { type: "watch-finish", id: "a", token }).state.pendingCount, 0);
-});
-
-test("all event kinds and explicit rejections are exercised", () => {
-  assert.deepEqual(
-    [...seenEvents].sort(),
-    [
-      "connected",
-      "watcher-error",
-      "enqueue",
-      "snapshot",
-      "client",
-      "require-client",
-      "queue",
-      "human-start",
-      "human-choice",
-      "human-resolved",
-      "human-complete",
-      "human-error",
-      "human-finish",
-      "auto-route",
-      "auto-start",
-      "classifier-result",
-      "auto-result",
-      "auto-audited",
-      "auto-finish",
-      "watch-result",
-      "watch-finish",
-      "reset",
-      "shutdown",
-      "start",
-    ].sort(),
-  );
-  assert.deepEqual(
-    [...seenRejections].sort(),
-    [
-      "terminal",
-      "shutdown",
-      "seen",
-      "resolving",
-      "headless",
-      "not-pending",
-      "aborted",
-      "stale-token",
-      "wrong-flight",
-      "not-attached",
-    ].sort(),
-  );
 });

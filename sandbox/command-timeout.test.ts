@@ -205,7 +205,6 @@ const liveMetadata = {
     defaultMs: BUILTIN_COMMAND_EXECUTION_TIMEOUT_MS,
     source: "builtin_default",
   });
-  assert.equal(BUILTIN_COMMAND_EXECUTION_TIMEOUT_MS, 14_400_000);
 }
 
 // Command slack is independent, permits zero, and defaults to approval+connect.

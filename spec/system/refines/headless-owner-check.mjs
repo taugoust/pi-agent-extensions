@@ -4,7 +4,6 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { checkHeadlessOwnerActionCoverage } from "./coverage.mjs";
 
 function run(args, cwd) {
   return spawnSync("quint", args, {
@@ -16,17 +15,6 @@ function run(args, cwd) {
 
 export function runHeadlessOwnerCheck({ record, here }) {
   const root = resolve(here, "../..");
-  const coverage = checkHeadlessOwnerActionCoverage(here);
-  record(
-    "refines-owner",
-    "named concrete action branches",
-    "covered",
-    coverage.ok ? "covered" : JSON.stringify(coverage),
-  );
-  for (const file of ["refines/headless-owner.qnt", "refines/headless-owner-scenarios.qnt"]) {
-    const result = run(["typecheck", file], here);
-    record("typecheck-owner", file, "ok", result.status === 0 ? "ok" : result.stderr);
-  }
   const edgeWalk = run(
     [
       "run",

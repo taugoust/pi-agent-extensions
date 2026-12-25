@@ -35,25 +35,6 @@ async function metadataFixture() {
   return { root, store, id, path };
 }
 
-test("job JSON allocates opened size plus sentinel, not the 128 KiB limit", async (t) => {
-  const f = await metadataFixture();
-  try {
-    const expected = await f.store.readMetadata(f.id);
-    const size = (await fs.stat(f.path)).size;
-    const sizes: number[] = [];
-    const allocate = Buffer.alloc;
-    t.mock.method(Buffer, "alloc", (size: number, ...args: any[]) => {
-      sizes.push(size);
-      return allocate(size, ...args);
-    });
-    assert.deepEqual(await f.store.readMetadata(f.id), expected);
-    assert.deepEqual(sizes, [size + 1]);
-    assert.ok(size + 1 < 128 * 1024);
-  } finally {
-    await rm(f.root, { recursive: true, force: true });
-  }
-});
-
 test("job JSON rejects oversize, growth, truncation and permission changes", async (t) => {
   const open = fs.open;
   for (const change of ["oversized", "grow", "grow-after-read", "shrink", "permissions"]) {

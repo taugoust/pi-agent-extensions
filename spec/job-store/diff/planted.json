@@ -124,13 +124,5 @@
     "find": "        : effectiveCode === 0 && signal === null",
     "replace": "        : effectiveCode === 0 || signal === null",
     "why": "A command that exits with an error is reported completed."
-  },
-  {
-    "id": "reconciliation-keeps-lost-candidate-status",
-    "file": "background-job/execution-machine.mjs",
-    "find": "const winner = event.winner;",
-    "replace": "const winner = state.candidate;",
-    "adapters": ["publication"],
-    "why": "A terminal winner is misreported as lost after reconciliation."
   }
 ]

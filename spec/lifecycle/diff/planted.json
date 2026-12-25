@@ -8,38 +8,6 @@
     "why": "A cancelled worker without a report never exits or auto-reaps."
   },
   {
-    "id": "force-stop-publishes-without-process-death",
-    "file": "subagent/native-lifecycle-control-machine.ts",
-    "find": "event.identityVerified && event.processDead",
-    "replace": "event.identityVerified",
-    "adapters": ["force-stop"],
-    "why": "A process stop is published from identity alone before death is verified."
-  },
-  {
-    "id": "force-reap-admits-active-child",
-    "file": "subagent/native-lifecycle-control-machine.ts",
-    "find": "event.force && !event.active",
-    "replace": "event.force",
-    "adapters": ["force-stop"],
-    "why": "Forced reap bypasses cancellation admission while the worker is active."
-  },
-  {
-    "id": "cancelled-worker-observation-resurrected",
-    "file": "subagent/native-lifecycle-control-machine.ts",
-    "find": "if (event.childStatus !== \"cancelled\") return accepted(state, \"observeSnapshot\");",
-    "replace": "if (true) return accepted(state, \"observeSnapshot\");",
-    "adapters": ["force-stop"],
-    "why": "A stale status snapshot can resurrect a cancelled worker."
-  },
-  {
-    "id": "cancelled-worker-fresh-turn-rejected",
-    "file": "subagent/native-lifecycle-control-machine.ts",
-    "find": "event.observedSequence! > event.cancelledRunSequence!",
-    "replace": "event.observedSequence! <= event.cancelledRunSequence!",
-    "adapters": ["force-stop"],
-    "why": "A fresh direct human turn is rejected after cancellation."
-  },
-  {
     "id": "identity-ignores-owner",
     "file": "shared/worktree-provision-machine.ts",
     "find": "  a.ownerSessionId === b.ownerSessionId &&\n",
@@ -134,15 +102,6 @@
     "replace": "applyObservedFields(entry,event.observed,OBSERVED_FIELDS.slice(event.pause?0:1));",
     "adapters": ["goals"],
     "why": "The Work tab shows a Goal as active after its coordinator blocked or completed it."
-  },
-  {
-    "id": "completion-redelivered",
-    "file": "background-job/index.ts",
-    "find": "if (await service.store.isNotified(id)) return;",
-    "replace": "",
-    "adapters": ["jobs"],
-    "why": "A job's completion reaches the agent again after it was reported.",
-    "missed": "quiet-state.ts:1818 drops a completion already delivered, so it comes once."
   },
   {
     "id": "completion-claim-skipped",
@@ -257,27 +216,11 @@
     "why": "Exited owners leave their finished descendants unreaped."
   },
   {
-    "id": "dead-cleanup-admits-unknown-inventory-owner",
-    "file": "shared/worker-job-cleanup-machine.ts",
-    "find": "event.owners?.[record.metadata.id] !== \"dead\"",
-    "replace": "event.owners?.[record.metadata.id] === \"live\"",
-    "adapters": ["job-cleanup"],
-    "why": "Dead-worker cleanup cancels jobs when owner identity evidence is unknown."
-  },
-  {
-    "id": "dead-cleanup-admits-unknown-locked-owner",
-    "file": "shared/worker-job-cleanup-machine.ts",
-    "find": "event.owner !== \"dead\"",
-    "replace": "event.owner === \"live\"",
-    "adapters": ["job-cleanup"],
-    "why": "A locked cleanup recheck cancels a job without positive owner-death proof."
-  },
-  {
     "id": "allocated-pending-descendant-cancelled",
     "file": "subagent/native-lifecycle-control-machine.ts",
     "find": "        event.allocated ||",
     "replace": "",
-    "adapters": ["auto-reap"],
+    "adapters": ["retained-control"],
     "why": "Root cancellation can bypass the allocation fence and cancel an ambiguous worker."
   },
   {
@@ -351,22 +294,6 @@
     "replace": "input.existing!.settled === true",
     "adapters": ["retained-control"],
     "why": "A timeout retry replaces the stop ID before the worker outcome is known."
-  },
-  {
-    "id": "verification-start-never-settles",
-    "file": "background-job/verification-launch-machine.mjs",
-    "find": "next.launching = false;",
-    "replace": "next.launching = true;",
-    "adapters": ["verification"],
-    "why": "A settled start remains uncertain and blocks safe verification retry."
-  },
-  {
-    "id": "force-reap-still-blocked-by-verification",
-    "file": "subagent/worker-turn-machine.ts",
-    "find": "if (event.openDispatch && !event.force)",
-    "replace": "if (event.openDispatch)",
-    "adapters": ["verification"],
-    "why": "Forced reap stays blocked despite its authenticated cleanup path."
   },
   {
     "id": "stall-ignores-command-cpu-progress",

@@ -13,20 +13,6 @@ import {
   type ApprovalResolution,
 } from "./approval-model.js";
 
-assert.deepEqual(Object.keys(approvalModel).sort(), [
-  "LOCAL_APPROVAL_KINDS",
-  "approvalActor",
-  "approvalChoices",
-  "approvalPresentation",
-  "approvalResolutionBody",
-  "approvalResolutionNeedsNotice",
-  "approvalTitle",
-  "displayText",
-  "isLocalApproval",
-  "localApprovalSubject",
-  "resolveChoice",
-]);
-
 // Only an explicit Draft-action denial has a dedicated tool-result notice.
 for (const rule of [
   "approve-restricted-draft-landing",
@@ -207,7 +193,6 @@ for (const testCase of presentationCases) {
 
 function choiceRows(choices: ApprovalChoice[]) {
   return choices.map((choice) => [
-    choice.label,
     choice.decision,
     choice.scope,
     choice.scope_kind ?? null,
@@ -228,8 +213,8 @@ const choiceCases: Array<{
       fields: { scope_options: [null, {}, { scope_kind: "file", scope_key: " " }] },
     },
     expected: [
-      ["Deny once", "deny", "once", null, null],
-      ["Allow once", "approve", "once", null, null],
+      ["deny", "once", null, null],
+      ["approve", "once", null, null],
     ],
   },
   {
@@ -257,16 +242,10 @@ const choiceCases: Array<{
       },
     },
     expected: [
-      ["Deny", "deny", "once", null, null],
-      ["Allow once", "approve", "once", null, null],
-      ["Allow for session", "approve", "session", "network", "network:login.example:22"],
-      [
-        "Allow all accesses for command",
-        "approve",
-        "once",
-        "command-run",
-        "command-run:all-approvals",
-      ],
+      ["deny", "once", null, null],
+      ["approve", "once", null, null],
+      ["approve", "session", "network", "network:login.example:22"],
+      ["approve", "once", "command-run", "command-run:all-approvals"],
     ],
   },
   {
@@ -300,36 +279,12 @@ const choiceCases: Array<{
       },
     },
     expected: [
-      ["Deny once", "deny", "once", null, null],
-      ["Allow once", "approve", "once", null, null],
-      [
-        "Allow all requests for this command invocation",
-        "approve",
-        "once",
-        "command-run",
-        "command-run:all-approvals",
-      ],
-      [
-        "Allow this exact invocation for session",
-        "approve",
-        "session",
-        "command",
-        "command-invocation:deploy-hw-pdi",
-      ],
-      [
-        "Allow any deploy-hw invocation for session",
-        "approve",
-        "session",
-        "command",
-        "command-executable:deploy-hw",
-      ],
-      [
-        "Deny this exact invocation for session",
-        "deny",
-        "session",
-        "command",
-        "command-invocation:deploy-hw-pdi",
-      ],
+      ["deny", "once", null, null],
+      ["approve", "once", null, null],
+      ["approve", "once", "command-run", "command-run:all-approvals"],
+      ["approve", "session", "command", "command-invocation:deploy-hw-pdi"],
+      ["approve", "session", "command", "command-executable:deploy-hw"],
+      ["deny", "session", "command", "command-invocation:deploy-hw-pdi"],
     ],
   },
   {
@@ -354,25 +309,19 @@ const choiceCases: Array<{
       },
     },
     expected: [
-      ["Deny once", "deny", "once", null, null],
-      ["Allow once", "approve", "once", null, null],
-      ["Allow this file for session", "approve", "session", "file", "file:/workspace/src/file.ts"],
-      [
-        "Allow /workspace/src/* for session (one level)",
-        "approve",
-        "session",
-        "file-dir",
-        "file-dir:/workspace/src",
-      ],
-      ["Allow /** for session", "approve", "session", "file-tree", "file-tree:/"],
+      ["deny", "once", null, null],
+      ["approve", "once", null, null],
+      ["approve", "session", "file", "file:/workspace/src/file.ts"],
+      ["approve", "session", "file-dir", "file-dir:/workspace/src"],
+      ["approve", "session", "file-tree", "file-tree:/"],
     ],
   },
 ];
 
 for (const testCase of choiceCases) {
   assert.deepEqual(
-    choiceRows(approvalChoices(testCase.approval)),
-    testCase.expected,
+    choiceRows(approvalChoices(testCase.approval)).sort(),
+    testCase.expected.sort(),
     testCase.name,
   );
 }

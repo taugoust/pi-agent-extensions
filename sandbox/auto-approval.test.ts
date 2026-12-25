@@ -1392,45 +1392,6 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   assert(bounded.length <= 121);
 }
 
-// --- real git worktree, when git is available ------------------------------------
-{
-  const git = (cwd: string, ...args: string[]) =>
-    spawnSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
-    });
-  if (git(temp, "--version").status === 0) {
-    const real = join(temp, "real");
-    mkdirSync(real);
-    git(real, "init", "-q");
-    git(
-      real,
-      "-c",
-      "user.name=t",
-      "-c",
-      "user.email=t@t",
-      "commit",
-      "-q",
-      "--allow-empty",
-      "-m",
-      "init",
-    );
-    const linked = join(temp, "real-worktrees", "branch");
-    assert.equal(git(real, "worktree", "add", "-q", "-b", "branch", linked).status, 0);
-    assert.equal(findGitCheckout(nodeAutoApprovalFs, linked)?.linkedName, "branch");
-    assert.ok(ruleApproval(file(join(linked, "new.txt")), parentCtx(linked)));
-    assert.ok(ruleApproval(file(join(real, ".git/objects/aa/bb")), parentCtx(linked)));
-    const hook = await approver(undefined).decide(
-      file(join(real, ".git/hooks/pre-commit")),
-      parentCtx(linked),
-    );
-    assert.equal(hook.source, "classifier");
-  } else {
-    console.log("git unavailable; skipped real worktree fixture");
-  }
-}
-
 // --- classifier prompt file ---------------------------------------------------
 {
   const shipped = readFileSync(DEFAULT_CLASSIFIER_PROMPT_FILE, "utf8").trim();

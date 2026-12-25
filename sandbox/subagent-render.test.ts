@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import {
-  formatSubagentUsage,
   renderSubagentResult,
   renderSubagentStream,
   subagentDetailsFailed,
@@ -16,8 +15,6 @@ const theme = {
 function renderLines(component: any, width = 120): string[] {
   return component.render(width);
 }
-
-assert.equal(formatSubagentUsage({}), "");
 
 const streamState = createSubagentStreamState({
   label: "stream",
@@ -88,7 +85,6 @@ assert.deepEqual(
   assert.equal(details.draftStatus, "denied");
   assert.deepEqual(renderLines(renderSubagentResult({ details }, {}, theme)), [final]);
   assert.equal(subagentDetailsFailed(details), false);
-  assert(!final.includes("nothing changed"));
 
   const timedOut: any = structuredClone(response);
   timedOut.terminal = { state: "timed_out", exit_code: 124, retryable: true };

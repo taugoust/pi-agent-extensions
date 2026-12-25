@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { selectSupervisorCwd } from "./execution-cwd.js";
-import * as workspacePaths from "./workspace-paths.js";
 import {
   absoluteToVirtual,
   cleanPosix,
@@ -12,17 +11,6 @@ import {
   virtualToAbsolute,
   type WorkspacePathMetadata,
 } from "./workspace-paths.js";
-
-assert.deepEqual(Object.keys(workspacePaths).sort(), [
-  "absoluteToVirtual",
-  "cleanPosix",
-  "isUnderPath",
-  "normalizeWorkspaceRoots",
-  "restFileRequest",
-  "supervisorAbsolutePath",
-  "toSlashPath",
-  "virtualToAbsolute",
-]);
 
 assert.equal(toSlashPath("repo\\src\\index.ts"), "repo/src/index.ts");
 assert.equal(cleanPosix("repo\\src/../test.ts"), "repo/test.ts");

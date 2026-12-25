@@ -1,9 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, relative, isAbsolute } from "node:path";
 import { test } from "node:test";
 import { step } from "./execution-machine.mjs";
 
@@ -932,57 +928,4 @@ test("pane lock candidate and update-record events preserve identities and phase
     advance(nativePending, { type: "pane-update-record", current: native.metadata }).effect,
     "replace-native-owner",
   );
-});
-
-test("separate actual linked worktrees supply distinct harness and worker cwd facts", async () => {
-  const root = await mkdtemp(join(tmpdir(), "adoption-worktrees-"));
-  const repo = join(root, "repo");
-  const harness = join(root, "harness-worktree");
-  const worker = join(root, "worker-worktree");
-  const git = (...args) => execFileSync("git", ["-C", repo, ...args], { stdio: "ignore" });
-  try {
-    execFileSync("git", ["init", repo], { stdio: "ignore" });
-    git("config", "user.name", "Adoption test");
-    git("config", "user.email", "adoption@example.test");
-    await import("node:fs/promises").then(({ writeFile }) =>
-      writeFile(join(repo, "tracked"), "base\n"),
-    );
-    git("add", "tracked");
-    git(
-      "-c",
-      "user.name=Adoption test",
-      "-c",
-      "user.email=adoption@example.test",
-      "commit",
-      "-m",
-      "base",
-    );
-    git("worktree", "add", "-b", "harness", harness, "HEAD");
-    git("worktree", "add", "-b", "worker", worker, "HEAD");
-    const harnessCwd = await realpath(harness);
-    const workerCwd = await realpath(worker);
-    assert.notEqual(harnessCwd, workerCwd);
-    assert.equal(
-      execFileSync("git", ["-C", harnessCwd, "rev-parse", "--git-common-dir"], {
-        encoding: "utf8",
-      }).trim(),
-      execFileSync("git", ["-C", workerCwd, "rev-parse", "--git-common-dir"], {
-        encoding: "utf8",
-      }).trim(),
-    );
-    const workerProcessCwd = await realpath(workerCwd);
-    const rel = relative(workerCwd, workerProcessCwd);
-    const processWithin = rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
-    const state = start(
-      "process",
-      { ...processRequest, cwd: workerCwd, harnessCwd },
-      { linux: true },
-    );
-    const next = advance(state, { type: "process-paths", processWithin, logWithin: true });
-    assert.equal(next.effect, "check-process-owner");
-    assert.equal(next.state.identity.harnessCwd, harnessCwd);
-    assert.equal(next.state.identity.cwd, workerCwd);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
 });

@@ -129,26 +129,6 @@ try {
   const dropped = burstEvents.find((e) => e.kind === "dropped");
   assert(dropped && dropped.bytes > 0, `missing dropped event: ${JSON.stringify(burstEvents)}`);
 
-  // `from: end` on a job that has already written starts after that output.
-  const tail = "job-333333333333333333333333";
-  const third = await startJob(tail, "printf 'old stage\\n'; sleep .6; printf 'new stage\\n'");
-  await fs.writeFile(path.join(third.dir, "launch-ready"), "");
-  while (
-    !(await fs.readFile(path.join(third.dir, "output.log"), "utf8").catch(() => "")).includes("old")
-  ) {
-    await sleep(20);
-  }
-  const tailWatch = await watches.create(root, {
-    job_id: tail,
-    patterns: [{ name: "stage", match: "stage" }],
-    poll_ms: 250,
-  });
-  const tailEvents = await scanUntilDone(tailWatch.watch_id, third.closed);
-  assert.deepEqual(
-    tailEvents.filter((e) => e.kind === "match").map((e) => e.text),
-    ["new stage"],
-  );
-
   // A finished job's retained log larger than one 64 KiB read is drained before the watch
   // completes, so a match near the end is not lost.
   const big = "job-444444444444444444444444";

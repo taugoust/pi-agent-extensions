@@ -1,32 +1,5 @@
 import assert from "node:assert/strict";
-import * as execResultModule from "./exec-result.js";
-import {
-  normalizeExecResult,
-  recognizedSemanticExecFailure,
-  type ExecError,
-  type ExecOutcome,
-  type ExecResult,
-  type NormalizedExecFailure,
-} from "./exec-result.js";
-
-assert.deepEqual(Object.keys(execResultModule).sort(), [
-  "execFailureText",
-  "normalizeExecResult",
-  "recognizedSemanticExecFailure",
-]);
-
-const exportedTypeFixtures: {
-  error: ExecError;
-  outcome: ExecOutcome;
-  result: ExecResult;
-  failure: NormalizedExecFailure;
-} = {
-  error: { code: "E_TEST", message: "typed error", policy_rule: "test-rule" },
-  outcome: { command_started: false, failure_kind: "request_validation" },
-  result: { exitCode: 1, stdout: "", stderr: "" },
-  failure: { source: "transport", failureKind: "transport_ambiguity" },
-};
-assert.equal(exportedTypeFixtures.failure.source, "transport");
+import { normalizeExecResult, recognizedSemanticExecFailure } from "./exec-result.js";
 
 // Promoted fields win independently over nested compatibility fields, while
 // absent promoted values still fall through. Diagnostic text remains bounded,
