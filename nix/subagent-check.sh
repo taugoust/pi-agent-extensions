@@ -354,6 +354,7 @@ runtimeTests=(
   subagent/worker-alias-projection.test.ts
   subagent/group-wait.test.ts
   subagent/tui-native-observe.test.ts
+  subagent/turn-end-notes.test.ts
   subagent/group-retention.test.ts
   subagent/retained-goal-lookups.test.ts
   shared/worker-leftovers.test.ts

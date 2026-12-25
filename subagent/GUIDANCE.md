@@ -9,11 +9,12 @@ Workers have two ways to ask a question:
   which asks the human with `guidance operation=human`. A model can never answer in the human's
   place.
 
-`notify_parent` and `subagent operation=prompt` never answer a waiting request. Coordinator progress
-notices do not wake the parent by default. Use `wake_parent=true` only when the parent must act now.
-Explicit `notify_parent` calls with `requires_guidance=true` and `request_guidance` remain separate.
-Wait reasons are not interpreted as requests. Guidance never grants permissions. Permissions keep
-their own channel.
+`notify_parent` and `subagent operation=prompt` never answer a waiting request. A note a worker
+sends as the last step of its turn is its report and always wakes the parent. Mid-turn notes and
+coordinator progress notices do not wake the parent by default. Use `wake_parent=true` on them only
+when the parent must act now. Explicit `notify_parent` calls with `requires_guidance=true` and
+`request_guidance` remain separate. Wait reasons are not interpreted as requests. Guidance never
+grants permissions. Permissions keep their own channel.
 
 ## Files
 

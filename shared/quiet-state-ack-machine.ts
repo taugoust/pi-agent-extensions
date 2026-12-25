@@ -1,5 +1,10 @@
 import type { QuietStateReceipt } from "./quiet-state.js";
-import { alreadyHandled, completionIdentity, type Item } from "./quiet-state-machine.js";
+import {
+  alreadyHandled,
+  completionIdentity,
+  isIdleWake,
+  type Item,
+} from "./quiet-state-machine.js";
 
 /** The acknowledgement machine owns only these durable delivery maps from the Hub. */
 export type State = {
@@ -66,16 +71,6 @@ function activityAlreadyRecorded(state: State, key: string, item: Item): boolean
     Number.isSafeInteger(prior.update.through_sequence) &&
     prior.update.through_sequence! >= 0 &&
     prior.update.through_sequence! >= item.data.through_sequence!
-  );
-}
-function isIdleWake(data: Item["data"]): boolean {
-  return (
-    ((data.kind === "subagent" || data.kind === "job") && data.completion === true) ||
-    (data.kind === "watch" &&
-      data.requires_guidance !== true &&
-      Number.isSafeInteger(data.through_sequence) &&
-      data.through_sequence! >= 0) ||
-    (data.kind === "notification" && data.wake_parent === true && data.requires_guidance !== true)
   );
 }
 function logged(hub: State, item: Item, journal: Item[]): boolean {

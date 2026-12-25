@@ -7,6 +7,7 @@ import {
   isCompletion,
   isControlRequest,
   isIdleWake,
+  isWakeNotice,
 } from "./quiet-state-machine.js";
 
 /** The receipt maps needed to make dispatch decisions. The caller may pass a full Hub. */
@@ -553,7 +554,7 @@ function controlPending(state: State): boolean {
 }
 function trustedAutonomousUpdate(data: QuietUpdate): boolean {
   if (isCompletion(data) || isControlRequest(data)) return true;
-  if (data.kind === "notification" && data.wake_parent === true && data.requires_guidance !== true)
+  if (isWakeNotice(data))
     return !!data.child_id && /^subagent-child-[0-9a-f]{24}$/.test(data.child_id);
   if (data.kind === "watch" && data.requires_guidance !== true && hasSequence(data))
     return /^watch-[0-9a-f]{24}$/.test(data.id);

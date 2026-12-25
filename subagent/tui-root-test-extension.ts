@@ -2536,20 +2536,38 @@ export default function rootTest(pi: ExtensionAPI) {
     assert.ok(notifications.length > 0, "background completion must notify the parent");
     const goalFile = `${process.env.PI_TUI_ROOT_RESULT!}.goal`;
     const managedGoal = JSON.parse(await readFile(goalFile, "utf8"));
-    assert.ok(
-      notifications.every(
-        (entry) =>
-          Array.isArray(entry.details?.updates) &&
-          entry.details.updates.length > 0 &&
-          entry.details.updates.every(
-            (update: any) =>
-              (update.kind === "subagent" && update.completion === true) ||
-              (update.kind === "notification" &&
-                update.requires_guidance === true &&
-                update.child_id === saved.questionnaireChildId),
-          ),
-      ),
-      "Routine findings must stay quiet outside human requests",
+    // A note that ends a worker's turn is its report and wakes the parent once. Other routine
+    // findings stay quiet.
+    const turnEndReport = (update: any, _updates: any[]) =>
+      update.kind === "notification" &&
+      update.wake_parent === true &&
+      update.requires_guidance === false;
+    const unexpectedWakes = notifications.filter(
+      (entry) =>
+        !Array.isArray(entry.details?.updates) ||
+        entry.details.updates.length === 0 ||
+        !entry.details.updates.every(
+          (update: any) =>
+            (update.kind === "subagent" && update.completion === true) ||
+            turnEndReport(update, entry.details.updates) ||
+            (update.kind === "notification" &&
+              update.requires_guidance === true &&
+              update.child_id === saved.questionnaireChildId),
+        ),
+    );
+    assert.deepEqual(
+      unexpectedWakes.map((entry) => entry.details?.updates),
+      [],
+      "Routine findings must stay quiet outside human requests and turn-end reports",
+    );
+    const reportWakes = notifications
+      .flatMap((entry) => entry.details.updates)
+      .filter((update: any) => update.kind === "notification" && update.wake_parent === true)
+      .map((update: any) => update.id);
+    assert.equal(
+      new Set(reportWakes).size,
+      reportWakes.length,
+      "A turn-end report must wake the parent only once",
     );
     const goalWaits = [
       ...(await waitForGoalReports(managedGoal.attempts[0].sessionFile, 2)),

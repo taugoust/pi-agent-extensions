@@ -1297,10 +1297,11 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     name: "notify_parent",
     label: "Notify parent",
     description:
-      "Send your parent a short note and keep working. Notes are recorded quietly and don't " +
-      "wake a waiting parent. Set wake_parent=true for a blocker or anything the parent must " +
-      "act on. For a decision, use request_guidance or set requires_guidance=true. Skip " +
-      "progress updates.",
+      "Send your parent a short note. A note you send as the last step of your turn is your " +
+      "report and wakes the parent. Notes sent mid-turn are recorded quietly. Set " +
+      "wake_parent=true on a mid-turn note for a blocker or anything the parent must act on. " +
+      "For a decision, use request_guidance or set requires_guidance=true. Skip progress " +
+      "updates.",
     parameters: {
       type: "object",
       properties: {
@@ -1312,7 +1313,9 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         requires_guidance: { type: "boolean" },
         wake_parent: {
           type: "boolean",
-          description: "Wake the parent now. Use for blockers and anything it must act on.",
+          description:
+            "Wake the parent now for a mid-turn note. Use for blockers and anything it must " +
+            "act on. A turn-end report wakes the parent anyway.",
         },
       },
       required: ["message"],
