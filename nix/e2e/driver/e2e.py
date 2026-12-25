@@ -626,6 +626,10 @@ class World:
             shutil.rmtree(path, ignore_errors=True)
             path.mkdir(parents=True)
         (self.root / "shims").mkdir()
+        # Native managers cache resolved executable paths. Install pass-through wrappers before
+        # starting Pi, then change their fault scripts without changing the resolved paths.
+        for tool in ("git", "tmux"):
+            self.install_tool_shim(tool)
         self.channels.mkdir()
         self._trace = open(self.out / "trace.jsonl", "a")
         threading.Thread(target=self._sample_load, daemon=True).start()
@@ -778,23 +782,37 @@ class World:
         return [int(pid) for pid in out.split()]
 
     # ---------------------------------------------------------------- faults
+    def set_tool_fault(self, tool: str, content: str) -> None:
+        path = self.root / f"{tool}.fault.sh"
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(content)
+        temporary.rename(path)
+
+    def install_tool_shim(self, tool: str) -> None:
+        real = shutil.which(tool, path=CFG["path"])
+        if real is None:
+            raise RuntimeError(f"missing runtime tool {tool}")
+        self.set_tool_fault(tool, "")
+        shim = self.root / "shims" / tool
+        fault = shlex.quote(str(self.root / f"{tool}.fault.sh"))
+        shim.write_text(f'#!/bin/sh\n. {fault}\nexec {shlex.quote(real)} "$@"\n')
+        shim.chmod(0o755)
+
     def slow_tool(self, tool: str, seconds: float, only: str | None = None,
                   unkillable: bool = False) -> None:
         """Calls of a command-line tool (git, tmux) wait first: all of them, or those whose
         arguments contain the word `only`. unkillable ignores SIGTERM, like a command stuck on a
         hung filesystem. Every call is logged to <tool>.log. Undo with seconds=0."""
-        shim = self.root / "shims" / tool
         if seconds <= 0:
-            shim.unlink(missing_ok=True)
+            self.set_tool_fault(tool, "")
             return
         real = shutil.which(tool, path=CFG["path"])
         log_file = self.root / f"{tool}.log"
         match = (f'case " $* " in *{shlex.quote(" " + only + " ")}*) ;; *) exec {real} "$@";; '
                  "esac\n") if only else ""
         trap = "trap '' TERM INT HUP\n" if unkillable else ""
-        shim.write_text(f"#!/bin/sh\necho \"$(date +%s.%N) $*\" >> {log_file}\n{match}{trap}"
-                        f"sleep {seconds}\nexec {real} \"$@\"\n")
-        shim.chmod(0o755)
+        self.set_tool_fault(tool, f"echo \"$(date +%s.%N) $*\" >> {log_file}\n{match}{trap}"
+                                  f"sleep {seconds}\n")
 
     def slow_git(self, seconds: float, only: str | None = None, unkillable: bool = False) -> None:
         self.slow_tool("git", seconds, only, unkillable)

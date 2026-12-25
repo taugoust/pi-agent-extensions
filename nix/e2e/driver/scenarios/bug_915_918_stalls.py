@@ -63,7 +63,7 @@ def run(world, args):
     result = queued.call("background_job", {"action": "start", "command": second_command})
     second = result.find("job_id") or result.find("id")
     if result.is_error or not second:
-        raise Violation(f"the second job failed to start: {result!r}")
+        raise Violation(f"the second job failed to start. {result!r}")
 
     parent.wait_wake(lambda m: parent_stalled(m, worker.child_id),
                       "the parent's first stalled-jobs wake", timeout=420)
@@ -80,7 +80,7 @@ def run(world, args):
     wait_until(queued_stall, 60, "the second job's queued stall receipt", every=1)
     cancel = queued.call("background_job", {"action": "cancel", "job_id": second})
     if cancel.is_error or cancel.find("status") != "cancelled":
-        raise Violation(f"the second job was not cancelled: {cancel!r}")
+        raise Violation(f"the second job was not cancelled. {cancel!r}")
     queued.end_turn()
     try:
         queued.next_request(5, "notices after cancelling the second job")
@@ -96,7 +96,7 @@ def run(world, args):
     def is_stalled():
         result = parent.subagent(operation="status", job_id=worker.job_id)
         if result.is_error:
-            raise Violation(f"status failed: {result!r}")
+            raise Violation(f"status failed. {result!r}")
         child = child_of(result, worker.child_id)
         if child is None:
             raise Violation("the bursty job's owner disappeared")

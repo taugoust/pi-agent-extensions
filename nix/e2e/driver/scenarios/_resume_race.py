@@ -27,10 +27,9 @@ def race(world, stuck=False):
     release = world.root / "inspect-release"
     claim = world.root / "inspect-claim"
     snapshot = world.root / "inspect-snapshot"
-    shim = world.root / "shims" / "tmux"
     real = shutil.which("tmux", path=CFG["path"])
     q = lambda path: shlex.quote(str(path))  # noqa: E731
-    shim.write_text(
+    world.set_tool_fault("tmux",
         '#!/bin/sh\ncase "$*" in *\'#{pane_dead}\'*)\n'
         f'  if mkdir {q(claim)} 2>/dev/null; then\n'
         f'    {q(real)} "$@" > {q(snapshot)} || exit $?\n'
@@ -39,12 +38,11 @@ def race(world, stuck=False):
         f'    cat {q(snapshot)}; exit 0\n'
         '  fi;; esac\n'
         f'exec {q(real)} "$@"\n')
-    shim.chmod(0o755)
-    world.slow_git(600 if stuck else 2, unkillable=stuck)
     try:
         call = parent.start_call("subagent", {"operation": "resume", "task_id": worker.task_id,
                                                "message": "RESUME_TOKEN continue."})
         wait_until(entered.exists, 20, "resume to inspect the prior worker")
+        world.slow_git(600 if stuck else 2, unkillable=stuck)
         # The saved tmux snapshot says live. The next fresh inspection will prove it dead.
         os.kill(pid, signal.SIGKILL)
         agent.pending = None
@@ -60,13 +58,13 @@ def race(world, stuck=False):
         if result.is_error:
             if stuck:
                 return  # A visible, bounded refusal is the correct stuck-cleanup outcome.
-            raise Violation(f"resume lost to the automatic reap: {result.text[:300]}")
+            raise Violation(f"resume lost to the automatic reap. {result.text[:300]}")
         request = agent.next_request(60, "the resumed worker's turn")
         if not any(m.role == "user" and "RESUME_TOKEN" in m.text for m in request.messages):
             raise Violation("resume succeeded without delivering its message to the new attempt")
     finally:
         release.touch()
-        shim.unlink(missing_ok=True)
+        world.set_tool_fault("tmux", "")
         world.slow_git(0)
         if stuck:
             run("pkill -KILL -f 'sleep 600' || true", check=False)

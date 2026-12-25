@@ -67,6 +67,7 @@ in
     scenarios = [
       "reload_parent_first"
       "reload_worker_first"
+      "bug_925_worker_bundle"
     ];
   };
   e2e-faults = mkTest {

@@ -3,7 +3,7 @@
 import json
 import time
 
-from e2e import (Await, Tool, Violation, goal_call, goal_wait_step, log, saved_goal, wait_goal)
+from e2e import (Await, Do, Tool, Violation, goal_call, goal_wait_step, log, saved_goal, wait_goal)
 
 
 ISSUE = "#916"
@@ -38,6 +38,7 @@ def run(world, args):
         raise Violation(f"a created saved Goal must be paused without a coordinator: {created!r}")
     coordinator = world.agent("g1").play([
         goal_wait_step("Waiting for the parent."),
+        Do(lambda agent: agent.mark("ready")),
         Await(said("GO_ON_ONE"), "the first go-on prompt", timeout=300, mark="one"),
         Tool("goal_blocked", {"reason": "Scripted external blocker.",
                               "evidence": "Three scripted turns hit the same blocker.",
@@ -50,6 +51,7 @@ def run(world, args):
     if started.is_error:
         raise Violation(f"start failed: {started.text[:300]}")
     wait_goal(parent, goal_id, lambda g: g.get("status") == "active" and g.get("child"), "active")
+    coordinator.wait_mark("ready")
     paused = goal_call(parent, action="pause", goal_id=goal_id)
     if paused.is_error:
         raise Violation(f"pause failed: {paused.text[:300]}")

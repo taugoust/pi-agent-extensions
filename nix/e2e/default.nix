@@ -17,10 +17,24 @@
 }:
 let
   inherit (pkgs) lib;
-  paeSelf = {
-    outPath = paeSrc;
-  };
-  paeModule = import "${paeSrc}/nix/module.nix" { self = paeSelf; };
+  # Only test-built copies get this passive module-load marker. Production source and policy
+  # are unchanged. Different copies make two real bundles so a stale CLI store path is visible.
+  generation =
+    revision:
+    pkgs.runCommand "pae-e2e-generation-${revision}" { } ''
+      cp -R ${paeSrc} "$out"
+      chmod -R u+w "$out"
+      cat >> "$out/subagent/tui-worker-extension.ts" <<'EOF'
+      import { writeFileSync as e2eWriteBundleMarker } from "node:fs";
+      e2eWriteBundleMarker("/home/alice/e2e-worker-bundle-" + process.pid + ".json",
+        JSON.stringify({ pid: process.pid, revision: "${revision}", at: Date.now() }));
+      EOF
+    '';
+  paeModule =
+    revision:
+    import "${paeSrc}/nix/module.nix" {
+      self.outPath = generation revision;
+    };
   pi = lib.getExe piPackage;
 
   # Only the scripted provider and the constant it imports.
@@ -64,9 +78,10 @@ let
     {
       extraSettings,
       extraExtensions ? { },
+      bundleRevision ? "A",
     }:
     {
-      imports = [ paeModule ];
+      imports = [ (paeModule bundleRevision) ];
       home.stateVersion = "26.05";
       programs.pi = {
         enable = true;
@@ -137,11 +152,12 @@ let
             extraSettings = { };
             inherit extraExtensions;
           };
-          # A deploy for the reload scenarios. It changes the Nix-managed subagent defaults,
-          # which reload-on-deploy watches, and nothing else.
+          # A deploy changes a managed default and switches the stable extension links to
+          # bundle B. reload-on-deploy sees the same file switch as in a production deploy.
           specialisation.deploy.configuration = {
             home-manager.users.alice = lib.mkForce (piHome {
               extraSettings.defaultThinkingLevel = "off";
+              bundleRevision = "B";
               inherit extraExtensions;
             });
           };

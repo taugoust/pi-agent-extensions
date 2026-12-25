@@ -49,5 +49,5 @@ def run(world, args):
                                   worker_epoch=control["worker_epoch"],
                                   request_id=control["request_id"], choice="ignore")
     if result.is_error:
-        raise Violation(f"the idle decision was not confirmed: {result.text[:300]}")
+        raise Violation(f"the idle decision was not confirmed. {result.text[:300]}")
     agent.wait_mark("woken", timeout=60)

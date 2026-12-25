@@ -24,7 +24,7 @@ time timeout 1800 nix build -L --no-link --keep-going --max-jobs 4 \
 - The VM installs Pi 1.10.0 (the `nixpkgs-pi` production build) and the extensions with
   `programs.pi` from `nix/module.nix`. A specialisation changes one Nix-managed default, so the
   reload scenarios can deploy with `switch-to-configuration` and reload-on-deploy sees a real
-  deploy.
+  deploy. It also switches the stable extension links between real A and B bundles.
 - The scripted provider `subagent/tui-worker-test-provider.ts` (`harness-test/mock`) has a driven
   mode behind `PI_E2E_CHANNEL_ROOT`. A conversation that names `E2E_DRIVE:<channel>` writes one
   request file per model call and waits for the driver's reply: text, tool calls, a provider error,
@@ -53,7 +53,7 @@ Scenarios check behaviour, not wording. They never match message prose.
 | `e2e-subagent`      | single, parallel and chain, worktree, foreground, prompt modes, cancel+resume |
 | `e2e-jobs-guidance` | parent and worker jobs, guidance, notify_parent, descendant prompt #923       |
 | `e2e-goals`         | saved Goals: create, start, pause, resume, blocked, complete, clear           |
-| `e2e-reload`        | reload-on-deploy mid-run, parent first and worker first                       |
+| `e2e-reload`        | mid-run reload in both orders, bundle A→B and a waiting coordinator #925      |
 | `e2e-faults`        | SIGSTOP, SIGKILL, silent and slow control socket, parent restart, load + Git  |
 | `e2e-bugs`          | one scenario per live bug: #895 #897 #899 #901 #902, regressions #903 #906    |
 | `e2e-routing`       | #909, with the accounts and idle-context-warning extensions                   |
@@ -114,3 +114,14 @@ mkdir -p /tmp/e2e-out && XDG_RUNTIME_DIR=$(mktemp -d) E2E_DEV_DRIVER=$PWD/nix/e2
 
 Results, pane captures, request files and a `trace.jsonl` per scenario end up in
 `/tmp/e2e-out/results`.
+
+## Deployed bundle probe
+
+The VM fixture builds real A and B bundles from the tested revision. Only the test-built copies of
+`tui-worker-extension.ts` get a passive module-load marker. No production source, policy or guard is
+changed. The deploy specialization switches Home Manager's stable extension links from A to B. The
+#925 scenario checks the marker after reload, then checks that a coordinator in `goal_wait` still
+owns its running child and receives that child's completion.
+
+The VM does not load Paseo or `paseo-bridge-pi`. Bridge reload handoff issues #108/#109 are not
+covered here.

@@ -28,7 +28,7 @@ def run(world, args):
     prompt = parent.subagent(operation="prompt", child_id=descendant.child_id,
                                message="ANCESTOR_TOKEN carry on.", control_mode="steer")
     if prompt.is_error:
-        raise Violation(f"the ancestor's exact descendant prompt failed: {prompt.text[:300]}")
+        raise Violation(f"the ancestor's exact descendant prompt failed. {prompt.text[:300]}")
     release.set()
     worker.wait_mark("prompted")
     completion_wake(coordinator, descendant.job_id, since=since,
