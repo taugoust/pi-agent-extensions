@@ -2401,6 +2401,8 @@ export class TuiNativeManager {
         }
         const groups = [root, ...descendants];
         groups.forEach((group) => covered.add(group.id));
+        if (groups.some((group) => group.children.some((child) => this.autoReapRefused(child))))
+          continue;
         let finished = true;
         for (const group of groups) {
           if (
@@ -4201,14 +4203,16 @@ export class TuiNativeManager {
     inventory?: GroupInventory,
   ): Promise<boolean> {
     const ordered = [...groups].reverse();
-    const actionGroups = ordered.filter((group) =>
-      group.children.some(
-        (child) =>
-          child.reaped !== true ||
-          options.cleanupWorktreeGroupId === group.id ||
+    // Retained worktrees need an explicit retry. Automatic maintenance must not redo a
+    // completed reap merely because the child once requested a worktree.
+    const needsReap = (group: Group, child: Child) =>
+      child.reaped !== true ||
+      (!options.automatic &&
+        (options.cleanupWorktreeGroupId === group.id ||
           child.cleanupWorktreeRequested === true ||
-          child.spec.worktree !== undefined,
-      ),
+          child.spec.worktree !== undefined));
+    const actionGroups = ordered.filter((group) =>
+      group.children.some((child) => needsReap(group, child)),
     );
     if (!actionGroups.length) return true;
     if (
@@ -4229,13 +4233,7 @@ export class TuiNativeManager {
     for (const nested of actionGroups) {
       if (processGone.get(nested.owner) === "unknown") continue;
       for (const child of nested.children) {
-        if (
-          child.reaped === true &&
-          options.cleanupWorktreeGroupId !== nested.id &&
-          child.cleanupWorktreeRequested !== true &&
-          child.spec.worktree === undefined
-        )
-          continue;
+        if (!needsReap(nested, child)) continue;
         await this.observe(nested, child, true);
       }
     }
@@ -4331,14 +4329,28 @@ export class TuiNativeManager {
       }
       for (const nested of prepared) {
         for (const child of nested.children) {
-          if (child.report) this.retainedArtifact(child, child.report, "report");
+          if (options.automatic && !needsReap(nested, child)) continue;
           const childOptions = {
             ...(options.force ? { force: true as const, reason: options.reason } : {}),
             ...(options.automatic ? { automatic: true as const } : {}),
             ...(options.allowFinishedWaiters ? { allowFinishedWaiters: true as const } : {}),
             ...(options.cleanupWorktreeGroupId === nested.id ? { cleanupWorktree: true } : {}),
           };
-          await this.reapChild(nested, child, childOptions, inventory);
+          try {
+            if (child.report) this.retainedArtifact(child, child.report, "report");
+            await this.reapChild(nested, child, childOptions, inventory);
+          } catch (error) {
+            if (options.automatic) {
+              // The ancestor or maintenance pass reports this refusal once.
+              this.notifyAutomaticReapRefusal(nested, child, error, true);
+              try {
+                await this.persistDeadOwnerGroup(nested, actionGroups, undefined, inventory);
+              } catch {
+                /* The in-memory refusal still prevents an unchanged automatic retry. */
+              }
+            }
+            throw error;
+          }
         }
       }
       return true;
@@ -6750,7 +6762,7 @@ export class TuiNativeManager {
     const state = this.autoReapState(c);
     return this.refusedAutoReaps.get(c.childId) === state || c.autoReapRefusalState === state;
   }
-  private notifyAutomaticReapRefusal(g: Group, c: Child, error: unknown): void {
+  private notifyAutomaticReapRefusal(g: Group, c: Child, error: unknown, silent = false): void {
     if (this.autoReapRefused(c)) return;
     const state = this.autoReapState(c);
     this.refusedAutoReaps.set(c.childId, state);
@@ -6769,9 +6781,9 @@ export class TuiNativeManager {
       reason,
       workerReaped: c.reaped === true,
     });
-    let notified = false;
+    let notified = silent;
     try {
-      notified = !!notice && this.notify?.(notice) === true;
+      if (!silent) notified = !!notice && this.notify?.(notice) === true;
     } catch {
       notified = false;
     }
@@ -6785,7 +6797,7 @@ export class TuiNativeManager {
       }
     }
     try {
-      this.save(g);
+      if (g.owner === this.owner) this.save(g);
     } catch {
       /* The in-memory fence still avoids repeated attempts in this manager. */
     }
@@ -6838,11 +6850,10 @@ export class TuiNativeManager {
         }) !== true
       )
         return;
-      try {
-        await this.reapChild(g, c, { automatic: true });
-      } catch (error) {
-        this.notifyAutomaticReapRefusal(g, c, error);
-      }
+      await this.reapChild(g, c, { automatic: true });
+    } catch (error) {
+      // Descendant cleanup failures need the same idle retry fence as this child's reap.
+      this.notifyAutomaticReapRefusal(g, c, error);
     } finally {
       try {
         await this.serial(async () => {

@@ -363,6 +363,30 @@ async function settledGroupFixture() {
   return { root, manager, group, children };
 }
 
+test("an unchanged descendant reap failure is attempted once across idle refreshes", async (t) => {
+  const f = await settledGroupFixture();
+  f.group.children = [f.children[0]];
+  f.manager.descendantsReaped = () => false;
+  f.manager.canAutoReapDescendants = async () => true;
+  f.manager.reapsOnItsOwn = () => true;
+  let calls = 0;
+  f.manager.reapStoppedDescendants = async () => {
+    calls++;
+    throw new Error("Private descendant cleanup refused");
+  };
+  try {
+    for (let pass = 0; pass < 60; pass++) await f.manager.refresh("parent");
+    t.diagnostic(`60 scheduler passes. Descendant reap calls = ${calls}`);
+    assert.equal(calls, 1);
+    assert.equal(f.children[0].reaped, false);
+    const saved: any = readPrivateJson(join(f.root, "groups", `${f.group.id}.json`));
+    assert.equal(saved.children[0].autoReapRefusalState, f.manager.autoReapState(f.children[0]));
+  } finally {
+    await f.manager.shutdown(false);
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
 test("#437 every settled outcome reaps independently, including a cancelled group", async () => {
   for (const cancelled of [false, true]) {
     const f = await settledGroupFixture();

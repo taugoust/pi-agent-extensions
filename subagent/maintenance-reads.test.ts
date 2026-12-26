@@ -93,6 +93,50 @@ test("dead-owner sweep reads the full inventory once, not once per owner", async
   assert.ok([...f.reads.values()].every((count) => count === 1));
 });
 
+test("idle sweeps do not retry reaped worktrees or an unchanged failed child", async (t) => {
+  const f = fixture(t);
+  for (const [index, group] of f.groups.entries()) {
+    const child = group.children[0];
+    child.reaped = index !== 0;
+    child.state = index === 0 ? "failed" : "completed";
+    child.spec.worktree = true;
+    child.spec.cleanupWorktreesOnReap = true;
+    writeFileSync(join(f.manager.root, "groups", `${group.id}.json`), JSON.stringify(group), {
+      mode: 0o600,
+    });
+  }
+  let calls = 0;
+  f.manager.reapChild = async (_group: any, child: any) => {
+    calls++;
+    if (!child.reaped) throw new Error("Private fixture keeps the failed child's worktree");
+  };
+  for (let pass = 0; pass < 60; pass++) await f.manager.reapDeadOwnerGroups("current-owner");
+  t.diagnostic(`60 idle sweeps with ${f.groups.length} groups. Reap calls = ${calls}`);
+  assert.equal(calls, 1);
+  const failed = f.manager.readGroupFromDisk(f.groups[0].id);
+  assert.equal(
+    failed.children[0].autoReapRefusalState,
+    f.manager.autoReapState(failed.children[0]),
+  );
+  await assert.rejects(f.manager.reapStoppedDescendants([failed], { requireAll: true }));
+  assert.equal(calls, 2, "an explicit reap still retries a refused child");
+  const retained = f.manager.readGroupFromDisk(f.groups[1].id);
+  await f.manager.reapStoppedDescendants([retained], { requireAll: true });
+  assert.equal(calls, 3, "an explicit reap still revisits a retained worktree");
+
+  const restarted: any = new TuiNativeManager(
+    f.manager.root,
+    () => "native",
+    () => true,
+    4,
+  );
+  restarted.owner = "current-owner";
+  restarted.observe = async () => {};
+  restarted.reapChild = async () => calls++;
+  await restarted.reapDeadOwnerGroups("current-owner");
+  assert.equal(calls, 3, "the failure fence survives manager reconstruction");
+});
+
 test("descendant observation shares inventory but rereads each persisted target", async (t) => {
   const f = fixture(t);
   await f.manager.observeDescendants("current-owner", true, f.groups);
