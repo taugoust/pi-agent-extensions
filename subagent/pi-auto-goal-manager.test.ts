@@ -705,30 +705,6 @@ test("rotated child retains native, foreground and borrower cleanup obligations"
     await assert.rejects(verify());
     older.reaped = true;
     await verify();
-    const foreground: any = {
-      version: 1,
-      id: `subagent-job-${"f".repeat(24)}`,
-      owner: stableSession,
-      children: [
-        {
-          taskId: older.taskId,
-          childId: older.childId,
-          attempt: 1,
-          started: true,
-          reaped: false,
-          status: "completed",
-          directory: join(manager.root, "workers", "1".repeat(24)),
-          operatorCapability: "2".repeat(64),
-          spec: { cwd: root },
-        },
-      ],
-    };
-    const foregroundFile = join(manager.root, "headless-groups", `${foreground.id}.json`);
-    await writeFile(foregroundFile, JSON.stringify(foreground), { mode: 0o600 });
-    await assert.rejects(verify());
-    foreground.children[0].reaped = true;
-    await writeFile(foregroundFile, JSON.stringify(foreground), { mode: 0o600 });
-    await verify();
     const directory = join(process.env.PI_CODING_AGENT_DIR, "state", "subagent-worktrees-v1");
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const record = {

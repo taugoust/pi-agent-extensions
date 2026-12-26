@@ -1,17 +1,8 @@
-import {
-  step,
-  type Action,
-  type Event,
-  type State,
-  type Transport,
-} from "./launch-commit-machine.ts";
+import { step, type Action, type Event, type State } from "./launch-commit-machine.ts";
 
 /** Ephemeral authorization shell. Durable recovery uses the saved launch record. */
 export class LaunchCommitProtocol {
-  private state: State;
-  constructor(transport: Transport) {
-    this.state = { transport, stage: "reserved" };
-  }
+  private state: State = { stage: "reserved" };
   private apply(event: Event): void {
     const result = step(this.state, event);
     if (!result.ok) throw new Error(result.reason);

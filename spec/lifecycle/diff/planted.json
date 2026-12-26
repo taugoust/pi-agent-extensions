@@ -160,46 +160,6 @@
     "why": "Cancelling a worker leaves its running jobs behind with no owner."
   },
   {
-    "id": "resume-reuses-attempt-number",
-    "file": "subagent/headless-control-machine.ts",
-    "find": "attempt: event.attempt + 1,",
-    "replace": "attempt: event.attempt,",
-    "adapters": ["attempts"],
-    "why": "A resumed task reuses the attempt number, so the results of two runs mix."
-  },
-  {
-    "id": "prompt-keeps-cancelled-flag",
-    "file": "subagent/headless-control-machine.ts",
-    "find": "cancelled: false",
-    "replace": "cancelled: state.cancelled",
-    "adapters": ["attempts"],
-    "why": "After one cancel, every later run of the worker is reported as cancelled."
-  },
-  {
-    "id": "death-leaves-worker-alive",
-    "file": "subagent/headless-child-machine.ts",
-    "find": "return { ...state, ...changes, workerAlive: false };",
-    "replace": "return { ...state, ...changes };",
-    "adapters": ["attempts"],
-    "why": "A crashed worker keeps showing as alive, so the task can't be resumed."
-  },
-  {
-    "id": "death-discards-report",
-    "file": "subagent/headless-child-machine.ts",
-    "find": ": event.report\n              ? \"completed\"\n              : \"lost\";",
-    "replace": ": \"lost\";",
-    "adapters": ["attempts"],
-    "why": "A worker that delivered and then exited is reported as lost."
-  },
-  {
-    "id": "cancelled-guidance-stays-pending",
-    "file": "subagent/guidance.ts",
-    "find": "this.cancel(frame.cancel, \"Worker explicitly cancelled guidance\", \"cancelled\");",
-    "replace": "this.waiters.delete(frame.cancel);",
-    "adapters": ["attempts"],
-    "why": "A cancelled run's guidance request stays open, so the user answers it for nothing."
-  },
-  {
     "id": "live-owner-scheduler-lease",
     "file": "subagent/native-lifecycle-machine.ts",
     "find": "return { accepted: true, decision: event.ownerProcessGone === true };",
@@ -286,14 +246,6 @@
     "replace": "true",
     "adapters": ["retained-control"],
     "why": "Confirming a committed amendment interrupts a newer verification run."
-  },
-  {
-    "id": "headless-stop-retries-drop-unresolved-id",
-    "file": "subagent/headless-control-machine.ts",
-    "find": "input.existing!.settled !== true",
-    "replace": "input.existing!.settled === true",
-    "adapters": ["retained-control"],
-    "why": "A timeout retry replaces the stop ID before the worker outcome is known."
   },
   {
     "id": "stall-ignores-command-cpu-progress",

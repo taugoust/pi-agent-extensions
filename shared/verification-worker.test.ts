@@ -56,7 +56,7 @@ test("standalone shared reader preserves native identity without subagent runtim
 
 test(
   "native verification manifest rejects wrong identity, placement, paths and unsupported " +
-    "headless execution",
+    "execution",
   () => {
     const f = fixture();
     try {
@@ -64,8 +64,8 @@ test(
         { attempt: 0 },
         { workerEpoch: "bad" },
         { ownerSessionId: "" },
-        { execution: "rpc-headless" },
-        { presentation: "headless-foreground" },
+        { execution: "rpc" },
+        { presentation: "hidden" },
         { sessionFile: "/tmp/foreign-session" },
         { controlSocket: "/tmp/foreign-control" },
         { placement: { ...f.manifest.placement, ownershipNonce: "bad" } },

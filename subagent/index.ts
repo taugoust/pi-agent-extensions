@@ -17,8 +17,6 @@ import {
   TuiNativeManager,
 } from "./tui-native.ts";
 import { nativeTuiStateRoot } from "./state-root.ts";
-import { HeadlessForegroundManager } from "./headless-foreground.ts";
-import { OCCUPIED_OWNER_ERROR } from "./headless-owner-machine.ts";
 import { installGuidance } from "./guidance-extension.ts";
 import {
   forwardGuidance,
@@ -28,7 +26,6 @@ import {
   guidanceTarget,
   handleForwardedSubagent,
 } from "./guidance.ts";
-import { FOREGROUND_TASKS_KEY } from "../shared/foreground-tasks.ts";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import type { Message } from "@mariozechner/pi-ai";
@@ -215,7 +212,7 @@ import {
   DelegatedGoalNoEffectError,
 } from "../shared/delegated-goal-errors.ts";
 import { MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
-import { mergeModeDeliveries, modeDeliveryNotice } from "./operator-mode.ts";
+import { modeDeliveryNotice } from "./operator-mode.ts";
 import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goals.ts";
 import { checkPr, type GoalPr } from "../workflows/goal/prs.ts";
 
@@ -2942,29 +2939,6 @@ function subagentParams() {
   });
 }
 
-/** The child specs of a launch, whatever its mode. */
-function launchSpecs(params: any): any[] {
-  return params.tasks ?? params.chain ?? [params];
-}
-
-/** A named profile without a tools override takes its tool list from the profile. */
-function usesProfileTools(spec: any): boolean {
-  return spec.agent !== undefined && spec.tools === undefined;
-}
-
-/** Tools a headless worker can't use, because it has no tmux pane. */
-const HEADLESS_UNAVAILABLE_TOOLS = new Set(["background_job", "subagent"]);
-
-/**
- * Profile tools are used where available, so a headless worker just drops the
- * ones it can't run. Tools the caller lists explicitly are left in place and
- * still get rejected by the headless manager.
- */
-function dropHeadlessTools(spec: any): void {
-  if (spec.tools === undefined) return;
-  spec.tools = spec.tools.filter((tool: string) => !HEADLESS_UNAVAILABLE_TOOLS.has(tool));
-}
-
 export default function (pi: ExtensionAPI) {
   configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   registerSubagentRoutingControls(pi);
@@ -3008,8 +2982,6 @@ export default function (pi: ExtensionAPI) {
     path.join(getAgentDir(), "state", "background-subagents-v1"),
   );
   let tuiNative: TuiNativeManager | undefined;
-  let headlessForeground: HeadlessForegroundManager | undefined;
-  let headlessActivation: Promise<HeadlessForegroundManager | undefined> | undefined;
   // Pi reloads extensions for every new session, so this instance never restarts after shutdown.
   // A session_start that Pi delivers late, after session_shutdown already ran, must not create
   // managers, leases or timers that nothing would ever release.
@@ -3038,67 +3010,6 @@ export default function (pi: ExtensionAPI) {
   };
   const isAuthenticatedPiAutoController = (backend: "native" | "pi-auto") =>
     backend === "pi-auto" && hasLocalAuthenticatedFullBridge();
-  const isHeadlessWorkerRuntime = (ctx: any): boolean => {
-    if (ctx.mode !== "rpc") return false;
-    const manifestPath = process.env[TUI_WORKER_MANIFEST_ENV];
-    try {
-      if (!manifestPath) return false;
-      const manifest = new TuiWorkerStore(path.dirname(path.resolve(manifestPath))).readManifest();
-      return (
-        manifest.execution === "rpc-headless" &&
-        manifest.processPid === process.pid &&
-        path.resolve(manifest.sessionFile) === path.resolve(ctx.sessionManager.getSessionFile())
-      );
-    } catch {
-      return false;
-    }
-  };
-  const headlessNative = async (ctx: any) => {
-    if (extensionShutDown) return undefined;
-    if (process.platform !== "linux" || isHeadlessWorkerRuntime(ctx)) return undefined;
-    if (headlessActivation) return headlessActivation;
-    if (!headlessForeground) {
-      const manager = new HeadlessForegroundManager(
-        nativeTuiStateRoot(process.env, os.homedir()),
-        nativeDisposition,
-        () => {
-          try {
-            return (
-              nativeDisposition() === "native" ||
-              currentSubagentPermissionAuthority()?.active === true
-            );
-          } catch {
-            return false;
-          }
-        },
-        MAX_BACKGROUND_SUBAGENTS,
-        (update) => (lifecycleClosing ? false : quietState.enqueue(ctx, update)),
-        (model) => childRoutingEnvironment(ctx, model),
-        (model) =>
-          resolveSubagentModel(
-            model,
-            subagentModelSettings,
-            ctx,
-            readInheritedSessionRoutingProfile(ctx),
-          ),
-      );
-      headlessActivation = Promise.resolve(manager.activate(stableSessionId(ctx)))
-        .then(async () => {
-          if (extensionShutDown) {
-            await manager.shutdown(true);
-            return undefined;
-          }
-          headlessForeground = manager;
-          (globalThis as any)[FOREGROUND_TASKS_KEY] = manager.service();
-          return manager;
-        })
-        .finally(() => {
-          headlessActivation = undefined;
-        });
-      return headlessActivation;
-    }
-    return headlessForeground;
-  };
   const nativeTui = (ctx: any) => {
     if (extensionShutDown) return undefined;
     if (process.platform !== "linux") return undefined;
@@ -3190,19 +3101,14 @@ export default function (pi: ExtensionAPI) {
     releaseForwardedSubagent = handleForwardedSubagent(owner, async (params) => {
       if (!FORWARDED_OPERATIONS.has(params.operation as string))
         throw new Error(`Subagent ${String(params.operation)} cannot be forwarded`);
-      const foreground = await (await headlessNative(ctx))?.operation(params, owner);
-      if (foreground !== undefined) return foreground;
       return await nativeTui(ctx)!.operation(params, owner);
     });
   };
   const releaseOperator = pi.events?.on?.("permission-gate:mode-changed", (event: any) => {
     if (typeof event?.enabled !== "boolean" || event.sessionId !== activeSessionId) return;
-    void Promise.all([
-      tuiNative?.operatorMode(event.sessionId, event.enabled),
-      headlessForeground?.operatorMode(event.sessionId, event.enabled),
-    ]).then(
-      (deliveries) => {
-        const notice = modeDeliveryNotice(mergeModeDeliveries(deliveries));
+    void Promise.resolve(tuiNative?.operatorMode(event.sessionId, event.enabled)).then(
+      (delivery) => {
+        const notice = delivery && modeDeliveryNotice(delivery);
         if (notice && sessionContext?.hasUI) sessionContext.ui.notify(notice.text, notice.level);
       },
       (error) => {
@@ -4120,10 +4026,7 @@ export default function (pi: ExtensionAPI) {
           },
         });
       }
-      const headlessWorker = isHeadlessWorkerRuntime(ctx);
-      const native = headlessWorker ? undefined : nativeTui(ctx);
-      const foreground =
-        !headlessWorker && process.platform === "linux" ? await headlessNative(ctx) : undefined;
+      const native = nativeTui(ctx);
       if (extensionShutDown || generation !== sessionGeneration || lifecycleClosing) return;
       (globalThis as any).__paeLocalSubagentControllerV1 = {
         protocol: 1,
@@ -4132,19 +4035,13 @@ export default function (pi: ExtensionAPI) {
           if (lifecycleClosing || activeSessionId !== sessionId)
             throw new Error("Subagent inventory session changed");
           const nativeInventory = native ? await native.completionInventory(sessionId) : undefined;
-          const foregroundInventory = foreground
-            ? await foreground.operation({ operation: "list" }, sessionId)
-            : undefined;
           if (native && !nativeInventory) throw new Error("Native worker inventory is unavailable");
-          if (foreground && !foregroundInventory?.details)
-            throw new Error("Foreground worker inventory is unavailable");
           const background = await backgroundManager.list(sessionId, 1000);
           if (background.length === 1000)
             throw new Error("Background worker inventory exceeds its safe limit");
           return {
             groups: nativeInventory?.groups ?? [],
             descendants: nativeInventory?.descendants ?? [],
-            foregroundTasks: foregroundInventory?.details.tasks ?? [],
             background: background.map((record) => ({ id: record.id, status: record.status })),
           };
         },
@@ -4156,11 +4053,7 @@ export default function (pi: ExtensionAPI) {
         worktreeReapTargets: () => {
           if (lifecycleClosing || activeSessionId !== sessionId)
             throw new Error("Subagent cleanup session changed");
-          return [
-            ...(native?.worktreeReapTargets(sessionId) ?? []),
-            ...(foreground?.worktreeReapTargets(sessionId, native?.worktreeReapOwners(sessionId)) ??
-              []),
-          ];
+          return native?.worktreeReapTargets(sessionId) ?? [];
         },
         worktreeReapActivity: async (
           targetPath: string,
@@ -4189,16 +4082,8 @@ export default function (pi: ExtensionAPI) {
             )
               throw new Error("Worker cleanup self identity mismatch");
           }
-          if (native && (await native.worktreeReapActivity(sessionId, targetPath, reservedSelf)))
-            return true;
-          if (
-            foreground &&
-            (await foreground.worktreeReapActivity(sessionId, targetPath, reservedSelf))
-          )
-            return true;
-          if (!native && !foreground && !headlessWorker)
-            throw new Error("Managed worker activity controllers unavailable");
-          return false;
+          if (!native) throw new Error("Managed worker activity controllers unavailable");
+          return await native.worktreeReapActivity(sessionId, targetPath, reservedSelf);
         },
         prepareReap: async (
           preserve: (report: unknown) => Promise<void>,
@@ -4206,23 +4091,14 @@ export default function (pi: ExtensionAPI) {
         ) => {
           if (lifecycleClosing || activeSessionId !== sessionId)
             throw new Error("Subagent cleanup session changed");
-          const releases: (() => void)[] = [];
           const reports: unknown[] = [];
           const retain = async (report: unknown) => {
             reports.push(report);
             await preserve({ subagents: reports });
           };
-          try {
-            if (foreground) releases.push(await foreground.prepareReap(sessionId, retain, options));
-            if (native) releases.push(await native.prepareReap(sessionId, retain, options));
-            if (!foreground && !native) await retain({ groups: [] });
-            return () => {
-              for (const release of releases.reverse()) release();
-            };
-          } catch (error) {
-            for (const release of releases.reverse()) release();
-            throw error;
-          }
+          if (native) return await native.prepareReap(sessionId, retain, options);
+          await retain({ groups: [] });
+          return () => {};
         },
       };
       const readonlyGeneration = generation;
@@ -4560,12 +4436,6 @@ export default function (pi: ExtensionAPI) {
     const survivingReload = backgroundSubagentsSurviveShutdown(event.reason);
     await tuiNative?.shutdown(true);
     tuiNative = undefined;
-    const foregroundService = (globalThis as any)[FOREGROUND_TASKS_KEY];
-    if (foregroundService?.sessionId === activeSessionId)
-      delete (globalThis as any)[FOREGROUND_TASKS_KEY];
-    await headlessActivation?.catch(() => undefined);
-    await headlessForeground?.shutdown(true);
-    headlessForeground = undefined;
     if (typeof releaseOperator === "function") releaseOperator();
     const shutdownClaims = [...deliveryClaims.entries()];
     try {
@@ -4620,9 +4490,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("background", {
-    description:
-      "Move compatible foreground subagents to the background. Headless RPC workers cannot " +
-      "be promoted.",
+    description: "Move compatible foreground subagents to the background.",
     handler: async (args, ctx) => {
       if (args.trim()) {
         if (ctx.hasUI) ctx.ui.notify("Usage: /background", "warning");
@@ -4635,11 +4503,6 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify(
             `Moved ${tuiMoved} native TUI group(s) to the background without restarting Pi.`,
             "info",
-          );
-        if (headlessForeground?.hasActive(sessionId) && ctx.hasUI)
-          ctx.ui.notify(
-            "Headless foreground workers cannot be promoted. No worker is restarted or replayed.",
-            "warning",
           );
         const targetIds = new Set<string>();
         for (const [toolCallId, pendingSessionId] of pendingForegroundSubagents) {
@@ -4833,18 +4696,14 @@ export default function (pi: ExtensionAPI) {
       if (params.background === true && !backgroundJobStartAvailable())
         throw new Error("Background subagent launch is supported only on Linux");
       if (params.operation === "yield") {
-        if (isHeadlessWorkerRuntime(ctx))
-          throw new Error("Headless foreground helpers cannot invoke subagent lifecycle controls");
         const owner = stableSessionId(ctx);
         // Snapshot only. Existing completion/guidance producers own notifications;
         // yield neither subscribes a waiter nor acknowledges any child delivery.
         const legacy = await backgroundManager.list(owner, 1000);
         const native = process.platform === "linux" ? nativeTui(ctx) : undefined;
         const tui = await native?.operation({ operation: "list", limit: 1000 }, owner, signal);
-        const headless = (await (await headlessNative(ctx))?.waitGroups(owner)) ?? [];
         let groups = [
           ...(tui?.details.groups ?? []),
-          ...headless,
           ...legacy.map((record) => ({
             job_id: record.id,
             status: record.status,
@@ -4926,22 +4785,7 @@ export default function (pi: ExtensionAPI) {
           );
         // Managed foreground/background recursion carries the already-resolved
         // trusted spec under an unforgeable in-process Symbol, never JSON input.
-        // Foreground launches on the native Linux backend run headless.
-        const runsHeadless = (launch: any) =>
-          process.platform === "linux" &&
-          launch.background !== true &&
-          !launch.action &&
-          launch.mode !== "draft" &&
-          selectSubagentBackend(agentSHBridge(), agentSHStartup).kind === "native";
-        if (!internalManagedExecution) {
-          const toolsFromProfile = launchSpecs(params).map(usesProfileTools);
-          params = await resolveSubagentProfiles(params, ctx);
-          if (runsHeadless(params)) {
-            launchSpecs(params).forEach((spec: any, index: number) => {
-              if (toolsFromProfile[index]) dropHeadlessTools(spec);
-            });
-          }
-        }
+        if (!internalManagedExecution) params = await resolveSubagentProfiles(params, ctx);
         // AgentSH's legacy protocol omits --tools for an empty list, which
         // would turn an explicit zero-tool profile into backend defaults.
         if (
@@ -4966,126 +4810,10 @@ export default function (pi: ExtensionAPI) {
           : undefined;
       if (params.operation && process.platform === "linux") {
         const owner = stableSessionId(ctx);
-        if (isHeadlessWorkerRuntime(ctx)) {
-          if (["jobs", "promote"].includes(params.operation))
-            throw new Error(
-              "Tmux-only subagent operation is unavailable in a headless " +
-                "foreground helper. No pane exists",
-            );
-          throw new Error("Headless foreground helpers cannot invoke subagent lifecycle controls");
-        }
-        // When the other runtime of this session (Paseo or the terminal) owns the headless
-        // foreground service, its foreground tasks stay with it. Worker operations still run
-        // here instead of failing outright (#667).
+        // When the other runtime of this session (Paseo or the terminal) owns the worker
+        // scheduler, worker operations run there instead of failing outright (#667).
         const forwarded = await forwardToSchedulerOwner(ctx, params, signal);
         if (forwarded !== undefined) return forwarded;
-        let headless: Awaited<ReturnType<typeof headlessNative>>;
-        try {
-          headless = await headlessNative(ctx);
-        } catch (error) {
-          if (!String(error).includes(OCCUPIED_OWNER_ERROR)) throw error;
-        }
-        const foreground = await headless?.operation(params, owner, signal);
-        if ((params.operation === "list" || params.operation === "tasks") && foreground) {
-          const native = nativeTui(ctx)!;
-          const result = await native.operation(params, owner, signal);
-          if (result) {
-            if (params.operation === "list") {
-              const legacy = await backgroundManager.list(owner, params.limit ?? 20);
-              if (legacy.length) {
-                for (const backend of ["native", "agentsh"] as const) {
-                  const records = legacy.filter((record) => record.backend === backend);
-                  if (!records.length) continue;
-                  const heading =
-                    backend === "native"
-                      ? "Retained legacy native groups (reap removes " +
-                        "terminal records/reports only. Never processes or panes):"
-                      : "Retained AgentSH groups (reap unsupported here. " +
-                        "Use AgentSH lifecycle controls):";
-                  result.content[0].text +=
-                    "\n\n" +
-                    heading +
-                    "\n" +
-                    records
-                      .map((record) =>
-                        backgroundRecordText(record, false, childTracker.reconcile(record)),
-                      )
-                      .join("\n");
-                }
-                result.details.legacy_groups = legacy.map((record) => ({
-                  job_id: record.id,
-                  backend: record.backend,
-                  status: record.status,
-                }));
-              }
-            } else if (params.operation === "tasks") {
-              const legacy = new NativeTaskStore(
-                path.join(getAgentDir(), "state", "native-tasks-v1"),
-              ).list(owner, params.limit ?? 20);
-              result.details.tasks = [...(result.details.tasks ?? []), ...legacy].slice(
-                0,
-                params.limit ?? 20,
-              );
-              result.content[0].text = taskListText(
-                result.details.tasks,
-                true,
-                result.details.descendants,
-              );
-            }
-            return {
-              ...result,
-              content: [
-                {
-                  type: "text",
-                  text: [foreground.content?.[0]?.text, result.content?.[0]?.text]
-                    .filter(Boolean)
-                    .join("\n\n"),
-                },
-              ],
-              details: { ...result.details, foreground_tasks: foreground.details?.tasks ?? [] },
-            };
-          }
-          if (foreground && params.operation === "list") {
-            const legacy = await backgroundManager.list(owner, params.limit ?? 20);
-            if (legacy.length) {
-              for (const backend of ["native", "agentsh"] as const) {
-                const records = legacy.filter((record) => record.backend === backend);
-                if (!records.length) continue;
-                const heading =
-                  backend === "native"
-                    ? "Retained legacy native groups (reap removes retained " +
-                      "records only. No workers or panes are killed)."
-                    : "Retained AgentSH groups (reap is unavailable here. " +
-                      "Use AgentSH lifecycle controls).";
-                foreground.content[0].text +=
-                  "\n\n" +
-                  heading +
-                  "\n" +
-                  records
-                    .map((record) =>
-                      backgroundRecordText(record, false, childTracker.reconcile(record)),
-                    )
-                    .join("\n");
-              }
-              foreground.details.legacy_groups = legacy.map((record) => ({
-                job_id: record.id,
-                backend: record.backend,
-                status: record.status,
-              }));
-            }
-          } else if (foreground && params.operation === "tasks") {
-            const legacy = new NativeTaskStore(
-              path.join(getAgentDir(), "state", "native-tasks-v1"),
-            ).list(owner, params.limit ?? 20);
-            foreground.details.tasks = [...(foreground.details.tasks ?? []), ...legacy].slice(
-              0,
-              params.limit ?? 20,
-            );
-            foreground.content[0].text = taskListText(foreground.details.tasks);
-          }
-          return foreground;
-        }
-        if (foreground !== undefined) return foreground;
         const native = nativeTui(ctx)!;
         const result = await native.operation(params, owner, signal);
         if (result) {
@@ -5699,69 +5427,18 @@ export default function (pi: ExtensionAPI) {
           if (agentSHStartup.kind === "conflict" || selection?.conflict)
             throw new Error("Conflicting command authorities. Native worker launch refused");
           pendingForegroundSubagents.delete(toolCallId);
-          if (isHeadlessWorkerRuntime(ctx) && params.operation) {
-            if (["jobs", "promote"].includes(params.operation))
-              throw new Error(
-                "Tmux-only subagent operation is unavailable in a headless " +
-                  "foreground helper. No pane exists",
-              );
-            throw new Error(
-              "Headless foreground helpers cannot invoke subagent lifecycle controls",
-            );
-          }
           if (params.operation) {
             const forwarded = await forwardToSchedulerOwner(ctx, params, signal);
             if (forwarded !== undefined) return forwarded;
-            if (params.operation === "list" || params.operation === "tasks") {
-              const foregroundOperation = await (
-                await headlessNative(ctx)
-              )?.operation(params, stableSessionId(ctx), signal);
-              const tuiOperation = await nativeTui(ctx)!.operation(
-                params,
-                stableSessionId(ctx),
-                signal,
-              );
-              if (foregroundOperation && tuiOperation)
-                return {
-                  ...tuiOperation,
-                  content: [
-                    {
-                      type: "text",
-                      text: [
-                        foregroundOperation.content?.[0]?.text,
-                        tuiOperation.content?.[0]?.text,
-                      ]
-                        .filter(Boolean)
-                        .join("\n\n"),
-                    },
-                  ],
-                  details: {
-                    ...tuiOperation.details,
-                    foreground_tasks: foregroundOperation.details?.tasks ?? [],
-                  },
-                };
-              return foregroundOperation ?? tuiOperation;
-            }
-            const foregroundOperation = await (
-              await headlessNative(ctx)
-            )?.operation(params, stableSessionId(ctx), signal);
-            if (foregroundOperation !== undefined) return foregroundOperation;
             return await nativeTui(ctx)!.operation(params, stableSessionId(ctx), signal);
           }
-          if (params.background === true)
-            return await nativeTui(ctx)!.launch(
-              params,
-              stableSessionId(ctx),
-              ctx.cwd,
-              signal,
-              onUpdate,
-            );
-          if (isHeadlessWorkerRuntime(ctx))
-            throw new Error("Headless foreground helpers cannot delegate further");
-          const headless = await headlessNative(ctx);
-          if (!headless)
-            throw new Error("Headless foreground runtime unavailable. Refusing tmux fallback");
-          return await headless.launch(params, stableSessionId(ctx), ctx.cwd, signal, onUpdate);
+          return await nativeTui(ctx)!.launch(
+            params,
+            stableSessionId(ctx),
+            ctx.cwd,
+            signal,
+            onUpdate,
+          );
         }
       }
       if (params.background === true) {
@@ -6417,11 +6094,6 @@ export default function (pi: ExtensionAPI) {
             tasks.push(...(tuiNative?.readonlyTaskList(owner) ?? []));
           } catch {
             /* Retained presentation only; never refresh/control a worker. */
-          }
-          try {
-            tasks.push(...(headlessForeground?.readonlyTaskList(owner) ?? []));
-          } catch {
-            /* Stale owner supplies no title. */
           }
         }
         const text = subagentResultPresentation(

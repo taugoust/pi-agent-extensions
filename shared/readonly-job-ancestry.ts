@@ -172,45 +172,42 @@ export function readJobAncestry(
   root = privateEvidenceDirectory(root);
   const byOwner = new Map<string, any[]>();
   const present = new Set<string>();
-  let groupCount = 0,
-    unavailable = false;
-  for (const directory of ["groups", "headless-groups"]) {
-    let groupsDir: string;
+  let unavailable = false;
+  let groupsDir: string | undefined;
+  try {
+    groupsDir = privateEvidenceDirectory(join(root, "groups"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const files = groupsDir
+    ? readdirSync(groupsDir)
+        .filter((name) => /^subagent-job-[a-f0-9]{24}\.json$/.test(name))
+        .sort()
+    : [];
+  if (files.length > MAX_GROUPS) throw new Error("Read-only job ancestry group capacity exceeded");
+  for (const file of files) {
+    const path = join(groupsDir!, file);
+    present.add(path);
     try {
-      groupsDir = privateEvidenceDirectory(join(root, directory));
+      const group = readGroupEvidence(path, budget, retained);
+      // Attribute readable records before validating their schema: legacy or
+      // malformed records from unrelated sessions must not taint this scope.
+      // The owner field alone never grants authority; validation still happens
+      // before any children can be traversed.
+      if (!group || typeof group.owner !== "string")
+        throw new Error("Unattributable retained job ancestry group");
+      const valid =
+        group.version === 1 &&
+        `${group.id}.json` === file &&
+        Array.isArray(group.children) &&
+        group.children.length <= 8;
+      const groups = byOwner.get(group.owner) ?? [];
+      groups.push({ group, valid, file });
+      byOwner.set(group.owner, groups);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
-    }
-    const files = readdirSync(groupsDir)
-      .filter((name) => /^subagent-job-[a-f0-9]{24}\.json$/.test(name))
-      .sort();
-    groupCount += files.length;
-    if (groupCount > MAX_GROUPS) throw new Error("Read-only job ancestry group capacity exceeded");
-    for (const file of files) {
-      const path = join(groupsDir, file);
-      present.add(path);
-      try {
-        const group = readGroupEvidence(path, budget, retained);
-        // Attribute readable records before validating their schema: legacy or
-        // malformed records from unrelated sessions must not taint this scope.
-        // The owner field alone never grants authority; validation still happens
-        // before any children can be traversed.
-        if (!group || typeof group.owner !== "string")
-          throw new Error("Unattributable retained job ancestry group");
-        const valid =
-          group.version === 1 &&
-          `${group.id}.json` === file &&
-          Array.isArray(group.children) &&
-          group.children.length <= 8;
-        const groups = byOwner.get(group.owner) ?? [];
-        groups.push({ group, valid, directory, file });
-        byOwner.set(group.owner, groups);
-      } catch (error) {
-        if (error instanceof AncestryCapacityError) throw error;
-        unavailable = true;
-        hash.update(JSON.stringify(["unavailable-group", directory, file]));
-      }
+      if (error instanceof AncestryCapacityError) throw error;
+      unavailable = true;
+      hash.update(JSON.stringify(["unavailable-group", file]));
     }
   }
   if (retained) for (const path of retained.keys()) if (!present.has(path)) retained.delete(path);
@@ -223,7 +220,7 @@ export function readJobAncestry(
     for (const record of byOwner.get(session) ?? []) {
       if (!record.valid) {
         unavailable = true;
-        hash.update(JSON.stringify(["unavailable-group", record.directory, record.file]));
+        hash.update(JSON.stringify(["unavailable-group", record.file]));
         continue;
       }
       const group = record.group;
@@ -262,18 +259,10 @@ export function readJobAncestry(
             manifest.attempt !== child.attempt
           )
             throw new Error("Read-only job ancestry identity mismatch");
-          const nonceBound =
-            manifest.operatorCapabilityHash ===
-            createHash("sha256").update(child.operatorCapability).digest("hex");
-          const retainedHeadlessBound =
-            manifest.execution === "rpc-headless" &&
-            manifest.operatorCapabilityHash === undefined &&
-            typeof child.launcherToken === "string" &&
-            child.launcherToken === manifest.processToken &&
-            child.launcherPid === manifest.processPid &&
-            typeof group.ownerToken === "string" &&
-            group.ownerToken === manifest.foregroundOwner?.token;
-          if (!nonceBound && !retainedHeadlessBound)
+          if (
+            manifest.operatorCapabilityHash !==
+            createHash("sha256").update(child.operatorCapability).digest("hex")
+          )
             throw new Error("Read-only job ancestry nonce mismatch");
           const identity = JSON.stringify([
             session,
@@ -285,9 +274,6 @@ export function readJobAncestry(
             manifest.workerEpoch,
             createHash("sha256").update(manifest.controlToken).digest("hex"),
             manifest.operatorCapabilityHash,
-            manifest.execution === "rpc-headless"
-              ? [child.launcherToken, child.launcherPid, group.ownerToken]
-              : null,
           ]);
           if (identities.has(identity))
             throw new Error("Duplicate read-only job ancestry identity");

@@ -959,7 +959,7 @@ export function createWorkflowService(
     const root = ancestryStateRoot(process.env, homedir());
     const key = JSON.stringify([
       sessionId,
-      ...["groups", "headless-groups", "workers"].map((name) => {
+      ...["groups", "workers"].map((name) => {
         try {
           return statSync(join(root, name)).mtimeMs;
         } catch {

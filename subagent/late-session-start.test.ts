@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { FOREGROUND_TASKS_KEY } from "../shared/foreground-tasks.ts";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
 
@@ -62,7 +61,7 @@ async function emit(pi: ReturnType<typeof createPi>, event: string, value: any, 
   for (const handler of pi.handlers.get(event) ?? []) await handler(value, ctx);
 }
 
-/** Native, headless and guidance owner leases anywhere under the isolated roots. */
+/** Native and guidance owner leases anywhere under the isolated roots. */
 async function leases(): Promise<string[]> {
   const found: string[] = [];
   for (const directory of [stateRoot, agentDir]) {
@@ -73,7 +72,7 @@ async function leases(): Promise<string[]> {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     for (const name of names)
-      if (/^((headless-)?owner-[0-9a-f]{32}\.lock|owner\.lock)$/.test(basename(name)))
+      if (/^(owner-[0-9a-f]{32}\.lock|owner\.lock)$/.test(basename(name)))
         found.push(join(directory, name));
   }
   return found.sort();
@@ -83,7 +82,6 @@ function sessionSnapshot(sessionId: string) {
   return {
     leases: [] as string[],
     controller: globals.__paeLocalSubagentControllerV1?.sessionId === sessionId,
-    foreground: globals[FOREGROUND_TASKS_KEY]?.sessionId === sessionId,
     delegatedGoalExecutor: globals.__paeDelegatedGoalExecutorV1 !== undefined,
     readonlySubagents: globals[HARNESS_READONLY_KEY]?.subagents !== undefined,
   };
@@ -91,7 +89,6 @@ function sessionSnapshot(sessionId: string) {
 
 function assertNoSessionGlobals(sessionId: string) {
   assert.equal(globals.__paeLocalSubagentControllerV1?.sessionId === sessionId, false);
-  assert.equal(globals[FOREGROUND_TASKS_KEY]?.sessionId === sessionId, false);
   assert.equal(globals.__paeDelegatedGoalExecutorV1, undefined);
   assert.equal(globals[HARNESS_READONLY_KEY]?.subagents, undefined);
 }
@@ -140,10 +137,6 @@ test(
       assert.ok(
         held.some((file) => /\/owner-[0-9a-f]{32}\.lock$/.test(file)),
         `normal start did not activate the native manager: ${held.join(", ")}`,
-      );
-      assert.ok(
-        held.some((file) => /\/headless-owner-[0-9a-f]{32}\.lock$/.test(file)),
-        `normal start did not activate the headless manager: ${held.join(", ")}`,
       );
       assert.equal(globals.__paeLocalSubagentControllerV1?.sessionId, "completed-start-session");
       await emit(pi, "session_shutdown", { reason: "quit" }, ctx);

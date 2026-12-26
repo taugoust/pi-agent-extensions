@@ -6,13 +6,6 @@ import { dirname, join } from "node:path";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
 
 /** Explicit integration-test fixture only. Never auto-discovered or deployed. */
-if (
-  process.env[TUI_WORKER_MANIFEST_ENV] &&
-  Number(process.env.PI_TUI_TEST_HEADLESS_START_DELAY_MS) > 0
-) {
-  const delay = Math.min(Number(process.env.PI_TUI_TEST_HEADLESS_START_DELAY_MS), 5000);
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
-}
 export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
   pi.registerProvider("harness-test", {
     baseUrl: "http://127.0.0.1:1/never-contacted",
@@ -73,45 +66,6 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
           },
         ];
       if (
-        source.includes("ASK_QUESTIONNAIRE") &&
-        !results.some((r: any) => r.toolName === "questionnaire")
-      )
-        content = [
-          {
-            type: "toolCall",
-            id: "fixture-questionnaire",
-            name: "questionnaire",
-            arguments: {
-              questions: [
-                {
-                  id: "continue",
-                  prompt: "Continue?",
-                  options: [
-                    { value: "yes", label: "Yes" },
-                    { value: "no", label: "No" },
-                  ],
-                  allowOther: false,
-                },
-              ],
-            },
-          },
-        ];
-      else if (
-        source.includes("ASK_GUARDED_PERMISSION") &&
-        !results.some((r: any) => r.toolName === "bash")
-      ) {
-        const target = process.env.PI_TUI_ROOT_PERMISSION_FILE;
-        if (!target) throw new Error("Guarded permission fixture path is missing");
-        const quoted = `'${target.replaceAll("'", "'\\''")}'`;
-        content = [
-          {
-            type: "toolCall",
-            id: "fixture-guarded-bash",
-            name: "bash",
-            arguments: { command: `chmod 777 ${quoted} && printf guarded-panel-approval` },
-          },
-        ];
-      } else if (
         source.includes("CHECKPOINT_SMALL") &&
         !results.some((r: any) => r.toolName === "task_outcome")
       )
@@ -444,7 +398,7 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
               await new Promise((resolve) => setTimeout(resolve, 100));
           }
           // Long enough to exercise active reaping against genuine direct turns.
-          else if (source.includes("OWNER_LOSS_HEADLESS")) {
+          else if (source.includes("OWNER_LOSS")) {
             await new Promise<void>((resolve) => {
               const timer = setTimeout(done, 60_000);
               const abort = () => done();

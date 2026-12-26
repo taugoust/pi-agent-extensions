@@ -25,11 +25,7 @@ import {
   TUI_WORKER_DISCOVERY_ENV,
   TUI_WORKER_MANIFEST_ENV,
 } from "../shared/tui-worker-protocol.ts";
-import type {
-  TuiPlacedWorkerManifest,
-  TuiWorkerManifest,
-  TuiWorkerPlacement,
-} from "../shared/tui-worker-protocol.ts";
+import type { TuiWorkerManifest, TuiWorkerPlacement } from "../shared/tui-worker-protocol.ts";
 import {
   TuiWorkerStore,
   MAX_PI_AUTO_GOAL_STATE_BYTES,
@@ -109,6 +105,8 @@ export const PI_AUTO_READY_TIMEOUT_MS = 10 * 60_000;
 export const workerReadyTimeoutMs = (manifest: Pick<TuiWorkerManifest, "piAutoGoal">) =>
   manifest.piAutoGoal ? PI_AUTO_READY_TIMEOUT_MS : 30_000;
 const TMUX_COMMAND_TIMEOUT_MS = 5000;
+/** Holds the workers of a parent that runs outside tmux. */
+const DETACHED_SESSION = "pi-subagents";
 /** Ceiling for one launch, about 10 minutes at the 0.05 s poll interval. */
 const LAUNCH_GATE_MAX_POLLS = 12_000;
 
@@ -185,7 +183,7 @@ function ownedDeadPaneCondition(
   manifest: TuiWorkerManifest,
   info: { panePid: number; panePidAvailable?: boolean },
 ): string {
-  const p = requiredPlacement(manifest);
+  const p = manifest.placement;
   const owner =
     `#{&&:#{==:#{${NONCE}},${p.ownershipNonce}},` + `#{==:#{${GROUP}},${manifest.groupId}}}`;
   const serverPid = p.serverEpoch.split(":", 1)[0];
@@ -418,11 +416,6 @@ export class WorkerAliasProjection {
     this.desired = undefined;
   }
 }
-function requiredPlacement(manifest: TuiWorkerManifest): TuiWorkerPlacement {
-  if (manifest.execution === "rpc-headless" || !manifest.placement)
-    throw new Error("Headless worker has no tmux placement");
-  return manifest.placement;
-}
 
 type ProcessIdentityStatus = "alive" | "gone" | "unknown";
 export type TuiWorkerStopProof = {
@@ -642,12 +635,47 @@ export class TuiWorkerTmux {
     return preserveOutput ? output : output.trim();
   }
   async resolveCaller(env: NodeJS.ProcessEnv = process.env): Promise<TuiWorkerPlacement> {
-    if (!env.TMUX || !/^%[0-9]+$/.test(env.TMUX_PANE ?? ""))
+    if (!env.TMUX) return await this.detachedCaller(env);
+    if (!/^%[0-9]+$/.test(env.TMUX_PANE ?? ""))
       throw new Error("TUI workers require a calling tmux pane");
     const comma = env.TMUX.lastIndexOf(",");
     const second = env.TMUX.lastIndexOf(",", comma - 1);
     const socket = await realpath(env.TMUX.slice(0, second));
     return await this.locate(socket, env.TMUX_PANE!, randomBytes(32).toString("hex"));
+  }
+  /**
+   * A parent outside tmux, such as Paseo's RPC Pi, places its workers in one detached session
+   * on the default tmux server. `tmux attach -t pi-subagents` shows them.
+   */
+  private async detachedCaller(env: NodeJS.ProcessEnv): Promise<TuiWorkerPlacement> {
+    const socket = join(env.TMUX_TMPDIR || "/tmp", `tmux-${process.getuid!()}`, "default");
+    // A server started here keeps this environment. Paseo's binding to the parent agent must
+    // not reach the workers.
+    const serverEnv = Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([name]) => !name.startsWith("PI_PASEO_") && name !== "TMUX" && name !== "TMUX_PANE",
+      ),
+    );
+    let paneId: string;
+    try {
+      paneId = (
+        await exec(
+          this.executable,
+          ["-S", socket, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", DETACHED_SESSION],
+          { timeout: TMUX_COMMAND_TIMEOUT_MS, env: serverEnv },
+        )
+      ).stdout.trim();
+    } catch (error) {
+      if (!/duplicate session/i.test(String(error))) throw error;
+      paneId = await this.run(socket, [
+        "display-message",
+        "-p",
+        "-t",
+        `=${DETACHED_SESSION}:`,
+        "#{pane_id}",
+      ]);
+    }
+    return await this.locate(await realpath(socket), paneId, randomBytes(32).toString("hex"));
   }
   private async epoch(socket: string): Promise<string> {
     for (let attempt = 0; ; attempt++) {
@@ -760,7 +788,7 @@ export class TuiWorkerTmux {
     panePidAvailable?: boolean;
     placement: TuiWorkerPlacement;
   }> {
-    const p = requiredPlacement(m);
+    const p = m.placement;
     for (let attempt = 0; ; attempt++) {
       let currentEpoch: string;
       try {
@@ -846,7 +874,7 @@ export class TuiWorkerTmux {
     m: TuiWorkerManifest,
     socketReplaced: boolean,
   ): Promise<boolean> {
-    const placement = requiredPlacement(m);
+    const placement = m.placement;
     if (!m.paneProcessToken || !m.panePid) return false;
     if (Number(m.paneProcessToken.split(":", 1)[0]) !== m.panePid) return false;
     const paneStatus = await processIdentityStatus(m.paneProcessToken);
@@ -857,7 +885,7 @@ export class TuiWorkerTmux {
   async launch(input: TuiWorkerLaunch): Promise<TuiWorkerManifest> {
     let paneRequested = false;
     let groupKey: string | undefined;
-    const protocol = new LaunchCommitProtocol("tmux");
+    const protocol = new LaunchCommitProtocol();
     const requestPane = () => {
       if (input.launchAllowed?.() === false) throw new Error("Launch reservation ended");
       paneRequested = true;
@@ -1521,7 +1549,6 @@ export class TuiWorkerTmux {
   async rename(manifest: TuiWorkerManifest, alias: string, nameWindow = true): Promise<void> {
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(alias) || alias.length > 40)
       throw new Error("Invalid canonical tmux alias");
-    if (manifest.execution === "rpc-headless" || !manifest.placement) return;
     const target = structuredClone(manifest);
     const key = JSON.stringify([
       target.ownerSessionId,
@@ -1622,7 +1649,7 @@ export class TuiWorkerTmux {
     }
   }
   async waitReady(manifest: TuiWorkerManifest, timeoutMs = 30_000): Promise<void> {
-    let state: LaunchState = { transport: "tmux", stage: "gateReleased" };
+    let state: LaunchState = { stage: "gateReleased" };
     const apply = (event: LaunchEvent) => {
       const result = launchStep(state, event);
       if (!result.ok) throw new Error(result.reason);
@@ -1718,7 +1745,7 @@ export class TuiWorkerTmux {
       ...(exit.exitStatus !== undefined ? { exitStatus: exit.exitStatus } : {}),
       ...(exit.exitSignal !== undefined ? { exitSignal: exit.exitSignal } : {}),
       launch: {
-        execution: manifest.execution === "rpc-headless" ? "rpc-headless" : "tmux",
+        execution: "tmux",
         presentation,
         launchMode:
           manifest.launchMode === "guard-only" ||
@@ -1877,7 +1904,7 @@ export class TuiWorkerTmux {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    let state: LaunchState = { transport: "tmux", stage: "reserved" };
+    let state: LaunchState = { stage: "reserved" };
     const apply = (event: LaunchEvent) => {
       const result = launchStep(state, event);
       if (!result.ok) throw new Error(result.reason);
@@ -1957,7 +1984,7 @@ export class TuiWorkerTmux {
   }
   /** Removes an owned pane only after its process ended. Best effort. */
   private async removeDeadPane(manifest: TuiWorkerManifest) {
-    const p = requiredPlacement(manifest);
+    const p = manifest.placement;
     const inspected = await this.inspect(manifest);
     if (inspected.gone || !inspected.dead) return;
     await this.run(p.socketPath, [
@@ -1975,20 +2002,15 @@ export class TuiWorkerTmux {
     target: TuiWorkerPlacement,
   ): Promise<TuiWorkerManifest[]> {
     if (!manifests.length) throw new Error("No workers to promote");
-    const placed = manifests.map((manifest) => {
-      if (manifest.execution === "rpc-headless" || !manifest.placement)
-        throw new Error("Headless workers cannot be promoted to tmux");
-      return manifest as TuiPlacedWorkerManifest;
-    });
-    const firstManifest = placed[0]!;
-    const firstPlacement = requiredPlacement(firstManifest);
+    const firstManifest = manifests[0]!;
+    const firstPlacement = firstManifest.placement;
     const first = await this.inspect(firstManifest);
     if (
       target.socketPath !== firstPlacement.socketPath ||
       target.serverEpoch !== firstPlacement.serverEpoch
     )
       throw new Error("Promotion must use the same tmux server");
-    for (const manifest of placed) {
+    for (const manifest of manifests) {
       const info = await this.inspect(manifest);
       if (
         info.placement.windowId !== firstPlacement.windowId ||
@@ -2009,15 +2031,13 @@ export class TuiWorkerTmux {
       .filter((line) => line.split("|")[1])
       .map((line) => line.split("|")[0]);
     if (
-      childPanes.some(
-        (pane) => !placed.some((manifest) => requiredPlacement(manifest).paneId === pane),
-      )
+      childPanes.some((pane) => !manifests.some((manifest) => manifest.placement.paneId === pane))
     )
       throw new Error("Promotion requires every worker manifest in the staged group window");
     if (!/^\$[0-9]+$/.test(target.sessionId)) throw new Error("Invalid target session");
     // Durable lifetime transfer precedes the UI move: parent death in the gap
     // leaves a recoverable staged durable worker, never a killed promoted task.
-    for (const manifest of placed) {
+    for (const manifest of manifests) {
       new TuiWorkerStore(dirname(manifest.sessionFile)).writeManifest({
         ...manifest,
         presentation: "background",
@@ -2042,13 +2062,13 @@ export class TuiWorkerTmux {
       "@pi_infrastructure",
       "0",
     ]);
-    const promoted: TuiPlacedWorkerManifest[] = [];
-    for (const manifest of placed) {
+    const promoted: TuiWorkerManifest[] = [];
+    for (const manifest of manifests) {
       const actual = await this.inspect(manifest);
       const placement = actual.placement;
       // Launcher updates discovery even if an observer disconnects mid-promotion.
       // Worker independently validates that the live pane identity is preserved.
-      const next: TuiPlacedWorkerManifest = {
+      const next: TuiWorkerManifest = {
         ...manifest,
         placement,
         presentation: "background",
@@ -2073,7 +2093,7 @@ export class TuiWorkerTmux {
    * recorded tmux server is still running and lists no such pane, or that
    * server has exited (a restart) and the worker's Pi process is gone too. */
   private async paneIsGone(manifest: TuiWorkerManifest): Promise<boolean> {
-    const placement = requiredPlacement(manifest);
+    const placement = manifest.placement;
     let current: string | undefined;
     try {
       current = await this.epoch(placement.socketPath);
@@ -2198,7 +2218,7 @@ export class TuiWorkerTmux {
       };
       if (
         tombstone.workerEpoch !== manifest.workerEpoch ||
-        tombstone.paneId !== requiredPlacement(manifest).paneId
+        tombstone.paneId !== manifest.placement.paneId
       )
         throw new Error("Reap tombstone identity mismatch");
       return;
@@ -2295,7 +2315,7 @@ export class TuiWorkerTmux {
         await this.reapDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
         atomicPrivateJson(store.path("reaped.json"), {
           workerEpoch: manifest.workerEpoch,
-          paneId: requiredPlacement(manifest).paneId,
+          paneId: manifest.placement.paneId,
           reapedAt: new Date().toISOString(),
           forced: true,
           reason: options.reason,
@@ -2304,20 +2324,14 @@ export class TuiWorkerTmux {
       }
       if (
         intent.workerEpoch !== manifest.workerEpoch ||
-        intent.paneId !== requiredPlacement(manifest).paneId ||
-        (await this.epoch(requiredPlacement(manifest).socketPath)) !==
-          requiredPlacement(manifest).serverEpoch
+        intent.paneId !== manifest.placement.paneId ||
+        (await this.epoch(manifest.placement.socketPath)) !== manifest.placement.serverEpoch
       )
         throw error;
       const panes = (
-        await this.run(requiredPlacement(manifest).socketPath, [
-          "list-panes",
-          "-a",
-          "-F",
-          "#{pane_id}",
-        ])
+        await this.run(manifest.placement.socketPath, ["list-panes", "-a", "-F", "#{pane_id}"])
       ).split("\n");
-      if (panes.includes(requiredPlacement(manifest).paneId)) throw error;
+      if (panes.includes(manifest.placement.paneId)) throw error;
       verifyCleanup();
       await options.beforeRemove?.();
       await this.reapDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
@@ -2339,7 +2353,7 @@ export class TuiWorkerTmux {
       await this.reapDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
       atomicPrivateJson(store.path("reaped.json"), {
         workerEpoch: manifest.workerEpoch,
-        paneId: requiredPlacement(manifest).paneId,
+        paneId: manifest.placement.paneId,
         reapedAt: new Date().toISOString(),
         placementGone: true,
         ...(options.force ? { forced: true, reason: options.reason } : {}),
@@ -2421,7 +2435,7 @@ export class TuiWorkerTmux {
     // Reverify immediately before the sole destructive tmux operation.
     info = await this.inspect(manifest);
     if (!info.dead) throw new Error("Worker is active. Refusing reap");
-    const placement = requiredPlacement(manifest);
+    const placement = manifest.placement;
     atomicPrivateJson(store.path("reap-intent.json"), {
       workerEpoch: manifest.workerEpoch,
       paneId: placement.paneId,

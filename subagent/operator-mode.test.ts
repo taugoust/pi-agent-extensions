@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deliverMode, mergeModeDeliveries, modeDeliveryNotice } from "./operator-mode.ts";
+import { deliverMode, modeDeliveryNotice } from "./operator-mode.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { processIdentity } from "./tui-worker-tmux.ts";
 
@@ -48,7 +48,7 @@ test("mixed live, stopped and failing workers are reported per child", async () 
     ["unknown", "unreachable"],
     "uncertain failures stay visible",
   );
-  const notice = modeDeliveryNotice(mergeModeDeliveries([result, undefined]))!;
+  const notice = modeDeliveryNotice(result)!;
   assert.equal(notice.level, "error");
   assert.equal(modeDeliveryNotice({ applied: ["a"], stopped: ["b"], failed: [] })!.level, "info");
   assert.equal(modeDeliveryNotice({ applied: [], stopped: [], failed: [] }), undefined);

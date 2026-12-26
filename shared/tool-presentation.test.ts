@@ -104,9 +104,9 @@ test(
     };
     assert.deepEqual(
       extract("subagent", {
-        details: { tasks: [task], foreground_tasks: [task], group: task, children: [task] },
+        details: { tasks: [task], group: task, children: [task] },
       })?.result.details,
-      { tasks: [task], foreground_tasks: [task], group: task, children: [task] },
+      { tasks: [task], group: task, children: [task] },
     );
   },
 );

@@ -5,7 +5,6 @@ import {
   type Action,
   type Stage,
   type State,
-  type Transport,
   type Event,
   type Readiness,
   type Recovery,
@@ -23,63 +22,57 @@ const stages: Stage[] = [
   "gateReleased",
 ];
 const actions = stages.slice(1) as Action[];
-for (const transport of ["tmux", "headless"] as Transport[]) {
-  const ordered = stages;
-  for (const [index, stage] of ordered.entries()) {
-    test(`${transport} ${stage} authorizes only the next I/O and waits for its result`, () => {
-      const state: State = { transport, stage };
-      for (const target of actions) {
-        assert.equal(step(state, { type: "completed", stage: target }).ok, false);
-        const result = step(state, { type: "authorize", stage: target });
-        assert.equal(result.ok, target === ordered[index + 1]);
-        if (result.ok) {
-          assert.deepEqual(result.state, { ...state, pending: target });
-          for (const competing of actions) {
-            assert.equal(step(result.state, { type: "authorize", stage: competing }).ok, false);
-            const completed = step(result.state, { type: "completed", stage: competing });
-            assert.equal(completed.ok, competing === target);
-            if (completed.ok) assert.deepEqual(completed.state, { transport, stage: target });
-          }
-          const failed = step(result.state, { type: "failed" });
-          assert.ok(failed.ok);
-          assert.deepEqual(failed.state, { ...state, failed: true });
-        } else {
-          // The same adapter used by both real launchers must reject before I/O.
-          const protocol = new LaunchCommitProtocol(transport);
-          for (const prior of ordered.slice(1, index + 1) as Action[]) {
-            protocol.authorize(prior);
-            protocol.completed(prior);
-          }
-          let effects = 0;
-          assert.throws(() => {
-            protocol.authorize(target);
-            effects++;
-          });
-          assert.equal(effects, 0);
+for (const [index, stage] of stages.entries()) {
+  test(`${stage} authorizes only the next I/O and waits for its result`, () => {
+    const state: State = { stage };
+    for (const target of actions) {
+      assert.equal(step(state, { type: "completed", stage: target }).ok, false);
+      const result = step(state, { type: "authorize", stage: target });
+      assert.equal(result.ok, target === stages[index + 1]);
+      if (result.ok) {
+        assert.deepEqual(result.state, { ...state, pending: target });
+        for (const competing of actions) {
+          assert.equal(step(result.state, { type: "authorize", stage: competing }).ok, false);
+          const completed = step(result.state, { type: "completed", stage: competing });
+          assert.equal(completed.ok, competing === target);
+          if (completed.ok) assert.deepEqual(completed.state, { stage: target });
         }
-        assert.deepEqual(state, { transport, stage });
+        const failed = step(result.state, { type: "failed" });
+        assert.ok(failed.ok);
+        assert.deepEqual(failed.state, { ...state, failed: true });
+      } else {
+        // The adapter used by the real launcher must reject before I/O.
+        const protocol = new LaunchCommitProtocol();
+        for (const prior of stages.slice(1, index + 1) as Action[]) {
+          protocol.authorize(prior);
+          protocol.completed(prior);
+        }
+        let effects = 0;
+        assert.throws(() => {
+          protocol.authorize(target);
+          effects++;
+        });
+        assert.equal(effects, 0);
       }
-      const failed = step(state, { type: "failed" });
-      assert.ok(failed.ok);
-      assert.deepEqual(failed.state, { ...state, failed: true });
-      for (const target of actions) {
-        assert.equal(step(failed.state, { type: "authorize", stage: target }).ok, false);
-        assert.equal(step(failed.state, { type: "completed", stage: target }).ok, false);
-      }
-      assert.equal(step(failed.state, { type: "failed" }).ok, false);
-    });
-  }
+      assert.deepEqual(state, { stage });
+    }
+    const failed = step(state, { type: "failed" });
+    assert.ok(failed.ok);
+    assert.deepEqual(failed.state, { ...state, failed: true });
+    for (const target of actions) {
+      assert.equal(step(failed.state, { type: "authorize", stage: target }).ok, false);
+      assert.equal(step(failed.state, { type: "completed", stage: target }).ok, false);
+    }
+    assert.equal(step(failed.state, { type: "failed" }).ok, false);
+  });
 }
 test("readiness begins only after commit and cannot restart", () => {
   const event: Event = { type: "readyBegin", now: 100, timeoutMs: 30_000 };
   for (const stage of stages) {
-    assert.equal(step({ transport: "tmux", stage }, event).ok, stage === "gateReleased");
+    assert.equal(step({ stage }, event).ok, stage === "gateReleased");
   }
-  assert.equal(
-    step({ transport: "tmux", stage: "gateReleased", pending: "gateReleased" }, event).ok,
-    false,
-  );
-  const result = step({ transport: "tmux", stage: "gateReleased" }, event);
+  assert.equal(step({ stage: "gateReleased", pending: "gateReleased" }, event).ok, false);
+  const result = step({ stage: "gateReleased" }, event);
   assert.ok(result.ok);
   assert.deepEqual(result.state.readiness, {
     phase: "status",
@@ -122,21 +115,17 @@ test("readiness authorizes one observation at a time and rejects all out of orde
     "exited",
   ] as const) {
     const state: State = {
-      transport: "tmux",
       stage: "gateReleased",
       readiness: { ...base, phase },
     };
     for (const [event, expected] of events) {
       assert.equal(step(state, event).ok, phase === expected);
-      assert.equal(step({ transport: "tmux", stage: "gateReleased" }, event).ok, false);
+      assert.equal(step({ stage: "gateReleased" }, event).ok, false);
       assert.equal(step({ ...state, failed: true }, event).ok, false);
     }
   }
   const apply = (phase: Readiness["phase"], event: Event, patch: Partial<Readiness> = {}) => {
-    const result = step(
-      { transport: "tmux", stage: "gateReleased", readiness: { ...base, phase, ...patch } },
-      event,
-    );
+    const result = step({ stage: "gateReleased", readiness: { ...base, phase, ...patch } }, event);
     assert.ok(result.ok);
     return result.state.readiness!;
   };
@@ -159,7 +148,7 @@ test("readiness authorizes one observation at a time and rejects all out of orde
   );
   assert.equal(
     step(
-      { transport: "tmux", stage: "gateReleased", readiness: base },
+      { stage: "gateReleased", readiness: base },
       { type: "readyStatus", answered: false, statusOk: true, readyForPrompts: true },
     ).ok,
     false,
@@ -192,7 +181,7 @@ test("startup exit diagnostics need unchanged ownership and preserve signal diag
     answered: false,
     reportedReady: false,
   };
-  const state: State = { transport: "tmux", stage: "gateReleased", readiness };
+  const state: State = { stage: "gateReleased", readiness };
   assert.equal(step(state, { type: "readyExitDiagnosed", authorized: false }).ok, false);
   for (const exitSignal of [undefined, 0, 9]) {
     const result = step(state, { type: "readyExitDiagnosed", authorized: true, exitSignal });
@@ -213,20 +202,14 @@ test("startup exit diagnostics need unchanged ownership and preserve signal diag
     );
   }
   assert.equal(
-    step(
-      { transport: "tmux", stage: "gateReleased" },
-      { type: "readyExitDiagnosed", authorized: true },
-    ).ok,
+    step({ stage: "gateReleased" }, { type: "readyExitDiagnosed", authorized: true }).ok,
     false,
   );
 });
 test("startup needs a successful status and explicit prompt readiness", () => {
   for (const statusOk of [false, true])
     for (const readyForPrompts of [false, true]) {
-      const begin = step(
-        { transport: "tmux", stage: "gateReleased" },
-        { type: "readyBegin", now: 0, timeoutMs: 100 },
-      );
+      const begin = step({ stage: "gateReleased" }, { type: "readyBegin", now: 0, timeoutMs: 100 });
       assert.ok(begin.ok);
       const result = step(begin.state, {
         type: "readyStatus",
@@ -243,7 +226,6 @@ test("timeout diagnosis authorizes one bounded failure record from observed fact
     for (const reportedReady of [false, true]) {
       for (const trustPrompt of [false, true]) {
         const state: State = {
-          transport: "tmux",
           stage: "gateReleased",
           readiness: {
             phase: "timeout",
@@ -275,7 +257,7 @@ test("timeout diagnosis authorizes one bounded failure record from observed fact
 test("failure cannot prove no effect after process request or exclusive conflict", () => {
   for (const processRequested of [false, true])
     for (const exclusiveConflict of [false, true]) {
-      const protocol = new LaunchCommitProtocol("tmux");
+      const protocol = new LaunchCommitProtocol();
       const kind = protocol.failed({ processRequested, exclusiveConflict });
       assert.equal(
         kind,
@@ -286,7 +268,7 @@ test("failure cannot prove no effect after process request or exclusive conflict
     }
 });
 test("uncommitted recovery authorizes abort and exact process stop before effects", () => {
-  const base: State = { transport: "tmux", stage: "reserved" };
+  const base: State = { stage: "reserved" };
   const run = (state: State, event: Event) => {
     const result = step(state, event);
     assert.ok(result.ok);
@@ -354,7 +336,6 @@ test("uncommitted recovery authorizes abort and exact process stop before effect
 });
 test("pane search fences both server observations and selects only a unique live process", () => {
   const base: State = {
-    transport: "tmux",
     stage: "reserved",
     recovery: { phase: "search", panePresent: false },
   };
@@ -437,7 +418,7 @@ test("pane search fences both server observations and selects only a unique live
     [{ type: "recoverMatches", matches: [] }, ["matched"]],
   ];
   for (const [event, allowed] of events) {
-    assert.equal(step({ transport: "tmux", stage: "reserved" }, event).ok, false);
+    assert.equal(step({ stage: "reserved" }, event).ok, false);
     for (const phase of allPhases) {
       const current: State = {
         ...base,
@@ -448,8 +429,8 @@ test("pane search fences both server observations and selects only a unique live
     }
   }
 });
-test("manager policies are evaluated through commit step and fenced after failure", () => {
-  const state: State = { transport: "tmux", stage: "reserved" };
+test("manager policy is evaluated through commit step and fenced after failure", () => {
+  const state: State = { stage: "reserved" };
   const native: Event = {
     type: "nativePolicy",
     state: {},
@@ -463,18 +444,9 @@ test("manager policies are evaluated through commit step and fenced after failur
   assert.ok(nativeResult.ok);
   assert.equal(nativeResult.nativePolicy!.accepted, true);
   assert.equal(step({ ...state, failed: true }, native).ok, false);
-  const headless: Event = {
-    type: "headlessPolicy",
-    state: { phase: "idle", processRequested: false },
-    event: { type: "begin", epoch: "epoch", deadline: 100 },
-  };
-  const headlessResult = step(state, headless);
-  assert.ok(headlessResult.ok);
-  assert.equal(headlessResult.headlessPolicy!.accepted, true);
-  assert.equal(step({ ...state, failed: true }, headless).ok, false);
 });
 test("adapter reports failures and never authorizes another launch stage", () => {
-  const protocol = new LaunchCommitProtocol("tmux");
+  const protocol = new LaunchCommitProtocol();
   protocol.authorize("locked");
   protocol.failed();
   assert.throws(() => protocol.completed("locked"));

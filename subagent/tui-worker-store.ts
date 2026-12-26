@@ -4,8 +4,6 @@ import {
   closeSync,
   readFileSync,
   readSync,
-  writeSync,
-  ftruncateSync,
   writeFileSync,
   fsyncSync,
   fstatSync,
@@ -91,18 +89,10 @@ export type WorkerState = {
   /** Durable fail-closed budget: never replenished by reload, steering or repeated outcomes. */
   autoContinuation?: ContinuationBudget;
   jobCleanup?: { workerEpoch: string; artifact: string };
-  interactions?: Array<
-    import("../shared/foreground-tasks.ts").TaskInteraction & {
-      resolvedAt?: string;
-      cancelledAt?: string;
-      answer?: import("../shared/foreground-tasks.ts").TaskInteractionAnswer;
-    }
-  >;
 };
 export const MAX_WORKER_STATE_BYTES = 16 * 1024 * 1024;
 // Pi Auto raw and launcher manifests also pass through AgentSH's 4 MiB reader.
 export const MAX_PI_AUTO_GOAL_STATE_BYTES = 4 * 1024 * 1024;
-export const MAX_WORKER_TIMELINE_BYTES = 16 * 1024 * 1024;
 
 /** Reconnect discovery never infers child death from the parent PID. */
 export function discoverTuiWorkers(root: string, ownerSessionId: string): TuiWorkerManifest[] {
@@ -341,34 +331,10 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
       !/^[a-zA-Z0-9:._-]{1,256}$/.test(m.foregroundOwner.token))
   )
     throw new Error("Invalid foreground owner identity");
-  if (m.execution === "rpc-headless") {
-    if (
-      m.presentation !== "headless-foreground" ||
-      m.placement !== undefined ||
-      m.panePid !== undefined ||
-      m.paneProcessToken !== undefined ||
-      !Number.isSafeInteger(m.processPid) ||
-      (m.processPid ?? 0) < 1 ||
-      typeof m.processToken !== "string" ||
-      !/^[a-zA-Z0-9:._-]{1,256}$/.test(m.processToken) ||
-      m.fifoPath !== join(dirname(m.sessionFile), "stdin.fifo") ||
-      !m.foregroundOwner ||
-      m.foregroundOwner.pid === m.processPid ||
-      (m.runtimePid === undefined) !== (m.runtimeProcessToken === undefined) ||
-      (m.runtimePid !== undefined &&
-        (!Number.isSafeInteger(m.runtimePid) ||
-          m.runtimePid < 1 ||
-          typeof m.runtimeProcessToken !== "string" ||
-          !/^[a-zA-Z0-9:._-]{1,256}$/.test(m.runtimeProcessToken))) ||
-      (m.launchMode === "guard-only" && !m.operatorCapabilityHash)
-    )
-      throw new Error("Invalid headless worker identity");
-  } else {
-    if (m.execution !== undefined && m.execution !== "tmux")
-      throw new Error("Invalid execution kind");
-    if (!m.placement) throw new Error("TUI worker placement is required");
-    parseTuiWorkerPlacement(m.placement);
-  }
+  if (m.execution !== undefined && m.execution !== "tmux")
+    throw new Error("Invalid execution kind");
+  if (!m.placement) throw new Error("TUI worker placement is required");
+  parseTuiWorkerPlacement(m.placement);
   validateWorkerPaths(m.controlSocket, m.sessionFile);
   if (
     m.activityCwd !== undefined &&
@@ -378,11 +344,7 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
       Buffer.byteLength(m.activityCwd) > 4096)
   )
     throw new Error("Invalid worker launch-time checkout identity");
-  if (
-    m.presentation !== "foreground-staged" &&
-    m.presentation !== "background" &&
-    m.presentation !== "headless-foreground"
-  )
+  if (m.presentation !== "foreground-staged" && m.presentation !== "background")
     throw new Error("Invalid presentation");
   if (
     m.launchMode !== undefined &&
@@ -497,7 +459,7 @@ export class TuiWorkerStore {
       requestId,
     });
   }
-  readState(reconcileTimeline = false): WorkerState {
+  readState(): WorkerState {
     let s: WorkerState;
     try {
       s = readPrivateJson(this.path("state.json")) as WorkerState;
@@ -631,177 +593,10 @@ export class TuiWorkerStore {
         typeof s.autoContinuation.inhibited !== "boolean")
     )
       throw new Error("Invalid worker continuation state");
-    if (
-      s.interactions !== undefined &&
-      (!Array.isArray(s.interactions) ||
-        s.interactions.length > 64 ||
-        s.interactions.some(
-          (item) =>
-            !item ||
-            typeof item.id !== "string" ||
-            typeof item.workerEpoch !== "string" ||
-            item.workerEpoch !== this.readManifest().workerEpoch ||
-            !item.request ||
-            !["permission", "questionnaire"].includes(item.request.kind),
-        ))
-    )
-      throw new Error("Invalid worker interactions");
-    if (reconcileTimeline) {
-      const latest = this.readTimeline().at(-1)?.sequence;
-      if (latest !== undefined && latest > s.sequence) s.sequence = latest;
-    }
     return s;
   }
   writeState(state: WorkerState): void {
     atomicPrivateJson(this.path("state.json"), state);
-  }
-  appendTimeline(event: TuiWorkerEvent): void {
-    const path = this.path("timeline.jsonl");
-    const bytes = Buffer.from(`${JSON.stringify(event)}\n`);
-    const fd = openSync(
-      path,
-      constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW,
-      0o600,
-    );
-    try {
-      const stat = fstatSync(fd);
-      if (
-        !stat.isFile() ||
-        (stat.mode & 0o077) !== 0 ||
-        (process.getuid && stat.uid !== process.getuid()) ||
-        stat.size + bytes.length > MAX_WORKER_TIMELINE_BYTES
-      )
-        throw new Error("Worker timeline capacity or ownership check failed");
-      if (stat.size > 0) {
-        const last = Buffer.alloc(1);
-        readSync(fd, last, 0, 1, stat.size - 1);
-        if (last[0] !== 10) {
-          const chunkSize = 4096;
-          let cursor = stat.size,
-            boundary = -1;
-          while (cursor > 0 && boundary < 0) {
-            const start = Math.max(0, cursor - chunkSize),
-              chunk = Buffer.alloc(cursor - start);
-            readSync(fd, chunk, 0, chunk.length, start);
-            const newline = chunk.lastIndexOf(10);
-            if (newline >= 0) boundary = start + newline + 1;
-            else cursor = start;
-          }
-          ftruncateSync(fd, Math.max(0, boundary));
-        }
-      }
-      let offset = 0;
-      while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-  }
-  readRpcLogTail(kind: "stdout" | "stderr", maximum = 512 * 1024): string {
-    if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 2 * 1024 * 1024)
-      throw new Error("Invalid RPC log read bound");
-    const fd = openSync(this.path(`rpc.${kind}.log`), constants.O_RDONLY | constants.O_NOFOLLOW);
-    try {
-      const stat = fstatSync(fd);
-      if (
-        !stat.isFile() ||
-        (stat.mode & 0o077) !== 0 ||
-        (process.getuid && stat.uid !== process.getuid())
-      )
-        throw new Error("Unsafe RPC worker log");
-      const length = Math.min(stat.size, maximum),
-        buffer = Buffer.alloc(length);
-      readSync(fd, buffer, 0, length, Math.max(0, stat.size - length));
-      return buffer.toString("utf8");
-    } finally {
-      closeSync(fd);
-    }
-  }
-  trimRpcLogs(maximum = 512 * 1024): void {
-    if (!Number.isSafeInteger(maximum) || maximum < 1024 || maximum > 2 * 1024 * 1024)
-      throw new Error("Invalid RPC log bound");
-    for (const name of ["rpc.stdout.log", "rpc.stderr.log"]) {
-      let fd: number;
-      try {
-        fd = openSync(this.path(name), constants.O_RDWR | constants.O_NOFOLLOW);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        throw error;
-      }
-      try {
-        const stat = fstatSync(fd);
-        if (
-          !stat.isFile() ||
-          (stat.mode & 0o077) !== 0 ||
-          (process.getuid && stat.uid !== process.getuid())
-        )
-          throw new Error("Unsafe RPC worker log");
-        if (stat.size <= maximum) continue;
-        const tail = Buffer.alloc(maximum);
-        let read = 0;
-        while (read < tail.length) {
-          const count = readSync(fd, tail, read, tail.length - read, stat.size - maximum + read);
-          if (!count) break;
-          read += count;
-        }
-        ftruncateSync(fd, 0);
-        let written = 0;
-        while (written < read) written += writeSync(fd, tail, written, read - written, written);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-    }
-  }
-  readTimeline(): TuiWorkerEvent[] {
-    const path = this.path("timeline.jsonl");
-    let fd: number;
-    try {
-      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
-    }
-    try {
-      const stat = fstatSync(fd);
-      if (
-        !stat.isFile() ||
-        stat.size > MAX_WORKER_TIMELINE_BYTES ||
-        (stat.mode & 0o077) !== 0 ||
-        (process.getuid && stat.uid !== process.getuid())
-      )
-        throw new Error("Unsafe worker timeline");
-      const bytes = Buffer.alloc(stat.size);
-      let offset = 0;
-      while (offset < bytes.length) {
-        const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
-        if (!count) break;
-        offset += count;
-      }
-      const completeEnd = bytes.subarray(0, offset).lastIndexOf(10) + 1;
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, completeEnd));
-      const events: TuiWorkerEvent[] = [];
-      const workerEpoch = this.readManifest().workerEpoch;
-      let previousSequence = 0;
-      for (const line of text.split("\n")) {
-        if (!line) continue;
-        const event = JSON.parse(line);
-        if (
-          event?.protocol !== 1 ||
-          event.workerEpoch !== workerEpoch ||
-          !Number.isSafeInteger(event.sequence) ||
-          event.sequence <= previousSequence ||
-          typeof event.timestamp !== "string" ||
-          typeof event.kind !== "string"
-        )
-          throw new Error("Invalid worker timeline event");
-        previousSequence = event.sequence;
-        events.push(event as TuiWorkerEvent);
-      }
-      return events;
-    } finally {
-      closeSync(fd);
-    }
   }
   report(sequence: number, report: unknown): string {
     return this.artifact("report", sequence, report);

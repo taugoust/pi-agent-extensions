@@ -212,7 +212,6 @@ import {
   DelegatedGoalNoEffectError,
   isDelegatedGoalNoEffectError,
 } from "../shared/delegated-goal-errors.ts";
-import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import {
   WorktreeReapError,
   reapOwnedWorktrees,
@@ -361,7 +360,7 @@ export function cleanupReapNotice(
   };
 }
 function nativeLaunchPolicy(state: NativeLaunchState, event: NativeLaunchEvent) {
-  const result = rootLaunchStep({ transport: "tmux", stage: "reserved" } as RootLaunchState, {
+  const result = rootLaunchStep({ stage: "reserved" } as RootLaunchState, {
     type: "nativePolicy",
     state,
     event,
@@ -2819,9 +2818,8 @@ export class TuiNativeManager {
         tombstone.paneId !== manifest.placement?.paneId
       )
         return undefined;
-      const pid = manifest.execution === "rpc-headless" ? manifest.processPid : manifest.panePid;
-      const processToken =
-        manifest.execution === "rpc-headless" ? manifest.processToken : manifest.paneProcessToken;
+      const pid = manifest.panePid;
+      const processToken = manifest.paneProcessToken;
       if (!pid || !processToken || (await processIsAlive(pid, processToken))) return undefined;
       try {
         const status = await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 500 });
@@ -2844,9 +2842,6 @@ export class TuiNativeManager {
           (run) =>
             (run.dispatchId || run.jobId) &&
             !["cleaned", "not-dispatched"].includes(run.dispatchState ?? ""),
-        ) ||
-        state.interactions?.some(
-          (interaction) => !interaction.resolvedAt && !interaction.cancelledAt,
         ) ||
         state.jobCleanup?.workerEpoch !== manifest.workerEpoch ||
         typeof state.jobCleanup.artifact !== "string" ||
@@ -3741,12 +3736,6 @@ export class TuiNativeManager {
     // Cleanup ancestry is a target-specific safety fence, not another host-wide scan.
     this.discoverNewGroups(inventory);
     const nested = this.descendantGroups(g.owner, [{ ...g, children: [c] }], owners, true, false);
-    const foreground = new HeadlessForegroundManager(
-      this.root,
-      this.disposition,
-      () => false,
-      this.groupLimit,
-    );
     const ownerIds = [...owners].sort();
     const targetRows = [
       { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
@@ -3928,9 +3917,7 @@ export class TuiNativeManager {
         if (idlePeers.size) idlePeerPaths.add(path);
         activityByPath.set(
           path,
-          activity ||
-            (await foreground.worktreeReapActivity(g.owner, path, justReaped)) ||
-            (idlePeers.size > 0 && (await worktreeHasActiveUsers(path))),
+          activity || (idlePeers.size > 0 && (await worktreeHasActiveUsers(path))),
         );
       } catch (error) {
         activityErrors.set(path, error);
@@ -3970,10 +3957,7 @@ export class TuiNativeManager {
         cleanupBorrowedRoot: c.cleanupWorktreeRequested === true,
         mergedRootPolicy: options.mergedRootPolicy === true,
         root: { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
-        descendants: [
-          ...this.worktreeTargets(nested),
-          ...foreground.retainedWorktreeReapTargets([...owners]),
-        ],
+        descendants: this.worktreeTargets(nested),
         ownedSessionIds: [...owners],
         context: {
           cwd: process.cwd(),
@@ -5036,9 +5020,7 @@ export class TuiNativeManager {
           c.stalledJobsNotified = stallIdentity;
       }
       c.needsAttention = !!(
-        c.stalledJobs.length ||
-        state.idleDecision?.workerEpoch === m.workerEpoch ||
-        state.interactions?.some((interaction: any) => interaction.workerEpoch === m.workerEpoch)
+        c.stalledJobs.length || state.idleDecision?.workerEpoch === m.workerEpoch
       );
       if (
         !observationOnly &&
@@ -7542,14 +7524,7 @@ export class TuiNativeManager {
           async (path, supervisors) => {
             // Earlier attempts of a resumed task that can no longer run don't hold its worktree.
             const exempt = [...supervisors, ...(resume?.stoppedAttempts ?? [])];
-            const conflict = await this.worktreeReuseActivity(path, exempt);
-            if (conflict) return conflict;
-            return new HeadlessForegroundManager(
-              this.root,
-              this.disposition,
-              () => false,
-              this.groupLimit,
-            ).worktreeReuseActivity(path, supervisors);
+            return await this.worktreeReuseActivity(path, exempt);
           },
           noteLaunchEffect,
         );

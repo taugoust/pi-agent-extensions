@@ -18,7 +18,6 @@ export type Event =
       data?: unknown;
       epoch: string;
       now: string;
-      timeline: boolean;
     }
   | { type: "retain-event"; event: TuiWorkerEvent }
   | { type: "events-page"; after: number }
@@ -27,9 +26,8 @@ export type Event =
   | { type: "notification-known"; identity: NotificationState }
   | {
       type: "promotion";
-      execution: TuiWorkerManifest["execution"];
-      old?: TuiWorkerManifest["placement"];
-      next: NonNullable<TuiWorkerManifest["placement"]>;
+      old: TuiWorkerManifest["placement"];
+      next: TuiWorkerManifest["placement"];
     }
   | { type: "continuation-check" }
   | { type: "continuation-authority"; canRun: boolean }
@@ -40,7 +38,6 @@ export type Effect =
   | { type: "query-active-jobs" }
   | { type: "boolean"; value: boolean }
   | { type: "report"; report: unknown; waiting: boolean }
-  | { type: "append-timeline"; event: TuiWorkerEvent }
   | { type: "retain-event"; event: TuiWorkerEvent }
   | {
       type: "page";
@@ -209,10 +206,7 @@ export function step(state: WorkerTurnState, event: Event): Result {
         kind: event.kind,
         ...(event.data === undefined ? {} : { data: event.data }),
       };
-      return done({ ...d, sequence: value.sequence }, [
-        ...(event.timeline ? [{ type: "append-timeline" as const, event: value }] : []),
-        { type: "retain-event", event: value },
-      ]);
+      return done({ ...d, sequence: value.sequence }, [{ type: "retain-event", event: value }]);
     }
     case "retain-event":
       return done({ ...d, events: [...d.events, event.event].slice(-256) }, [{ type: "persist" }]);
@@ -288,10 +282,8 @@ export function step(state: WorkerTurnState, event: Event): Result {
           })
         : done();
     case "promotion":
-      if (event.execution === "rpc-headless" || !event.old)
-        return reject("Headless worker promotion is unsupported");
       return (["socketPath", "serverEpoch", "paneId", "ownershipNonce"] as const).every(
-        (key) => event.old![key] === event.next[key],
+        (key) => event.old[key] === event.next[key],
       )
         ? done()
         : reject("Promotion must preserve server and owned pane");

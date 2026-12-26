@@ -19,7 +19,6 @@ const effectfulRequest = (request: TuiWorkerRequest) =>
     "exit",
     "prepare_reap",
     "promote",
-    "respond_interaction",
     "idle_decision",
     "amend_acceptance",
   ].includes(request.operation) ||

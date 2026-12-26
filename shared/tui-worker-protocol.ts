@@ -1,8 +1,7 @@
 /**
- * Shared authenticated control contract for native workers. TUI workers retain
- * tmux placement; rpc-headless foreground workers deliberately have none. RPC
- * process launch remains a trusted-launcher responsibility, while this protocol
- * provides the child-hosted control socket and durable receipts/interactions.
+ * Shared authenticated control contract for native tmux workers. Process launch
+ * remains a trusted-launcher responsibility, while this protocol provides the
+ * child-hosted control socket and durable receipts.
  */
 import type { GuidanceBinding } from "../subagent/guidance.ts";
 
@@ -89,34 +88,13 @@ type TuiWorkerManifestBase = {
     }>;
   };
 };
-export type TuiWorkerManifest = TuiWorkerManifestBase &
-  (
-    | {
-        execution: "rpc-headless";
-        presentation: "headless-foreground";
-        placement?: never;
-        processPid: number;
-        processToken: string;
-        runtimePid?: number;
-        runtimeProcessToken?: string;
-        fifoPath: string;
-        panePid?: never;
-        paneProcessToken?: never;
-      }
-    | {
-        execution?: "tmux";
-        presentation: "foreground-staged" | "background";
-        placement: TuiWorkerPlacement;
-        panePid?: number;
-        paneProcessToken?: string;
-        processPid?: never;
-        processToken?: never;
-        fifoPath?: never;
-      }
-  );
-
-export type TuiPlacedWorkerManifest = Extract<TuiWorkerManifest, { placement: TuiWorkerPlacement }>;
-export type HeadlessWorkerManifest = Extract<TuiWorkerManifest, { execution: "rpc-headless" }>;
+export type TuiWorkerManifest = TuiWorkerManifestBase & {
+  execution?: "tmux";
+  presentation: "foreground-staged" | "background";
+  placement: TuiWorkerPlacement;
+  panePid?: number;
+  paneProcessToken?: string;
+};
 
 export type TuiWorkerIdentity = Pick<
   TuiWorkerManifest,
@@ -209,11 +187,6 @@ export type TuiWorkerOperation =
   /** A restarted owner hands a live worker a fresh guidance socket and token. */
   | { operation: "rebind_guidance"; binding: GuidanceBinding }
   | {
-      operation: "respond_interaction";
-      interactionId: string;
-      answer: import("./foreground-tasks.ts").TaskInteractionAnswer;
-    }
-  | {
       operation: "idle_decision";
       decisionRequestId: string;
       choice: "ignore" | "compact" | "cancel";
@@ -269,9 +242,6 @@ export type TuiWorkerEvent = {
     | "outcome"
     | "cancelled"
     | "closing"
-    | "interaction_pending"
-    | "interaction_resolved"
-    | "interaction_cancelled"
     | "idle_decision_pending"
     | "idle_decision_resolved"
     | "idle_decision_cancelled"
@@ -363,7 +333,6 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
     prepare_reap: [],
     promote: ["placement"],
     rebind_guidance: ["binding"],
-    respond_interaction: ["interactionId", "answer"],
     idle_decision: ["decisionRequestId", "choice"],
   };
   const operation = text(data.operation, 32);
@@ -447,18 +416,6 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
       if (choice !== "ignore" && choice !== "compact" && choice !== "cancel")
         throw new Error("Invalid idle decision");
       return { ...identity, operation, decisionRequestId, choice };
-    }
-    case "respond_interaction": {
-      const interactionId = text(data.interactionId, 128, /^[a-zA-Z0-9._:-]+$/);
-      const answer = data.answer as any;
-      if (
-        !answer ||
-        !["permission", "questionnaire"].includes(answer.kind) ||
-        typeof answer.cancelled !== "boolean" ||
-        Buffer.byteLength(JSON.stringify(answer)) > 24 * 1024
-      )
-        throw new Error("Invalid interaction answer");
-      return { ...identity, operation, interactionId, answer };
     }
     case "prepare_reap": {
       if (data.cleanupGeneration !== undefined) integer(data.cleanupGeneration, 1);
@@ -575,19 +532,12 @@ export function publicTuiWorkerManifest(
     workerEpoch: manifest.workerEpoch,
     controlSocket: manifest.controlSocket,
     sessionFile: manifest.sessionFile,
-    ...(manifest.placement ? { placement: manifest.placement } : {}),
+    placement: manifest.placement,
     presentation: manifest.presentation,
     execution: manifest.execution,
     launchMode: manifest.launchMode,
-    ...(manifest.execution === "rpc-headless"
-      ? {
-          processPid: manifest.processPid,
-          processToken: manifest.processToken,
-          ...(manifest.runtimePid !== undefined
-            ? { runtimePid: manifest.runtimePid, runtimeProcessToken: manifest.runtimeProcessToken }
-            : {}),
-        }
-      : { panePid: manifest.panePid, paneProcessToken: manifest.paneProcessToken }),
+    panePid: manifest.panePid,
+    paneProcessToken: manifest.paneProcessToken,
     tools: manifest.tools,
     acceptanceRevision: manifest.acceptanceRevision ?? 1,
     cleanupWorktreesOnReap: manifest.cleanupWorktreesOnReap === true,

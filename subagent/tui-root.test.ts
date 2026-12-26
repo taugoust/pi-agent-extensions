@@ -39,9 +39,7 @@ test(
     const root = await mkdtemp(join(tmpdir(), "pi-root-"));
     const socket = join(root, "tmux.sock"),
       config = join(root, "agent"),
-      result = join(root, "result.json"),
-      permissionFile = join(root, "permission-target");
-    await writeFile(permissionFile, "guarded fixture\n", { mode: 0o600 });
+      result = join(root, "result.json");
     const tmux = async (...args: string[]) =>
       (await execute("tmux", ["-S", socket, ...args], { timeout: 5000 })).stdout.trim();
     await mkdir(config, { mode: 0o700 });
@@ -102,7 +100,6 @@ test(
       PI_TUI_ROOT_STARTUP: join(root, "startup.jsonl"),
       PI_TUI_WORKER_LAUNCHER: launcher!,
       PI_TUI_WORKER_LAUNCH_MODE: mode,
-      PI_TUI_ROOT_PERMISSION_FILE: permissionFile,
       PI_PASEO_EXISTING_AGENT_ID: "malicious-parent-agent",
       PI_PASEO_BRIDGE_FORCE: "1",
       PI_PASEO_TMUX_TARGET: "malicious-session:9",
@@ -376,12 +373,12 @@ test(
       const saved = first.result;
       process.kill(saved.rootPid, "SIGKILL");
       await waitForRootPaneCondition({
-        description: "headless foreground child to exit after owner death",
+        description: "foreground child to exit after owner death",
         timeoutMs: 30_000,
         readProgress,
         // Root death is intentional here. Observe the child's process identity.
         readPaneStatus: async () => ({ dead: false }),
-        readValue: () => processIsAlive(saved.headlessPid, saved.headlessToken),
+        readValue: () => processIsAlive(saved.ownerLossPid, saved.ownerLossToken),
         isReady: (alive) => !alive,
         capturePane: capture,
       });

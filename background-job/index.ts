@@ -1349,7 +1349,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
       if (
         resolve(path) !== join(dirname(m.sessionFile), "manifest.json") ||
         ctx.sessionManager.getSessionFile() !== m.sessionFile ||
-        m.execution === "rpc-headless" ||
         !new RegExp(`^verify:${m.workerEpoch}:[a-f0-9]{24}$`).test(callId)
       )
         throw new Error("Verification worker/dispatch identity mismatch");

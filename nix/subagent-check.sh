@@ -364,9 +364,6 @@ runtimeTests=(
   subagent/tui-worker-extension.test.ts
   subagent/tui-worker-idle.test.ts
   subagent/goal-parent-notification.test.ts
-  subagent/headless-identity-machine.test.ts
-  subagent/headless-delivery-machine.test.ts
-  subagent/headless-child-machine.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts
   subagent/maintenance-shutdown.test.ts
@@ -380,7 +377,6 @@ runtimeTests=(
 if [[ "$tier" = release ]]; then
   runtimeTests=(
     subagent/group-retention.test.ts
-    subagent/headless-foreground.test.ts
     subagent/tui-worker-tmux.test.ts
     subagent/tui-root.test.ts
   )

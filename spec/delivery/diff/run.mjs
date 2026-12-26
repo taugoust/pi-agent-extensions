@@ -31,7 +31,7 @@
 // fresh random seed. It prints the seed, so `--seed` replays a failure. A random seed may miss
 // a known rule, so with --long or a non-default --seed a stale rule is only a warning.
 import { randomBytes } from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -111,7 +111,7 @@ async function tracesFor(adapter, name) {
 }
 
 // Each adapter runs in its own process, all at once. They share a fake clock and global hub
-// state, so they can't share one process. A child runs one adapter and skips the owner check.
+// state, so they can't share one process.
 const child = process.argv.includes("--child");
 if (!child && adapters.length > 1) {
   const passed = [];
@@ -122,16 +122,6 @@ if (!child && adapters.length > 1) {
   }
   // A --long run draws a random seed. Every child must use the same one.
   if (!process.argv.includes("--seed")) passed.push("--seed", seed);
-  const owner = new Promise((resolve) => {
-    const proc = spawn(process.execPath, [join(here, "../headless-owner-conformance/run.mjs")], {
-      cwd: join(here, ".."),
-    });
-    let stdout = "",
-      stderr = "";
-    proc.stdout.on("data", (d) => (stdout += d));
-    proc.stderr.on("data", (d) => (stderr += d));
-    proc.on("close", (status) => resolve({ status, stdout, stderr }));
-  });
   const runs = adapters.map(
     (name) =>
       new Promise((resolve) => {
@@ -164,20 +154,6 @@ if (!child && adapters.length > 1) {
       console.log(`== ${run.name}: no report (exit ${run.status})`);
     }
   }
-  const ownerConformance = await owner;
-  console.log("== headless owner conformance");
-  process.stdout.write(ownerConformance.stdout);
-  process.stderr.write(ownerConformance.stderr);
-  const ownerCounts = ownerConformance.stdout.match(
-    /replayed (\d+) traces, (\d+) edges, (\d+) mismatches/,
-  );
-  report.headlessOwnerConformance = {
-    status: ownerConformance.status === 0 ? "passed" : "failed",
-    traces: ownerCounts ? Number(ownerCounts[1]) : 0,
-    edges: ownerCounts ? Number(ownerCounts[2]) : 0,
-    mismatches: ownerCounts ? Number(ownerCounts[3]) : -1,
-  };
-  if (ownerConformance.status !== 0) failed = true;
   if (outDir) {
     mkdirSync(outDir, { recursive: true });
     writeFileSync(join(outDir, "diff-report.json"), `${JSON.stringify(report, null, 2)}\n`);
@@ -270,27 +246,6 @@ for (const { name, adapter, skip, traces } of loaded) {
   }
   if (unexpected.length || (strictStale && stale.length)) failed = true;
 }
-
-const ownerConformance = child
-  ? { status: 0, stdout: "replayed 0 traces, 0 edges, 0 mismatches\n", stderr: "" }
-  : spawnSync(process.execPath, [join(here, "../headless-owner-conformance/run.mjs")], {
-      cwd: join(here, ".."),
-      encoding: "utf8",
-      maxBuffer: 8 * 1024 * 1024,
-    });
-if (!child) console.log("== headless owner conformance");
-if (!child) process.stdout.write(ownerConformance.stdout ?? "");
-process.stderr.write(ownerConformance.stderr ?? "");
-const ownerCounts = ownerConformance.stdout?.match(
-  /replayed (\d+) traces, (\d+) edges, (\d+) mismatches/,
-);
-report.headlessOwnerConformance = {
-  status: ownerConformance.status === 0 ? "passed" : "failed",
-  traces: ownerCounts ? Number(ownerCounts[1]) : 0,
-  edges: ownerCounts ? Number(ownerCounts[2]) : 0,
-  mismatches: ownerCounts ? Number(ownerCounts[3]) : -1,
-};
-if (ownerConformance.status !== 0) failed = true;
 
 if (outDir) {
   mkdirSync(outDir, { recursive: true });
