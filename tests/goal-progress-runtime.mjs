@@ -352,7 +352,6 @@ test(
       clearTimeout(timer);
       await session?.abort();
       await owner?.dispose();
-      engine?.clearCompletionStatusTimer();
       globalThis.fetch = originalFetch;
       await rm(directory, { recursive: true, force: true });
     }

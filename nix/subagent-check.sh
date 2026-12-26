@@ -321,8 +321,6 @@ runtimeTests=(
   subagent/state-root.test.ts
   subagent/launch-record.test.ts
   subagent/initial-dispatch-recovery.test.ts
-  subagent/acceptance-amendment-recovery.test.ts
-  subagent/acceptance-amendment-recovery-machine.test.ts
   subagent/launch-record-machine.test.ts
   subagent/launch-commit-machine.test.ts
   subagent/launch-record-manager.test.ts
@@ -331,7 +329,6 @@ runtimeTests=(
   subagent/launch-pane-recovery.test.ts
   subagent/launch-dispatch.test.ts
   subagent/canonical-names.test.ts
-  subagent/group-wait.test.ts
   subagent/tui-native-observe.test.ts
   subagent/tui-native-queue.test.ts
   subagent/retained-goal-lookups.test.ts

@@ -21,7 +21,6 @@ const effectfulRequest = (request: TuiWorkerRequest) =>
     "promote",
     "respond_interaction",
     "idle_decision",
-    "amend_acceptance",
   ].includes(request.operation) ||
   (request.operation === "jobs" &&
     ["cancel", "reap", "ack", "unwatch"].includes(request.params.action));
@@ -187,19 +186,7 @@ export type WorkerTurnEvent =
   | { type: "running"; newTurn: boolean; reportWake: boolean; substantiveReport: boolean }
   | { type: "settle-admission"; idle: boolean }
   | { type: "settled"; report: string; waiting: boolean }
-  | { type: "outcome"; artifact: string; scopeRevision: number }
-  | {
-      type: "amend-acceptance";
-      expectedRevision: number;
-      revision: number;
-      criteria: string[];
-      reason: string;
-      at: string;
-      ownerSessionId: string;
-      attempt: number;
-      workerEpoch: string;
-      requestId: string;
-    }
+  | { type: "outcome"; artifact: string }
   | { type: "prompt-reserve" }
   | { type: "interrupt-check"; generation: number; canRun: boolean }
   | { type: "interrupt-generation"; generation: number }
@@ -283,14 +270,6 @@ export type WorkerTurnEffect =
   | {
       type: "reap-verification";
       action: "observe-current" | "join" | "observe-joined" | "run" | "observe-checked" | "cleanup";
-    }
-  | {
-      type: "recover-amendment";
-      action: "apply" | "confirm";
-      request: Extract<TuiWorkerRequest, { operation: "amend_acceptance" }>;
-      key: string;
-      digest: string;
-      at: string;
     };
 export type WorkerTurnResult = {
   accepted: boolean;
@@ -516,40 +495,6 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
       }
       if (prior.digest !== event.digest)
         return reject("invalid", "Request ID reused with different payload");
-      if (!prior.response && r.operation === "amend_acceptance") {
-        const scope = d.acceptanceScope;
-        if (!scope) return reject("stale", "Acceptance scope is unavailable");
-        const audit = scope.audit.at(-1);
-        const confirmed =
-          scope.revision === r.revision &&
-          JSON.stringify(scope.criteria) === JSON.stringify(r.criteria) &&
-          audit?.revision === r.revision &&
-          audit.requestId === r.requestId &&
-          audit.workerEpoch === r.workerEpoch &&
-          audit.ownerSessionId === r.ownerSessionId &&
-          audit.attempt === r.attempt &&
-          audit.reason === r.reason &&
-          JSON.stringify(audit.criteria) === JSON.stringify(r.criteria);
-        const canApply =
-          scope.revision === r.expectedRevision &&
-          r.revision === r.expectedRevision + 1 &&
-          r.criteria.length > 0 &&
-          r.criteria.length <= 16 &&
-          r.criteria.every((criterion) => scope.criteria.includes(criterion)) &&
-          !!r.reason.trim();
-        if (!confirmed && !canApply)
-          return reject("stale", "Acceptance amendment intent does not match retained scope");
-        return done(d, c, [
-          {
-            type: "recover-amendment",
-            action: confirmed ? "confirm" : "apply",
-            request: r,
-            key: event.key,
-            digest: event.digest,
-            at: event.now ?? "",
-          },
-        ]);
-      }
       if (event.lane === "dispatch" && event.queuedPrompt && prior.response?.receipt === "queued")
         return done(receipt(event.key, event.digest), c, [{ type: "persist" }]);
       const value =
@@ -884,47 +829,8 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
       return done({
         ...d,
         lastOutcome: event.artifact,
-        outcomeScopeRevision: event.scopeRevision,
         reportOutcome: !d.reportWake || !d.reportOutcome ? event.artifact : d.reportOutcome,
       });
-    case "amend-acceptance": {
-      const current = d.acceptanceScope;
-      if (
-        !current ||
-        current.revision !== event.expectedRevision ||
-        event.revision !== event.expectedRevision + 1 ||
-        !event.criteria.length ||
-        event.criteria.length > 16 ||
-        !event.reason.trim() ||
-        Buffer.byteLength(event.reason) > 1000
-      )
-        return reject("stale", "Acceptance scope revision changed");
-      return done({
-        ...d,
-        acceptanceScope: {
-          revision: event.revision,
-          criteria: [...event.criteria],
-          audit: [
-            ...current.audit,
-            {
-              revision: event.revision,
-              previous: [...current.criteria],
-              criteria: [...event.criteria],
-              reason: event.reason,
-              at: event.at,
-              ownerSessionId: event.ownerSessionId,
-              attempt: event.attempt,
-              workerEpoch: event.workerEpoch,
-              requestId: event.requestId,
-            },
-          ],
-        },
-        lastReport: undefined,
-        lastOutcome: undefined,
-        reportOutcome: undefined,
-        outcomeScopeRevision: undefined,
-      });
-    }
     case "prompt-reserve":
       return done({ ...d, active: true, phase: "running" });
     case "interrupt-generation": {
