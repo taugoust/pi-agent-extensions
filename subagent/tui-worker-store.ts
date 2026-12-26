@@ -20,7 +20,6 @@ import { basename, dirname, resolve, join, isAbsolute } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { validateManagedGoalAssignment } from "./managed-goal.ts";
 import { isPiAutoDraftId } from "./pi-auto-goal-environment.ts";
-import { validateAcceptance } from "./outcome.ts";
 import { validateVerification, type VerificationRecord } from "./acceptance.ts";
 import { parseTuiWorkerPlacement, parseTuiWorkerRequest } from "../shared/tui-worker-protocol.ts";
 import type {
@@ -49,22 +48,6 @@ export type WorkerState = {
       { key: string; digest: string; generation: number; response?: TuiWorkerResponse }
     >
   >;
-  acceptanceScope?: {
-    revision: number;
-    criteria: string[];
-    audit: Array<{
-      revision: number;
-      previous: string[];
-      criteria: string[];
-      reason: string;
-      at: string;
-      ownerSessionId: string;
-      attempt: number;
-      workerEpoch: string;
-      requestId: string;
-    }>;
-  };
-  outcomeScopeRevision?: number;
   events: TuiWorkerEvent[];
   notificationStates?: Record<string, string>;
   lastReport?: string;
@@ -232,11 +215,6 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
     throw new Error("Invalid worker manifest");
   const m = value as TuiWorkerManifest;
   validateVerification(m.verification);
-  if (
-    m.acceptanceRevision !== undefined &&
-    (!Number.isSafeInteger(m.acceptanceRevision) || m.acceptanceRevision < 1)
-  )
-    throw new Error("Invalid acceptance revision");
   if (m.assignedGoal !== undefined) {
     validateManagedGoalAssignment(m.assignedGoal);
     if (m.assignedGoal.goalTools.some((tool) => !m.tools?.includes(tool)))
@@ -556,60 +534,6 @@ export class TuiWorkerStore {
       !["ready", "running", "settled", "closing"].includes(s.phase)
     )
       throw new Error("Invalid worker state");
-    if (
-      s.acceptanceScope !== undefined &&
-      (!Number.isSafeInteger(s.acceptanceScope.revision) ||
-        s.acceptanceScope.revision < 1 ||
-        !Array.isArray(s.acceptanceScope.audit) ||
-        s.acceptanceScope.audit.length > 1000 ||
-        !Array.isArray(s.acceptanceScope.criteria) ||
-        validateAcceptance(s.acceptanceScope.criteria).length !==
-          s.acceptanceScope.criteria.length ||
-        s.acceptanceScope.audit.some(
-          (entry) =>
-            !entry ||
-            !Number.isSafeInteger(entry.revision) ||
-            entry.revision < 2 ||
-            entry.revision > s.acceptanceScope!.revision ||
-            !Array.isArray(entry.previous) ||
-            !Array.isArray(entry.criteria) ||
-            !entry.reason ||
-            Buffer.byteLength(entry.reason) > 1000 ||
-            !/^[a-f0-9]{32}$/.test(entry.workerEpoch) ||
-            typeof entry.ownerSessionId !== "string" ||
-            !entry.ownerSessionId ||
-            Buffer.byteLength(entry.ownerSessionId) > 512 ||
-            validateAcceptance(entry.previous).length < 1 ||
-            validateAcceptance(entry.criteria).length < 1 ||
-            !Number.isSafeInteger(entry.attempt) ||
-            typeof entry.requestId !== "string",
-        ))
-    )
-      throw new Error("Invalid worker acceptance scope");
-    if (
-      s.outcomeScopeRevision !== undefined &&
-      (!Number.isSafeInteger(s.outcomeScopeRevision) || s.outcomeScopeRevision < 1)
-    )
-      throw new Error("Invalid worker outcome scope revision");
-    if (s.acceptanceScope !== undefined) {
-      const manifest = this.readManifest();
-      const initialRevision = manifest.acceptanceRevision ?? 1;
-      if (
-        s.acceptanceScope.revision !== initialRevision + s.acceptanceScope.audit.length ||
-        (s.acceptanceScope.audit.length > 0 &&
-          (s.acceptanceScope.audit.at(-1)?.revision !== s.acceptanceScope.revision ||
-            JSON.stringify(s.acceptanceScope.audit.at(-1)?.criteria) !==
-              JSON.stringify(s.acceptanceScope.criteria))) ||
-        s.acceptanceScope.audit.some(
-          (entry) =>
-            entry.ownerSessionId !== manifest.ownerSessionId ||
-            entry.attempt !== manifest.attempt ||
-            entry.workerEpoch !== manifest.workerEpoch ||
-            !entry.criteria.every((criterion) => entry.previous.includes(criterion)),
-        )
-      )
-        throw new Error("Worker acceptance audit identity or revision changed");
-    }
     if (s.parentCancelledIdle !== undefined && s.parentCancelledIdle !== true)
       throw new Error("Invalid idle cancellation marker");
     if (s.turnsCancelled !== undefined && s.turnsCancelled !== true)

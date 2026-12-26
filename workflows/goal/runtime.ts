@@ -290,7 +290,6 @@ export class GoalRuntime {
   private terminalDetails?: GoalTerminalDetails;
   private goalStateSink?: (snapshot: GoalStateSnapshot) => void;
   legacyExperimentalGoalsSetting = false;
-  completionStatusTimer?: NodeJS.Timeout;
   private continuationDispatchTimer?: NodeJS.Timeout;
   private readonly goalWaitTimer = new GoalWaitTimer();
   private goalWaitState: GoalWaitState = {};
@@ -922,7 +921,6 @@ export class GoalRuntime {
   }
 
   updateStatus(ctx: StatusContext, goal: ActiveGoal) {
-    this.clearCompletionStatusTimer();
     const footer = formatFooterStatus(goal, this.continuationLimits.automaticTurns, ctx.ui.theme);
     ctx.ui.setStatus(STATUS_KEY, footer);
   }
@@ -1723,14 +1721,7 @@ export class GoalRuntime {
   }
 
   showCompletionStatus(ctx: StatusContext) {
-    this.clearCompletionStatusTimer();
     ctx.ui.setStatus(STATUS_KEY, undefined);
-  }
-
-  clearCompletionStatusTimer() {
-    if (!this.completionStatusTimer) return;
-    clearTimeout(this.completionStatusTimer);
-    this.completionStatusTimer = undefined;
   }
 
   private rememberPendingGoalPrompt(goalId: string, prompt: string, resetSafetyEpoch: boolean) {

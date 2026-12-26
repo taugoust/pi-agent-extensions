@@ -2431,9 +2431,7 @@ export class HeadlessForegroundManager {
           content: [
             {
               type: "text",
-              text: selected.error
-                ? `Worker failed: ${selected.error}`
-                : "Result not ready. Use wait.",
+              text: selected.error ? `Worker failed: ${selected.error}` : "Result not ready.",
             },
           ],
           details: {
@@ -4574,8 +4572,6 @@ export class HeadlessForegroundManager {
         accepted: [
           "cancel",
           "reap",
-          "wait",
-          "wait_group",
           "result",
           "output",
           "prompt",
@@ -4945,39 +4941,6 @@ export class HeadlessForegroundManager {
         diagnostics: params.diagnostics === true,
         retained,
       });
-    }
-    if (op === "wait" || op === "wait_group" || op === "wait_any" || op === "wait_all") {
-      const waitMs = params.wait_ms ?? 1000;
-      const durationDecision = headlessControlStep(initialHeadlessControl(), {
-        type: "wait-duration",
-        valid: Number.isSafeInteger(waitMs) && waitMs >= 0 && waitMs <= 86_400_000,
-      });
-      if (durationDecision.decision === "invalid-wait-duration")
-        throw new Error("Invalid wait_ms: expected 0–86400000 milliseconds");
-      const deadline = Date.now() + waitMs;
-      while (true) {
-        const control = headlessControlStep(initialHeadlessControl(), {
-          type: "wait-control",
-          aborted: signal?.aborted === true,
-          hasActive: group.children.some(active),
-          timedOut: Date.now() >= deadline,
-        });
-        if (control.decision === "wait-cancelled")
-          throw new Error("Wait cancelled. Worker continues");
-        if (control.decision === "wait-complete") break;
-        await Promise.all(group.children.map((item) => this.observe(group!, item)));
-        const afterObservation = headlessControlStep(initialHeadlessControl(), {
-          type: "wait-control",
-          aborted: signal?.aborted === true,
-          hasActive: group.children.some(active),
-          timedOut: Date.now() >= deadline,
-        });
-        if (afterObservation.decision === "wait-cancelled")
-          throw new Error("Wait cancelled. Worker continues");
-        if (afterObservation.decision === "wait-complete") break;
-        await pause(Math.min(100, Math.max(0, deadline - Date.now())));
-      }
-      return this.result(group);
     }
     if (op === "prompt" || op === "resume") {
       this.confirmLaunch(group, child);

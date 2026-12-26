@@ -6,7 +6,6 @@ export async function showGoalManager(
   runtime: GoalRuntime,
   commands: GoalCommandController,
   ctx: ExtensionCommandContext,
-  _settings?: (ctx: ExtensionCommandContext, target?: string) => Promise<void>,
 ) {
   const generation = runtime.menuGeneration,
     owner = runtime.menuController,
