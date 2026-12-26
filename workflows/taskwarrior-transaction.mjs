@@ -51,14 +51,20 @@ function task(args, stdin) {
 }
 const parse = (value, fallback) => (value ? JSON.parse(value) : fallback);
 const allTasks = () => JSON.parse(task(["export"]));
+let sessionTasks = [];
 const tasks = () =>
-  allTasks()
+  (sessionTasks = allTasks()
     .filter((item) => item.pisession === input.session)
-    .sort((a, b) => a.piorder - b.piorder);
+    .sort((a, b) => a.piorder - b.piorder));
+const hasQueuedGoals = () => sessionTasks.some((item) => item.piauthorized && !item.pirunid);
 const revision = (items) => Math.max(0, ...items.map((item) => item.piregistry ?? 0));
 const orderedIntents = (intents) => [...intents].sort((a, b) => a.entryId.localeCompare(b.entryId));
 const write = (items) => {
-  if (items.length) task(["import", "-"], JSON.stringify(items));
+  if (!items.length) return;
+  task(["import", "-"], JSON.stringify(items));
+  sessionTasks = [
+    ...new Map([...sessionTasks, ...items].map((item) => [item.uuid, item])).values(),
+  ];
 };
 function entry(item) {
   return {
@@ -423,8 +429,9 @@ function run() {
   }
 }
 try {
-  process.stdout.write(JSON.stringify({ value: run() }));
+  const value = run();
+  process.stdout.write(JSON.stringify({ value, hasQueuedGoals: hasQueuedGoals() }));
 } catch (error) {
   const message = error.stderr?.trim() || error.message;
-  process.stdout.write(JSON.stringify({ error: message }));
+  process.stdout.write(JSON.stringify({ error: message, hasQueuedGoals: hasQueuedGoals() }));
 }
