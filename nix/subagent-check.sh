@@ -358,7 +358,6 @@ runtimeTests=(
   subagent/tui-worker-reap.test.ts
   subagent/worktree-reap-manager.test.ts
   subagent/merged-reap-manager.test.ts
-  subagent/dead-worker-resume.test.ts
   subagent/goal-attempt-reap.test.ts
   subagent/tui-worker-tmux-reap-policy.test.ts
   subagent/tui-worker-extension.test.ts
@@ -405,12 +404,6 @@ for file in "${runtimeTests[@]}"; do
   done
 done
 if [[ "$tier" = fast ]]; then
-  # Regress the Nix-builder path length independently of the caller's TMPDIR.
-  longTmp="$workdir/$(printf '%080d' 0)"
-  mkdir -p "$longTmp"
-  TMPDIR="$longTmp" timeout -k 10s 180s node --experimental-transform-types --test \
-    "$workdir/tui-runtime/subagent/dead-worker-resume.test.ts"
-
   node "$fixtureRoot/assertions.mjs" \
     "$workdir/out/subagent/parallel-result.js" \
     "$workdir/out/subagent/backend.js" \

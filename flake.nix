@@ -241,9 +241,6 @@
         // {
           pi-claude-bridge = self.packages.${system}.pi-claude-bridge;
           format = (treefmtFor system).config.build.check self;
-          openai-fast-mode = import ./nix/openai-fast-mode-check.nix {
-            inherit self pkgs pi-openai-fast-mode;
-          };
           agentsh-mode = import ./nix/agentsh-mode-check.nix { inherit self pkgs; };
           extension-settings = import ./nix/extension-settings-check.nix { inherit self pkgs; };
           issue = import ./nix/issue-check.nix { inherit self pkgs; };

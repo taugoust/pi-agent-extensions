@@ -156,9 +156,7 @@ failures cannot be mistaken for green regression evidence.
 
 ```sh
 base=02ab4282c1419c160576be345fc75cfb96e7f075
-for check in openai-fast-mode agentsh-mode; do
-  nix eval --raw "git+file://$PWD?rev=$base#checks.x86_64-linux.$check.drvPath"
-done
+nix eval --raw "git+file://$PWD?rev=$base#checks.x86_64-linux.agentsh-mode.drvPath"
 ```
 
 Both untouched-base and task-tree evaluations fail identically:
