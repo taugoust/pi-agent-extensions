@@ -46,7 +46,7 @@ background_sources=(
   progress-systemd.test.ts process-progress.ts process-progress.test.ts
   manager-publication-race.test.ts output-selection.test.ts dead-session-cleanup.test.ts
   retention.ts
-  retention-races.test.mjs platform.test.ts legacy-overlap.test.mjs store.ts tmux.ts
+  retention-races.test.mjs platform.test.ts store.ts tmux.ts
   owned-lock-machine.ts owned-lock-machine.test.mjs
   reader-gate-machine.ts
   execution-machine.mjs execution-machine.test.mjs
@@ -63,10 +63,9 @@ background_sources=(
   failed-start.test.mjs
   completion-process.mjs completion-race.mjs completion-delivery.test.mjs
   readonly-descendants.test.mjs yield.test.mjs output-hints.ts
-  output-hints.test.mjs lock-races.test.mjs flock-store.test.mjs supervised-client.mjs
+  output-hints.test.mjs flock-store.test.mjs supervised-client.mjs
   supervised-read.mjs
   supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
-  lock-scope.test.mjs
   pane-read-race.test.ts read-races.test.ts reaped-watch.test.ts bounded-work.test.ts
   watch-output.mjs watch-machine.mjs watch-machine.test.mjs
 )
@@ -130,15 +129,14 @@ background_tests=(
   verification-launch-machine.mjs verification-launch-machine.test.mjs
   execution-adoption.mjs execution-adoption.test.mjs
   systemd.test.mjs systemd-unpublished-reap.test.mjs
-  streams.test.mjs retention-races.test.mjs legacy-overlap.test.mjs
+  streams.test.mjs retention-races.test.mjs
   runner.mjs watch-runner.mjs
   watch.test.mjs watch-job.test.mjs external-pane-reap.test.mjs
   failed-start.test.mjs
   completion-process.mjs completion-race.mjs completion-delivery.test.mjs
-  readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs flock-store.test.mjs
+  readonly-descendants.test.mjs yield.test.mjs flock-store.test.mjs
   supervised-client.mjs
   supervised-read.mjs supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
-  lock-scope.test.mjs
   watch-output.mjs watch-machine.mjs watch-machine.test.mjs
 )
 for file in "${background_tests[@]}"; do
@@ -166,7 +164,6 @@ for helper in watch-runner.mjs supervised-read.mjs supervisor-auth.mjs; do
 done
 cp "$srcdir/background-job/owned-lock-machine.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/owned-lock-machine.test.mjs"
-node "$outdir/background-job/lock-races.test.mjs"
 node --test "$outdir/background-job/flock-store.test.mjs"
 cp "$srcdir/background-job/output-hints.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/output-hints.test.mjs"
@@ -238,9 +235,6 @@ node "$outdir/shared/quiet-state-ack-machine.test.js"
 node "$outdir/background-job/completion-delivery.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/retention-races-agent" \
   node "$outdir/background-job/retention-races.test.mjs"
-PI_CODING_AGENT_DIR="$workdir/legacy-overlap-agent" \
-  node "$outdir/background-job/legacy-overlap.test.mjs"
-node "$outdir/background-job/lock-scope.test.mjs"
 node "$outdir/background-job/failed-start.test.mjs"
 mkdir -p "$workdir/systemd-bin" "$workdir/systemd-state"
 cp "$SOURCE_ROOT/nix/fake-systemd.py" "$workdir/systemd-bin/systemd-run"

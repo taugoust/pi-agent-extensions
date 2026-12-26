@@ -23,8 +23,8 @@ function read(file) {
 function watches(root, id, owner) {
   const resultPath = path.join(root, "jobs", id, "result.json");
   const found = [];
-  // A systemd job's owner cannot transfer through pane adoption. Legacy native pane jobs
-  // can change owner, so callers without that guarantee keep the host-wide fallback.
+  // A launched job's owner cannot transfer through pane adoption. Adopted jobs can change
+  // owner, so callers without that guarantee keep the host-wide fallback.
   const owners =
     owner === undefined
       ? names(path.join(root, "watches"))

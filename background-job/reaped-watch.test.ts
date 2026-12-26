@@ -17,12 +17,10 @@ for (const cleanup of [
   "startup",
   "reap",
   "multiple",
-  "legacy-owner",
   "owner-stop",
   "owner-retry",
   "owner-create-retry",
   "live-startup",
-  "live-pane",
   "bounded",
 ]) {
   const receipt = cleanup === "receipt";
@@ -47,15 +45,6 @@ for (const cleanup of [
         ":",
         Buffer.alloc(0),
       );
-      if (cleanup === "legacy-owner")
-        await store.writeLaunch(id, {
-          schemaVersion: 1,
-          windowId: "@0",
-          paneId: "%0",
-          panePid: process.pid,
-          paneStartToken: await processStartToken(process.pid),
-          launchedAt: new Date().toISOString(),
-        });
       await writeFile(store.path(id, "output.log"), "last line\n");
       {
         const info = await stat(store.path(id, "output.log"));
@@ -91,21 +80,15 @@ for (const cleanup of [
         from: "start",
         patterns: [{ name: "line", match: "line" }],
       });
-      // Legacy native panes can be adopted by a new session without changing their job ID.
-      // A watch belonging to the former owner must retain its unread bytes across that transfer.
-      const nextOwner =
-        cleanup === "legacy-owner" ? new WatchManager(watches.jobs, "next-owner") : watches;
-      if (cleanup === "legacy-owner")
-        await store.replaceMetadata({ ...(await store.readMetadata(id)), sessionId: "next-owner" });
       const second =
-        cleanup === "multiple" || cleanup === "legacy-owner"
-          ? await nextOwner.create(root, {
+        cleanup === "multiple"
+          ? await watches.create(root, {
               job_id: id,
               from: "start",
               patterns: [{ name: "line", match: "line" }],
             })
           : undefined;
-      if (["live-startup", "live-pane"].includes(cleanup)) {
+      if (cleanup === "live-startup") {
         const serviceId = `job-${"c".repeat(24)}`;
         await store.create(
           {
@@ -115,26 +98,16 @@ for (const cleanup of [
           ":",
           Buffer.alloc(0),
         );
-        if (cleanup === "live-pane") {
-          await store.writeLaunch(serviceId, {
+        await writeFile(
+          store.path(serviceId, "process.json"),
+          JSON.stringify({
             schemaVersion: 1,
-            windowId: "@0",
-            paneId: "%0",
-            panePid: process.pid,
-            paneStartToken: await processStartToken(process.pid),
-            launchedAt: new Date().toISOString(),
-          });
-        } else
-          await writeFile(
-            store.path(serviceId, "process.json"),
-            JSON.stringify({
-              schemaVersion: 1,
-              pid: process.pid,
-              startToken: await processStartToken(process.pid),
-              startedAt: new Date().toISOString(),
-            }),
-            { mode: 0o600 },
-          );
+            pid: process.pid,
+            startToken: await processStartToken(process.pid),
+            startedAt: new Date().toISOString(),
+          }),
+          { mode: 0o600 },
+        );
       }
       if (receipt) {
         store.removeOnce = async () => {
@@ -144,7 +117,7 @@ for (const cleanup of [
       await manager.reap(id);
       const retained = join(root, "watch-output", id);
       assert.ok(await stat(retained));
-      if (["live-startup", "live-pane"].includes(cleanup)) {
+      if (cleanup === "live-startup") {
         await store.initialize();
         assert.ok(await stat(retained));
       }
@@ -218,14 +191,6 @@ for (const cleanup of [
         await assert.rejects(stat(retained), { code: "ENOENT" });
         return;
       }
-      if (cleanup === "legacy-owner") {
-        const scannedNext = scanWatch(
-          join(nextOwner.root, `${second!.watch_id}.json`),
-          Date.now() + 10_000,
-        );
-        assert.equal(scannedNext.status, "completed");
-        assert.ok(await stat(retained), "the former owner's unread watch still needs the bytes");
-      }
       const file = join(watches.root, `${watch.watch_id}.json`);
       const scanned = scanWatch(file, Date.now() + 10_000);
       assert.equal(scanned.status, "completed");
@@ -235,7 +200,7 @@ for (const cleanup of [
         ["last line"],
       );
       assert.equal(events.events.at(-1).kind, "terminal");
-      if (second && cleanup !== "legacy-owner") {
+      if (second) {
         assert.ok(await stat(retained));
         const scannedSecond = scanWatch(
           join(watches.root, `${second.watch_id}.json`),

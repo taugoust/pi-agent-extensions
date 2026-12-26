@@ -22,11 +22,9 @@ import {
   readdir,
   rename,
   rm,
-  rmdir,
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { constants as osConstants } from "node:os";
 import { processIdentityEnvironment } from "../shared/process-identity.mjs";
 import {
   JOB_ID_PATTERN,
@@ -40,25 +38,6 @@ import {
 const MAX_JSON_BYTES = 128 * 1024;
 const MAX_START_RESERVATIONS = 128;
 const LOCK_WAIT_MS = 5_000;
-const LOCK_EMPTY_STALE_MS = 30_000;
-const RETIRED_LOCK_SWEEP_INTERVAL_MS = 60_000;
-const CANDIDATE_SWEEP_INTERVAL_MS = 60_000;
-// Waiters give up after LOCK_WAIT_MS; anything this old has no live waiter.
-const CANDIDATE_STALE_MS = 10 * 60_000;
-const LOCK_CANDIDATE_PATTERN = /^\.[A-Za-z0-9._-]*lock[A-Za-z0-9._-]*-candidate-([a-f0-9]{32})$/;
-const LOCK_RETIRED_PATTERN =
-  /^\.(?:lock|retention-lock|runtime-lock|job-lock|session-lock|pane-lock)-retired-[a-f0-9]{32}$/;
-const LOCK_OWNER_PATTERN = /^owner-[a-f0-9]{32}$/;
-
-function isLockContention(error: unknown): boolean {
-  const failure = error as NodeJS.ErrnoException;
-  const staleErrno = osConstants.errno.ESTALE;
-  return (
-    ["EEXIST", "ENOTEMPTY", "ENOENT", "ENOTDIR", "ESTALE"].includes(failure.code ?? "") ||
-    (typeof staleErrno === "number" &&
-      (failure.errno === -staleErrno || failure.errno === staleErrno))
-  );
-}
 
 type CompletionClaim = {
   version: 1;
@@ -98,18 +77,10 @@ function validLockOwner(value: unknown, token: string): value is LockOwner {
   );
 }
 
-function parseJson(contents: string): unknown {
-  try {
-    return JSON.parse(contents);
-  } catch {
-    return undefined;
-  }
-}
-
 const REMOVE_RETRIES = 5;
 const REMOVE_RETRY_MS = 20;
 const REMOVAL_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
-const TOMBSTONE = /^(job-[0-9a-f]{24})\.removing-[0-9]+(?:-[a-f0-9]{16})?$/;
+const TOMBSTONE = /^(job-[0-9a-f]{24})\.removing-[0-9]+-[a-f0-9]{16}$/;
 
 type ReaderGate = {
   state: ReaderGateState;
@@ -120,8 +91,6 @@ type ReaderGate = {
 };
 
 const activeReaders = new Map<string, ReaderGate>();
-const retiredLockSweeps = new Map<string, number>();
-const candidateSweeps = new Map<string, number>();
 
 type RemovalVerification = {
   metadata: JobMetadata;
@@ -129,7 +98,7 @@ type RemovalVerification = {
   result?: JobResult;
 };
 
-/** True for a `<id>.removing-<pid>[-<nonce>]` directory left by an interrupted removal. */
+/** True for a `<id>.removing-<pid>-<nonce>` directory left by an interrupted removal. */
 function isTombstoneOf(id: string, name: string): boolean {
   return TOMBSTONE.exec(name)?.[1] === id;
 }
@@ -264,86 +233,30 @@ export function parseLaunch(value: unknown): JobLaunch {
   const data = object(value, "job launch");
   exactKeys(
     data,
-    ["schemaVersion", "launchedAt"],
-    [
-      "windowId",
-      "paneId",
-      "panePid",
-      "paneStartToken",
-      "socketPath",
-      "sessionId",
-      "serverPid",
-      "serverStartToken",
-      "ownershipToken",
-      "unit",
-      "invocationId",
-      "outputPath",
-      "viewerSocketPath",
-    ],
+    ["schemaVersion", "launchedAt", "unit", "outputPath", "viewerSocketPath", "paneId"],
+    ["invocationId"],
   );
-  if (data.unit !== undefined) {
-    const unit = string(data.unit, "systemd unit", 128);
-    const outputPath = string(data.outputPath, "output path", 4096);
-    const viewerSocketPath = string(data.viewerSocketPath, "viewer socket path", 4096);
-    const paneId = string(data.paneId, "viewer pane id", 64);
-    if (
-      !/^pi-job-job-[0-9a-f]{24}\.service$/.test(unit) ||
-      !outputPath.startsWith("/") ||
-      !viewerSocketPath.startsWith("/") ||
-      !/^%[0-9]+$/.test(paneId)
-    )
-      throw new Error("invalid systemd launch identity");
-    return {
-      schemaVersion: JOB_SCHEMA_VERSION,
-      unit,
-      ...(data.invocationId === undefined
-        ? {}
-        : {
-            invocationId: string(data.invocationId, "systemd invocation", 32),
-          }),
-      outputPath,
-      viewerSocketPath,
-      paneId,
-      launchedAt: iso(data.launchedAt, "launch time"),
-    };
-  }
-  if (
-    data.socketPath === undefined &&
-    ["sessionId", "serverPid", "serverStartToken", "ownershipToken"].some(
-      (key) => data[key] !== undefined,
-    )
-  )
-    throw new Error("Incomplete saved tmux placement");
-  const placement =
-    data.socketPath === undefined
-      ? {}
-      : {
-          socketPath: string(data.socketPath, "socket path", 4096),
-          sessionId: string(data.sessionId, "tmux session id", 64),
-          serverPid: integer(data.serverPid, "tmux server pid", 1),
-          serverStartToken: string(data.serverStartToken, "server start token", 256),
-          ownershipToken: string(data.ownershipToken, "ownership token", 64),
-        };
-  if (
-    data.socketPath !== undefined &&
-    (!String(data.socketPath).startsWith("/") ||
-      String(data.socketPath).includes("\0") ||
-      !/^\$[0-9]+$/.test(String(data.sessionId)) ||
-      !/^[a-f0-9]{32}$/.test(String(data.ownershipToken)))
-  )
-    throw new Error("Invalid saved tmux placement");
   if (data.schemaVersion !== JOB_SCHEMA_VERSION) throw new Error("unsupported job launch schema");
-  const windowId = string(data.windowId, "window id", 64);
-  const paneId = string(data.paneId, "pane id", 64);
-  if (!/^@[0-9]+$/.test(windowId) || !/^%[0-9]+$/.test(paneId))
-    throw new Error("invalid tmux identity");
+  const unit = string(data.unit, "systemd unit", 128);
+  const outputPath = string(data.outputPath, "output path", 4096);
+  const viewerSocketPath = string(data.viewerSocketPath, "viewer socket path", 4096);
+  const paneId = string(data.paneId, "viewer pane id", 64);
+  if (
+    !/^pi-job-job-[0-9a-f]{24}\.service$/.test(unit) ||
+    !outputPath.startsWith("/") ||
+    !viewerSocketPath.startsWith("/") ||
+    !/^%[0-9]+$/.test(paneId)
+  )
+    throw new Error("invalid systemd launch identity");
   return {
     schemaVersion: JOB_SCHEMA_VERSION,
-    ...placement,
-    windowId,
+    unit,
+    ...(data.invocationId === undefined
+      ? {}
+      : { invocationId: string(data.invocationId, "systemd invocation", 32) }),
+    outputPath,
+    viewerSocketPath,
     paneId,
-    panePid: integer(data.panePid, "pane pid", 1),
-    paneStartToken: string(data.paneStartToken, "pane start token", 256),
     launchedAt: iso(data.launchedAt, "launch time"),
   };
 }
@@ -421,7 +334,7 @@ async function readJson(path: string): Promise<unknown> {
 }
 
 async function writeAtomic(path: string, value: unknown): Promise<void> {
-  // Every caller owns an initialized parent. Never recreate a job removed by an old controller.
+  // Every caller owns an initialized parent. Never recreate a removed job.
   const temporary = `${path}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
   try {
     await writeFile(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600, flag: "wx" });
@@ -524,7 +437,6 @@ export class JobStore {
     ]);
     if (maintenance) {
       await this.cleanupPendingRemovals();
-      await this.cleanupLegacyRemovals();
       await this.sweepWatchedOutput();
     }
   }
@@ -535,12 +447,9 @@ export class JobStore {
       async (id: string) => {
         if (await this.readResult(id)) return false;
         const process = await this.readProcess(id);
-        const launch = process ? undefined : await this.readLaunch(id);
-        const pid = process?.pid ?? launch?.panePid;
-        const token = process?.startToken ?? launch?.paneStartToken;
-        if (!pid || !token) return false;
+        if (!process) return false;
         try {
-          return (await processStartToken(pid)) === token;
+          return (await processStartToken(process.pid)) === process.startToken;
         } catch {
           return false;
         }
@@ -730,10 +639,7 @@ export class JobStore {
     await writeAtomic(this.path(id, "retrieved-at"), at);
   }
 
-  /** Legacy cross-process exclusion for retention-wide maintenance.
-   * Publish a nonempty lock directory atomically. Never steal a live owner's
-   * lock based on age (a paused process may still be inside its critical section).
-   */
+  /** Cross-process exclusion for retention-wide maintenance. */
   async withRetentionLock<T>(
     operation: (assertOwned: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
@@ -1059,29 +965,6 @@ export class JobStore {
     }
   }
 
-  private async cleanupLegacyRemovals(): Promise<void> {
-    const entries = await readdir(this.jobsRoot, { withFileTypes: true });
-    for (const entry of entries) {
-      const intentId = TOMBSTONE.exec(entry.name)?.[1];
-      const decision = completionStep(
-        { kind: "store", phase: "legacy-scan" },
-        {
-          type: "legacy-removal-candidate",
-          name: entry.name,
-          isDirectory: entry.isDirectory(),
-          isSymlink: entry.isSymbolicLink(),
-          hasIntent: intentId ? await this.exists(this.removalIntentPath(intentId)) : false,
-        },
-      );
-      if (!decision.effects.includes("remove-legacy")) continue;
-      try {
-        await this.removeTree(join(this.jobsRoot, entry.name));
-      } catch {
-        /* An inaccessible legacy tombstone must not block unrelated jobs. */
-      }
-    }
-  }
-
   isRemovalReceiptExpired(intent: { cleanedAt?: number }): boolean {
     return (
       completionStep(
@@ -1276,29 +1159,10 @@ export class JobStore {
     label: "state" | "retention" | "runtime" | "session" | "job" | "pane",
     operation: (assertOwned: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
-    const parent = dirname(lock);
-    await mkdir(parent, { recursive: true, mode: 0o700 });
-    const lockName = lock.slice(parent.length + 1);
-    const retiredPrefix = lockName.startsWith(".session-lock-")
-      ? ".session-lock-retired-"
-      : lockName.startsWith(".job-lock-")
-        ? ".job-lock-retired-"
-        : lockName.startsWith(".pane-lock-")
-          ? ".pane-lock-retired-"
-          : `${lockName}-retired-`;
-    await this.sweepRetiredLockOwners(retiredPrefix, parent);
-    await this.sweepAbandonedCandidates(parent);
-    const release = await worktreeLock(lock, {
-      waitMs: LOCK_WAIT_MS,
-      legacyLockHeld: (path) => this.legacyLockHeld(path, retiredPrefix),
-    });
-    if (!release) {
-      if (label === "state") throw await this.lockTimeoutError(lock);
-      throw new Error(
-        `Timed out acquiring the background-job ${label} lock at ${lock}.\n` +
-          `Blocking owner ${await this.retentionOwnerDetails(lock)}`,
-      );
-    }
+    await mkdir(dirname(lock), { recursive: true, mode: 0o700 });
+    const release = await worktreeLock(lock, { waitMs: LOCK_WAIT_MS });
+    if (!release)
+      throw new Error(`Timed out acquiring the background-job ${label} lock at ${lock}`);
     try {
       await release.assertOwned();
       try {
@@ -1318,29 +1182,6 @@ export class JobStore {
     }
   }
 
-  private async retentionOwnerDetails(lock: string): Promise<string> {
-    try {
-      const names = await readdir(lock);
-      if (names.length === 1 && LOCK_OWNER_PATTERN.test(names[0])) {
-        const owner = JSON.parse(
-          await readFile(join(lock, names[0]), "utf8"),
-        ) as Partial<LockOwner>;
-        const host = typeof owner.hostname === "string" ? owner.hostname : "unknown";
-        const pid = Number.isSafeInteger(owner.pid) ? owner.pid : "unknown";
-        return `host=${host} pid=${pid}`;
-      }
-      if (names.length === 1 && names[0] === "owner") return "legacy owner host=unknown";
-      if (names.length === 1) {
-        const oldFormat = /^owner-([0-9]+)-[a-f0-9]{32}$/.exec(names[0]);
-        if (oldFormat)
-          return `old-format owner pid=${oldFormat[1]}. Verify it is gone before removing ${lock}`;
-      }
-      return "owner=unknown";
-    } catch {
-      return "owner=unknown";
-    }
-  }
-
   private async createLockOwner(): Promise<LockOwner> {
     const token = randomBytes(16).toString("hex");
     const environment = processIdentityEnvironment();
@@ -1352,170 +1193,6 @@ export class JobStore {
       token,
       createdAt: Date.now(),
     };
-  }
-
-  private async lockTimeoutError(lock: string): Promise<Error> {
-    let host = "unknown";
-    let pid = "unknown";
-    let age = "unknown";
-    let legacyToken: string | undefined;
-    try {
-      const names = await readdir(lock);
-      if (names.length === 1 && names[0] === "owner") {
-        const value = await readFile(join(lock, "owner"), "utf8");
-        legacyToken = value.trim().slice(0, 256);
-        const match = /^([0-9]+)-([0-9]+)-/.exec(value);
-        if (match) {
-          pid = match[1];
-          age = `${Math.max(0, Date.now() - Number(match[2]))}ms`;
-        }
-      } else if (names.length === 1 && LOCK_OWNER_PATTERN.test(names[0])) {
-        const owner = JSON.parse(await readFile(join(lock, names[0]), "utf8")) as LockOwner;
-        host = typeof owner.hostname === "string" ? owner.hostname : host;
-        pid = Number.isSafeInteger(owner.pid) ? String(owner.pid) : pid;
-        age = Number.isSafeInteger(owner.createdAt)
-          ? `${Math.max(0, Date.now() - owner.createdAt)}ms`
-          : age;
-      }
-    } catch {}
-    const action = legacyToken
-      ? `. legacy token=${JSON.stringify(legacyToken)} host=unknown. ` +
-        "Verify the old owner is not running before manually clearing this lock"
-      : "";
-    return new Error(
-      `Timed out acquiring the background-job state lock at ${lock}. ` +
-        `blocking owner host=${host} pid=${pid} age=${age}${action}`,
-    );
-  }
-
-  /** Only the old directory protocol needs owner proofs and empty-release recovery. */
-  private async legacyLockHeld(lock: string, retiredPrefix: string): Promise<boolean> {
-    try {
-      await this.releaseDeadLockOwner(lock, retiredPrefix);
-      const before = await lstat(lock);
-      if (!before.isDirectory()) return false;
-      if (Date.now() - before.mtimeMs < LOCK_EMPTY_STALE_MS || (await readdir(lock)).length)
-        return true;
-      await new Promise((resolve) => setTimeout(resolve, 25));
-      const after = await lstat(lock);
-      if (
-        after.isDirectory() &&
-        before.dev === after.dev &&
-        before.ino === after.ino &&
-        before.mtimeMs === after.mtimeMs &&
-        (await readdir(lock)).length === 0
-      )
-        await rmdir(lock);
-      return false;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-      if (isLockContention(error)) return true;
-      throw error;
-    }
-  }
-
-  private async retireLockOwner(
-    lock: string,
-    ownerName: string,
-    retiredPrefix = ".lock-retired-",
-  ): Promise<boolean> {
-    const retired = join(dirname(lock), `${retiredPrefix}${ownerName.slice("owner-".length)}`);
-    try {
-      // Move open readers out of .lock before NFS can leave a .nfs entry there.
-      // Only this generation's unique filename moves, never a successor's directory.
-      await rename(join(lock, ownerName), retired);
-    } catch (error) {
-      if (isLockContention(error)) return false;
-      throw error;
-    }
-    await this.removeLockDirectory(lock);
-    await this.removeRetiredLockOwner(retired, Date.now() + 1_000);
-    return true;
-  }
-
-  private async removeRetiredLockOwner(path: string, deadline: number): Promise<void> {
-    for (;;) {
-      try {
-        await rm(path, { force: true });
-        return;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== "EBUSY" && !isLockContention(error)) return;
-        if (Date.now() >= deadline) return;
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
-    }
-  }
-
-  private async sweepRetiredLockOwners(
-    prefix = ".lock-retired-",
-    directory = this.root,
-  ): Promise<void> {
-    const scoped =
-      prefix === ".job-lock-retired-" ||
-      prefix === ".session-lock-retired-" ||
-      prefix === ".pane-lock-retired-";
-    const key = `${directory}\0${prefix}`;
-    const now = Date.now();
-    if (scoped && now - (retiredLockSweeps.get(key) ?? 0) < RETIRED_LOCK_SWEEP_INTERVAL_MS) return;
-    if (scoped) retiredLockSweeps.set(key, now);
-    const deadline = now + 1_000;
-    const names = await readdir(directory).catch(() => []);
-    const retired = names
-      .filter((name) => name.startsWith(prefix) && LOCK_RETIRED_PATTERN.test(name))
-      .slice(0, 32);
-    for (const name of retired) {
-      if (Date.now() >= deadline) return;
-      await this.removeRetiredLockOwner(join(directory, name), deadline);
-    }
-  }
-
-  private async removeLockDirectory(lock: string): Promise<void> {
-    const deadline = Date.now() + 1_000;
-    for (;;) {
-      try {
-        await rmdir(lock);
-        return;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === "ENOENT") return;
-        if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "EBUSY") return;
-        if (Date.now() >= deadline) return;
-        let entries: string[];
-        try {
-          entries = await readdir(lock);
-        } catch {
-          return;
-        }
-        if (entries.some((name) => !/^\.nfs[0-9a-f]+$/i.test(name))) return;
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
-    }
-  }
-
-  private async releaseDeadLockOwner(
-    lock: string,
-    retiredPrefix = ".lock-retired-",
-  ): Promise<void> {
-    let names: string[];
-    try {
-      names = await readdir(lock);
-    } catch {
-      return;
-    }
-    if (names.length !== 1 || !LOCK_OWNER_PATTERN.test(names[0])) return;
-    const ownerPath = join(lock, names[0]);
-    let contents: string;
-    try {
-      contents = await readFile(ownerPath, "utf8");
-    } catch {
-      return;
-    }
-    const token = names[0].slice("owner-".length);
-    const dead = await this.lockOwnerIsDead(contents, token);
-    if (!dead) return;
-    if ((await readFile(ownerPath, "utf8").catch(() => "")) !== contents) return;
-    await this.retireLockOwner(lock, names[0], retiredPrefix);
   }
 
   /** True only when the recorded owner provably ran on this host and has exited. */
@@ -1563,52 +1240,6 @@ export class JobStore {
           (probeError as NodeJS.ErrnoException).code === "ESRCH" ? "absent" : "unknown";
         return ownerIsDead(proof);
       }
-    }
-  }
-
-  /**
-   * Remove lock candidates left by waiters that were killed while waiting.
-   * A live waiter gives up after LOCK_WAIT_MS, so only dead or very old ones go.
-   */
-  private async sweepAbandonedCandidates(directory: string): Promise<void> {
-    const now = Date.now();
-    if (now - (candidateSweeps.get(directory) ?? 0) < CANDIDATE_SWEEP_INTERVAL_MS) return;
-    candidateSweeps.set(directory, now);
-    const deadline = now + 1_000;
-    const names = await readdir(directory).catch(() => [] as string[]);
-    for (const name of names) {
-      if (Date.now() >= deadline) return;
-      const match = LOCK_CANDIDATE_PATTERN.exec(name);
-      if (!match) continue;
-      const path = join(directory, name);
-      if (await this.candidateAbandoned(path, match[1])) await this.removeCandidate(path);
-    }
-  }
-
-  private async candidateAbandoned(path: string, token: string): Promise<boolean> {
-    let info;
-    let entries: string[];
-    try {
-      info = await lstat(path);
-      if (!info.isDirectory()) return false;
-      entries = await readdir(path);
-    } catch {
-      return false;
-    }
-    const stale = Date.now() - info.mtimeMs > CANDIDATE_STALE_MS;
-    if (entries.length === 0) return stale;
-    if (entries.length !== 1 || entries[0] !== `owner-${token}`) return false;
-    const contents = await readFile(join(path, entries[0]), "utf8").catch(() => undefined);
-    if (contents === undefined) return false;
-    if (await this.lockOwnerIsDead(contents, token)) return true;
-    return stale && validLockOwner(parseJson(contents), token);
-  }
-
-  private async removeCandidate(path: string): Promise<void> {
-    try {
-      await rm(path, { recursive: true, force: true });
-    } catch {
-      /* Another sweeper or the waiter itself removed it first. */
     }
   }
 

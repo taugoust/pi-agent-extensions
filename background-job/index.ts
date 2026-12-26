@@ -729,9 +729,6 @@ function publicDetails(
     ...(record.launch
       ? {
           pane_id: record.launch.paneId,
-          tmux_socket: record.launch.socketPath,
-          tmux_session: record.launch.sessionId,
-          tmux_window: record.launch.windowId,
         }
       : {}),
     ...(record.metadata.pane

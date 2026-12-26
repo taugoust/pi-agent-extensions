@@ -564,11 +564,7 @@ export class BackgroundJobManager {
       decide({ type: "start-session-locked" });
       return this.store.withLock(async (assertOwned) => {
         decide({ type: "start-state-locked" });
-        // Old creators know only State, not the index. Enumerate again while excluding them.
-        const candidates = new Set([
-          ...(await this.store.listIdsReadOnly()),
-          ...((await this.store.readStartReservations()) ?? []),
-        ]);
+        const candidates = (await this.store.readStartReservations()) ?? [];
         for (const id of candidates) {
           if (
             decide({ type: "start-candidate", excluded: excluded.has(id) }) === "scan-reservations"
@@ -754,9 +750,9 @@ export class BackgroundJobManager {
     await this.backend.reap?.(id, launch).catch(() => undefined);
   }
 
-  /** Slow reconciliation never holds State. Only bounded active jobs and new directories remain. */
+  /** Slow reconciliation of reserved jobs never holds State. */
   private async reconcileStartCandidates(): Promise<Set<string>> {
-    const candidates = await this.store.listIds();
+    const candidates = (await this.store.readStartReservations()) ?? [];
     const excluded = new Set<string>();
     let next = 0;
     await Promise.all(
@@ -1033,14 +1029,10 @@ export class BackgroundJobManager {
     const sessionIds = new Set([request.sessionId]);
     for (const id of await this.store.listIds()) {
       try {
-        const metadata = await this.store.readMetadata(id);
-        const launch = await this.store.readLaunch(id);
         const candidate = decide({
           type: "pane-lock-candidate",
-          metadata,
-          launch,
+          metadata: await this.store.readMetadata(id),
           paneIdentity: pane.identity,
-          defaultSocket: this.store.socketPath,
         });
         if (candidate.sessionId !== undefined) sessionIds.add(candidate.sessionId);
       } catch {
@@ -1059,7 +1051,6 @@ export class BackgroundJobManager {
           excludeCompleted: !!request.gate,
           paneIdentity: pane.identity,
           paneDead: pane.dead,
-          defaultSocket: this.store.socketPath,
           lockedSessions: [...sessionIds],
         });
         const existing = deduplication.record as JobRecord | undefined;
@@ -1093,13 +1084,11 @@ export class BackgroundJobManager {
           return await this.store.withJobLock(metadata.id, async (assertJobOwned) => {
             const current = await this.store.readMetadata(metadata.id);
             decide({ type: "pane-update-record", current });
-            if (metadata.pane) {
-              await assertOwned();
-              await assertJobOwned();
-              const claimed = await claimPane(tmux, pane, randomBytes(16).toString("hex"));
-              const boundJob = job ?? existing.metadata.pane?.job;
-              metadata.pane = boundJob ? { ...claimed, job: boundJob } : claimed;
-            }
+            await assertOwned();
+            await assertJobOwned();
+            const claimed = await claimPane(tmux, pane, randomBytes(16).toString("hex"));
+            const boundJob = job ?? existing.metadata.pane?.job;
+            metadata.pane = boundJob ? { ...claimed, job: boundJob } : claimed;
             await assertOwned();
             await assertJobOwned();
             await this.store.replaceMetadata(metadata);
@@ -1798,9 +1787,7 @@ export class BackgroundJobManager {
   ): Promise<OutputSnapshot> {
     return await this.store.withJobLock(id, async () => {
       try {
-        const snapshot = await this.readOutput(id, true, undefined, options.actor, options);
-        await this.store.readMetadata(id);
-        return snapshot;
+        return await this.readOutput(id, true, undefined, options.actor, options);
       } catch (error) {
         return await this.rethrowUnlessGone(id, error);
       }
@@ -1930,8 +1917,6 @@ export class BackgroundJobManager {
       );
       if (retrieval.effects.includes("mark-retrieved")) await this.store.markRetrieved(id);
     }
-    // Old deletion does not honor Job. Do not return a newly missing job as retained output.
-    await this.store.readMetadata(id);
     return {
       ...bounded,
       source,
@@ -1983,7 +1968,7 @@ export class BackgroundJobManager {
           try {
             await this.store.writeReadLease(id, state);
           } catch (error) {
-            // A legacy reaper may have removed the job while AgentSH renewed its token.
+            // An unsaved lease is given back.
             await this.giveBackReadLease(state);
             throw error;
           }
@@ -2040,11 +2025,6 @@ export class BackgroundJobManager {
 
   async signal(id: string, signal: "SIGINT" | "SIGTERM"): Promise<JobRecord> {
     const record = await this.get(id);
-    if (record.status === "unavailable" && record.launch && !record.launch.unit)
-      throw new Error(
-        `Background job ${id} is a legacy launch without a systemd unit identity. ` +
-          "Signal is unavailable",
-      );
     if (record.metadata.pane?.job) {
       // Only the adopted foreground job's process group, and only while it runs.
       if (record.result) throw new Error(`Adopted foreground job of ${id} has ended`);
@@ -2075,11 +2055,6 @@ export class BackgroundJobManager {
 
   async cancel(id: string): Promise<JobRecord> {
     const record = await this.get(id);
-    if (record.status === "unavailable" && record.launch && !record.launch.unit)
-      throw new Error(
-        `Background job ${id} is a legacy launch without a systemd unit identity. ` +
-          "Cancel is unavailable",
-      );
     let cancellation: any = { status: "empty" };
     const decide = (event: any) => {
       const transition = executionStep(cancellation, event);
@@ -2285,7 +2260,7 @@ export class BackgroundJobManager {
             if (discard.effect === "skip") return;
             if (discard.effect === "end-lease-discard-record")
               await this.endReadLease(current!.metadata.id);
-            await this.withLegacyRetention(current!, () => this.removeFiles(current!));
+            await this.removeRecord(current!);
           });
         }
       }
@@ -2431,7 +2406,7 @@ export class BackgroundJobManager {
     requireCleanup(cleanupStep(cleanup, { type: "seal" }));
   }
 
-  /** Session precedes State or LegacyRetention -> Job. Never take State below Legacy or Job. */
+  /** Session precedes State -> Job. Never take State below Job. */
   private async withSessionLocks<T>(ids: string[], operation: () => Promise<T>): Promise<T> {
     const ordered = [...new Set(ids)].sort();
     const acquire = async (index: number): Promise<T> => {
@@ -2473,11 +2448,7 @@ export class BackgroundJobManager {
     });
   }
 
-  /**
-   * Session -> Job. The host-wide retention lock is taken only inside removeRecord,
-   * never across reconciliation or tmux probes. Old controllers take State -> Legacy;
-   * new deletion never takes State while holding Legacy.
-   */
+  /** Session -> Job. */
   private async withDestructiveLock<T>(
     id: string,
     operation: () => Promise<T>,
@@ -2573,12 +2544,9 @@ export class BackgroundJobManager {
         { type: "manual-reap", record, cancelling },
       );
       throw new Error(
-        record.status === "unavailable" && record.launch && !record.launch.unit
-          ? `Background job ${id} has unknown liveness because its legacy launch ` +
-              "has no systemd unit identity. Reap is unsafe until completion is recorded"
-          : rejected.reason === "still cancelling"
-            ? `Background job ${id} is still being cancelled. Reap it again once it has stopped`
-            : `Background job ${id} is still running. Cancel it before reaping`,
+        rejected.reason === "still cancelling"
+          ? `Background job ${id} is still being cancelled. Reap it again once it has stopped`
+          : `Background job ${id} is still running. Cancel it before reaping`,
       );
     }
     const intent = await this.store.readRemovalIntent(id);
@@ -2601,11 +2569,6 @@ export class BackgroundJobManager {
     );
     if (!command.accepted)
       throw new Error(`Background job ${id} command is still running. Cancel it first`);
-    // Wait out an old controller working on this job, then recheck the owner it may change.
-    if (command.effects.includes("legacy-recheck"))
-      await this.withLegacyRetention(record, async () => {});
-    // Pane cleanup can be slow on a loaded tmux server, so it runs between the two short
-    // retention sections. New controllers stay out through the job lock held here.
     // A supervised adoption covered a job, not the pane: reaping leaves the pane and its shell.
     const cleanup = completionStep(
       { kind: "manager", phase: "closing" },
@@ -2667,20 +2630,11 @@ export class BackgroundJobManager {
       { kind: "manager", phase: "removing" },
       { type: "remove-record" },
     );
-    if (decision.effects.includes("legacy-retention"))
-      await this.withLegacyRetention(record, () => this.removeFiles(record));
-  }
-
-  private async removeFiles(record: JobRecord): Promise<void> {
-    const decision = completionStep(
-      { kind: "manager", phase: "removing" },
-      { type: "remove-record" },
-    );
     if (decision.effects.includes("retain-watched-output"))
       retainWatchedOutput(
         this.store.root,
         record.metadata.id,
-        record.launch?.unit ? record.metadata.sessionId : undefined,
+        record.launch ? record.metadata.sessionId : undefined,
       );
     if (decision.effects.includes("remove-files"))
       await this.store.remove(record.metadata.id, {
@@ -2688,31 +2642,6 @@ export class BackgroundJobManager {
         launch: record.launch,
         result: record.result,
       });
-  }
-
-  /**
-   * Old controllers delete and transfer ownership under the host-wide retention lock, so
-   * reap still takes it, but only for short sections that recheck the owner an old
-   * controller may have changed meanwhile.
-   */
-  private async withLegacyRetention(
-    record: JobRecord,
-    destroy: () => Promise<void>,
-  ): Promise<void> {
-    const id = record.metadata.id;
-    await this.store.withRetentionLock(async () => {
-      const current = await this.get(id, false);
-      const admission = completionStep(
-        { kind: "manager", phase: "retaining" },
-        {
-          type: "owner-recheck",
-          currentSession: current.metadata.sessionId,
-          priorSession: record.metadata.sessionId,
-        },
-      );
-      if (!admission.accepted) throw new Error(`Background job ${id} changed owner during cleanup`);
-      await destroy();
-    });
   }
 
   // Compatibility for explicit UI removal only; never called by read/ack.

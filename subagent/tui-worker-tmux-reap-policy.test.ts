@@ -304,10 +304,10 @@ async function deadJobFixture(finished: boolean) {
   const foreign = `job-${"4".repeat(24)}`;
   const launch = {
     schemaVersion: 1 as const,
-    windowId: "@2",
+    unit: `pi-job-${id}.service`,
+    outputPath: store.path(id, "output.log"),
+    viewerSocketPath: join(f.root, "tmux.sock"),
     paneId: "%2",
-    panePid: 2147483000,
-    paneStartToken: "2147483000:1",
     launchedAt: new Date().toISOString(),
   };
   for (const [jobId, sessionId] of [
@@ -636,6 +636,8 @@ test("confirmed dead-worker reap drops records without owner actions", async () 
       createdAt: new Date().toISOString(),
       pane: {
         paneId: "%8",
+        sessionId: "$1",
+        windowId: "@1",
         socket: join(f.root, "pane.sock"),
         serverPid: process.pid,
         panePid: 2147483000,
@@ -646,10 +648,10 @@ test("confirmed dead-worker reap drops records without owner actions", async () 
     await f.jobs.create(paneMetadata, "fixture", "");
     const launch = {
       schemaVersion: 1 as const,
-      windowId: "@8",
+      unit: `pi-job-${paneId}.service`,
+      outputPath: f.jobs.path(paneId, "output.log"),
+      viewerSocketPath: join(f.root, "tmux.sock"),
       paneId: "%8",
-      panePid: 2147483000,
-      paneStartToken: "2147483000:1",
       launchedAt: new Date().toISOString(),
     };
     await f.jobs.writeLaunch(paneId, launch);

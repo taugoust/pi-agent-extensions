@@ -218,7 +218,6 @@ export class SystemdBackend implements JobProcessBackend {
   }
 
   async paneState(_id: string, launch: JobLaunch): Promise<PaneState> {
-    if (!launch.unit) return { exists: undefined };
     const result = await this.systemctl(["show", launch.unit, "--property=ActiveState", "--value"]);
     if (result.code !== 0) return { exists: undefined };
     const state = result.stdout.trim();
@@ -232,9 +231,9 @@ export class SystemdBackend implements JobProcessBackend {
     _id: string,
     launch: JobLaunch,
   ): Promise<{ identity: string; cpuUsec: number } | undefined> {
-    if (!launch.unit || !launch.invocationId) return undefined;
+    if (!launch.invocationId) return undefined;
     const query = () =>
-      this.systemctl(["show", launch.unit!, "--property=InvocationID,ActiveState,ControlGroup"]);
+      this.systemctl(["show", launch.unit, "--property=InvocationID,ActiveState,ControlGroup"]);
     const before = await query();
     if (before.code !== 0) return undefined;
     const fields = Object.fromEntries(
@@ -275,13 +274,11 @@ export class SystemdBackend implements JobProcessBackend {
   }
 
   async signal(_id: string, launch: JobLaunch, signal: NodeJS.Signals): Promise<void> {
-    if (!launch.unit) throw new Error("Systemd unit identity is missing");
     const result = await this.systemctl(["kill", "--signal", signal, launch.unit]);
     if (result.code !== 0) throw new Error(result.stderr);
   }
 
   async requestKill(_id: string, launch: JobLaunch): Promise<void> {
-    if (!launch.unit) throw new Error("Systemd unit identity is missing");
     const result = await this.systemctl([
       "kill",
       "--kill-whom=main",
@@ -293,14 +290,12 @@ export class SystemdBackend implements JobProcessBackend {
   }
 
   async kill(_id: string, launch: JobLaunch): Promise<void> {
-    if (!launch.unit) return;
     const result = await this.systemctl(["stop", launch.unit]);
     if (result.code !== 0 && !/not loaded|not found/i.test(result.stderr))
       throw new Error(result.stderr);
   }
 
   async reap(_id: string, launch: JobLaunch): Promise<void> {
-    if (!launch.unit) return;
     await this.systemctl(["reset-failed", launch.unit]);
     if (launch.paneId) {
       await this.run(

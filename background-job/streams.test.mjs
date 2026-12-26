@@ -96,10 +96,10 @@ try {
   );
   await store.writeLaunch(id, {
     schemaVersion: 1,
-    windowId: "@1",
+    unit: `pi-job-${id}.service`,
+    outputPath: store.path(id, "output.log"),
+    viewerSocketPath: join(root, "tmux.sock"),
     paneId: "%1",
-    panePid: process.pid,
-    paneStartToken: "x",
     launchedAt: new Date().toISOString(),
   });
   assert.deepEqual(await manager.streamOutput(id), { available: false, stdout: "", stderr: "" });
@@ -141,10 +141,10 @@ try {
     );
     await store.writeLaunch(retained, {
       schemaVersion: 1,
-      windowId: "@2",
+      unit: `pi-job-${retained}.service`,
+      outputPath: store.path(retained, "output.log"),
+      viewerSocketPath: join(root, "tmux.sock"),
       paneId: "%2",
-      panePid: process.pid,
-      paneStartToken: "x",
       launchedAt: new Date().toISOString(),
     });
     await store.publishResult(retained, {

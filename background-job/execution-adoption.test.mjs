@@ -352,15 +352,6 @@ test("pane authorization compares session, owner, child, pane and job identities
       : outcome;
   };
   assert.equal(authorize([existing]).effect, "deduplicate-pane");
-  const legacySessionIdentity = {
-    ...paneIdentity,
-    windowId: undefined,
-    sessionId: "another-session",
-  };
-  assert.equal(
-    authorize([{ metadata: { ...existing.metadata, pane: legacySessionIdentity } }]).effect,
-    "check-pane-approval-cwd",
-  );
   assert.equal(
     authorize([existing], { pid: 55, token: "replaced" }).effect,
     "check-pane-approval-cwd",
@@ -472,7 +463,6 @@ test("pane dedup compares exact record identity and applies lock, owner, and chi
     records: [record],
     paneIdentity,
     paneDead: false,
-    defaultSocket: "/tmux/socket",
     excludeCompleted: false,
     lockedSessions: ["previous"],
   };
@@ -488,34 +478,6 @@ test("pane dedup compares exact record identity and applies lock, owner, and chi
     }).effect,
     "check-pane-cwd",
   );
-  const nativeDefaultSocket = {
-    metadata: { sessionId: "previous" },
-    launch: {
-      paneId: paneIdentity.paneId,
-      panePid: paneIdentity.panePid,
-      paneStartToken: paneIdentity.paneToken,
-    },
-  };
-  assert.equal(
-    advance(state, { ...dedup, records: [nativeDefaultSocket], lockedSessions: ["previous"] })
-      .effect,
-    "check-pane-cwd",
-  );
-  const replacedNativePane = transition(state, {
-    ...dedup,
-    records: [
-      {
-        launch: {
-          socketPath: "/tmux/socket",
-          paneId: "%1",
-          panePid: 21,
-          paneStartToken: "different",
-        },
-        metadata: { sessionId: "previous" },
-      },
-    ],
-  });
-  assert.equal(replacedNativePane.errorKind, "pane-gone");
   const replacedAdoptedPane = transition(state, {
     ...dedup,
     records: [record],
@@ -632,7 +594,6 @@ test("all phase, identity and confinement rejections are covered", () => {
       type: "pane-lock-candidate",
       metadata: {},
       paneIdentity,
-      defaultSocket: paneIdentity.socket,
     },
     { type: "process-cwd", within: true, expectedToken: "a", currentToken: "a" },
   ])
@@ -690,7 +651,6 @@ test("all phase, identity and confinement rejections are covered", () => {
     records: [],
     paneIdentity,
     paneDead: false,
-    defaultSocket: paneIdentity.socket,
     excludeCompleted: false,
     lockedSessions: [],
   });
@@ -764,7 +724,6 @@ test("all phase, identity and confinement rejections are covered", () => {
       records: [],
       paneIdentity,
       paneDead: false,
-      defaultSocket: paneIdentity.socket,
       excludeCompleted: false,
       lockedSessions: [],
     }).effect,
@@ -776,7 +735,6 @@ test("all phase, identity and confinement rejections are covered", () => {
     records: [],
     paneIdentity,
     paneDead: false,
-    defaultSocket: paneIdentity.socket,
     excludeCompleted: false,
   }).state;
   rejection(createPane, { type: "pane-log-path", within: true });
@@ -796,7 +754,6 @@ test("all phase, identity and confinement rejections are covered", () => {
     records: [paneRecord],
     paneIdentity,
     paneDead: false,
-    defaultSocket: paneIdentity.socket,
     excludeCompleted: false,
     lockedSessions: ["owner"],
   }).state;
@@ -826,9 +783,7 @@ test("pane lock candidate and update-record events preserve identities and phase
   const candidate = advance(state, {
     type: "pane-lock-candidate",
     metadata,
-    launch: undefined,
     paneIdentity,
-    defaultSocket: "/tmux/socket",
   });
   assert.equal(candidate.effect, "deduplicate-pane");
   assert.equal(candidate.sessionId, "previous");
@@ -836,19 +791,8 @@ test("pane lock candidate and update-record events preserve identities and phase
   assert.equal(
     advance(state, {
       type: "pane-lock-candidate",
-      metadata: { sessionId: "native" },
-      launch: { socketPath: "/tmux/socket", paneId: "%1" },
-      paneIdentity,
-      defaultSocket: "/tmux/socket",
-    }).sessionId,
-    "native",
-  );
-  assert.equal(
-    advance(state, {
-      type: "pane-lock-candidate",
       metadata: { sessionId: "other", pane: { socket: "/elsewhere", paneId: "%9" } },
       paneIdentity,
-      defaultSocket: "/tmux/socket",
     }).sessionId,
     undefined,
   );
@@ -856,7 +800,6 @@ test("pane lock candidate and update-record events preserve identities and phase
     type: "pane-lock-candidate",
     metadata,
     paneIdentity,
-    defaultSocket: "/tmux/socket",
   });
 
   const existing = {
@@ -873,7 +816,6 @@ test("pane lock candidate and update-record events preserve identities and phase
     records: [existing],
     paneIdentity,
     paneDead: false,
-    defaultSocket: "/tmux/socket",
     excludeCompleted: false,
     lockedSessions: ["previous"],
   }).state;
@@ -897,35 +839,5 @@ test("pane lock candidate and update-record events preserve identities and phase
     type: "pane-lock-candidate",
     metadata,
     paneIdentity,
-    defaultSocket: "/tmux/socket",
   });
-
-  const native = {
-    metadata: { sessionId: "previous", childId: "old", ownerPid: 99 },
-    launch: {
-      socketPath: "/tmux/socket",
-      paneId: "%1",
-      panePid: 21,
-      paneStartToken: paneIdentity.paneToken,
-    },
-  };
-  let nativePending = advance(state, {
-    type: "pane-deduplication",
-    records: [native],
-    paneIdentity,
-    paneDead: false,
-    defaultSocket: "/tmux/socket",
-    excludeCompleted: false,
-    lockedSessions: ["previous"],
-  }).state;
-  nativePending = advance(nativePending, { type: "pane-cwd", within: true }).state;
-  nativePending = advance(nativePending, {
-    type: "pane-owner",
-    lockedSessions: ["previous"],
-    currentPid: 44,
-  }).state;
-  assert.equal(
-    advance(nativePending, { type: "pane-update-record", current: native.metadata }).effect,
-    "replace-native-owner",
-  );
 });
