@@ -122,6 +122,49 @@ test("systemd falls back to a new viewer window when the target pane cannot spli
   assert.equal(fallback.args[fallback.args.indexOf("-t") + 1], "$1");
 });
 
+test("legacy unitless jobs stay visible, readable, and uncontrolled", async (t) => {
+  const { root, store, manager, commandCalls } = await fixture(t);
+  const id = `job-${"b".repeat(24)}`;
+  const createdAt = new Date().toISOString();
+  await store.create(
+    {
+      schemaVersion: 1,
+      id,
+      command: "sleep 3600",
+      cwd: root,
+      shell: "/bin/sh",
+      createdAt,
+      ownerPid: process.pid,
+    },
+    "sleep 3600",
+    Buffer.alloc(0),
+  );
+  await store.writeLaunch(id, {
+    schemaVersion: 1,
+    windowId: "@1",
+    paneId: "%1",
+    panePid: process.pid,
+    paneStartToken: "legacy-process-token",
+    launchedAt: createdAt,
+  });
+  await writeFile(store.path(id, "output.log"), "legacy output\n", { mode: 0o600 });
+
+  const listed = await manager.list();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].metadata.id, id);
+  assert.equal(listed[0].status, "unavailable");
+  assert.match(listed[0].observationError, /execution observation is unavailable/i);
+  assert.equal((await manager.get(id)).status, "unavailable");
+  assert.equal((await manager.output(id)).text, "legacy output\n");
+  await assert.rejects(manager.signal(id, "SIGTERM"), /legacy launch.*Signal is unavailable/i);
+  await assert.rejects(manager.cancel(id), /legacy launch.*Cancel is unavailable/i);
+  await assert.rejects(manager.reap(id), /unknown liveness.*Reap is unsafe/i);
+  assert.deepEqual(commandCalls, []);
+  assert.equal(await store.readResult(id), undefined);
+  assert.equal(await store.exists(store.path(id, "cancel-requested")), false);
+  assert.equal(await store.exists(store.path(id, "metadata.json")), true);
+});
+
 test("systemd launch record has no fabricated pane process identity", async (t) => {
   const { root, manager, commandCalls } = await fixture(t);
   const record = await start(manager, root);
