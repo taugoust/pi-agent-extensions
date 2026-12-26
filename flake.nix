@@ -256,6 +256,7 @@
             tier = "fast";
           };
           subagent-finalizer = import ./nix/subagent-finalizer-check.nix { inherit self pkgs; };
+          undefined-names = import ./nix/undefined-names-check.nix { inherit self pkgs; };
           quint-language-server = import ./nix/quint-language-server-check.nix {
             inherit self pkgs;
           };
