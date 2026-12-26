@@ -1,8 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { getAgentDir, ProjectTrustStore, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { dirname, resolve } from "node:path";
-import { closeSync, constants, fstatSync, openSync, writeSync } from "node:fs";
-import { createHash, randomBytes } from "node:crypto";
+import { closeSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { installWorkerWorktreeContext } from "../shared/worker-worktree-context.ts";
 import {
   clearParentInterruptedTurn,
@@ -12,7 +12,6 @@ import {
 } from "../shared/worker-interrupt-context.ts";
 import { admitHarnessWake, onWakeAdmissionFailure } from "../shared/idle-admission.ts";
 import { TUI_WORKER_MANIFEST_ENV, type TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
-import { WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
 import { reapOwnedWorktrees } from "../shared/worktree-reap.ts";
 import { currentSubagentPermissionAuthority } from "../shared/subagent-permission.ts";
 import {
@@ -57,15 +56,11 @@ export function isAcceptedGoalCompletion(event: {
 }
 
 export async function cancelWorkerOwnedJobs(
-  manifest: Pick<TuiWorkerManifest, "execution" | "tools">,
+  manifest: Pick<TuiWorkerManifest, "tools">,
   controller: LocalJobController | undefined,
   sessionId: string,
 ): Promise<number> {
-  if (
-    manifest.execution === "rpc-headless" ||
-    (manifest.tools && !manifest.tools.includes("background_job"))
-  )
-    return 0;
+  if (manifest.tools && !manifest.tools.includes("background_job")) return 0;
   if (
     controller?.protocol !== 1 ||
     controller.sessionId !== sessionId ||
@@ -237,7 +232,6 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   let lastAssistant: unknown;
   let liveAssistantText = "";
   let ownerWatch: ReturnType<typeof setInterval> | undefined;
-  let rpcLogTrimTimer: ReturnType<typeof setInterval> | undefined;
   let parentIdleCapability:
     | {
         request: (
@@ -313,56 +307,11 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       /* allowed() stays false and the caller fails closed. */
     }
   };
-  const sendRpcCommand = async (type: "clear_queue" | "abort"): Promise<void> => {
-    if (worker?.manifest.execution !== "rpc-headless") return;
-    const manifest = worker.manifest,
-      requestId = `harness-${randomBytes(8).toString("hex")}`;
-    const fd = openSync(
-      manifest.fifoPath,
-      constants.O_WRONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
-    );
-    try {
-      writeSync(fd, Buffer.from(`${JSON.stringify({ type, id: requestId })}\n`));
-    } finally {
-      closeSync(fd);
-    }
-    const store = worker.store,
-      deadline = Date.now() + 5000;
-    while (Date.now() < deadline) {
-      const output = store.readRpcLogTail("stdout", 512 * 1024);
-      for (const line of output.split("\n").reverse()) {
-        try {
-          const response = JSON.parse(line);
-          if (
-            response?.id === requestId &&
-            response?.type === "response" &&
-            response.command === type
-          ) {
-            if (response.success !== true) throw new Error(`RPC ${type} was rejected`);
-            return;
-          }
-        } catch (error) {
-          if (error instanceof Error && error.message.includes("was rejected")) throw error;
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    throw new Error(`RPC ${type} acknowledgement timed out`);
-  };
   const requestShutdown = (ctx: ExtensionContext, sealedReap = false) => {
-    if (ctx.mode === "rpc")
-      void (async () => {
-        try {
-          await sendRpcCommand("clear_queue");
-          await sendRpcCommand("abort");
-        } catch {}
-      })();
     void ctx.abort();
     ctx.shutdown();
-    // RPC shutdown is deferred until its next idle command boundary. This
-    // worker deliberately keeps stdin's FIFO open, so close its own endpoint
-    // after requesting graceful shutdown to wake the RPC input loop (never a
-    // parent-owned writer or EOF side effect).
+    // RPC shutdown is deferred until its next idle command boundary. Closing
+    // stdin after requesting graceful shutdown wakes the RPC input loop.
     if (ctx.mode === "rpc") {
       const timer = setTimeout(() => {
         try {
@@ -397,51 +346,19 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   const fail = (ctx: ExtensionContext, error: unknown) => {
     failed = true;
     const message = error instanceof Error ? error.message : String(error);
-    if (ctx.mode === "rpc") {
+    if (ctx.mode === "rpc" && !worker) {
       try {
         const store = new TuiWorkerStore(dirname(resolve(manifestPath)));
-        let execution: string | undefined;
-        const safe = boundedSuffix(
-          message
-            .replace(/[a-f0-9]{64}/gi, "[redacted]")
-            .replace(/(token|capability)[=: ]+[^\s,;]+/gi, "$1=[redacted]"),
-          2048,
-        );
-        try {
-          const manifest = store.readManifest();
-          execution = manifest.execution;
-          if (!worker)
-            atomicPrivateJson(store.path("startup-failure.json"), {
-              workerEpoch: manifest.workerEpoch,
-              error: safe,
-              at: new Date().toISOString(),
-            });
-        } catch {
-          /* still record a bounded startup diagnostic in the launch-owned file */
-        }
-        if (ctx.mode === "rpc" || execution === "rpc-headless") {
-          const fd = openSync(
-            store.path("rpc.stderr.log"),
-            constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_CREAT,
-            0o600,
-          );
-          try {
-            const stat = fstatSync(fd);
-            if (
-              stat.isFile() &&
-              (stat.mode & 0o077) === 0 &&
-              (!process.getuid || stat.uid === process.getuid())
-            ) {
-              const bytes = Buffer.from(
-                `${new Date().toISOString()} headless-worker-error ${safe}\n`,
-              );
-              writeSync(fd, bytes);
-            }
-          } finally {
-            closeSync(fd);
-          }
-          store.trimRpcLogs();
-        }
+        atomicPrivateJson(store.path("startup-failure.json"), {
+          workerEpoch: store.readManifest().workerEpoch,
+          error: boundedSuffix(
+            message
+              .replace(/[a-f0-9]{64}/gi, "[redacted]")
+              .replace(/(token|capability)[=: ]+[^\s,;]+/gi, "$1=[redacted]"),
+            2048,
+          ),
+          at: new Date().toISOString(),
+        });
       } catch {
         /* Diagnostic logging must not weaken fail-closed shutdown. */
       }
@@ -465,8 +382,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         throw new Error("Invalid worker manifest filename");
       const manifest = store.readManifest();
       // Pi Auto's controlling host Pi uses RPC while its ordinary owned tmux pane
-      // retains delegation/jobs. This is not a flat rpc-headless worker, nor does
-      // an environment marker grant the exception to an ordinary native launch.
+      // retains delegation/jobs. An environment marker does not grant the exception
+      // to an ordinary native launch.
       const vmRpcLaunch =
         manifest.execution === "tmux" &&
         manifest.launchMode === "pi-auto-controller" &&
@@ -481,33 +398,11 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       const authenticatedVmRpc = vmRpcLaunch && piAutoGoalCommandAuthority(manifest);
       if (vmRpcLaunch && !authenticatedVmRpc)
         throw new Error("The Pi Auto Goal controller is not connected to its VM supervisor");
-      if (
-        manifest.execution === "rpc-headless"
-          ? ctx.mode !== "rpc"
-          : ctx.mode !== "tui" && !authenticatedVmRpc
-      )
+      if (ctx.mode !== "tui" && !authenticatedVmRpc)
         throw new Error("Worker execution mode does not match launch manifest");
       // --tools limits builtins, not ordinary extension tools. Apply the parent
-      // allowlist explicitly. Headless helpers must not advertise recursive
-      // delegation or tmux-pane jobs even when no allowlist was supplied.
-      if (manifest.execution === "rpc-headless") {
-        const configured =
-          manifest.tools ??
-          (typeof (pi as any).getActiveTools === "function" ? (pi as any).getActiveTools() : []);
-        const headlessTools = configured.filter(
-          (name: string) => name !== "subagent" && name !== "background_job",
-        );
-        if (typeof (pi as any).setActiveTools === "function")
-          pi.setActiveTools([
-            ...new Set([
-              ...headlessTools,
-              "notify_parent",
-              "task_outcome",
-              "verify",
-              "request_guidance",
-            ]),
-          ]);
-      } else if (manifest.tools !== undefined && typeof (pi as any).setActiveTools === "function") {
+      // allowlist explicitly.
+      if (manifest.tools !== undefined && typeof (pi as any).setActiveTools === "function") {
         pi.setActiveTools([
           ...new Set([
             ...manifest.tools,
@@ -546,11 +441,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         (globalThis as any).__paeCanonicalTaskNameV1 = nameOperator;
         if (ctx.sessionManager.getSessionName() !== record.displayName)
           pi.setSessionName(record.displayName);
-      } else if (
-        manifest.execution !== "rpc-headless" &&
-        displayName &&
-        !ctx.sessionManager.getSessionName()
-      ) {
+      } else if (displayName && !ctx.sessionManager.getSessionName()) {
         pi.setSessionName(displayName);
       }
       worker = new TuiWorkerServer(store, {
@@ -576,7 +467,6 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
             | undefined;
           if (
             !context ||
-            manifest.execution === "rpc-headless" ||
             controller?.protocol !== 1 ||
             controller.sessionId !== context.sessionManager.getSessionId() ||
             !controller.startVerification ||
@@ -607,7 +497,6 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
             | undefined;
           if (
             !session ||
-            manifest.execution === "rpc-headless" ||
             controller?.protocol !== 1 ||
             controller.sessionId !== session.sessionManager.getSessionId() ||
             !controller.activeJobs
@@ -656,16 +545,6 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
               "Child-local job cleanup controller unavailable for this session. Reload/recover " +
                 "the child before reaping",
             );
-          // Flat RPC helpers enforce a subagent tool-call prohibition below and
-          // never expose delegation. Their inventory is empty by construction,
-          // not inferred from an absent controller or a dead parent.
-          if (manifest.execution === "rpc-headless")
-            return await controller.prepareReap(async (report) => {
-              await preserve({
-                ...(report as Record<string, unknown>),
-                subagents: { groups: [], flatHeadless: true },
-              });
-            });
           const subagents = (globalThis as any).__paeLocalSubagentControllerV1;
           if (
             subagents?.protocol !== 1 ||
@@ -710,21 +589,16 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
             throw new Error("Worktree cleanup reservation/session identity changed");
           const actorSessionId = session.sessionManager.getSessionId();
           const subagents = (globalThis as any).__paeLocalSubagentControllerV1;
-          // RPC-headless execution is runtime-forbidden from delegation; its
-          // supervised jobs are separately required to settle in prepareReap.
-          const headlessWithoutDelegation = manifest.execution === "rpc-headless";
           if (
-            !headlessWithoutDelegation &&
-            (subagents?.sessionId !== actorSessionId ||
-              typeof subagents.worktreeReapTargets !== "function" ||
-              typeof subagents.worktreeReapActivity !== "function")
+            subagents?.sessionId !== actorSessionId ||
+            typeof subagents.worktreeReapTargets !== "function" ||
+            typeof subagents.worktreeReapActivity !== "function"
           )
             throw new Error(
               "Authenticated managed-worker activity inventory unavailable. Recover the child " +
                 "controller",
             );
-          const descendants =
-            manifest.execution === "rpc-headless" ? [] : subagents.worktreeReapTargets();
+          const descendants = subagents.worktreeReapTargets();
           const previousCwd = process.cwd();
           // Keep the sealed worker's own cwd in its private state directory while
           // its authenticated managed-worktree activity inventory is reconciled.
@@ -738,23 +612,18 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
                 childId: manifest.childId,
               },
               descendants,
-              ownedSessionIds:
-                manifest.execution === "rpc-headless"
-                  ? [actorSessionId]
-                  : subagents.worktreeReapOwners(),
+              ownedSessionIds: subagents.worktreeReapOwners(),
               context: {
                 cwd: process.cwd(),
                 isIdle: () => session.isIdle(),
                 hasPendingMessages: () => session.hasPendingMessages(),
                 managedWorktreeActivity: (path: string) =>
-                  headlessWithoutDelegation
-                    ? Promise.resolve(false)
-                    : subagents.worktreeReapActivity(path, {
-                        ownerSessionId: manifest.ownerSessionId,
-                        taskId: manifest.taskId,
-                        childId: manifest.childId,
-                        attempt: manifest.attempt,
-                      }),
+                  subagents.worktreeReapActivity(path, {
+                    ownerSessionId: manifest.ownerSessionId,
+                    taskId: manifest.taskId,
+                    childId: manifest.childId,
+                    attempt: manifest.attempt,
+                  }),
               },
               ...options,
             });
@@ -771,10 +640,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
             throw error;
           }
         },
-        clearQueue: () => sendRpcCommand("clear_queue"),
         // TUI abort is void: the server waits for agent_settled/live idle.
         abort: async () => {
-          if (manifest.execution === "rpc-headless") await sendRpcCommand("abort");
           context?.abort();
         },
         markParentInterrupt: (generation) => {
@@ -903,38 +770,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         globals["__piIdleContextParentV1"] = parentIdleCapability;
         pi.events.emit("idle-context:decision-channel-ready", {});
       }
-      if (manifest.execution === "rpc-headless") {
-        (globalThis as any)[WORKER_INTERACTIONS_KEY] = {
-          protocol: 1,
-          mode: "headless",
-          workerEpoch: manifest.workerEpoch,
-          request: (input: any, interactionSignal?: AbortSignal) =>
-            worker?.requestInteraction(input, interactionSignal) ??
-            Promise.reject(new Error("Worker interaction service closed")),
-        };
-        rpcLogTrimTimer = setInterval(() => {
-          try {
-            store.trimRpcLogs();
-          } catch (error) {
-            fail(ctx, error);
-          }
-        }, 1000);
-        rpcLogTrimTimer.unref?.();
-      }
       let watching = false;
       ownerWatch = setInterval(() => {
         if (watching) return;
         watching = true;
         void (async () => {
           const current = store.readManifest();
-          if (
-            !(
-              current.presentation === "foreground-staged" ||
-              current.presentation === "headless-foreground"
-            ) ||
-            !current.foregroundOwner
-          )
-            return;
+          if (current.presentation !== "foreground-staged" || !current.foregroundOwner) return;
           const owner = current.foregroundOwner;
           let alive: boolean;
           try {
@@ -1060,15 +902,6 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   // Defence in depth if a built-in/other extension starts work while a graceful
   // shutdown is pending. Reap waits for actual endpoint/pane exit regardless.
   pi.on("tool_call", (event: any) => {
-    if (worker?.manifest.execution === "rpc-headless" && event.toolName === "subagent")
-      return { block: true, reason: "Foreground helpers cannot delegate to further subagents" };
-    if (worker?.manifest.execution === "rpc-headless" && event.toolName === "background_job")
-      return {
-        block: true,
-        reason:
-          "This headless worker has no tmux pane. Child-local background job operations are " +
-          "unavailable",
-      };
     return allowed()
       ? undefined
       : { block: true, reason: "Worker sealed or local authority unavailable", terminate: true };
@@ -1509,11 +1342,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     nameOperator = undefined;
     modelInactivity.shutdown();
     if (ownerWatch) clearInterval(ownerWatch);
-    if (rpcLogTrimTimer) clearInterval(rpcLogTrimTimer);
     context = undefined;
-    const interactions = (globalThis as any)[WORKER_INTERACTIONS_KEY];
-    if (interactions?.workerEpoch === worker?.manifest.workerEpoch)
-      delete (globalThis as any)[WORKER_INTERACTIONS_KEY];
     if ((globalThis as any).__piIdleContextParentV1 === parentIdleCapability)
       delete (globalThis as any).__piIdleContextParentV1;
     parentIdleCapability = undefined;

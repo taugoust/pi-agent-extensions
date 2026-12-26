@@ -41,17 +41,6 @@ export async function deliverMode(targets: ModeTarget[]): Promise<ModeDelivery> 
   return result;
 }
 
-export function mergeModeDeliveries(deliveries: (ModeDelivery | undefined)[]): ModeDelivery {
-  const merged: ModeDelivery = { applied: [], stopped: [], failed: [] };
-  for (const delivery of deliveries) {
-    if (!delivery) continue;
-    merged.applied.push(...delivery.applied);
-    merged.stopped.push(...delivery.stopped);
-    merged.failed.push(...delivery.failed);
-  }
-  return merged;
-}
-
 const workers = (count: number, kind = "") =>
   `${count} ${kind}${count === 1 ? "worker" : "workers"}`;
 

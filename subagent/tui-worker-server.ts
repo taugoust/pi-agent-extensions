@@ -106,7 +106,6 @@ const MUTATIONS = new Set([
   "exit",
   "prepare_reap",
   "promote",
-  "respond_interaction",
   "idle_decision",
 ]);
 
@@ -171,13 +170,6 @@ export class TuiWorkerServer {
   }
   readonly store: TuiWorkerStore;
   private adapter: TuiWorkerAdapter;
-  private interactionWaiters = new Map<
-    string,
-    {
-      resolve(answer: import("../shared/foreground-tasks.ts").TaskInteractionAnswer): void;
-      reject(error: Error): void;
-    }
-  >();
   private idleDecisions = new Map<
     string,
     { resolve(choice: "ignore" | "compact" | "cancel"): void; reject(error: Error): void }
@@ -247,15 +239,6 @@ export class TuiWorkerServer {
     Object.assign(this.state, result.state.durable);
     for (const effect of result.effects) {
       if (effect.type === "persist") this.persist();
-      if (effect.type === "append-timeline") {
-        try {
-          this.store.appendTimeline(effect.event);
-        } catch (error) {
-          this.turn({ type: "failed" });
-          void this.adapter.abort();
-          throw error;
-        }
-      }
       if (effect.type === "retain-event")
         this.evidence({ type: "retain-event", event: effect.event });
     }
@@ -336,7 +319,6 @@ export class TuiWorkerServer {
       data,
       epoch: this.manifest.workerEpoch,
       now: new Date().toISOString(),
-      timeline: this.manifest.execution === "rpc-headless",
     });
   }
   /** Only deliberate input can release a parent's cancellation. */
@@ -845,8 +827,7 @@ export class TuiWorkerServer {
       queuedPrompts ||
       !this.adapter.isIdle() ||
       this.idleDecisions.size > 0 ||
-      !!this.verificationFlight ||
-      (this.state.interactions ?? []).some((item) => !item.answer && !item.cancelledAt);
+      !!this.verificationFlight;
     const stalledJobs = waitingOnlyOnStalledJobs(
       active,
       !!this.state.waitingReport || !!this.state.waitingJobIds?.length,
@@ -860,12 +841,7 @@ export class TuiWorkerServer {
       childId: this.manifest.childId,
       attempt: this.manifest.attempt,
       workerEpoch: this.manifest.workerEpoch,
-      active:
-        this.state.active ||
-        queuedPrompts ||
-        !this.adapter.isIdle() ||
-        this.idleDecisions.size > 0 ||
-        !!this.verificationFlight,
+      active,
       sealed: this.sealed,
       phase: this.state.phase,
       parentCancelledIdle: this.state.parentCancelledIdle === true,
@@ -882,15 +858,6 @@ export class TuiWorkerServer {
       presentation: this.manifest.presentation,
       ...guidanceSnapshot(),
       ...(this.manifest.assignedGoal ? { assignedGoal: this.adapter.goalState?.() } : {}),
-      interactions: (this.state.interactions ?? [])
-        .filter((item) => !item.answer && !item.cancelledAt)
-        .slice(-2)
-        .map(({ id, workerEpoch, createdAt, request }) => ({
-          id,
-          workerEpoch,
-          createdAt,
-          request,
-        })),
       idleDecision: [...this.idleDecisions.keys()]
         .map((requestId) => {
           const pending = this.state.events.findLast(
@@ -1289,7 +1256,6 @@ export class TuiWorkerServer {
     if (r.operation === "promote") {
       const promotion = this.evidence({
         type: "promotion",
-        execution: this.manifest.execution,
         old: this.manifest.placement,
         next: r.placement,
       });
@@ -1556,37 +1522,6 @@ export class TuiWorkerServer {
         data = { accepted: true, decisionRequestId: r.decisionRequestId };
         break;
       }
-      case "respond_interaction": {
-        const decision = this.interactionStep({
-          type: "answer",
-          identity: this.interactionState().identity,
-          id: r.interactionId,
-          now: new Date().toISOString(),
-          answer: r.answer,
-          liveWaiter: this.interactionWaiters.has(r.interactionId),
-        });
-        if (!decision.ok) return fail(decision.code, decision.error);
-        const waiter = this.interactionWaiters.get(r.interactionId)!;
-        this.applyInteractions(decision.state);
-        try {
-          this.event("interaction_resolved", {
-            id: r.interactionId,
-            kind: r.answer.kind,
-            cancelled: r.answer.cancelled,
-          });
-          this.persist();
-        } catch (error) {
-          this.interactionWaiters.delete(r.interactionId);
-          waiter.reject(
-            error instanceof Error ? error : new Error("Interaction resolution persistence failed"),
-          );
-          throw error;
-        }
-        this.interactionWaiters.delete(r.interactionId);
-        waiter.resolve(r.answer);
-        data = { accepted: true };
-        break;
-      }
     }
     return this.turnResponse({ type: "complete", request: r, key: receiptKey, digest, data });
   }
@@ -1699,7 +1634,6 @@ export class TuiWorkerServer {
     const { ownerSessionId, taskId, runtimeId, childId, attempt, workerEpoch } = this.manifest;
     return {
       identity: { ownerSessionId, taskId, runtimeId, childId, attempt, workerEpoch },
-      interactions: this.state.interactions ?? [],
       idle: Object.fromEntries(this.idleDecisionHistory),
     };
   }
@@ -1707,7 +1641,6 @@ export class TuiWorkerServer {
     return stepInteractions(this.interactionState(), event);
   }
   private applyInteractions(state: InteractionState): void {
-    this.state.interactions = state.interactions;
     this.idleDecisionHistory = new Map(Object.entries(state.idle));
   }
   /** Mark the worker busy for a compaction. Returns how to release that mark afterwards. */
@@ -1746,60 +1679,6 @@ export class TuiWorkerServer {
       return false;
     } finally {
       release();
-    }
-  }
-  async requestInteraction(
-    input: import("../shared/foreground-tasks.ts").TaskInteractionInput,
-    signal?: AbortSignal,
-  ): Promise<import("../shared/foreground-tasks.ts").TaskInteractionAnswer> {
-    const id = `interaction:${randomBytes(16).toString("hex")}`;
-    const decision = this.interactionStep({
-      type: "ask",
-      identity: this.interactionState().identity,
-      id,
-      now: new Date().toISOString(),
-      input,
-      available: !this.sealed && this.manifest.execution === "rpc-headless",
-    });
-    if (!decision.ok) throw new Error(decision.error);
-    const promise = new Promise<import("../shared/foreground-tasks.ts").TaskInteractionAnswer>(
-      (resolve, reject) => this.interactionWaiters.set(id, { resolve, reject }),
-    );
-    this.applyInteractions(decision.state);
-    try {
-      this.event("interaction_pending", { id, kind: input.kind });
-    } catch (error) {
-      this.interactionWaiters.delete(id);
-      throw error;
-    }
-    const abort = () => {
-      const waiter = this.interactionWaiters.get(id);
-      if (!waiter) return;
-      this.interactionWaiters.delete(id);
-      try {
-        const cancelled = this.interactionStep({
-          type: "abort",
-          identity: this.interactionState().identity,
-          id,
-          now: new Date().toISOString(),
-        });
-        if (cancelled.ok) this.applyInteractions(cancelled.state);
-        this.event("interaction_cancelled", { id, kind: input.kind });
-        this.persist();
-      } catch {
-        /* Cancellation stays fail closed even if persistence is unavailable. */
-      } finally {
-        waiter.reject(
-          signal?.reason instanceof Error ? signal.reason : new Error("Interaction cancelled"),
-        );
-      }
-    };
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) abort();
-    try {
-      return await promise;
-    } finally {
-      signal?.removeEventListener("abort", abort);
     }
   }
   private async prepareVerifiedReap(
@@ -2238,25 +2117,6 @@ export class TuiWorkerServer {
     if (this.verificationFlight) await this.verificationFlight.catch(() => undefined);
     for (const check of this.idleWaiters) check();
     this.cancelPendingIdleDecisions();
-    if (this.interactionWaiters.size) {
-      const error = new Error("Headless worker is shutting down");
-      for (const [id, waiter] of this.interactionWaiters) {
-        const cancelled = this.interactionStep({
-          type: "abort",
-          identity: this.interactionState().identity,
-          id,
-          now: new Date().toISOString(),
-        });
-        if (cancelled.ok) this.applyInteractions(cancelled.state);
-        waiter.reject(error);
-      }
-      this.interactionWaiters.clear();
-      try {
-        this.persist();
-      } catch {
-        /* Close still releases authenticated transport. */
-      }
-    }
     // Drain in-flight dispatch before releasing the exclusive writer lock. A
     // replacement extension must never race writes from its old instance.
     await this.queue.catch(() => undefined);

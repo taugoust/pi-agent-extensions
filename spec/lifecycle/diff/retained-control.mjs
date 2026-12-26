@@ -18,7 +18,6 @@ import {
 import { TuiWorkerServer } from "../../../subagent/tui-worker-server.ts";
 import { TuiWorkerStore } from "../../../subagent/tui-worker-store.ts";
 import { callTuiWorker } from "../../../subagent/tui-worker-client.ts";
-import { resolveStopControlRequest } from "../../../subagent/headless-control-machine.ts";
 
 export const name = "retained-control";
 export const scenarios = {
@@ -240,29 +239,6 @@ async function concurrentCleanupProtocol(state) {
   }
 }
 
-function stopDigest(value) {
-  return String(value).repeat(64);
-}
-
-function stopRequestIdentity(state, before, move) {
-  const existing = {
-    sourceDigest: stopDigest(before.stopRequestSource),
-    requestId: `cancel:child:${stopDigest(before.stopRequestSource)}`,
-    workerEpoch: "a".repeat(32),
-    attempt: before.stopRequestAttempt,
-    settled: before.stopRequestSettled,
-  };
-  return resolveStopControlRequest({
-    existing,
-    childId: "child",
-    workerEpoch: existing.workerEpoch,
-    attempt: existing.attempt,
-    freshRequestDigest: stopDigest(
-      move === "retryUnresolvedStop" ? before.stopRequestSource + 1 : state.stopRequestSource,
-    ),
-  });
-}
-
 function cleanupTurn(state) {
   const receipts = Object.fromEntries(
     Array.from({ length: WORKER_RECEIPT_CAPACITY }, (_, index) => [
@@ -418,21 +394,6 @@ export async function replay(steps) {
           mismatch("child-reap-group-admission-diverged", index, move, JSON.stringify(actual)),
         );
       covered.add("child-reap-group-admission");
-    }
-
-    if (move === "retryUnresolvedStop" || move === "stopAfterNewPrompt") {
-      const actual = stopRequestIdentity(state, before, move);
-      const expectedSource = stopDigest(state.stopRequestSource);
-      const expectedRequestId = `cancel:child:${expectedSource}`;
-      if (
-        actual.reused !== state.stopRequestReused ||
-        actual.sourceDigest !== expectedSource ||
-        actual.requestId !== expectedRequestId
-      )
-        mismatches.push(
-          mismatch("headless-stop-request-identity-diverged", index, move, JSON.stringify(actual)),
-        );
-      covered.add("headless-stop-request-identity");
     }
 
     if (move === "concurrentCleanup") {

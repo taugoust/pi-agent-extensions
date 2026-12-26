@@ -61,16 +61,6 @@ module retainedControlScenarios {
       .then(completeSecondConcurrentCleanup)
       .expect(s.cleanupGeneration == 2 and s.concurrentCleanupAccepted)
 
-  run headlessStopIdSurvivesUncertainRetryAndRefreshesAfterNewPromptTest =
-    init
-      .then(createUnresolvedStop)
-      .then(retryUnresolvedStop)
-      .expect(s.stopRequestId == 1 and s.stopRequestReused)
-      .then(settleStopRequest)
-      .then(newPromptAfterStop)
-      .then(stopAfterNewPrompt)
-      .expect(s.stopRequestId == 2 and s.stopRequestSource == 2 and not(s.stopRequestReused))
-
   run replayFenceRejectsPrunedMutationButAllowsInspectionTest =
     init
       .then(rejectPrunedMutation)

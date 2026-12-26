@@ -231,11 +231,6 @@ function inventoryWorkerIds(value: unknown): string[] | undefined {
       .filter((child: any) => child.reaped !== true)
       .map((child: any) => `${group.job_id}/${child.child_id}`),
   );
-  if (!Array.isArray(details.foregroundTasks) || !Array.isArray(details.background)) return;
-  return workers.concat(
-    details.foregroundTasks
-      .filter((task: any) => task.status !== "reaped")
-      .map((task: any) => `${task.groupId}/${task.childId}`),
-    details.background.map((record: any) => record.id),
-  );
+  if (!Array.isArray(details.background)) return;
+  return workers.concat(details.background.map((record: any) => record.id));
 }

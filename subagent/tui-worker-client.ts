@@ -150,9 +150,8 @@ async function retainedStatus(
   const saved = store.readManifest();
   const expected = workerRequest(saved, { operation: "status" }, request.requestId);
   if (JSON.stringify(expected) !== JSON.stringify(request)) return undefined;
-  const pid = saved.execution === "rpc-headless" ? saved.runtimePid : saved.panePid;
-  const token =
-    saved.execution === "rpc-headless" ? saved.runtimeProcessToken : saved.paneProcessToken;
+  const pid = saved.panePid;
+  const token = saved.paneProcessToken;
   if (!pid || !token || (await processIsAlive(pid, token))) return undefined;
   const state = store.readState();
   const events: typeof state.events = [];

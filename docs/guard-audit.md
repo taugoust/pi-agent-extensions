@@ -53,10 +53,6 @@ them.
 | `subagent/tui-native.ts:8061`                                            | "Worker cleanup is already in progress" (cancel during an automatic reap)   | Cancel joins the reap, which stops the worker, and returns its result                                                    |
 | `subagent/tui-native.ts:8063`                                            | "Worker cancellation is already in progress"                                | A second cancel joins the first                                                                                          |
 | `subagent/tui-native.ts:9983`, `:9985`, `:10223`                         | "Worker cancellation or stop is already in progress"                        | Waits for the cancel, then says plainly that the worker was cancelled, or resumes it as #907 does                        |
-| `subagent/headless-foreground.ts:4547`                                   | "Reap is running. Retry after its notice"                                   | Waits for the reap, up to 60 s. A second reap joins it                                                                   |
-| `subagent/headless-foreground.ts:4940`                                   | "A resume is already in progress for this task"                             | Waits for the first resume, then runs again against the new attempt                                                      |
-| `subagent/headless-foreground.ts:3390`, `:4908`                          | "Foreground worker is still starting"                                       | Waits until the initial prompt is confirmed, up to 60 s (the #919 failure)                                               |
-| `subagent/headless-foreground.ts:3468`                                   | "Initial prompt dispatch is being confirmed. Retry Stop"                    | Stop waits for the dispatch to settle, then stops                                                                        |
 | `workflows/service.ts:2186`                                              | "Finish pending workflow/permission operations before saved-Goal mutations" | Every saved Goal control goes to the registry lane. The lane, request IDs and the start admission stop a duplicate start |
 | `subagent/native-rpc.ts:775`, `native-rpc-machine.ts:88`                 | "Another child control request is in progress. This prompt was not sent"    | The prompt waits its turn, up to 30 s, then fails plainly                                                                |
 
@@ -91,11 +87,10 @@ A pending or launching worker reserves its intended checkout before its endpoint
 keeps that checkout without probing the new worker. A live worker's checkout is kept too. The
 cleanup report names the worker and path, including when that reused checkout is dirty. A finished
 worker is retired even when its worktree cannot be deleted. Every structured deletion refusal
-becomes a kept-worktree report with its reason. Native and headless workers use the same report
-conversion. Generic worker, job and owner failures still refuse. Other workers in the group can
-still be reaped. Dirty work, unpushed commits, Draft isolation and approval authority stay
-protected. The lower deletion checks and the existing force audit behavior are unchanged. This fixes
-#867.
+becomes a kept-worktree report with its reason. Generic worker, job and owner failures still refuse.
+Other workers in the group can still be reaped. Dirty work, unpushed commits, Draft isolation and
+approval authority stay protected. The lower deletion checks and the existing force audit behavior
+are unchanged. This fixes #867.
 
 ## Finished background workers reap automatically
 
@@ -146,7 +141,6 @@ within the caller's 8 s budget. This fixes #934.
 | `subagent/tui-native.ts:1983`, `:1996`, `:7195` | Every-second refresh `.catch(() => undefined)`             | A refresh that keeps failing is reported once per cause to the session |
 | `subagent/tui-native.ts:1988`                   | Retention and dead-owner cleanup `.catch(() => undefined)` | Reported once per cause                                                |
 | `subagent/tui-native.ts:7212`                   | Foreground cancel after Escape `.catch(() => undefined)`   | Reported. Before, a cancel that failed left the worker running unseen  |
-| `subagent/headless-foreground.ts:701`, `:704`   | Every-second refresh `.catch(() => undefined)`             | Reported once per cause, waking the session                            |
 | `shared/quiet-state.ts` admission               | (fixed by #910)                                            | Reported once per cause and forwarded to the parent                    |
 
 `openai-accounts/accounts-protocol.ts:83` still drops a topology reply when building it fails. Its
@@ -250,42 +244,40 @@ conditions and sites from the tables above. A trimmed compound check kept some c
 
 ## Tests changed
 
-| Test                                                                                                                           | Change                                                                                                                                     | Reason                                                                                                                                                                         |
-| ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `workflows/delegated-child.test.mjs` crash Resume                                                                              | Registry revision assertion deleted                                                                                                        | Only asserted the removed revision check for resume                                                                                                                            |
-| `workflows/delegated-service.test.mjs` three stale edits                                                                       | Stale edits now apply, last writer wins                                                                                                    | Only asserted the removed edit conflict refusal                                                                                                                                |
-| `workflows/delegated-service.test.mjs` review preview                                                                          | Old revision no longer refused                                                                                                             | Only asserted the removed read-only revision check                                                                                                                             |
-| `background-job/readonly-descendants.test.mjs` ancestry race                                                                   | Mid-read ancestry change no longer fails                                                                                                   | Only asserted the removed before-and-after recheck                                                                                                                             |
-| `tests/goal-progress-unification.mjs` two tests                                                                                | Revision-only change no longer refuses                                                                                                     | Only asserted the removed chat Goal revision refusal                                                                                                                           |
-| `workflows/delegated-goals.test.ts` "session, stale revision, idempotency…"                                                    | Stale edit assertion deleted                                                                                                               | Only asserted the removed revision check                                                                                                                                       |
-| `workflows/delegated-limits.test.ts` two limits tests                                                                          | Stale limit edit now applies                                                                                                               | Only asserted the removed policy revision check                                                                                                                                |
-| `workflows/goal-review.test.ts` review registration                                                                            | Stale registration assertion deleted                                                                                                       | Only asserted the removed revision check                                                                                                                                       |
-| `workflows/saved-goal-tasks.test.ts` explicit removal                                                                          | Stale task edit assertion deleted                                                                                                          | Only asserted the removed revision check                                                                                                                                       |
-| `workflows/goal-planning.test.ts` planning                                                                                     | Stale dependency assertion deleted                                                                                                         | Only asserted the removed revision check                                                                                                                                       |
-| `shared/goal-runtime-policy.test.ts`, `shared/goal-admission-policy.test.ts`                                                   | Revision-only change is no longer stale                                                                                                    | Only asserted the removed chat Goal revision refusal                                                                                                                           |
-| `tests/goal-presentation.mjs` lifecycle actions                                                                                | Resume after a revision change now applies                                                                                                 | Only asserted the removed chat Goal revision refusal                                                                                                                           |
-| `subagent/tui-native-observe.test.ts` hung Goal RPC                                                                            | Second cancel joins instead of rejecting                                                                                                   | Asserted the removed cancel refusal. The cancel result still holds                                                                                                             |
-| `shared/deadline.test.ts`                                                                                                      | New                                                                                                                                        | Covers the shared deadline helper                                                                                                                                              |
-| `shared/worktree-host-inspection-machine.test.ts` tree inventory                                                               | A switched branch is no longer a changed tree                                                                                              | Asserted the removed branch-switch refusal. The host now judges the checked-out commit                                                                                         |
-| `shared/merged-worktree-reap-machine.test.ts`, `shared/worktree-reap.integration.test.mjs`                                     | New cases                                                                                                                                  | Switched to a pushed branch is removed, to an unpushed branch is kept, pushed but unmerged keeps its branch. Two of them fail on `main`                                        |
-| `subagent/tui-native-observe.test.ts` automatic child reap (#803)                                                              | Controls on the reaping worker wait briefly, then fail. A second group reap joins                                                          | Asserted the removed refusals. The sibling stays controllable, as before                                                                                                       |
-| `subagent/headless-foreground.test.ts` concurrent resumes                                                                      | The second resume waits for the first                                                                                                      | Asserted the removed refusal                                                                                                                                                   |
-| `subagent/native-rpc.test.ts`                                                                                                  | A prompt behind a running control waits                                                                                                    | Asserted the removed busy refusal                                                                                                                                              |
-| `subagent/initial-dispatch-recovery.test.ts` attempt recheck                                                                   | Deleted                                                                                                                                    | A child's attempt never changes. The test mutated it by hand                                                                                                                   |
-| `subagent/worktree-reap-manager.test.ts`                                                                                       | Unrelated workers are not probed. Kept reports preserve every reason. Workspace-only refusal-policy tests deleted                          | Worktree deletion refusals no longer retain a finished worker. Non-worktree failures still notify and retain it                                                                |
-| `subagent/goal-executor.test.ts` two child bindings                                                                            | Hand-mutated handle identity case deleted                                                                                                  | `handle.identity` is a plain property set once                                                                                                                                 |
-| `workflows/delegated-service.test.mjs` saved checklist controls                                                                | A busy owner now serializes the control                                                                                                    | Asserted the removed busy refusal                                                                                                                                              |
-| `spec/lifecycle/` `reapControl`                                                                                                | Action, state and two planted mutations deleted                                                                                            | The machine transition it modelled is gone. Three mutations in `mutations.json` that targeted it are gone too                                                                  |
-| `subagent/tui-root-test-extension.ts` concurrent resumes                                                                       | The real-Pi fixture checks one successor and a queued follow-up                                                                            | Asserted the removed refusal. Both operations now finish in turn                                                                                                               |
-| `subagent/group-retention.test.ts` reap deadline                                                                               | New case holds descendant observation beyond the reply deadline                                                                            | Reproduces #867 before the old cleanup-only timer starts                                                                                                                       |
-| `subagent/merged-reap-manager.test.ts` reused worktree                                                                         | New launching-worker case covers clean and dirty reused trees. Live co-tenants retain the tree without refusing worker retirement          | The finished worker reaps. The reused checkout and live worker stay untouched                                                                                                  |
-| `subagent/completion.test.ts`                                                                                                  | Finished workers with recorded checks, Goals or cleanup reap automatically                                                                 | Asserted the removed automatic-reap exclusions. Waiting and live work stays protected                                                                                          |
-| `subagent/merged-reap-manager.test.ts`, `subagent/goal-attempt-reap.test.ts`, `subagent/headless-foreground.test.ts` retention | Plain and automatic reap keep dirty trees and retire the worker                                                                            | Covers clean and dirty reuse, unfinished work, active-manual and paused-auto Goal evidence. Lower deletion and force audit checks stay intact                                  |
-| `shared/merged-worktree-reap.test.ts`, `shared/worktree-reap.integration.test.mjs` automatic unmerged retention                | Automatic cleanup keeps pushed but unmerged worktrees and continues with independent merged trees                                          | Manual cleanup still removes a pushed checkout while keeping the branch                                                                                                        |
-| `subagent/tui-worker-tmux-reap-policy.test.ts` historical checks                                                               | Automatic dead-worker cleanup keeps recorded verification evidence                                                                         | No new verification run or bypass is fabricated                                                                                                                                |
-| `subagent/completion.test.ts` retained cleanup retry                                                                           | The record evicted by the request's own refresh is reattached before mutation                                                              | Reproduces #944. The paused-Goal test also covers later manual cleanup of a retained dirty tree                                                                                |
-| `subagent/tui-descendants.test.ts` lock-free probes and unfinished work                                                        | Probe finished workers instead of already-known live workers. Check unfinished-worker eligibility after completion and descendant evidence | Preserves the scheduler, registry-lock and HEAD-recheck assertions. Avoids accidentally testing missing delivery or descendant proof instead of the removed worktree exclusion |
-| `subagent/tui-worker-client-progress.test.ts` slow capability probe                                                            | New 2.2 s probe succeeds within an 8 s caller budget                                                                                       | Reproduces #934. Receipt classification and bounded progress tests stay intact                                                                                                 |
+| Test                                                                                                            | Change                                                                                                                                     | Reason                                                                                                                                                                         |
+| --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `workflows/delegated-child.test.mjs` crash Resume                                                               | Registry revision assertion deleted                                                                                                        | Only asserted the removed revision check for resume                                                                                                                            |
+| `workflows/delegated-service.test.mjs` three stale edits                                                        | Stale edits now apply, last writer wins                                                                                                    | Only asserted the removed edit conflict refusal                                                                                                                                |
+| `workflows/delegated-service.test.mjs` review preview                                                           | Old revision no longer refused                                                                                                             | Only asserted the removed read-only revision check                                                                                                                             |
+| `background-job/readonly-descendants.test.mjs` ancestry race                                                    | Mid-read ancestry change no longer fails                                                                                                   | Only asserted the removed before-and-after recheck                                                                                                                             |
+| `tests/goal-progress-unification.mjs` two tests                                                                 | Revision-only change no longer refuses                                                                                                     | Only asserted the removed chat Goal revision refusal                                                                                                                           |
+| `workflows/delegated-goals.test.ts` "session, stale revision, idempotency…"                                     | Stale edit assertion deleted                                                                                                               | Only asserted the removed revision check                                                                                                                                       |
+| `workflows/delegated-limits.test.ts` two limits tests                                                           | Stale limit edit now applies                                                                                                               | Only asserted the removed policy revision check                                                                                                                                |
+| `workflows/goal-review.test.ts` review registration                                                             | Stale registration assertion deleted                                                                                                       | Only asserted the removed revision check                                                                                                                                       |
+| `workflows/saved-goal-tasks.test.ts` explicit removal                                                           | Stale task edit assertion deleted                                                                                                          | Only asserted the removed revision check                                                                                                                                       |
+| `workflows/goal-planning.test.ts` planning                                                                      | Stale dependency assertion deleted                                                                                                         | Only asserted the removed revision check                                                                                                                                       |
+| `shared/goal-runtime-policy.test.ts`, `shared/goal-admission-policy.test.ts`                                    | Revision-only change is no longer stale                                                                                                    | Only asserted the removed chat Goal revision refusal                                                                                                                           |
+| `tests/goal-presentation.mjs` lifecycle actions                                                                 | Resume after a revision change now applies                                                                                                 | Only asserted the removed chat Goal revision refusal                                                                                                                           |
+| `subagent/tui-native-observe.test.ts` hung Goal RPC                                                             | Second cancel joins instead of rejecting                                                                                                   | Asserted the removed cancel refusal. The cancel result still holds                                                                                                             |
+| `shared/deadline.test.ts`                                                                                       | New                                                                                                                                        | Covers the shared deadline helper                                                                                                                                              |
+| `shared/worktree-host-inspection-machine.test.ts` tree inventory                                                | A switched branch is no longer a changed tree                                                                                              | Asserted the removed branch-switch refusal. The host now judges the checked-out commit                                                                                         |
+| `shared/merged-worktree-reap-machine.test.ts`, `shared/worktree-reap.integration.test.mjs`                      | New cases                                                                                                                                  | Switched to a pushed branch is removed, to an unpushed branch is kept, pushed but unmerged keeps its branch. Two of them fail on `main`                                        |
+| `subagent/tui-native-observe.test.ts` automatic child reap (#803)                                               | Controls on the reaping worker wait briefly, then fail. A second group reap joins                                                          | Asserted the removed refusals. The sibling stays controllable, as before                                                                                                       |
+| `subagent/native-rpc.test.ts`                                                                                   | A prompt behind a running control waits                                                                                                    | Asserted the removed busy refusal                                                                                                                                              |
+| `subagent/initial-dispatch-recovery.test.ts` attempt recheck                                                    | Deleted                                                                                                                                    | A child's attempt never changes. The test mutated it by hand                                                                                                                   |
+| `subagent/worktree-reap-manager.test.ts`                                                                        | Unrelated workers are not probed. Kept reports preserve every reason. Workspace-only refusal-policy tests deleted                          | Worktree deletion refusals no longer retain a finished worker. Non-worktree failures still notify and retain it                                                                |
+| `subagent/goal-executor.test.ts` two child bindings                                                             | Hand-mutated handle identity case deleted                                                                                                  | `handle.identity` is a plain property set once                                                                                                                                 |
+| `workflows/delegated-service.test.mjs` saved checklist controls                                                 | A busy owner now serializes the control                                                                                                    | Asserted the removed busy refusal                                                                                                                                              |
+| `spec/lifecycle/` `reapControl`                                                                                 | Action, state and two planted mutations deleted                                                                                            | The machine transition it modelled is gone. Three mutations in `mutations.json` that targeted it are gone too                                                                  |
+| `subagent/tui-root-test-extension.ts` concurrent resumes                                                        | The real-Pi fixture checks one successor and a queued follow-up                                                                            | Asserted the removed refusal. Both operations now finish in turn                                                                                                               |
+| `subagent/group-retention.test.ts` reap deadline                                                                | New case holds descendant observation beyond the reply deadline                                                                            | Reproduces #867 before the old cleanup-only timer starts                                                                                                                       |
+| `subagent/merged-reap-manager.test.ts` reused worktree                                                          | New launching-worker case covers clean and dirty reused trees. Live co-tenants retain the tree without refusing worker retirement          | The finished worker reaps. The reused checkout and live worker stay untouched                                                                                                  |
+| `subagent/completion.test.ts`                                                                                   | Finished workers with recorded checks, Goals or cleanup reap automatically                                                                 | Asserted the removed automatic-reap exclusions. Waiting and live work stays protected                                                                                          |
+| `shared/merged-worktree-reap.test.ts`, `shared/worktree-reap.integration.test.mjs` automatic unmerged retention | Automatic cleanup keeps pushed but unmerged worktrees and continues with independent merged trees                                          | Manual cleanup still removes a pushed checkout while keeping the branch                                                                                                        |
+| `subagent/tui-worker-tmux-reap-policy.test.ts` historical checks                                                | Automatic dead-worker cleanup keeps recorded verification evidence                                                                         | No new verification run or bypass is fabricated                                                                                                                                |
+| `subagent/completion.test.ts` retained cleanup retry                                                            | The record evicted by the request's own refresh is reattached before mutation                                                              | Reproduces #944. The paused-Goal test also covers later manual cleanup of a retained dirty tree                                                                                |
+| `subagent/tui-descendants.test.ts` lock-free probes and unfinished work                                         | Probe finished workers instead of already-known live workers. Check unfinished-worker eligibility after completion and descendant evidence | Preserves the scheduler, registry-lock and HEAD-recheck assertions. Avoids accidentally testing missing delivery or descendant proof instead of the removed worktree exclusion |
+| `subagent/tui-worker-client-progress.test.ts` slow capability probe                                             | New 2.2 s probe succeeds within an 8 s caller budget                                                                                       | Reproduces #934. Receipt classification and bounded progress tests stay intact                                                                                                 |
 
 ## Appendix A. Refusal sites by family
 
@@ -414,10 +406,7 @@ configured.
 | `background-job/supervised-read.mjs:243`    | Invalid supervisor transport authentication                                  |
 | `shared/session-routing-machine.ts:314`     | Bound AgentSH helper has no shared agent directory. Refusing fallback        |
 | `subagent/acceptance.ts:480`                | Live supervisor attestation unavailable or evidence mismatched               |
-| `subagent/headless-foreground.ts:2014`      | Parent AgentSH authority is not active. Refusing headless worker launch      |
-| `subagent/headless-launch-machine.ts:152`   | Parent authority is not active. Refusing headless launch                     |
 | `subagent/index.ts:5700`                    | Conflicting command authorities. Native worker launch refused                |
-| `subagent/index.ts:5763`                    | Headless foreground runtime unavailable. Refusing tmux fallback              |
 | `subagent/task-name-machine.ts:73`          | Stale canonical task name authority                                          |
 | `subagent/task-name-store.ts:141`           | Stale canonical task name authority                                          |
 | `subagent/tui-native.ts:7020`               | Parent authority is not active. Refusing native TUI launch                   |
@@ -513,11 +502,6 @@ Without it one Pi session reads, steers or stops another session's worker, job o
 | `subagent/guidance-worker.ts:120`                   | Stale or foreign guidance worker service                               |
 | `subagent/guidance.ts:592`                          | Stale or foreign guidance owner/worker scope                           |
 | `subagent/guidance.ts:713`                          | Stale or foreign guidance identity                                     |
-| `subagent/headless-foreground.ts:3841`              | Session source belongs to another Pi session                           |
-| `subagent/headless-foreground.ts:4490`              | Subagent belongs to a different Pi session                             |
-| `subagent/headless-foreground.ts:4510`              | Subagent belongs to a different Pi session                             |
-| `subagent/headless-foreground.ts:4540`              | Subagent belongs to a different Pi session                             |
-| `subagent/headless-owner-machine.ts:58`             | Headless manager already owns another session                          |
 | `subagent/index.ts:4237`                            | Read-only subagents service is stale or unavailable                    |
 | `subagent/index.ts:4334`                            | Conversation belongs to another Pi session                             |
 | `subagent/index.ts:5530`                            | Background subagent ${id} belongs to a different Pi session            |
@@ -555,55 +539,48 @@ Without it one Pi session reads, steers or stops another session's worker, job o
 
 Without it the same task runs in two worker processes at once, both editing the same checkout.
 
-| Site                                       | Message                                                          |
-| ------------------------------------------ | ---------------------------------------------------------------- |
-| `subagent/goal-executor.ts:308`            | Goal already has a child                                         |
-| `subagent/headless-foreground.ts:2635`     | Launch effect is undecided. Resume is refused                    |
-| `subagent/headless-foreground.ts:3554`     | Runtime death is unverified. Reap is refused                     |
-| `subagent/headless-foreground.ts:5043`     | Launch effect is undecided. Resume is refused                    |
-| `subagent/headless-foreground.ts:5075`     | Actual Pi process death is unverified. Refusing duplicate resume |
-| `subagent/headless-foreground.ts:5096`     | Prior worker endpoint is still live. New attempt refused         |
-| `subagent/headless-launch-machine.ts:288`  | launch cannot fail in this epoch                                 |
-| `subagent/launch-record-machine.ts:95`     | Launch cannot fail in this epoch                                 |
-| `subagent/native-task-machine.ts:58`       | Task attempt ownership changed                                   |
-| `subagent/native-task-machine.ts:89`       | Native task attempt ownership changed                            |
-| `subagent/native-task-machine.ts:96`       | Previous child process is still alive. Resume refused            |
-| `subagent/native-task-machine.ts:117`      | Native task child stop cannot be verified                        |
-| `subagent/tui-native.ts:5123`              | throw new Error(this.successorRefusal(owner, c));                |
-| `subagent/tui-native.ts:10678`             | Launch effect is undecided. Resume is refused                    |
-| `subagent/tui-native.ts:10685`             | Prior worker endpoint is still live. New attempt refused         |
-| `subagent/tui-native.ts:10694`             | Prior worker process is still live. New attempt refused          |
-| `workflows/delegated-child-machine.ts:311` | existing-goal                                                    |
-| `workflows/delegated-goal-machine.ts:599`  | Child task ownership or attempt changed                          |
+| Site                                       | Message                                                  |
+| ------------------------------------------ | -------------------------------------------------------- |
+| `subagent/goal-executor.ts:308`            | Goal already has a child                                 |
+| `subagent/launch-record-machine.ts:95`     | Launch cannot fail in this epoch                         |
+| `subagent/native-task-machine.ts:58`       | Task attempt ownership changed                           |
+| `subagent/native-task-machine.ts:89`       | Native task attempt ownership changed                    |
+| `subagent/native-task-machine.ts:96`       | Previous child process is still alive. Resume refused    |
+| `subagent/native-task-machine.ts:117`      | Native task child stop cannot be verified                |
+| `subagent/tui-native.ts:5123`              | throw new Error(this.successorRefusal(owner, c));        |
+| `subagent/tui-native.ts:10678`             | Launch effect is undecided. Resume is refused            |
+| `subagent/tui-native.ts:10685`             | Prior worker endpoint is still live. New attempt refused |
+| `subagent/tui-native.ts:10694`             | Prior worker process is still live. New attempt refused  |
+| `workflows/delegated-child-machine.ts:311` | existing-goal                                            |
+| `workflows/delegated-goal-machine.ts:599`  | Child task ownership or attempt changed                  |
 
 ### Request IDs and receipts (22, keep)
 
 Without it a retried request runs its prompt, tool or cleanup a second time, or a late reply is
 recorded for the wrong request.
 
-| Site                                                 | Message                                                     |
-| ---------------------------------------------------- | ----------------------------------------------------------- |
-| `background-job/completion-delivery-machine.mjs:94`  | poll is not current                                         |
-| `background-job/completion-delivery-machine.mjs:100` | poll already running                                        |
-| `background-job/completion-delivery-machine.mjs:115` | stale poll completion                                       |
-| `background-job/completion-delivery-machine.mjs:127` | stale expiry completion                                     |
-| `subagent/goal-parent-notification-machine.ts:67`    | disposed                                                    |
-| `subagent/goal-parent-notification-machine.ts:380`   | stale-receipt                                               |
-| `subagent/goal-parent-notification-machine.ts:401`   | stale-offer                                                 |
-| `subagent/guidance-machine.ts:95`                    | Conflicting or duplicate guidance answer                    |
-| `subagent/headless-foreground.ts:3730`               | Headless cleanup receipt identity is invalid. Refusing reap |
-| `subagent/tui-native.ts:10754`                       | Worker cancellation or stop superseded resume compaction    |
-| `subagent/tui-worker-server.ts:2187`                 | Operator receipt was pruned. Refusing replay                |
-| `subagent/tui-worker-tmux.ts:2181`                   | Child job cleanup receipt identity mismatch. Refusing reap  |
-| `subagent/worker-turn-machine.ts:512`                | Cleanup request generation is stale or out of order         |
-| `subagent/worker-turn-machine.ts:514`                | Request receipt was pruned. Refusing replay                 |
-| `subagent/worker-turn-machine.ts:742`                | Verification receipt changed                                |
-| `workflows/delegated-goal-machine.ts:186`            | Request ID conflict                                         |
-| `workflows/goal-questions-machine.ts:188`            | Question request ID conflict                                |
-| `workflows/goal-review-registration-machine.ts:59`   | Reference request ID conflict                               |
-| `workflows/goal-review-registration-machine.ts:61`   | Reference receipt no longer retained                        |
-| `workflows/goal/managed-run-machine.ts:78`           | SUPERSEDED                                                  |
-| `workflows/service.ts:1755`                          | Request ID conflict                                         |
+| Site                                                 | Message                                                    |
+| ---------------------------------------------------- | ---------------------------------------------------------- |
+| `background-job/completion-delivery-machine.mjs:94`  | poll is not current                                        |
+| `background-job/completion-delivery-machine.mjs:100` | poll already running                                       |
+| `background-job/completion-delivery-machine.mjs:115` | stale poll completion                                      |
+| `background-job/completion-delivery-machine.mjs:127` | stale expiry completion                                    |
+| `subagent/goal-parent-notification-machine.ts:67`    | disposed                                                   |
+| `subagent/goal-parent-notification-machine.ts:380`   | stale-receipt                                              |
+| `subagent/goal-parent-notification-machine.ts:401`   | stale-offer                                                |
+| `subagent/guidance-machine.ts:95`                    | Conflicting or duplicate guidance answer                   |
+| `subagent/tui-native.ts:10754`                       | Worker cancellation or stop superseded resume compaction   |
+| `subagent/tui-worker-server.ts:2187`                 | Operator receipt was pruned. Refusing replay               |
+| `subagent/tui-worker-tmux.ts:2181`                   | Child job cleanup receipt identity mismatch. Refusing reap |
+| `subagent/worker-turn-machine.ts:512`                | Cleanup request generation is stale or out of order        |
+| `subagent/worker-turn-machine.ts:514`                | Request receipt was pruned. Refusing replay                |
+| `subagent/worker-turn-machine.ts:742`                | Verification receipt changed                               |
+| `workflows/delegated-goal-machine.ts:186`            | Request ID conflict                                        |
+| `workflows/goal-questions-machine.ts:188`            | Question request ID conflict                               |
+| `workflows/goal-review-registration-machine.ts:59`   | Reference request ID conflict                              |
+| `workflows/goal-review-registration-machine.ts:61`   | Reference receipt no longer retained                       |
+| `workflows/goal/managed-run-machine.ts:78`           | SUPERSEDED                                                 |
+| `workflows/service.ts:1755`                          | Request ID conflict                                        |
 
 ### A cancel or stop wins over a prompt in flight (9, keep)
 
@@ -672,40 +649,38 @@ reused meanwhile.
 Without it a reply, manifest or PID that now belongs to a different worker or process is taken for
 this one, so the wrong process is signalled or the wrong record is updated.
 
-| Site                                   | Message                                                                     |
-| -------------------------------------- | --------------------------------------------------------------------------- |
-| `background-job/index.ts:1331`         | Verification worker/dispatch identity mismatch                              |
-| `background-job/index.ts:1360`         | Verification job metadata/owner mismatch                                    |
-| `subagent/background-machine.ts:512`   | Discovery record identity mismatch                                          |
-| `subagent/background-machine.ts:1185`  | child identity mismatch                                                     |
-| `subagent/background-machine.ts:1361`  | claim identity mismatch                                                     |
-| `subagent/goal-executor.ts:205`        | Stale dedicated goal child binding                                          |
-| `subagent/goal-rpc.ts:80`              | Stale goal worker identity                                                  |
-| `subagent/goal-worker.ts:113`          | Dedicated goal worker launch identity mismatch                              |
-| `subagent/headless-foreground.ts:936`  | Stale foreground worker epoch                                               |
-| `subagent/headless-foreground.ts:3396` | Foreground task session or epoch is stale                                   |
-| `subagent/index.ts:4190`               | Worker cleanup self identity mismatch                                       |
-| `subagent/live-conversation.ts:152`    | Live event cursor mismatch                                                  |
-| `subagent/native-owner-lease.ts:139`   | Native owner lock identity mismatch                                         |
-| `subagent/tui-native.ts:2065`          | Worker identity mismatch                                                    |
-| `subagent/tui-native.ts:2067`          | Worker launch-time checkout identity mismatch                               |
-| `subagent/tui-native.ts:2069`          | Worker trusted reap policy mismatch                                         |
-| `subagent/tui-native.ts:2210`          | Subagent ancestry identity mismatch                                         |
-| `subagent/tui-native.ts:3445`          | Descendant owner resumed during reap. Refusing stale cleanup                |
-| `subagent/tui-native.ts:4066`          | Descendant ownership changed before reap                                    |
-| `subagent/tui-native.ts:4378`          | Worker artifact identity mismatch                                           |
-| `subagent/tui-native.ts:4673`          | Reap tombstone identity mismatch                                            |
-| `subagent/tui-native.ts:4720`          | Worker status identity mismatch                                             |
-| `subagent/tui-native.ts:9694`          | Descendant target identity mismatch                                         |
-| `subagent/tui-root-reload.ts:78`       | throw new RootReloadError(reason, { phase, request, events, epoch }, pane); |
-| `subagent/tui-worker-client.ts:429`    | Mismatched worker response                                                  |
-| `subagent/tui-worker-tmux.ts:723`      | Worker pane nonce changed.                                                  |
-| `subagent/tui-worker-tmux.ts:803`      | Tmux server identity changed                                                |
-| `subagent/tui-worker-tmux.ts:1492`     | Cannot rename stale worker placement                                        |
-| `subagent/tui-worker-tmux.ts:1745`     | Worker process boot identity changed. Refusing to signal the recorded PID.  |
-| `subagent/tui-worker-tmux.ts:1766`     | Worker pane identity changed. Refusing to signal another process.           |
-| `subagent/tui-worker-tmux.ts:1785`     | Worker process group identity changed. Refusing to signal it.               |
-| `subagent/tui-worker-tmux.ts:2142`     | Reap tombstone identity mismatch                                            |
+| Site                                  | Message                                                                     |
+| ------------------------------------- | --------------------------------------------------------------------------- |
+| `background-job/index.ts:1331`        | Verification worker/dispatch identity mismatch                              |
+| `background-job/index.ts:1360`        | Verification job metadata/owner mismatch                                    |
+| `subagent/background-machine.ts:512`  | Discovery record identity mismatch                                          |
+| `subagent/background-machine.ts:1185` | child identity mismatch                                                     |
+| `subagent/background-machine.ts:1361` | claim identity mismatch                                                     |
+| `subagent/goal-executor.ts:205`       | Stale dedicated goal child binding                                          |
+| `subagent/goal-rpc.ts:80`             | Stale goal worker identity                                                  |
+| `subagent/goal-worker.ts:113`         | Dedicated goal worker launch identity mismatch                              |
+| `subagent/index.ts:4190`              | Worker cleanup self identity mismatch                                       |
+| `subagent/live-conversation.ts:152`   | Live event cursor mismatch                                                  |
+| `subagent/native-owner-lease.ts:139`  | Native owner lock identity mismatch                                         |
+| `subagent/tui-native.ts:2065`         | Worker identity mismatch                                                    |
+| `subagent/tui-native.ts:2067`         | Worker launch-time checkout identity mismatch                               |
+| `subagent/tui-native.ts:2069`         | Worker trusted reap policy mismatch                                         |
+| `subagent/tui-native.ts:2210`         | Subagent ancestry identity mismatch                                         |
+| `subagent/tui-native.ts:3445`         | Descendant owner resumed during reap. Refusing stale cleanup                |
+| `subagent/tui-native.ts:4066`         | Descendant ownership changed before reap                                    |
+| `subagent/tui-native.ts:4378`         | Worker artifact identity mismatch                                           |
+| `subagent/tui-native.ts:4673`         | Reap tombstone identity mismatch                                            |
+| `subagent/tui-native.ts:4720`         | Worker status identity mismatch                                             |
+| `subagent/tui-native.ts:9694`         | Descendant target identity mismatch                                         |
+| `subagent/tui-root-reload.ts:78`      | throw new RootReloadError(reason, { phase, request, events, epoch }, pane); |
+| `subagent/tui-worker-client.ts:429`   | Mismatched worker response                                                  |
+| `subagent/tui-worker-tmux.ts:723`     | Worker pane nonce changed.                                                  |
+| `subagent/tui-worker-tmux.ts:803`     | Tmux server identity changed                                                |
+| `subagent/tui-worker-tmux.ts:1492`    | Cannot rename stale worker placement                                        |
+| `subagent/tui-worker-tmux.ts:1745`    | Worker process boot identity changed. Refusing to signal the recorded PID.  |
+| `subagent/tui-worker-tmux.ts:1766`    | Worker pane identity changed. Refusing to signal another process.           |
+| `subagent/tui-worker-tmux.ts:1785`    | Worker process group identity changed. Refusing to signal it.               |
+| `subagent/tui-worker-tmux.ts:2142`    | Reap tombstone identity mismatch                                            |
 
 ### Goal launch policy confirmed at preflight (6, keep)
 
@@ -726,15 +701,13 @@ confirmed.
 Not a refusal to a caller. A late status read is ignored so it can't turn a stopped worker back into
 a running one.
 
-| Site                                          | Message           |
-| --------------------------------------------- | ----------------- |
-| `subagent/background-machine.ts:994`          | stale snapshot    |
-| `subagent/background-machine.ts:1003`         | adoption-timeout  |
-| `subagent/headless-child-machine.ts:238`      | stale-observation |
-| `subagent/headless-concurrency-machine.ts:67` | stale-observation |
-| `subagent/model-inactivity-machine.ts:13`     | stopped           |
-| `subagent/model-inactivity-machine.ts:39`     | stale-timer       |
-| `subagent/worker-turn-machine.ts:640`         | unavailable       |
+| Site                                      | Message          |
+| ----------------------------------------- | ---------------- |
+| `subagent/background-machine.ts:994`      | stale snapshot   |
+| `subagent/background-machine.ts:1003`     | adoption-timeout |
+| `subagent/model-inactivity-machine.ts:13` | stopped          |
+| `subagent/model-inactivity-machine.ts:39` | stale-timer      |
+| `subagent/worker-turn-machine.ts:640`     | unavailable      |
 
 ### Reap needs the worker's session and job list (10, keep)
 
@@ -816,8 +789,6 @@ decided.
 | `background-job/manager.ts:1933`            | if (!state \|\| !asked \|\| !READ_LEASE_REFUSED.includes(readErrorCode(error))) throw error; |
 | `background-job/tmux.ts:91`                 | Caller tmux pane is missing or no longer running                                             |
 | `subagent/acceptance.ts:373`                | Verification cancellation refused                                                            |
-| `subagent/headless-foreground.ts:2219`      | Another worker launch failed                                                                 |
-| `subagent/headless-foreground.ts:3569`      | Headless worker reap refused: ${response.code}: ${response.message}                          |
 | `subagent/index.ts:4384`                    | This retained conversation is no longer available.                                           |
 | `subagent/native-reap-policy-machine.ts:79` | Automatic reap was refused. ${event.reason}                                                  |
 | `subagent/tui-native.ts:5332`               | throw new Error(c.observationError.slice(blocked.length));                                   |
@@ -1020,26 +991,6 @@ it has one.
 | `subagent/guidance.ts:662`                      | no answer was manufactured.                                                                                                    | site comment |
 | `subagent/guidance.ts:669`                      | Keep the actual waiter alive. The quiet-state reconciler retries from.                                                         | site comment |
 | `subagent/guidance.ts:756`                      | A rename may have committed even if fsync failed. Do not roll back and.                                                        | site comment |
-| `subagent/headless-foreground.ts:654`           | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
-| `subagent/headless-foreground.ts:845`           | A failed identity record leaves identityConfirmed false, and the launch decision below refuses.                                | read by hand |
-| `subagent/headless-foreground.ts:860`           | Invalid metadata never supplies a cross-session title.                                                                         | site comment |
-| `subagent/headless-foreground.ts:1415`          | A best-effort write of an optional file. The operation's result doesn't depend on it.                                          | by try body  |
-| `subagent/headless-foreground.ts:1444`          | A failed startup status read counts as not ready yet. The startup deadline reports it.                                         | read by hand |
-| `subagent/headless-foreground.ts:1458`          | A failed identity record leaves identityConfirmed false, and the launch decision below refuses.                                | read by hand |
-| `subagent/headless-foreground.ts:1792`          | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/headless-foreground.ts:2201`          | Rendering cannot abandon a live task.                                                                                          | site comment |
-| `subagent/headless-foreground.ts:2222`          | The launch failure is rethrown below. Stopping the group is cleanup on that path.                                              | read by hand |
-| `subagent/headless-foreground.ts:2326`          | Existing observer retries; quiet-state receipt IDs deduplicate.                                                                | site comment |
-| `subagent/headless-foreground.ts:2992`          | A notice or observer callback. Its failure must not stop the work it reports on.                                               | by try body  |
-| `subagent/headless-foreground.ts:2993`          | Keeps a queue alive after a failure. The caller of the failed work still gets its error.                                       | by try body  |
-| `subagent/headless-foreground.ts:3011`          | A failed state write must not strand the other workers or owner lock.                                                          | site comment |
-| `subagent/headless-foreground.ts:3028`          | Releases a leftover file, socket or lease. A failure leaves it for the next cleanup or for its own expiry.                     | by try body  |
-| `subagent/headless-foreground.ts:3675`          | Retain the original refusal even when evidence storage fails.                                                                  | site comment |
-| `subagent/headless-foreground.ts:3749`          | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/headless-foreground.ts:3868`          | Status-only source.                                                                                                            | site comment |
-| `subagent/headless-foreground.ts:3913`          | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |
-| `subagent/headless-foreground.ts:4596`          | Waits for a reap to end either way. The reap reports its own result.                                                           | read by hand |
-| `subagent/headless-foreground.ts:4817`          | Observes a background promise so it can't crash the process. Its outcome is reported where it is awaited.                      | by try body  |
 | `subagent/index.ts:717`                         | A best-effort write of an optional file. The operation's result doesn't depend on it.                                          | by try body  |
 | `subagent/index.ts:732`                         | continue.                                                                                                                      | site comment |
 | `subagent/index.ts:822`                         | Reads optional evidence. Missing evidence counts as absent, which keeps the record or refuses the action below.                | by try body  |

@@ -2,15 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import {
-  mkdtempSync,
-  mkdirSync,
-  writeFileSync,
-  rmSync,
-  symlinkSync,
-  chmodSync,
-  renameSync,
-} from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
@@ -256,39 +248,6 @@ test("changed nonce/attempt/header, cycles and unsafe files fail closed", () => 
     f.close();
   }
 });
-test(
-  "headless foreground retained nonce evidence authorizes its session, not unrelated " + "workers",
-  () => {
-    const f = fixture();
-    try {
-      mkdirSync(join(f.root, "headless-groups"), { mode: 0o700 });
-      const group = f.groups[0],
-        manifest = f.manifests[0];
-      group.ownerToken = "parent-process-token";
-      group.children[0].launcherToken = "123:456";
-      group.children[0].launcherPid = 123;
-      manifest.execution = "rpc-headless";
-      manifest.operatorCapabilityHash = undefined;
-      manifest.processToken = "123:456";
-      manifest.processPid = 123;
-      manifest.foregroundOwner = { pid: 321, token: group.ownerToken };
-      atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
-      renameSync(
-        join(f.root, "groups", `${group.id}.json`),
-        join(f.root, "headless-groups", `${group.id}.json`),
-      );
-      atomicPrivateJson(join(group.children[0].directory, "manifest.json"), manifest);
-      assert.ok(ownsJob(readJobAncestry(f.root, "session-0").owners, { sessionId: "session-3" }));
-      manifest.processToken = "123:789";
-      atomicPrivateJson(join(group.children[0].directory, "manifest.json"), manifest);
-      const stale = readJobAncestry(f.root, "session-0");
-      assert.equal(stale.unavailable, true);
-      assert.equal(ownsJob(stale.owners, { sessionId: "session-1" }), false);
-    } finally {
-      f.close();
-    }
-  },
-);
 test(
   "legacy capability and stale missing manifests are unavailable, but unstarted workers need " +
     "no manifest",

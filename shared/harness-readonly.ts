@@ -84,7 +84,7 @@ export type ReadonlySubagentTask = {
   reaped?: boolean;
   title: string;
   summary?: string;
-  kind?: "foreground" | "subagent";
+  kind?: "subagent";
   needsAttention?: boolean;
   /** Commands the harness runs to verify this worker's delivery, with their last result. */
   checks?: ReadonlyTaskCheck[];

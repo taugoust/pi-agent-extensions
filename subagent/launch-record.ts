@@ -21,7 +21,6 @@ export type {
 } from "./launch-record-machine.ts";
 
 export const LAUNCH_DEADLINE_MS = 30_000;
-export const HEADLESS_LAUNCH_DEADLINE_MS = 45_000;
 
 export function parentEpoch(): string {
   const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");

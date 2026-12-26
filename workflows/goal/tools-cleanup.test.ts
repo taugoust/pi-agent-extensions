@@ -15,7 +15,6 @@ test("goal completion inventory reports only unreaped workers", () => {
         },
       ],
       descendants: [{ job_id: "nested", children: [{ child_id: "nested-waiting" }] }],
-      foregroundTasks: [],
       background: [{ id: "background-job" }],
     },
   };
@@ -29,7 +28,6 @@ test("goal completion inventory reports only unreaped workers", () => {
       details: {
         groups: [],
         descendants: [],
-        foregroundTasks: [],
         background: [],
       },
     }),
@@ -93,7 +91,6 @@ test("goal completion checks authenticated inventory without a subagent tool", a
         return {
           groups: [{ job_id: "coordinator-job", children: [{ child_id: "idle" }] }],
           descendants: [],
-          foregroundTasks: [],
           background: [],
         };
       },
@@ -121,7 +118,6 @@ test("goal completion checks authenticated inventory without a subagent tool", a
         },
       ],
       descendants: [],
-      foregroundTasks: [],
       background: [],
     });
     const accepted = await runGoalCompletionWorkerGate(
@@ -160,7 +156,6 @@ test("goals outside delegated coordinators ignore unreaped workers", async () =>
         return {
           groups: [{ job_id: "main-job", children: [{ child_id: "busy" }] }],
           descendants: [],
-          foregroundTasks: [],
           background: [],
         };
       },

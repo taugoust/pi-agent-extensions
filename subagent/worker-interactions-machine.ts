@@ -1,15 +1,3 @@
-import type {
-  TaskInteraction,
-  TaskInteractionAnswer,
-  TaskInteractionInput,
-} from "../shared/foreground-tasks.ts";
-import { validInteractionInput, validInteractionAnswer } from "../shared/task-interactions.ts";
-
-export type Interaction = TaskInteraction & {
-  resolvedAt?: string;
-  cancelledAt?: string;
-  answer?: TaskInteractionAnswer;
-};
 export type Identity = {
   ownerSessionId: string;
   taskId: string;
@@ -21,13 +9,9 @@ export type Identity = {
 export type IdleDetails = { model: string; idleMinutes: number; contextPercent: number };
 export type State = {
   identity: Identity;
-  interactions: Interaction[];
   idle: Record<string, IdleDetails>;
 };
 export type Event = { identity: Identity } & (
-  | { type: "ask"; id: string; now: string; input: TaskInteractionInput; available: boolean }
-  | { type: "answer"; id: string; now: string; answer: TaskInteractionAnswer; liveWaiter: boolean }
-  | { type: "abort"; id: string; now: string }
   | { type: "idle_pending"; id: string; details: IdleDetails; available: boolean; aborted: boolean }
   | { type: "idle_resolve"; id: string; choice: "ignore" | "compact" | "cancel" }
   | { type: "idle_abort"; id: string }
@@ -58,57 +42,7 @@ export function step(state: State, event: Event): Result {
     )
   )
     return reject("stale", "Interaction belongs to a different worker attempt");
-  const pending = state.interactions.filter((item) => !item.answer && !item.cancelledAt);
   switch (event.type) {
-    case "ask": {
-      if (!event.available || !validInteractionInput(event.input))
-        return reject("invalid", "Headless worker interaction service unavailable or malformed");
-      if (pending.length >= 4)
-        return reject("busy", "Headless worker pending interaction capacity reached");
-      const interactions = [...state.interactions];
-      while (interactions.length >= 64) {
-        const index = interactions.findIndex(
-          (item) => item.answer !== undefined || item.cancelledAt !== undefined,
-        );
-        // Fewer than four pending entries guarantees a resolved entry in a full history.
-        interactions.splice(index, 1);
-      }
-      interactions.push({
-        id: event.id,
-        workerEpoch: state.identity.workerEpoch,
-        createdAt: event.now,
-        request: structuredClone(event.input),
-      });
-      return { ok: true, state: { ...state, interactions } };
-    }
-    case "answer": {
-      const interaction = state.interactions.find((item) => item.id === event.id);
-      if (!interaction || !event.liveWaiter)
-        return reject("stale", "Interaction has no live waiter");
-      if (!validInteractionAnswer(interaction.request, event.answer))
-        return reject("invalid", "Answer does not match interaction schema");
-      return {
-        ok: true,
-        state: {
-          ...state,
-          interactions: state.interactions.map((item) =>
-            item.id === event.id
-              ? { ...item, resolvedAt: event.now, answer: structuredClone(event.answer) }
-              : item,
-          ),
-        },
-      };
-    }
-    case "abort":
-      return {
-        ok: true,
-        state: {
-          ...state,
-          interactions: state.interactions.map((item) =>
-            item.id === event.id ? { ...item, cancelledAt: event.now } : item,
-          ),
-        },
-      };
     case "idle_pending": {
       const d = event.details;
       if (
@@ -143,13 +77,7 @@ export function step(state: State, event: Event): Result {
       // Losing transport or waiters does not grant lifecycle admission.
       return { ok: true, state };
     case "admit":
-      if (
-        event.active ||
-        !event.adapterIdle ||
-        pending.length ||
-        event.queued ||
-        event.verification
-      )
+      if (event.active || !event.adapterIdle || event.queued || event.verification)
         return reject("busy", "Worker needs attention");
       return { ok: true, state };
     case "reap":

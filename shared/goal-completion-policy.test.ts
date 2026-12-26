@@ -129,16 +129,15 @@ test("worker inventory query validates shape and selects unreaped records", () =
       },
     ],
     descendants: [{ job_id: "d", children: [{ child_id: "child", reaped: false }] }],
-    foregroundTasks: [{ groupId: "f", childId: "task", status: "running" }],
     background: [{ id: "job" }],
   };
   const result = query({ type: "worker_inventory", inventory });
-  assert.deepEqual(result.workerIds, ["g/live", "d/child", "f/task", "job"]);
+  assert.deepEqual(result.workerIds, ["g/live", "d/child", "job"]);
   assert.ok(result.rejection);
   assert.equal(
     query({
       type: "worker_inventory",
-      inventory: { groups: [], descendants: [], foregroundTasks: [], background: [] },
+      inventory: { groups: [], descendants: [], background: [] },
     }).rejection,
     undefined,
   );

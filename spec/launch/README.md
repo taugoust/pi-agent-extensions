@@ -4,9 +4,9 @@ This is a Quint model of how a subagent worker launch should commit, so that a c
 leaves something the harness can decide. It covers the launch in `subagent/tui-worker-tmux.ts`
 (`launch` and `commitLaunch`), the parts of `subagent/tui-native.ts` around it (the scheduling loop,
 `startPrompt`, `failLaunch`, `observe`, the receipt decisions in `launch-record.ts`,
-`relaunchUnstarted`, `launchSuccessor`), `subagent/task-name-store.ts`, and the same pipeline in
-`subagent/headless-foreground.ts` `launchWorker`. It describes the target, not the code. When they
-disagree, the model is the reference, unless the disagreement shows the model is wrong.
+`relaunchUnstarted`, `launchSuccessor`) and `subagent/task-name-store.ts`. It describes the target,
+not the code. When they disagree, the model is the reference, unless the disagreement shows the
+model is wrong.
 
 The model is small. One task, three attempts of it, one parent that crashes and restarts up to four
 epochs. Time, tmux details and the worker's turn after its first prompt are left out. The lifecycle
@@ -98,11 +98,9 @@ What a new attempt gets:
 ## Launch commit reducer, stage 1
 
 `subagent/launch-commit-machine.ts` authorizes each launch I/O stage before it runs and accepts
-completion only for the pending stage. Failed stages fence further launch I/O. Both launchers use
-`LaunchCommitProtocol` to interpret these decisions. Both transports save the existing intent record
-before requesting process creation. Headless recovery distinguishes an intent with no
-`rpc.stderr.log` reservation from a reservation whose launcher identity was not saved. The latter
-stays ambiguous and cannot be replayed as no effect.
+completion only for the pending stage. Failed stages fence further launch I/O. The launcher uses
+`LaunchCommitProtocol` to interpret these decisions and saves the intent record before requesting
+process creation.
 
 `subagent/task-name-machine.ts` decides canonical claim and rename authority, revisions, identity
 replacement and alias allocation. The store retains its root lock and private atomic writes. The
@@ -115,10 +113,6 @@ This is not a thin shell yet. The remaining manager policy includes the followin
 - Native ready and prompt orchestration in `subagent/tui-native.ts`. Functions `startPrompt`,
   `sendPromptsAfterStartOnce` and the launch scheduling path. Ready polling and startup timeout
   policy lives in `TuiWorkerTmux.waitReady` in `subagent/tui-worker-tmux.ts`.
-- Headless recovery in `subagent/headless-foreground.ts`. Functions `launchWorker`, `failLaunch`,
-  `observe`, `fenceUnspawnedLaunch` and `stopUnreleasedLauncher`.
-- Headless ready and prompt orchestration in `subagent/headless-foreground.ts`. Functions
-  `waitReady` and `startPrompt`, plus their decisions in `launchWorker`.
 
 The native manager launch regions around `launchSuccessor` and `relaunchUnstarted` (original lines
 3209 to 3280), and startup through `failLaunch` (original lines 3303 to 3763), were left unchanged
@@ -162,15 +156,13 @@ helper handles an unreleased gate and a worker with a manifest. Old pane files w
 identity do not prove that the process stopped. A live launch can separately report that it failed
 before it asked tmux to create any process.
 
-The intent is an atomic write-ahead fence before all pane requests. Headless reserves
-`rpc.stderr.log` with O_EXCL immediately before spawn. If that reservation is absent, recovery can
-prove spawn was not requested. If it exists but launcher PID/token were not persisted, recovery
-stays undecided. A saved process identity follows normal process recovery. Creation tags the new
-pane in the same tmux command list. Recovery without a saved PID fences the gate, then asks the
-recorded server for the tag. A missing tag on that server proves no process was created. A changed
-or unavailable server stays undecided. A readable attempt directory without an intent also proves no
-pane request was made. New attempt directories exist before the group is saved. Adopt writes the
-abort marker when an intent exists, including the create/save gap.
+The intent is an atomic write-ahead fence before all pane requests. A saved process identity follows
+normal process recovery. Creation tags the new pane in the same tmux command list. Recovery without
+a saved PID fences the gate, then asks the recorded server for the tag. A missing tag on that server
+proves no process was created. A changed or unavailable server stays undecided. A readable attempt
+directory without an intent also proves no pane request was made. New attempt directories exist
+before the group is saved. Adopt writes the abort marker when an intent exists, including the
+create/save gap.
 
 The offline reader uses `TuiWorkerStore.readState(false)`. State publication writes and fsyncs a
 private temporary file, renames it atomically, then fsyncs the directory. Readers see a complete old
@@ -324,13 +316,6 @@ whose session never got the task, and resume sends it the continue prompt. The w
 because an idle worker dispatches at once. Target: wait for the dispatch receipt
 (`awaitTuiWorkerPromptDispatch` exists) before saving `started`.
 
-**L3. Headless: a parent that dies during the first prompt makes the task unresumable.**
-`launchWorker` saves `initialPromptDispatching` (`subagent/headless-foreground.ts:867`), sends the
-prompt, and saves `started` after (`:895`). Nothing recovers the flag after a restart, and resume
-refuses every attempt that isn't started (`headless-foreground.ts:3340-3343`), even though its
-worker took the task. A headless launch that failed before its prompt is refused the same way, so it
-can't be relaunched with its task either.
-
 The model also found a gap of its own. At first a failed launch was decided in one step, and a crash
 between the decision and the stop looked like a stopped worker. The fix is the visible `failing`
 state, which a crash forgets, so the next parent decides again from the files.
@@ -345,8 +330,7 @@ state, which a crash forgets, so the next parent decides again from the files.
   for reuse, `tui-native.ts:2218`) are not modelled. The model never reuses a number.
 - The Goal path, where `startPrompt` records `started` without a prompt, is left out.
 - The TUI differential adapter drives the real launch and decisions, but the pipeline around them is
-  a mirror of `refresh`, and Pi is a stand-in. A separate headless adapter calls the real
-  `launchWorker` through a spawn seam and checks write-ahead intent and ambiguous recovery.
+  a mirror of `refresh`, and Pi is a stand-in.
 - The stand-in worker always exits when asked, so the signal steps of `stopFailedStartup` only run
   for a gate shell, which has no socket.
 
@@ -355,7 +339,7 @@ state, which a crash forgets, so the next parent decides again from the files.
 ```sh
 nix develop .#quint
 node spec/launch/check.mjs
-node spec/launch/diff/run.mjs                 # files, headless and TUI adapters
+node spec/launch/diff/run.mjs                 # files and TUI adapters
 node spec/launch/diff/run.mjs --sandbox       # files only
 node spec/launch/diff/run.mjs --long          # ten times the traces, random seed
 node spec/lib/sensitivity.mjs launch          # the planted bugs, one at a time
