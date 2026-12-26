@@ -1045,6 +1045,8 @@ export class BackgroundJobManager {
           lockedSessions: [...sessionIds],
         });
         const existing = deduplication.record as JobRecord | undefined;
+        if (pane.dead && !pane.cwd && !existing?.metadata.cwd)
+          throw new Error("Cannot adopt finished pane without a known working directory");
         const existingCwd = await realpath(pane.cwd || existing?.metadata.cwd || "");
         const cwdDecision = decide({ type: "pane-cwd", within: withinFact(existingCwd) });
         if (cwdDecision.effect === "create-pane") {

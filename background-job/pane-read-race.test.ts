@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import net from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { test } from "node:test";
@@ -15,6 +16,56 @@ const completed = {
   exitCode: 0,
   finishedAt: new Date().toISOString(),
 };
+
+test("finished pane adoption refuses an empty cwd before canonicalization", async () => {
+  const root = await mkdtemp(join(tmpdir(), "job-empty-dead-pane-"));
+  const socket = join(root, "tmux.sock");
+  const bin = join(root, "bin");
+  const fakeTmux = join(bin, "tmux");
+  const server = net.createServer();
+  const previousPath = process.env.PATH;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(socket, resolve);
+    });
+    const fields = [
+      String(process.pid),
+      "%1",
+      String(process.pid),
+      "1",
+      "0",
+      "created",
+      "",
+      "",
+      "",
+      "",
+      "$1",
+      "@1",
+    ];
+    await mkdir(bin);
+    await writeFile(
+      fakeTmux,
+      `#!${process.execPath}\nprocess.stdout.write(${JSON.stringify(fields.join("|"))} + "\\n");\n`,
+      { mode: 0o700 },
+    );
+    process.env.PATH = bin + delimiter + (previousPath ?? "");
+    const store = new JobStore(join(root, "store"));
+    await store.initialize();
+    const manager = new BackgroundJobManager(store, {});
+    await assert.rejects(
+      manager.adoptPane({ paneId: "%1", socket, cwd: root, sessionId: "owner" }),
+      (error: unknown) =>
+        error instanceof Error && (error as NodeJS.ErrnoException).code !== "ENOENT",
+    );
+    assert.deepEqual(await store.listIds(), []);
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("adopted pane reconciliation returns the published winner", async () => {
   const root = await mkdtemp(join(tmpdir(), "job-read-pane-"));
