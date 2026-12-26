@@ -1,5 +1,5 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { ownedWorktrees } from "../../shared/subagent-worktrees.ts";
+import { ownedWorktree } from "../../shared/subagent-worktrees.ts";
 import {
   currentOwnerWorktreeSafety,
   ownedWorktreeCompletionHost,
@@ -22,7 +22,7 @@ export async function completionFlow(
     throw new Error("A valid owned task ID is required");
   if (!ctx.hasUI) throw new Error("Worktree completion/cleanup requires confirmation UI");
   const owner = ctx.sessionManager.getSessionId();
-  const record = (await ownedWorktrees(owner)).find((row) => row.taskId === taskId);
+  const record = await ownedWorktree(owner, taskId);
   if (!record) throw new Error("Worktree is not owned by this session");
   if (action === "complete" && (!reason?.trim() || reason.length > 2000))
     throw new Error("Explicit completion requires a rationale of 1–2000 characters");

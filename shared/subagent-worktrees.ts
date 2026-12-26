@@ -389,47 +389,51 @@ export async function ownedWorktrees(
     warnedRegistryBacklog = true;
   }
   for (const file of names) {
-    signal?.throwIfAborted();
-    const path = join(registry(), file);
-    let record: OwnedWorktree;
-    try {
-      if (!privateRecord(await fs.lstat(path)))
-        throw new Error("Invalid worktree ownership record");
-      record = JSON.parse(await fs.readFile(path, { encoding: "utf8", signal })) as OwnedWorktree;
-    } catch (error) {
-      // Finished records may be pruned after the directory inventory was read.
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
-    }
-    if (
-      record.version !== 1 ||
-      !/^subagent-task-[a-f0-9]{24}$/.test(record.taskId) ||
-      typeof record.ownerSessionId !== "string" ||
-      !/^subagent-child-[a-f0-9]{24}$/.test(record.childId) ||
-      typeof record.released !== "boolean" ||
-      (record.branchCreatedByChild !== undefined && record.branchCreatedByChild !== true) ||
-      ![record.path, record.repo, record.cwd, record.commonDir].every(
-        (p) => typeof p === "string" && isAbsolute(p),
-      ) ||
-      (record.physicalIdentity !== undefined && !validPhysicalIdentity(record.physicalIdentity)) ||
-      (record.checkoutIdentity !== undefined && !validDirectoryIdentity(record.checkoutIdentity)) ||
-      recordFile(record.ownerSessionId, record.taskId) !== path
-    )
-      throw new Error("Invalid worktree ownership identity");
-    if (record.completion)
-      validateWorktreeCompletion(record.completion, record.ownerSessionId, record.taskId);
-    validateReap(record.reap, record);
-    if (record.retain !== undefined && typeof record.retain !== "boolean")
-      throw new Error("Invalid worktree retention marker");
-    validateBorrowers(record.borrowers);
-    if (!owner || record.ownerSessionId === owner) records.push(record);
+    const record = await readOwnedWorktree(join(registry(), file), signal);
+    if (record && (!owner || record.ownerSessionId === owner)) records.push(record);
   }
   return records;
 }
 
-/** One task's record, read from a freshly validated full inventory. */
-export async function ownedWorktree(owner: string, taskId: string) {
-  return (await ownedWorktrees(owner)).find((row) => row.taskId === taskId);
+async function readOwnedWorktree(path: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  let record: OwnedWorktree;
+  try {
+    if (!privateRecord(await fs.lstat(path))) throw new Error("Invalid worktree ownership record");
+    record = JSON.parse(await fs.readFile(path, { encoding: "utf8", signal })) as OwnedWorktree;
+  } catch (error) {
+    // Finished records may be pruned after the directory inventory was read.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (
+    record.version !== 1 ||
+    !/^subagent-task-[a-f0-9]{24}$/.test(record.taskId) ||
+    typeof record.ownerSessionId !== "string" ||
+    !/^subagent-child-[a-f0-9]{24}$/.test(record.childId) ||
+    typeof record.released !== "boolean" ||
+    (record.branchCreatedByChild !== undefined && record.branchCreatedByChild !== true) ||
+    ![record.path, record.repo, record.cwd, record.commonDir].every(
+      (p) => typeof p === "string" && isAbsolute(p),
+    ) ||
+    (record.physicalIdentity !== undefined && !validPhysicalIdentity(record.physicalIdentity)) ||
+    (record.checkoutIdentity !== undefined && !validDirectoryIdentity(record.checkoutIdentity)) ||
+    recordFile(record.ownerSessionId, record.taskId) !== path
+  )
+    throw new Error("Invalid worktree ownership identity");
+  if (record.completion)
+    validateWorktreeCompletion(record.completion, record.ownerSessionId, record.taskId);
+  validateReap(record.reap, record);
+  if (record.retain !== undefined && typeof record.retain !== "boolean")
+    throw new Error("Invalid worktree retention marker");
+  validateBorrowers(record.borrowers);
+  return record;
+}
+
+/** One task's record, freshly read and validated by its registry key. */
+export async function ownedWorktree(owner: string, taskId: string, signal?: AbortSignal) {
+  const record = await readOwnedWorktree(recordFile(owner, taskId), signal);
+  return record?.ownerSessionId === owner && record.taskId === taskId ? record : undefined;
 }
 
 /** A checkout's administrative directory and the physical identities of both, in this order. */
@@ -1045,15 +1049,14 @@ export async function provisionWorktrees(
       onEffect,
     );
   } catch (error) {
-    const records = await ownedWorktrees(owner);
-    for (const child of children)
-      if (
-        child.spec.worktree &&
-        records.some((record) => record.taskId === child.taskId && record.childId === child.childId)
-      ) {
+    for (const child of children) {
+      if (!child.spec.worktree) continue;
+      const record = await ownedWorktree(owner, child.taskId);
+      if (record?.childId === child.childId) {
         onEffect?.();
         await releaseWorktree(owner, child.taskId, child.childId);
       }
+    }
     throw error;
   }
 }
