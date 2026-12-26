@@ -2841,13 +2841,6 @@ export default function (pi: ExtensionAPI) {
             const story = readRecordedGoalStory(branch, entry.id);
             const { readRecordedGoalReview } = await import("../workflows/goal-review-worker.ts");
             const review = readRecordedGoalReview(branch, entry.id);
-            const last = ordinary ? undefined : (record as any).history.at(-1);
-            if (!ordinary && (last?.attempt !== record.attempt || last?.outcome !== "delivered"))
-              await store.finish(sessionId, record.taskId, record.childId, {
-                outcome: "delivered",
-                execution: "completed",
-                summary: completed.summary,
-              });
             return {
               goalId: goal.id,
               status: "complete",
@@ -3102,11 +3095,7 @@ export default function (pi: ExtensionAPI) {
             (input.cursor !== undefined && !/^(0|[1-9]\d*)$/.test(input.cursor))
           )
             throw new Error("Invalid read-only subagent page");
-          if (
-            (!native && !foreground) ||
-            nativeDisposition() === "full" ||
-            nativeDisposition() === "unavailable"
-          )
+          if (!native || nativeDisposition() === "full" || nativeDisposition() === "unavailable")
             return {
               protocol: HARNESS_READONLY_PROTOCOL,
               state: "unsupported",
@@ -3116,15 +3105,12 @@ export default function (pi: ExtensionAPI) {
               stale: true,
               message: "Native subagent snapshots are unavailable in the selected backend.",
             };
-          // Native retention inventory comes first: foreground helpers must not
-          // consume the page and disappear again when the Agents UI filters them.
-          const nativeRows = native?.readonlyTaskList(sessionId) ?? [];
-          nativeRows.sort(
-            (a: any, b: any) => Number(a.reaped === true) - Number(b.reaped === true),
+          const rows = native.readonlyTaskList(sessionId);
+          rows.sort((a: any, b: any) => Number(a.reaped === true) - Number(b.reaped === true));
+          const items = await native.readonlyTaskInventory(
+            sessionId,
+            rows.slice(offset, offset + limit),
           );
-          const rows = [...nativeRows, ...(foreground?.readonlyTaskList(sessionId, 50) ?? [])];
-          const retained = rows.slice(offset, offset + limit);
-          const items = native ? await native.readonlyTaskInventory(sessionId, retained) : retained;
           assertReadonlyOwner();
           return {
             protocol: HARNESS_READONLY_PROTOCOL,
@@ -3155,10 +3141,8 @@ export default function (pi: ExtensionAPI) {
             throw new Error("Invalid session source identity");
           if (nativeDisposition() === "full" || nativeDisposition() === "unavailable")
             throw new Error("Native session source unavailable");
-          const nativeMatch = native?.readonlyHasTask(sessionId, input) ?? false;
-          const foregroundMatch = foreground?.readonlyHasTask(sessionId, input) ?? false;
-          if (nativeMatch) return native!.readonlyTaskSessionSource(sessionId, input);
-          if (foregroundMatch) return foreground!.readonlyTaskSessionSource(sessionId, input);
+          if (native?.readonlyHasTask(sessionId, input))
+            return native.readonlyTaskSessionSource(sessionId, input);
           throw new Error("Session source identity is unavailable");
         },
         async independentSource(input) {
@@ -3192,11 +3176,7 @@ export default function (pi: ExtensionAPI) {
               (!Number.isSafeInteger(input.cursor) || input.cursor < 0))
           )
             throw new Error("Invalid conversation identity");
-          if (
-            (!native && !foreground) ||
-            nativeDisposition() === "full" ||
-            nativeDisposition() === "unavailable"
-          )
+          if (!native || nativeDisposition() === "full" || nativeDisposition() === "unavailable")
             return {
               protocol: HARNESS_READONLY_PROTOCOL,
               state: "unsupported",
@@ -3206,13 +3186,9 @@ export default function (pi: ExtensionAPI) {
               message: "Retained native conversations are unavailable.",
             };
           try {
-            const nativeMatch = native?.readonlyHasTask(sessionId, input) ?? false;
-            const foregroundMatch = foreground?.readonlyHasTask(sessionId, input) ?? false;
-            if (!nativeMatch && !foregroundMatch)
+            if (!native.readonlyHasTask(sessionId, input))
               throw new Error("Conversation identity is unavailable");
-            const item = nativeMatch
-              ? await native!.readonlyTaskConversation(sessionId, input)
-              : foreground!.readonlyTaskConversation(sessionId, input);
+            const item = await native.readonlyTaskConversation(sessionId, input);
             assertReadonlyOwner();
             return {
               protocol: HARNESS_READONLY_PROTOCOL,
@@ -3245,11 +3221,7 @@ export default function (pi: ExtensionAPI) {
                 input.maxBytes > 48 * 1024))
           )
             throw new Error("Invalid read-only task report request");
-          if (
-            (!native && !foreground) ||
-            nativeDisposition() === "full" ||
-            nativeDisposition() === "unavailable"
-          )
+          if (!native || nativeDisposition() === "full" || nativeDisposition() === "unavailable")
             return {
               protocol: HARNESS_READONLY_PROTOCOL,
               state: "unsupported",
@@ -3258,9 +3230,7 @@ export default function (pi: ExtensionAPI) {
               stale: true,
               message: "Native task reports are unavailable in the selected backend.",
             };
-          const item =
-            foreground?.readonlyTaskReport(sessionId, input.taskId, input.maxBytes) ??
-            native?.readonlyTaskReport(sessionId, input.taskId, input.maxBytes);
+          const item = native.readonlyTaskReport(sessionId, input.taskId, input.maxBytes);
           return item
             ? {
                 protocol: HARNESS_READONLY_PROTOCOL,
