@@ -511,11 +511,7 @@ export class GoalCommandController {
     }
     if (!currentGoal) throw new Error("Goal edit admitted without a current goal");
     const tokenBudgetExplicit =
-      tokenBudget !== undefined ||
-      currentGoal.tokenBudgetExplicit === true ||
-      (currentGoal.tokenBudgetExplicit === undefined &&
-        currentGoal.tokenBudget !== undefined &&
-        currentGoal.tokenBudget !== 250_000);
+      tokenBudget !== undefined || currentGoal.tokenBudgetExplicit === true;
     const previousStatus = currentGoal.status;
     const plannedEditStatus = editAdmission.status;
     if (!plannedEditStatus) throw new Error("Goal edit status was not planned");
