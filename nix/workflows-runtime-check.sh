@@ -35,6 +35,7 @@ tests=(
   shared/worktree-host-inspection-machine.test.ts
   shared/worktree-physical-identity.test.ts
   shared/process-quit.test.ts
+  shared/upgrade-floor.test.ts
   shared/worktree-completion.integration.test.mjs
   shared/worktree-reap.integration.test.mjs
   shared/automatic-worktrees.integration.test.mjs

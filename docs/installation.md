@@ -105,6 +105,21 @@ manifest and dependency requirements before use. Manual source installation is a
 assets rather than copying a single entry point indiscriminately. Avoid installing another copy into
 a discovery directory when a package already provides it.
 
+## Upgrade floor
+
+Older controllers, workers and their records are not supported after the upgrade floor (#1033).
+Deploy, stop every Pi, run the migration once, then start Pi again.
+
+```sh
+node "$PI_CODING_AGENT_DIR/extensions/shared/upgrade-floor.ts"
+```
+
+It refuses and changes nothing while any Pi or a job runner outside a systemd unit is alive. It
+removes background jobs without a systemd unit, old adopted-pane jobs, directory locks and
+tombstones, headless groups with their workers and owner locks, file-shaped owner locks, old RPC
+tasks and child agent directories, old background groups and the old saved Goal catalog. It prints
+how many of each it removed. Worktrees are never touched.
+
 ## Configuration
 
 Use the [Nix API reference](../nix/README.md) for native settings/models, package composition, the
