@@ -35,34 +35,38 @@ assert builtins.elem tier [
   "release"
 ];
 pkgs.runCommand (if tier == "fast" then "subagent-fast-check" else "subagent-check")
-  {
-    nativeBuildInputs = [
-      pkgs.gnugrep
-      pkgs.git
-      pkgs.jq
-      pkgs.nodejs
-      pkgs.python3
-      pkgs.typescript
-      pkgs.tmux
-      pkgs.taskwarrior3
-      pkgs.util-linux
-    ];
-    srcRoot = self;
-    LOCALE_ARCHIVE = "${pkgs.glibcLocales}/lib/locale/locale-archive";
-    fixtureRoot = ./subagent-check;
-    inherit
-      sandboxOnlyBundle
-      subagentOnlyBundle
-      piAutoBundle
-      tier
-      ;
-    mkfifoBin = "${pkgs.coreutils}/bin/mkfifo";
-    piBin = pkgs.lib.optionalString (piPackage != null) (pkgs.lib.getExe piPackage);
-    tuiRootLauncher = pkgs.lib.optionalString (piPackage != null) (
-      pkgs.lib.getExe (if tuiWorkerLauncher != null then tuiWorkerLauncher else piPackage)
-    );
-    tuiRootMode = if tuiWorkerLauncher != null then "guard-only" else "none";
-  }
+  (
+    {
+      nativeBuildInputs = [
+        pkgs.gnugrep
+        pkgs.git
+        pkgs.jq
+        pkgs.nodejs
+        pkgs.python3
+        pkgs.typescript
+        pkgs.tmux
+        pkgs.taskwarrior3
+        pkgs.util-linux
+      ];
+      srcRoot = self;
+      fixtureRoot = ./subagent-check;
+      inherit
+        sandboxOnlyBundle
+        subagentOnlyBundle
+        piAutoBundle
+        tier
+        ;
+      mkfifoBin = "${pkgs.coreutils}/bin/mkfifo";
+      piBin = pkgs.lib.optionalString (piPackage != null) (pkgs.lib.getExe piPackage);
+      tuiRootLauncher = pkgs.lib.optionalString (piPackage != null) (
+        pkgs.lib.getExe (if tuiWorkerLauncher != null then tuiWorkerLauncher else piPackage)
+      );
+      tuiRootMode = if tuiWorkerLauncher != null then "guard-only" else "none";
+    }
+    // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+      LOCALE_ARCHIVE = "${pkgs.glibcLocales}/lib/locale/locale-archive";
+    }
+  )
   ''
     source ${./subagent-check.sh}
   ''
