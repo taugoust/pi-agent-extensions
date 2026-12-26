@@ -65,6 +65,71 @@ function record(root, n = 1) {
     },
   };
 }
+test("single-record idle lookups read one fresh record per pass", async (t) => {
+  await fixture(async (root) => {
+    for (let n = 1; n <= 784; n++) await worktrees.saveOwnedWorktree(record(root, n));
+    const target = await worktrees.ownedWorktree("parent", record(root).taskId);
+    const readFile = fs.readFile,
+      readdir = fs.readdir;
+    let reads = 0,
+      scans = 0;
+    fs.readFile = (...args) => {
+      reads++;
+      return readFile(...args);
+    };
+    fs.readdir = (...args) => {
+      scans++;
+      return readdir(...args);
+    };
+    try {
+      for (let pass = 0; pass < 60; pass++)
+        assert.deepEqual(await worktrees.ownedWorktree("parent", target.taskId), target);
+      t.diagnostic(`60 idle passes with 784 records. Reads = ${reads}, scans = ${scans}`);
+      assert.equal(reads, 60);
+      assert.equal(scans, 0);
+      const changed = { ...record(root), released: false };
+      await worktrees.saveOwnedWorktree(changed);
+      assert.deepEqual(await worktrees.ownedWorktree("parent", changed.taskId), changed);
+      assert.equal(await worktrees.ownedWorktree("missing-owner", changed.taskId), undefined);
+    } finally {
+      fs.readFile = readFile;
+      fs.readdir = readdir;
+    }
+  });
+});
+test("single-record lookups keep inventory validation and reject mismatched keys", async () => {
+  await fixture(async (root) => {
+    const row = record(root);
+    await worktrees.saveOwnedWorktree(row);
+    const directory = join(root, "state", "subagent-worktrees-v1");
+    const file = join(
+      directory,
+      (await fs.readdir(directory)).find((name) => name.endsWith(".json")),
+    );
+    for (const patch of [
+      { ownerSessionId: "another-owner" },
+      { retain: "yes" },
+      { physicalIdentity: { dev: "1" } },
+      { borrowers: [{ released: false }] },
+      { reap: { ...row.reap, phase: "invalid" } },
+    ]) {
+      await fs.writeFile(file, JSON.stringify({ ...row, ...patch }));
+      await assert.rejects(worktrees.ownedWorktree(row.ownerSessionId, row.taskId));
+      await assert.rejects(worktrees.ownedWorktrees());
+    }
+    await fs.writeFile(file, JSON.stringify(row));
+    await fs.chmod(file, 0o644);
+    await assert.rejects(worktrees.ownedWorktree(row.ownerSessionId, row.taskId));
+    await fs.chmod(file, 0o600);
+    await fs.rename(file, `${file}.original`);
+    await fs.symlink(`${file}.original`, file);
+    await assert.rejects(worktrees.ownedWorktree(row.ownerSessionId, row.taskId));
+    await fs.unlink(file);
+    assert.equal(await worktrees.ownedWorktree(row.ownerSessionId, row.taskId), undefined);
+    const aborted = AbortSignal.abort();
+    await assert.rejects(worktrees.ownedWorktree(row.ownerSessionId, row.taskId, aborted));
+  });
+});
 test("forgetting requires a missing checkout and no unreaped references", async () => {
   await fixture(async (root) => {
     const row = record(root);

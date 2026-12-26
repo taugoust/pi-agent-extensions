@@ -233,6 +233,7 @@ import { auditMissingWorktreeCleanup } from "./retained-worktree-audit.ts";
 import {
   provisionWorktrees,
   releaseWorktree,
+  ownedWorktree,
   ownedWorktrees,
   pruneOwnedWorktrees,
   verifyOwnedIntegrationWorktree,
@@ -3991,9 +3992,7 @@ export class TuiNativeManager {
                 (row) => row.ownerSessionId === g.owner && row.taskId === c.taskId,
               );
               const head = this.worktreeHead(path);
-              const removal = (await ownedWorktrees(g.owner)).find(
-                (row) => row.taskId === c.taskId,
-              )?.reap;
+              const removal = (await ownedWorktree(g.owner, c.taskId))?.reap;
               const removedAtBase =
                 head === null &&
                 removal?.branchOid === options.unusedRootBase &&
@@ -8216,7 +8215,8 @@ export class TuiNativeManager {
           gitCheckout === true &&
           worktreePlan.accepted &&
           worktreePlan.decision === "create" &&
-          (await ownedWorktrees(owner)).some((record) => record.taskId === previous?.taskId)
+          previous !== undefined &&
+          (await ownedWorktree(owner, previous.taskId))
         )
           throw new Error(
             "The prior Goal worktree identity is recorded but unavailable. Refusing to replace it",
@@ -8481,7 +8481,7 @@ export class TuiNativeManager {
   private async cleanupCancelledPendingWorktree(g: Group, c: Child): Promise<void> {
     const info = c.spec.worktreeInfo;
     if (!info || info.borrowed || !this.unusedCancelledChild(c)) return;
-    const record = (await ownedWorktrees(g.owner)).find((row) => row.taskId === c.taskId);
+    const record = await ownedWorktree(g.owner, c.taskId);
     if (
       !record ||
       record.childId !== c.childId ||
