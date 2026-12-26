@@ -1,11 +1,159 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { test } from "node:test";
-import { mkdir, mkdtemp, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
 import { atomicPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
 import { keptWorktreeReapReport } from "../shared/worktree-reap.ts";
+import {
+  observeWorktreeIdentity,
+  ownedWorktree,
+  provisionWorktrees,
+  saveOwnedWorktree,
+} from "../shared/subagent-worktrees.ts";
+
+test("pending cancellation preserves notices and only removes unused base worktrees", async (t) => {
+  for (const scenario of ["clean", "dirty", "moved", "pre-existing", "used"]) {
+    await t.test(scenario, async () => {
+      const root = await mkdtemp(join(tmpdir(), "cancel-pending-worktree-"));
+      const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+      process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+      const manager: any = new TuiNativeManager(
+        root,
+        () => "native",
+        () => false,
+        16,
+      );
+      const owner = "cancel-pending-owner";
+      const repo = join(root, "repo");
+      const git = (args: string[], cwd = repo) =>
+        execFileSync("git", args, {
+          cwd,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        }).trim();
+      try {
+        await mkdir(repo);
+        await mkdir(process.env.PI_CODING_AGENT_DIR, { recursive: true });
+        await writeFile(
+          join(process.env.PI_CODING_AGENT_DIR, "pi-worktree.json"),
+          JSON.stringify({ worktreeRoot: join(root, "worktrees") }),
+        );
+        git(["init", "-b", "main"]);
+        git(["config", "user.name", "Fixture"]);
+        git(["config", "user.email", "fixture@example.invalid"]);
+        await writeFile(join(repo, "tracked.txt"), "base\n");
+        git(["add", "."]);
+        git(["commit", "-m", "base"]);
+        const c: any = child(root, "a", false);
+        c.state = "pending";
+        c.started = false;
+        c.spec = { task: "pending fixture", cwd: repo, worktree: {} };
+        c.directory = join(root, "workers", "a".repeat(24));
+        c.operatorCapability = "b".repeat(64);
+        await mkdir(c.directory, { mode: 0o700 });
+        if (scenario === "pre-existing") {
+          const path = join(root, "pre-existing");
+          git(["branch", "pre-existing"]);
+          git(["worktree", "add", path, "pre-existing"]);
+          const observed = await observeWorktreeIdentity(path);
+          const baseCommit = git(["rev-parse", "HEAD"]);
+          await saveOwnedWorktree({
+            version: 1,
+            ownerSessionId: owner,
+            taskId: c.taskId,
+            childId: c.childId,
+            title: "pre-existing fixture",
+            repo,
+            commonDir: git(["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+            path,
+            cwd: path,
+            branch: "pre-existing",
+            baseCommit,
+            includedChanges: false,
+            createdAt: new Date().toISOString(),
+            released: false,
+            state: "ready",
+            physicalIdentity: observed.physical,
+            checkoutIdentity: observed.checkout,
+          });
+          c.spec.cwd = path;
+          c.spec.worktreeInfo = {
+            path,
+            branch: "pre-existing",
+            baseCommit,
+            includedChanges: false,
+          };
+        } else {
+          await provisionWorktrees([c], owner, undefined, () => true);
+        }
+        const info = c.spec.worktreeInfo;
+        if (scenario === "dirty")
+          await writeFile(join(info.path, "keep.txt"), "keep this change\n");
+        if (scenario === "moved") {
+          await writeFile(join(info.path, "tracked.txt"), "new commit\n");
+          git(["commit", "-am", "keep work"], info.path);
+        }
+        if (scenario === "used") c.activityCwd = info.path;
+        const sibling: any = child(root, "b", false);
+        sibling.state = "running";
+        sibling.directory = join(root, "workers", "b".repeat(24));
+        sibling.operatorCapability = "c".repeat(64);
+        sibling.spec.cwd = repo;
+        sibling.activityCwd = repo;
+        const group: any = {
+          version: 1,
+          id: `subagent-job-${"c".repeat(24)}`,
+          owner,
+          createdAt: new Date().toISOString(),
+          mode: "parallel",
+          background: true,
+          cancelled: false,
+          children: [sibling, c],
+        };
+        manager.owner = owner;
+        manager.groups.set(group.id, group);
+        // Reload normalization is what used to turn the cancellation into a launch failure.
+        manager.restoreGroup(group);
+        manager.save(group);
+        manager.tmux.stopUncommittedStartup = async () => {};
+        const notices: any[] = [];
+        manager.notify = (notice: any) => {
+          notices.push(notice);
+          return true;
+        };
+        await manager.cancelGroup(group, c);
+        await manager.observe(group, c);
+        manager.notifyTerminal(group, c);
+        assert.equal(c.state, "cancelled");
+        assert.equal(c.error, undefined);
+        assert.equal(notices.at(-1)?.state, "cancelled");
+        assert.equal(sibling.state, "running");
+        const removed = scenario === "clean" || scenario === "pre-existing";
+        assert.equal(
+          existsSync(info.path),
+          !removed,
+          JSON.stringify({ cleanup: c.worktreeCleanup, observationError: c.observationError }),
+        );
+        assert.equal(
+          git(["for-each-ref", "--format=%(refname)", `refs/heads/${info.branch}`]) !== "",
+          scenario !== "clean",
+        );
+        if (scenario === "dirty")
+          assert.equal(await readFile(join(info.path, "keep.txt"), "utf8"), "keep this change\n");
+        assert.equal((await ownedWorktree(owner, c.taskId))?.released, removed);
+      } finally {
+        await manager.shutdown(false);
+        if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+  }
+});
 
 function child(root: string, id: string, cleanupWorktreesOnReap: boolean, attempt = 1) {
   return {

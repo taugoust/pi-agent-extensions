@@ -171,6 +171,7 @@ export type WorktreeReapHost = CompletionHost & {
     oid: string,
     expectedBranchIdentity: string,
     subjectOwner?: string,
+    unusedRootBase?: string,
   ): Promise<void>;
 };
 export function ownedWorktreeCompletionHost(
@@ -595,11 +596,24 @@ export function ownedWorktreeCompletionHost(
       oid: string,
       expectedBranchIdentity: string,
       subjectOwner = owner,
+      unusedRootBase?: string,
     ) => {
       await authorizeCleanup();
       current();
       const r = await record(task, subjectOwner, true);
       const inspection = await inspect(task, false, subjectOwner);
+      // The controller proves non-use. Only a launch-created branch at its base is empty work.
+      const unused =
+        unusedRootBase !== undefined &&
+        r.branchCreatedByChild === true &&
+        r.baseCommit === unusedRootBase &&
+        oid === unusedRootBase &&
+        r.reap?.phase === "cleaned" &&
+        !r.completion &&
+        !r.retain &&
+        !r.borrowers?.length;
+      if (unusedRootBase !== undefined && !unused)
+        throw new Error("Unused launch branch provenance changed. The branch is kept");
       const prAncestry = await prAncestryFact(r, inspection.branchOid, (oid, head) =>
         isAncestor(oid, head, r.commonDir, signal),
       );
@@ -626,8 +640,9 @@ export function ownedWorktreeCompletionHost(
         ...recordedPrFact(r),
         prAncestry,
         baseMerged:
-          inspection.branchOid !== undefined &&
-          (await inRemoteDefaultBranch(inspection.branchOid, r.commonDir, signal)),
+          unused ||
+          (inspection.branchOid !== undefined &&
+            (await inRemoteDefaultBranch(inspection.branchOid, r.commonDir, signal))),
       });
       if (!decision.ok) throw new Error(decision.error);
       if (decision.state.decision !== "delete-branch")

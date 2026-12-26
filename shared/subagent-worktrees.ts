@@ -90,6 +90,8 @@ export type OwnedWorktree = {
   branch: string;
   baseCommit: string;
   includedChanges: boolean;
+  /** Only set when this launch allocated a new branch, never for a reused attachment. */
+  branchCreatedByChild?: true;
   createdAt: string;
   released: boolean;
   state: "preparing" | "ready" | "failed";
@@ -325,6 +327,8 @@ export async function saveOwnedWorktree(record: OwnedWorktree) {
     validateWorktreeCompletion(record.completion, record.ownerSessionId, record.taskId);
   validateReap(record.reap, record);
   validateBorrowers(record.borrowers);
+  if (record.branchCreatedByChild !== undefined && record.branchCreatedByChild !== true)
+    throw new Error("Invalid launch-created branch provenance");
   const document = JSON.stringify(record);
   if (Buffer.byteLength(document) > 16384)
     throw new Error(
@@ -403,6 +407,7 @@ export async function ownedWorktrees(
       typeof record.ownerSessionId !== "string" ||
       !/^subagent-child-[a-f0-9]{24}$/.test(record.childId) ||
       typeof record.released !== "boolean" ||
+      (record.branchCreatedByChild !== undefined && record.branchCreatedByChild !== true) ||
       ![record.path, record.repo, record.cwd, record.commonDir].every(
         (p) => typeof p === "string" && isAbsolute(p),
       ) ||
@@ -1369,6 +1374,7 @@ async function provisionUnlocked(
       branch,
       baseCommit: base,
       includedChanges: !!delta,
+      branchCreatedByChild: true,
       createdAt: new Date().toISOString(),
       released: false,
       state: "preparing",
