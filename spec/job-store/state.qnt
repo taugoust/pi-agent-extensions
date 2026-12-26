@@ -28,19 +28,17 @@ module state {
   //   LkSession  one per session id. start, auto-reap and worker reap
   //   LkState    the start reservations and the limit
   //   LkJob      one per job. output reads and every reap
-  //   LkRetention  host-wide, only around removal
-  type Lock = LkSession(str) | LkState | LkJob(str) | LkRetention
+  type Lock = LkSession(str) | LkState | LkJob(str)
 
-  pure val ALL_LOCKS: Set[Lock] = Set(LkState, LkRetention)
+  pure val ALL_LOCKS: Set[Lock] = Set(LkState)
     .union(SESSIONS.map(x => LkSession(x)))
     .union(JOBS.map(j => LkJob(j)))
 
-  // The documented order: Session before State or Job, Job before Retention.
+  // The documented order: Session before State or Job.
   pure def rank(l: Lock): int = match l {
     | LkSession(_) => 1
     | LkState => 2
     | LkJob(_) => 3
-    | LkRetention => 4
   }
 
   // ---------------------------------------------------------------- Jobs

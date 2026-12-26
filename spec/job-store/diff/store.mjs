@@ -114,8 +114,7 @@ const runnerAlive = (r) => ["RGate", "RRun", "RExited"].includes(tag(r));
 const outcome = (status) => (status ? { tag: "Done", value: status } : "NoRes");
 const holderName = (h) => (tag(h) === "LkFree" ? "free" : `${h.value[0]}#${h.value[1]}`);
 
-// The file operation each model stage ends with. Retention is taken twice by a full reap
-// (the legacy section, then the removal) and once by a reap that finishes a verified intent.
+// The file operation each model stage ends with.
 function untilFor(proc) {
   const op = proc.op;
   if (!proc.up || op.kind === "idle") return null;
@@ -133,7 +132,6 @@ function untilFor(proc) {
     reap: {
       session: "locked:session",
       job: "locked:job",
-      retention: "locked:retention",
       intent: "intent",
       tomb: "tombstone",
       deleted: "delete",
@@ -141,7 +139,7 @@ function untilFor(proc) {
   };
   const event = table[op.kind]?.[op.stage];
   if (!event) throw new Error(`no event for ${op.kind}/${op.stage}`);
-  return { event, nth: event === "locked:retention" && !op.fast ? 2 : 1 };
+  return { event, nth: 1 };
 }
 
 // The name of a field mismatch. Known bugs get their own name when the real and the model state
@@ -478,7 +476,6 @@ class Run {
 
   lockPath(key) {
     if (key === "LkState") return join(this.state, ".lock");
-    if (key === "LkRetention") return join(this.state, ".retention-lock");
     const [kind, value] = key.split(":");
     if (kind === "LkSession") {
       const hash = createHash("sha256").update(value).digest("hex");

@@ -19,7 +19,6 @@ module recovery {
     val x1 = if (canReapBegin(x0, p, j, "tool")) doReapBegin(x0, p, j, "tool") else x0
     1.to(6).fold(x1, (x, _) =>
       if (canReapCheck(x, p)) doReapCheck(x, p)
-      else if (canReapRemove(x, p)) doReapRemove(x, p)
       else if (canReapRename(x, p)) doReapRename(x, p)
       else if (canReapDelete(x, p)) doReapDelete(x, p)
       else if (canReapFinish(x, p)) doReapFinish(x, p)

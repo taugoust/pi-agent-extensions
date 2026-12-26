@@ -13,7 +13,7 @@
 //   { type: "done", ok, value, error }
 //
 // `until` is { event, nth } or null. Events (each right after the operation succeeded):
-//   locked:state|session|job|retention   a flock was acquired
+//   locked:state|session|job   a flock was acquired
 //   intent        rename to .<id>.removal.json        tombstone  rename to <id>.removing-*
 //   delete        rm of a tombstone                   readMeta   open of metadata.json
 //   launchWritten rename to launch.json               launching  backend.launch entered

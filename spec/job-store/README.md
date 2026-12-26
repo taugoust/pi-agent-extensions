@@ -39,7 +39,6 @@ incarnation, its pid and start token. A restart is a new incarnation.
 | `LkSession(s)` | start, auto-reap, worker reap      | 1    |
 | `LkState`      | start (reservations and the limit) | 2    |
 | `LkJob(j)`     | output, every reap                 | 3    |
-| `LkRetention`  | around the removal itself          | 4    |
 
 A lock is taken only when it is free or its holder is provably dead. It is taken in rank order. The
 watch `lock-state` lock comes before Session, and the Pane lock between Session and Job. They are
@@ -70,7 +69,7 @@ One operation per process at a time. Its `stage` names the file operation it las
 | read      | `metadata.json`, pane probe, publish and report                                                                       |
 | output    | Job lock, read (marks notified and retrieved)                                                                         |
 | cancel    | `cancel-requested`, signal and kill                                                                                   |
-| reap      | (Session lock for auto-reap), Job lock, check, Retention lock, intent, rename, delete, drop intent                    |
+| reap      | (Session lock for auto-reap), Job lock, check, intent, rename, delete, drop intent                                    |
 | cleanup   | `initialize()`: finish removals whose directory is gone, delete old receipts                                          |
 
 The environment can crash or restart a process, kill a runner, end a command with an exit code, let
@@ -292,8 +291,8 @@ Checked and not a bug:
 - Kill keeps the pane. `TmuxBackend.kill` deliberately leaves the dead pane for inspection
   (tmux.ts:816). The model and the pane registry used to close it. Both now keep it until a reap.
 
-- Lock order. Watch `lock-state` before Session before State, Session before Pane before Job, Job
-  before Retention. No path takes a lower lock while it holds a higher one.
+- Lock order. Watch `lock-state` before Session before State, Session before Pane before Job. No
+  path takes a lower lock while it holds a higher one.
 - B10, pane transfer between sessions of one process (manager.ts:792-797). After `/new` the old
   session is no longer hosted, the same as a dead owner, which transfer already allows. The prior
   owners' Session locks exclude a concurrent worker reap.

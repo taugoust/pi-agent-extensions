@@ -377,7 +377,7 @@ module ops {
   }
 
   // ---------------------------------------------------------------- Reap
-  //   tool:    Job, check, Retention, intent, rename, delete, drop intent
+  //   tool:    Job, check and intent, rename, delete, drop intent
   //   expired: Session, then the same, only for a retrieved job
   pure def canReapBegin(x: S, p: str, j: str, mode: str): bool = and {
     isIdle(x, p),
@@ -408,10 +408,9 @@ module ops {
 
   // Under Job: the job must be finished, its command gone, and for auto-reap retrieved.
   // A verified intent from a crashed removal is simply finished. Otherwise a live pane refuses
-  // the reap, a dead one is closed, recorded in launch.json or not, and Retention is taken for
-  // the removal itself.
-  pure def canReapCheck(x: S, p: str): bool =
-    at(x, p, "reap", "job") and canAcquire(x, p, LkRetention)
+  // the reap, and a dead one is closed, recorded in launch.json or not. The removal follows
+  // under the same Job lock, with no file operation in between.
+  pure def canReapCheck(x: S, p: str): bool = at(x, p, "reap", "job")
 
   pure def doReapCheck(x: S, p: str): S = {
     val o = opOf(x, p)
@@ -433,11 +432,9 @@ module ops {
       val r2 = r.with("decided", true).with("pane", if (closePane) false else r.pane)
       val x2 = setJob(x1, j, r2)
       val x3 = setOp(x2, p, opOf(x2, p).with("fast", fast))
-      stage(acquire(x3, p, LkRetention), p, "retention")
+      doReapRemove(x3, p)
     }
   }
-
-  pure def canReapRemove(x: S, p: str): bool = at(x, p, "reap", "retention")
 
   // store.remove up to its first change: write the intent, or continue a verified one.
   pure def doReapRemove(x: S, p: str): S = {
