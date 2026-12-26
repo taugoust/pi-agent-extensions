@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { step } from "./watch-machine.mjs";
 
@@ -19,12 +20,18 @@ function read(file) {
     throw error;
   }
 }
-function watches(root, id) {
+function watches(root, id, owner) {
   const resultPath = path.join(root, "jobs", id, "result.json");
   const found = [];
-  for (const owner of names(path.join(root, "watches"))) {
-    if (!/^[0-9a-f]{32}$/.test(owner)) continue;
-    const directory = path.join(root, "watches", owner);
+  // A systemd job's owner cannot transfer through pane adoption. Legacy native pane jobs
+  // can change owner, so callers without that guarantee keep the host-wide fallback.
+  const owners =
+    owner === undefined
+      ? names(path.join(root, "watches"))
+      : [createHash("sha256").update(owner).digest("hex").slice(0, 32)];
+  for (const key of owners) {
+    if (!/^[0-9a-f]{32}$/.test(key)) continue;
+    const directory = path.join(root, "watches", key);
     for (const name of names(directory)) {
       if (!/^watch-[0-9a-f]{24}\.json$/.test(name)) continue;
       const file = path.join(directory, name);
@@ -81,9 +88,9 @@ function copyLog(source, target) {
   }
 }
 /** Called under the job lock before deletion. Watch files still have just one writer. */
-export function retainWatchedOutput(root, id) {
+export function retainWatchedOutput(root, id, owner) {
   if (!jobId.test(id)) throw new Error("Invalid watched job ID");
-  if (watches(root, id).length === 0) return;
+  if (watches(root, id, owner).length === 0) return;
   const target = retainedOutput(root, id);
   if (fs.existsSync(path.join(target, "removal.json"))) return;
   fs.rmSync(target, { recursive: true, force: true });
@@ -126,9 +133,11 @@ export function releaseWatchedOutput(w) {
   }
 }
 /** Recover abandoned handoffs without changing any watch records. */
-export async function sweepWatchedOutput(root, serviceAlive, withJobLock) {
-  for (const id of names(path.join(root, "watch-output"))) {
+export async function sweepWatchedOutput(root, serviceAlive, withJobLock, onlyId) {
+  const ids = onlyId === undefined ? names(path.join(root, "watch-output")) : [onlyId];
+  for (const id of ids) {
     if (!jobId.test(id)) continue;
+    if (onlyId !== undefined && !fs.existsSync(retainedOutput(root, id))) continue;
     await withJobLock(id, async () => {
       const handoff = fs.existsSync(path.join(retainedOutput(root, id), "removal.json"));
       if (step({}, { type: "retention-sweep", handoff, services: [] }).remove && !handoff) {
