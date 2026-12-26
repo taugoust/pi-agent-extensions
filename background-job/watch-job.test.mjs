@@ -101,9 +101,11 @@ try {
     "each line matched exactly once",
   );
   assert(
-    !events.some((e) => ["rotated", "truncated", "read-error"].includes(e.kind)),
+    !events.some((e) => ["rotated", "truncated"].includes(e.kind)),
     `log rewrites surfaced as events: ${JSON.stringify(events)}`,
   );
+  if (events.some((e) => e.kind === "read-error"))
+    assert(events.some((e) => e.kind === "recovered"));
   assert.equal(events.at(-1).kind, "terminal");
 
   // Output that leaves the bounded log before a scan is reported as dropped,

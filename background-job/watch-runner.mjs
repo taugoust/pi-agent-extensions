@@ -44,7 +44,12 @@ export function scanWatch(file, now = Date.now()) {
   let backlog = false;
   try {
     const retained = watchOutputLocation(w)?.directory;
-    const handoff = retained && fs.existsSync(path.join(retained, "removal.json"));
+    // Owner cleanup also preserves a snapshot while the job remains live. Only hand off after
+    // its original record is gone, or a replacement watch would follow that frozen snapshot.
+    const handoff =
+      retained &&
+      fs.existsSync(path.join(retained, "removal.json")) &&
+      !fs.existsSync(path.join(path.dirname(w.resultPath), "metadata.json"));
     const { logPath, positionPath } = step(w, {
       type: "source",
       handoff,
@@ -52,51 +57,51 @@ export function scanWatch(file, now = Date.now()) {
       retainedPosition: retained && path.join(retained, "output-position.json"),
     });
     const fd = openLog(w, logPath);
-    if (fd !== undefined)
-      try {
-        const s = fs.fstatSync(fd);
-        const admission = step(w, {
-          type: "log-stat",
-          regular: s.isFile(),
-          sameUser: s.uid === process.getuid?.(),
-        });
-        if (admission.rejected) throw new Error(admission.rejected);
-        // Job logs are rewritten as a bounded tail; w.offset counts the job's
-        // whole output and `start` is where this copy of the tail begins.
-        let start = 0;
-        if (w.jobOutput) {
-          const retainedPosition = retained && path.join(retained, "output-position.json");
-          const currentPosition = step(w, {
-            type: "position-source",
-            current: positionPath,
-            retained: retainedPosition,
-            currentExists: fs.existsSync(positionPath),
-            retainedExists: Boolean(retainedPosition && fs.existsSync(retainedPosition)),
-          }).path;
-          const position = readJobOutputPosition(currentPosition, s);
-          if (!position) return finish(w, file, emit);
-          start = position.start;
-          apply(w, { type: "identity", start, now });
-        } else {
-          apply(w, { type: "identity", device: s.dev, inode: s.ino, size: s.size, now });
-        }
-        // Read the whole backlog in 64 KiB chunks, bounded per scan. A watch only completes once
-        // drained, so matches in a finished job's final output are not lost.
-        for (let budget = SCAN_BUDGET_BYTES; ; ) {
-          const plan = step(w, { type: "read-plan", budget, maxBytes: 65536, end: start + s.size });
-          const bytes = Buffer.alloc(plan.bytes);
-          if (bytes.length === 0) {
-            backlog = plan.backlog;
-            break;
-          }
-          const n = fs.readSync(fd, bytes, 0, bytes.length, w.offset - start);
-          budget -= n;
-          if (n === 0) break;
-          consume(w, bytes.subarray(0, n), emit);
-        }
-      } finally {
-        fs.closeSync(fd);
+    if (fd === undefined) throw new Error(`Watched log is missing at ${logPath}`);
+    try {
+      const s = fs.fstatSync(fd);
+      const admission = step(w, {
+        type: "log-stat",
+        regular: s.isFile(),
+        sameUser: s.uid === process.getuid?.(),
+      });
+      if (admission.rejected) throw new Error(admission.rejected);
+      // Job logs are rewritten as a bounded tail; w.offset counts the job's
+      // whole output and `start` is where this copy of the tail begins.
+      let start = 0;
+      if (w.jobOutput) {
+        const retainedPosition = retained && path.join(retained, "output-position.json");
+        const currentPosition = step(w, {
+          type: "position-source",
+          current: positionPath,
+          retained: retainedPosition,
+          currentExists: fs.existsSync(positionPath),
+          retainedExists: Boolean(handoff && retainedPosition && fs.existsSync(retainedPosition)),
+        }).path;
+        const position = readJobOutputPosition(currentPosition, s, true);
+        if (!position) throw new Error("Job output position does not match the watched log");
+        start = position.start;
+        apply(w, { type: "identity", start, now });
+      } else {
+        apply(w, { type: "identity", device: s.dev, inode: s.ino, size: s.size, now });
       }
+      // Read the whole backlog in 64 KiB chunks, bounded per scan. A watch only completes once
+      // drained, so matches in a finished job's final output are not lost.
+      for (let budget = SCAN_BUDGET_BYTES; ; ) {
+        const plan = step(w, { type: "read-plan", budget, maxBytes: 65536, end: start + s.size });
+        const bytes = Buffer.alloc(plan.bytes);
+        if (bytes.length === 0) {
+          backlog = plan.backlog;
+          break;
+        }
+        const n = fs.readSync(fd, bytes, 0, bytes.length, w.offset - start);
+        budget -= n;
+        if (n === 0) throw new Error("Watched log ended before its reported size");
+        consume(w, bytes.subarray(0, n), emit);
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
     apply(w, { type: "read-success", now });
   } catch (error) {
     apply(w, { type: "read-error", message: String(error.message).slice(0, 256), now });
@@ -219,8 +224,7 @@ async function scanSupervised(file, now, read) {
             now: Date.now(),
             mismatch: failure.mismatch,
           });
-          saveWatch(file, w);
-          break;
+          throw error;
         }
         if (failure.action !== "rotate") throw error;
         // AgentSH ended the lease with the old file; the new one needs a new approval.
@@ -250,6 +254,8 @@ async function scanSupervised(file, now, read) {
       }
       if (boundReply.action === "reject")
         throw new Error("The supervisor returned a different byte range than requested");
+      if (chunk.content.length === 0 && chunk.size > w.offset)
+        throw new Error("The supervisor returned no bytes before the watched log's end");
       if (chunk.content.length) consume(w, chunk.content, emit);
       budget -= chunk.content.length;
       const page = step(w, {
@@ -324,15 +330,16 @@ function openLog(w, logPath = w.path) {
 /**
  * Position of an open job log within the job's whole output, or undefined
  * while the runner is between rewriting the log and publishing its position.
- * Runners without a position file never drop output before their 1 MiB bound,
- * so their log starts at the beginning.
+ * Locating the end of legacy output permits an absent position. Running watches require it,
+ * since otherwise they could silently follow the wrong snapshot or miss dropped bytes.
  */
-export function readJobOutputPosition(positionPath, stat) {
+export function readJobOutputPosition(positionPath, stat, required = false) {
   let position;
   try {
     position = JSON.parse(fs.readFileSync(positionPath, "utf8"));
   } catch (error) {
-    if (error.code === "ENOENT") return step({}, { type: "position", absent: true }).position;
+    if (!required && error.code === "ENOENT")
+      return step({}, { type: "position", absent: true }).position;
     throw error;
   }
   const result = step({}, { type: "position", position, inode: stat.ino, size: stat.size });

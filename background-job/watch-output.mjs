@@ -85,10 +85,16 @@ export function retainWatchedOutput(root, id) {
   if (!jobId.test(id)) throw new Error("Invalid watched job ID");
   if (watches(root, id).length === 0) return;
   const target = retainedOutput(root, id);
-  if (fs.existsSync(path.join(target, "removal.json"))) return;
+  const source = path.join(root, "jobs", id);
+  // Owner cleanup may have saved an earlier snapshot of a still-running job. Refresh it before
+  // the actual removal, while scans still use the original record.
+  if (
+    fs.existsSync(path.join(target, "removal.json")) &&
+    !fs.existsSync(path.join(source, "metadata.json"))
+  )
+    return;
   fs.rmSync(target, { recursive: true, force: true });
   fs.mkdirSync(target, { recursive: true, mode: 0o700 });
-  const source = path.join(root, "jobs", id);
   try {
     copyLog(path.join(source, "output.log"), path.join(target, "output.log"));
     const position = read(path.join(source, "output-position.json"));

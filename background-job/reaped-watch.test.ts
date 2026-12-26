@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile, stat } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -47,13 +47,13 @@ for (const cleanup of [
         Buffer.alloc(0),
       );
       await writeFile(store.path(id, "output.log"), "last line\n");
-      if (cleanup === "bounded") {
+      {
         const info = await stat(store.path(id, "output.log"));
         await writeFile(
           store.path(id, "output-position.json"),
           JSON.stringify({
             schemaVersion: 1,
-            start: 100,
+            start: cleanup === "bounded" ? 100 : 0,
             inode: info.ino,
             size: info.size,
           }),
@@ -230,6 +230,151 @@ for (const cleanup of [
     }
   });
 }
+
+const replacementWatchTitle =
+  "replacement watches follow live output after owner cleanup and report unreadable sources";
+test(replacementWatchTitle, async () => {
+  const root = await mkdtemp(join(tmpdir(), "watch-restart-"));
+  try {
+    const store = new JobStore(root);
+    await store.initialize();
+    const id = `job-${"d".repeat(24)}`;
+    const metadata = {
+      schemaVersion: 1,
+      id,
+      sessionId: "owner",
+      command: ":",
+      cwd: root,
+      shell: "/bin/sh",
+      createdAt: new Date().toISOString(),
+      ownerPid: process.pid,
+      supervised: { sessionId: "agentsh", requestId: "request", cwd: root },
+    };
+    await store.create(metadata, ":", Buffer.alloc(0));
+    const log = store.path(id, "output.log");
+    const position = store.path(id, "output-position.json");
+    const publishPosition = async () => {
+      const info = await stat(log);
+      await writeFile(
+        position,
+        JSON.stringify({ schemaVersion: 1, start: 0, inode: info.ino, size: info.size }),
+      );
+    };
+    await writeFile(log, "");
+    await publishPosition();
+    const service = {
+      store,
+      async get() {
+        return { metadata, status: "running" };
+      },
+      async start() {
+        return { metadata: { id: `job-${"e".repeat(24)}` } };
+      },
+    };
+    const watches = new WatchManager(service, "owner");
+    const request = {
+      job_id: id,
+      from: "start" as const,
+      patterns: [{ name: "alert", match: "ALERT" }],
+      poll_ms: 250,
+    };
+    const original = await watches.create(root, request);
+    // Crash recovery preserves unread output and stops the old watch, not the live job.
+    await new JobStore(join(watches.root, "lock-state")).withLock(async (assertOwned) => {
+      await watches.beginOwnerSettlementLocked("dead-owner-reap", assertOwned);
+      await watches.reconcileOwnerSettlementLocked(assertOwned);
+    });
+    assert.equal((await watches.events(original.watch_id)).status, "stopped");
+    const retained = join(root, "watch-output", id);
+    assert.equal(await readFile(join(retained, "output.log"), "utf8"), "");
+    const restarted = new WatchManager({ ...service, store: new JobStore(root) }, "owner");
+    const replacement = await restarted.create(root, request, undefined, () => {
+      throw new Error("Owned output must not acquire an external log lease");
+    });
+    const file = join(restarted.root, `${replacement.watch_id}.json`);
+    assert.equal(readWatch(file).path, log);
+    assert.equal(readWatch(file).jobOutput.position, position);
+    assert.equal(readWatch(file).supervised, undefined);
+    await appendFile(log, "ALERT after restart\n");
+    await publishPosition();
+    let scanned = scanWatch(file, 1000);
+    assert.equal(scanned.status, "running");
+    assert.deepEqual(
+      scanned.events.filter((event) => event.kind === "match").map((event) => event.text),
+      ["ALERT after restart"],
+    );
+
+    // An old retained snapshot must not mask a missing current position or log.
+    for (const missing of [position, log]) {
+      await rm(missing);
+      scanned = scanWatch(file, scanned.nextPoll);
+      assert.equal(scanned.events.at(-1).kind, "read-error");
+      assert.equal(scanned.status, "running");
+      if (missing === position) await publishPosition();
+      else await writeFile(log, "ALERT after restart\nALERT recovered\n");
+    }
+    await publishPosition();
+    scanned = scanWatch(file, scanned.nextPoll);
+    assert.ok(scanned.events.some((event) => event.kind === "recovered"));
+
+    // Reaping must refresh the earlier owner-cleanup snapshot before switching to it.
+    await appendFile(log, "ALERT final output after restart\n");
+    await publishPosition();
+    await store.publishResult(id, {
+      schemaVersion: 1,
+      status: "completed",
+      exitCode: 0,
+      finishedAt: new Date().toISOString(),
+    });
+    await new BackgroundJobManager(store, {}).reap(id);
+    scanned = scanWatch(file, scanned.nextPoll);
+    assert.equal(scanned.status, "completed");
+    assert.ok(scanned.events.some((event) => event.text === "ALERT final output after restart"));
+
+    // A readable but mismatched position is also an unreadable output snapshot.
+    await mkdir(store.jobDir(id), { recursive: true });
+    await writeFile(store.path(id, "metadata.json"), JSON.stringify(metadata));
+    await writeFile(log, "ALERT mismatched\n");
+    saveWatch(file, { ...readWatch(file), status: "running", offset: 0 });
+    await writeFile(position, JSON.stringify({ schemaVersion: 1, start: 0, inode: -1, size: 0 }));
+    scanned = scanWatch(file, scanned.nextPoll);
+    assert.equal(scanned.events.at(-1).kind, "read-error");
+
+    // External supervised logs keep their lease path and surface a missing file or refused lease.
+    for (const failure of ["ENOENT", "read_lease_invalid", "conflict", "empty"]) {
+      const supervisedFile = join(restarted.root, `${failure}.json`);
+      saveWatch(supervisedFile, {
+        ...readWatch(file),
+        events: [],
+        sequence: 0,
+        offset: 0,
+        nextPoll: 0,
+        lastError: undefined,
+        jobOutput: undefined,
+        resultPath: undefined,
+        supervised: { path: log },
+        leasing: true,
+        lease: { token: "fixture-token" },
+      });
+      const result = await scanSupervisedWatch(supervisedFile, 1000, async () => {
+        if (failure === "empty")
+          return { device: 1, inode: 2, size: 10, byteOffset: 0, content: Buffer.alloc(0) };
+        throw Object.assign(new Error(failure), {
+          code: failure,
+          ...(failure === "conflict" ? { status: 409 } : {}),
+        });
+      });
+      assert.ok(
+        result.events.some((event) => event.kind === "read-error"),
+        failure,
+      );
+      assert.equal(result.status, "running");
+      assert.equal(result.offset, 0);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 const ownerSettlementRaceTitle =
   "owner settlement prevents an in-flight supervised scan from restoring running state";
