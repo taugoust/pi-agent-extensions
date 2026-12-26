@@ -278,8 +278,8 @@ export function createWorkflowService(
   settings: WorktreeSettingsRuntime,
   externalBusy: () => boolean = () => false,
 ) {
+  const lifetime = runtime.lifetime;
   let ctx = initialContext,
-    closed = false,
     operation: Operation | undefined,
     notice: string | null = null;
   let toolMutation: { check(): void } | undefined;
@@ -493,18 +493,15 @@ export function createWorkflowService(
       },
     },
     (state, request) => {
-      current();
       delegatedStore.save(state, request ? managementEdits.get(request.requestId) : undefined);
     },
     delegatedStore.load(),
     {
       initial: delegatedStore.loadIntent(),
-      save: (intent) => {
-        current();
-        delegatedStore.saveIntent(intent);
-      },
+      save: (intent) => delegatedStore.saveIntent(intent),
     },
     () => delegatedStore.load(),
+    current,
   );
   const launches = new Map<
     string,
@@ -519,7 +516,7 @@ export function createWorkflowService(
         if (previous.fingerprint !== fingerprint) throw new Error("Goal request ID was reused");
         return previous.result;
       }
-      const result = Promise.resolve().then(async () => {
+      const result = lifetime.run("launch", async () => {
         await delegated.validateLaunch(request);
         const entry = delegated
           .snapshot()
@@ -538,12 +535,12 @@ export function createWorkflowService(
       delegatedStore.cancel(request.expectedGoalId!);
     return delegated.mutate(sessionId, request);
   }
-  const lifetime = new AbortController();
   const savedPrOwners = new Map<string, Set<string>>();
-  const savedPrRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const savedPrWatchers = new PrWatchers((ref, event) => {
-    void processSavedPrEvent(ref, event, 0);
-  });
+  const savedPrWatchers = new PrWatchers(
+    (ref, event) => processSavedPrEvent(ref, event, 0),
+    () => lifetime,
+  );
+  const savedPrRetries = new Map<string, () => Promise<void>>();
   const SAVED_PR_EVENTS = new Set([
     "review",
     "comment",
@@ -555,16 +552,14 @@ export function createWorkflowService(
     "error",
   ]);
   function scheduleSavedPrRetry(ref: string, event: PrEvent, attempt: number) {
-    if (closed || attempt > 3 || savedPrRetryTimers.has(ref)) return;
+    if (attempt > 3 || savedPrRetries.has(ref)) return;
     const delays = [1_000, 5_000, 15_000];
-    const timer = setTimeout(
-      () => {
-        savedPrRetryTimers.delete(ref);
-        void processSavedPrEvent(ref, event, attempt);
-      },
-      delays[Math.min(attempt - 1, delays.length - 1)],
-    );
-    savedPrRetryTimers.set(ref, timer);
+    const delay = delays[Math.min(attempt - 1, delays.length - 1)];
+    const cancel = lifetime.after("saved-pr-retry", delay, () => {
+      savedPrRetries.delete(ref);
+      return processSavedPrEvent(ref, event, attempt);
+    });
+    savedPrRetries.set(ref, cancel);
   }
   async function processSavedPrEvent(ref: string, event: PrEvent, attempt: number) {
     const eventId =
@@ -630,11 +625,10 @@ export function createWorkflowService(
           await executor.prEvent?.(entry, ref, event);
         }
       }
-      const retry = savedPrRetryTimers.get(ref);
-      if (retry) clearTimeout(retry);
-      savedPrRetryTimers.delete(ref);
+      void savedPrRetries.get(ref)?.();
+      savedPrRetries.delete(ref);
     } catch (error) {
-      if (closed) return;
+      if (lifetime.closed) return;
       const reason = error instanceof Error ? error.message : String(error);
       notice = `Saved Goal PR watch retained for retry: ${reason.slice(0, 800)}`;
       try {
@@ -669,57 +663,57 @@ export function createWorkflowService(
     }
     savedPrWatchers.sync([...refs]);
   }
-  let startingReady = false;
-  async function startReadyGoals() {
+  let readyGoals: Promise<void> | undefined;
+  function startReadyGoals() {
+    if (readyGoals) return readyGoals;
     if (
-      closed ||
-      startingReady ||
+      lifetime.closed ||
       operation ||
       toolMutation ||
       externalBusy() ||
       !delegatedStore.hasQueuedGoals()
     )
-      return;
-    startingReady = true;
-    try {
-      for (const queued of delegatedStore.ready()) {
-        current();
-        if (queued.cwd !== ctx.cwd || executionUnavailableReason()) continue;
-        await delegated.refresh();
-        const entry = delegated
-          .snapshot()
-          .entries.find((entry) => entry.id === queued.request.expectedGoalId)!;
-        const fence = {
-          check() {
-            if (
-              ctx.cwd !== queued.cwd ||
-              JSON.stringify(queued.limits) !==
-                JSON.stringify(withResolvedLimits(entry).continuationLimits)
-            )
-              throw new Error("Goal launch context or limits changed. Start it again.");
-          },
-        };
-        toolMutation = fence;
+      return Promise.resolve();
+    return (readyGoals = lifetime
+      .run("ready-goals", async () => {
         try {
-          fence.check();
-          await delegated.mutate(sessionId, queued.request);
+          for (const queued of delegatedStore.ready()) {
+            current();
+            if (queued.cwd !== ctx.cwd || executionUnavailableReason()) continue;
+            await delegated.refresh();
+            const entry = delegated
+              .snapshot()
+              .entries.find((entry) => entry.id === queued.request.expectedGoalId)!;
+            const fence = {
+              check() {
+                if (
+                  ctx.cwd !== queued.cwd ||
+                  JSON.stringify(queued.limits) !==
+                    JSON.stringify(withResolvedLimits(entry).continuationLimits)
+                )
+                  throw new Error("Goal launch context or limits changed. Start it again.");
+              },
+            };
+            toolMutation = fence;
+            try {
+              fence.check();
+              await delegated.mutate(sessionId, queued.request);
+            } catch (error) {
+              delegatedStore.cancel(entry.id);
+              notice = error instanceof Error ? error.message : String(error);
+            } finally {
+              if (toolMutation === fence) toolMutation = undefined;
+            }
+          }
         } catch (error) {
-          delegatedStore.cancel(entry.id);
-          if (!closed) notice = error instanceof Error ? error.message : String(error);
-        } finally {
-          if (toolMutation === fence) toolMutation = undefined;
+          notice = error instanceof Error ? error.message : String(error);
         }
-      }
-    } catch (error) {
-      if (!closed) notice = error instanceof Error ? error.message : String(error);
-    } finally {
-      startingReady = false;
-    }
+      })
+      .finally(() => {
+        readyGoals = undefined;
+      }));
   }
-  const readyTimer = setInterval(() => {
-    void startReadyGoals();
-  }, 5000);
-  readyTimer.unref();
+  lifetime.every("ready-goals-poll", 5000, () => startReadyGoals());
   let worktreeCache:
     | {
         rows: any[];
@@ -729,10 +723,9 @@ export function createWorkflowService(
         container?: boolean;
       }
     | undefined;
+  let inventory = new AbortController();
   let reading: Promise<void> | undefined;
-  let scheduled: ReturnType<typeof setImmediate> | undefined;
-  let inventoryController: AbortController | undefined;
-  let inventoryGeneration = 0;
+  let scheduled: (() => Promise<void>) | undefined;
   let completionInventory: { records: OwnedWorktree[]; error: string | null } | undefined;
   let repositoryCache:
     | {
@@ -750,7 +743,9 @@ export function createWorkflowService(
     if (repositoryCache?.cwd === cwd && Date.now() - repositoryCache.at < 30_000)
       return repositoryCache.value;
     const value = await withinDiscoveryBudget(signal, () =>
-      workspaceRepositories(pi, cwd, signal, { timeoutMs: WORKTREE_DISCOVERY_MS }),
+      lifetime.run("repositories", () =>
+        workspaceRepositories(pi, cwd, signal, { timeoutMs: WORKTREE_DISCOVERY_MS }),
+      ),
     );
     current();
     if (cwd !== ctx.cwd) throw new Error("Workspace changed during repository discovery");
@@ -812,7 +807,7 @@ export function createWorkflowService(
   }
   function current(op?: Operation) {
     if (
-      closed ||
+      lifetime.closed ||
       ctx.sessionManager.getSessionId() !== sessionId ||
       (op && (operation !== op || op.controller.signal.aborted))
     )
@@ -820,25 +815,26 @@ export function createWorkflowService(
     toolMutation?.check();
   }
   let delegatedRefresh: Promise<void> | undefined;
-  function refreshDelegatedGoalsInBackground() {
-    if (closed || delegatedRefresh) return;
-    const refresh = (async () => {
-      try {
-        current();
-        await delegated.refresh();
-        current();
-      } catch {
-        // Presentation reads keep the durable cache when child observation fails.
-      }
-    })().finally(() => {
-      if (delegatedRefresh === refresh) delegatedRefresh = undefined;
-    });
-    delegatedRefresh = refresh;
+  function refreshDelegatedGoalsInBackground(initial = false) {
+    if (delegatedRefresh) return;
+    delegatedRefresh = lifetime
+      .background("refresh-goals", async () => {
+        try {
+          await delegated.refresh();
+          current();
+          if (initial) syncSavedPrWatchers();
+        } catch (error) {
+          if (initial) notice = `Saved Goal refresh failed: ${String(error).slice(0, 1000)}`;
+        }
+      })
+      .finally(() => {
+        delegatedRefresh = undefined;
+      });
   }
   function cancel() {
     const op = operation;
     if (
-      !closed &&
+      !lifetime.closed &&
       op?.action.startsWith("goal.") &&
       runtime.activeGoal?.status === "active" &&
       (runtime.activeGoal.id !== op.expectedGoalId ||
@@ -944,13 +940,12 @@ export function createWorkflowService(
     return undefined;
   }
   function scheduleWorktrees() {
-    if (closed || scheduled || reading || worktreeCacheFresh()) return;
+    if (scheduled || reading || worktreeCacheFresh()) return;
     // Serve the foreground reply before any cold filesystem/Git work starts.
-    scheduled = setImmediate(() => {
+    scheduled = lifetime.after("schedule-worktrees", 0, () => {
       scheduled = undefined;
-      if (!closed) void refreshWorktrees();
+      return refreshWorktrees();
     });
-    scheduled.unref();
   }
   let ancestryCache: { at: number; key: string; value: JobAncestry | undefined } | undefined;
   // Same session and same state directories: reuse the last result for a while.
@@ -984,20 +979,19 @@ export function createWorkflowService(
   }
   async function refreshWorktrees() {
     if (reading) return reading;
-    if (closed || worktreeCacheFresh()) return;
-    const cwd = ctx.cwd,
-      generation = inventoryGeneration;
-    const controller = new AbortController();
-    inventoryController = controller;
-    const baseSignal = AbortSignal.any([lifetime.signal, controller.signal]);
+    if (lifetime.closed || worktreeCacheFresh()) return;
+    const cwd = ctx.cwd;
+    const pass = inventory;
+    const baseSignal = AbortSignal.any([lifetime.signal, pass.signal]);
     // Reading Pi's state first: only the safety deadline applies. The discovery
     // budget starts once the repository search begins.
     let inventorySignal = AbortSignal.any([
       baseSignal,
       AbortSignal.timeout(WORKTREE_STATE_READ_MS),
     ]);
-    const valid = () => !closed && generation === inventoryGeneration && ctx.cwd === cwd;
-    const read = <T>(fn: () => Promise<T>) => withinDiscoveryBudget(inventorySignal, fn);
+    const valid = () => !baseSignal.aborted && ctx.cwd === cwd;
+    const read = <T>(fn: () => Promise<T>) =>
+      withinDiscoveryBudget(inventorySignal, () => lifetime.run("worktree-state-read", fn));
     const rows: any[] = [];
     const mergePartialRows = () => {
       const merged = new Map(
@@ -1018,7 +1012,7 @@ export function createWorkflowService(
       };
     };
     inventorySignal.addEventListener("abort", timedOut, { once: true });
-    reading = (async () => {
+    const discover = async () => {
       try {
         const ownership = await read(() => ownedWorktrees(undefined, inventorySignal));
         if (valid() && !inventorySignal.aborted) {
@@ -1228,13 +1222,13 @@ export function createWorkflowService(
           const partialRows = rows.length ? rows : (worktreeCache?.rows ?? []);
           worktreeCache = { at: Date.now(), rows: partialRows, error: message };
         }
+      } finally {
+        inventorySignal.removeEventListener("abort", timedOut);
       }
-    })().finally(() => {
-      inventorySignal.removeEventListener("abort", timedOut);
-      reading = undefined;
-      if (inventoryController === controller) inventoryController = undefined;
-    });
-    return reading;
+    };
+    return (reading = lifetime.run("worktrees", discover).finally(() => {
+      if (inventory === pass) reading = undefined;
+    }));
   }
   function worktreeCompletionView(record: OwnedWorktree) {
     if (!record.completion) return [];
@@ -1275,7 +1269,7 @@ export function createWorkflowService(
       serviceEpoch,
       cwd: ctx.cwd,
       model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
-      busy: !!operation || !!toolMutation || startingReady || externalBusy(),
+      busy: !!operation || !!toolMutation || !!readyGoals || externalBusy(),
       idle: ctx.isIdle() && !ctx.hasPendingMessages(),
       notice: notice ?? delegated.blockedReason() ?? executionUnavailableReason(),
       operationId: operation?.id ?? null,
@@ -1372,7 +1366,8 @@ export function createWorkflowService(
       confirm: async (title: string, message: string) =>
         (await ask(op, "confirm", title, message)) === true,
       notify: (message: string) => {
-        if (!closed && operation === op) notice = stripTerminalControls(message).slice(0, 6000);
+        if (!lifetime.closed && operation === op)
+          notice = stripTerminalControls(message).slice(0, 6000);
       },
       setStatus: ctx.ui.setStatus.bind(ctx.ui),
     };
@@ -1615,7 +1610,7 @@ export function createWorkflowService(
             commandCtx,
             undefined,
             undefined,
-            () => !closed && operation === op && !op.controller.signal.aborted,
+            () => !lifetime.closed && operation === op && !op.controller.signal.aborted,
           );
         else if (r.action === "goal.edit")
           await commands.editGoal(r.objective, r.tokenBudget, commandCtx);
@@ -1649,13 +1644,14 @@ export function createWorkflowService(
         }
       }
     } catch (error) {
-      if (!closed && !op.controller.signal.aborted)
+      if (!lifetime.closed && !op.controller.signal.aborted)
         notice = stripTerminalControls(
           error instanceof Error ? error.message : "Workflow failed",
         ).slice(0, 6000);
     } finally {
       if (operation === op) operation = undefined;
       worktreeCache = undefined;
+      op.controller.abort();
     }
   }
   function findDelegatedEntry(id: unknown) {
@@ -1817,7 +1813,7 @@ export function createWorkflowService(
     if (
       operation ||
       toolMutation ||
-      startingReady ||
+      readyGoals ||
       blockedByOutsideWork ||
       !actions.includes(r.action)
     )
@@ -1928,7 +1924,7 @@ export function createWorkflowService(
     };
     operation = op;
     notice = null;
-    void run(op, r);
+    void lifetime.run("workflow-action", () => run(op, r));
     return snapshot();
   }
   type SavedEntry = ReturnType<typeof delegated.snapshot>["entries"][number];
@@ -1983,8 +1979,7 @@ export function createWorkflowService(
     const fence = {
       check() {
         if (
-          closed ||
-          lifetime.signal.aborted ||
+          lifetime.closed ||
           caller.sessionManager.getSessionId() !== sessionId ||
           caller.cwd !== cwd ||
           ctx.cwd !== cwd ||
@@ -2039,7 +2034,7 @@ export function createWorkflowService(
           caller.ui.notify("Cleanup is ready to submit. No Goal records were changed.", "info");
         },
         isCurrent: () =>
-          !closed &&
+          !lifetime.closed &&
           toolMutation === fence &&
           ctx.cwd === cwd &&
           caller.sessionManager.getLeafId() === leaf &&
@@ -2223,7 +2218,7 @@ export function createWorkflowService(
         if (
           runtime.agentRunOrigin === "automatic" ||
           operation ||
-          startingReady ||
+          readyGoals ||
           externalBusy() ||
           !fresh ||
           fresh.revision === entry.revision ||
@@ -2238,7 +2233,7 @@ export function createWorkflowService(
         if (
           runtime.agentRunOrigin === "automatic" ||
           operation ||
-          startingReady ||
+          readyGoals ||
           externalBusy() ||
           toolMutation !== fence
         )
@@ -2374,12 +2369,8 @@ export function createWorkflowService(
       ...launchScope,
     };
   }
-  void delegated
-    .refresh()
-    .then(syncSavedPrWatchers)
-    .catch((error) => {
-      if (!closed) notice = `Saved Goal refresh failed: ${String(error).slice(0, 1000)}`;
-    });
+  refreshDelegatedGoalsInBackground(true);
+  lifetime.defer("workflow-operation", cancel);
   return {
     protocol: 1,
     sessionId,
@@ -2394,43 +2385,48 @@ export function createWorkflowService(
       proof: DelegatedGoalStopProof,
     ) {
       current();
-      return delegated.reconcileVerifiedStoppedChild(sessionId, identity, proof);
+      return lifetime.run("stopped-goal", () =>
+        delegated.reconcileVerifiedStoppedChild(sessionId, identity, proof),
+      );
     },
     serviceEpoch,
-    async handle(input: any, negotiated?: { goalManagementV1?: boolean }) {
-      const { clientCapabilities, management, ...request } = input ?? {};
-      const understands =
-        negotiated?.goalManagementV1 === true || clientCapabilities?.goalManagementV1 === true;
-      if (management !== undefined) {
-        if (!understands || !["goals.create", "goals.edit"].includes(request.action))
-          throw new Error("Goal management editing is unavailable");
-        validateGoalManagement(management);
-        stageManagement(request.requestId, {
-          id: request.expectedGoalId ?? undefined,
-          change: management,
-        });
-      }
-      try {
-        const result = await handle(request);
-        if (!understands || result?.protocol !== 1) return result;
-        const details = delegatedStore.details();
-        return {
-          ...result,
-          goalBackend: "taskwarrior",
-          capabilities: { ...result.capabilities, goalManagementV1: true },
-          delegatedGoals: {
-            ...result.delegatedGoals,
-            entries: result.delegatedGoals.entries.map((entry: DelegatedGoalEntry) => ({
-              ...entry,
-              ...details[entry.id],
-            })),
-          },
-        };
-      } finally {
-        if (management !== undefined) managementEdits.delete(request.requestId);
-      }
+    handle(input: any, negotiated?: { goalManagementV1?: boolean }) {
+      return lifetime.run("request", async () => {
+        const { clientCapabilities, management, ...request } = input ?? {};
+        const understands =
+          negotiated?.goalManagementV1 === true || clientCapabilities?.goalManagementV1 === true;
+        if (management !== undefined) {
+          if (!understands || !["goals.create", "goals.edit"].includes(request.action))
+            throw new Error("Goal management editing is unavailable");
+          validateGoalManagement(management);
+          stageManagement(request.requestId, {
+            id: request.expectedGoalId ?? undefined,
+            change: management,
+          });
+        }
+        try {
+          const result = await handle(request);
+          if (!understands || result?.protocol !== 1) return result;
+          const details = delegatedStore.details();
+          return {
+            ...result,
+            goalBackend: "taskwarrior",
+            capabilities: { ...result.capabilities, goalManagementV1: true },
+            delegatedGoals: {
+              ...result.delegatedGoals,
+              entries: result.delegatedGoals.entries.map((entry: DelegatedGoalEntry) => ({
+                ...entry,
+                ...details[entry.id],
+              })),
+            },
+          };
+        } finally {
+          if (management !== undefined) managementEdits.delete(request.requestId);
+        }
+      });
     },
-    manageSavedGoal,
+    manageSavedGoal: (...args: Parameters<typeof manageSavedGoal>) =>
+      lifetime.run("saved-goal-control", () => manageSavedGoal(...args)),
     /** Internal read-only PR provenance. Not an RPC action or physical cleanup proof. */
     savedGoalPrCleanupRevision(binding: {
       sessionId: string;
@@ -2470,16 +2466,18 @@ export function createWorkflowService(
         return undefined;
       }
     },
-    forgetLegacyGoalFromHumanUi,
+    forgetLegacyGoalFromHumanUi: (...args: Parameters<typeof forgetLegacyGoalFromHumanUi>) =>
+      lifetime.run("forget-goal", () => forgetLegacyGoalFromHumanUi(...args)),
     piAutoCoordinatorEnabled: () => runtime.settings.experimental?.piAutoCoordinator === true,
     startReadyGoals,
-    hasOperation: () => !!operation || !!toolMutation || startingReady,
+    hasOperation: () => !!operation || !!toolMutation || !!readyGoals,
     refreshContext(next: ExtensionContext) {
-      if (!closed && next.sessionManager.getSessionId() === sessionId) {
+      if (!lifetime.closed && next.sessionManager.getSessionId() === sessionId) {
         if (next.cwd !== ctx.cwd) {
-          inventoryGeneration++;
-          inventoryController?.abort();
-          if (scheduled) clearImmediate(scheduled);
+          inventory.abort();
+          inventory = new AbortController();
+          reading = undefined;
+          void scheduled?.();
           scheduled = undefined;
           worktreeCache = undefined;
           completionInventory = undefined;
@@ -2488,21 +2486,6 @@ export function createWorkflowService(
         ctx = next;
       }
     },
-    dispose() {
-      if (closed) return;
-      closed = true;
-      savedPrWatchers.stopAll();
-      savedPrOwners.clear();
-      for (const timer of savedPrRetryTimers.values()) clearTimeout(timer);
-      savedPrRetryTimers.clear();
-      lifetime.abort();
-      clearInterval(readyTimer);
-      inventoryController?.abort();
-      if (scheduled) clearImmediate(scheduled);
-      scheduled = undefined;
-      cancel();
-      operation = undefined;
-      requests.clear();
-    },
+    dispose: () => lifetime.stop(),
   };
 }

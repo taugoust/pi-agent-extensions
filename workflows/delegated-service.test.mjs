@@ -1,4 +1,5 @@
 import { registerHooks } from "node:module";
+import { createLifetime } from "../shared/runtime-lifetime.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -97,6 +98,7 @@ function discoveryFixture(t, busy = true) {
   let starts = 0;
   const startedEntries = [];
   const runtime = {
+    lifetime: createLifetime(),
     activeGoal: undefined,
     snapshotSettingsApplicationState: () => ({}),
     settings: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
@@ -146,8 +148,8 @@ function discoveryFixture(t, busy = true) {
     () => busy,
   );
   const identity = { sessionId, serviceEpoch: service.serviceEpoch };
-  t.after(() => {
-    service.dispose();
+  t.after(async () => {
+    await service.dispose();
     delete globalThis.__testOwnershipDiscovery;
     delete globalThis.__testRepositoryDiscovery;
     delete globalThis.__testWorktreeRows;
@@ -193,6 +195,7 @@ test("saved Goal views and requested snapshots expose selected host VM diagnosti
     f.ctx,
   );
   f.service.dispose();
+  f.runtime.lifetime = createLifetime();
   const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
   const state = store.load();
   const entry = state.entries.find((item) => item.id === created.goal.id);
@@ -587,6 +590,7 @@ test("saved Clear service forwards the exact captured failed Start proof", async
     f.ctx,
   );
   f.service.dispose();
+  f.runtime.lifetime = createLifetime();
   const sessionId = f.ctx.sessionManager.getSessionId();
   const store = new TaskwarriorGoalBackend(sessionId, goalBackendSettings());
   const initial = store.load();
@@ -660,6 +664,7 @@ test("saved Clear works after a pinned pi-auto repository was removed", async (t
     f.ctx,
   );
   f.service.dispose();
+  f.runtime.lifetime = createLifetime();
   const store = new TaskwarriorGoalBackend(
     f.ctx.sessionManager.getSessionId(),
     goalBackendSettings(),
@@ -722,6 +727,7 @@ test("saved PR cleanup reads exact Taskwarrior provenance without changing it", 
     f.ctx,
   );
   f.service.dispose();
+  f.runtime.lifetime = createLifetime();
   const owner = f.ctx.sessionManager.getSessionId();
   const store = new TaskwarriorGoalBackend(owner, goalBackendSettings());
   const state = store.load();
@@ -1102,6 +1108,7 @@ test("saved create carries task status and checked PR metadata across reload", a
   );
   assert.equal(f.starts(), 0);
   f.service.dispose();
+  f.runtime.lifetime = createLifetime();
   const reloaded = createWorkflowService(
     {},
     f.ctx,
@@ -1144,6 +1151,7 @@ test("saved create carries task status and checked PR metadata across reload", a
   );
   assert.equal(taskOnly.goal.brief, "Revised migration guidance.");
   reloaded.dispose();
+  f.runtime.lifetime = createLifetime();
   const restoredService = createWorkflowService(
     {},
     f.ctx,
@@ -1237,6 +1245,7 @@ test("host PR revision races retry once without changing the authorized Goal sco
         f.ctx,
       );
       f.service.dispose();
+      f.runtime.lifetime = createLifetime();
       const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
       const state = store.load();
       const entry = state.entries.find((value) => value.id === created.goal.id);
@@ -1396,6 +1405,7 @@ test("budget-limited host PR registration preserves accounting and attempt fence
       f.ctx,
     );
     f.service.dispose();
+    f.runtime.lifetime = createLifetime();
     const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
     const state = store.load();
     const entry = state.entries.find((value) => value.id === created.goal.id);
@@ -1649,6 +1659,7 @@ test("a reloaded registry keeps the saved draft and its checklist IDs", async (t
   };
   const created = await f.service.manageSavedGoal(p, f.ctx);
   f.service.dispose();
+  f.runtime.lifetime = createLifetime();
   const reloaded = createWorkflowService(
     {},
     f.ctx,
@@ -2221,6 +2232,7 @@ test("late child observation after disposal cannot publish or reject", async (t)
   process.off("unhandledRejection", onUnhandled);
   assert.deepEqual(unhandled, []);
 
+  f.runtime.lifetime = createLifetime();
   const replacement = createWorkflowService(
     {},
     f.ctx,
@@ -2434,6 +2446,7 @@ test(
     try {
       const sessionId = randomUUID(),
         runtime = {
+          lifetime: createLifetime(),
           activeGoal: undefined,
           snapshotSettingsApplicationState: () => ({}),
           settings: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
@@ -2528,6 +2541,7 @@ test(
     try {
       const sessionId = randomUUID(),
         runtime = {
+          lifetime: createLifetime(),
           activeGoal: { id: "unrelated", status: "active", text: "Unrelated parent work" },
           snapshotSettingsApplicationState: () => ({}),
           settings: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
@@ -2632,6 +2646,7 @@ test(
       const calls = [],
         sessionId = randomUUID();
       const runtime = {
+        lifetime: createLifetime(),
         activeGoal: { id: "legacy", text: "legacy untouched", status: "active", tokensUsed: 0 },
         snapshotSettingsApplicationState: () => ({}),
         settings: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
@@ -2986,6 +3001,7 @@ test(
         [],
       );
       service.dispose();
+      runtime.lifetime = createLifetime();
       service = createWorkflowService(pi, ctx, runtime, {}, { get: () => ({}) }, () => true);
       const restored = await service.handle({
         operation: "snapshot",
@@ -3012,6 +3028,7 @@ test(
       const sessionId = randomUUID(),
         calls = [];
       const runtime = {
+        lifetime: createLifetime(),
         activeGoal: {
           id: "assigned",
           activationId: "assigned-activation",
@@ -3105,6 +3122,7 @@ test("a restarted parent settles a Goal start that never launched a child (#707)
   const entry = created.goal;
   const sessionId = f.ctx.sessionManager.getSessionId();
   f.service.dispose();
+  f.runtime.lifetime = createLifetime();
   // Pi died inside goals.start: the intent was journaled, but no child was launched.
   const store = new TaskwarriorGoalBackend(sessionId, goalBackendSettings());
   store.loadIntent();
@@ -3206,6 +3224,7 @@ if (process.env.TASK_BINARY)
     await manage({ action: "start", goal_id: second.id });
     await minute(12);
     service.dispose();
+    f.runtime.lifetime = createLifetime();
     service = createWorkflowService({}, f.ctx, f.runtime, {}, { get: () => ({}) }, () => false);
     t.after(() => service.dispose());
     await minute(12);

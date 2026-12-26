@@ -32,6 +32,7 @@ const jiti = createJiti(import.meta.url, {
 const { goalStateFixture } = await import("./goal-state-fixture.mjs");
 await goalStateFixture(jiti);
 const { GoalRuntime } = await jiti.import("../workflows/goal/runtime.ts");
+const { createLifetime } = await jiti.import("../shared/runtime-lifetime.ts");
 const { bindGoalMutations } = await jiti.import("../workflows/goal/mutations.ts");
 const { mutateProgress } = await jiti.import("../shared/goal-progress.ts");
 const { registerGoalTools } = await jiti.import("../workflows/goal/tools.ts");
@@ -127,7 +128,7 @@ function fixture() {
       getEntries: () => entries,
     },
   };
-  const runtime = new GoalRuntime(pi);
+  const runtime = Object.assign(new GoalRuntime(pi), { lifetime: createLifetime() });
   runtime.bindWorkflowSession(ctx.sessionManager);
   bindGoalMutations(pi, ctx, runtime, { child: false, busy: () => false });
   registerGoalTools(pi, runtime);
@@ -147,7 +148,7 @@ function fixture() {
     messages,
     call,
     create,
-    dispose: () => runtime.prWatchers.stopAll(),
+    dispose: () => runtime.lifetime.stop(),
   };
 }
 
@@ -621,7 +622,7 @@ for (const tool of ["goal_complete", "goal_manage"]) {
         assert.equal(result.details?.accepted, undefined);
         assert.equal(result.terminate, undefined);
       } finally {
-        f.dispose();
+        await f.dispose();
       }
     });
   }

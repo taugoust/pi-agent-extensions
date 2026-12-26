@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { RuntimeLifetime } from "../shared/runtime-lifetime.ts";
 import { step, type State, type Event, type Receipt } from "./goal-review-registration-machine.ts";
 import {
   goalReviewFileVersion,
@@ -111,6 +112,7 @@ function fingerprint(request: GoalReferenceRequest) {
 /** Explicit model registration. Actual file reads go through ctx.executeTool,
  * preserving read hooks and permission policy. This service cannot approve anything. */
 export function createWorkerGoalReview(options: {
+  lifetime: RuntimeLifetime;
   entryId: string;
   child: NonNullable<DelegatedGoalEntry["child"]>;
   workerEpoch: string;
@@ -129,7 +131,10 @@ export function createWorkerGoalReview(options: {
     machine = result.state;
     return result;
   }
-  let lane: Promise<unknown> = Promise.resolve();
+  const lifetime = options.lifetime;
+  const dispose = lifetime.defer("goal-review", () => {
+    dispatch({ type: "close" });
+  });
 
   /** The active goal this worker serves. With `expected`, also require it is
    * still the same goal and activation a registration started on. */
@@ -169,6 +174,7 @@ export function createWorkerGoalReview(options: {
     read: (path: string, signal?: AbortSignal) => Promise<{ isError?: boolean }>,
     signal?: AbortSignal,
   ) {
+    signal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
     validateRequest(request);
     const goal = activeGoal();
     const checkStill = () => {
@@ -220,6 +226,7 @@ export function createWorkerGoalReview(options: {
     return structuredClone(ref);
   }
 
+  let lane: Promise<unknown> = Promise.resolve();
   return {
     snapshot: () => structuredClone(refs),
     /** Registrations run one at a time, in order. */
@@ -228,11 +235,13 @@ export function createWorkerGoalReview(options: {
       read: (path: string, signal?: AbortSignal) => Promise<{ isError?: boolean }>,
       signal?: AbortSignal,
     ): Promise<GoalReviewReference> {
-      const next = lane.then(() => register(request, read, signal));
-      lane = next.catch(() => {
-        dispatch({ type: "reset" });
+      return lifetime.run("goal-review-registration", () => {
+        const next = lane.then(() => register(request, read, signal));
+        lane = next.catch(() => {
+          dispatch({ type: "reset" });
+        });
+        return next;
       });
-      return next;
     },
     bindAttachments(
       questionId: string,
@@ -259,8 +268,6 @@ export function createWorkerGoalReview(options: {
       save([...refs, ...attached]);
       return attached.map((ref) => ref.id);
     },
-    dispose() {
-      dispatch({ type: "close" });
-    },
+    dispose,
   };
 }

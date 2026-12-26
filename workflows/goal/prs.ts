@@ -1,4 +1,5 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import type { RuntimeLifetime } from "../../shared/runtime-lifetime.ts";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { step, MAX_GOAL_PRS, commitOid } from "./pr-record-machine.ts";
@@ -204,20 +205,22 @@ export function isWakeEvent(event: PrEvent, before?: GoalPr, after?: GoalPr): bo
 /** One `forge-pr watch` process per open PR of a waiting goal. The goal runtime
  * calls `sync` whenever the goal changes, so watchers start and stop with the wait. */
 export class PrWatchers {
-  private readonly running = new Map<string, ChildProcess>();
+  private watchers = new Map<string, () => Promise<void>>();
 
-  constructor(private readonly onEvent: (ref: string, event: PrEvent) => void) {}
+  constructor(
+    private readonly onEvent: (ref: string, event: PrEvent) => void | Promise<void>,
+    private readonly lifetime: () => RuntimeLifetime,
+  ) {}
 
   /** Watch exactly these PRs. */
   sync(refs: readonly string[]) {
-    const wanted = new Set(refs);
-    for (const [ref, child] of this.running) {
-      if (wanted.has(ref)) continue;
-      this.running.delete(ref);
-      child.kill("SIGTERM");
+    const lifetime = this.lifetime();
+    for (const [ref, close] of this.watchers) {
+      if (!refs.includes(ref)) void close();
     }
-    for (const ref of wanted) {
-      if (!this.running.has(ref)) this.start(ref);
+    if (lifetime.closed) return;
+    for (const ref of refs) {
+      if (!this.watchers.has(ref)) this.start(ref);
     }
   }
 
@@ -226,7 +229,7 @@ export class PrWatchers {
   }
 
   watching(): string[] {
-    return [...this.running.keys()];
+    return [...this.watchers.keys()];
   }
 
   private start(ref: string) {
@@ -234,25 +237,39 @@ export class PrWatchers {
     const child = spawn(forgePrBin(), ["-R", repo, "watch", String(number)], {
       stdio: ["ignore", "pipe", "ignore"],
     });
+    const lifetime = this.lifetime();
     const watcherId = randomUUID();
     let eventSequence = 0;
-    this.running.set(ref, child);
-    const forget = () => {
-      if (this.running.get(ref) === child) this.running.delete(ref);
-    };
-    child.on("error", forget);
-    child.on("exit", forget);
-    createInterface({ input: child.stdout! }).on("line", (line) => {
+    const lines = createInterface({ input: child.stdout! });
+    const exited = lifetime.run(
+      `pr-watch/${ref}`,
+      () =>
+        new Promise<void>((resolve) => {
+          child.once("error", () => {});
+          child.once("close", () => {
+            close();
+            resolve();
+          });
+        }),
+    );
+    const close = lifetime.defer(`pr-watch/${ref}`, () => {
+      this.watchers.delete(ref);
+      lines.close();
+      child.kill("SIGTERM");
+      return exited;
+    });
+    this.watchers.set(ref, close);
+    lines.on("line", (line) => {
       let event: PrEvent;
       try {
         event = JSON.parse(line);
       } catch {
         return;
       }
-      if (this.running.get(ref) === child && event && typeof event.event === "string") {
+      if (this.watchers.get(ref) === close && event && typeof event.event === "string") {
         eventSequence++;
         event.watchEventId = `${watcherId}:${eventSequence}`;
-        this.onEvent(ref, event);
+        void lifetime.run("pr-event", () => this.onEvent(ref, event));
       }
     });
   }
