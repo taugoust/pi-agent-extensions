@@ -308,20 +308,12 @@ fabricate success. Worktree cleanup does not delete branches, mark work complete
 automatically alter task completion. Only worktrees registered to the managed task are covered;
 external or unregistered worktrees are outside this cleanup boundary.
 
-Legacy RPC coordinators without the current authenticated ancestry inventory fail closed on normal
-opted-in reap; no missing ancestry is treated as an empty worktree set. An explicit force reason
-allows the coordinator itself to be reaped after auditing discoverable registered leftovers and
-recording inventory uncertainty, but never removes worktrees. Such an audit does not establish that
-unregistered or external worktrees do not exist.
-
 Native forced-bypass history remains discoverable in the existing
 `<agent-dir>/state/subagent-worktrees-v1/*.json` ownership records as `reapAudits`, including
 actor/root identities, recorded and observed path identities, reason and provenance uncertainty.
 Retry is idempotent; capacity or persistence errors refuse reap rather than dropping audit history.
-Legacy audits survive report-storage deletion in
-`<agent-dir>/state/background-subagents-v1/worktree-reap-audit-*.json`; the reap result returns
-`auditPath`. These are audit records, not permissions or verification acceptance. Force skips
-removal entirely and preserves all activity, job/descendant, ownership and permission checks.
+These are audit records, not permissions or verification acceptance. Force skips removal entirely
+and preserves all activity, job/descendant, ownership and permission checks.
 
 ## Cancel versus reap
 
