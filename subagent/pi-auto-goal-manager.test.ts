@@ -965,7 +965,6 @@ test("pi-auto caller preflight is retryable before allocating a VM attempt", asy
       assignment,
       undefined,
       undefined,
-      undefined,
       origins,
     ),
     (error: unknown) => {
@@ -980,7 +979,6 @@ test("pi-auto caller preflight is retryable before allocating a VM attempt", asy
     "/workspace",
     spec,
     assignment,
-    undefined,
     undefined,
     undefined,
     origins,

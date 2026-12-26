@@ -42,7 +42,6 @@ sources=(
   subagent/platform.test.ts
   subagent/backend.ts
   subagent/background.ts
-  subagent/legacy-reap.test.ts
   subagent/outcome.ts
   subagent/outcome.test.ts
   subagent/dashboard.ts
@@ -98,7 +97,6 @@ compileSources=(
   subagent/platform.test.ts
   subagent/backend.ts
   subagent/background.ts
-  subagent/legacy-reap.test.ts
   subagent/outcome.ts
   subagent/config.test.ts
   subagent/pi-invocation.test.ts
@@ -191,7 +189,6 @@ if [[ "$tier" = fast ]]; then
   node --test "$workdir/out/shared/subagent-permission-machine.test.js"
   node --test "$workdir/out/subagent/process-identity.test.js"
   node --test "$workdir/out/subagent/platform.test.js"
-  node --test "$workdir/out/subagent/legacy-reap.test.js"
   node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
   node --test "$workdir/out/shared/root-prompt-relay.test.js"
   node --test "$workdir/out/subagent/config.test.js"
