@@ -310,10 +310,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   const requestShutdown = (ctx: ExtensionContext, sealedReap = false) => {
     void ctx.abort();
     ctx.shutdown();
-    // RPC shutdown is deferred until its next idle command boundary. This
-    // worker deliberately keeps stdin's FIFO open, so close its own endpoint
-    // after requesting graceful shutdown to wake the RPC input loop (never a
-    // parent-owned writer or EOF side effect).
+    // RPC shutdown is deferred until its next idle command boundary. Closing
+    // stdin after requesting graceful shutdown wakes the RPC input loop.
     if (ctx.mode === "rpc") {
       const timer = setTimeout(() => {
         try {
