@@ -51,7 +51,9 @@ pkgs.runCommand "openai-fast-mode-check"
       )
     );
     rpcTest = ./openai-fast-mode-check/rpc.py;
+    rpcFixtureTest = ./openai-fast-mode-check/test_rpc.py;
   }
   ''
+    RPC_FIXTURE="$rpcTest" python3 "$rpcFixtureTest"
     source ${./openai-fast-mode-check.sh}
   ''
