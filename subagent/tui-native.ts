@@ -7761,15 +7761,6 @@ export class TuiNativeManager {
       if (!(await this.tmux.inspect(m)).dead) throw new ManagedGoalStopPendingError();
     }, GOAL_EXIT_TIMEOUT_MS);
   }
-  /** A cancelled coordinator has nothing left to do, so its process ends too. Its records stay
-   * for resume and reap. A worker too old to exit keeps idling as before. */
-  private async exitCancelledCoordinator(m: TuiWorkerManifest) {
-    try {
-      await this.exitIdleWorker(m);
-    } catch (error) {
-      if (!/Unknown worker operation/.test(String(error))) throw error;
-    }
-  }
   /** Ends the Pi of a worker the parent cancelled. A worker that refuses or doesn't answer is
    * stopped through its verified process identity. Its dead pane is removed by reap, or on its
    * own once the parent got the notice. Returns why the process still runs, if it does.
@@ -8615,7 +8606,7 @@ export class TuiNativeManager {
         } finally {
           bounded.dispose();
         }
-        if (c.spec.assignedGoal) await this.exitCancelledCoordinator(m);
+        if (c.spec.assignedGoal) await this.exitIdleWorker(m);
         publishLifecycleControl(c, g, {
           type: "publishCancellation",
           cancelled: true,

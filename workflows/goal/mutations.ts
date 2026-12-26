@@ -151,7 +151,6 @@ export function bindGoalMutations(
           child: options.child,
           automaticRun: runtime.agentRunOrigin === "automatic",
           existingGoal: previous !== undefined,
-          legacyQueue: runtime.legacyQueueState !== undefined,
         },
       });
       if (!earlyDecision.accepted) throw new Error(createAdmissionMessage(earlyDecision));

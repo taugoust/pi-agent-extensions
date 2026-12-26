@@ -2486,19 +2486,12 @@ export default function (pi: ExtensionAPI) {
           if (generation !== sessionGeneration || lifecycleClosing || activeSessionId !== sessionId)
             throw new ErrorType(message);
         };
-        /** Ends a stopped coordinator's process. A worker too old to exit keeps the
-         * previous behavior: it idles until resumed or reaped. */
-        const exitStoppedCoordinator = async (
+        /** Ends a stopped coordinator's process. */
+        const exitStoppedCoordinator = (
           manager: NonNullable<ReturnType<typeof nativeTui>>,
           child: DelegatedGoalChild,
           entryId: string,
-        ) => {
-          try {
-            await manager.exitGoalWorker(sessionId, child, entryId);
-          } catch (error) {
-            if (!/Unknown worker operation/.test(String(error))) throw error;
-          }
-        };
+        ) => manager.exitGoalWorker(sessionId, child, entryId);
         const managedHandle = (
           entry: Readonly<DelegatedGoalEntry>,
           child: DelegatedGoalChild,

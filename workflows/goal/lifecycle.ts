@@ -35,9 +35,6 @@ import { DEFAULT_GOAL_SETTINGS, readGoalSettings } from "./settings.js";
 const REMOVED_QUEUE_SETTING_WARNING =
   "Ordered goal queue has been removed. Use /goal edit to reprioritize an active objective, or " +
   "start /goal <objectives> if no active goal exists.";
-const REMOVED_PERSISTED_QUEUE_WARNING =
-  "Ordered goal queue has been removed. Start /goal <objectives> to continue with one merged " +
-  "objective, or use /goal clear to discard the old queue state.";
 
 interface GoalLifecycleOptions {
   settingsPath?: string;
@@ -109,7 +106,6 @@ export function registerGoalLifecycle(
     runtime.clearGoalRecovery();
     runtime.clearBudgetWrapUp();
     runtime.clearStaleGoalToolCallBlock();
-    runtime.legacyQueueState = undefined;
     runtime.legacyExperimentalGoalsSetting = false;
     runtime.clearTerminalDetails();
     const settingsResult = readGoalSettings(options.settingsPath);
@@ -118,7 +114,6 @@ export function registerGoalLifecycle(
       settingsResult.kind === "loaded" ? settingsResult.settings : DEFAULT_GOAL_SETTINGS;
     runtime.settingsLoadIssue = settingsResult.kind === "invalid" ? settingsResult : undefined;
     runtime.activeGoal = undefined;
-    runtime.legacyQueueState = loaded.legacyQueueState;
     runtime.legacyExperimentalGoalsSetting =
       settingsResult.kind !== "invalid" && settingsResult.legacyExperimentalGoals;
     runController.bindSession(ctx);
@@ -130,7 +125,7 @@ export function registerGoalLifecycle(
         "warning",
       );
     }
-    if (runtime.legacyExperimentalGoalsSetting && !runtime.legacyQueueState) {
+    if (runtime.legacyExperimentalGoalsSetting) {
       notifyTerminal(ctx.ui, REMOVED_QUEUE_SETTING_WARNING, "warning");
     }
 
@@ -242,11 +237,6 @@ export function registerGoalLifecycle(
     }
 
     runtime.activeGoal = loaded.goal;
-    if (runtime.legacyQueueState) {
-      ctx.ui.setStatus(STATUS_KEY, undefined);
-      notifyTerminal(ctx.ui, REMOVED_PERSISTED_QUEUE_WARNING, "warning");
-      return;
-    }
     if (runtime.activeGoal) {
       runtime.persistGoal(runtime.activeGoal);
       runtime.ensureInactiveGoalContextContract(ctx);
@@ -273,11 +263,9 @@ export function registerGoalLifecycle(
     runtime.activeGoal = undefined;
     runtime.beginAgentRun(null, undefined);
     runtime.guardAbortGoalId = undefined;
-    runtime.legacyQueueState = undefined;
     if (!ctx.isIdle()) abortGoalTurn(runtime, ctx);
     try {
       const loaded = loadGoalStateFromSession(ctx);
-      runtime.legacyQueueState = loaded.legacyQueueState;
       const navigationPlan = lifecycleStep(undefined, {
         type: "restore",
         event: { type: "navigation-plan", loaded },
@@ -323,7 +311,6 @@ export function registerGoalLifecycle(
     runtime.clearBudgetWrapUp();
     runtime.clearStaleGoalToolCallBlock();
     runtime.activeGoal = undefined;
-    runtime.legacyQueueState = undefined;
     runtime.legacyExperimentalGoalsSetting = false;
     runtime.clearTerminalDetails();
     runtime.releaseWorkflow();

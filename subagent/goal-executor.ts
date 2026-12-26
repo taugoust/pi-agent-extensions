@@ -72,7 +72,7 @@ export type GoalChildHandle = {
   observe(): Promise<ChildGoalSnapshot>;
   prompt?(message: string): Promise<void>;
   /** Idle stop receipt cancels actual pending waiters before process teardown. */
-  settle?(expectedGoalId: string, expectedActivationId?: string): Promise<ChildGoalSnapshot>;
+  settle(expectedGoalId: string, expectedActivationId?: string): Promise<ChildGoalSnapshot>;
   prEvent?(
     ref: string,
     event: PrEvent,
@@ -254,7 +254,6 @@ export function createDelegatedGoalExecutor(options: {
     handle: GoalChildHandle,
     snapshot: ChildGoalSnapshot,
   ): Promise<ChildGoalSnapshot> {
-    if (!handle.settle) return snapshot; // Older executors have no cancellation receipt.
     const settled = validate(
       await handle.settle(snapshot.goalId, snapshot.activationId),
       snapshot.goalId,

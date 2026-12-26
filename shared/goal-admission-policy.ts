@@ -9,7 +9,7 @@ export type GoalAdmissionEvent =
   | { type: "command.pause"; status?: GoalStatus }
   | { type: "command.status"; status: GoalStatus }
   | { type: "command.prerequisite"; stage: "tools" | "workflow"; available: boolean }
-  | { type: "command.clear"; status?: GoalStatus; legacyQueue: boolean }
+  | { type: "command.clear"; status?: GoalStatus }
   | {
       type: "command.start-rollback";
       current?: { id: string; activationId?: string };
@@ -18,7 +18,6 @@ export type GoalAdmissionEvent =
       currentStatus?: GoalStatus;
       existingStatus?: GoalStatus;
       existingWaiting: boolean;
-      legacyQueue: boolean;
     }
   | { type: "mutation.request-owner"; requestSession: unknown; activeSession: unknown }
   | { type: "mutation.busy"; busy: boolean }
@@ -63,7 +62,6 @@ export type GoalAdmissionEvent =
       child: boolean;
       automaticRun: boolean;
       existingGoal: boolean;
-      legacyQueue: boolean;
     }
   | { type: "mutation.create-status"; start?: boolean }
   | {
@@ -82,7 +80,6 @@ export type GoalAdmissionEvent =
       child: boolean;
       automaticRun: boolean;
       existingGoal: boolean;
-      legacyQueue: boolean;
       status: "active" | "paused";
       modelAvailable: boolean;
       pendingMessages: boolean;
@@ -136,13 +133,11 @@ export type GoalAdmissionDecision =
         | "resume-stopped"
         | "pause"
         | "clear-active"
-        | "clear-legacy"
         | "clear-none"
         | "rollback-none"
         | "restore-waiting"
         | "restore-active"
         | "restore-stopped"
-        | "restore-legacy"
         | "clear-created";
       confirmationNeeded?: boolean;
       existingGoal?: boolean;
@@ -153,7 +148,6 @@ export type GoalAdmissionDecision =
       isActive?: boolean;
       blocksStaleCalls?: boolean;
       shouldRollback?: boolean;
-      clearLegacyQueue?: boolean;
     }
   | { accepted: false; reason: GoalAdmissionRejection; detail?: string };
 
@@ -194,12 +188,7 @@ export function decideGoalAdmission(event: GoalAdmissionEvent): GoalAdmissionDec
     case "command.clear":
       return {
         accepted: true,
-        action:
-          event.status !== undefined
-            ? "clear-active"
-            : event.legacyQueue
-              ? "clear-legacy"
-              : "clear-none",
+        action: event.status !== undefined ? "clear-active" : "clear-none",
       };
     case "command.start-rollback": {
       const same =
@@ -212,7 +201,6 @@ export function decideGoalAdmission(event: GoalAdmissionEvent): GoalAdmissionDec
           accepted: true,
           action: "rollback-none",
           shouldRollback: false,
-          clearLegacyQueue: event.legacyQueue && event.currentStatus === "active",
         };
       }
       if (event.existingStatus !== undefined) {
@@ -229,7 +217,7 @@ export function decideGoalAdmission(event: GoalAdmissionEvent): GoalAdmissionDec
       }
       return {
         accepted: true,
-        action: event.legacyQueue ? "restore-legacy" : "clear-created",
+        action: "clear-created",
         shouldRollback: true,
       };
     }
@@ -296,7 +284,7 @@ export function decideGoalAdmission(event: GoalAdmissionEvent): GoalAdmissionDec
     case "mutation.create-admission":
       if (event.child) return reject("child-create-forbidden");
       if (event.automaticRun) return reject("automatic-create-forbidden");
-      if (event.existingGoal || event.legacyQueue) return reject("goal-already-exists");
+      if (event.existingGoal) return reject("goal-already-exists");
       return { accepted: true };
     case "mutation.create-status": {
       const status = event.start === false ? "paused" : "active";
@@ -334,7 +322,7 @@ export function decideGoalAdmission(event: GoalAdmissionEvent): GoalAdmissionDec
     case "mutation.create":
       if (event.child) return reject("child-create-forbidden");
       if (event.automaticRun) return reject("automatic-create-forbidden");
-      if (event.existingGoal || event.legacyQueue) return reject("goal-already-exists");
+      if (event.existingGoal) return reject("goal-already-exists");
       if (event.status === "active") {
         if (!event.modelAvailable) return reject("model-required");
         if (event.pendingMessages) return reject("pending-messages");
