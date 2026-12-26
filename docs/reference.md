@@ -1047,17 +1047,6 @@ filesystem, process, network, and descendant enforcement.
 }
 
 {
-  "operation": "amend_acceptance",
-  "job_id": "subagent-job-...",
-  "child_id": "subagent-child-...",
-  "attempt": 2,
-  "worker_epoch": "...",
-  "acceptance_revision": 1,
-  "acceptance": ["Keep the remaining check"],
-  "reason": "The parent narrowed the task scope"
-}
-
-{
   "mode": "draft",
   "task": "Implement and commit the change in an isolated VM"
 }
@@ -1083,7 +1072,6 @@ disposition. Never combine an operation with launch options (`task`, `tasks`, `c
 | `profiles`                              | `agentScope?` (`user`, `project`, `both`)                                                                                                |
 | `resume`                                | `task_id`, `message?`, `compact?`                                                                                                        |
 | `recover_initial`                       | `action` (`inspect` or `reconcile`), `child_id`, `attempt`, `worker_epoch`, `job_id?`                                                    |
-| `amend_acceptance`                      | `child_id`, `attempt`, `worker_epoch`, `acceptance_revision`, `acceptance`, `reason`, `job_id?`                                          |
 | `prompt`                                | `child_id`, `message`, `job_id?`, `control_mode?`, `wait_for_response?`                                                                  |
 | `list`, `tasks`                         | `limit?` (1–50)                                                                                                                          |
 | `status`, `output`, `cancel`, `promote` | `job_id`                                                                                                                                 |
@@ -1112,12 +1100,6 @@ evidence. `reconcile` only records a proven dispatch or a proven not-dispatched 
 process death. Queued, unknown, missing and stale-epoch evidence keep the delivery fence. It never
 resends the initial prompt. Inspect the same child/attempt/worker epoch again after uncertainty
 clears before resuming.
-
-`amend_acceptance` is a parent-only scope change for the exact live worker attempt. It requires the
-current acceptance revision, a non-empty subset of the existing criteria, and a reason. The reason,
-prior scope and new scope are retained in the parent record. Amendment advances the worker revision,
-invalidate old outcome evidence and interrupts old verification. Fresh outcomes and configured
-verification are still required. A worker cannot waive its own criteria or runtime gates.
 
 Native workers can call `notify_parent({message, requires_guidance?})` without ending their task. A
 TUI worker's note that ends its turn is its report and wakes a background parent once. Mid-turn

@@ -558,7 +558,6 @@ test("goal_complete waits for every PR to merge with green CI", async () => {
   forge(2, { verdict: "ok", state: "merged", ci: "green" });
   result = await f.call("goal_complete", { summary: "Verified the change and its tests" });
   assert.equal(result.details.accepted, true, "workers rely on this to prove a completion");
-  f.runtime.clearCompletionStatusTimer();
   f.dispose();
 });
 
@@ -578,7 +577,6 @@ test("completing a paused current goal waits for its PRs too", async () => {
   forge(9, { verdict: "ok", state: "merged", ci: "green" });
   f.runtime.markGoalSeen();
   const result = await f.call("goal_manage", args);
-  f.runtime.clearCompletionStatusTimer();
   f.dispose();
 });
 
@@ -623,7 +621,6 @@ for (const tool of ["goal_complete", "goal_manage"]) {
         assert.equal(result.details?.accepted, undefined);
         assert.equal(result.terminate, undefined);
       } finally {
-        f.runtime.clearCompletionStatusTimer();
         f.dispose();
       }
     });

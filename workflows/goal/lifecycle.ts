@@ -101,7 +101,6 @@ export function registerGoalLifecycle(
     lifecycleGeneration += 1;
     runtime.bindWorkflowSession(ctx.sessionManager);
     runtime.replaceMenuSession();
-    runtime.clearCompletionStatusTimer();
     runtime.clearContinuationTracking();
     runtime.clearGoalWaitTimer();
     runtime.clearPendingGoalPrompts();
@@ -346,7 +345,6 @@ export function registerGoalLifecycle(
     runtime.legacyQueueState = undefined;
     runtime.legacyExperimentalGoalsSetting = false;
     ctx.ui.setStatus(STATUS_KEY, undefined);
-    runtime.clearCompletionStatusTimer();
     runtime.clearTerminalDetails();
     runtime.releaseWorkflow();
     runtime.unbindWorkflowSession(shutdownSession);
