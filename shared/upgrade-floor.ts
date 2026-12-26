@@ -1,49 +1,69 @@
 /**
- * One-time upgrade-floor migration (#1033). Deploy, stop every Pi, then run
+ * One-time upgrade-floor migration (#1033). Deploy, stop every Pi and Paseo, then run
  *   node "$PI_CODING_AGENT_DIR/extensions/shared/upgrade-floor.ts"
- * and start Pi again. It refuses while a Pi or a pre-systemd job runner is alive, so nothing that
- * still runs old code can hold or recreate the records it retires or converts.
+ * and start them again. It refuses while a Pi, Paseo or a pre-systemd job runner is alive, so
+ * nothing that still runs old code can hold or recreate the records it retires.
  */
+import { execFile } from "node:child_process";
 import { lstat, readdir, readFile, rm } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { processStartToken } from "./process-identity.mjs";
 import { worktreeLock } from "./worktree-lock.ts";
 
 export type FloorPaths = { agentDir: string; tuiRoot: string; goalsRoot: string };
-export type FloorReport = Record<string, number>;
-
-export function floorPaths(env = process.env, home = homedir()): FloorPaths {
-  const state = env.XDG_STATE_HOME || join(home, ".local", "state");
-  return {
-    agentDir: env.PI_CODING_AGENT_DIR ?? join(home, ".pi", "agent"),
-    tuiRoot: env.PI_TUI_WORKER_STATE_ROOT ?? join(state, "pi-tui"),
-    goalsRoot: env.PI_DELEGATED_GOALS_STATE_ROOT ?? join(state, "pi", "delegated-goals"),
-  };
-}
+export type Retired = { kind: string; id: string; detail?: string };
 
 const JOB = /^job-[0-9a-f]{24}$/;
 const OLD_TOMBSTONE = /^job-[0-9a-f]{24}\.removing-[0-9]+$/;
 const OLD_LOCK_LEFTOVER = /-(?:candidate|retired)-[a-f0-9]{32}$/;
 const JOB_UNIT_CGROUP = /\/pi-job-job-[0-9a-f]{24}\.service$/m;
 
-const entries = (dir: string) => readdir(dir).catch(() => [] as string[]);
-const readJson = async (path: string) => JSON.parse(await readFile(path, "utf8"));
-const isDirectory = (path: string) =>
-  lstat(path).then(
-    (info) => info.isDirectory(),
-    () => false,
-  );
+const gone = (error: unknown) =>
+  ["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "");
+async function absentAs<T>(read: Promise<T>, absent: T): Promise<T> {
+  try {
+    return await read;
+  } catch (error) {
+    if (gone(error)) return absent;
+    throw error;
+  }
+}
+const entries = (dir: string) => absentAs(readdir(dir), [] as string[]);
+const readJson = async (path: string) =>
+  absentAs(readFile(path, "utf8").then(JSON.parse), undefined);
+const isDirectory = async (path: string) =>
+  (await absentAs(lstat(path), undefined))?.isDirectory() === true;
+const taskLine = (task: unknown) =>
+  String(task ?? "")
+    .split("\n")[0]
+    .slice(0, 120);
+
 function alive(pid: unknown, token: unknown): boolean {
   if (!Number.isSafeInteger(pid) || typeof token !== "string") return false;
   try {
     return processStartToken(pid) === token;
-  } catch {
-    return false;
+  } catch (error) {
+    if (gone(error)) return false;
+    throw error;
   }
 }
 
-/** Pi processes and job runners outside a systemd unit belonging to this user. */
+/** Every path must be set and exist. A wrong guess would report nothing to retire. */
+export async function floorPaths(env = process.env): Promise<FloorPaths> {
+  const agentDir = env.PI_CODING_AGENT_DIR;
+  const tuiRoot = env.PI_TUI_WORKER_STATE_ROOT;
+  const goalsRoot =
+    env.PI_DELEGATED_GOALS_STATE_ROOT ??
+    (env.XDG_STATE_HOME && join(env.XDG_STATE_HOME, "pi", "delegated-goals"));
+  if (!agentDir || !tuiRoot || !goalsRoot)
+    throw new Error("Set PI_CODING_AGENT_DIR, PI_TUI_WORKER_STATE_ROOT and XDG_STATE_HOME");
+  for (const dir of [agentDir, tuiRoot])
+    if (!(await isDirectory(dir))) throw new Error(`${dir} is not a directory`);
+  return { agentDir, tuiRoot, goalsRoot };
+}
+
+/** Pi, Paseo and job runners outside a systemd unit belonging to this user. */
 export async function oldProcesses(procRoot = "/proc"): Promise<string[]> {
   const found: string[] = [];
   for (const pid of await entries(procRoot)) {
@@ -53,132 +73,190 @@ export async function oldProcesses(procRoot = "/proc"): Promise<string[]> {
       if ((await lstat(dir)).uid !== process.getuid!()) continue;
       const comm = (await readFile(join(dir, "comm"), "utf8")).trim();
       const argv = (await readFile(join(dir, "cmdline"), "utf8")).split("\0");
-      if (comm === "pi" || basename(argv[0]) === "pi") found.push(`${pid} pi`);
+      if (comm === "pi") found.push(`${pid} pi`);
+      else if (comm.startsWith("Paseo")) found.push(`${pid} Paseo`);
       else if (
         argv.some((arg) => arg.endsWith("/background-job/runner.mjs")) &&
         !JOB_UNIT_CGROUP.test(await readFile(join(dir, "cgroup"), "utf8"))
       )
         found.push(`${pid} job runner without a systemd unit`);
-    } catch {
-      // The process exited while it was being read.
+    } catch (error) {
+      if (!gone(error)) throw error;
     }
   }
   return found;
 }
 
 /** Jobs only old controllers wrote. Refuses while such a job's pane or command still runs. */
-async function oldJobs(jobs: string): Promise<string[]> {
-  const retire: string[] = [];
+async function oldJobs(jobs: string): Promise<Retired[]> {
+  const retire: Retired[] = [];
   for (const id of (await entries(jobs)).filter((name) => JOB.test(name))) {
     const dir = join(jobs, id);
-    const launch = await readJson(join(dir, "launch.json")).catch(() => undefined);
-    const pane = (await readJson(join(dir, "metadata.json")).catch(() => ({}))).pane;
+    const launch = await readJson(join(dir, "launch.json"));
+    const metadata = (await readJson(join(dir, "metadata.json"))) ?? {};
+    const unread = !(await absentAs(lstat(join(dir, "notified")), undefined));
+    const detail = `${unread ? "unread" : "read"} ${taskLine(metadata.command)}`;
     if (launch && !launch.unit) {
-      const command = await readJson(join(dir, "process.json")).catch(() => undefined);
+      const command = await readJson(join(dir, "process.json"));
       if (alive(launch.panePid, launch.paneStartToken) || alive(command?.pid, command?.startToken))
         throw new Error(`Background job ${id} without a systemd unit is still running`);
-      retire.push(id);
-    } else if (pane && (!pane.windowId || !pane.controlToken)) retire.push(id);
+      retire.push({ kind: "background job without a systemd unit", id, detail });
+    } else if (metadata.pane && (!metadata.pane.windowId || !metadata.pane.controlToken))
+      retire.push({ kind: "old adopted pane job", id, detail });
   }
   return retire;
 }
 
-async function retireJobs(jobs: string, retire: string[], report: FloorReport): Promise<void> {
-  for (const id of retire) {
-    const release = await worktreeLock(join(jobs, `.job-lock-${id}`), { waitMs: 5_000 });
-    if (!release) throw new Error(`Background job ${id} is locked`);
-    try {
-      await rm(join(jobs, id), { recursive: true, force: true });
-    } finally {
-      await release();
-    }
+/** RPC tasks a saved Goal still points at would make the Goal unclearable. */
+async function refuseGoalReferences(agentDir: string, tasks: string[]): Promise<void> {
+  if (!tasks.length) return;
+  const goals = (await readJson(join(agentDir, "defaults", "workflows.json")))?.goals;
+  if (!goals?.taskData || !goals?.taskBinary)
+    throw new Error("Old RPC tasks exist but the saved Goal store is not configured");
+  const { stdout } = await promisify(execFile)(
+    goals.taskBinary,
+    ["rc.confirmation=off", "rc.hooks=off", "rc.gc=off", "export"],
+    { env: { ...process.env, TASKDATA: goals.taskData, TASKRC: "/dev/null" }, maxBuffer: 1 << 28 },
+  );
+  const referenced = tasks.filter((task) => stdout.includes(task));
+  if (referenced.length)
+    throw new Error(`Saved Goals still point at old RPC tasks:\n${referenced.join("\n")}`);
+}
+
+async function headless(root: string): Promise<Retired[]> {
+  const nativeDirs = new Set<string>();
+  for (const name of await entries(join(root, "groups"))) {
+    const text = await absentAs(readFile(join(root, "groups", name), "utf8"), "");
+    for (const match of text.matchAll(/"[^"]*\/workers\/([0-9a-f]{24})"/g))
+      nativeDirs.add(match[1]);
   }
-  report["old background jobs"] = retire.length;
+  const retired: Retired[] = [];
+  const groups = join(root, "headless-groups");
+  for (const name of (await entries(groups)).filter((file) => file.endsWith(".json"))) {
+    const group = (await readJson(join(groups, name))) ?? {};
+    for (const child of group.children ?? []) {
+      const worker = /\/workers\/([0-9a-f]{24})$/.exec(String(child.directory ?? ""))?.[1];
+      const detail = `${child.reaped ? "read" : "unread"} ${taskLine(child.spec?.task)}`;
+      retired.push({
+        kind: "headless worker",
+        id: `${name.slice(0, -5)} ${child.childId}`,
+        detail,
+      });
+      if (worker && !nativeDirs.has(worker))
+        await rm(join(root, "workers", worker), { recursive: true, force: true });
+    }
+    await rm(join(groups, name), { force: true });
+  }
+  for (const name of await entries(root)) {
+    const path = join(root, name);
+    const headlessLock = /^headless-owner-[0-9a-f]{32}\.lock$/.test(name);
+    const fileShaped = /^owner-[0-9a-f]{32}\.lock$/.test(name) && !(await isDirectory(path));
+    if (!headlessLock && !fileShaped) continue;
+    await rm(path, { recursive: true, force: true });
+    retired.push({ kind: "old owner lock file", id: name });
+  }
+  return retired;
+}
+
+async function backgroundGroups(state: string): Promise<Retired[]> {
+  const jobs = join(state, "background-subagents-v1", "jobs");
+  const retired: Retired[] = [];
+  for (const id of await entries(jobs)) {
+    const record = (await readJson(join(jobs, id, "state.json"))) ?? {};
+    const unread = !(await absentAs(lstat(join(jobs, id, "notified")), undefined));
+    const detail = `${unread ? "unread" : "read"} ${taskLine(record.summary)}`;
+    retired.push({ kind: "old background group", id, detail });
+  }
+  await rm(jobs, { recursive: true, force: true });
+  return retired;
 }
 
 /** Old controllers published directory locks and left candidates, retirees and tombstones. */
-async function retireOldLocks(dirs: string[], report: FloorReport): Promise<void> {
-  report["old locks and tombstones"] = 0;
+async function oldLocks(dirs: string[]): Promise<Retired[]> {
+  const retired: Retired[] = [];
   for (const dir of dirs) {
     for (const name of await entries(dir)) {
       const path = join(dir, name);
       const oldLock = name.includes("lock") && (await isDirectory(path));
       if (!oldLock && !OLD_TOMBSTONE.test(name) && !OLD_LOCK_LEFTOVER.test(name)) continue;
       await rm(path, { recursive: true, force: true });
-      report["old locks and tombstones"]++;
+      retired.push({ kind: "old lock or tombstone", id: path });
     }
   }
+  return retired;
 }
 
-async function retireHeadless(root: string, report: FloorReport): Promise<void> {
-  const groups = join(root, "headless-groups");
-  const nativeDirs = new Set<string>();
-  for (const name of await entries(join(root, "groups"))) {
-    const text = await readFile(join(root, "groups", name), "utf8").catch(() => "");
-    for (const match of text.matchAll(/"[^"]*\/workers\/([0-9a-f]{24})"/g))
-      nativeDirs.add(match[1]);
+async function removeEach(dir: string, kind: string, pattern: RegExp): Promise<Retired[]> {
+  const retired: Retired[] = [];
+  for (const name of (await entries(dir)).filter((entry) => pattern.test(entry))) {
+    await rm(join(dir, name), { recursive: true, force: true });
+    retired.push({ kind, id: name });
   }
-  report["headless groups"] = 0;
-  report["headless worker directories"] = 0;
-  for (const name of (await entries(groups)).filter((file) => file.endsWith(".json"))) {
-    const group = await readJson(join(groups, name)).catch(() => ({ children: [] }));
-    for (const child of group.children ?? []) {
-      const worker = /\/workers\/([0-9a-f]{24})$/.exec(String(child.directory ?? ""))?.[1];
-      if (!worker || nativeDirs.has(worker)) continue;
-      await rm(join(root, "workers", worker), { recursive: true, force: true });
-      report["headless worker directories"]++;
-    }
-    await rm(join(groups, name), { force: true });
-    report["headless groups"]++;
-  }
-  report["old owner lock files"] = 0;
-  for (const name of await entries(root)) {
-    const path = join(root, name);
-    const headless = /^headless-owner-[0-9a-f]{32}\.lock$/.test(name);
-    const fileShaped = /^owner-[0-9a-f]{32}\.lock$/.test(name) && !(await isDirectory(path));
-    if (!headless && !fileShaped) continue;
-    await rm(path, { recursive: true, force: true });
-    report["old owner lock files"]++;
-  }
-}
-
-async function removeAll(path: string, label: string, report: FloorReport) {
-  report[label] = (await entries(path)).length;
-  await rm(path, { recursive: true, force: true });
+  return retired;
 }
 
 export async function migrateUpgradeFloor(
   paths: FloorPaths,
   procRoot = "/proc",
-): Promise<FloorReport> {
+): Promise<Retired[]> {
   const running = await oldProcesses(procRoot);
   if (running.length)
     throw new Error(
-      `Stop every Pi and old job runner before migrating. Still running:\n${running.join("\n")}`,
+      `Stop every Pi and Paseo before migrating. Still running:\n${running.join("\n")}`,
     );
   const state = join(paths.agentDir, "state");
-  const jobs = join(state, "background-jobs-v1");
-  const retire = await oldJobs(join(jobs, "jobs"));
-  const report: FloorReport = {};
-  await retireOldLocks([jobs, join(jobs, "jobs"), join(state, "subagent-worktrees-v1")], report);
-  await retireJobs(join(jobs, "jobs"), retire, report);
-  await retireHeadless(paths.tuiRoot, report);
-  await removeAll(join(state, "background-subagents-v1", "jobs"), "old background groups", report);
-  await removeAll(join(state, "native-tasks-v1"), "old RPC tasks", report);
-  report["old RPC child agent directories"] = 0;
-  for (const name of await entries(join(paths.agentDir, "subagents"))) {
-    if (!/^subagent-child-[0-9a-f]{24}$/.test(name)) continue;
-    await rm(join(paths.agentDir, "subagents", name), { recursive: true, force: true });
-    report["old RPC child agent directories"]++;
+  const jobStore = join(state, "background-jobs-v1");
+  const retire = await oldJobs(join(jobStore, "jobs"));
+  const rpcTasks = join(state, "native-tasks-v1");
+  const tasks = (await entries(rpcTasks)).filter((name) => /^subagent-task-/.test(name));
+  await refuseGoalReferences(paths.agentDir, tasks);
+  // Directory locks go before taking the current file locks at the same paths.
+  const retired = await oldLocks([
+    jobStore,
+    join(jobStore, "jobs"),
+    join(state, "subagent-worktrees-v1"),
+  ]);
+  const releases = [];
+  try {
+    for (const lock of [
+      join(jobStore, ".lock"),
+      join(jobStore, ".runtime-lock"),
+      join(jobStore, ".retention-lock"),
+      join(paths.tuiRoot, ".retention-lock"),
+    ]) {
+      const release = await worktreeLock(lock, { waitMs: 5_000 });
+      if (!release) throw new Error(`${lock} is held. Something is still running`);
+      releases.push(release);
+    }
+    for (const job of retire)
+      await rm(join(jobStore, "jobs", job.id), { recursive: true, force: true });
+    retired.push(...retire, ...(await headless(paths.tuiRoot)), ...(await backgroundGroups(state)));
+    for (const task of tasks) {
+      const record = await readJson(join(rpcTasks, task, "state.json"));
+      retired.push({ kind: "old RPC task", id: task, detail: taskLine(record?.spec?.task) });
+    }
+    await rm(rpcTasks, { recursive: true, force: true });
+    retired.push(
+      ...(await removeEach(
+        join(paths.agentDir, "subagents"),
+        "old RPC child agent directory",
+        /^subagent-child-[0-9a-f]{24}$/,
+      )),
+      ...(await removeEach(paths.goalsRoot, "old saved Goal catalog file", /./)),
+      ...(await removeEach(paths.agentDir, "old global Goal file", /^pi-goal-state\.json$/)),
+    );
+    return retired;
+  } finally {
+    for (const release of releases.reverse()) await release();
   }
-  await removeAll(paths.goalsRoot, "old saved Goal catalog files", report);
-  return report;
 }
 
 if (import.meta.main) {
   try {
-    const report = await migrateUpgradeFloor(floorPaths());
-    for (const [label, count] of Object.entries(report)) console.log(`${count}\t${label}`);
+    const retired = await migrateUpgradeFloor(await floorPaths());
+    for (const { kind, id, detail } of retired)
+      console.log(`${kind}\t${id}${detail ? `\t${detail}` : ""}`);
+    console.log(`Retired ${retired.length} old records.`);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
