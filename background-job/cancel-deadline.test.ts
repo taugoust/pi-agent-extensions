@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import backgroundJob from "./index.ts";
 import { BackgroundJobManager, ReapReservation } from "./manager.ts";
 import { JobStore } from "./store.ts";
 import type { JobRecord } from "./types.ts";
+import { WatchManager } from "./watch.ts";
 
 const id = `job-${"a".repeat(24)}`;
 const running = {
@@ -27,15 +28,27 @@ const terminal = {
   },
 } as JobRecord;
 
-function tool() {
+async function tool(t: TestContext) {
+  const handlers = new Map<string, any[]>();
+  t.mock.method(JobStore.prototype, "withLock", async (work) => work(async () => {}));
+  t.mock.method(WatchManager.prototype, "beginOwnerSettlementLocked", async () => {});
+  t.mock.method(WatchManager.prototype, "finishOwnerSettlementLocked", async () => {});
   let registered: any;
   backgroundJob({
-    on() {},
+    on(name, handler) {
+      handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+    },
     registerCommand() {},
     registerTool(value) {
       registered = value;
     },
   } as any);
+  const event = { reason: "startup" };
+  for (const handler of handlers.get("session_start") ?? []) await handler(event, context);
+  t.after(async () => {
+    for (const handler of handlers.get("session_shutdown") ?? [])
+      await handler({ reason: "quit" }, context);
+  });
   return registered;
 }
 
@@ -56,6 +69,7 @@ test("cancel returns at its deadline while stop hangs and preserves late complet
     return stop.promise;
   });
   const notified = t.mock.method(JobStore.prototype, "markNotified", async () => true);
+  const job = await tool(t);
   const enter = ReapReservation.prototype.enter;
   let releases = 0;
   t.mock.method(ReapReservation.prototype, "enter", function () {
@@ -67,7 +81,7 @@ test("cancel returns at its deadline while stop hangs and preserves late complet
     };
   });
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const result = tool().execute(
+  const result = job.execute(
     "cancel-hangs",
     { action: "cancel", job_id: id },
     undefined,
@@ -101,6 +115,7 @@ test("cancel deadline covers ownership lookup without requesting an unverified s
     return lookup.promise;
   });
   const cancel = t.mock.method(BackgroundJobManager.prototype, "cancel", async () => terminal);
+  const job = await tool(t);
   const enter = ReapReservation.prototype.enter;
   t.mock.method(ReapReservation.prototype, "enter", function () {
     const release = enter.call(this);
@@ -110,7 +125,7 @@ test("cancel deadline covers ownership lookup without requesting an unverified s
     };
   });
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const result = tool().execute(
+  const result = job.execute(
     "lookup-hangs",
     { action: "cancel", job_id: id },
     undefined,
@@ -132,9 +147,16 @@ test("cancel refreshes UI status without rescanning job history", async (t) => {
   t.mock.method(JobStore.prototype, "initialize", async () => {});
   t.mock.method(BackgroundJobManager.prototype, "get", async () => running);
   t.mock.method(BackgroundJobManager.prototype, "cancel", async () => terminal);
-  const refresh = t.mock.method(BackgroundJobManager.prototype, "listSession", async () => []);
+  const polled = Promise.withResolvers<void>();
+  const refresh = t.mock.method(BackgroundJobManager.prototype, "listSession", async () => {
+    polled.resolve();
+    return [];
+  });
   const notified = t.mock.method(JobStore.prototype, "markNotified", async () => true);
-  const response = await tool().execute(
+  const job = await tool(t);
+  await polled.promise;
+  refresh.mock.resetCalls();
+  const response = await job.execute(
     "cached-status",
     { action: "cancel", job_id: id },
     undefined,
@@ -156,7 +178,8 @@ test("cancel preserves ordinary successful results and notification acknowledgem
   t.mock.method(BackgroundJobManager.prototype, "get", async () => running);
   t.mock.method(BackgroundJobManager.prototype, "cancel", async () => terminal);
   const notified = t.mock.method(JobStore.prototype, "markNotified", async () => true);
-  const response = await tool().execute(
+  const job = await tool(t);
+  const response = await job.execute(
     "success",
     { action: "cancel", job_id: id },
     undefined,
@@ -176,8 +199,9 @@ test("cancel still rejects foreign ownership before stopping a job", async (t) =
     metadata: { ...running.metadata, sessionId: "foreign-owner" },
   }));
   const cancel = t.mock.method(BackgroundJobManager.prototype, "cancel", async () => terminal);
+  const job = await tool(t);
   await assert.rejects(
-    tool().execute("foreign", { action: "cancel", job_id: id }, undefined, undefined, context),
+    job.execute("foreign", { action: "cancel", job_id: id }, undefined, undefined, context),
   );
   assert.equal(cancel.mock.callCount(), 0);
 });

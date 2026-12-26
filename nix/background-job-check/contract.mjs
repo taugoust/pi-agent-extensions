@@ -32,32 +32,49 @@ if (tools.size !== 1 || !tools.has("background_job"))
   throw new Error("extension did not register exactly one background_job tool");
 if (!commands.has("background-jobs"))
   throw new Error("extension did not register its human job manager");
+const initialContext = {
+  cwd: process.cwd(),
+  hasUI: false,
+  sessionManager: { getSessionId: () => "unavailable-session" },
+};
+await handlers.get("session_start")({ reason: "startup" }, initialContext);
 let blocked = false;
 try {
   await tools
     .get("background_job")
     .execute("start-1", { action: "start", command: "printf forbidden" }, undefined, undefined, {
-      cwd: process.cwd(),
-      sessionManager: {},
+      ...initialContext,
     });
 } catch (error) {
   blocked = error instanceof Error;
 }
 if (!blocked)
   throw new Error("full AgentSH selection did not fail closed before native background execution");
+await handlers.get("session_shutdown")({ reason: "quit" }, initialContext);
 
 delete process.env.PI_SUPERVISED;
 globalThis.__paeCommandAuthorityV1 = { protocol: 1, active: true, consume: () => false };
 const nativeExtension = (await import("./out/background-job/index.js?native-contract")).default;
 const nativeTools = new Map();
+const nativeHandlers = new Map();
 nativeExtension({
   registerTool(tool) {
     nativeTools.set(tool.name, tool);
   },
   registerCommand() {},
-  on() {},
+  on(name, handler) {
+    nativeHandlers.set(name, [...(nativeHandlers.get(name) ?? []), handler]);
+  },
   sendMessage() {},
 });
+const nativeContext = {
+  cwd: process.cwd(),
+  hasUI: false,
+  sessionManager: { getSessionId: () => "native-session" },
+};
+const nativeStart = { reason: "startup" };
+for (const handler of nativeHandlers.get("session_start") ?? [])
+  await handler(nativeStart, nativeContext);
 let receiptBlocked = false;
 try {
   await nativeTools
@@ -78,6 +95,8 @@ try {
 if (!receiptBlocked)
   throw new Error("background start was not bound to an exact Permission Gate receipt");
 delete globalThis.__paeCommandAuthorityV1;
+for (const handler of nativeHandlers.get("session_shutdown") ?? [])
+  await handler({ reason: "quit" }, nativeContext);
 
 const originalPlatform = process.platform;
 Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });

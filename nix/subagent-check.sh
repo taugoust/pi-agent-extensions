@@ -56,6 +56,7 @@ sources=(
   shared/watch-menu.ts
   shared/task-interactions.ts
   shared/quiet-state.ts
+  shared/runtime-lifetime.ts
   shared/status-line.ts
   shared/quiet-state-machine.ts
   shared/quiet-state-machine.test.ts

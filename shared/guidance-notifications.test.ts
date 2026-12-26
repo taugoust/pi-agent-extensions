@@ -67,7 +67,12 @@ function fixture(t: any, retained: any[] = []) {
   };
   const quiet = installQuietState(pi, 5, () => "send");
   quiet.setGuidanceSource(() => live);
+  let started = false;
   const emit = async (name: string, event: any = {}) => {
+    if (name === "session_start") {
+      if (started) await emit("session_shutdown", { reason: "reload" });
+      started = true;
+    } else if (name === "session_shutdown") started = false;
     for (const fn of handlers.get(name) ?? []) await fn(event, ctx);
   };
   const advance = async (ms: number) => {
@@ -321,6 +326,7 @@ test("explicit notification Cancel consumes only the dismissed guidance revision
     },
   });
   t.after(uninstall);
+  await f.emit("session_start");
   f.quiet.enqueue(f.ctx, {
     kind: "notification",
     id: "explicit-cancel",
@@ -328,7 +334,6 @@ test("explicit notification Cancel consumes only the dismissed guidance revision
     requires_guidance: true,
     message: "Await explicit dismissal",
   });
-  await f.emit("session_start");
   await f.advance(5);
   assert.deepEqual(origins, ["notification"]);
   assert.equal(f.messages.length, 0);
