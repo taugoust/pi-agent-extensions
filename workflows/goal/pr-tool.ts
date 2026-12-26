@@ -345,28 +345,20 @@ function eventSummary(pr: GoalPr, event: PrEvent): string {
 }
 
 export function registerGoalPrTool(pi: ExtensionAPI, runtime: GoalRuntime) {
-  let retryInFlight: Promise<void> | undefined;
-  let pendingRetry: { ctx: StatusContext; guard: () => void; signal: AbortSignal } | undefined;
-  const startRetryLoop = () => {
-    retryInFlight = (async () => {
-      while (pendingRetry) {
-        const request = pendingRetry;
-        pendingRetry = undefined;
-        await retryPendingMergedWorktrees(request.ctx, request.guard, request.signal);
-      }
-    })().finally(() => {
-      retryInFlight = undefined;
-      if (pendingRetry) void startRetryLoop().catch(() => undefined);
-    });
-    return retryInFlight;
-  };
+  let retry: { signal: AbortSignal; promise: Promise<void> } | undefined;
   runtime.retryMergedWorktrees = (ctx, guard, signal) => {
-    pendingRetry = { ctx, guard, signal };
-    return retryInFlight ?? startRetryLoop();
+    if (retry?.signal === signal) return retry.promise;
+    const promise = runtime.lifetime
+      .run("merged-worktrees", () => retryPendingMergedWorktrees(ctx, guard, signal))
+      .finally(() => {
+        if (retry?.promise === promise) retry = undefined;
+      });
+    retry = { signal, promise };
+    return promise;
   };
 
   runtime.onPrEvent = (ctx, pr, event) => {
-    void (async () => {
+    void runtime.lifetime.run("pr-event", async () => {
       try {
         const goal = runtime.activeGoal;
         const goalId = goal?.id;
@@ -417,7 +409,7 @@ export function registerGoalPrTool(pi: ExtensionAPI, runtime: GoalRuntime) {
           { deliverAs: "followUp", triggerTurn: true },
         );
       }
-    })();
+    });
   };
 
   pi.registerTool(

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { RuntimeLifetime } from "../../shared/runtime-lifetime.ts";
 import { step as stepGoalLifecycle } from "../../shared/goal-lifecycle-machine.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -294,9 +295,8 @@ export class GoalRuntime {
   private goalStateSink?: (snapshot: GoalStateSnapshot) => void;
   legacyQueueState?: LegacyQueueState;
   legacyExperimentalGoalsSetting = false;
-  completionStatusTimer?: NodeJS.Timeout;
-  private continuationDispatchTimer?: NodeJS.Timeout;
-  private readonly goalWaitTimer = new GoalWaitTimer();
+  lifetime!: RuntimeLifetime;
+  private readonly goalWaitTimer = new GoalWaitTimer(() => this.lifetime);
   private goalWaitState: GoalWaitState = {};
   continuationIntent?: ContinuationTicket;
   continuationDelivery?: ContinuationTicket;
@@ -316,7 +316,10 @@ export class GoalRuntime {
   staleGoalToolCallsBlocked = false;
   private readonly workflowMutex: WorkflowMutex;
   /** Watches the open PRs of a waiting goal. */
-  readonly prWatchers = new PrWatchers((ref, event) => this.handlePrEvent(ref, event));
+  readonly prWatchers = new PrWatchers(
+    (ref, event) => this.handlePrEvent(ref, event),
+    () => this.lifetime,
+  );
   /** Told about PR events worth waking the goal for. Set by the goal_pr tool module. */
   onPrEvent?: (ctx: StatusContext | undefined, pr: GoalPr, event: PrEvent) => void;
   retryMergedWorktrees?: (
@@ -339,6 +342,7 @@ export class GoalRuntime {
   pendingNonGoalInputs: PendingNonGoalInput[] = [];
   menuGeneration = 0;
   menuController = new AbortController();
+  private continuationTimer?: () => Promise<void>;
 
   readonly pi: ExtensionAPI;
   /** Pi Auto workers: the host applies, publishes and completes the Goal. */
@@ -926,7 +930,6 @@ export class GoalRuntime {
   }
 
   updateStatus(ctx: StatusContext, goal: ActiveGoal) {
-    this.clearCompletionStatusTimer();
     const footer = formatFooterStatus(goal, this.continuationLimits.automaticTurns, ctx.ui.theme);
     ctx.ui.setStatus(STATUS_KEY, footer);
   }
@@ -1387,17 +1390,16 @@ export class GoalRuntime {
     this.clearContinuationDispatchTimer();
     const generation = this.menuGeneration,
       activation = this.activeGoal;
-    this.continuationDispatchTimer = setTimeout(() => {
-      this.continuationDispatchTimer = undefined;
+    this.continuationTimer = this.lifetime.after("goal-continuation", 0, () => {
+      this.continuationTimer = undefined;
       if (!this.timerStillCurrent(generation, activation, goalId)) return;
       this.dispatchContinuationIfSettled(ctx);
-    }, 0);
+    });
   }
 
   private clearContinuationDispatchTimer() {
-    if (!this.continuationDispatchTimer) return;
-    clearTimeout(this.continuationDispatchTimer);
-    this.continuationDispatchTimer = undefined;
+    void this.continuationTimer?.();
+    this.continuationTimer = undefined;
   }
 
   consumeCancelledGoalPrompt(prompt: string) {
@@ -1731,14 +1733,7 @@ export class GoalRuntime {
   }
 
   showCompletionStatus(ctx: StatusContext) {
-    this.clearCompletionStatusTimer();
     ctx.ui.setStatus(STATUS_KEY, undefined);
-  }
-
-  clearCompletionStatusTimer() {
-    if (!this.completionStatusTimer) return;
-    clearTimeout(this.completionStatusTimer);
-    this.completionStatusTimer = undefined;
   }
 
   private rememberPendingGoalPrompt(goalId: string, prompt: string, resetSafetyEpoch: boolean) {

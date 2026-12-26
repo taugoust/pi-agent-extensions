@@ -74,7 +74,7 @@ tests=(
   workflows/goal/goal-run-machine.test.ts
   workflows/goal/workflow-mutex-machine.test.ts
   workflows/goal/managed-run-machine.test.ts
-  workflows/goal/continuation-machine.test.ts
+  workflows/goal/wait.test.ts
   workflows/goal/prompt-machine.test.ts
   workflows/goal/goal-wait-machine.test.ts
   workflows/goal/short-text.test.ts

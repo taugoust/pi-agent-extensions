@@ -1,4 +1,5 @@
 import { registerHooks } from "node:module";
+import { createLifetime } from "../shared/runtime-lifetime.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -74,6 +75,7 @@ test(
       },
     };
     const runtime = {
+      lifetime: createLifetime(),
       activeGoal: null,
       snapshotSettingsApplicationState: () => ({}),
       settings: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },

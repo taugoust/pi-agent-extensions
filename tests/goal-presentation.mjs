@@ -27,6 +27,7 @@ const { registerGoalManagement } = await jiti.import(
   join(sourceRoot, "workflows/goal/model-control.ts"),
 );
 const { GoalRuntime } = await jiti.import(join(sourceRoot, "workflows/goal/runtime.ts"));
+const { createLifetime } = await jiti.import(join(sourceRoot, "shared/runtime-lifetime.ts"));
 const { bindGoalMutations } = await jiti.import(join(sourceRoot, "workflows/goal/mutations.ts"));
 const { mutateProgress } = await jiti.import(join(sourceRoot, "shared/goal-progress.ts"));
 const { normalizeGoalManageDisplay } = await jiti.import(
@@ -48,7 +49,7 @@ function fixture() {
     sendMessage() {},
     getActiveTools: () => ["goal_complete", "goal_blocked", "goal_wait"],
   };
-  const runtime = new GoalRuntime(pi);
+  const runtime = Object.assign(new GoalRuntime(pi), { lifetime: createLifetime() });
   const ctx = {
     cwd: "/nonexistent/offline-goal-presentation",
     model: { id: "offline" },
@@ -254,7 +255,6 @@ test("paused completion preserves structured verification data", async () => {
     assert.equal(normalizeGoalManageDisplay(JSON.parse(JSON.stringify(result))).isError, false);
     assert.deepEqual(result, snapshot);
   } finally {
-    f.runtime.clearCompletionStatusTimer();
   }
 });
 

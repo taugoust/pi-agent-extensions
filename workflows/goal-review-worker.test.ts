@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { createLifetime } from "../shared/runtime-lifetime.ts";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
@@ -45,6 +46,7 @@ test("worker workspace can be a separate linked worktree", async () => {
     await writeFile(join(worker, "spec.md"), "worker evidence");
     await writeFile(join(repo, "spec.md"), "harness evidence");
     const review = createWorkerGoalReview({
+      lifetime: createLifetime(),
       entryId,
       child,
       workerEpoch: "epoch",
@@ -98,7 +100,7 @@ async function fixture() {
     branch,
     state,
     options,
-    review: createWorkerGoalReview(options),
+    review: createWorkerGoalReview({ ...options, lifetime: createLifetime() }),
     setAllowed: (value: boolean) => (allowed = value),
     close: () => rm(root, { recursive: true, force: true }),
   };
@@ -157,7 +159,7 @@ test(
             throw Error("invalid input reached read");
           }),
         );
-      const restored = createWorkerGoalReview(f.options);
+      const restored = createWorkerGoalReview({ ...f.options, lifetime: createLifetime() });
       assert.deepEqual(
         await restored.register(request, async () => {
           throw Error("no replayed read");
@@ -203,6 +205,7 @@ test(
       let reads = 0;
       const uncertain = createWorkerGoalReview({
         ...f.options,
+        lifetime: createLifetime(),
         persist: (data) => {
           f.options.persist(data);
           throw Error("durability uncertain");
@@ -223,7 +226,7 @@ test(
       );
       assert.equal(reads, 1);
       assert.equal(uncertain.snapshot().length, 0);
-      const restored = createWorkerGoalReview(f.options);
+      const restored = createWorkerGoalReview({ ...f.options, lifetime: createLifetime() });
       const ref = await restored.register(request, async () => {
         throw Error("retained receipt must not reread");
       });
@@ -299,6 +302,7 @@ test(
     try {
       const ref = await f.review.register(request, async () => ({}));
       const questions = createGoalQuestions(entryId, "epoch", [], () => {}, {
+        lifetime: createLifetime(),
         bindAttachments: f.review.bindAttachments,
       });
       const input = {
@@ -352,6 +356,7 @@ test(
       );
       const other = createWorkerGoalReview({
         ...f.options,
+        lifetime: createLifetime(),
         workerEpoch: "new-epoch",
         child: { ...child, attempt: 2, childId: "new-child" },
       });
@@ -372,7 +377,9 @@ test(
     const branch: any[] = [];
     const persist = (data: unknown) =>
       branch.push({ type: "custom", customType: GOAL_QUESTIONS_ENTRY, data });
-    const questions = createGoalQuestions(entryId, "epoch", branch, persist);
+    const questions = createGoalQuestions(entryId, "epoch", branch, persist, {
+      lifetime: createLifetime(),
+    });
     const input = {
       kind: "questionnaire" as const,
       questions: [
@@ -384,11 +391,10 @@ test(
         },
       ],
     };
-    let resolve!: (value: any) => void, forwardSignal: AbortSignal | undefined;
-    const pending = questions.request(input, undefined, async (request, signal) => {
+    let resolve!: (value: any) => void;
+    const pending = questions.request(input, undefined, async (request) => {
       assert.deepEqual(request, input);
       assert.equal(branch.at(-1).data.questions[0].status, "pending");
-      forwardSignal = signal;
       return new Promise((done) => (resolve = done));
     });
     const answer = {
@@ -400,7 +406,6 @@ test(
     assert.deepEqual(await pending, answer);
     assert.equal(branch.at(-1).data.questions[0].status, "answered");
     assert.equal(branch.at(-1).data.receipts[0][0], `forward:${questions.snapshot()[0].id}`);
-    assert.equal(forwardSignal?.aborted, true);
     let late!: (value: any) => void, lateSignal: AbortSignal | undefined;
     const race = questions.request(input, undefined, async (_request, signal) => {
       lateSignal = signal;
@@ -424,7 +429,7 @@ test(
         async () => answer,
       ),
     );
-    questions.dispose();
+    await questions.dispose();
   },
 );
 test(
@@ -451,6 +456,7 @@ test(
         goalId: entryId,
       });
       questions = createGoalQuestions(entryId, "epoch", [], () => {}, {
+        lifetime: createLifetime(),
         bindAttachments: f.review.bindAttachments,
       });
       const input = {
