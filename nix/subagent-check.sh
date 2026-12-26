@@ -332,6 +332,7 @@ runtimeTests=(
   subagent/canonical-names.test.ts
   subagent/group-wait.test.ts
   subagent/tui-native-observe.test.ts
+  subagent/tui-native-queue.test.ts
   subagent/retained-goal-lookups.test.ts
   shared/worker-leftovers.test.ts
   shared/worker-job-cleanup-machine.test.ts
