@@ -1937,7 +1937,7 @@ export function createWorkflowService(
       } catch (error) {
         runtime.activeGoal = undefined;
         try {
-          runtime.clearPersistedGoal(ctx.cwd);
+          runtime.clearPersistedGoal();
         } catch {}
         throw error;
       }

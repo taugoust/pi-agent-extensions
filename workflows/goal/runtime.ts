@@ -32,10 +32,8 @@ import {
 import { appendGoalPromptMarker } from "./markers.js";
 import {
   type ActiveGoal,
-  clearLegacyPersistedGoal,
   GOAL_ACCOUNTING_ENTRY_TYPE,
   latestPersistedGoal,
-  type LegacyQueueState,
   type SafetyPauseCause,
   serializeGoalState,
 } from "./persistence.js";
@@ -200,7 +198,6 @@ interface GoalTerminalDetails {
 export interface GoalSettingsRuntimeSnapshot {
   settings: GoalSettings;
   activeGoal?: ActiveGoal;
-  legacyQueueState?: LegacyQueueState;
   legacyExperimentalGoalsSetting: boolean;
   continuationIntent?: ContinuationTicket;
   continuationDelivery?: ContinuationTicket;
@@ -292,7 +289,6 @@ export class GoalRuntime {
   /** Terminal details captured for the matching persisted-state snapshot. */
   private terminalDetails?: GoalTerminalDetails;
   private goalStateSink?: (snapshot: GoalStateSnapshot) => void;
-  legacyQueueState?: LegacyQueueState;
   legacyExperimentalGoalsSetting = false;
   completionStatusTimer?: NodeJS.Timeout;
   private continuationDispatchTimer?: NodeJS.Timeout;
@@ -413,7 +409,7 @@ export class GoalRuntime {
   }
 
   hasLegacyQueueInterface() {
-    return this.legacyExperimentalGoalsSetting || this.legacyQueueState !== undefined;
+    return this.legacyExperimentalGoalsSetting;
   }
 
   setGoalStateSink(sink: ((snapshot: GoalStateSnapshot) => void) | undefined) {
@@ -1607,7 +1603,7 @@ export class GoalRuntime {
     this.publishGoalState(buildGoalStateSnapshot(goal, terminal?.summary, terminal?.reason));
   }
 
-  clearPersistedGoal(cwd: string, clearedGoal?: ActiveGoal, reason = "goal cleared") {
+  clearPersistedGoal(clearedGoal?: ActiveGoal, reason = "goal cleared") {
     appendGoalCheckpoint(this.pi, GOAL_STATE_ENTRY_TYPE, serializeGoalState(undefined));
     this.persistedGoal = undefined;
     this.pi.events.emit("pi:goal-progress", {});
@@ -1620,7 +1616,6 @@ export class GoalRuntime {
       });
     }
     this.clearTerminalDetails();
-    clearLegacyPersistedGoal(cwd);
   }
 
   clearActiveGoal(ctx: StatusContext, reason = "goal cleared", releaseWorkflow = true) {
@@ -1659,8 +1654,7 @@ export class GoalRuntime {
     this.clearBudgetWrapUp();
     this.clearStaleGoalToolCallBlock();
     this.activeGoal = undefined;
-    this.legacyQueueState = undefined;
-    this.clearPersistedGoal(ctx.cwd, clearedGoal, reason);
+    this.clearPersistedGoal(clearedGoal, reason);
     ctx.ui.setStatus(STATUS_KEY, undefined);
     if (releaseWorkflow) this.releaseWorkflow();
     this.syncPrWatchers();
@@ -1670,7 +1664,6 @@ export class GoalRuntime {
     return {
       settings: structuredClone(this.settings),
       activeGoal: this.activeGoal ? structuredClone(this.activeGoal) : undefined,
-      legacyQueueState: this.legacyQueueState ? structuredClone(this.legacyQueueState) : undefined,
       legacyExperimentalGoalsSetting: this.legacyExperimentalGoalsSetting,
       continuationIntent: cloneIfSet(this.continuationIntent),
       continuationDelivery: cloneIfSet(this.continuationDelivery),
@@ -1697,7 +1690,6 @@ export class GoalRuntime {
     }
     this.settings = structuredClone(snapshot.settings);
     this.activeGoal = snapshot.activeGoal ? structuredClone(snapshot.activeGoal) : undefined;
-    this.legacyQueueState = cloneIfSet(snapshot.legacyQueueState);
     this.legacyExperimentalGoalsSetting = snapshot.legacyExperimentalGoalsSetting;
     this.continuationIntent = cloneIfSet(snapshot.continuationIntent);
     this.continuationDelivery = snapshot.continuationDelivery

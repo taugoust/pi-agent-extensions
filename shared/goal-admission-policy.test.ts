@@ -133,21 +133,17 @@ test("pause and clear commands use lifecycle facts", () => {
     accepted: true,
     action: "pause",
   });
-  assert.deepEqual(admission({ type: "command.clear", legacyQueue: false }), {
+  assert.deepEqual(admission({ type: "command.clear" }), {
     accepted: true,
     action: "clear-none",
   });
-  assert.deepEqual(admission({ type: "command.clear", legacyQueue: true }), {
-    accepted: true,
-    action: "clear-legacy",
-  });
-  assert.deepEqual(admission({ type: "command.clear", status: "complete", legacyQueue: false }), {
+  assert.deepEqual(admission({ type: "command.clear", status: "complete" }), {
     accepted: true,
     action: "clear-active",
   });
 });
 
-test("start rollback plan fences identity and selects restore or legacy effects", () => {
+test("start rollback plan fences identity and selects restore effects", () => {
   const started = { id: "goal", activationId: "new" };
   assert.deepEqual(
     admission({
@@ -156,7 +152,6 @@ test("start rollback plan fences identity and selects restore or legacy effects"
       started,
       sent: false,
       existingWaiting: false,
-      legacyQueue: false,
     }),
     { accepted: true, action: "rollback-none", shouldRollback: false },
   );
@@ -174,7 +169,6 @@ test("start rollback plan fences identity and selects restore or legacy effects"
         currentStatus: "active",
         existingStatus: status,
         existingWaiting: waiting,
-        legacyQueue: false,
       }),
       { accepted: true, action, shouldRollback: true },
     );
@@ -186,37 +180,8 @@ test("start rollback plan fences identity and selects restore or legacy effects"
       started,
       sent: false,
       existingWaiting: false,
-      legacyQueue: true,
-    }),
-    { accepted: true, action: "restore-legacy", shouldRollback: true },
-  );
-  assert.deepEqual(
-    admission({
-      type: "command.start-rollback",
-      current: started,
-      started,
-      sent: false,
-      existingWaiting: false,
-      legacyQueue: false,
     }),
     { accepted: true, action: "clear-created", shouldRollback: true },
-  );
-  assert.deepEqual(
-    admission({
-      type: "command.start-rollback",
-      current: started,
-      started,
-      sent: true,
-      currentStatus: "active",
-      existingWaiting: false,
-      legacyQueue: true,
-    }),
-    {
-      accepted: true,
-      action: "rollback-none",
-      shouldRollback: false,
-      clearLegacyQueue: true,
-    },
   );
 });
 
@@ -451,7 +416,6 @@ test("mutation create plan selects status and stages model and pending checks", 
       child: true,
       automaticRun: false,
       existingGoal: false,
-      legacyQueue: false,
     }),
     { accepted: false, reason: "child-create-forbidden" },
   );
@@ -505,7 +469,6 @@ test("create mutation admission enforces ownership, run, state and active prereq
     child: false,
     automaticRun: false,
     existingGoal: false,
-    legacyQueue: false,
     status: "active" as const,
     modelAvailable: true,
     pendingMessages: false,
@@ -517,7 +480,6 @@ test("create mutation admission enforces ownership, run, state and active prereq
     ["child", "child-create-forbidden"],
     ["automaticRun", "automatic-create-forbidden"],
     ["existingGoal", "goal-already-exists"],
-    ["legacyQueue", "goal-already-exists"],
   ] as const) {
     assert.deepEqual(admission({ ...base, [field]: true }), { accepted: false, reason });
   }

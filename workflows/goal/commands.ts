@@ -98,11 +98,6 @@ export class GoalCommandController {
     });
     const existingGoal =
       startPlan.accepted && startPlan.existingGoal ? this.runtime.activeGoal : undefined;
-    const legacyQueueBeforeActivation = existingGoal
-      ? undefined
-      : this.runtime.legacyQueueState
-        ? structuredClone(this.runtime.legacyQueueState)
-        : undefined;
     if (startPlan.accepted && startPlan.confirmationNeeded && existingGoal) {
       const shouldReplace = await ctx.ui.confirm(
         "Replace goal?",
@@ -181,11 +176,10 @@ export class GoalCommandController {
     this.runtime.clearGoalRecovery();
     this.runtime.clearBudgetWrapUp();
     this.runtime.clearStaleGoalToolCallBlock();
-    if (!legacyQueueBeforeActivation) this.runtime.legacyQueueState = undefined;
     this.runtime.activeGoal = createGoal(objective, tokenBudget, currentTokenTotal(ctx));
     const startedGoal = this.runtime.activeGoal;
     onActivated?.(startedGoal);
-    if (!legacyQueueBeforeActivation) this.runtime.persistGoal(startedGoal);
+    this.runtime.persistGoal(startedGoal);
     if (
       !sameGoalActivation(this.runtime.activeGoal, startedGoal) ||
       !this.runtime.ownsWorkflow(startedGoal)
@@ -210,13 +204,8 @@ export class GoalCommandController {
         currentStatus: this.runtime.activeGoal?.status,
         existingStatus: existingGoal?.status,
         existingWaiting: Boolean(existingGoal?.waiting),
-        legacyQueue: legacyQueueBeforeActivation !== undefined,
       },
     });
-    if (rollbackPlan.accepted && rollbackPlan.clearLegacyQueue) {
-      this.runtime.legacyQueueState = undefined;
-      this.runtime.persistGoal(startedGoal);
-    }
     if (
       !step(undefined, {
         type: "admission",
@@ -253,14 +242,6 @@ export class GoalCommandController {
             this.runtime.persistGoal(this.runtime.activeGoal);
             this.runtime.updateStatus(ctx, this.runtime.activeGoal);
           }
-        } else if (rollbackPlan.action === "restore-legacy") {
-          this.runtime.activeGoal = undefined;
-          this.runtime.legacyQueueState = legacyQueueBeforeActivation;
-          this.runtime.cancelContinuationWork();
-          this.runtime.clearGoalRecovery();
-          this.runtime.clearBudgetWrapUp();
-          this.runtime.clearStaleGoalToolCallBlock();
-          ctx.ui.setStatus(STATUS_KEY, undefined);
         } else {
           this.runtime.clearActiveGoal(ctx, "goal activation rolled back", false);
         }
@@ -471,23 +452,16 @@ export class GoalCommandController {
       event: {
         type: "command.clear",
         status: this.runtime.activeGoal?.status,
-        legacyQueue: this.runtime.legacyQueueState !== undefined,
       },
     });
     if (clearPlan.accepted && clearPlan.action !== "clear-active") {
-      const hadLegacyQueue = this.runtime.legacyQueueState !== undefined;
-      this.runtime.legacyQueueState = undefined;
       this.runtime.cancelContinuationWork();
       this.runtime.clearGoalRecovery();
       this.runtime.clearBudgetWrapUp();
       this.runtime.clearStaleGoalToolCallBlock();
-      this.runtime.clearPersistedGoal(ctx.cwd);
+      this.runtime.clearPersistedGoal();
       ctx.ui.setStatus(STATUS_KEY, undefined);
-      notifyTerminal(
-        ctx.ui,
-        hadLegacyQueue ? "Removed legacy ordered goal queue state." : "No active goal.",
-        hadLegacyQueue ? "warning" : "info",
-      );
+      notifyTerminal(ctx.ui, "No active goal.", "info");
       return;
     }
 
@@ -608,7 +582,6 @@ export class GoalCommandController {
             currentStatus: this.runtime.activeGoal?.status,
             existingStatus: previousStatus,
             existingWaiting: Boolean(previousGoal.waiting),
-            legacyQueue: false,
           },
         });
         if (rollback.accepted && rollback.shouldRollback) {
@@ -676,16 +649,7 @@ export class GoalCommandController {
   }
 
   private emptyGoalMessage() {
-    const legacy = this.runtime.legacyQueueState;
-    if (!legacy) return "Usage: /goal <objective>\nNo goal is currently set.";
-    return [
-      "Ordered goal queue has been removed.",
-      `Legacy queue state with ${legacy.retainedGoals} retained ` +
-        `${legacy.retainedGoals === 1 ? "goal" : "goals"} will not run automatically.`,
-      "Use /goal edit to reprioritize an active objective, start /goal <objectives>, or use " +
-        "/goal clear to discard the old queue state.",
-      'Example objective: "task b is complete. Do task a next, then task c and task d."',
-    ].join("\n");
+    return "Usage: /goal <objective>\nNo goal is currently set.";
   }
 
   private reportGoalStatus(ctx: StatusContext, message: string) {

@@ -188,16 +188,6 @@ test("accounting checkpoints restore branch, clear, reload and legacy state", ()
     }).goal?.tokensUsed,
     10,
   );
-  const legacy = {
-    type: "custom",
-    customType: "goals-state",
-    data: { goal: { ...base, status: "paused" } },
-  };
-  assert.equal(
-    loadGoalStateFromSession({ sessionManager: { getBranch: () => [legacy] } }).goal?.id,
-    base.id,
-  );
-
   const branchA = [{ type: "custom", customType: "goal-state", data: { goal: base } }];
   const selected = { ...base, revision: 4, text: "Selected branch Goal" };
   const branchB = [
