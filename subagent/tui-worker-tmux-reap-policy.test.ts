@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -54,14 +55,11 @@ async function fixture() {
   const tmux = new TuiWorkerTmux();
   const calls: string[] = [];
   (tmux as any).inspect = async () => ({ dead: true });
-  let paneNonce = manifest.placement.ownershipNonce;
   (tmux as any).run = async (_socket: string, args: string[]) => {
-    if (args[0] === "list-panes") return `${manifest.placement.paneId} ${paneNonce}`;
-    calls.push(args[0]);
+    calls.push(args[0] === "if-shell" ? "kill-pane" : args[0]);
     return "";
   };
-  const restartServer = () => (paneNonce = "another-server-pane");
-  return { root, manifest, store, tmux, calls, restartServer };
+  return { root, manifest, store, tmux, calls };
 }
 
 test(
@@ -693,34 +691,6 @@ test("dead owned pane reaps empty or missing sessions without force and with for
   }
 });
 
-test("a restarted tmux server reaps empty or missing sessions, with or without force", async () => {
-  for (const [name, removeSession] of [
-    ["empty", false],
-    ["missing", true],
-  ] as const) {
-    for (const force of [false, true]) {
-      const f = await afterTmuxRestart();
-      try {
-        const { rm: remove, writeFile } = await import("node:fs/promises");
-        if (removeSession) await remove(f.manifest.sessionFile);
-        else await writeFile(f.manifest.sessionFile, "");
-        await f.tmux.reap(
-          f.manifest,
-          undefined,
-          force ? { force: true, reason: "startup failure" } : undefined,
-        );
-        const { readFile } = await import("node:fs/promises");
-        const tombstone = JSON.parse(await readFile(f.store.path("reaped.json"), "utf8"));
-        assert.equal(tombstone.forced, force || undefined, `${name} session force=${force}`);
-        assert.equal(f.calls.includes("kill-pane"), false);
-      } finally {
-        delete process.env.PI_CODING_AGENT_DIR;
-        await rm(f.root, { recursive: true, force: true });
-      }
-    }
-  }
-});
-
 test("malformed readable session refuses reap", async () => {
   const f = await crashedWorker();
   try {
@@ -805,38 +775,56 @@ test("empty dead session still honors the before-remove callback", async () => {
   }
 });
 
-/** The tmux server restarted after the worker crashed, so its pane ID names another pane. */
-async function afterTmuxRestart() {
-  const f = await crashedWorker();
-  f.restartServer();
-  return f;
-}
-
-test("normal reap preserves the replacement server", async () => {
-  const f = await afterTmuxRestart();
-  try {
-    await f.tmux.reap(f.manifest);
-    assert.equal(
-      f.calls.includes("kill-pane"),
-      false,
-      "a pane ID on the new server is never touched",
-    );
-    const { readFile } = await import("node:fs/promises");
-    const tombstone = JSON.parse(await readFile(f.store.path("reaped.json"), "utf8"));
-    assert.notEqual(tombstone.forced, true);
-    await f.tmux.reap(f.manifest);
-  } finally {
-    delete process.env.PI_CODING_AGENT_DIR;
-    await rm(f.root, { recursive: true, force: true });
+test("normal reap removes only the pane carrying its nonce", async () => {
+  for (const state of ["owned", "replacement", "removed"]) {
+    const f = await crashedWorker();
+    const tmux = (...args: string[]) =>
+      execFileSync("tmux", ["-S", join(f.root, "tmux"), ...args], {
+        env: { PATH: process.env.PATH, HOME: f.root, TERM: "xterm" },
+        encoding: "utf8",
+      }).trim();
+    try {
+      tmux("-f", "/dev/null", "new-session", "-d", "-s", "test", "sleep 60");
+      const pane = tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "sleep 60");
+      const nonce = f.manifest.placement.ownershipNonce;
+      tmux(
+        "set-option",
+        "-p",
+        "-t",
+        pane,
+        "@pi_tui_worker_nonce",
+        state === "owned" ? nonce : "other",
+      );
+      if (state === "removed") tmux("kill-pane", "-t", pane);
+      Object.assign(f.manifest.placement, { socketPath: join(f.root, "tmux"), paneId: pane });
+      const calls = join(f.root, "tmux-calls");
+      const wrapper = join(f.root, "count-tmux");
+      await writeFile(wrapper, `#!/bin/sh\necho call >> '${calls}'\nexec tmux "$@"\n`, {
+        mode: 0o700,
+      });
+      f.tmux = new TuiWorkerTmux(wrapper);
+      await f.tmux.reap(f.manifest);
+      assert.equal((await readFile(calls, "utf8")).trim().split("\n").length, 1);
+      assert.equal(
+        tmux("list-panes", "-F", "#{pane_id}").split("\n").includes(pane),
+        state === "replacement",
+      );
+      const tombstone = JSON.parse(await readFile(f.store.path("reaped.json"), "utf8"));
+      assert.notEqual(tombstone.forced, true);
+      await f.tmux.reap(f.manifest);
+    } finally {
+      tmux("kill-server");
+      delete process.env.PI_CODING_AGENT_DIR;
+      await rm(f.root, { recursive: true, force: true });
+    }
   }
 });
 
 test("no-force reap cancels a vanished coordinator's unlaunched child jobs", async () => {
-  const f = await afterTmuxRestart();
+  const f = await crashedWorker();
   try {
     await f.job(`job-${"1".repeat(24)}`, false);
     await f.tmux.reap(f.manifest);
-    assert.equal(f.calls.includes("kill-pane"), false);
     const cleanup = JSON.parse(await readFile(f.store.path("dead-job-cleanup.json"), "utf8"));
     const receipt = JSON.parse(await readFile(cleanup.artifact, "utf8"));
     assert.equal(receipt.report.jobs[0].status, "cancelled");
@@ -847,7 +835,7 @@ test("no-force reap cancels a vanished coordinator's unlaunched child jobs", asy
 });
 
 test("normal reap refuses an initialized store without its job inventory", async () => {
-  const f = await afterTmuxRestart();
+  const f = await crashedWorker();
   try {
     const { mkdir } = await import("node:fs/promises");
     await mkdir(join(f.root, "agent", "state", "background-jobs-v1"), { recursive: true });
@@ -860,7 +848,7 @@ test("normal reap refuses an initialized store without its job inventory", async
 });
 
 test("normal reap refuses unreadable job metadata", async () => {
-  const f = await afterTmuxRestart();
+  const f = await crashedWorker();
   try {
     await f.job(`job-${"2".repeat(24)}`, true);
     const { writeFile } = await import("node:fs/promises");

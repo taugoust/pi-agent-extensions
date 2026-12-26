@@ -57,6 +57,7 @@ export {
 import { guidanceLaunchEnvironment } from "./guidance.ts";
 import { subagentTmuxName, subagentTmuxAlias } from "./tui-names.ts";
 import { initializeWorkerSession } from "./worker-session.ts";
+import { ownerLockPath } from "./owner-lock.ts";
 
 const exec = promisify(execFile);
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -118,7 +119,7 @@ export interface LaunchGate {
   unit: string;
   ready: string;
   abort: string;
-  ownerPid: number;
+  ownerLock: string;
   command: string;
   maxPolls?: number;
 }
@@ -130,13 +131,12 @@ export interface LaunchGate {
  * and gives up at a fixed ceiling. The scope keeps the pane's terminal, so typing reaches Pi.
  */
 export function launchGateShell(gate: LaunchGate): string {
-  if (!Number.isSafeInteger(gate.ownerPid) || gate.ownerPid <= 0)
-    throw new Error("Invalid launch owner process");
   const maxPolls = gate.maxPolls ?? LAUNCH_GATE_MAX_POLLS;
   const wait =
     `tmux wait-for -S ${gate.unit}; i=0; while [ ! -f ${quote(gate.ready)} ]; do ` +
     `[ ! -e ${quote(gate.abort)} ] || exit 125; ` +
-    `kill -0 ${gate.ownerPid} 2>/dev/null || exit 125; ` +
+    `flock --nonblock --no-fork -E 75 ${quote(gate.ownerLock)} true; ` +
+    `[ "$?" -eq 75 ] || exit 125; ` +
     `i=$((i+1)); [ "$i" -lt ${maxPolls} ] || exit 125; sleep 0.05; done; ` +
     `exec ${gate.command}`;
   return (
@@ -156,7 +156,6 @@ export const verificationBudget = (manifest: Pick<TuiWorkerManifest, "verificati
 export const prepareReapBudget = (manifest: Pick<TuiWorkerManifest, "verification">) =>
   verificationBudget(manifest) + JOB_REAP_TIMEOUT_MS + REAP_RESPONSE_MARGIN_MS;
 const NONCE = "@pi_tui_worker_nonce";
-const PANE_OWNER = `#{pane_id} #{${NONCE}}`;
 const GROUP = "@pi_subagent_group_id";
 
 type StartupTimeoutReason =
@@ -855,7 +854,7 @@ export class TuiWorkerTmux {
         unit: workerUnit({ workerEpoch }),
         ready: gate,
         abort,
-        ownerPid: process.pid,
+        ownerLock: ownerLockPath(resolve(store.directory, "..", ".."), input.ownerSessionId),
         command,
       });
       protocol.authorize("intentSaved");
@@ -1301,15 +1300,19 @@ export class TuiWorkerTmux {
    * marks its own pane.
    */
   private async removePane(placement: TuiWorkerPlacement): Promise<void> {
-    let panes: string;
     try {
-      panes = await this.run(placement.socketPath, ["list-panes", "-a", "-F", PANE_OWNER]);
+      await this.run(placement.socketPath, [
+        "if-shell",
+        "-F",
+        "-t",
+        placement.paneId,
+        `#{==:#{${NONCE}},${placement.ownershipNonce}}`,
+        `kill-pane -t ${placement.paneId}`,
+      ]);
     } catch (error) {
-      if (TMUX_SERVER_GONE.test(String(error))) return;
+      if (TMUX_SERVER_GONE.test(String(error)) || /can't find pane:/.test(String(error))) return;
       throw error;
     }
-    if (panes.split("\n").includes(`${placement.paneId} ${placement.ownershipNonce}`))
-      await this.run(placement.socketPath, ["kill-pane", "-t", placement.paneId]);
   }
   /** The pane's exit status, a diagnosis only. */
   private async startupExitDetails(

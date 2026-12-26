@@ -521,7 +521,6 @@ test("stopping a failed startup or forcing a stop ends the attempt's whole scope
     const commands: string[][] = [];
     (backend as any).locate = async () => placement;
     (backend as any).run = async (_socket: string, args: string[]) => {
-      if (args[0] === "list-panes") return `${placement.paneId} ${placement.ownershipNonce}`;
       commands.push(args);
       return "";
     };
@@ -537,7 +536,7 @@ test("stopping a failed startup or forcing a stop ends the attempt's whole scope
       if (stop === "forceStop") {
         const proof = JSON.parse(await readFile(join(root, "force-stop-proof.json"), "utf8"));
         assert.deepEqual([proof.workerEpoch, proof.paneId], [workerEpoch, placement.paneId]);
-      } else assert.deepEqual(commands, [["kill-pane", "-t", placement.paneId]]);
+      } else assert.equal(commands[0].at(-1), `kill-pane -t ${placement.paneId}`);
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       await rm(root, { recursive: true, force: true });
@@ -811,9 +810,8 @@ test("public reap retries after prepare_reap refusal and stops its exact group",
   (backend as any).locate = async () => placement;
   const paneRemovals: string[][] = [];
   (backend as any).run = async (_socket: string, args: string[]) => {
-    if (args[0] === "list-panes") return `${placement.paneId} ${placement.ownershipNonce}`;
     paneRemovals.push(args);
-    assert.equal(args[0], "kill-pane");
+    assert.equal(args[0], "if-shell");
     return "";
   };
   let stopCalls = 0;
@@ -876,7 +874,7 @@ test("public reap retries after prepare_reap refusal and stops its exact group",
     assert.equal(tombstone.forced, true);
     assert.equal(tombstone.reason, "Retry an earlier idle cleanup refusal");
     assert.equal(paneRemovals.length, 1);
-    assert.equal(paneRemovals[0][2], placement.paneId);
+    assert.equal(paneRemovals[0][3], placement.paneId);
   } finally {
     await worker.close().catch(() => {});
     if (hangingServer) await new Promise<void>((resolve) => hangingServer!.close(() => resolve()));
@@ -938,9 +936,8 @@ test(
     (backend as any).locate = async () => placement;
     const paneRemovals: string[][] = [];
     (backend as any).run = async (_socket: string, args: string[]) => {
-      if (args[0] === "list-panes") return `${placement.paneId} ${placement.ownershipNonce}`;
       paneRemovals.push(args);
-      assert.equal(args[0], "kill-pane");
+      assert.equal(args[0], "if-shell");
       return "";
     };
     let stopCalls = 0;
@@ -993,7 +990,7 @@ test(
       assert.equal(tombstone.forced, true);
       assert.equal(tombstone.reason, "Retry an earlier idle cleanup refusal");
       assert.equal(paneRemovals.length, 1);
-      assert.equal(paneRemovals[0][2], placement.paneId);
+      assert.equal(paneRemovals[0][3], placement.paneId);
     } finally {
       await worker.close().catch(() => {});
       if (hangingServer?.listening)
@@ -1073,9 +1070,8 @@ test(
     (backend as any).locate = async () => placement;
     const paneRemovals: string[][] = [];
     (backend as any).run = async (_socket: string, args: string[]) => {
-      if (args[0] === "list-panes") return `${placement.paneId} ${placement.ownershipNonce}`;
       paneRemovals.push(args);
-      assert.equal(args[0], "kill-pane");
+      assert.equal(args[0], "if-shell");
       return "";
     };
     let stopCalls = 0;
@@ -1267,7 +1263,7 @@ test(
       assert.equal(hangingRequests[0].operation, "status");
       assert.equal(await workerRunning(manifest), false);
       assert.equal(paneRemovals.length, 1);
-      assert.equal(paneRemovals[0][2], placement.paneId);
+      assert.equal(paneRemovals[0][3], placement.paneId);
     } finally {
       await worker.close().catch(() => {});
       if (hangingServer?.listening)
@@ -1615,7 +1611,7 @@ test(
 );
 
 async function runGate(options: {
-  ownerPid?: number;
+  ownerGone?: boolean;
   maxPolls?: number;
   act: (paths: { ready: string; abort: string }) => Promise<void>;
 }) {
@@ -1623,12 +1619,14 @@ async function runGate(options: {
   const ready = join(dir, "launch-ready");
   const abort = join(dir, "launch-abort");
   const ran = join(dir, "ran");
+  const ownerLock = join(dir, "owner.flock");
+  const releaseOwner = options.ownerGone ? undefined : takeOwnerLock(ownerLock);
   const shell = launchGateShell({
     marker: "test",
     unit: workerUnit({ workerEpoch: randomEpoch() }),
     ready,
     abort,
-    ownerPid: options.ownerPid ?? process.pid,
+    ownerLock,
     command: `touch '${ran}'`,
     maxPolls: options.maxPolls,
   });
@@ -1646,6 +1644,7 @@ async function runGate(options: {
     return { code, commandRan };
   } finally {
     child.kill();
+    releaseOwner?.();
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -1661,9 +1660,7 @@ test("launch gate exits without running Pi when the launch is abandoned", async 
 });
 
 test("launch gate exits without running Pi when the parent is gone", async () => {
-  const gone = spawnSync("/bin/sh", ["-c", "exit 0"]).pid;
-  assert.ok(gone);
-  const result = await runGate({ ownerPid: gone, act: async () => undefined });
+  const result = await runGate({ ownerGone: true, act: async () => undefined });
   assert.deepEqual(result, { code: 125, commandRan: false });
 });
 

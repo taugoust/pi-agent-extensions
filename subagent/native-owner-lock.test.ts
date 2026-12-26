@@ -41,10 +41,10 @@ test("an owner is alive while its process holds the lock and gone once it is kil
   const observer = manager();
   const owner = spawn(
     "flock",
-    ["-o", ownerLockPath(root, "killed-owner"), "sh", "-c", "echo held; exec sleep 60"],
+    ["--no-fork", ownerLockPath(root, "killed-owner"), "sh", "-c", "echo held; exec sleep 60"],
     { stdio: ["ignore", "pipe", "ignore"] },
   );
-  const exited = once(owner, "exit");
+  const exited = once(owner, "close");
   try {
     await once(owner.stdout!, "data");
     assert.equal(observer.ownerGone("killed-owner"), false);
