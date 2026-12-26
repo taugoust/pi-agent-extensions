@@ -73,6 +73,13 @@ const WORKER_STATE_ENV = [
   "PI_BACKGROUND_JOB_STORE_ROOT",
 ] as const;
 
+const PASEO_BINDING_ENV = [
+  "PI_PASEO_EXISTING_AGENT_ID",
+  "PI_PASEO_AGENT_SOCKET",
+  "PI_PASEO_FORK_CREATED",
+  "PI_PASEO_TMUX_TARGET",
+  "PI_PASEO_ROOT_TUI_KIND",
+];
 function workerStateEnvironment(): { remove: string[]; forward: Record<string, string> } {
   return {
     remove: [...WORKER_STATE_ENV, "PI_CODING_AGENT_DIR"],
@@ -1130,6 +1137,9 @@ export class TuiWorkerTmux {
           "PI_AUTO_STATE_DIR",
           "AGENTSH_CONFIG",
         );
+      // A pane inherits the tmux server's environment, which may carry Paseo's binding to
+      // another agent. Workers bind to their own.
+      remove.push(...PASEO_BINDING_ENV);
       const command = [
         "env",
         ...remove.flatMap((name) => ["-u", name]),
