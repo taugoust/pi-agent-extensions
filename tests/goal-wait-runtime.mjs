@@ -439,7 +439,15 @@ test(
         assert.equal(f.engine.activeGoal.status, "active");
         assert.ok(f.engine.activeGoal.waiting, "continued work returned to the fixture wait");
       } finally {
-        await f.dispose();
+        const closing = f.engine,
+          held = Promise.withResolvers(),
+          released = Promise.withResolvers();
+        closing.lifetime.defer("after teardown", (work) => work.then(released.resolve));
+        void closing.lifetime.run("held discovery", () => held.promise);
+        await closing.lifetime.stop({ deadlineMs: 0 });
+        await f.dispose().finally(held.resolve);
+        await released.promise;
+        assert.equal(closing.ownsWorkflow(), false);
       }
     }),
 );
@@ -644,7 +652,7 @@ test(
         assert.equal(f.engine.dispatchDueGoalWait(f.ctx), false);
         await delay(30);
         assert.equal(f.calls, 4);
-        const timer = new GoalWaitTimer();
+        const timer = new GoalWaitTimer(() => f.engine.lifetime);
         let fired = 0;
         timer.schedule(Date.now() + 5, () => fired++);
         timer.clear();

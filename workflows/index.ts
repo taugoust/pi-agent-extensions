@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { sessionLifetime } from "../shared/runtime-lifetime.ts";
 import goal from "./goal/goal.js";
 import worktree from "./worktree/worktree.js";
 import {
@@ -36,7 +37,6 @@ export default function workflows(
     __paeDelegatedChildGoalV1?: ReturnType<typeof createDelegatedChildGoalService>;
   };
   let goalState: ReturnType<typeof goal>;
-  let disposeMutations: (() => void) | undefined;
   let pendingPermissions = 0;
   pi.events.on("permission-gate:waiting", () => {
     pendingPermissions++;
@@ -47,8 +47,8 @@ export default function workflows(
   const api = new Proxy(pi, {
     get(target, key) {
       if (key === "registerTool")
-        return (definition: any) =>
-          target.registerTool(
+        return (definition: any) => {
+          const tool =
             definition.name !== "goal_manage"
               ? definition
               : {
@@ -79,8 +79,25 @@ export default function workflows(
                       );
                     return definition.execute(...args);
                   },
-                },
-          );
+                };
+          return target.registerTool({
+            ...tool,
+            execute: (
+              id: string,
+              params: unknown,
+              signal: AbortSignal | undefined,
+              ...rest: any[]
+            ) =>
+              goalState.runtime.lifetime.run(`tool/${tool.name}`, (stopped) =>
+                tool.execute(
+                  id,
+                  params,
+                  signal ? AbortSignal.any([signal, stopped]) : stopped,
+                  ...rest,
+                ),
+              ),
+          });
+        };
       if (key === "registerCommand")
         return (name: string, definition: any) =>
           target.registerCommand(name, {
@@ -110,7 +127,9 @@ export default function workflows(
               }
               commandBusy = true;
               try {
-                return await definition.handler(args, ctx);
+                return await goalState.runtime.lifetime.run(`command/${name}`, () =>
+                  definition.handler(args, ctx),
+                );
               } finally {
                 commandBusy = false;
               }
@@ -134,23 +153,24 @@ export default function workflows(
   const settings =
     options.worktreeSettings ?? createWorktreeSettingsRuntime({ path: settingsFilePath });
   if (!options.delegatedChild) worktree(api, { settings });
-  function dispose() {
-    disposeMutations?.();
-    disposeMutations = undefined;
-    pendingPermissions = 0;
-    childService?.dispose();
-    if (global.__paeDelegatedChildGoalV1 === childService) delete global.__paeDelegatedChildGoalV1;
-    childService = undefined;
-    service?.dispose();
-    if (global.__paeWorkflowsV1 === service) delete global.__paeWorkflowsV1;
-    service = undefined;
-  }
-  pi.on("session_start", async (_event, ctx) => {
-    dispose();
-    disposeMutations = bindGoalMutations(pi, ctx, goalState.runtime, {
-      child: options.delegatedChild === true,
-      busy: () => commandBusy || !!service?.hasOperation() || pendingPermissions > 0,
+  pi.on("session_start", async (event, ctx) => {
+    const owner = sessionLifetime(event);
+    owner.defer("workflows-bindings", async (workSettled) => {
+      await workSettled;
+      pendingPermissions = 0;
+      if (global.__paeDelegatedChildGoalV1 === childService)
+        delete global.__paeDelegatedChildGoalV1;
+      childService = undefined;
+      if (global.__paeWorkflowsV1 === service) delete global.__paeWorkflowsV1;
+      service = undefined;
     });
+    owner.defer(
+      "workflows-mutations",
+      bindGoalMutations(pi, ctx, goalState.runtime, {
+        child: options.delegatedChild === true,
+        busy: () => commandBusy || !!service?.hasOperation() || pendingPermissions > 0,
+      }),
+    );
     if (options.delegatedChild) {
       childService = createDelegatedChildGoalService(
         pi,
@@ -176,5 +196,4 @@ export default function workflows(
     service?.refreshContext(ctx);
     childService?.refreshContext(ctx);
   });
-  pi.on("session_shutdown", async () => dispose());
 }

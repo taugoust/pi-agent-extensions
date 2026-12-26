@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
+import { sessionLifetime } from "../../shared/runtime-lifetime.ts";
 import { currentTokenTotal } from "./accounting.js";
 import { notifyTerminal } from "./errors.js";
 import {
@@ -63,42 +64,41 @@ export function registerGoalLifecycle(
   runController: GoalRunController,
   options: GoalLifecycleOptions = {},
 ) {
-  // Pi invalidates this module's ExtensionContext when the session is replaced
-  // or reloaded, but detached prompts and queued emits can still invoke these
-  // handlers afterward. After session_shutdown every ctx getter throws a stale
-  // context error, so late handlers must return before touching ctx. The flag
-  // starts true so handlers keep working on runners where session_start was
-  // never emitted (for example late extension loading).
-  let sessionActive = true;
-  let lifecycleGeneration = 0;
-  let lifecycleAbort = new AbortController();
   const createSessionGuard = (ctx: StatusContext) => {
-    const generation = lifecycleGeneration;
+    const lifetime = runtime.menuController;
+    lifetime.signal.throwIfAborted();
     const sessionId = sessionIdFor(ctx);
-    const signal = lifecycleAbort.signal;
     return () => {
-      if (
-        !sessionActive ||
-        signal.aborted ||
-        generation !== lifecycleGeneration ||
-        !sessionId ||
-        sessionIdFor(ctx) !== sessionId
-      )
+      lifetime.signal.throwIfAborted();
+      if (!sessionId || sessionIdFor(ctx) !== sessionId)
         throw new Error("Goal session changed during merged worktree cleanup");
     };
   };
   runtime.mergedWorktreeGuard = createSessionGuard;
-  runtime.mergedWorktreeSignal = () => lifecycleAbort.signal;
+  runtime.mergedWorktreeSignal = () => runtime.menuController.signal;
   const retryMergedWorktrees = (ctx: StatusContext) => {
     void Promise.resolve(
-      runtime.retryMergedWorktrees?.(ctx, createSessionGuard(ctx), lifecycleAbort.signal),
+      runtime.retryMergedWorktrees?.(ctx, createSessionGuard(ctx), runtime.menuController.signal),
     ).catch(() => undefined);
   };
   pi.on("session_start", async (event, ctx) => {
-    lifecycleAbort.abort(new DOMException("Goal session replaced", "AbortError"));
-    lifecycleAbort = new AbortController();
-    sessionActive = true;
-    lifecycleGeneration += 1;
+    if (runtime.lifetime) await runtime.lifetime.stop();
+    const owner = (runtime.lifetime = sessionLifetime(event));
+    const shutdownSession = ctx.sessionManager;
+    // Closes synchronously at stop, so late old work can never clear a replacement session.
+    owner.defer("goal-session", () => {
+      runController.unbindSession();
+      runtime.closeMenuSession();
+      runtime.clearGoalWaitTimer();
+      runtime.clearContinuationTracking();
+      if (runtime.activeGoal) {
+        if (lifecycleStep(undefined, { type: "is_active", goal: runtime.activeGoal }))
+          runtime.recordGoalUsage(runtime.activeGoal, ctx, false);
+        runtime.persistGoal(runtime.activeGoal);
+      }
+      ctx.ui.setStatus(STATUS_KEY, undefined);
+      closeSession(shutdownSession);
+    });
     runtime.bindWorkflowSession(ctx.sessionManager);
     runtime.replaceMenuSession();
     runtime.clearContinuationTracking();
@@ -259,11 +259,7 @@ export function registerGoalLifecycle(
   });
 
   pi.on("session_tree", (_event, ctx) => {
-    if (!sessionActive) return;
     runtime.resetGoalPersistence(ctx.sessionManager);
-    lifecycleAbort.abort(new DOMException("Goal context replaced", "AbortError"));
-    lifecycleAbort = new AbortController();
-    lifecycleGeneration += 1;
     // History navigation is not authorization to replay autonomous work. Revoke
     // the old branch's leases before reading the selected branch's record.
     const previousGoal = runtime.activeGoal;
@@ -319,22 +315,7 @@ export function registerGoalLifecycle(
     }
   });
 
-  pi.on("session_shutdown", (_event, ctx) => {
-    sessionActive = false;
-    lifecycleAbort.abort(new DOMException("Goal session shut down", "AbortError"));
-    lifecycleGeneration += 1;
-    const shutdownSession = ctx.sessionManager;
-    runController.unbindSession();
-    runtime.closeMenuSession();
-    runtime.clearGoalWaitTimer();
-    runtime.prWatchers.stopAll();
-    if (runtime.activeGoal) {
-      if (lifecycleStep(undefined, { type: "is_active", goal: runtime.activeGoal })) {
-        runtime.recordGoalUsage(runtime.activeGoal, ctx, false);
-      }
-      runtime.persistGoal(runtime.activeGoal);
-    }
-    runtime.clearContinuationTracking();
+  function closeSession(shutdownSession: object) {
     runtime.clearPendingGoalPrompts();
     runtime.clearAgentRun();
     runtime.guardAbortGoalId = undefined;
@@ -344,14 +325,13 @@ export function registerGoalLifecycle(
     runtime.activeGoal = undefined;
     runtime.legacyQueueState = undefined;
     runtime.legacyExperimentalGoalsSetting = false;
-    ctx.ui.setStatus(STATUS_KEY, undefined);
     runtime.clearTerminalDetails();
     runtime.releaseWorkflow();
     runtime.unbindWorkflowSession(shutdownSession);
-  });
+  }
+  pi.on("session_shutdown", (event) => runtime.lifetime.stop({ reason: event.reason }));
 
   pi.on("session_before_compact", (event, ctx) => {
-    if (!sessionActive) return;
     if (runtime.isBudgetLimitedGoal()) {
       if (runtime.isBudgetLimitedCompactionRetry((event as { willRetry?: boolean }).willRetry))
         return { cancel: true as const };
@@ -366,7 +346,6 @@ export function registerGoalLifecycle(
   });
 
   pi.on("session_compact", async (event, ctx) => {
-    if (!sessionActive) return;
     if (!runtime.ownsWorkflow(runtime.activeGoal)) {
       runtime.clearGoalRecovery();
       runtime.ensureInactiveGoalContextContract(ctx);
@@ -415,7 +394,6 @@ export function registerGoalLifecycle(
   });
 
   pi.on("input", (event, ctx) => {
-    if (!sessionActive) return;
     if (event.source === "extension") {
       if (
         runtime.consumeCancelledGoalPrompt(event.text) ||
@@ -450,7 +428,6 @@ export function registerGoalLifecycle(
   });
 
   pi.on("message_start", (event, ctx) => {
-    if (!sessionActive) return;
     const message = event.message as { role?: unknown; content?: unknown };
     if (message.role === "assistant" && runtime.pausedGoalContextGuard()) {
       abortGoalTurn(runtime, ctx);
@@ -534,7 +511,6 @@ export function registerGoalLifecycle(
   });
 
   pi.on("context", (event, ctx) => {
-    if (!sessionActive) return;
     const keptMessages = event.messages.filter((message) =>
       runtime.keepBudgetWrapUpMessage(message),
     );
@@ -556,7 +532,6 @@ export function registerGoalLifecycle(
   });
 
   pi.on("tool_call", (event, ctx) => {
-    if (!sessionActive) return;
     runtime.markAgentToolAttempted();
     if (runtime.goalToolCallBudgetGuard(event.toolName)) {
       // A blocked tool result would normally trigger another model call. Abort the
@@ -579,7 +554,6 @@ export function registerGoalLifecycle(
   });
 
   pi.on("tool_execution_end", (_event, ctx) => {
-    if (!sessionActive) return;
     if (runtime.shouldQueueGoalBudgetWrapUp()) {
       runtime.queueBudgetWrapUp(ctx, runtime.activeGoal!);
       return;
@@ -600,7 +574,6 @@ export function registerGoalLifecycle(
   pi.on("before_agent_start", (event, ctx) => {
     // Custom runs use message_start to establish non-goal ownership.
     // Pi 1.0 emits this hook only for user prompts; older runtimes tagged custom runs.
-    if (!sessionActive) return;
     const message = runtime.goalPromptBoundary({
       type: "message",
       messageType: Reflect.get(event, "messageType"),
@@ -704,7 +677,6 @@ export function registerGoalLifecycle(
   });
 
   pi.on("agent_start", (_event, _ctx) => {
-    if (!sessionActive) return;
     // A self-abort belongs to one run. Never let it excuse a later user abort.
     runtime.consumeSelfAbortedTurn();
     if (runtime.goalAgentStartGuard()) {
@@ -720,7 +692,6 @@ export function registerGoalLifecycle(
   });
 
   pi.on("turn_end", (event, ctx) => {
-    if (!sessionActive) return;
     runtime.recordAutomaticTurn(ctx, event.message);
     runtime.enforceGoalLimitsAtBoundary(ctx);
     // Terminal Goal tools transition state synchronously, but their inactive contract
@@ -731,7 +702,6 @@ export function registerGoalLifecycle(
   });
 
   pi.on("agent_end", (event, ctx) => {
-    if (!sessionActive) return;
     const selfAbortedTurn = runtime.consumeSelfAbortedTurn();
     // Error/abort paths may end without another turn_end; tools have settled here.
     runtime.enforceGoalLimitsAtBoundary(ctx);
@@ -845,7 +815,6 @@ export function registerGoalLifecycle(
   });
 
   pi.on("agent_settled", (_event, ctx) => {
-    if (!sessionActive) return;
     if (runtime.isActiveGoalUnowned(runtime.ownsWorkflow(runtime.activeGoal))) {
       runtime.cancelContinuationWork();
       runtime.clearGoalRecovery();

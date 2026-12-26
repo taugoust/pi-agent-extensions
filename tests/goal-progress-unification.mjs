@@ -23,6 +23,7 @@ const jiti = createJiti(import.meta.url, {
     typebox: join(sdk, "node_modules/typebox/build/index.mjs"),
   },
 });
+const { createLifetime } = await jiti.import("../shared/runtime-lifetime.ts");
 const { goalStateFixture } = await import("./goal-state-fixture.mjs");
 const projectGoalState = await goalStateFixture(jiti);
 const { GoalRuntime, createGoal, nextGoalInstance, transitionGoal } = await jiti.import(
@@ -172,7 +173,7 @@ function fixture(options = {}) {
       getEntries: () => entries,
     },
   };
-  const runtime = new GoalRuntime(pi);
+  const runtime = Object.assign(new GoalRuntime(pi), { lifetime: createLifetime() });
   runtime.bindWorkflowSession(ctx.sessionManager);
   runtime.settings = {
     ...runtime.settings,
@@ -495,7 +496,7 @@ test(
     assert.throws(() => busy.create());
     assert.equal(busy.entries.length, 0);
     const other = fixture(),
-      owner = new GoalRuntime(other.pi);
+      owner = Object.assign(new GoalRuntime(other.pi), { lifetime: createLifetime() });
     owner.bindWorkflowSession(other.ctx.sessionManager);
     assert.ok(owner.acquireWorkflow());
     assert.throws(() => other.create());

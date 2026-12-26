@@ -1,3 +1,4 @@
+import { createLifetime } from "../shared/runtime-lifetime.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
@@ -841,7 +842,9 @@ for (const stoppedStatus of ["blocked", "usage_limited", "budget_limited", "comp
   test(
     `automatic ${stoppedStatus} stop captures actual question ` + `cancellation before teardown`,
     async () => {
-      const questions = createGoalQuestions("e", "epoch", [], () => {});
+      const questions = createGoalQuestions("e", "epoch", [], () => {}, {
+        lifetime: createLifetime(),
+      });
       const pending = questions.request({
         kind: "questionnaire",
         questions: [

@@ -766,8 +766,10 @@ action still uses Pi's public session replacement APIs and its context-preservin
 Controls bind agent/workspace, Pi session, bridge epoch, service epoch, operation ID, dialog ID and
 unique request ID. Every confirmation is explicit; no dialog response or mutation is sent
 automatically on render. Duplicate intent is idempotent; uncertain outcomes require fresh status
-review and are never automatically retried. Session shutdown invalidates dialogs and cancels owned
-Git work. Goal status remains readable while Git inventory refreshes independently.
+review and are never automatically retried. Session shutdown invalidates dialogs and closes the
+shared runtime lifetime. It joins admitted work and PR deliveries within the shutdown deadline. A
+launched child's receipt is retained even when its caller stops waiting. Goal status remains
+readable while Git inventory refreshes independently.
 
 Deterministic SDK tests: `node --test tests/workflows-sdk.mjs`. They exercise real Git and Pi's
 actual tool/settlement pipeline with fake providers, including destructive-preview races,

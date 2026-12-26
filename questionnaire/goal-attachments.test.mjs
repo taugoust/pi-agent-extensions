@@ -37,6 +37,7 @@ registerHooks({
 });
 const { default: questionnaire } = await import("./index.ts");
 const { createWorkerGoalReview } = await import("../workflows/goal-review-worker.ts");
+const { createLifetime } = await import("../shared/runtime-lifetime.ts");
 const { createGoalQuestions, GOAL_QUESTION_RECORDER_KEY } =
   await import("../workflows/goal-questions.ts");
 const keys = ["__paeGuidanceHumanV1", "__paeWorkerInteractionsV1", GOAL_QUESTION_RECORDER_KEY];
@@ -44,7 +45,9 @@ const id = "11111111-1111-4111-8111-111111111111";
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "questionnaire-attachments-"));
   await writeFile(join(root, "spec.md"), "Explicit source");
+  const lifetime = createLifetime();
   const review = createWorkerGoalReview({
+    lifetime,
     entryId: id,
     child: { taskId: "task", childId: "child", jobId: "job", attempt: 1 },
     workerEpoch: "epoch",
@@ -65,6 +68,7 @@ async function fixture() {
     async () => ({}),
   );
   const questions = createGoalQuestions(id, "epoch", [], () => {}, {
+    lifetime,
     bindAttachments: review.bindAttachments,
   });
   let tool;

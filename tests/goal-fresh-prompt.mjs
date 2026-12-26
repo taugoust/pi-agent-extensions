@@ -28,6 +28,7 @@ const jiti = createJiti(import.meta.url, {
     typebox: join(sdkRoot, "node_modules/typebox/build/index.mjs"),
   },
 });
+const { createLifetime } = await jiti.import(join(sourceRoot, "shared/runtime-lifetime.ts"));
 const { goalStateFixture } = await import("./goal-state-fixture.mjs");
 await goalStateFixture(jiti, sourceRoot);
 const { GoalRuntime, createGoal } = await jiti.import(
@@ -101,7 +102,7 @@ function fixture(status = "paused") {
       return ["goal_complete", "goal_blocked", "goal_wait"];
     },
   };
-  const runtime = new GoalRuntime(pi);
+  const runtime = Object.assign(new GoalRuntime(pi), { lifetime: createLifetime() });
   const sessionManager = { getBranch: () => entries, getEntries: () => entries };
   const ctx = {
     cwd: sourceRoot,
@@ -186,7 +187,7 @@ function fixture(status = "paused") {
     await agent.prompt(text); // Emits actual user message_start and tool pipeline events.
   }
   function claimSiblingWorkflow() {
-    const sibling = new GoalRuntime(pi);
+    const sibling = Object.assign(new GoalRuntime(pi), { lifetime: createLifetime() });
     sibling.bindWorkflowSession(sessionManager);
     sibling.activeGoal = createGoal("unrelated workflow owns mutex", undefined, 0);
     assert.ok(sibling.acquireWorkflow());
@@ -381,7 +382,7 @@ for (const status of ["paused", "blocked"]) {
         events: new EventEmitter(),
         sendMessage() {},
       };
-    const runtime = new GoalRuntime(pi);
+    const runtime = Object.assign(new GoalRuntime(pi), { lifetime: createLifetime() });
     const context = (session) => ({
       cwd: session.cwd,
       sessionManager: session,
@@ -399,7 +400,7 @@ for (const status of ["paused", "blocked"]) {
     runtime.beginAgentRun(goal.id, "automatic");
 
     selectedSession = sessions[1];
-    handlers.get("session_tree")({ id: "selected-linked-branch" }, context(sessions[1]));
+    await handlers.get("session_tree")({ id: "selected-linked-branch" }, context(sessions[1]));
     assert.equal(runtime.activeGoal?.id, goal.id);
     assert.equal(runtime.activeGoal?.status, "paused");
     assert.notEqual(runtime.activeGoal?.activationId, originalActivation);

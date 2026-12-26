@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
+import { createLifetime } from "../shared/runtime-lifetime.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -84,7 +85,7 @@ function fixture(status = "active") {
     sendMessage() {},
     getActiveTools: () => ["goal_complete", "goal_blocked", "goal_wait"],
   };
-  const runtime = new GoalRuntime(pi);
+  const runtime = Object.assign(new GoalRuntime(pi), { lifetime: createLifetime() });
   const ctx = {
     cwd: "/unused",
     isIdle: () => idle,
@@ -352,8 +353,9 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
       });
       await workerHandlers.get("session_start")({}, ctx);
     };
+    const stopWorker = () => workerHandlers.get("session_shutdown")({ reason: "reload" }, ctx);
     const reloadWorker = async () => {
-      await workerHandlers.get("session_shutdown")();
+      await stopWorker();
       await startWorker();
     };
     const request = (request, overrides = {}) =>
@@ -441,9 +443,9 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
       }),
     );
 
-    await workerHandlers.get("session_shutdown")();
+    await stopWorker();
     const restoredGoal = loadGoalStateFromSession(ctx).goal;
-    const restoredRuntime = new GoalRuntime(f.pi);
+    const restoredRuntime = Object.assign(new GoalRuntime(f.pi), { lifetime: createLifetime() });
     restoredRuntime.settings = {
       ...restoredRuntime.settings,
       continuationLimits: structuredClone(binding.policy.continuationLimits),
@@ -495,22 +497,22 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
     globalThis.__paeDedicatedGoalPolicyV1.sessionId = "other-session";
     await reloadWorker();
     await assert.rejects(request({ operation: "observe" }));
-    await workerHandlers.get("session_shutdown")();
+    await stopWorker();
     globalThis.__paeDedicatedGoalPolicyV1.sessionId = ctx.sessionManager.getSessionId();
     globalThis.__paeDedicatedGoalPolicyV1.identity.childId = "other-child";
     await startWorker();
     await assert.rejects(request({ operation: "observe" }));
-    await workerHandlers.get("session_shutdown")();
+    await stopWorker();
     globalThis.__paeDedicatedGoalPolicyV1.identity.childId = "c";
     globalThis.__paeDedicatedGoalPolicyV1.entryId = "foreign-entry";
     await startWorker();
     await assert.rejects(request({ operation: "observe" }));
-    await workerHandlers.get("session_shutdown")();
+    await stopWorker();
     delete globalThis.__paeDedicatedGoalPolicyV1;
     await startWorker();
     await assert.rejects(request({ operation: "observe" }));
   } finally {
-    await workerHandlers.get("session_shutdown")?.();
+    await workerHandlers.get("session_shutdown")?.({ reason: "quit" }, ctx);
     delete globalThis.__paeDelegatedChildGoalV1;
     delete globalThis.__paeDedicatedGoalPolicyV1;
     delete globalThis.__goalLimitAllowProgress;

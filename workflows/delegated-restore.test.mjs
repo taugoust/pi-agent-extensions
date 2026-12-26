@@ -66,7 +66,7 @@ test(
       "sendOwnedGoalPrompt",
     ]);
     const runtime = new Proxy(
-      { activeGoal: undefined },
+      { activeGoal: undefined, lifetime: undefined, menuController: new AbortController() },
       {
         get(target, key) {
           if (key in target) return target[key];
@@ -119,7 +119,7 @@ function restoreFixture(reason, goal, gates = {}) {
   const calls = [];
   globalThis.__restoreFixture = { goal };
   const runtime = new Proxy(
-    { activeGoal: undefined },
+    { activeGoal: undefined, lifetime: undefined, menuController: new AbortController() },
     {
       get(target, key) {
         if (key in target) return target[key];
