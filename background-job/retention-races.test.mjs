@@ -564,9 +564,126 @@ try {
     false,
     "reap after cancel left the job",
   );
+
+  // Start admission counts the reservation index: 32 per cwd and 64 in all.
+  const quota = async (name, liveness = { exists: true, dead: false }) => {
+    const location = await mkdtemp(join(root, `${name}-`));
+    const quotaStore = new JobStore(join(location, "store"));
+    await quotaStore.initialize();
+    let launches = 0;
+    const manager = new BackgroundJobManager(quotaStore, {
+      async launch(id) {
+        launches++;
+        return {
+          schemaVersion: 1,
+          unit: `pi-job-${id}.service`,
+          outputPath: join(quotaStore.jobDir(id), "output.log"),
+          viewerSocketPath: join(location, "tmux.sock"),
+          paneId: "%1",
+          launchedAt: new Date().toISOString(),
+        };
+      },
+      async paneState() {
+        return liveness;
+      },
+      async reap() {},
+    });
+    const running = async (cwd, count) => {
+      const ids = [];
+      for (let i = 0; i < count; i++) {
+        const id = `job-${(++sequence).toString(16).padStart(24, "0")}`;
+        await quotaStore.create(
+          {
+            schemaVersion: 1,
+            id,
+            command: ":",
+            cwd,
+            shell: "/bin/sh",
+            createdAt: new Date().toISOString(),
+            ownerPid: process.pid,
+          },
+          ":",
+          Buffer.alloc(0),
+        );
+        ids.push(id);
+      }
+      await quotaStore.writeStartReservations([
+        ...((await quotaStore.readStartReservations()) ?? []),
+        ...ids,
+      ]);
+      return ids;
+    };
+    return { location, quotaStore, manager, running, launches: () => launches };
+  };
+  {
+    const q = await quota("limits");
+    await q.running(q.location, 32);
+    await assert.rejects(q.manager.start({ command: ":", cwd: q.location }));
+    const other = await mkdtemp(join(q.location, "other-"));
+    await q.manager.start({ command: ":", cwd: other });
+    await q.running(other, 31);
+    await assert.rejects(
+      q.manager.start({ command: ":", cwd: await mkdtemp(join(root, "third-")) }),
+    );
+    assert.equal(q.launches(), 1);
+  }
+  {
+    const q = await quota("stale", { exists: false, dead: true });
+    const stale = await q.running(q.location, 32);
+    await q.manager.start({ command: ":", cwd: q.location });
+    assert.equal(q.launches(), 1);
+    for (const id of stale) assert.equal((await q.quotaStore.readResult(id)).status, "lost");
+  }
+  {
+    const q = await quota("eio");
+    const [id] = await q.running(q.location, 1);
+    const failure = Object.assign(new Error("metadata device failed"), { code: "EIO" });
+    const read = q.quotaStore.readMetadata.bind(q.quotaStore);
+    q.quotaStore.readMetadata = async (target) => {
+      if (target === id) throw failure;
+      return await read(target);
+    };
+    await assert.rejects(q.manager.start({ command: ":", cwd: q.location }), (e) => e === failure);
+    assert.equal(q.launches(), 0);
+  }
+
+  // Manual reap takes only the job lock, so a held session lock does not block it.
+  {
+    const id = await fixture();
+    const held = gate();
+    const release = gate();
+    const session = store.withSessionLock("owner", async () => {
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+    await new BackgroundJobManager(store, { async reap() {} }).reap(id);
+    release.resolve();
+    await session;
+    assert.equal(await store.exists(store.jobDir(id)), false);
+  }
+
+  // An adoption that moves the job to another owner while reap waits is rechecked.
+  {
+    const id = await fixture();
+    const held = gate();
+    const release = gate();
+    const transfer = store.withJobLock(id, async () => {
+      held.resolve();
+      await release.promise;
+      await store.replaceMetadata({ ...(await store.readMetadata(id)), sessionId: "foreign" });
+    });
+    await held.promise;
+    const deletion = assert.rejects(new BackgroundJobManager(store, { async reap() {} }).reap(id));
+    release.resolve();
+    await transfer;
+    await deletion;
+    assert.equal((await store.readMetadata(id)).sessionId, "foreign");
+  }
   console.log(
-    "background-job retention races passed: cross-process/dead-owner locks, reset-vs-expiry, no " +
-      "resurrection, snapshot completion, session preservation, reap waits for cancel",
+    "background-job retention races passed: cross-process locks, reset-vs-expiry, no " +
+      "resurrection, snapshot completion, session preservation, reap waits for cancel, " +
+      "start admission, reap without the session lock and owner recheck",
   );
 } finally {
   if (child) {

@@ -1554,10 +1554,8 @@ export class BackgroundJobManager {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
       throw new Error("List limit must be between 1 and 1000");
     const ids = await this.store.listIds();
-    // Retained jobs are unbounded. Serial filesystem/tmux probes made the
-    // quota scan inside start's state lock exceed its 5s acquisition deadline
-    // even when every retained job had already finished. Bound concurrency to
-    // avoid flooding the filesystem or spawning one tmux client per record.
+    // Retained jobs are unbounded. Bound concurrency to avoid flooding the filesystem or
+    // spawning one tmux client per record.
     const scanned: (JobRecord | undefined)[] = new Array(ids.length);
     let next = 0;
     await Promise.all(
@@ -2631,11 +2629,7 @@ export class BackgroundJobManager {
       { type: "remove-record" },
     );
     if (decision.effects.includes("retain-watched-output"))
-      retainWatchedOutput(
-        this.store.root,
-        record.metadata.id,
-        record.launch ? record.metadata.sessionId : undefined,
-      );
+      retainWatchedOutput(this.store.root, record.metadata.id, record.metadata.sessionId);
     if (decision.effects.includes("remove-files"))
       await this.store.remove(record.metadata.id, {
         metadata: record.metadata,

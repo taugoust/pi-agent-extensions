@@ -707,7 +707,7 @@ function publicDetails(
                 ...(streams.stdout_truncated ? { stdout_truncated: true } : {}),
                 ...(streams.stderr_truncated ? { stderr_truncated: true } : {}),
               }
-            : { available: false, reason: "legacy-or-adopted-job" },
+            : { available: false, reason: "adopted-job" },
         }
       : {}),
     job_id: record.metadata.id,

@@ -1092,7 +1092,12 @@ async function hungWatchProbe(m, root) {
       runnerLabels.set(id, "replacement-runner");
       runnerAlive = true;
       effects.push({ action: "launch", id });
-      return { ...launch, paneId: "%8", launchedAt: new Date().toISOString() };
+      return {
+        ...launch,
+        unit: `pi-job-${id}.service`,
+        paneId: "%8",
+        launchedAt: new Date().toISOString(),
+      };
     },
     async paneState(id) {
       return { exists: true, dead: id !== runner || !runnerAlive };

@@ -265,7 +265,6 @@ export class SystemdBackend implements JobProcessBackend {
   }
 
   async capture(_id: string, launch: JobLaunch): Promise<string> {
-    if (!launch.outputPath) return "";
     try {
       return await readFile(launch.outputPath, "utf8");
     } catch {
@@ -297,13 +296,11 @@ export class SystemdBackend implements JobProcessBackend {
 
   async reap(_id: string, launch: JobLaunch): Promise<void> {
     await this.systemctl(["reset-failed", launch.unit]);
-    if (launch.paneId) {
-      await this.run(
-        this.tmuxPath,
-        ["-S", launch.viewerSocketPath ?? this.store.socketPath, "kill-pane", "-t", launch.paneId],
-        { timeout: 5000 },
-      );
-    }
+    await this.run(
+      this.tmuxPath,
+      ["-S", launch.viewerSocketPath, "kill-pane", "-t", launch.paneId],
+      { timeout: 5000 },
+    );
   }
 
   async reapUnpublished(id: string): Promise<void> {

@@ -85,13 +85,13 @@ try {
     {
       schemaVersion: 1,
       id,
-      command: "legacy",
+      command: "streams",
       cwd: root,
       shell: "/bin/sh",
       createdAt: new Date().toISOString(),
       ownerPid: process.pid,
     },
-    "legacy",
+    "streams",
     Buffer.alloc(0),
   );
   await store.writeLaunch(id, {

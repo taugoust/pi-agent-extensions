@@ -212,6 +212,12 @@ class Run {
       );
       this.fillers.add(id);
     }
+    // Admission counts the reservation index, so the fillers are reserved there.
+    fs.writeFileSync(
+      join(this.jobsRoot, "..", ".start-reservations.json"),
+      `${JSON.stringify([...this.fillers])}\n`,
+      { mode: 0o600 },
+    );
     this.actors = {};
     // pid -> "p1#0", so lock owner files name model incarnations.
     this.names = new Map();
