@@ -127,10 +127,6 @@ within the caller's 8 s budget. This fixes #934.
 | Initial dispatch recovery, after awaits  | `tui-native.ts:10092`                                 | trimmed                     | Owner, group, attempt, manifest and current-attempt rechecks can't change in this flow, so they are cut                                                                                                                               |
 | Initial dispatch recovery, after awaits  | `tui-native.ts:10092`                                 | keep launch record and reap | A refresh can record the launch meanwhile. Reconciling from the old record would undo that and let a second attempt start next to the worker. A reap or session cleanup that took its inventory must not see the launch record change |
 | Initial dispatch recovery, disk manifest | `tui-native.ts:10108`                                 | cut                         | It re-read the same file that `manifest()` had just read                                                                                                                                                                              |
-| Acceptance amendment, input              | `tui-native.ts:10227`, `:10267`                       | cut                         | Same as recovery input. The epoch is irrelevant to attempt-level criteria                                                                                                                                                             |
-| Acceptance amendment, after awaits       | `tui-native.ts:10295`, `:10476`                       | keep revision and reap      | A second amendment from the same revision would overwrite this one. A reap must not see criteria change under it. The other conditions are cut                                                                                        |
-| Acceptance amendment, retained worker    | `tui-native.ts:10339`                                 | keep epoch only             | Evidence of another worker run could clear the pending fence of an amendment that was applied. The rest re-read the same manifest                                                                                                     |
-| Acceptance amendment, retained epochs    | `tui-native.ts:10342`                                 | cut                         | The receipt digest already ties the evidence to this request                                                                                                                                                                          |
 | Idle decision                            | `tui-native.ts:10482`, `:10485`, `:10504`             | cut                         | #914 already dropped the status probe. The worker accepts a decision only for its own pending request ID, so the input recheck and the after-the-fact cancel check only turned an applied decision into an error                      |
 | Cancel record                            | `tui-native.ts:8151`, `:8174`                         | cut                         | The operation key is built from the same fields the reuse check compares, so it can't differ. Cancels of one worker now join, so nothing else writes this record                                                                      |
 | Reap request ID                          | `tui-native.ts:3458`                                  | keep one condition          | An unresolved request of another kind keeps its ID, so the worker never gets a second cleanup request for one generation. The field compares are cut                                                                                  |
@@ -222,7 +218,6 @@ conditions and sites from the tables above. A trimmed compound check kept some c
 | A cancel or stop wins over a prompt in flight                    |       9 | Without it a prompt that was in flight when the user pressed Stop still starts a turn.                                                                                           |
 | Reap or exit of a worker that is still working                   |       6 | Without it reap or exit kills a running turn and loses its unsaved work. Force reap exists for that.                                                                             |
 | Answers bound to their question                                  |      12 | Without it an answer the human gave to one question is applied to a different or later question.                                                                                 |
-| Acceptance criteria and outcome scope                            |       9 | Without it a worker's outcome is judged against criteria it was not given, or a second amendment overwrites the first.                                                           |
 | Compare-and-swap of records on disk                              |       6 | Without it the manager overwrites or deletes a record or directory that another process changed or reused meanwhile.                                                             |
 | Replies, manifests and processes that must belong to this worker |      32 | Without it a reply, manifest or PID that now belongs to a different worker or process is taken for this one, so the wrong process is signalled or the wrong record is updated.   |
 | Goal launch policy confirmed at preflight                        |       6 | Without it a Goal starts with a backend, tool policy or budget other than the one the user confirmed.                                                                            |
@@ -238,7 +233,7 @@ conditions and sites from the tables above. A trimmed compound check kept some c
 | Comments, types and test helpers                                 |       5 | Not a guard. The pattern scan matched a comment, a type or a test helper.                                                                                                        |
 | Input validation                                                 |       2 | Not a concurrency guard. It rejects a malformed request before anything runs.                                                                                                    |
 | The Goal entry the request names is gone                         |       1 | The message is old. These fire only when the entry is missing. Without it the machine writes a launch failure into no entry.                                                     |
-| **Total kept**                                                   | **407** |                                                                                                                                                                                  |
+| **Total kept**                                                   | **398** |                                                                                                                                                                                  |
 
 | Cut family                                                      |    Cut | Trimmed |
 | --------------------------------------------------------------- | -----: | ------: |
@@ -277,7 +272,6 @@ conditions and sites from the tables above. A trimmed compound check kept some c
 | `subagent/headless-foreground.test.ts` concurrent resumes                                                                      | The second resume waits for the first                                                                                                      | Asserted the removed refusal                                                                                                                                                   |
 | `subagent/native-rpc.test.ts`                                                                                                  | A prompt behind a running control waits                                                                                                    | Asserted the removed busy refusal                                                                                                                                              |
 | `subagent/initial-dispatch-recovery.test.ts` attempt recheck                                                                   | Deleted                                                                                                                                    | A child's attempt never changes. The test mutated it by hand                                                                                                                   |
-| `subagent/acceptance-amendment-recovery.test.ts` successor attempt                                                             | Case deleted                                                                                                                               | Amending an old attempt only changes that attempt's record                                                                                                                     |
 | `subagent/worktree-reap-manager.test.ts`                                                                                       | Unrelated workers are not probed. Kept reports preserve every reason. Workspace-only refusal-policy tests deleted                          | Worktree deletion refusals no longer retain a finished worker. Non-worktree failures still notify and retain it                                                                |
 | `subagent/goal-executor.test.ts` two child bindings                                                                            | Hand-mutated handle identity case deleted                                                                                                  | `handle.identity` is a plain property set once                                                                                                                                 |
 | `workflows/delegated-service.test.mjs` saved checklist controls                                                                | A busy owner now serializes the control                                                                                                    | Asserted the removed busy refusal                                                                                                                                              |
@@ -587,30 +581,29 @@ Without it the same task runs in two worker processes at once, both editing the 
 Without it a retried request runs its prompt, tool or cleanup a second time, or a late reply is
 recorded for the wrong request.
 
-| Site                                                   | Message                                                     |
-| ------------------------------------------------------ | ----------------------------------------------------------- |
-| `background-job/completion-delivery-machine.mjs:94`    | poll is not current                                         |
-| `background-job/completion-delivery-machine.mjs:100`   | poll already running                                        |
-| `background-job/completion-delivery-machine.mjs:115`   | stale poll completion                                       |
-| `background-job/completion-delivery-machine.mjs:127`   | stale expiry completion                                     |
-| `subagent/acceptance-amendment-recovery-machine.ts:65` | retain-pending                                              |
-| `subagent/goal-parent-notification-machine.ts:67`      | disposed                                                    |
-| `subagent/goal-parent-notification-machine.ts:380`     | stale-receipt                                               |
-| `subagent/goal-parent-notification-machine.ts:401`     | stale-offer                                                 |
-| `subagent/guidance-machine.ts:95`                      | Conflicting or duplicate guidance answer                    |
-| `subagent/headless-foreground.ts:3730`                 | Headless cleanup receipt identity is invalid. Refusing reap |
-| `subagent/tui-native.ts:10754`                         | Worker cancellation or stop superseded resume compaction    |
-| `subagent/tui-worker-server.ts:2187`                   | Operator receipt was pruned. Refusing replay                |
-| `subagent/tui-worker-tmux.ts:2181`                     | Child job cleanup receipt identity mismatch. Refusing reap  |
-| `subagent/worker-turn-machine.ts:512`                  | Cleanup request generation is stale or out of order         |
-| `subagent/worker-turn-machine.ts:514`                  | Request receipt was pruned. Refusing replay                 |
-| `subagent/worker-turn-machine.ts:742`                  | Verification receipt changed                                |
-| `workflows/delegated-goal-machine.ts:186`              | Request ID conflict                                         |
-| `workflows/goal-questions-machine.ts:188`              | Question request ID conflict                                |
-| `workflows/goal-review-registration-machine.ts:59`     | Reference request ID conflict                               |
-| `workflows/goal-review-registration-machine.ts:61`     | Reference receipt no longer retained                        |
-| `workflows/goal/managed-run-machine.ts:78`             | SUPERSEDED                                                  |
-| `workflows/service.ts:1755`                            | Request ID conflict                                         |
+| Site                                                 | Message                                                     |
+| ---------------------------------------------------- | ----------------------------------------------------------- |
+| `background-job/completion-delivery-machine.mjs:94`  | poll is not current                                         |
+| `background-job/completion-delivery-machine.mjs:100` | poll already running                                        |
+| `background-job/completion-delivery-machine.mjs:115` | stale poll completion                                       |
+| `background-job/completion-delivery-machine.mjs:127` | stale expiry completion                                     |
+| `subagent/goal-parent-notification-machine.ts:67`    | disposed                                                    |
+| `subagent/goal-parent-notification-machine.ts:380`   | stale-receipt                                               |
+| `subagent/goal-parent-notification-machine.ts:401`   | stale-offer                                                 |
+| `subagent/guidance-machine.ts:95`                    | Conflicting or duplicate guidance answer                    |
+| `subagent/headless-foreground.ts:3730`               | Headless cleanup receipt identity is invalid. Refusing reap |
+| `subagent/tui-native.ts:10754`                       | Worker cancellation or stop superseded resume compaction    |
+| `subagent/tui-worker-server.ts:2187`                 | Operator receipt was pruned. Refusing replay                |
+| `subagent/tui-worker-tmux.ts:2181`                   | Child job cleanup receipt identity mismatch. Refusing reap  |
+| `subagent/worker-turn-machine.ts:512`                | Cleanup request generation is stale or out of order         |
+| `subagent/worker-turn-machine.ts:514`                | Request receipt was pruned. Refusing replay                 |
+| `subagent/worker-turn-machine.ts:742`                | Verification receipt changed                                |
+| `workflows/delegated-goal-machine.ts:186`            | Request ID conflict                                         |
+| `workflows/goal-questions-machine.ts:188`            | Question request ID conflict                                |
+| `workflows/goal-review-registration-machine.ts:59`   | Reference request ID conflict                               |
+| `workflows/goal-review-registration-machine.ts:61`   | Reference receipt no longer retained                        |
+| `workflows/goal/managed-run-machine.ts:78`           | SUPERSEDED                                                  |
+| `workflows/service.ts:1755`                          | Request ID conflict                                         |
 
 ### A cancel or stop wins over a prompt in flight (9, keep)
 
@@ -659,23 +652,6 @@ Without it an answer the human gave to one question is applied to a different or
 | `workflows/goal-questions-machine.ts:184`     | Stale goal question reply                                              |
 | `workflows/goal-review.ts:379`                | Question attachment ownership or revision changed                      |
 | `workflows/goal-story-machine.ts:139`         | Goal question revision conflict                                        |
-
-### Acceptance criteria and outcome scope (9, keep)
-
-Without it a worker's outcome is judged against criteria it was not given, or a second amendment
-overwrites the first.
-
-| Site                                  | Message                                                   |
-| ------------------------------------- | --------------------------------------------------------- |
-| `subagent/tui-worker-server.ts:1222`  | , applied.reason ??                                       |
-| `subagent/tui-worker-server.ts:1381`  | Acceptance scope revision changed                         |
-| `subagent/tui-worker-server.ts:1417`  | , amended.reason ??                                       |
-| `subagent/tui-worker-store.ts:239`    | Invalid acceptance revision                               |
-| `subagent/tui-worker-store.ts:593`    | Invalid worker outcome scope revision                     |
-| `subagent/tui-worker-store.ts:611`    | Worker acceptance audit identity or revision changed      |
-| `subagent/worker-turn-machine.ts:521` | Acceptance scope is unavailable                           |
-| `subagent/worker-turn-machine.ts:541` | Acceptance amendment intent does not match retained scope |
-| `subagent/worker-turn-machine.ts:901` | Acceptance scope revision changed                         |
 
 ### Compare-and-swap of records on disk (6, keep)
 
