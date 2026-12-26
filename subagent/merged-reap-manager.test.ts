@@ -17,6 +17,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { TuiNativeManager } from "./tui-native.ts";
+import { HeadlessForegroundManager } from "./headless-foreground.ts";
+import { TuiWorkerStore } from "./tui-worker-store.ts";
+import {
+  currentOwnerWorktreeSafety,
+  ownedWorktreeCompletionHost,
+} from "../shared/worktree-completion-host.ts";
+import {
+  cleanupCompletedWorktree,
+  markWorktreeComplete,
+  requestMergedPrCleanup,
+} from "../shared/worktree-completion.ts";
 import { ownedWorktree, saveOwnedWorktree } from "../shared/subagent-worktrees.ts";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 
@@ -195,6 +206,139 @@ async function assertDirtyRootRetained(f: Awaited<ReturnType<typeof dirtyRootFix
   assert.equal(await readFile(join(f.checkout, changedName), "utf8"), "keep this dirty file\n");
   assert.ok((await stat(f.checkout)).isDirectory());
 }
+
+test("merged cleanup retries activity once and refuses unsafe workers (#1022)", async (t) => {
+  const failures: unknown[] = [];
+  const readState = TuiWorkerStore.prototype.readState;
+  const readdir = fs.readdir;
+  // Inspect only this fixture process. Never enumerate deployed worker sessions.
+  fs.readdir = (async (path: any, ...args: any[]) =>
+    path === "/proc" ? [String(process.pid)] : (readdir as any)(path, ...args)) as any;
+  try {
+    for (const kind of ["native", "headless"]) {
+      for (const scenario of ["persistent", "active", "transient"]) {
+        const f = await dirtyRootFixture();
+        try {
+          await rm(join(f.checkout, changedName));
+          const record = { ...(await ownedWorktree(owner, taskId))!, released: true };
+          await saveOwnedWorktree(record);
+          const ctx = {
+            sessionManager: { getSessionId: () => owner },
+            cwd: record.repo,
+            isIdle: () => true,
+            hasPendingMessages: () => false,
+          };
+          const host = ownedWorktreeCompletionHost(ctx, (row) =>
+            currentOwnerWorktreeSafety(ctx, row),
+          );
+          await markWorktreeComplete(host, taskId, "PR merged");
+          await requestMergedPrCleanup(host, taskId, {
+            goalId: "fixture-goal",
+            ref: "example.invalid/fixture/repo#1",
+            repository: "example.invalid/fixture/repo",
+            branch: record.branch,
+            head: record.baseCommit,
+          });
+          f.child.reaped = true;
+          f.child.state = scenario === "active" ? "running" : "completed";
+          f.child.status = f.child.state;
+          f.group.ownerToken = "3:4";
+          f.manager.save(f.group);
+          const manager: any =
+            kind === "native"
+              ? f.manager
+              : new HeadlessForegroundManager(
+                  f.root,
+                  () => "native",
+                  () => false,
+                );
+          manager.owner = owner;
+          manager.groups.set(f.group.id, f.group);
+          const store = new TuiWorkerStore(f.child.directory, true);
+          store.writeManifest({
+            protocol: 1,
+            ownerSessionId: owner,
+            taskId,
+            childId,
+            groupId: f.group.id,
+            attempt: 1,
+            runtimeId: "fixture",
+            workerEpoch: "e".repeat(32),
+            controlSocket: join(f.child.directory, "control.sock"),
+            controlToken: "f".repeat(64),
+            sessionFile: join(f.child.directory, "session.jsonl"),
+            launchMode: "none",
+            ...(kind === "native"
+              ? {
+                  presentation: "background",
+                  placement: {
+                    socketPath: join(f.root, "tmux.sock"),
+                    serverEpoch: "1:2",
+                    sessionId: "$1",
+                    windowId: "@1",
+                    paneId: "%1",
+                    ownershipNonce: "1".repeat(64),
+                  },
+                }
+              : {
+                  presentation: "headless-foreground",
+                  execution: "rpc-headless",
+                  fifoPath: join(f.child.directory, "stdin.fifo"),
+                  processPid: process.pid,
+                  processToken: "1:2",
+                  foregroundOwner: { pid: process.pid + 1, token: "3:4" },
+                }),
+          } as any);
+          store.writeState({ ...store.readState(false), active: true });
+          const service = (globalThis as any)[HARNESS_READONLY_KEY].subagents;
+          let sourceReads = 0;
+          service.sessionSource = async (input: any) => {
+            sourceReads++;
+            return manager.readonlyTaskSessionSource(owner, input);
+          };
+          const observations: boolean[][] = [];
+          TuiWorkerStore.prototype.readState = function (reconcileTimeline = false) {
+            const state = readState.call(this, reconcileTimeline);
+            if (this.directory === f.child.directory) {
+              const reads = (observations[sourceReads - 1] ??= []);
+              reads.push(state.active);
+              // Complete the persisted transition after returning the first stale snapshot.
+              // Both reads still exercise the real private-file reader and validation.
+              if (scenario === "transient" && reads.length === 1 && state.active)
+                this.writeState({ ...state, active: false });
+            }
+            return state;
+          };
+          const result = await cleanupCompletedWorktree(host, taskId);
+          t.diagnostic(JSON.stringify({ kind, scenario, phase: result.phase, observations }));
+          if (scenario === "transient") {
+            assert.equal(readState.call(store, false).active, false);
+            assert.equal(result.phase, "cleaned", kind);
+            assert.deepEqual(observations[0], [true, false]);
+            await assert.rejects(stat(f.checkout), { code: "ENOENT" });
+            assert.equal(git(["branch", "--list", record.branch], record.repo), "");
+          } else {
+            assert.notEqual(result.phase, "cleaned", `${kind} ${scenario}`);
+            assert.ok(result.blockedReason);
+            assert.equal(sourceReads, 1);
+            assert.deepEqual(observations, [scenario === "persistent" ? [true, true] : [true]]);
+            assert.ok((await stat(f.checkout)).isDirectory());
+            assert.equal(git(["rev-parse", record.branch], record.repo), record.baseCommit);
+          }
+        } catch (error) {
+          failures.push(error);
+        } finally {
+          TuiWorkerStore.prototype.readState = readState;
+          await f.cleanup();
+        }
+      }
+    }
+  } finally {
+    fs.readdir = readdir;
+    TuiWorkerStore.prototype.readState = readState;
+  }
+  if (failures.length) throw new AggregateError(failures);
+});
 
 test("automatic manager reap keeps a dirty owned root and reports it (#932)", async () => {
   const f = await dirtyRootFixture();

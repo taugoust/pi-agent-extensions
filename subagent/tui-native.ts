@@ -8978,7 +8978,11 @@ export class TuiNativeManager {
       } catch {
         /* Status identity remains useful without a trusted transcript. */
       }
-      const state = new TuiWorkerStore(child.directory).readState(false);
+      const store = new TuiWorkerStore(child.directory);
+      let state = store.readState(false);
+      // A worker can persist its activity transition between these snapshots. Retry once.
+      if (state.active !== active(child) && !["pending", "launching"].includes(child.state))
+        state = store.readState(false);
       if (state.active !== active(child) && !["pending", "launching"].includes(child.state))
         throw new Error("Active session state identity is inconsistent");
       const status = active(child)

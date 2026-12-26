@@ -3868,10 +3868,13 @@ export class HeadlessForegroundManager {
     } catch {
       /* Status-only source. */
     }
-    const state = new TuiWorkerStore(child.directory).readState(false);
+    const store = new TuiWorkerStore(child.directory);
+    let state = store.readState(false);
     const childActive = ["running", "waiting-input", "waiting-permission", "pending"].includes(
       child.status,
     );
+    // A worker can persist its activity transition between these snapshots. Retry once.
+    if (state.active !== childActive && child.status !== "pending") state = store.readState(false);
     if (state.active !== childActive && child.status !== "pending")
       throw new Error("Active session state identity is inconsistent");
     const status = this.readonlyExecutionStatus(child, state);
