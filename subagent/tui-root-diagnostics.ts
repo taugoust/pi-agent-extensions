@@ -65,6 +65,24 @@ export async function rootFixtureDiagnostics(root: string): Promise<string> {
       sections.push(`${label}\nUnavailable. ${String(error).slice(0, 256)}`);
     }
   };
+  await section("ROOT_PI_STDERR", () => fixtureFileTail(join(root, "pi.stderr.log")));
+  await section("ROOT_STARTUP_PHASES", async () => {
+    const events = (await fixtureFileTail(join(root, "startup.jsonl")))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const start = events[0]?.at ?? Date.now();
+    let previous = start;
+    return {
+      elapsedMs: Date.now() - start,
+      phases: events.map(({ at, ...event }) => {
+        const phase = { ...event, elapsedMs: at - start, phaseMs: at - previous };
+        previous = at;
+        return phase;
+      }),
+      waitingMs: Date.now() - previous,
+    };
+  });
   await section("ROOT_SESSION_TAIL", () => fixtureFileTail(join(root, "parent-session.jsonl")));
   for (const group of await newest(join(root, "state", "groups"), 8))
     await section(`ROOT_GROUP ${group}`, () => fixtureJson(group));

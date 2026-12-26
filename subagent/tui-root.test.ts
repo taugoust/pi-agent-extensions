@@ -22,6 +22,7 @@ import { processIsAlive } from "./tui-worker-tmux.ts";
 import { captureRootPane, waitForRootPaneCondition } from "./tui-root-wait.ts";
 import { reloadRoot } from "./tui-root-reload.ts";
 import { fixtureFileTail, rootFixtureDiagnostics } from "./tui-root-diagnostics.ts";
+import { waitForRootStartup } from "./tui-root-startup.ts";
 
 const execute = promisify(execFile);
 const launcher = process.env.PI_TUI_ROOT_LAUNCHER;
@@ -63,6 +64,7 @@ test(
       join(config, "extensions", "subagent", "tui-worker-extension.ts"),
     );
     const extensions = [
+      join(current, "subagent", "tui-root-startup-extension.ts"),
       join(current, "background-job", "index.ts"),
       join(current, "questionnaire", "index.ts"),
       join(current, "reload-on-deploy", "index.ts"),
@@ -97,6 +99,7 @@ test(
       PI_TUI_WORKER_STATE_ROOT: join(root, "state"),
       PI_TUI_ROOT_RESULT: result,
       PI_TUI_ROOT_TRACE: join(root, "control-trace.jsonl"),
+      PI_TUI_ROOT_STARTUP: join(root, "startup.jsonl"),
       PI_TUI_WORKER_LAUNCHER: launcher!,
       PI_TUI_WORKER_LAUNCH_MODE: mode,
       PI_TUI_ROOT_PERMISSION_FILE: permissionFile,
@@ -126,6 +129,16 @@ test(
     ]
       .map(quote)
       .join(" ");
+    const launchCommand = async () => {
+      // A replacement process must not accept the previous process's ready file.
+      await rm(`${result}.ready`, { force: true });
+      await writeFile(
+        join(root, "startup.jsonl"),
+        `${JSON.stringify({ at: Date.now(), phase: "launch-requested" })}\n`,
+        { flag: "a", mode: 0o600 },
+      );
+      return `${command} 2>>${quote(join(root, "pi.stderr.log"))}`;
+    };
     let parentPane: string;
     const send = async (text: string) => {
       await tmux("send-keys", "-t", parentPane, "-l", text);
@@ -156,7 +169,7 @@ test(
         isReady: (text) => text.includes(marker),
         capturePane: capture,
       });
-    const waitForReady = () => waitForPaneText("ROOT_FIXTURE_READY", 30_000);
+    const waitForReady = () => waitForRootStartup(result, { readPaneStatus, capturePane: capture });
     // Commands exercise many workers. Renew the silence budget on durable
     // worker transitions, not spinner frames or repeated status polling.
     const readProgress = async () => {
@@ -257,12 +270,13 @@ test(
         "150",
         "-y",
         "45",
-        command,
+        await launchCommand(),
       );
       await tmux("set-option", "-p", "-t", parentPane, "remain-on-exit", "on");
       for (const [key, value] of Object.entries(environment))
         await tmux("set-environment", "-g", key, value);
       await waitForReady();
+      if (process.env.PI_TUI_STARTUP_ONLY === "1") return;
       await send("/tui-root-deploy-start");
       const deployStart = await waitFile(result, 90_000);
       assert.equal(deployStart.ok, true, JSON.stringify(deployStart));
@@ -373,7 +387,16 @@ test(
       });
       await sleep(500);
       await rm(result);
-      parentPane = await tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "root:", command);
+      parentPane = await tmux(
+        "new-window",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        "root:",
+        await launchCommand(),
+      );
       await tmux("set-option", "-p", "-t", parentPane, "remain-on-exit", "on");
       await waitForReady();
       await send("/tui-root-check");

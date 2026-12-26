@@ -37,6 +37,7 @@ import { ownedWorktrees, worktreeGit } from "../shared/subagent-worktrees.ts";
 import { canonicalSubagentName } from "./tui-names.ts";
 import { observeTerminal } from "./tui-root-observe.ts";
 import { withDeadline } from "../shared/deadline.ts";
+import { recordRootStartup } from "./tui-root-startup.ts";
 
 /** Explicit real-root integration fixture. Never enabled outside tests. */
 function rootTrace(stage: string, value: Record<string, unknown> = {}) {
@@ -100,6 +101,7 @@ function installRootTrace() {
 }
 
 export default function rootTest(pi: ExtensionAPI) {
+  recordRootStartup("fixture-loaded");
   installRootTrace();
   let tool: any;
   let guidanceTool: any;
@@ -156,6 +158,11 @@ export default function rootTest(pi: ExtensionAPI) {
       }
     }
     if (ctx.hasUI) ctx.ui.setStatus("root-test-ready", "ROOT_FIXTURE_READY");
+  });
+  pi.on("resources_discover", async () => {
+    if (process.env.PI_TUI_WORKER_MANIFEST) return;
+    await writeFile(`${output}.ready`, epoch);
+    recordRootStartup("ready");
   });
   pi.on("session_shutdown", async (event, ctx) => {
     if (event.reason !== "reload") return;
