@@ -44,7 +44,7 @@ import { TuiWorkerStore } from "./tui-worker-store.ts";
 
 import type { Message } from "@mariozechner/pi-ai";
 
-import type, { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { readExtensionDefaults } from "../shared/extension-defaults.js";
 import { configureGoalBackend, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
 
