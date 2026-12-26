@@ -13,7 +13,6 @@ cp -R "$srcRoot/workflows" "$workdir/src/"
 sources=(
   subagent/worker-interactions-machine.ts
   subagent/continuation-budget-machine.ts
-  subagent/child-control-machine.ts
   subagent/background-machine.ts
   subagent/pi-auto-account-routing.ts
   subagent/pi-auto-host-account-enforcement.ts
@@ -43,14 +42,9 @@ sources=(
   subagent/platform.test.ts
   subagent/backend.ts
   subagent/background.ts
-  subagent/legacy-reap.test.ts
-  subagent/control.ts
+  subagent/child-identity.ts
   subagent/outcome.ts
   subagent/outcome.test.ts
-  subagent/resume.ts
-  subagent/native-task-machine.ts
-  subagent/native-task-machine.test.ts
-  subagent/resume.test.ts
   subagent/dashboard.ts
   shared/task-presentation.ts
   shared/watch-menu.ts
@@ -73,13 +67,9 @@ sources=(
   shared/root-prompt-relay.ts
   shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
-  subagent/control.test.ts
   subagent/foreground-handoff.ts
   subagent/foreground-handoff-machine.ts
   subagent/foreground-handoff-machine.test.ts
-  subagent/native-rpc.ts
-  subagent/native-rpc.test.ts
-  subagent/native-rpc-machine.ts
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
@@ -109,8 +99,7 @@ compileSources=(
   subagent/platform.test.ts
   subagent/backend.ts
   subagent/background.ts
-  subagent/legacy-reap.test.ts
-  subagent/control.ts
+  subagent/child-identity.ts
   subagent/outcome.ts
   subagent/config.test.ts
   subagent/pi-invocation.test.ts
@@ -118,10 +107,6 @@ compileSources=(
   shared/session-routing.test.ts
   shared/model-tiers.test.ts
   subagent/outcome.test.ts
-  subagent/resume.ts
-  subagent/native-task-machine.ts
-  subagent/native-task-machine.test.ts
-  subagent/resume.test.ts
   subagent/dashboard.ts
   shared/quiet-state-machine.test.ts
   shared/quiet-state-control-machine.test.ts
@@ -131,11 +116,8 @@ compileSources=(
   shared/root-prompt-relay.ts
   shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
-  subagent/control.test.ts
   subagent/foreground-handoff.ts
   subagent/foreground-handoff-machine.test.ts
-  subagent/native-rpc.ts
-  subagent/native-rpc.test.ts
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
@@ -210,8 +192,6 @@ if [[ "$tier" = fast ]]; then
   node --test "$workdir/out/shared/subagent-permission-machine.test.js"
   node --test "$workdir/out/subagent/process-identity.test.js"
   node --test "$workdir/out/subagent/platform.test.js"
-  node --test "$workdir/out/subagent/legacy-reap.test.js"
-  timeout -k 10s 180s node "$workdir/out/subagent/control.test.js"
   node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
   node --test "$workdir/out/shared/root-prompt-relay.test.js"
   node --test "$workdir/out/subagent/config.test.js"
@@ -236,7 +216,6 @@ if [[ "$tier" = fast ]]; then
   node --test "$workdir/out/shared/session-routing.test.js"
   node --test "$workdir/out/shared/model-tiers.test.js"
   node "$workdir/out/subagent/outcome.test.js"
-  node "$workdir/out/subagent/resume.test.js"
   node "$workdir/out/subagent/pi-invocation.test.js"
   node "$workdir/out/shared/quiet-state-machine.test.js"
   node "$workdir/out/shared/quiet-state-control-machine.test.js"
@@ -244,8 +223,6 @@ if [[ "$tier" = fast ]]; then
   node "$workdir/out/shared/quiet-state-policy-machine.test.js"
   node "$workdir/out/shared/quiet-state-ack-machine.test.js"
   node --test "$workdir/out/shared/guidance-notifications.test.js"
-  TEST_MKFIFO="$mkfifoBin" timeout -k 10s 180s node "$workdir/out/subagent/native-rpc.test.js"
-  node --test "$workdir/out/subagent/native-task-machine.test.js"
 fi
 
 # Native TUI tests need TS transformation, including constructor parameter properties.
@@ -425,10 +402,8 @@ if [[ "$tier" = fast ]]; then
     test -f "$bundle/background-job/index.ts"
     test -f "$bundle/subagent/index.ts"
     test -f "$bundle/subagent/background.ts"
-    test -f "$bundle/subagent/control.ts"
     test -f "$bundle/subagent/foreground-handoff.ts"
     test -f "$bundle/subagent/model-inactivity.ts"
-    test -f "$bundle/subagent/native-rpc.ts"
     test -f "$bundle/subagent/permission-proxy.ts"
     test -f "$bundle/subagent/permission-relay.ts"
     test -f "$bundle/subagent/result-artifact.ts"

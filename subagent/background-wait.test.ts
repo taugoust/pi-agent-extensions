@@ -17,12 +17,7 @@ import {
   sharedBackgroundSubagentChildTracker,
   sharedBackgroundSubagentManager,
 } from "./background.js";
-import {
-  bindNativeSubagentControl,
-  completeSubagentChildren,
-  createSubagentChildId,
-  reserveSubagentChildren,
-} from "./control.js";
+import { createSubagentChildId } from "./child-identity.js";
 
 const jobId = "subagent-job-0123456789abcdef01234567";
 const childId = "subagent-child-0123456789abcdef01234567";
@@ -593,137 +588,8 @@ async function operationCheck() {
     (error) => error instanceof Error && !error.message.includes("native-tasks-v1"),
   );
 
-  const unsupportedIdentity = {
-    childId: createSubagentChildId(),
-    child: 1,
-    label: "subagent",
-    task: "AgentSH-owned work",
-  };
-  reserveSubagentChildren(sessionId, "agentsh", [unsupportedIdentity]);
-  const unsupportedControl = await tool.execute(
-    "agentsh-control",
-    {
-      operation: "prompt",
-      child_id: unsupportedIdentity.childId,
-      message: "continue",
-    },
-    undefined,
-    undefined,
-    ctx,
-  );
-  assert.equal(unsupportedControl.isError, true);
-  assert.equal(unsupportedControl.details.failed, true);
-  assert.equal(unsupportedControl.details.backend, "agentsh");
-  assert.equal(unsupportedControl.details.error_code, "capability");
-  completeSubagentChildren(sessionId, [unsupportedIdentity]);
-
-  const nativeIdentity = {
-    childId: createSubagentChildId(),
-    child: 1,
-    label: "subagent",
-    task: "native work",
-  };
-  const nativeCalls: unknown[][] = [];
-  reserveSubagentChildren(sessionId, "native", [nativeIdentity]);
-  bindNativeSubagentControl(sessionId, nativeIdentity.childId, {
-    isActive: () => true,
-    async acceptPrompt(mode, message) {
-      nativeCalls.push(["accepted", mode, message]);
-      return { accepted: true, text: "accepted without waiting" };
-    },
-    async control(mode, message, _signal, update) {
-      nativeCalls.push([mode, message]);
-      update?.("native partial");
-      return { text: "native complete" };
-    },
-  });
-  const nativeUpdates: any[] = [];
-  const nativeControl = await tool.execute(
-    "native-control",
-    {
-      operation: "prompt",
-      child_id: nativeIdentity.childId,
-      message: "continue natively",
-      control_mode: "follow_up",
-      wait_for_response: true,
-    },
-    undefined,
-    (update: any) => nativeUpdates.push(update),
-    ctx,
-  );
-  assert.equal(nativeControl.isError, undefined);
-  assert.equal(nativeControl.details.failed, false);
-  assert.equal(nativeControl.details.backend, "native");
-  assert.equal(nativeControl.content[0].text, "native complete");
-  assert.deepEqual(nativeCalls, [["follow_up", "continue natively"]]);
-  assert.equal(nativeUpdates[0].content[0].text, "native partial");
-  const acceptedControl = await tool.execute(
-    "native-accepted",
-    { operation: "prompt", child_id: nativeIdentity.childId, message: "keep working" },
-    undefined,
-    undefined,
-    ctx,
-  );
-  assert.equal(acceptedControl.details.accepted, true);
-  assert.equal(acceptedControl.content[0].text, "accepted without waiting");
-  assert.deepEqual(nativeCalls.at(-1), ["accepted", "steer", "keep working"]);
   const managerRoot = path.join(agentDir, "state", "background-subagents-v1");
   const manager = sharedBackgroundSubagentManager(managerRoot);
-  const descriptor = {
-    childId: nativeIdentity.childId,
-    label: nativeIdentity.label,
-    task: nativeIdentity.task,
-  };
-  const controlGroup = await manager.start(
-    {
-      sessionId,
-      backend: "native",
-      mode: "single",
-      summary: "control fixture",
-      children: [descriptor],
-    },
-    async () => ({ text: "fixture", failed: false }),
-  );
-  const foreignControlGroup = await manager.start(
-    {
-      sessionId: "foreign",
-      backend: "native",
-      mode: "single",
-      summary: "foreign fixture",
-      children: [descriptor],
-    },
-    async () => ({ text: "fixture", failed: false }),
-  );
-  const groupedPrompt = {
-    operation: "prompt",
-    child_id: nativeIdentity.childId,
-    job_id: controlGroup.id,
-    message: "same group",
-  };
-  const groupedControl = await tool.execute(
-    "grouped-prompt",
-    groupedPrompt,
-    undefined,
-    undefined,
-    ctx,
-  );
-  assert.equal(groupedControl.details.accepted, true);
-  assert.deepEqual(nativeCalls.at(-1), ["accepted", "steer", "same group"]);
-  const callCount = nativeCalls.length;
-  for (const request of [
-    { ...groupedPrompt, child_id: createSubagentChildId() },
-    { ...groupedPrompt, job_id: foreignControlGroup.id },
-    { ...groupedPrompt, job_id: jobId },
-  ]) {
-    const rejected = await tool.execute("wrong-group", request, undefined, undefined, ctx);
-    assert.equal(rejected.isError, true);
-  }
-  assert.equal(nativeCalls.length, callCount, "rejected group assertion delivered a prompt");
-  await manager.wait(controlGroup.id, 1000);
-  await manager.wait(foreignControlGroup.id, 1000);
-  await manager.reapNative(controlGroup.id, sessionId);
-  await manager.reapNative(foreignControlGroup.id, "foreign");
-  completeSubagentChildren(sessionId, [nativeIdentity]);
   const reloadedBackground = await import("./background.js?background-wait-v4-reload");
   assert.equal(
     reloadedBackground.sharedBackgroundSubagentManager(managerRoot),
@@ -732,39 +598,6 @@ async function operationCheck() {
   );
   const tracker = sharedBackgroundSubagentChildTracker();
 
-  const legacyRoot = path.join(agentDir, "state", "legacy-v3-migration");
-  let unsafeLegacyCalls = 0;
-  let legacyAdoptions = 0;
-  const legacyV3Manager = {
-    root: legacyRoot,
-    async initialize() {
-      unsafeLegacyCalls += 1;
-      throw new Error("V3 initialize must not be reused");
-    },
-    async list() {
-      unsafeLegacyCalls += 1;
-      throw new Error("V3 list must not be reused");
-    },
-    adoptReload(candidateSessionId: string) {
-      assert.equal(candidateSessionId, sessionId);
-      legacyAdoptions += 1;
-      return true;
-    },
-  };
-  const globals = globalThis as any;
-  const legacyManagers =
-    globals.__paeBackgroundSubagentManagersV3 instanceof Map
-      ? globals.__paeBackgroundSubagentManagersV3
-      : new Map();
-  globals.__paeBackgroundSubagentManagersV3 = legacyManagers;
-  legacyManagers.set(legacyRoot, legacyV3Manager);
-  const migratedManager = sharedBackgroundSubagentManager(legacyRoot);
-  assert.notEqual(migratedManager, legacyV3Manager, "V4 lookup reused a V3 process-global manager");
-  await migratedManager.initialize();
-  assert.equal(unsafeLegacyCalls, 0, "V4 migration invoked V3 storage methods");
-  assert.equal(migratedManager.activateSession(sessionId), true);
-  assert.equal(legacyAdoptions, 1, "V4 migration did not disarm the V3 reload watchdog");
-  legacyManagers.delete(legacyRoot);
   const persistedChildId = createSubagentChildId();
   const identityGroup = await manager.start(
     {
@@ -1191,4 +1024,5 @@ async function agentSHIdentityCheck() {
 
 await operationCheck();
 await agentSHIdentityCheck();
+
 console.log("background subagent yield API checks passed");

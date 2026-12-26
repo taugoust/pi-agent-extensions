@@ -311,27 +311,6 @@ node --experimental-transform-types --test \
 These tests do not launch Pi workers or call a model. They do not substitute for SDK/provider
 integration verification.
 
-Actual installed-Pi checks use an offline deterministic provider and temporary home, agent, session
-and registry directories (no user credentials or sessions):
-
-```sh
-PI_DEDICATED_TEST_PI=/nix/store/.../libexec/pi/pi \
-  node tests/dedicated-goals-runtime.mjs
-```
-
-Use an immutable **raw Pi executable**, not an AgentSH wrapper. Guarded execution also supports an
-immutable Node/Bun interpreter running the immutable CLI declared by an authenticated Pi package
-manifest; it never selects a runtime or CLI from PATH or `PI_SUBAGENT_BIN`. The check exercises the
-actual parent service → registry → native executor → child Goal engine path: denied tools, explicit
-confirmation, reload without automatic wake, same-task/new-attempt resume, paused metadata
-synchronization, stale completion rejection, completion before the Start reply, delivered
-bookkeeping, and owned-process exit recovery. It confirms inherited 7/5 defaults and an independent
-11/6 per-goal override, then exercises a real child questionnaire, stale-epoch rejection, direct
-answer delivery, explicit activity and completion history. All inference is local fixture code; it
-does not call a provider API. This test exercises the native unguarded launch path; an actual
-guarded Permission Gate launch remains a separate integration check against an immutable packaged
-candidate.
-
 ## One Goal domain, ordinary task execution
 
 `shared/goal-model.ts` owns the common Goal record, construction, lifecycle/budget decisions,

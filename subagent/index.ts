@@ -7,47 +7,64 @@
  */
 
 import { setStatusIfChanged } from "../shared/status-line.ts";
+
 import * as fs from "node:fs";
+
 import * as os from "node:os";
+
 import * as path from "node:path";
+
 import { fileURLToPath } from "node:url";
+
 import {
   completionWasDelivered,
   NATIVE_GOAL_SUPERVISED_ERROR,
   TuiNativeManager,
 } from "./tui-native.ts";
+
 import { nativeTuiStateRoot } from "./state-root.ts";
+
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
+
 import { OCCUPIED_OWNER_ERROR } from "./headless-owner-machine.ts";
+
 import { installGuidance } from "./guidance-extension.ts";
+
 import {
   forwardGuidance,
   guidanceHandle,
-  guidanceChildScope,
-  guidanceLaunchEnvironment,
   guidanceTarget,
   handleForwardedSubagent,
 } from "./guidance.ts";
 import { FOREGROUND_TASKS_KEY } from "../shared/foreground-tasks.ts";
+
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
+
 import { TuiWorkerStore } from "./tui-worker-store.ts";
+
 import type { Message } from "@mariozechner/pi-ai";
-import type { AgentToolResult, ExtensionAPI } from "@mariozechner/pi-coding-agent";
-import { copyExtensionDefaults, readExtensionDefaults } from "../shared/extension-defaults.js";
+
+import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import { readExtensionDefaults } from "../shared/extension-defaults.js";
 import { configureGoalBackend, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
-import { getAgentDir, getMarkdownTheme, SessionManager } from "@mariozechner/pi-coding-agent";
+
+import { getAgentDir } from "@mariozechner/pi-coding-agent";
 import { readSubagentModelSettings, resolveSubagentModel } from "./config.ts";
+
 import {
   frozenSelectionBranch,
   registerSubagentRoutingControls,
   subagentRoutingEnvironment,
 } from "../shared/subagent-routing.ts";
+
 import {
   discoverAgentProfiles,
   resolveAgentProfileLaunch,
   type AgentProfileScope,
 } from "./profiles.ts";
+
 import { resolveCoordinatorRole } from "./coordinator-role.ts";
+
 import {
   prepareSessionRoutingRequest,
   readInheritedSessionRoutingProfile,
@@ -55,25 +72,25 @@ import {
   registerSessionRouting,
   sessionRoutingEnvironment,
 } from "../shared/session-routing.ts";
+
 import { applyAutomaticWorktreePolicy } from "../shared/worker-worktree-context.ts";
-import { ownedWorktrees, verifyOwnedIntegrationWorktree } from "../shared/subagent-worktrees.ts";
+
+import { verifyOwnedIntegrationWorktree } from "../shared/subagent-worktrees.ts";
 import { openRetainedSession } from "./retained-session.ts";
 
-import { Container, Markdown, Spacer, Text } from "@mariozechner/pi-tui";
+import { Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
+
 import {
   agentSHRuntimeDisposition,
   classifyAgentSHStartup,
   type AgentSHRuntimeState,
 } from "../shared/agentsh-mode.js";
+
 import {
   currentSubagentPermissionAuthority,
   currentSubagentPermissionSelection,
   SUBAGENT_PERMISSION_BASH_TOOL,
-  SUBAGENT_PERMISSION_NATIVE_TOOLS,
-  SUBAGENT_PERMISSION_SOCKET_ENV,
-  SUBAGENT_PERMISSION_TOKEN_ENV,
-  type SubagentPermissionAuthority,
 } from "../shared/subagent-permission.js";
 import {
   adaptiveDispositionError,
@@ -81,13 +98,13 @@ import {
   selectSubagentBackend,
   type AdaptiveSubagentBridge,
 } from "./backend.js";
+
 import {
   BACKGROUND_SUBAGENT_ID_PATTERN,
   MAX_BACKGROUND_SUBAGENTS,
   backgroundSubagentLine,
   backgroundSubagentsSurviveShutdown,
   isBackgroundSubagentActive,
-  isBackgroundSubagentChildActive,
   sharedBackgroundSubagentChildTracker,
   sharedBackgroundSubagentManager,
   sharedBackgroundSubagentNotificationState,
@@ -103,38 +120,22 @@ import {
 import {
   MAX_SUBAGENT_CONTROL_MESSAGE_BYTES,
   SUBAGENT_CHILD_ID_PATTERN,
-  SubagentControlError,
-  bindNativeSubagentControl,
-  completeSubagentChildren,
-  controlSubagentChild,
+  TASK_ID_PATTERN,
   createSubagentChildId,
-  removeSubagentControlSession,
-  reserveSubagentChildren,
-  type SubagentChildBackend,
+  createTaskId,
   type SubagentChildIdentity,
-  type SubagentControlMode,
-} from "./control.js";
+} from "./child-identity.ts";
+
 import { DetachableForegroundExecution } from "./foreground-handoff.js";
+
+import { backgroundJobStartAvailable, parentJobBroker } from "../shared/background-job.js";
+import { subagentBackgroundParameter } from "./platform.ts";
 import {
-  NativeSubagentRpcSession,
-  spawnNativeSubagentProcess,
-  type NativeSubagentRpcDiagnostics,
-} from "./native-rpc.js";
-import {
-  backgroundJobStartAvailable,
-  parentJobBroker,
-  validateJobParams,
-} from "../shared/background-job.js";
-import { subagentBackgroundParameter, subagentJobToolEnabled } from "./platform.ts";
-import {
-  validateAcceptance,
   requireAcceptance,
-  readTaskOutcome,
   outcomeSummary,
   type TaskOutcome,
   type TaskOutcomeSummary,
 } from "./outcome.ts";
-import { NativeTaskStore, createTaskId, TASK_ID_PATTERN, type NativeTaskRecord } from "./resume.js";
 import {
   SUBAGENT_NAME_MAX_LENGTH,
   SUBAGENT_NAME_PATTERN,
@@ -144,23 +145,22 @@ import {
   subagentResultPresentation,
   withoutSubagentNames,
 } from "./tui-names.ts";
+
 import { registerTaskDashboard } from "./dashboard.js";
-import { taskListText, outcomeLabel } from "../shared/task-presentation.js";
+
+import { taskListText } from "../shared/task-presentation.js";
 import {
   HARNESS_READONLY_KEY,
   HARNESS_READONLY_PROTOCOL,
   type HarnessReadOnlyRegistry,
   type HarnessReadOnlySubagents,
 } from "../shared/harness-readonly.ts";
-import { installQuietState, notifyParent } from "../shared/quiet-state.ts";
-import { recordLegacyQuestion, recordLegacyAnswer } from "../shared/goal-question-journal.ts";
+
+import { installQuietState } from "../shared/quiet-state.ts";
 import { piAutoGoalWorkerBin } from "../shared/pi-auto-worker-bin.ts";
+
 import { preflightPiAutoHostAccountRoute } from "./pi-auto-account-routing.ts";
-const INTERNAL_TASK_RESUME = Symbol("subagent-task-resume");
-const INTERNAL_RESUME_MESSAGE = Symbol("subagent-resume-message");
-const INTERNAL_RESUME_COMPACT = Symbol("subagent-resume-compact");
-import { formatParallelResultContent } from "./parallel-result.js";
-import { NativeSubagentPermissionRelay } from "./permission-relay.js";
+
 import {
   MAX_SUBAGENT_RESULT_PAGE_BYTES,
   attachRetainedReports,
@@ -168,8 +168,6 @@ import {
 } from "./result-artifact.js";
 
 const MAX_PARALLEL_TASKS = 8;
-const MAX_CONCURRENCY = 4;
-const COLLAPSED_ITEM_COUNT = 10;
 const MAX_TEXT_PREVIEW_BYTES = 50 * 1024;
 const subagentModelSettings = readSubagentModelSettings(getAgentDir());
 const defaultSubagentModel =
@@ -184,57 +182,38 @@ const MODEL_DESCRIPTION = [
 function childRoutingEnvironment(ctx: any, model: string | undefined): Record<string, string> {
   return subagentRoutingEnvironment(ctx, model, getAgentDir());
 }
-const CONFIG_FILES = [
-  "settings.json",
-  "subagent.json",
-  "models.json",
-  "auth.json",
-  "oauth.json",
-  "AGENTS.md",
-];
 // Resolve once before the model can mutate replaceable Home Manager symlinks.
 const LOADED_SUBAGENT_MODULE_PATH = fs.realpathSync(fileURLToPath(import.meta.url));
 const INTERNAL_MANAGED_EXECUTION = Symbol("subagent-internal-managed-execution");
 const INTERNAL_CHILD_IDENTITIES = Symbol("subagent-internal-child-identities");
-const INTERNAL_OWNER_SESSION_ID = Symbol("subagent-internal-owner-session-id");
 
-import { validateVerification, type VerificationGate } from "./acceptance.ts";
-import { randomBytes, randomUUID } from "node:crypto";
+import { validateVerification } from "./acceptance.ts";
+import { randomUUID } from "node:crypto";
 import {
   createDelegatedGoalExecutor,
   resumeRestoredGoal,
   type GoalChildHandle,
-  type ChildGoalSnapshot,
 } from "./goal-executor.ts";
 import { dedicatedGoalTools, dedicatedGoalToolsForBackend } from "./goal-tools.ts";
+
 import { guardedPiInvocation, trustedNixStoreFile } from "./pi-invocation.ts";
-import { setDedicatedGoalEnvironment } from "./goal-environment.ts";
+
 import { dedicatedGoalPolicy, sameGoalLimits } from "./goal-policy.ts";
+
 import {
   DelegatedGoalLaunchFailure,
   DelegatedGoalNoEffectError,
 } from "../shared/delegated-goal-errors.ts";
+
 import { MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
+
 import { mergeModeDeliveries, modeDeliveryNotice } from "./operator-mode.ts";
+
 import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goals.ts";
+
 import { checkPr, type GoalPr } from "../workflows/goal/prs.ts";
 
 type Mode = "single" | "parallel" | "chain";
-
-type SubagentSpec = {
-  task: string;
-  acceptance?: string[];
-  verification?: VerificationGate[];
-  resumeTask?: NativeTaskRecord;
-  resumeMessage?: string;
-  compactBeforePrompt?: boolean;
-  systemPrompt?: string;
-  model?: string;
-  tools?: string[];
-  cleanupWorktreesOnReap?: boolean;
-  automaticWorktrees?: boolean;
-  cwd?: string;
-};
 
 type UsageStats = {
   input: number;
@@ -268,7 +247,6 @@ type SingleResult = {
   command?: string;
   args?: string[];
   childAgentDir?: string;
-  rpcDiagnostics?: NativeSubagentRpcDiagnostics;
   taskOutcome?: TaskOutcome;
   task_outcome?: TaskOutcomeSummary;
   task_id?: string;
@@ -364,17 +342,6 @@ type BackgroundSubagentDetails = {
   }>;
 };
 
-type SubagentControlDetails = {
-  subagent_control: true;
-  operation: "prompt";
-  child_id: string;
-  control_mode: SubagentControlMode;
-  accepted?: boolean;
-  backend?: SubagentChildBackend;
-  failed: boolean;
-  error_code?: SubagentControlError["code"];
-};
-
 type ActiveForegroundSubagent = {
   toolCallId: string;
   sessionId: string;
@@ -422,37 +389,11 @@ function withBackend(details: unknown, backend: "native" | "agentsh", failed?: b
   return { ...source, backend, ...(failed === undefined ? {} : { failed }) };
 }
 
-type DisplayItem =
-  | { type: "text"; text: string }
-  | { type: "toolCall"; name: string; args: Record<string, any> };
-type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
-
-function usageZero(): UsageStats {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 };
-}
-
 function formatTokens(count: number): string {
   if (count < 1000) return count.toString();
   if (count < 10000) return `${(count / 1000).toFixed(1)}k`;
   if (count < 1000000) return `${Math.round(count / 1000)}k`;
   return `${(count / 1000000).toFixed(1)}M`;
-}
-
-function formatUsageStats(
-  usage: UsageStats | Omit<UsageStats, "contextTokens">,
-  model?: string,
-): string {
-  const parts: string[] = [];
-  if (usage.turns) parts.push(`${usage.turns} turn${usage.turns > 1 ? "s" : ""}`);
-  if (usage.input) parts.push(`↑${formatTokens(usage.input)}`);
-  if (usage.output) parts.push(`↓${formatTokens(usage.output)}`);
-  if (usage.cacheRead) parts.push(`R${formatTokens(usage.cacheRead)}`);
-  if (usage.cacheWrite) parts.push(`W${formatTokens(usage.cacheWrite)}`);
-  if (usage.cost) parts.push(`$${usage.cost.toFixed(4)}`);
-  const contextTokens = "contextTokens" in usage ? usage.contextTokens : 0;
-  if (contextTokens && contextTokens > 0) parts.push(`ctx:${formatTokens(contextTokens)}`);
-  if (model) parts.push(model);
-  return parts.join(" ");
 }
 
 function truncateByBytes(text: string, maxBytes = MAX_TEXT_PREVIEW_BYTES): string {
@@ -473,76 +414,6 @@ function truncateByBytes(text: string, maxBytes = MAX_TEXT_PREVIEW_BYTES): strin
     }
   }
   return Buffer.concat([prefix, suffix]).subarray(0, maxBytes).toString("utf8");
-}
-
-function formatToolCall(
-  toolName: string,
-  args: Record<string, unknown>,
-  themeFg: (color: any, text: string) => string,
-): string {
-  const shortenPath = (p: string) => {
-    const home = os.homedir();
-    return p.startsWith(home) ? `~${p.slice(home.length)}` : p;
-  };
-
-  switch (toolName) {
-    case "bash": {
-      const command = (args.command as string) || "...";
-      const preview = command.length > 60 ? `${command.slice(0, 60)}...` : command;
-      return themeFg("muted", "$ ") + themeFg("toolOutput", preview);
-    }
-    case "read": {
-      const rawPath = (args.file_path || args.path || "...") as string;
-      const offset = args.offset as number | undefined;
-      const limit = args.limit as number | undefined;
-      let text = themeFg("accent", shortenPath(rawPath));
-      if (offset !== undefined || limit !== undefined) {
-        const startLine = offset ?? 1;
-        const endLine = limit !== undefined ? startLine + limit - 1 : "";
-        text += themeFg("warning", `:${startLine}${endLine ? `-${endLine}` : ""}`);
-      }
-      return themeFg("muted", "read ") + text;
-    }
-    case "write": {
-      const rawPath = (args.file_path || args.path || "...") as string;
-      const content = (args.content || "") as string;
-      const lines = content.split("\n").length;
-      let text = themeFg("muted", "write ") + themeFg("accent", shortenPath(rawPath));
-      if (lines > 1) text += themeFg("dim", ` (${lines} lines)`);
-      return text;
-    }
-    case "edit": {
-      const rawPath = (args.file_path || args.path || "...") as string;
-      return themeFg("muted", "edit ") + themeFg("accent", shortenPath(rawPath));
-    }
-    case "ls": {
-      const rawPath = (args.path || ".") as string;
-      return themeFg("muted", "ls ") + themeFg("accent", shortenPath(rawPath));
-    }
-    case "find": {
-      const pattern = (args.pattern || "*") as string;
-      const rawPath = (args.path || ".") as string;
-      return (
-        themeFg("muted", "find ") +
-        themeFg("accent", pattern) +
-        themeFg("dim", ` in ${shortenPath(rawPath)}`)
-      );
-    }
-    case "grep": {
-      const pattern = (args.pattern || "") as string;
-      const rawPath = (args.path || ".") as string;
-      return (
-        themeFg("muted", "grep ") +
-        themeFg("accent", `/${pattern}/`) +
-        themeFg("dim", ` in ${shortenPath(rawPath)}`)
-      );
-    }
-    default: {
-      const argsStr = JSON.stringify(args);
-      const preview = argsStr.length > 50 ? `${argsStr.slice(0, 50)}...` : argsStr;
-      return themeFg("accent", toolName) + themeFg("dim", ` ${preview}`);
-    }
-  }
 }
 
 // Keep RPC content indices stable, including thinking blocks and skipped slots.
@@ -592,132 +463,6 @@ export function getFinalOutput(messages: Message[]): string {
   return "";
 }
 
-function getLastAssistantText(messages: Message[]): string {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i];
-    if (msg.role !== "assistant") continue;
-    for (let j = msg.content.length - 1; j >= 0; j--) {
-      const part = msg.content[j];
-      if (part?.type === "text" && typeof part.text === "string" && part.text.trim())
-        return part.text;
-    }
-  }
-  return "";
-}
-
-function getToolResultText(value: any): string {
-  const content = Array.isArray(value?.content)
-    ? value.content
-    : Array.isArray(value)
-      ? value
-      : undefined;
-  if (!content)
-    return typeof value === "string" ? value : value === undefined ? "" : JSON.stringify(value);
-  return content
-    .map((part: any) => {
-      if (part?.type === "text") return String(part.text ?? "");
-      if (part?.type === "image") return `[image: ${part.mimeType ?? "unknown"}]`;
-      return JSON.stringify(part);
-    })
-    .filter(Boolean)
-    .join("\n");
-}
-
-function stderrTail(stderr = "", maxLines = 8): string {
-  return stderr.trim().split("\n").filter(Boolean).slice(-maxLines).join("\n");
-}
-
-function resultStatus(result: SingleResult): string {
-  if (result.exitCode === -1) return "running";
-  if (result.stopReason === "aborted") return "aborted";
-  if (result.stopReason === "timeout") return "timed out";
-  if (isFailure(result)) return "failed";
-  return "completed";
-}
-
-function compactResultSummary(result: SingleResult): string {
-  const lines: string[] = [];
-  const status = resultStatus(result);
-  lines.push(`Subagent ${status}.`);
-  if (result.task_outcome)
-    lines.push(
-      `Task outcome: ${result.task_outcome.state} (${
-        result.task_outcome.reported ? "model-reported, not independently verified" : "unreported"
-      }). ${result.task_outcome.summary}`,
-    );
-  if (result.rpcDiagnostics)
-    lines.push(`RPC diagnostics: ${JSON.stringify(result.rpcDiagnostics)}`);
-  lines.push(`Task: ${result.task}`);
-  if (result.model) lines.push(`Model: ${result.model}`);
-  if (result.tools?.length) lines.push(`Tools: ${result.tools.join(", ")}`);
-  const lastAssistant = getLastAssistantText(result.messages).trim();
-  if (lastAssistant)
-    lines.push(
-      `Last assistant text:\n${truncateByBytes(lastAssistant).split("\n").slice(-8).join("\n")}`,
-    );
-  if (result.lastToolCall) {
-    lines.push(
-      `Last tool call: ${result.lastToolCall.name} ${JSON.stringify(result.lastToolCall.args)}`,
-    );
-  }
-  if (result.lastToolResult) {
-    lines.push(
-      `Last tool result:\n` +
-        `${truncateByBytes(result.lastToolResult).split("\n").slice(-6).join("\n")}`,
-    );
-  }
-  const tail = stderrTail(result.stderr);
-  if (tail) lines.push(`stderr:\n${tail}`);
-  if (result.errorMessage) lines.push(`Error: ${result.errorMessage}`);
-  lines.push(`Exit: ${result.exitCode}${result.stopReason ? ` (${result.stopReason})` : ""}`);
-  return truncateByBytes(lines.join("\n"));
-}
-
-function getDisplayItems(messages: Message[]): DisplayItem[] {
-  const items: DisplayItem[] = [];
-  for (const msg of messages) {
-    if (msg.role !== "assistant") continue;
-    for (const part of msg.content) {
-      if (part?.type === "text") items.push({ type: "text", text: part.text });
-      else if (part?.type === "toolCall")
-        items.push({ type: "toolCall", name: part.name, args: part.arguments });
-    }
-  }
-  return items;
-}
-
-async function mapWithConcurrencyLimit<TIn, TOut>(
-  items: TIn[],
-  concurrency: number,
-  fn: (item: TIn, index: number) => Promise<TOut>,
-): Promise<TOut[]> {
-  if (items.length === 0) return [];
-  const limit = Math.max(1, Math.min(concurrency, items.length));
-  const results: TOut[] = new Array(items.length);
-  let nextIndex = 0;
-  const workers = new Array(limit).fill(null).map(async () => {
-    while (true) {
-      const current = nextIndex++;
-      if (current >= items.length) return;
-      results[current] = await fn(items[current], current);
-    }
-  });
-  await Promise.all(workers);
-  return results;
-}
-
-async function writePromptToTempFile(
-  label: string,
-  prompt: string,
-): Promise<{ dir: string; filePath: string }> {
-  const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-prompt-"));
-  const safeName = label.replace(/[^\w.-]+/g, "_");
-  const filePath = path.join(tmpDir, `prompt-${safeName}.md`);
-  await fs.promises.writeFile(filePath, prompt, { encoding: "utf-8", mode: 0o600 });
-  await fs.promises.chmod(filePath, 0o600).catch(() => undefined);
-  return { dir: tmpDir, filePath };
-}
-
 function pathOnPath(command: string): string | undefined {
   if (command.includes(path.sep)) return fs.existsSync(command) ? command : undefined;
   const pathEnv = process.env.PATH ?? "";
@@ -732,23 +477,6 @@ function pathOnPath(command: string): string | undefined {
       } catch {
         // continue
       }
-    }
-  }
-  return undefined;
-}
-
-function installedFinalizerEntrypoint(requireTrusted = false): string | undefined {
-  const modulePath = fileURLToPath(import.meta.url);
-  const directory = path.dirname(requireTrusted ? LOADED_SUBAGENT_MODULE_PATH : modulePath);
-  for (const candidate of [
-    path.resolve(directory, "../subagent-finalizer/index.ts"),
-    path.resolve(directory, "../subagent-finalizer/index.js"),
-  ]) {
-    if (requireTrusted) {
-      const trusted = trustedNixStoreFile(candidate);
-      if (trusted) return trusted;
-    } else if (fs.existsSync(candidate)) {
-      return candidate;
     }
   }
   return undefined;
@@ -803,44 +531,6 @@ function resolvePiInvocation(
   };
 }
 
-async function prepareChildAgentDir(
-  subagentId: string,
-  sourceAgentDir = getAgentDir(),
-): Promise<string> {
-  const parentAgentDir = sourceAgentDir;
-  const childAgentDir = path.join(parentAgentDir, "subagents", subagentId, "agent");
-  const childSessionDir = path.join(childAgentDir, "sessions");
-  await fs.promises.mkdir(childSessionDir, { recursive: true, mode: 0o700 });
-
-  for (const name of CONFIG_FILES) {
-    const src = path.join(parentAgentDir, name);
-    const dst = path.join(childAgentDir, name);
-    try {
-      const stat = await fs.promises.stat(src);
-      if (!stat.isFile()) continue;
-      await fs.promises.copyFile(src, dst);
-      await fs.promises.chmod(dst, stat.mode & 0o777).catch(() => undefined);
-    } catch {
-      // Missing config/auth files are fine.
-    }
-  }
-
-  await copyExtensionDefaults(parentAgentDir, childAgentDir);
-  return childAgentDir;
-}
-
-function nativeProcessGroupShell(requireTrusted: boolean): string | undefined {
-  if (process.platform === "win32") return undefined;
-  const candidate = pathOnPath("sh") ?? (fs.existsSync("/bin/sh") ? "/bin/sh" : undefined);
-  if (!candidate)
-    throw new Error("Native subagents require a POSIX shell to own their process group safely");
-  if (!requireTrusted) return candidate;
-  const trusted = trustedNixStoreFile(candidate, true);
-  if (!trusted)
-    throw new Error("Guarded native subagents require an immutable Nix-store POSIX shell");
-  return trusted;
-}
-
 function nativeHelperEntrypoint(name: string, guarded: boolean): string {
   const directory = path.dirname(LOADED_SUBAGENT_MODULE_PATH);
   const candidate = [path.join(directory, `${name}.ts`), path.join(directory, `${name}.js`)].find(
@@ -849,636 +539,6 @@ function nativeHelperEntrypoint(name: string, guarded: boolean): string {
   if (!candidate || (guarded && !trustedNixStoreFile(candidate)))
     throw new Error(`Native helper ${name} is missing or not immutable`);
   return candidate;
-}
-
-function nativeProcessGroupFifo(requireTrusted: boolean): string | undefined {
-  if (process.platform === "win32") return undefined;
-  const candidate = pathOnPath("mkfifo");
-  if (!candidate) throw new Error("Native subagents require mkfifo for process-group ownership");
-  if (!requireTrusted) return candidate;
-  const trusted = trustedNixStoreFile(candidate, true);
-  if (!trusted) throw new Error("Guarded native subagents require an immutable Nix-store mkfifo");
-  // Preserve multicall dispatch through an immutable alias, never the mutable
-  // PATH entry. This also works with launch helpers retained across reload.
-  if (path.basename(trusted) === "coreutils") {
-    const alias = path.join(path.dirname(trusted), "mkfifo");
-    if (trustedNixStoreFile(alias, true) !== trusted)
-      throw new Error("Nix-store mkfifo alias does not match the validated executable");
-    return alias;
-  }
-  return trusted;
-}
-
-function guardedNativeTools(requested: string[] | undefined): string[] {
-  const tools =
-    requested !== undefined
-      ? requested.filter((tool) => tool !== "background_job" && tool !== "notify_parent")
-      : [...SUBAGENT_PERMISSION_NATIVE_TOOLS];
-  if (
-    new Set(tools).size !== tools.length ||
-    tools.some(
-      (tool) =>
-        !SUBAGENT_PERMISSION_NATIVE_TOOLS.includes(
-          tool as (typeof SUBAGENT_PERMISSION_NATIVE_TOOLS)[number],
-        ),
-    )
-  ) {
-    throw new Error(
-      `Guarded native subagents support only these explicitly loaded tools: ` +
-        `${SUBAGENT_PERMISSION_NATIVE_TOOLS.join(", ")}`,
-    );
-  }
-  return [...tools];
-}
-
-async function runSingleSubagent(
-  defaultCwd: string,
-  spec: SubagentSpec,
-  identity: SubagentChildIdentity,
-  step: number | undefined,
-  signal: AbortSignal | undefined,
-  onUpdate: OnUpdateCallback | undefined,
-  makeDetails: (results: SingleResult[]) => SubagentDetails,
-  permissionAuthority: SubagentPermissionAuthority | undefined,
-  ownerSessionId: string,
-  runtime: { agentDir: string; routingEnvironment: Record<string, string> },
-): Promise<SingleResult> {
-  const { childId: subagentId, label } = identity;
-  const args: string[] = ["--mode", "rpc"];
-  const jobEnabled = subagentJobToolEnabled(
-    process.platform,
-    Boolean(parentJobBroker(ownerSessionId)),
-    spec.tools,
-  );
-  const effectiveTools = spec.tools ?? [
-    ...SUBAGENT_PERMISSION_NATIVE_TOOLS,
-    ...(jobEnabled ? ["background_job"] : []),
-  ];
-  if (spec.tools?.includes("background_job") && !jobEnabled)
-    throw new Error(
-      backgroundJobStartAvailable()
-        ? "Parent background-job extension is not active. background_job is unavailable"
-        : "background_job is unavailable on this platform",
-    );
-  const jobProxy = jobEnabled
-    ? nativeHelperEntrypoint("job-proxy", Boolean(permissionAuthority))
-    : undefined;
-  if (jobEnabled) {
-    if (permissionAuthority && !trustedNixStoreFile(jobProxy))
-      throw new Error("Guarded child job proxy must be immutable Nix-store code");
-    args.push("--extension", jobProxy!);
-  }
-  const acceptance = validateAcceptance(spec.acceptance);
-  args.push("--extension", nativeHelperEntrypoint("outcome-proxy", Boolean(permissionAuthority)));
-  args.push("--extension", nativeHelperEntrypoint("notify-proxy", Boolean(permissionAuthority)));
-  args.push("--extension", nativeHelperEntrypoint("guidance-worker", Boolean(permissionAuthority)));
-  const permissionTools = permissionAuthority ? guardedNativeTools(spec.tools) : undefined;
-  if (permissionAuthority) {
-    const permissionProxyEntrypoint = installedPermissionProxyEntrypoint();
-    await permissionAuthority.waitUntilActive(signal);
-    if (!permissionProxyEntrypoint)
-      throw new Error(
-        "Native subagent Permission Gate proxy is not installed. Refusing native subagent launch",
-      );
-    args.push("--no-extensions", "--extension", permissionProxyEntrypoint);
-  }
-  const finalizerEntrypoint = installedFinalizerEntrypoint(Boolean(permissionAuthority));
-  if (finalizerEntrypoint) args.push("--extension", finalizerEntrypoint);
-  if (spec.model) args.push("--model", spec.model);
-  if (permissionTools) {
-    // A distinct name prevents a missing/broken proxy from falling back to the
-    // built-in Bash implementation under Pi's hard CLI tool allowlist.
-    args.push(
-      "--tools",
-      [
-        ...permissionTools.map((tool) => (tool === "bash" ? SUBAGENT_PERMISSION_BASH_TOOL : tool)),
-        ...(jobEnabled ? ["background_job"] : []),
-        "task_outcome",
-        "notify_parent",
-        "request_guidance",
-      ].join(","),
-    );
-  } else {
-    args.push(
-      "--tools",
-      [...effectiveTools, "task_outcome", "notify_parent", "request_guidance"].join(","),
-    );
-  }
-
-  let tmpPromptDir: string | null = null;
-  let tmpPromptPath: string | null = null;
-  let permissionRelay: NativeSubagentPermissionRelay | undefined;
-  let permissionRelayFailure: Error | undefined;
-  let rpcSession: NativeSubagentRpcSession | undefined;
-  let removeAbortListener: (() => void) | undefined;
-  let launchCwd: string | undefined;
-  let childAgentDir: string | undefined;
-  let childSessionDir: string | undefined;
-  let outcomePath: string | undefined;
-  let taskStore: NativeTaskStore | undefined;
-  let taskRecord: NativeTaskRecord | undefined;
-
-  const currentResult: SingleResult = {
-    child: identity.child,
-    child_id: subagentId,
-    label,
-    task: spec.task,
-    exitCode: -1,
-    backgroundState: "running",
-    capabilities: {
-      ...(jobEnabled
-        ? { background_job: true, job_scope: "parent session / this retained task only" }
-        : {}),
-      tools: effectiveTools,
-    },
-    messages: [],
-    stderr: "",
-    usage: usageZero(),
-    model: spec.model,
-    tools: spec.tools,
-    systemPrompt: spec.systemPrompt,
-    cwd: spec.cwd,
-    step,
-  };
-
-  const emitUpdate = () => {
-    try {
-      onUpdate?.({
-        content: [
-          {
-            type: "text",
-            text: truncateByBytes(getFinalOutput(currentResult.messages) || "(running...)"),
-          },
-        ],
-        details: makeDetails([currentResult]),
-      });
-    } catch {
-      // UI observers must never interrupt cancellation or process ownership.
-      if (!currentResult.stderr.includes("Subagent progress observer failed.")) {
-        currentResult.stderr += "Subagent progress observer failed.\n";
-      }
-    }
-  };
-
-  if (signal?.aborted) {
-    currentResult.exitCode = 130;
-    currentResult.stopReason = "aborted";
-    currentResult.errorMessage = "Subagent aborted by user before launch.";
-    return currentResult;
-  }
-
-  try {
-    const requestedCwd = path.resolve(spec.cwd ?? defaultCwd);
-    launchCwd = await fs.promises.realpath(requestedCwd);
-    const cwdInfo = await fs.promises.stat(launchCwd);
-    if (!cwdInfo.isDirectory())
-      throw new Error(`Native subagent cwd is not a directory: ${requestedCwd}`);
-    taskStore = new NativeTaskStore(path.join(getAgentDir(), "state", "native-tasks-v1"));
-    identity.taskId ??= createTaskId();
-    taskRecord = spec.resumeTask
-      ? taskStore.get(ownerSessionId, identity.taskId)
-      : await taskStore.create(
-          ownerSessionId,
-          identity.taskId,
-          {
-            task: spec.task,
-            cwd: launchCwd,
-            model: spec.model,
-            tools: effectiveTools,
-            systemPrompt: spec.systemPrompt,
-            acceptance,
-            cleanupWorktreesOnReap: spec.cleanupWorktreesOnReap === true,
-          },
-          subagentId,
-        );
-    if (taskRecord.childId !== subagentId || taskRecord.state !== "running")
-      throw new Error("Native task attempt is not owned by this child");
-    currentResult.task_id = taskRecord.taskId;
-    currentResult.attempt = taskRecord.attempt;
-    args.push("--session", taskStore.sessionPath(taskRecord.taskId));
-    childAgentDir = await prepareChildAgentDir(subagentId, runtime.agentDir);
-    childSessionDir = path.join(childAgentDir, "sessions");
-    currentResult.childAgentDir = childAgentDir;
-    outcomePath = path.join(childAgentDir, "task-outcome.json");
-
-    if (permissionAuthority) {
-      await permissionAuthority.waitUntilActive(signal);
-      permissionRelay = await NativeSubagentPermissionRelay.create({
-        authority: permissionAuthority,
-        subagentId,
-        label,
-        task: spec.task,
-        cwd: launchCwd,
-        tools: permissionTools!,
-        signal,
-      });
-    }
-
-    if (spec.systemPrompt?.trim()) {
-      const tmp = await writePromptToTempFile(label, spec.systemPrompt);
-      tmpPromptDir = tmp.dir;
-      tmpPromptPath = tmp.filePath;
-      args.push("--append-system-prompt", tmpPromptPath);
-    }
-
-    const taskText =
-      `${spec.task}${
-        spec.resumeTask
-          ? `\n\nThis is a continuation, not a new assignment. ` +
-            `Latest parent instruction (supersedes prior step instructions): ${
-              spec.resumeMessage ?? taskRecord?.nextAction ?? "Continue from the saved checkpoint."
-            }`
-          : ""
-      }` +
-      `\n\nAcceptance criteria: ${JSON.stringify(acceptance)}\n` +
-      `Use notify_parent for concise discoveries while continuing work. ` +
-      `Acceptance means queued, not answered. ` +
-      `Use request_guidance for ordinary implementation decisions ` +
-      `that require an awaited parent reply. ` +
-      `Only genuine human preferences use questionnaire. ` +
-      `Permission consent stays on its existing authenticated channel. ` +
-      `Do not repeat routine updates or act on a decision before receiving guidance. ` +
-      `Before returning, call task_outcome with delivered, partial, blocked, or checkpointed ` +
-      `and evidence/next action. Execution completion is not task delivery.`;
-    const initialPrompt = permissionTools?.includes("bash")
-      ? `Task: ${taskText}\n\n` +
-        `Use the ${SUBAGENT_PERMISSION_BASH_TOOL} tool for every Bash or shell command.`
-      : `Task: ${taskText}`;
-    if (signal?.aborted) {
-      currentResult.exitCode = 130;
-      currentResult.stopReason = "aborted";
-      currentResult.errorMessage = "Subagent aborted by user before launch.";
-      return currentResult;
-    }
-
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      PI_CODING_AGENT_DIR: runtime.routingEnvironment.PI_SESSION_ROUTING_FILE
-        ? runtime.agentDir
-        : childAgentDir,
-      PI_CODING_AGENT_SESSION_DIR: childSessionDir,
-      PI_SUBAGENT_ID: subagentId,
-      PI_SUBAGENT_OUTCOME_PATH: outcomePath,
-    };
-    Object.assign(
-      env,
-      runtime.routingEnvironment,
-      guidanceLaunchEnvironment({
-        ownerSessionId,
-        taskId: taskRecord.taskId,
-        childId: subagentId,
-        attempt: taskRecord.attempt,
-        workerEpoch: randomBytes(16).toString("hex"),
-      }),
-    );
-    setDedicatedGoalEnvironment(env, undefined);
-    if (runtime.routingEnvironment.PI_SESSION_ROUTING_FILE && permissionAuthority) {
-      // Restricted/dedicated launches skip normal discovery. Explicitly load
-      // owning-account enforcement; guarded launches still require immutable code.
-      const accountsEntrypoint = nativeHelperEntrypoint(
-        "../openai-accounts/accounts",
-        Boolean(permissionAuthority),
-      );
-      args.push("--extension", accountsEntrypoint);
-    }
-    delete env[SUBAGENT_PERMISSION_SOCKET_ENV];
-    delete env[SUBAGENT_PERMISSION_TOKEN_ENV];
-    if (permissionRelay) Object.assign(env, permissionRelay.environment);
-    // Resolve after all extensions are appended: interpreted Pi prefixes a copied argv.
-    const invocation = resolvePiInvocation(args, Boolean(permissionAuthority));
-    currentResult.command = invocation.command;
-    currentResult.args = invocation.args;
-    currentResult.warning = invocation.warning;
-    if (invocation.warning) currentResult.stderr += `Warning: ${invocation.warning}\n`;
-    const nativeProcess = spawnNativeSubagentProcess(invocation.command, invocation.args, {
-      cwd: launchCwd,
-      env,
-      shellPath: nativeProcessGroupShell(Boolean(permissionAuthority)),
-      fifoPath: nativeProcessGroupFifo(Boolean(permissionAuthority)),
-    });
-    const proc = nativeProcess.process;
-
-    let activeMessageIndex: number | undefined;
-    const rememberToolCallFromMessage = (msg: Message) => {
-      if (msg.role !== "assistant") return;
-      for (const part of msg.content) {
-        if (part?.type === "toolCall")
-          currentResult.lastToolCall = { name: part.name, args: part.arguments };
-      }
-    };
-    const rememberFinalAssistantMetadata = (msg: Message) => {
-      if (msg.role !== "assistant") return;
-      currentResult.usage.turns++;
-      const usage = (msg as any).usage;
-      if (usage) {
-        currentResult.usage.input += usage.input || 0;
-        currentResult.usage.output += usage.output || 0;
-        currentResult.usage.cacheRead += usage.cacheRead || 0;
-        currentResult.usage.cacheWrite += usage.cacheWrite || 0;
-        currentResult.usage.cost += usage.cost?.total || 0;
-        currentResult.usage.contextTokens = usage.totalTokens || 0;
-      }
-      if (!currentResult.model && (msg as any).model) currentResult.model = (msg as any).model;
-      if ((msg as any).stopReason) currentResult.stopReason = (msg as any).stopReason;
-      if ((msg as any).errorMessage) currentResult.errorMessage = (msg as any).errorMessage;
-    };
-    const upsertActiveMessage = (msg: Message, final: boolean) => {
-      rememberToolCallFromMessage(msg);
-      if (msg.role === "toolResult") currentResult.lastToolResult = getToolResultText(msg.content);
-      if (activeMessageIndex !== undefined && currentResult.messages[activeMessageIndex]) {
-        currentResult.messages[activeMessageIndex] = msg;
-      } else {
-        currentResult.messages.push(msg);
-        activeMessageIndex = currentResult.messages.length - 1;
-      }
-      if (final) {
-        rememberFinalAssistantMetadata(msg);
-        activeMessageIndex = undefined;
-      }
-    };
-    const applyAssistantDelta = (event: any) => {
-      const delta = event.assistantMessageEvent;
-      if (!delta || activeMessageIndex === undefined) return;
-      const message = currentResult.messages[activeMessageIndex] as any;
-      if (message?.role !== "assistant") return;
-      applyNativeAssistantDelta(message, delta);
-      currentResult.messages[activeMessageIndex] = message;
-    };
-    const processEvent = (event: any) => {
-      currentResult.lastEvent = event;
-      if (event.type === "message_start" && event.message) {
-        upsertActiveMessage(event.message as Message, false);
-        emitUpdate();
-        return;
-      }
-      if (event.type === "message_update") {
-        if (event.message) upsertActiveMessage(event.message as Message, false);
-        else applyAssistantDelta(event);
-        emitUpdate();
-        return;
-      }
-      if (event.type === "message_end" && event.message) {
-        upsertActiveMessage(event.message as Message, true);
-        emitUpdate();
-        return;
-      }
-      if (event.type === "tool_execution_start") {
-        currentResult.lastToolCall = {
-          name: String(event.toolName ?? "unknown"),
-          args: event.args ?? {},
-        };
-        emitUpdate();
-        return;
-      }
-      if (event.type === "tool_execution_update" && event.partialResult) {
-        const text = getToolResultText(event.partialResult);
-        if (text) currentResult.lastToolResult = text;
-        emitUpdate();
-        return;
-      }
-      if (event.type === "tool_execution_end") {
-        const toolName = String(event.toolName ?? currentResult.lastToolCall?.name ?? "unknown");
-        currentResult.lastToolCall = {
-          name: toolName,
-          args:
-            event.args ??
-            (currentResult.lastToolCall?.name === toolName ? currentResult.lastToolCall.args : {}),
-        };
-        const text = getToolResultText(event.result);
-        if (text) currentResult.lastToolResult = text;
-        emitUpdate();
-        return;
-      }
-      if (event.type === "tool_result_end" && event.message) {
-        upsertActiveMessage(event.message as Message, true);
-        emitUpdate();
-      }
-    };
-
-    proc.stderr.on("data", (data) => {
-      currentResult.stderr += data.toString();
-    });
-    rpcSession = new NativeSubagentRpcSession({
-      process: proc,
-      onPromptAccepted(requestId, message) {
-        recordLegacyAnswer(
-          guidanceChildScope(ownerSessionId, subagentId),
-          `${subagentId}:${requestId}`,
-          message,
-          ownerSessionId,
-        );
-      },
-      onEvent: processEvent,
-      onParentNotification: async (request, requestSignal) => {
-        if (requestSignal.aborted) throw new Error("Parent notification cancelled");
-        return notifyParent(
-          ownerSessionId,
-          subagentId,
-          request.toolCallId,
-          request.params,
-          (id, message) => {
-            if (request.params.requires_guidance === true)
-              recordLegacyQuestion(guidanceChildScope(ownerSessionId, subagentId), id, message);
-          },
-        );
-      },
-      onJobRequest: jobEnabled
-        ? async (request, requestSignal) => {
-            validateJobParams(request.params);
-            const broker = parentJobBroker(ownerSessionId);
-            if (!broker)
-              throw new Error(
-                "Parent job broker is unavailable during reload/session shutdown. " +
-                  "Retry after it is active",
-              );
-            const authorize = permissionAuthority
-              ? async (command: string, cwd: string) => {
-                  const decision = await permissionAuthority.authorize(
-                    {
-                      subagentId,
-                      label,
-                      task: truncateByBytes(spec.task, 2048),
-                      toolCallId: request.toolCallId,
-                      command,
-                      cwd,
-                    },
-                    requestSignal,
-                  );
-                  if (!decision.allowed)
-                    throw new Error(`Parent Permission Gate denied job start: ${decision.reason}`);
-                }
-              : undefined;
-            return await broker.execute(
-              {
-                sessionId: ownerSessionId,
-                childId: identity.taskId ?? subagentId,
-                cwd: launchCwd!,
-              },
-              request.toolCallId,
-              request.params,
-              requestSignal,
-              authorize,
-            );
-          }
-        : undefined,
-      terminateProcess: () => nativeProcess.terminate(),
-    });
-    bindNativeSubagentControl(ownerSessionId, subagentId, rpcSession);
-    if (proc.pid)
-      await taskStore!.bindChild(ownerSessionId, identity.taskId!, subagentId, proc.pid);
-    permissionRelay?.bindChild(proc.pid);
-
-    let executionSettled = false;
-    if (permissionRelay) {
-      void permissionRelay.failure.catch((error) => {
-        if (executionSettled) return;
-        permissionRelayFailure = error instanceof Error ? error : new Error(String(error));
-        currentResult.errorMessage =
-          `Native subagent Permission Gate failed closed: ` + `${permissionRelayFailure.message}`;
-        currentResult.stderr += `${currentResult.errorMessage}\n`;
-        rpcSession?.terminate(permissionRelayFailure);
-      });
-    }
-
-    let wasAborted = false;
-    const abortHandler = () => {
-      wasAborted = true;
-      currentResult.stopReason = "aborted";
-      currentResult.errorMessage = "Subagent aborted by user.";
-      rpcSession?.terminate(signal?.reason);
-      emitUpdate();
-    };
-    if (signal?.aborted) abortHandler();
-    else signal?.addEventListener("abort", abortHandler, { once: true });
-    removeAbortListener = () => signal?.removeEventListener("abort", abortHandler);
-    emitUpdate();
-
-    await nativeProcess.ready;
-    if (permissionRelay) {
-      try {
-        await permissionRelay.ready;
-      } catch (error) {
-        permissionRelayFailure ??= error instanceof Error ? error : new Error(String(error));
-        rpcSession.terminate(permissionRelayFailure);
-      }
-    }
-    const exited = await rpcSession.start(
-      initialPrompt,
-      spec.compactBeforePrompt === true,
-      spec.resumeTask?.requiresCompaction === true,
-    );
-    currentResult.rpcDiagnostics = rpcSession.diagnostics;
-    executionSettled = true;
-    signal?.removeEventListener("abort", abortHandler);
-    let exitCode =
-      exited.code !== null && exited.code !== undefined
-        ? exited.code
-        : exited.signal === "SIGTERM"
-          ? 143
-          : exited.signal === "SIGKILL"
-            ? 137
-            : exited.signal
-              ? 1
-              : 0;
-
-    if (permissionRelay && exitCode === 0 && !wasAborted) {
-      try {
-        await permissionRelay.waitForGracefulShutdown();
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        currentResult.stderr += `${message}\n`;
-        currentResult.stopReason = "error";
-        currentResult.errorMessage = message;
-        exitCode = 1;
-      }
-    }
-    if (rpcSession.protocolError && !wasAborted && !permissionRelayFailure) {
-      currentResult.stderr += `${rpcSession.protocolError.message}\n`;
-      currentResult.stopReason = "error";
-      currentResult.errorMessage = rpcSession.protocolError.message;
-      exitCode = exitCode || 1;
-    }
-
-    currentResult.exitCode = wasAborted ? exitCode || 130 : exitCode;
-    if (permissionRelayFailure) {
-      currentResult.exitCode = currentResult.exitCode || 1;
-      currentResult.stopReason = "error";
-      currentResult.errorMessage =
-        currentResult.errorMessage ||
-        `Native subagent Permission Gate failed closed: ${permissionRelayFailure.message}`;
-    }
-    if (wasAborted) {
-      currentResult.stopReason = "aborted";
-      currentResult.errorMessage = currentResult.errorMessage || "Subagent aborted by user.";
-    } else if (currentResult.exitCode !== 0) {
-      currentResult.stopReason = currentResult.stopReason === "aborted" ? "aborted" : "error";
-      currentResult.errorMessage =
-        currentResult.errorMessage || `Subagent exited with code ${currentResult.exitCode}.`;
-    } else if (!currentResult.stopReason || currentResult.stopReason === "stop") {
-      currentResult.stopReason = "completed";
-    }
-    return currentResult;
-  } catch (error) {
-    rpcSession?.terminate(error);
-    if (rpcSession) await rpcSession.waitForExit();
-    if (rpcSession) currentResult.rpcDiagnostics = rpcSession.diagnostics;
-    const message = error instanceof Error ? error.message : String(error);
-    currentResult.exitCode = signal?.aborted ? 130 : 1;
-    currentResult.stopReason = signal?.aborted ? "aborted" : "error";
-    currentResult.errorMessage = signal?.aborted ? "Subagent aborted by user." : message;
-    currentResult.stderr += `${message}\n`;
-    return currentResult;
-  } finally {
-    try {
-      currentResult.taskOutcome = outcomePath
-        ? readTaskOutcome(outcomePath, acceptance)
-        : undefined;
-    } catch (error) {
-      currentResult.task_outcome = outcomeSummary(
-        identity.child,
-        subagentId,
-        undefined,
-        `Invalid outcome report: ${String(error).slice(0, 512)}`,
-      );
-    }
-    currentResult.task_outcome ??= outcomeSummary(
-      identity.child,
-      subagentId,
-      currentResult.taskOutcome,
-    );
-    currentResult.task_outcome = {
-      ...currentResult.task_outcome,
-      task_id: currentResult.task_id,
-      attempt: currentResult.attempt,
-    };
-    if (taskStore && taskRecord) {
-      try {
-        await taskStore.finish(ownerSessionId, taskRecord.taskId, subagentId, {
-          outcome: currentResult.taskOutcome?.state,
-          contextTokens:
-            currentResult.usage.contextTokens ||
-            currentResult.rpcDiagnostics?.contextTokensAfterCompaction,
-          contextWindow: currentResult.rpcDiagnostics?.contextWindow,
-          nextAction: currentResult.taskOutcome?.next_action,
-          summary: currentResult.taskOutcome?.summary,
-          execution: resultStatus(currentResult),
-        });
-      } catch (error) {
-        currentResult.stderr += `Task checkpoint persistence failed: ${String(error)}\n`;
-      }
-    }
-    removeAbortListener?.();
-    completeSubagentChildren(ownerSessionId, [identity]);
-    permissionRelay?.dispose();
-    if (tmpPromptPath) await fs.promises.unlink(tmpPromptPath).catch(() => undefined);
-    if (tmpPromptDir)
-      await fs.promises.rm(tmpPromptDir, { recursive: true, force: true }).catch(() => undefined);
-  }
-}
-
-function normalizeStringArray(values: unknown): string[] | undefined {
-  if (!Array.isArray(values)) return undefined;
-  return values.map((value) => String(value).trim()).filter(Boolean);
 }
 
 /** Resolve profile configuration once, before backend selection or persistence. */
@@ -1550,25 +610,6 @@ export async function resolveSubagentProfiles(
   return { ...group, ...(Array.isArray(params.tasks) ? { tasks: resolved } : { chain: resolved }) };
 }
 
-function specFromParams(params: any): SubagentSpec {
-  return {
-    task: String(params.task ?? ""),
-    acceptance: validateAcceptance(params.acceptance),
-    ...(params.verification !== undefined
-      ? { verification: validateVerification(params.verification) }
-      : {}),
-    resumeTask: params[INTERNAL_TASK_RESUME],
-    resumeMessage: params[INTERNAL_RESUME_MESSAGE],
-    compactBeforePrompt: params[INTERNAL_RESUME_COMPACT],
-    systemPrompt: typeof params.systemPrompt === "string" ? params.systemPrompt : undefined,
-    model: typeof params.model === "string" ? params.model : undefined,
-    tools: normalizeStringArray(params.tools),
-    cleanupWorktreesOnReap: params.cleanupWorktreesOnReap === true,
-    automaticWorktrees: params.automaticWorktrees === true,
-    cwd: typeof params.cwd === "string" ? params.cwd : undefined,
-  };
-}
-
 function isFailure(result: SingleResult): boolean {
   return (
     (result.exitCode !== -1 && result.exitCode !== 0) ||
@@ -1576,18 +617,6 @@ function isFailure(result: SingleResult): boolean {
     result.stopReason === "aborted" ||
     result.stopReason === "timeout"
   );
-}
-
-function resultErrorText(result: SingleResult): string {
-  if (isFailure(result)) return compactResultSummary(result);
-  const task = result.task_outcome;
-  return `${
-    task
-      ? `Task outcome: ${task.state} (${
-          task.reported ? "model-reported, not independently verified" : "unreported"
-        }). ${task.summary}\n\n`
-      : ""
-  }${getFinalOutput(result.messages) || result.errorMessage || result.stderr || "(no output)"}`;
 }
 
 function agentResultText(result: any): string {
@@ -3587,27 +2616,16 @@ export default function (pi: ExtensionAPI) {
               );
             const manager = nativeTui(ctx);
             if (!manager) throw new Error("Ordinary subagent manager unavailable");
-            const taskStore = new NativeTaskStore(
-              path.join(getAgentDir(), "state", "native-tasks-v1"),
-            );
-            const managed = previous && manager.ownsGoalGroup(sessionId, previous);
-            const retained = previous
-              ? managed
-                ? manager.goalDetails(sessionId, previous, entry.id)
-                : taskStore.get(sessionId, previous.taskId)
-              : undefined;
+            if (previous && !manager.ownsGoalGroup(sessionId, previous))
+              throw new Error(
+                "This Goal's retained attempt predates the upgrade floor. Start it again",
+              );
+            const retained = previous && manager.goalDetails(sessionId, previous, entry.id);
             if (
               previous &&
               (retained!.attempt !== previous.attempt || retained!.childId !== previous.childId)
             )
               throw new Error("Goal retained attempt changed");
-            if (previous && !managed)
-              await taskStore.verifyStopped(
-                sessionId,
-                previous.taskId,
-                previous.childId,
-                previous.attempt,
-              );
             const role = await resolveCoordinatorRole(retained?.spec, (input) =>
               resolveSubagentProfiles(input, ctx),
             );
@@ -3689,7 +2707,6 @@ export default function (pi: ExtensionAPI) {
               entryRevision: entry.revision,
               authority,
               gitCheckout,
-              managed,
               goalTools,
               manager,
               model,
@@ -3697,7 +2714,6 @@ export default function (pi: ExtensionAPI) {
               previous,
               retained,
               selectedTools,
-              taskStore,
               role,
             };
             preparedCoordinatorLaunches.set(
@@ -3819,12 +2835,9 @@ export default function (pi: ExtensionAPI) {
             assertCurrentParent();
             const child = entry.child;
             if (!child) return;
-            if (nativeTui(ctx)?.ownsGoalGroup(sessionId, child)) {
-              await nativeTui(ctx)!.verifyGoalStopped(sessionId, child, entry.id);
-              return;
-            }
-            const store = new NativeTaskStore(path.join(getAgentDir(), "state", "native-tasks-v1"));
-            await store.verifyStopped(sessionId, child.taskId, child.childId, child.attempt);
+            if (!nativeTui(ctx)?.ownsGoalGroup(sessionId, child))
+              throw new Error("This Goal's attempt is not an owned native worker");
+            await nativeTui(ctx)!.verifyGoalStopped(sessionId, child, entry.id);
           },
           async verifyClearable(context) {
             assertCurrentParent();
@@ -3884,19 +2897,7 @@ export default function (pi: ExtensionAPI) {
               ) {
                 let stopped = false;
                 try {
-                  if (manager.ownsGoalGroup(sessionId, entry.child))
-                    await manager.verifyGoalStopped(sessionId, entry.child, entry.id);
-                  else {
-                    const store = new NativeTaskStore(
-                      path.join(getAgentDir(), "state", "native-tasks-v1"),
-                    );
-                    await store.verifyStopped(
-                      sessionId,
-                      entry.child.taskId,
-                      entry.child.childId,
-                      entry.child.attempt,
-                    );
-                  }
+                  await manager.verifyGoalStopped(sessionId, entry.child, entry.id);
                   stopped = true;
                 } catch {
                   /* Refused automatic reconciliation is the reason for this UI. */
@@ -3918,32 +2919,19 @@ export default function (pi: ExtensionAPI) {
               throw new Error("Pi Auto Draft paths are not host Goal review roots");
             if (!entry.child || !pi.getActiveTools().includes("read"))
               throw new Error("Goal review read access unavailable");
-            const store = new NativeTaskStore(path.join(getAgentDir(), "state", "native-tasks-v1"));
-            const record = nativeTui(ctx)?.ownsGoalGroup(sessionId, entry.child)
-              ? nativeTui(ctx)!.goalDetails(sessionId, entry.child, entry.id)
-              : store.get(sessionId, entry.child.taskId);
+            const record = nativeTui(ctx)!.goalDetails(sessionId, entry.child, entry.id);
             const { goalReviewRoot } = await import("../workflows/goal-review.ts");
             return goalReviewRoot(sessionId, entry, record, pi.getActiveTools().includes("read"));
           },
           async retainedCompletion(entry) {
             if (!entry.child) return null;
-            const store = new NativeTaskStore(path.join(getAgentDir(), "state", "native-tasks-v1"));
-            const ordinary = nativeTui(ctx)?.ownsGoalGroup(sessionId, entry.child);
-            if (ordinary) await nativeTui(ctx)!.verifyGoalStopped(sessionId, entry.child, entry.id);
-            else
-              await store.verifyStopped(
-                sessionId,
-                entry.child.taskId,
-                entry.child.childId,
-                entry.child.attempt,
-              );
-            const record = ordinary
-              ? nativeTui(ctx)!.goalDetails(sessionId, entry.child, entry.id)
-              : store.get(sessionId, entry.child.taskId);
-            const sessionFile = ordinary
-              ? (record as any).sessionFile
-              : store.sessionPath(entry.child.taskId);
-            const manager = await openRetainedSession(sessionFile, record.sessionId);
+            if (!nativeTui(ctx)?.ownsGoalGroup(sessionId, entry.child)) return null;
+            await nativeTui(ctx)!.verifyGoalStopped(sessionId, entry.child, entry.id);
+            const record = nativeTui(ctx)!.goalDetails(sessionId, entry.child, entry.id);
+            const manager = await openRetainedSession(
+              (record as any).sessionFile,
+              record.sessionId,
+            );
             if (!manager) return null;
             const branch = manager.getBranch() as any[];
             const binding = branch.findLast(
@@ -4100,9 +3088,6 @@ export default function (pi: ExtensionAPI) {
                   backend !== "pi-auto" && prepared.goalTools.includes("goal_reference"),
               },
               previous,
-              previous && !prepared.managed
-                ? prepared.taskStore.sessionPath(previous.taskId)
-                : undefined,
               prepared.gitCheckout,
               entry.originBindings,
               resumePreparation,
@@ -4579,7 +3564,6 @@ export default function (pi: ExtensionAPI) {
       else {
         backgroundManager.requestCancelSession(sessionId);
         childTracker.removeSession(sessionId);
-        removeSubagentControlSession(sessionId);
       }
     } catch {}
     pendingForegroundSubagents.clear();
@@ -4734,13 +3718,7 @@ export default function (pi: ExtensionAPI) {
         );
       return native.failed ? { isError: true } : undefined;
     }
-    const details = event.details as
-      | SubagentDetails
-      | BackgroundSubagentDetails
-      | SubagentControlDetails
-      | undefined;
-    const control = details as SubagentControlDetails | undefined;
-    if (control?.subagent_control) return control.failed ? { isError: true } : undefined;
+    const details = event.details as SubagentDetails | BackgroundSubagentDetails | undefined;
     const background = details as BackgroundSubagentDetails | undefined;
     if (background?.background_subagent) {
       if (!event.isError && !lifecycleClosing && sessionContext === ctx) {
@@ -4825,13 +3803,8 @@ export default function (pi: ExtensionAPI) {
       const internalChildIdentities = Array.isArray(params[INTERNAL_CHILD_IDENTITIES])
         ? (params[INTERNAL_CHILD_IDENTITIES] as SubagentChildIdentity[])
         : undefined;
-      const internalOwnerSessionId =
-        typeof params[INTERNAL_OWNER_SESSION_ID] === "string"
-          ? (params[INTERNAL_OWNER_SESSION_ID] as string)
-          : undefined;
+      if (process.platform !== "linux") throw new Error("Subagents need Linux.");
       validateBackgroundOperation(params);
-      if (params.background === true && !backgroundJobStartAvailable())
-        throw new Error("Background subagent launch is supported only on Linux");
       if (params.operation === "yield") {
         if (isHeadlessWorkerRuntime(ctx))
           throw new Error("Headless foreground helpers cannot invoke subagent lifecycle controls");
@@ -4839,8 +3812,11 @@ export default function (pi: ExtensionAPI) {
         // Snapshot only. Existing completion/guidance producers own notifications;
         // yield neither subscribes a waiter nor acknowledges any child delivery.
         const legacy = await backgroundManager.list(owner, 1000);
-        const native = process.platform === "linux" ? nativeTui(ctx) : undefined;
-        const tui = await native?.operation({ operation: "list", limit: 1000 }, owner, signal);
+        const tui = await nativeTui(ctx)?.operation(
+          { operation: "list", limit: 1000 },
+          owner,
+          signal,
+        );
         const headless = (await (await headlessNative(ctx))?.waitGroups(owner)) ?? [];
         let groups = [
           ...(tui?.details.groups ?? []),
@@ -4928,7 +3904,6 @@ export default function (pi: ExtensionAPI) {
         // trusted spec under an unforgeable in-process Symbol, never JSON input.
         // Foreground launches on the native Linux backend run headless.
         const runsHeadless = (launch: any) =>
-          process.platform === "linux" &&
           launch.background !== true &&
           !launch.action &&
           launch.mode !== "draft" &&
@@ -4964,7 +3939,7 @@ export default function (pi: ExtensionAPI) {
         (!params.operation && !params.action) || ["resume", "prompt"].includes(params.operation)
           ? await prepareSessionRoutingRequest(ctx)
           : undefined;
-      if (params.operation && process.platform === "linux") {
+      if (params.operation) {
         const owner = stableSessionId(ctx);
         if (isHeadlessWorkerRuntime(ctx)) {
           if (["jobs", "promote"].includes(params.operation))
@@ -4986,157 +3961,46 @@ export default function (pi: ExtensionAPI) {
           if (!String(error).includes(OCCUPIED_OWNER_ERROR)) throw error;
         }
         const foreground = await headless?.operation(params, owner, signal);
-        if ((params.operation === "list" || params.operation === "tasks") && foreground) {
-          const native = nativeTui(ctx)!;
-          const result = await native.operation(params, owner, signal);
-          if (result) {
-            if (params.operation === "list") {
-              const legacy = await backgroundManager.list(owner, params.limit ?? 20);
-              if (legacy.length) {
-                for (const backend of ["native", "agentsh"] as const) {
-                  const records = legacy.filter((record) => record.backend === backend);
-                  if (!records.length) continue;
-                  const heading =
-                    backend === "native"
-                      ? "Retained legacy native groups (reap removes " +
-                        "terminal records/reports only. Never processes or panes):"
-                      : "Retained AgentSH groups (reap unsupported here. " +
-                        "Use AgentSH lifecycle controls):";
-                  result.content[0].text +=
-                    "\n\n" +
-                    heading +
-                    "\n" +
-                    records
-                      .map((record) =>
-                        backgroundRecordText(record, false, childTracker.reconcile(record)),
-                      )
-                      .join("\n");
-                }
-                result.details.legacy_groups = legacy.map((record) => ({
-                  job_id: record.id,
-                  backend: record.backend,
-                  status: record.status,
-                }));
+        const listing = params.operation === "list" || params.operation === "tasks";
+        if (foreground !== undefined && !listing) return foreground;
+        const native = await nativeTui(ctx)!.operation(params, owner, signal);
+        const result =
+          foreground && native
+            ? {
+                ...native,
+                content: [
+                  {
+                    type: "text",
+                    text: [foreground.content?.[0]?.text, native.content?.[0]?.text]
+                      .filter(Boolean)
+                      .join("\n\n"),
+                  },
+                ],
+                details: { ...native.details, foreground_tasks: foreground.details?.tasks ?? [] },
               }
-            } else if (params.operation === "tasks") {
-              const legacy = new NativeTaskStore(
-                path.join(getAgentDir(), "state", "native-tasks-v1"),
-              ).list(owner, params.limit ?? 20);
-              result.details.tasks = [...(result.details.tasks ?? []), ...legacy].slice(
-                0,
-                params.limit ?? 20,
-              );
-              result.content[0].text = taskListText(
-                result.details.tasks,
-                true,
-                result.details.descendants,
-              );
-            }
-            return {
-              ...result,
-              content: [
-                {
-                  type: "text",
-                  text: [foreground.content?.[0]?.text, result.content?.[0]?.text]
-                    .filter(Boolean)
-                    .join("\n\n"),
-                },
-              ],
-              details: { ...result.details, foreground_tasks: foreground.details?.tasks ?? [] },
-            };
+            : (native ?? foreground);
+        if (result && params.operation === "list") {
+          const agentsh = await backgroundManager.list(owner, params.limit ?? 20);
+          if (agentsh.length) {
+            result.content[0].text +=
+              "\n\nRetained AgentSH groups (reap is unavailable here. " +
+              "Use AgentSH lifecycle controls).\n" +
+              agentsh
+                .map((record) =>
+                  backgroundRecordText(record, false, childTracker.reconcile(record)),
+                )
+                .join("\n");
+            result.details.legacy_groups = agentsh.map((record) => ({
+              job_id: record.id,
+              backend: record.backend,
+              status: record.status,
+            }));
           }
-          if (foreground && params.operation === "list") {
-            const legacy = await backgroundManager.list(owner, params.limit ?? 20);
-            if (legacy.length) {
-              for (const backend of ["native", "agentsh"] as const) {
-                const records = legacy.filter((record) => record.backend === backend);
-                if (!records.length) continue;
-                const heading =
-                  backend === "native"
-                    ? "Retained legacy native groups (reap removes retained " +
-                      "records only. No workers or panes are killed)."
-                    : "Retained AgentSH groups (reap is unavailable here. " +
-                      "Use AgentSH lifecycle controls).";
-                foreground.content[0].text +=
-                  "\n\n" +
-                  heading +
-                  "\n" +
-                  records
-                    .map((record) =>
-                      backgroundRecordText(record, false, childTracker.reconcile(record)),
-                    )
-                    .join("\n");
-              }
-              foreground.details.legacy_groups = legacy.map((record) => ({
-                job_id: record.id,
-                backend: record.backend,
-                status: record.status,
-              }));
-            }
-          } else if (foreground && params.operation === "tasks") {
-            const legacy = new NativeTaskStore(
-              path.join(getAgentDir(), "state", "native-tasks-v1"),
-            ).list(owner, params.limit ?? 20);
-            foreground.details.tasks = [...(foreground.details.tasks ?? []), ...legacy].slice(
-              0,
-              params.limit ?? 20,
-            );
-            foreground.content[0].text = taskListText(foreground.details.tasks);
-          }
-          return foreground;
         }
-        if (foreground !== undefined) return foreground;
-        const native = nativeTui(ctx)!;
-        const result = await native.operation(params, owner, signal);
-        if (result) {
-          if (params.operation === "list") {
-            const legacy = await backgroundManager.list(owner, params.limit ?? 20);
-            if (legacy.length) {
-              for (const backend of ["native", "agentsh"] as const) {
-                const records = legacy.filter((record) => record.backend === backend);
-                if (!records.length) continue;
-                const heading =
-                  backend === "native"
-                    ? "Retained legacy native groups (reap removes terminal " +
-                      "records/reports only. Never processes or panes):"
-                    : "Retained AgentSH groups (reap unsupported here. Use " +
-                      "AgentSH lifecycle controls):";
-                result.content[0].text +=
-                  "\n\n" +
-                  heading +
-                  "\n" +
-                  records
-                    .map((record) =>
-                      backgroundRecordText(record, false, childTracker.reconcile(record)),
-                    )
-                    .join("\n");
-              }
-              result.details.legacy_groups = legacy.map((record) => ({
-                job_id: record.id,
-                backend: record.backend,
-                status: record.status,
-              }));
-            }
-          } else if (params.operation === "tasks") {
-            const legacy = new NativeTaskStore(
-              path.join(getAgentDir(), "state", "native-tasks-v1"),
-            ).list(owner, params.limit ?? 20);
-            result.details.tasks = [...(result.details.tasks ?? []), ...legacy].slice(
-              0,
-              params.limit ?? 20,
-            );
-            result.content[0].text = taskListText(
-              result.details.tasks,
-              true,
-              result.details.descendants,
-            );
-          }
-          return result;
-        }
+        if (result) return result;
         if (params.operation === "promote")
           throw new Error(
-            "promote requires an owned native TUI group. Legacy native records and " +
-              "AgentSH groups cannot be promoted",
+            "promote requires an owned native TUI group. AgentSH groups cannot be promoted",
           );
       }
       if (params.operation === "verify")
@@ -5144,169 +4008,10 @@ export default function (pi: ExtensionAPI) {
           "verify requires a current native worker with configured verification gates. " +
             "Unsupported or legacy backends do not fall back",
         );
-      if (params.operation === "reap") {
-        if (params.cleanup_worktree === true)
-          throw new Error(
-            "cleanup_worktree requires a current native managed worker. " +
-              "Legacy/unsupported backends cannot prove safe worktree cleanup. No " +
-              "retained state was removed.",
-          );
-        if (params.reason !== undefined && params.force !== true)
-          throw new Error("reason is accepted only with reap force:true");
-        if (typeof backgroundManager.reapNative !== "function") {
-          throw new Error(
-            "The retained legacy manager predates safe reap. Restart Pi before " +
-              "retrying. No work was cancelled or removed.",
-          );
-        }
-        const owner = stableSessionId(ctx);
-        const record = await backgroundManager.reapNative(
-          params.job_id,
-          owner,
-          params.force === true
-            ? {
-                force: true,
-                reason: params.reason,
-                worktreeInventory: async (retained) => {
-                  const optedIn = (retained.children ?? []).filter(
-                    (child) => child.cleanupWorktreesOnReap === true,
-                  );
-                  const taskStore = new NativeTaskStore(
-                    path.join(getAgentDir(), "state", "native-tasks-v1"),
-                  );
-                  const provenChildSessions: Array<{
-                    taskId: string;
-                    childId: string;
-                    sessionId: string;
-                    provenance: "native-task-store";
-                  }> = [];
-                  const uncertainty: string[] = [];
-                  for (const child of optedIn) {
-                    if (!child.taskId || !child.childId) {
-                      uncertainty.push(
-                        `Opted-in child ` +
-                          `${child.childId ?? "(missing child ID)"} ` +
-                          `lacks a task identity. Its task session cannot be proven.`,
-                      );
-                      continue;
-                    }
-                    try {
-                      const task = taskStore.get(owner, child.taskId);
-                      if (
-                        task.childId !== child.childId ||
-                        task.spec.cleanupWorktreesOnReap !== true
-                      ) {
-                        uncertainty.push(
-                          `Task store identity or trusted cleanup ` +
-                            `policy mismatched opted-in child ` +
-                            `${child.childId}. No child session was inferred.`,
-                        );
-                        continue;
-                      }
-                      provenChildSessions.push({
-                        taskId: child.taskId,
-                        childId: child.childId,
-                        sessionId: task.sessionId,
-                        provenance: "native-task-store",
-                      });
-                    } catch (error) {
-                      uncertainty.push(
-                        `Task store metadata unavailable for opted-in ` +
-                          `child ${child.childId}: ${String(error).slice(0, 500)}`,
-                      );
-                    }
-                  }
-                  let worktrees;
-                  try {
-                    worktrees = await ownedWorktrees();
-                  } catch (error) {
-                    uncertainty.push(
-                      `Worktree registry inventory failed: ${String(error).slice(0, 500)}`,
-                    );
-                    return { provenChildSessions, uncertainty };
-                  }
-                  const provenSessions = new Set([
-                    owner,
-                    ...provenChildSessions.map((proven) => proven.sessionId),
-                  ]);
-                  const knownWorktrees = worktrees
-                    .filter(
-                      (worktree) =>
-                        (worktree.ownerSessionId === owner &&
-                          optedIn.some(
-                            (child) =>
-                              child.taskId === worktree.taskId &&
-                              child.childId === worktree.childId,
-                          )) ||
-                        (provenSessions.has(worktree.ownerSessionId) &&
-                          worktree.ownerSessionId !== owner),
-                    )
-                    .map(
-                      ({
-                        ownerSessionId,
-                        taskId,
-                        childId,
-                        path,
-                        repo,
-                        commonDir,
-                        branch,
-                        physicalIdentity,
-                      }) => ({
-                        ownerSessionId,
-                        taskId,
-                        childId,
-                        path,
-                        repo,
-                        commonDir,
-                        branch,
-                        physicalIdentity,
-                      }),
-                    );
-                  for (const child of optedIn) {
-                    if (
-                      child.taskId &&
-                      child.childId &&
-                      !knownWorktrees.some(
-                        (worktree) =>
-                          worktree.taskId === child.taskId && worktree.childId === child.childId,
-                      )
-                    ) {
-                      uncertainty.push(
-                        `No direct registry worktree record matched ` +
-                          `opted-in child ${child.childId}. Absence is not proof of no worktree.`,
-                      );
-                    }
-                  }
-                  return { knownWorktrees, provenChildSessions, uncertainty };
-                },
-              }
-            : {},
+      if (params.operation === "reap")
+        throw new Error(
+          "reap needs an owned native worker group. AgentSH groups use AgentSH lifecycle controls",
         );
-        const audit = record.worktreeReapAudit;
-        return {
-          content: [
-            {
-              type: "text",
-              text: audit
-                ? `Reaped legacy native group ${record.id}: retained ` +
-                  `record/reports removed. No worktrees or processes were ` +
-                  `touched. Forced worktree cleanup was not attempted. ` +
-                  `Durable uncertainty/leftover audit: ${audit.auditPath}`
-                : `Reaped legacy native group ${record.id}: removed retained ` +
-                  `record/reports only. No processes or panes were touched.`,
-            },
-          ],
-          details: {
-            background_subagent: true,
-            operation: "reap",
-            job_id: record.id,
-            backend: "native",
-            reaped: true,
-            records_only: true,
-            ...(audit ? { worktree_reap_audit: audit } : {}),
-          },
-        };
-      }
       if (params.operation) {
         const ownerSessionId = stableSessionId(ctx);
         const operation = params.operation as
@@ -5327,159 +4032,8 @@ export default function (pi: ExtensionAPI) {
             "Unknown native child identity or parent idle-decision channel unavailable",
           );
         }
-        if (operation === "tasks") {
-          const store = new NativeTaskStore(path.join(getAgentDir(), "state", "native-tasks-v1"));
-          const tasks = store.list(ownerSessionId, params.limit ?? 20);
-          return {
-            content: [{ type: "text", text: taskListText(tasks) }],
-            details: { operation: "tasks", tasks },
-          };
-        }
-        if (operation === "resume") {
-          const backend = selectSubagentBackend(agentSHBridge(), agentSHStartup);
-          if (backend.kind !== "native")
-            throw new Error("Retained task resume is native-only. No backend fallback is allowed");
-          const store = new NativeTaskStore(path.join(getAgentDir(), "state", "native-tasks-v1"));
-          const prior = store.get(ownerSessionId, params.task_id);
-          if (prior.requiresCompaction && params.compact === false)
-            throw new Error("A context checkpoint must be compacted before resuming");
-          const identity: SubagentChildIdentity = {
-            child: 1,
-            childId: createSubagentChildId(),
-            taskId: prior.taskId,
-            label: "subagent",
-            task: prior.spec.task,
-          };
-          const resumed = await store.beginResume(ownerSessionId, prior.taskId, identity.childId);
-          try {
-            const result = await subagentTool.execute(
-              toolCallId,
-              {
-                ...resumed.spec,
-                background: true,
-                [INTERNAL_TASK_RESUME]: resumed,
-                [INTERNAL_RESUME_MESSAGE]: params.message,
-                [INTERNAL_RESUME_COMPACT]: params.compact ?? Boolean(resumed.requiresCompaction),
-                [INTERNAL_CHILD_IDENTITIES]: [identity],
-              },
-              signal,
-              onUpdate,
-              ctx,
-            );
-            return {
-              ...result,
-              details: {
-                ...result.details,
-                task_id: resumed.taskId,
-                attempt: resumed.attempt,
-                task_title: resumed.spec.task.slice(0, 500),
-              },
-            };
-          } catch (error) {
-            await store.finish(ownerSessionId, prior.taskId, identity.childId, {
-              outcome: "blocked",
-              nextAction: "Retry after resolving the launch failure",
-            });
-            throw error;
-          }
-        }
-        if (operation === "prompt") {
-          const controlMode = (params.control_mode ?? "steer") as SubagentControlMode;
-          const childId = params.child_id as string;
-          try {
-            // The optional group ID asserts identity; it never retargets the
-            // child or grants control. Check ownership before membership.
-            if (params.job_id !== undefined) {
-              const record = await backgroundManager.get(params.job_id);
-              if (record.sessionId !== ownerSessionId)
-                throw new SubagentControlError(
-                  "ownership",
-                  "Subagent group belongs to a different Pi session",
-                );
-              if (!record.children?.some((child) => child.childId === childId)) {
-                throw new SubagentControlError(
-                  "ownership",
-                  "child_id does not belong to the requested job_id",
-                );
-              }
-            }
-            const result = await controlSubagentChild(
-              ownerSessionId,
-              childId,
-              controlMode,
-              params.message,
-              signal,
-              onUpdate
-                ? (text) =>
-                    onUpdate({
-                      content: [
-                        {
-                          type: "text",
-                          text: truncateByBytes(text || "(waiting for child response...)"),
-                        },
-                      ],
-                      details: {
-                        subagent_control: true,
-                        operation: "prompt",
-                        child_id: childId,
-                        control_mode: controlMode,
-                        backend: "native",
-                        failed: false,
-                      } satisfies SubagentControlDetails,
-                    })
-                : undefined,
-              params.wait_for_response === true,
-            );
-            return {
-              content: [{ type: "text", text: truncateByBytes(result.text || "(no output)") }],
-              details: {
-                subagent_control: true,
-                operation: "prompt",
-                child_id: childId,
-                control_mode: controlMode,
-                accepted: result.accepted,
-                backend: "native",
-                failed: false,
-              } satisfies SubagentControlDetails,
-            };
-          } catch (error) {
-            if (signal?.aborted) throw error;
-            const candidate = error as Partial<SubagentControlError> | undefined;
-            const controlError =
-              error instanceof SubagentControlError ||
-              (candidate?.name === "SubagentControlError" &&
-                [
-                  "unknown",
-                  "ownership",
-                  "capability",
-                  "inactive",
-                  "busy",
-                  "handled",
-                  "timeout",
-                ].includes(String(candidate.code)))
-                ? (candidate as SubagentControlError)
-                : undefined;
-            const message = error instanceof Error ? error.message : String(error);
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: `Subagent prompt control failed: ${truncateByBytes(message)}`,
-                },
-              ],
-              details: {
-                subagent_control: true,
-                operation: "prompt",
-                child_id: childId,
-                control_mode: controlMode,
-                backend: controlError?.backend,
-                failed: true,
-                error_code: controlError?.code,
-              } satisfies SubagentControlDetails,
-              isError: true,
-            };
-          }
-        }
+        if (operation === "tasks" || operation === "resume" || operation === "prompt")
+          throw new Error("No owned native worker matched this request");
         if (operation === "list") {
           const records = await backgroundManager.list(ownerSessionId, params.limit ?? 20);
           return {
@@ -5489,18 +4043,7 @@ export default function (pi: ExtensionAPI) {
                 text: records.length
                   ? truncateByBytes(
                       [
-                        ...(records.some((record) => record.backend === "native")
-                          ? [
-                              "Legacy native groups: reap removes " +
-                                "terminal records/reports only, never processes or panes.",
-                            ]
-                          : []),
-                        ...(records.some((record) => record.backend === "agentsh")
-                          ? [
-                              "AgentSH groups: reap is unsupported " +
-                                "here. Use AgentSH lifecycle controls.",
-                            ]
-                          : []),
+                        "AgentSH groups: reap is unsupported here. Use AgentSH lifecycle controls.",
                         ...records.map((record) =>
                           backgroundRecordText(record, false, childTracker.reconcile(record)),
                         ),
@@ -5637,7 +4180,6 @@ export default function (pi: ExtensionAPI) {
         if (
           params.action ||
           params.mode === "draft" ||
-          process.platform !== "linux" ||
           selectSubagentBackend(agentSHBridge(), agentSHStartup).kind !== "native"
         )
           throw new Error(
@@ -5669,8 +4211,7 @@ export default function (pi: ExtensionAPI) {
       ].some((spec: any) => spec.verification?.length);
       if (
         configuredVerification &&
-        (process.platform !== "linux" ||
-          selectSubagentBackend(agentSHBridge(), agentSHStartup).kind !== "native" ||
+        (selectSubagentBackend(agentSHBridge(), agentSHStartup).kind !== "native" ||
           params.action ||
           params.mode === "draft")
       ) {
@@ -5689,80 +4230,29 @@ export default function (pi: ExtensionAPI) {
       }
       if (params.verification !== undefined && (params.tasks || params.chain))
         throw new Error("Configure verification on each task/chain item, not on the group");
-      if (process.platform === "linux") {
-        const selected = selectSubagentBackend(agentSHBridge(), agentSHStartup);
-        if (selected.kind === "unavailable") throw new Error(selected.message);
-        if (selected.kind === "native") {
-          if (!nativeSubagentRequestSupported(params))
-            throw new Error("Draft execution requires AgentSH. Native fallback disabled");
-          const selection = currentSubagentPermissionSelection();
-          if (agentSHStartup.kind === "conflict" || selection?.conflict)
-            throw new Error("Conflicting command authorities. Native worker launch refused");
-          pendingForegroundSubagents.delete(toolCallId);
-          if (isHeadlessWorkerRuntime(ctx) && params.operation) {
-            if (["jobs", "promote"].includes(params.operation))
-              throw new Error(
-                "Tmux-only subagent operation is unavailable in a headless " +
-                  "foreground helper. No pane exists",
-              );
-            throw new Error(
-              "Headless foreground helpers cannot invoke subagent lifecycle controls",
-            );
-          }
-          if (params.operation) {
-            const forwarded = await forwardToSchedulerOwner(ctx, params, signal);
-            if (forwarded !== undefined) return forwarded;
-            if (params.operation === "list" || params.operation === "tasks") {
-              const foregroundOperation = await (
-                await headlessNative(ctx)
-              )?.operation(params, stableSessionId(ctx), signal);
-              const tuiOperation = await nativeTui(ctx)!.operation(
-                params,
-                stableSessionId(ctx),
-                signal,
-              );
-              if (foregroundOperation && tuiOperation)
-                return {
-                  ...tuiOperation,
-                  content: [
-                    {
-                      type: "text",
-                      text: [
-                        foregroundOperation.content?.[0]?.text,
-                        tuiOperation.content?.[0]?.text,
-                      ]
-                        .filter(Boolean)
-                        .join("\n\n"),
-                    },
-                  ],
-                  details: {
-                    ...tuiOperation.details,
-                    foreground_tasks: foregroundOperation.details?.tasks ?? [],
-                  },
-                };
-              return foregroundOperation ?? tuiOperation;
-            }
-            const foregroundOperation = await (
-              await headlessNative(ctx)
-            )?.operation(params, stableSessionId(ctx), signal);
-            if (foregroundOperation !== undefined) return foregroundOperation;
-            return await nativeTui(ctx)!.operation(params, stableSessionId(ctx), signal);
-          }
-          if (params.background === true)
-            return await nativeTui(ctx)!.launch(
-              params,
-              stableSessionId(ctx),
-              ctx.cwd,
-              signal,
-              onUpdate,
-            );
-          if (isHeadlessWorkerRuntime(ctx))
-            throw new Error("Headless foreground helpers cannot delegate further");
-          const headless = await headlessNative(ctx);
-          if (!headless)
-            throw new Error("Headless foreground runtime unavailable. Refusing tmux fallback");
-          return await headless.launch(params, stableSessionId(ctx), ctx.cwd, signal, onUpdate);
-        }
+      const selected = selectSubagentBackend(agentSHBridge(), agentSHStartup);
+      if (selected.kind === "unavailable") throw new Error(selected.message);
+      if (selected.kind === "native") {
+        if (!nativeSubagentRequestSupported(params))
+          throw new Error("Draft execution requires AgentSH. Native fallback disabled");
+        const selection = currentSubagentPermissionSelection();
+        if (agentSHStartup.kind === "conflict" || selection?.conflict)
+          throw new Error("Conflicting command authorities. Native worker launch refused");
+        pendingForegroundSubagents.delete(toolCallId);
+        if (params.background === true)
+          return await nativeTui(ctx)!.launch(
+            params,
+            stableSessionId(ctx),
+            ctx.cwd,
+            signal,
+            onUpdate,
+          );
+        if (isHeadlessWorkerRuntime(ctx))
+          throw new Error("Headless foreground helpers cannot delegate further");
+        const headless = await headlessNative(ctx);
+        if (!headless)
+          throw new Error("Headless foreground runtime unavailable. Refusing tmux fallback");
+        return await headless.launch(params, stableSessionId(ctx), ctx.cwd, signal, onUpdate);
       }
       if (params.background === true) {
         if (signal?.aborted)
@@ -5786,26 +4276,6 @@ export default function (pi: ExtensionAPI) {
             "Conflicting AgentSH guard-only and full-supervisor authorities were " +
               "selected. Refusing subagent execution",
           );
-        }
-        if (backend.kind === "native") {
-          if (!nativeSubagentRequestSupported(params))
-            throw new Error("mode=draft requires an active AgentSH supervisor");
-          const permissionAuthority = currentSubagentPermissionAuthority();
-          if (
-            !permissionAuthority &&
-            (agentSHStartup.kind === "guard-only" || permissionSelection?.selected)
-          ) {
-            throw new Error(
-              "Parent AgentSH Permission Gate was selected but its authority is " +
-                "unavailable. Refusing native subagent launch",
-            );
-          }
-          if (permissionAuthority && !installedPermissionProxyEntrypoint()) {
-            throw new Error(
-              "Parent AgentSH Permission Gate immutable child proxy is " +
-                "unavailable. Refusing native subagent launch",
-            );
-          }
         }
         const launchedParams = { ...params };
         delete launchedParams.background;
@@ -5840,7 +4310,6 @@ export default function (pi: ExtensionAPI) {
                 ...launchedParams,
                 [INTERNAL_MANAGED_EXECUTION]: true,
                 [INTERNAL_CHILD_IDENTITIES]: childIdentities,
-                [INTERNAL_OWNER_SESSION_ID]: sessionId,
               },
               backgroundSignal,
               (partial: any) => {
@@ -5863,7 +4332,6 @@ export default function (pi: ExtensionAPI) {
       params = { ...params };
       delete params[INTERNAL_MANAGED_EXECUTION];
       delete params[INTERNAL_CHILD_IDENTITIES];
-      delete params[INTERNAL_OWNER_SESSION_ID];
       delete params.background;
       delete params.operation;
       delete params.job_id;
@@ -5894,9 +4362,6 @@ export default function (pi: ExtensionAPI) {
             "selected. Refusing subagent execution",
         );
       }
-      if (backend.kind === "native" && !nativeSubagentRequestSupported(params)) {
-        throw new Error("mode=draft and Draft dispositions require an active AgentSH supervisor");
-      }
 
       if (
         !internalManagedExecution &&
@@ -5921,7 +4386,6 @@ export default function (pi: ExtensionAPI) {
                 ...params,
                 [INTERNAL_MANAGED_EXECUTION]: true,
                 [INTERNAL_CHILD_IDENTITIES]: childIdentities,
-                [INTERNAL_OWNER_SESSION_ID]: sessionId,
               },
               managedSignal,
               managedUpdate,
@@ -6017,298 +4481,38 @@ export default function (pi: ExtensionAPI) {
         }
       }
 
-      const executionChildren =
-        internalChildIdentities ?? createChildIdentities(params, backend.kind === "native");
-      const executionSessionId = internalOwnerSessionId ?? stableSessionId(ctx);
-      if (executionChildren.length > 0)
-        reserveSubagentChildren(executionSessionId, backend.kind, executionChildren);
-
-      if (backend.kind === "agentsh") {
-        try {
-          const adaptedUpdate = onUpdate
-            ? (partial: any) => {
-                const backendDetails = withBackend(partial?.details, "agentsh");
-                let details = backendDetails;
-                try {
-                  details = decorateChildResultIdentities(backendDetails, executionChildren);
-                } catch {
-                  // Streaming updates are advisory and must never tear down the
-                  // transport. The terminal result is validated strictly below.
-                }
-                onUpdate({ ...partial, details });
-              }
-            : undefined;
-          const result = await bridge!.subagentAdapter!.execute(
-            toolCallId,
-            withoutSubagentNames(params),
-            signal,
-            adaptedUpdate,
-            ctx,
-          );
-          const failed = bridge!.subagentAdapter!.detailsFailed(result?.details);
-          const details = decorateChildResultIdentities(
-            withBackend(result?.details, "agentsh", failed),
-            executionChildren,
-            true,
-          );
-          const decoratedResult = { ...result, details };
-          return attachRetainedReports(
-            decoratedResult,
-            retainedReportsWithChildIdentities(result, details),
-          );
-        } finally {
-          completeSubagentChildren(executionSessionId, executionChildren);
-        }
-      }
-      try {
-        const permissionAuthority = currentSubagentPermissionAuthority();
-        if (
-          !permissionAuthority &&
-          (agentSHStartup.kind === "guard-only" || permissionSelection?.selected)
-        ) {
-          throw new Error(
-            "Parent AgentSH Permission Gate was selected but its authority is " +
-              "unavailable. Refusing native subagent launch",
-          );
-        }
-        if (permissionAuthority && !installedPermissionProxyEntrypoint()) {
-          throw new Error(
-            "Native subagent Permission Gate proxy is not installed. Refusing native " +
-              "subagent launch",
-          );
-        }
-        const nativeParams = { ...params };
-        delete nativeParams.mode;
-        delete nativeParams.action;
-        delete nativeParams.draft_id;
-        params = nativeParams;
-        const hasSingle = typeof params.task === "string" && params.task.trim().length > 0;
-        const hasTasks = Array.isArray(params.tasks) && params.tasks.length > 0;
-        const hasChain = Array.isArray(params.chain) && params.chain.length > 0;
-        const modeCount = Number(hasSingle) + Number(hasTasks) + Number(hasChain);
-        const mode: Mode = hasChain ? "chain" : hasTasks ? "parallel" : "single";
-        const makeDetails =
-          (detailsMode: Mode) =>
-          (results: SingleResult[]): SubagentDetails => ({
-            backend: "native",
-            mode: detailsMode,
-            results,
-          });
-
-        if (modeCount !== 1) {
-          throw new Error(
-            "Invalid parameters. Provide exactly one mode: task, non-empty tasks, or " +
-              "non-empty chain.",
-          );
-        }
-
-        if (hasChain) {
-          if (params.chain.length > MAX_PARALLEL_TASKS) {
-            throw new Error(
-              `Too many chain steps (${params.chain.length}). Max is ${MAX_PARALLEL_TASKS}.`,
-            );
-          }
-          const results: SingleResult[] = [];
-          let previousOutput = "";
-
-          for (let i = 0; i < params.chain.length; i++) {
-            const stepInput = params.chain[i];
-            const stepSpec = specFromParams(stepInput);
-            stepSpec.task = stepSpec.task.replace(/\{previous\}/g, previousOutput);
-            const identity = executionChildren[i];
-
-            const chainUpdate: OnUpdateCallback | undefined = onUpdate
-              ? (partial) => {
-                  const currentResult = partial.details?.results[0];
-                  if (currentResult)
-                    onUpdate({
-                      content: partial.content,
-                      details: makeDetails("chain")([...results, currentResult]),
-                    });
-                }
-              : undefined;
-
-            const result = await runSingleSubagent(
-              ctx.cwd,
-              stepSpec,
-              identity,
-              i + 1,
-              signal,
-              chainUpdate,
-              makeDetails("chain"),
-              permissionAuthority,
-              executionSessionId,
-              {
-                agentDir: getAgentDir(),
-                routingEnvironment: childRoutingEnvironment(ctx, stepSpec.model),
-              },
-            );
-            results.push(result);
-            onUpdate?.({
-              content: [
-                {
-                  type: "text",
-                  text: `Chain: ${results.length}/${params.chain.length} steps finished.`,
-                },
-              ],
-              details: makeDetails("chain")([...results]),
-            });
-
-            if (isFailure(result)) {
-              return {
-                content: [
-                  {
-                    type: "text",
-                    text:
-                      `Chain stopped at step ${i + 1}: ` +
-                      `${truncateByBytes(resultErrorText(result))}`,
-                  },
-                ],
-                details: makeDetails("chain")(results),
-                isError: true,
-              };
+      const executionChildren = internalChildIdentities ?? createChildIdentities(params, false);
+      const adaptedUpdate = onUpdate
+        ? (partial: any) => {
+            const backendDetails = withBackend(partial?.details, "agentsh");
+            let details = backendDetails;
+            try {
+              details = decorateChildResultIdentities(backendDetails, executionChildren);
+            } catch {
+              // Streaming updates are advisory and must never tear down the
+              // transport. The terminal result is validated strictly below.
             }
-            previousOutput = getFinalOutput(result.messages);
+            onUpdate({ ...partial, details });
           }
-
-          return {
-            content: [
-              { type: "text", text: truncateByBytes(resultErrorText(results[results.length - 1])) },
-            ],
-            details: makeDetails("chain")(results),
-          };
-        }
-
-        if (hasTasks) {
-          if (params.tasks.length > MAX_PARALLEL_TASKS) {
-            throw new Error(
-              `Too many parallel tasks (${params.tasks.length}). Max is ${MAX_PARALLEL_TASKS}.`,
-            );
-          }
-
-          const specs = params.tasks.map((taskParams: any) => specFromParams(taskParams));
-          const allResults: SingleResult[] = specs.map((spec: SubagentSpec, index: number) => ({
-            child: executionChildren[index].child,
-            child_id: executionChildren[index].childId,
-            label: `task ${index + 1}`,
-            task: spec.task,
-            exitCode: -1,
-            backgroundState: "pending",
-            messages: [],
-            stderr: "",
-            usage: usageZero(),
-            model: spec.model,
-            tools: spec.tools,
-            systemPrompt: spec.systemPrompt,
-            cwd: spec.cwd,
-          }));
-
-          const emitParallelUpdate = () => {
-            const pending = allResults.filter(
-              (result) => result.exitCode === -1 && result.backgroundState === "pending",
-            ).length;
-            const running = allResults.filter(
-              (result) => result.exitCode === -1 && result.backgroundState !== "pending",
-            ).length;
-            const done = allResults.length - running - pending;
-            onUpdate?.({
-              content: [
-                {
-                  type: "text",
-                  text:
-                    `Parallel: ${done}/${allResults.length} done, ` +
-                    `${running} running, ${pending} pending...`,
-                },
-              ],
-              details: makeDetails("parallel")([...allResults]),
-            });
-          };
-
-          const results = await mapWithConcurrencyLimit(
-            specs,
-            MAX_CONCURRENCY,
-            async (spec, index) => {
-              const result = await runSingleSubagent(
-                ctx.cwd,
-                spec,
-                executionChildren[index],
-                undefined,
-                signal,
-                (partial) => {
-                  if (partial.details?.results[0]) {
-                    allResults[index] = partial.details.results[0];
-                    emitParallelUpdate();
-                  }
-                },
-                makeDetails("parallel"),
-                permissionAuthority,
-                executionSessionId,
-                {
-                  agentDir: getAgentDir(),
-                  routingEnvironment: childRoutingEnvironment(ctx, spec.model),
-                },
-              );
-              allResults[index] = result;
-              emitParallelUpdate();
-              return result;
-            },
-          );
-
-          const successCount = results.filter((r) => !isFailure(r)).length;
-          const sections = results.map((r) => ({
-            label: r.label,
-            status: isFailure(r) ? ("failed" as const) : ("completed" as const),
-            output: resultErrorText(r),
-          }));
-          return {
-            content: [
-              {
-                type: "text",
-                text: formatParallelResultContent(sections, successCount, MAX_TEXT_PREVIEW_BYTES),
-              },
-            ],
-            details: makeDetails("parallel")(results),
-            isError: successCount !== results.length,
-          };
-        }
-
-        const singleSpec = specFromParams(params);
-        const result = await runSingleSubagent(
-          ctx.cwd,
-          singleSpec,
-          executionChildren[0],
-          undefined,
-          signal,
-          onUpdate,
-          makeDetails("single"),
-          permissionAuthority,
-          executionSessionId,
-          {
-            agentDir: getAgentDir(),
-            routingEnvironment: childRoutingEnvironment(ctx, singleSpec.model),
-          },
-        );
-        if (isFailure(result)) {
-          return {
-            content: [
-              {
-                type: "text",
-                text:
-                  `Subagent ${result.stopReason || "failed"}: ` +
-                  `${truncateByBytes(resultErrorText(result))}`,
-              },
-            ],
-            details: makeDetails("single")([result]),
-            isError: true,
-          };
-        }
-        return {
-          content: [{ type: "text", text: truncateByBytes(resultErrorText(result)) }],
-          details: makeDetails("single")([result]),
-        };
-      } finally {
-        completeSubagentChildren(executionSessionId, executionChildren);
-      }
+        : undefined;
+      const result = await bridge!.subagentAdapter!.execute(
+        toolCallId,
+        withoutSubagentNames(params),
+        signal,
+        adaptedUpdate,
+        ctx,
+      );
+      const failed = bridge!.subagentAdapter!.detailsFailed(result?.details);
+      const details = decorateChildResultIdentities(
+        withBackend(result?.details, "agentsh", failed),
+        executionChildren,
+        true,
+      );
+      const decoratedResult = { ...result, details };
+      return attachRetainedReports(
+        decoratedResult,
+        retainedReportsWithChildIdentities(result, details),
+      );
     },
 
     renderCall(args: any, theme) {
@@ -6445,10 +4649,7 @@ export default function (pi: ExtensionAPI) {
           0,
           0,
         );
-      if (
-        (result.details as BackgroundSubagentDetails | undefined)?.background_subagent ||
-        (result.details as SubagentControlDetails | undefined)?.subagent_control
-      ) {
+      if ((result.details as BackgroundSubagentDetails | undefined)?.background_subagent) {
         const text =
           result.content.find((part: any) => part?.type === "text")?.text ?? "(no output)";
         return new Text(text, 0, 0);
@@ -6464,276 +4665,25 @@ export default function (pi: ExtensionAPI) {
       ) {
         return adapter.renderResult(result, options, theme);
       }
-      const { expanded } = options;
-      const details = result.details as SubagentDetails | undefined;
-      if (!details || details.results.length === 0) {
-        const text = result.content[0];
-        return new Text(text?.type === "text" ? text.text : "(no output)", 0, 0);
-      }
-
-      const mdTheme = getMarkdownTheme();
-
-      const renderDisplayItems = (items: DisplayItem[], limit?: number) => {
-        const toShow = limit ? items.slice(-limit) : items;
-        const skipped = limit && items.length > limit ? items.length - limit : 0;
-        let text = "";
-        if (skipped > 0) text += theme.fg("muted", `... ${skipped} earlier items\n`);
-        for (const item of toShow) {
-          if (item.type === "text") {
-            const preview = expanded
-              ? truncateByBytes(item.text)
-              : truncateByBytes(item.text).split("\n").slice(0, 3).join("\n");
-            text += `${theme.fg("toolOutput", preview)}\n`;
-          } else {
-            text +=
-              `${
-                theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme))
-              }` + `\n`;
-          }
-        }
-        return text.trimEnd();
-      };
-
-      const outcomeText = (r: SingleResult) =>
-        r.stopReason === "aborted"
-          ? r.exitCode === -1
-            ? "Stopping"
-            : "Cancelled"
-          : r.exitCode === -1
-            ? "Working"
-            : isFailure(r)
-              ? "Execution failed"
-              : outcomeLabel(r.task_outcome?.state);
-      const resultIcon = (r: SingleResult) =>
-        isFailure(r)
-          ? theme.fg("error", "✗")
-          : r.exitCode === -1
-            ? theme.fg("warning", "⏳")
-            : r.task_outcome?.state === "delivered"
-              ? theme.fg("success", "✓")
-              : theme.fg("warning", "◌");
-      const renderOneExpanded = (container: Container, r: SingleResult, title: string) => {
-        const failed = isFailure(r);
-        const icon = resultIcon(r);
-        container.addChild(
-          new Text(
-            `${icon} ${theme.fg("toolTitle", theme.bold(title))} · ` +
-              `${outcomeText(r)}${r.attempt ? ` · attempt ${r.attempt}` : ""}`,
-            0,
-            0,
-          ),
-        );
-        const finalOutput = getFinalOutput(r.messages);
-        container.addChild(new Spacer(1));
-        if (finalOutput)
-          container.addChild(new Markdown(truncateByBytes(finalOutput.trim()), 0, 0, mdTheme));
-        else
-          container.addChild(
-            new Text(theme.fg("muted", r.exitCode === -1 ? "(running...)" : "(no output)"), 0, 0),
-          );
-        container.addChild(new Spacer(1));
-        container.addChild(new Text(theme.fg("muted", "─── Diagnostics ───"), 0, 0));
-        container.addChild(
-          new Text(
-            theme.fg("muted", "Status: ") +
-              theme.fg(failed ? "error" : "dim", `${resultStatus(r)} (exit ${r.exitCode})`),
-            0,
-            0,
-          ),
-        );
-        container.addChild(new Text(theme.fg("muted", "Task: ") + theme.fg("dim", r.task), 0, 0));
-        if (r.model)
-          container.addChild(
-            new Text(theme.fg("muted", "Model: ") + theme.fg("dim", r.model), 0, 0),
-          );
-        if (r.tools?.length)
-          container.addChild(
-            new Text(theme.fg("muted", "Tools: ") + theme.fg("dim", r.tools.join(", ")), 0, 0),
-          );
-        if (r.cwd)
-          container.addChild(new Text(theme.fg("muted", "Cwd: ") + theme.fg("dim", r.cwd), 0, 0));
-        if (r.warning)
-          container.addChild(new Text(theme.fg("warning", `Warning: ${r.warning}`), 0, 0));
-        if (failed && r.errorMessage)
-          container.addChild(new Text(theme.fg("error", `Error: ${r.errorMessage}`), 0, 0));
-        if (r.lastToolCall) {
-          container.addChild(
-            new Text(
-              theme.fg("muted", "Last tool call: ") +
-                formatToolCall(r.lastToolCall.name, r.lastToolCall.args, theme.fg.bind(theme)),
-              0,
-              0,
-            ),
-          );
-        }
-        if (r.lastToolResult) {
-          container.addChild(
-            new Text(
-              theme.fg(
-                "muted",
-                `Last tool ` +
-                  `result:\n${truncateByBytes(r.lastToolResult).split("\n").slice(-8).join("\n")}`,
-              ),
-              0,
-              0,
-            ),
-          );
-        }
-
-        const displayItems = getDisplayItems(r.messages);
-        for (const item of displayItems) {
-          if (item.type === "toolCall")
-            container.addChild(
-              new Text(
-                theme.fg("muted", "→ ") +
-                  formatToolCall(item.name, item.args, theme.fg.bind(theme)),
-                0,
-                0,
-              ),
-            );
-        }
-
-        const usageStr = formatUsageStats(r.usage, r.model);
-        if (usageStr) container.addChild(new Text(theme.fg("dim", usageStr), 0, 0));
-        if (r.stderr.trim()) {
-          container.addChild(new Spacer(1));
-          container.addChild(
-            new Text(
-              theme.fg(failed ? "error" : "dim", `stderr:\n${truncateByBytes(r.stderr.trim())}`),
-              0,
-              0,
-            ),
-          );
-        }
-      };
-
-      const aggregateUsage = (results: SingleResult[]) => {
-        const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
-        for (const r of results) {
-          total.input += r.usage.input;
-          total.output += r.usage.output;
-          total.cacheRead += r.usage.cacheRead;
-          total.cacheWrite += r.usage.cacheWrite;
-          total.cost += r.usage.cost;
-          total.turns += r.usage.turns;
-        }
-        return total;
-      };
-
-      if (details.mode === "single" && details.results.length === 1) {
-        const r = details.results[0];
-        if (expanded) {
-          const container = new Container();
-          renderOneExpanded(container, r, r.label);
-          return container;
-        }
-        const failed = isFailure(r);
-        const icon = resultIcon(r);
-        const displayItems = getDisplayItems(r.messages);
-        let text =
-          `${icon} ${theme.fg("toolTitle", theme.bold("subagent"))} · ` +
-          `${outcomeText(r)}${r.attempt ? ` · attempt ${r.attempt}` : ""}`;
-        if (failed) {
-          text +=
-            `\n` +
-            `${theme.fg("error", compactResultSummary(r).split("\n").slice(0, 14).join("\n"))}`;
-        } else if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
-        else text += `\n${renderDisplayItems(displayItems, COLLAPSED_ITEM_COUNT)}`;
-        const usageStr = formatUsageStats(r.usage, r.model);
-        if (usageStr) text += `\n${theme.fg("dim", usageStr)}`;
-        return new Text(text, 0, 0);
-      }
-
-      const running = details.results.filter((r) => r.exitCode === -1).length;
-      const successCount = details.results.filter((r) => r.exitCode !== -1 && !isFailure(r)).length;
-      const failCount = details.results.filter((r) => r.exitCode !== -1 && isFailure(r)).length;
-      const delivered = details.results.filter(
-        (r) => r.exitCode !== -1 && !isFailure(r) && r.task_outcome?.state === "delivered",
-      ).length;
-      const icon =
-        running > 0
-          ? theme.fg("warning", "⏳")
-          : delivered === details.results.length
-            ? theme.fg("success", "✓")
-            : theme.fg("warning", "◐");
-      const status =
-        running > 0
-          ? `${successCount + failCount}/${details.results.length} responses finished, ` +
-            `${running} working`
-          : `${details.results.length} responses finished · ${delivered} reported delivered`;
-
-      if (expanded && running === 0) {
-        const container = new Container();
-        container.addChild(
-          new Text(
-            `${icon} ${theme.fg("toolTitle", theme.bold(`${details.mode} `))}` +
-              `${theme.fg("accent", status)}`,
-            0,
-            0,
-          ),
-        );
-        for (const r of details.results) {
-          container.addChild(new Spacer(1));
-          renderOneExpanded(
-            container,
-            r,
-            details.mode === "chain" ? `step ${r.step ?? "?"}` : r.label,
-          );
-        }
-        const usageStr = formatUsageStats(aggregateUsage(details.results));
-        if (usageStr) {
-          container.addChild(new Spacer(1));
-          container.addChild(new Text(theme.fg("dim", `Total: ${usageStr}`), 0, 0));
-        }
-        return container;
-      }
-
-      let text =
-        `${icon} ${theme.fg("toolTitle", theme.bold(`${details.mode} `))}` +
-        `${theme.fg("accent", status)}`;
-      for (const r of details.results) {
-        const rIcon = resultIcon(r);
-        const displayItems = getDisplayItems(r.messages);
-        text +=
-          `\n\n${theme.fg("muted", "─── ")}` +
-          `${theme.fg("accent", details.mode === "chain" ? `step ${r.step ?? "?"}` : r.label)}` +
-          ` ${rIcon} ${outcomeText(r)}`;
-        if (isFailure(r))
-          text +=
-            `\n` +
-            `${theme.fg("error", compactResultSummary(r).split("\n").slice(0, 10).join("\n"))}`;
-        else if (displayItems.length === 0)
-          text += `\n${theme.fg("muted", r.exitCode === -1 ? "(running...)" : "(no output)")}`;
-        else text += `\n${renderDisplayItems(displayItems, 5)}`;
-      }
-      if (running === 0) {
-        const usageStr = formatUsageStats(aggregateUsage(details.results));
-        if (usageStr) text += `\n\n${theme.fg("dim", `Total: ${usageStr}`)}`;
-      }
-      if (!expanded) text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
-      return new Text(text, 0, 0);
+      const text = result.content[0];
+      return new Text(text?.type === "text" ? text.text : "(no output)", 0, 0);
     },
   };
   pi.registerTool(subagentTool);
-  const taskStore = () => new NativeTaskStore(path.join(getAgentDir(), "state", "native-tasks-v1"));
   registerTaskDashboard(pi, {
     async list(ctx) {
       const owner = stableSessionId(ctx);
       // Dashboard inventory must stay available when a worker RPC or Goal observer is stuck.
-      return [...(nativeTui(ctx)?.taskList(owner) ?? []), ...taskStore().list(owner, 50)].slice(
-        0,
-        50,
-      );
+      return (nativeTui(ctx)?.taskList(owner) ?? []).slice(0, 50);
     },
     async refresh(ctx) {
       const owner = stableSessionId(ctx);
       await nativeTui(ctx)?.refresh(owner);
     },
     async record(ctx, id) {
-      return (
-        nativeTui(ctx)?.taskRecord(stableSessionId(ctx), id) ??
-        taskStore().get(stableSessionId(ctx), id)
-      );
+      const task = nativeTui(ctx)?.taskRecord(stableSessionId(ctx), id);
+      if (!task) throw new Error(`Unknown task ${id}`);
+      return task;
     },
     async resume(ctx, id) {
       return await subagentTool.execute(
@@ -6754,39 +4704,12 @@ export default function (pi: ExtensionAPI) {
         );
         return result?.content[0]?.text ?? "TUI report not ready";
       }
-      const task = taskStore().get(owner, id);
-      const groups = await backgroundManager.list(owner, 1000);
-      const group = groups.find((record) =>
-        record.children?.some((child) => child.childId === task.childId),
-      );
-      if (!group)
-        return (
-          `${task.spec.task}\n\nNo retained attempt report is available.\nNext: ` +
-          `${task.nextAction ?? "not recorded"}`
-        );
-      if (isBackgroundSubagentActive(group))
-        return `Working · attempt ${task.attempt}\n\n${group.latest || "No visible progress yet."}`;
-      const page = await backgroundManager.readResult(group.id, task.childId);
-      return (
-        page.text +
-        (page.nextOffset === undefined
-          ? ""
-          : `\n\n[Report preview. Full result remains available for ${group.id}, ` +
-            `offset ${page.nextOffset}.]`)
-      );
+      throw new Error(`Unknown task ${id}`);
     },
     async jobs(ctx, id, params) {
       const owner = stableSessionId(ctx);
-      if (nativeTui(ctx)?.taskRecord(owner, id))
-        return await nativeTui(ctx)!.jobs(owner, id, params);
-      const task = taskStore().get(owner, id);
-      const broker = parentJobBroker(owner);
-      if (!broker) throw new Error("The background-job service is not active in this session.");
-      return await broker.execute(
-        { sessionId: owner, childId: id, cwd: task.spec.cwd },
-        `task-ui-${Date.now()}`,
-        params,
-      );
+      if (!nativeTui(ctx)?.taskRecord(owner, id)) throw new Error(`Unknown task ${id}`);
+      return await nativeTui(ctx)!.jobs(owner, id, params);
     },
     async cancel(ctx, id) {
       const owner = stableSessionId(ctx);

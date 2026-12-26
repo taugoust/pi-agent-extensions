@@ -612,7 +612,6 @@ test("failed pi-auto successors retain linkage through eviction and cleanup", as
           assignment,
           previous,
           undefined,
-          undefined,
           [],
         );
         return handle;

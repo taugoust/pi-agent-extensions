@@ -1917,63 +1917,6 @@ test("enqueue capability discovery does not wait for active job snapshots", asyn
   }
 });
 
-test("enqueue negotiation falls back to one legacy prompt on older workers", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "pi-worker-legacy-negotiation-"));
-  const manifest = { ...manifestAt(directory), controlSocket: join(directory, "legacy.sock") };
-  const requests: any[] = [];
-  const legacy = net.createServer((socket) => {
-    let buffer = Buffer.alloc(0);
-    socket.on("data", (chunk) => {
-      buffer = Buffer.concat([buffer, chunk]);
-      const newline = buffer.indexOf(10);
-      if (newline < 0) return;
-      const request = JSON.parse(buffer.subarray(0, newline).toString("utf8"));
-      requests.push(request);
-      const response =
-        request.operation === "capabilities"
-          ? {
-              protocol: 1,
-              requestId: request.requestId,
-              workerEpoch: request.workerEpoch,
-              ok: false,
-              code: "invalid",
-              message: "Unsupported operation",
-            }
-          : {
-              protocol: 1,
-              requestId: request.requestId,
-              workerEpoch: request.workerEpoch,
-              ok: true,
-              receipt: "accepted",
-              sequence: 7,
-            };
-      socket.end(`${JSON.stringify(response)}\n`);
-    });
-  });
-  try {
-    await new Promise<void>((resolve, reject) => {
-      legacy.once("error", reject);
-      legacy.listen(manifest.controlSocket, () => {
-        legacy.removeListener("error", reject);
-        resolve();
-      });
-    });
-    const response = await callTuiWorker(
-      manifest,
-      { operation: "prompt", mode: "steer", message: "legacy" },
-      { requestId: "legacy-prompt", enqueueAck: true },
-    );
-    assert.equal(response.ok, true);
-    assert.equal(response.receipt, "accepted");
-    assert.equal(requests.filter((request) => request.operation === "prompt").length, 1);
-    assert.equal(requests[0].operation, "capabilities");
-    assert.equal(Object.hasOwn(requests[1], "acknowledgment"), false);
-  } finally {
-    await new Promise<void>((resolve) => legacy.close(() => resolve()));
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
 test("prompt receipt is returned while a preceding control operation is held", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pi-worker-held-control-"));
   const store = new TuiWorkerStore(directory);
