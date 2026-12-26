@@ -4,6 +4,7 @@ import { stepProgress, JOB_STALL_MS } from "./progress.ts";
 import { step as executionStep } from "./execution-machine.mjs";
 import { step as completionStep } from "./completion-removal-machine.mjs";
 import { retainWatchedOutput } from "./watch-output.mjs";
+import { selectLines } from "./output-hints.ts";
 import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
 import {
@@ -321,16 +322,33 @@ export function sanitizeOutput(text: string): string {
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 }
 
-export function boundedTail(text: string): { text: string; truncated: boolean } {
+export function boundedTail(
+  text: string,
+  from: "start" | "end" = "end",
+): { text: string; truncated: boolean } {
   const clean = sanitizeOutput(text);
   const lines = clean.split("\n");
-  let selected = lines.length > MAX_OUTPUT_LINES ? lines.slice(-MAX_OUTPUT_LINES) : lines;
+  const selected =
+    lines.length > MAX_OUTPUT_LINES
+      ? from === "start"
+        ? lines.slice(0, MAX_OUTPUT_LINES)
+        : lines.slice(-MAX_OUTPUT_LINES)
+      : lines;
   let value = selected.join("\n");
   let truncated = selected.length !== lines.length;
   let bytes = Buffer.from(value, "utf8");
   if (bytes.length > MAX_OUTPUT_BYTES) {
-    bytes = bytes.subarray(bytes.length - MAX_OUTPUT_BYTES);
-    while (bytes.length > 0 && (bytes[0]! & 0xc0) === 0x80) bytes = bytes.subarray(1);
+    bytes =
+      from === "start" ? bytes.subarray(0, MAX_OUTPUT_BYTES) : bytes.subarray(-MAX_OUTPUT_BYTES);
+    if (from === "start") {
+      let start = bytes.length - 1;
+      while (start >= 0 && (bytes[start]! & 0xc0) === 0x80) start--;
+      const first = bytes[start]!;
+      const codePointBytes = first >= 0xf0 ? 4 : first >= 0xe0 ? 3 : first >= 0xc2 ? 2 : 1;
+      if (start + codePointBytes > bytes.length) bytes = bytes.subarray(0, start);
+    } else {
+      while (bytes.length > 0 && (bytes[0]! & 0xc0) === 0x80) bytes = bytes.subarray(1);
+    }
     value = bytes.toString("utf8");
     truncated = true;
   }
@@ -1769,11 +1787,16 @@ export class BackgroundJobManager {
   /** actor names the tool call (and subagent) reading a supervised log. */
   async output(
     id: string,
-    options: { actor?: Record<string, unknown> } = {},
+    options: {
+      actor?: Record<string, unknown>;
+      lines?: number;
+      from?: "start" | "end";
+      match?: string;
+    } = {},
   ): Promise<OutputSnapshot> {
     return await this.store.withJobLock(id, async () => {
       try {
-        const snapshot = await this.readOutput(id, true, undefined, options.actor);
+        const snapshot = await this.readOutput(id, true, undefined, options.actor, options);
         await this.store.readMetadata(id);
         return snapshot;
       } catch (error) {
@@ -1804,6 +1827,7 @@ export class BackgroundJobManager {
     notify: boolean,
     authorize?: (metadata: JobMetadata) => void,
     actor?: Record<string, unknown>,
+    selection?: { lines?: number; from?: "start" | "end"; match?: string },
   ): Promise<OutputSnapshot> {
     const record = await this.get(id, notify, authorize);
     if (record.metadata.observed && (this.supervisedLogs || record.metadata.observed.supervised))
@@ -1881,7 +1905,8 @@ export class BackgroundJobManager {
       raw = await this.backend.capture(id, record.launch);
       source = raw ? "pane" : "none";
     }
-    const bounded = boundedTail(raw);
+    const selected = selection ? selectLines(raw, selection) : undefined;
+    const bounded = boundedTail(selected?.text ?? raw, selection?.from);
     const acknowledgement = completionStep(
       { kind: "manager", phase: "reading" },
       { type: "output-notify", notify, terminal: snapshotWasTerminal },
@@ -1905,7 +1930,12 @@ export class BackgroundJobManager {
     }
     // Old deletion does not honor Job. Do not return a newly missing job as retained output.
     await this.store.readMetadata(id);
-    return { ...bounded, source };
+    return {
+      ...bounded,
+      source,
+      ...(selected?.matched === undefined ? {} : { matched: selected.matched }),
+      ...(selected ? { selected: true as const } : {}),
+    };
   }
 
   /**

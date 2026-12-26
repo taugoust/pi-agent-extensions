@@ -44,7 +44,7 @@ background_sources=(
   systemd.ts systemd.test.mjs systemd-unpublished-reap.test.mjs
   progress.ts progress-notification.ts progress.test.ts progress-manager.test.ts
   progress-systemd.test.ts process-progress.ts process-progress.test.ts
-  manager-publication-race.test.ts dead-session-cleanup.test.ts
+  manager-publication-race.test.ts output-selection.test.ts dead-session-cleanup.test.ts
   retention.ts
   retention-races.test.mjs platform.test.ts legacy-overlap.test.mjs store.ts tmux.ts
   owned-lock-machine.ts owned-lock-machine.test.mjs
@@ -94,6 +94,7 @@ tsc \
   "$srcdir/background-job/progress-systemd.test.ts" \
   "$srcdir/background-job/process-progress.test.ts" \
   "$srcdir/background-job/manager-publication-race.test.ts" \
+  "$srcdir/background-job/output-selection.test.ts" \
   "$srcdir/background-job/dead-session-cleanup.test.ts" \
   "$srcdir/background-job/pane-read-race.test.ts" \
   "$srcdir/background-job/read-races.test.ts" \
@@ -148,6 +149,7 @@ node --test "$outdir/background-job/progress-manager.test.js"
 node --test "$outdir/background-job/progress-systemd.test.js"
 node --test "$outdir/background-job/process-progress.test.js"
 node --test "$outdir/background-job/manager-publication-race.test.js"
+node --test "$outdir/background-job/output-selection.test.js"
 node --test "$outdir/background-job/dead-session-cleanup.test.js"
 node --test "$outdir/background-job/execution-machine.test.mjs"
 node --test "$outdir/background-job/verification-launch-machine.test.mjs"

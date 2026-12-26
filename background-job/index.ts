@@ -761,7 +761,7 @@ function outputText(
   snapshot: Awaited<ReturnType<BackgroundJobManager["output"]>>,
   options: { lines?: number; from?: "start" | "end"; match?: string },
 ): string {
-  const selected = selectLines(snapshot.text, options);
+  const selected = snapshot.selected ? snapshot : selectLines(snapshot.text, options);
   const text =
     selected.text || (options.match === undefined ? "(no output)" : "(no matching lines)");
   const matched = selected.matched === undefined ? "" : `[${selected.matched} matching lines]\n`;
@@ -2049,7 +2049,12 @@ export default function backgroundJob(pi: ExtensionAPI) {
               ? preview(record.metadata.name, 80)
               : preview(record.metadata.command, 80);
             reapedJobNames.set(id, renderedJobName);
-            const snapshot = await service.output(id, { actor });
+            const snapshot = await service.output(id, {
+              actor,
+              lines: params.lines,
+              from: params.from,
+              match: params.match,
+            });
             const finalRecord = await service.get(id);
             if (finalRecord.result) await service.store.markNotified(id);
             const streams = await service.streamOutput(finalRecord.metadata.id);

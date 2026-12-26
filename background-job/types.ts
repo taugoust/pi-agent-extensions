@@ -91,4 +91,6 @@ export type OutputSnapshot = {
   text: string;
   truncated: boolean;
   source: "log" | "pane" | "none";
+  matched?: number;
+  selected?: true;
 };
