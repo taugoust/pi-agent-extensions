@@ -242,7 +242,6 @@ import {
   type WorktreeInfo,
   type WorktreeConflict,
 } from "../shared/subagent-worktrees.ts";
-import { waitForGroupSnapshot } from "./group-wait.ts";
 import {
   readdirSync,
   watch,
@@ -271,7 +270,6 @@ import {
   processStartToken,
 } from "../shared/process-owner.ts";
 import { validateAcceptance, validateTaskOutcome } from "./outcome.ts";
-import { reconcilePendingAcceptanceAmendment } from "./acceptance-amendment-recovery-machine.ts";
 import {
   validateVerification,
   currentVerification,
@@ -316,7 +314,6 @@ import {
   awaitTuiWorkerVerification,
   lookupTuiWorkerReceipt,
   applyTuiWorkerOperatorMode,
-  workerRequest,
 } from "./tui-worker-client.ts";
 import {
   publicTuiWorkerManifest,
@@ -492,7 +489,6 @@ type Spec = {
   tools?: string[];
   systemPrompt?: string;
   acceptance?: string[];
-  acceptanceRevision?: number;
   verification?: VerificationGate[];
   cleanupWorktreesOnReap?: boolean;
   automaticWorktrees?: boolean;
@@ -582,28 +578,6 @@ type Child = {
     >
   >;
   workerSessionId?: string;
-  historicalReports?: string[];
-  historicalOutcomes?: unknown[];
-  pendingAcceptanceAmendment?: {
-    expectedRevision: number;
-    revision: number;
-    acceptance: string[];
-    reason: string;
-    at: string;
-    workerEpoch: string;
-    attempt: number;
-    requestId: string;
-  };
-  acceptanceAmendments?: Array<{
-    revision: number;
-    previous: string[];
-    acceptance: string[];
-    reason: string;
-    at: string;
-    workerEpoch: string;
-    attempt: number;
-    requestId: string;
-  }>;
   verificationBypasses?: Array<{
     workerEpoch: string;
     attempt: number;
@@ -1178,31 +1152,7 @@ export class TuiNativeManager {
         throw new Error("Invalid saved startup prompts");
       child.spec.cleanupWorktreesOnReap ??= false;
       child.spec.automaticWorktrees ??= false;
-      child.spec.acceptanceRevision ??= 1;
       validateAcceptance(child.spec.acceptance);
-      if (
-        (child.acceptanceAmendments !== undefined &&
-          (!Array.isArray(child.acceptanceAmendments) ||
-            child.acceptanceAmendments.length > 1000 ||
-            child.acceptanceAmendments.some(
-              (amendment, index) =>
-                !amendment ||
-                amendment.revision !== index + 2 ||
-                !Array.isArray(amendment.previous) ||
-                !Array.isArray(amendment.acceptance) ||
-                !amendment.reason?.trim() ||
-                Buffer.byteLength(amendment.reason) > 1000 ||
-                !/^[a-f0-9]{32}$/.test(amendment.workerEpoch) ||
-                !Number.isSafeInteger(amendment.attempt) ||
-                typeof amendment.requestId !== "string" ||
-                typeof amendment.at !== "string" ||
-                !Number.isFinite(Date.parse(amendment.at)) ||
-                !validateAcceptance(amendment.previous).length ||
-                !validateAcceptance(amendment.acceptance).length,
-            ))) ||
-        (child.acceptanceAmendments?.length ?? 0) + 1 !== child.spec.acceptanceRevision
-      )
-        throw new Error("Invalid retained acceptance amendment audit");
       if (
         child.cleanupRequests !== undefined &&
         (!child.cleanupRequests ||
@@ -1227,35 +1177,6 @@ export class TuiNativeManager {
           ))
       )
         throw new Error("Invalid retained cleanup request identity");
-      if (
-        child.pendingAcceptanceAmendment !== undefined &&
-        (!child.pendingAcceptanceAmendment ||
-          child.pendingAcceptanceAmendment.expectedRevision !== child.spec.acceptanceRevision ||
-          child.pendingAcceptanceAmendment.revision !== child.spec.acceptanceRevision + 1 ||
-          child.pendingAcceptanceAmendment.attempt !== (child.attempt ?? 1) ||
-          !/^[a-f0-9]{32}$/.test(child.pendingAcceptanceAmendment.workerEpoch) ||
-          child.pendingAcceptanceAmendment.requestId !==
-            `acceptance-amend:${child.childId}:${child.pendingAcceptanceAmendment.revision}` ||
-          !child.pendingAcceptanceAmendment.reason.trim() ||
-          Buffer.byteLength(child.pendingAcceptanceAmendment.reason) > 1000 ||
-          !validateAcceptance(child.pendingAcceptanceAmendment.acceptance).length ||
-          child.pendingAcceptanceAmendment.acceptance.some(
-            (criterion) => !validateAcceptance(child.spec.acceptance).includes(criterion),
-          ))
-      )
-        throw new Error("Invalid retained pending acceptance amendment");
-      if (
-        child.historicalReports !== undefined &&
-        (!Array.isArray(child.historicalReports) ||
-          child.historicalReports.length > 1000 ||
-          child.historicalReports.some((path) => typeof path !== "string"))
-      )
-        throw new Error("Invalid retained historical reports");
-      if (
-        child.historicalOutcomes !== undefined &&
-        (!Array.isArray(child.historicalOutcomes) || child.historicalOutcomes.length > 16)
-      )
-        throw new Error("Invalid retained historical outcomes");
       if (child.terminalNotification === undefined)
         child.terminalNotification = active(child) ? "" : terminalToken(child);
       if (child.spec.verification?.length) {
@@ -4564,12 +4485,7 @@ export class TuiNativeManager {
             status: c.spec.verification?.length ? "interrupted" : "not-configured",
           },
           accepted_delivery: c.acceptedDelivery === true,
-          acceptance_revision: c.spec.acceptanceRevision ?? 1,
           acceptance: c.spec.acceptance ?? [],
-          acceptance_amendments: c.acceptanceAmendments ?? [],
-          pending_acceptance_amendment: c.pendingAcceptanceAmendment,
-          historical_reports: c.historicalReports ?? [],
-          historical_outcomes: c.historicalOutcomes ?? [],
           verification_bypasses: c.verificationBypasses ?? [],
           review: "not-configured",
           ...(idleDecision ? { idle_decision: idleDecision } : {}),
@@ -4649,24 +4565,15 @@ export class TuiNativeManager {
     const report = this.retainedArtifact(c, state.lastReport, "report");
     c.report = state.lastReport;
     c.error = settledReportError(report);
-    const scopeRevision = c.spec.acceptanceRevision ?? 1;
-    const outcomeCurrent =
-      (state.acceptanceScope?.revision ?? scopeRevision) === scopeRevision &&
-      (state.outcomeScopeRevision === scopeRevision ||
-        (state.acceptanceScope === undefined &&
-          state.outcomeScopeRevision === undefined &&
-          scopeRevision === 1));
-    c.lastOutcome =
-      outcomeCurrent && state.lastOutcome
-        ? this.retainedArtifact(c, state.lastOutcome, "outcome")
-        : undefined;
-    c.reportOutcome =
-      outcomeCurrent && state.reportOutcome
-        ? taskOutcome(
-            this.retainedArtifact(c, state.reportOutcome, "outcome"),
-            c.spec.acceptance ?? [],
-          )
-        : c.lastOutcome;
+    c.lastOutcome = state.lastOutcome
+      ? this.retainedArtifact(c, state.lastOutcome, "outcome")
+      : undefined;
+    c.reportOutcome = state.reportOutcome
+      ? taskOutcome(
+          this.retainedArtifact(c, state.reportOutcome, "outcome"),
+          c.spec.acceptance ?? [],
+        )
+      : c.lastOutcome;
     c.terminalOutcomeArtifact =
       c.reportOutcome || c.lastOutcome ? (state.reportOutcome ?? state.lastOutcome) : undefined;
     if (c.spec.verification?.length) {
@@ -4963,34 +4870,20 @@ export class TuiNativeManager {
       )
         throw new Error("Worker status identity mismatch");
       if (this.observationSuperseded(g, c, state.sequence)) return;
-      const acceptanceRevision = c.spec.acceptanceRevision ?? 1;
-      const observedAcceptanceRevision = state.acceptanceRevision ?? 1;
-      if (observedAcceptanceRevision !== acceptanceRevision) {
-        this.recordObservationError(c, "Worker acceptance scope revision is stale");
-        this.invalidateVerification(c, "stale", "Acceptance scope revision changed");
-        return;
-      }
       await this.rebindStaleGuidance(m, state.guidance?.scope);
       if (cancellationSuperseded() || this.observationSuperseded(g, c, state.sequence)) return;
-      const outcomeCurrent =
-        state.outcomeScopeRevision === acceptanceRevision ||
-        (state.acceptanceRevision === undefined &&
-          state.outcomeScopeRevision === undefined &&
-          acceptanceRevision === 1);
-      c.lastOutcome =
-        outcomeCurrent && state.lastOutcome
-          ? taskOutcome(
-              this.retainedArtifact(c, state.lastOutcome, "outcome"),
-              c.spec.acceptance ?? [],
-            )
-          : undefined;
-      c.reportOutcome =
-        outcomeCurrent && state.reportOutcome
-          ? taskOutcome(
-              this.retainedArtifact(c, state.reportOutcome, "outcome"),
-              c.spec.acceptance ?? [],
-            )
-          : c.lastOutcome;
+      c.lastOutcome = state.lastOutcome
+        ? taskOutcome(
+            this.retainedArtifact(c, state.lastOutcome, "outcome"),
+            c.spec.acceptance ?? [],
+          )
+        : undefined;
+      c.reportOutcome = state.reportOutcome
+        ? taskOutcome(
+            this.retainedArtifact(c, state.reportOutcome, "outcome"),
+            c.spec.acceptance ?? [],
+          )
+        : c.lastOutcome;
       c.terminalOutcomeArtifact =
         c.reportOutcome || c.lastOutcome ? (state.reportOutcome ?? state.lastOutcome) : undefined;
       // Use this authenticated snapshot's current verdict before deciding
@@ -5652,7 +5545,6 @@ export class TuiNativeManager {
         g.cancelled ||
         g.reaping ||
         this.reapingChildren.has(c.childId) ||
-        c.pendingAcceptanceAmendment ||
         !this.launchReady(assignment) ||
         (g.launchMode === "pi-auto-controller"
           ? this.disposition() !== "full" || assignment.backend !== "pi-auto"
@@ -6310,7 +6202,6 @@ export class TuiNativeManager {
                           tools: c.spec.tools,
                           systemPrompt: c.spec.systemPrompt,
                           acceptance: c.spec.acceptance,
-                          acceptanceRevision: c.spec.acceptanceRevision ?? 1,
                           verification: c.spec.verification,
                           cleanupWorktreesOnReap: c.spec.cleanupWorktreesOnReap === true,
                           automaticWorktrees: c.spec.automaticWorktrees === true,
@@ -7342,7 +7233,6 @@ export class TuiNativeManager {
         tools: s.tools,
         systemPrompt: s.systemPrompt,
         acceptance: validateAcceptance(s.acceptance),
-        acceptanceRevision: Number.isSafeInteger(s.acceptanceRevision) ? s.acceptanceRevision : 1,
         ...(s.verification !== undefined
           ? { verification: validateVerification(s.verification) }
           : {}),
@@ -7416,12 +7306,6 @@ export class TuiNativeManager {
         attempt: resume ? this.nextTaskAttempt(owner, resume.child) : 1,
         ...(resume
           ? {
-              ...(resume.child.acceptanceAmendments
-                ? { acceptanceAmendments: structuredClone(resume.child.acceptanceAmendments) }
-                : {}),
-              ...(resume.child.historicalReports
-                ? { historicalReports: [...resume.child.historicalReports] }
-                : {}),
               ...(resume.sessionFile ? { resumeSessionFile: resume.sessionFile } : {}),
               compactBeforePrompt: resume.compact,
               resumeMessage: resume.message,
@@ -7852,15 +7736,6 @@ export class TuiNativeManager {
       if (!(await this.tmux.inspect(m)).dead) throw new ManagedGoalStopPendingError();
     }, GOAL_EXIT_TIMEOUT_MS);
   }
-  /** A cancelled coordinator has nothing left to do, so its process ends too. Its records stay
-   * for resume and reap. A worker too old to exit keeps idling as before. */
-  private async exitCancelledCoordinator(m: TuiWorkerManifest) {
-    try {
-      await this.exitIdleWorker(m);
-    } catch (error) {
-      if (!/Unknown worker operation/.test(String(error))) throw error;
-    }
-  }
   /** Ends the Pi of a worker the parent cancelled. A worker that refuses or doesn't answer is
    * stopped through its verified process identity. Its dead pane is removed by reap, or on its
    * own once the parent got the notice. Returns why the process still runs, if it does.
@@ -8014,7 +7889,6 @@ export class TuiNativeManager {
     spec: Omit<Spec, "cwd">,
     assignment: ManagedGoalAssignment,
     previous?: DelegatedGoalChild,
-    legacySession?: string,
     gitCheckout?: boolean,
     hostGoalOrigins?: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
     resumePreparation?: import("../workflows/delegated-goals.ts").DelegatedGoalResumePreparation,
@@ -8068,6 +7942,7 @@ export class TuiNativeManager {
     let createWorktreeForResume = false;
     let coordinatorSpec: any;
     let resumed: ResumeFrom | undefined;
+    let sessionFile: string | undefined;
     if (assignment.backend === "pi-auto" && !hostGoalOrigins)
       throw new DelegatedGoalNoEffectError("Pi Auto Goal lifetime origins are unavailable");
     const piAutoContinuity = resumePreparation?.piAutoContinuity;
@@ -8106,7 +7981,7 @@ export class TuiNativeManager {
               this.save(g);
               return previous;
             }
-            legacySession = m.sessionFile;
+            sessionFile = m.sessionFile;
           } else {
             let ownedIntegrationWorktree = false;
             if (
@@ -8153,11 +8028,10 @@ export class TuiNativeManager {
               await this.boundedRefresh(owner, "Refreshing workers after the Goal worker exited");
             }
             await releaseWorktree(owner, previous.taskId, previous.childId);
-            legacySession = m.sessionFile;
+            sessionFile = m.sessionFile;
           }
         }
-        if (!legacySession || (!existing && this.byChild(owner, previous.taskId)))
-          throw new Error("Legacy Goal resume requires exact stopped retained-session proof");
+        if (!sessionFile) throw new Error("Goal resume requires its stopped retained session");
       }
       if (assignment.backend === "pi-auto") {
         coordinatorSpec = { ...spec, automaticWorktrees: false };
@@ -8168,7 +8042,7 @@ export class TuiNativeManager {
                 attempt: previous.attempt,
                 spec: { ...spec, cwd },
               } as Child,
-              sessionFile: legacySession!,
+              sessionFile: sessionFile!,
               compact: false,
             }
           : undefined;
@@ -8215,7 +8089,7 @@ export class TuiNativeManager {
                 attempt: previous.attempt,
                 spec: { ...coordinatorSpec, cwd },
               } as Child,
-              sessionFile: legacySession!,
+              sessionFile: sessionFile!,
               compact: false,
               stoppedAttempts: [
                 {
@@ -8707,7 +8581,7 @@ export class TuiNativeManager {
         } finally {
           bounded.dispose();
         }
-        if (c.spec.assignedGoal) await this.exitCancelledCoordinator(m);
+        if (c.spec.assignedGoal) await this.exitIdleWorker(m);
         publishLifecycleControl(c, g, {
           type: "publishCancellation",
           cancelled: true,
@@ -10447,7 +10321,7 @@ export class TuiNativeManager {
     } else if (params.job_id) selected = this.owned(owner, params.job_id);
     if (selected && params.job_id && selected.id !== params.job_id)
       throw new Error("Child does not belong to the requested group");
-    const globalOp = ["list", "tasks", "wait_any", "wait_all"].includes(op);
+    const globalOp = ["list", "tasks"].includes(op);
     if (!selected && (!globalOp || !ownedGroups.length)) {
       const knownOwner = params.job_id ? this.groupIndex.get(params.job_id) : undefined;
       const target = params.child_id ?? params.task_id;
@@ -10516,7 +10390,7 @@ export class TuiNativeManager {
           const snapshot = status.data as any;
           if (snapshot.active) this.notifyActivity(selected, child, snapshot.sequence);
           if (snapshot.active || !snapshot.lastReport)
-            return response("Result not ready. Use wait.", {
+            return response("Result not ready.", {
               operation: op,
               job_id: selected.id,
               failed: child.state === "failed" || verificationFailedForDelivery(child),
@@ -10623,21 +10497,6 @@ export class TuiNativeManager {
         ),
         stale,
       );
-    if (op === "wait_any" || op === "wait_all") {
-      const waited = await waitForGroupSnapshot(
-        async () => {
-          await settlesWithin(this.refresh(owner), BOUNDED_REFRESH_MS, signal);
-          return ownedGroups.map((g) => this.publicGroup(g));
-        },
-        op,
-        params.wait_ms ?? 1000,
-        signal,
-      );
-      return response(
-        waited.groups.map((g) => `${g.job_id} ${g.status}`).join("\n") || "No running TUI groups",
-        { operation: op, ...waited },
-      );
-    }
     // Refresh can evict an already reaped target. Reattach its canonical record before retrying
     // cleanup, so activity inspection and the reap mutate the same group (#699).
     if (op === "reap" && selected) selected = this.loadRetainedGroup(selected.id) ?? selected;
@@ -10863,224 +10722,6 @@ export class TuiNativeManager {
         },
       );
     }
-    if (op === "amend_acceptance") {
-      const target = child;
-      if (!target) throw new Error("Acceptance amendment needs a worker");
-      if (target.spec.assignedGoal)
-        throw new Error("Managed Goal acceptance cannot be amended independently");
-      const currentAcceptance = validateAcceptance(target.spec.acceptance);
-      const revision = target.spec.acceptanceRevision ?? 1;
-      if ((target.acceptanceAmendments?.length ?? 0) >= 1000)
-        throw new Error("Acceptance amendment audit is full. Operator review is required");
-      const criteria = validateAcceptance(params.acceptance);
-      const pending = target.pendingAcceptanceAmendment;
-      if (
-        !criteria.length ||
-        params.acceptance_revision !== revision ||
-        criteria.some((criterion) => !currentAcceptance.includes(criterion)) ||
-        (pending &&
-          (pending.expectedRevision !== revision ||
-            pending.attempt !== (target.attempt ?? 1) ||
-            pending.workerEpoch !== params.worker_epoch ||
-            JSON.stringify(pending.acceptance) !== JSON.stringify(criteria) ||
-            pending.reason !== params.reason))
-      )
-        throw new Error(
-          "Acceptance amendment requires the current revision and a non-empty subset of " +
-            "assigned criteria. Reissue the exact pending amendment before changing it.",
-        );
-      if (
-        typeof params.reason !== "string" ||
-        !params.reason.trim() ||
-        Buffer.byteLength(params.reason) > 1000
-      )
-        throw new Error("Acceptance amendment requires a reason of 1–1000 bytes");
-      const m = this.manifest(target);
-      if (!m) throw new Error(`Worker ${target.childId} has no manifest to amend`);
-      const requestId = pending?.requestId ?? `acceptance-amend:${target.childId}:${revision + 1}`;
-      const operation = {
-        operation: "amend_acceptance" as const,
-        expectedRevision: revision,
-        revision: revision + 1,
-        criteria,
-        reason: params.reason,
-      };
-      // A second amendment from the same revision would overwrite this one. A reap or session
-      // cleanup that took its inventory must not see acceptance change under it.
-      const currentAmendment = () => {
-        if (
-          !this.lifecycleContext(owner, signal) ||
-          g.reaping === true ||
-          target.reaped === true ||
-          this.reapingChildren.has(target.childId) ||
-          (target.spec.acceptanceRevision ?? 1) !== revision
-        )
-          throw new Error(
-            `Worker ${target.childId} is being reaped or was amended meanwhile. Inspect it again.`,
-          );
-      };
-      const amendmentAudit = (at: string) => ({
-        revision: revision + 1,
-        previous: currentAcceptance,
-        acceptance: criteria,
-        reason: params.reason,
-        at,
-        workerEpoch: m.workerEpoch,
-        attempt: target.attempt ?? 1,
-        requestId,
-      });
-      const publishAmendment = (audit: ReturnType<typeof amendmentAudit>) => {
-        target.spec.acceptance = criteria;
-        target.spec.acceptanceRevision = revision + 1;
-        delete target.pendingAcceptanceAmendment;
-        target.acceptanceAmendments = [...(target.acceptanceAmendments ?? []), audit];
-        this.save(g);
-        return response("Acceptance criteria were amended for the exact worker attempt.", {
-          operation: op,
-          job_id: g.id,
-          child_id: target.childId,
-          attempt: target.attempt ?? 1,
-          worker_epoch: m.workerEpoch,
-          acceptance_revision: revision + 1,
-          acceptance: criteria,
-          acceptance_amendments: target.acceptanceAmendments,
-          verification: target.verification,
-          accepted_delivery: false,
-        });
-      };
-      const process = await this.tmux.inspect(m);
-      currentAmendment();
-      if (process.dead) {
-        if (!pending) throw new Error("Acceptance amendment requires the exact live worker");
-        // Evidence of another worker run could clear the fence of an amendment that was applied.
-        if (m.workerEpoch !== pending.workerEpoch)
-          throw new Error("The retained worker is not the run the pending amendment was sent to");
-        const retained = new TuiWorkerStore(target.directory).readState(false);
-        const scope = retained.acceptanceScope;
-        if (!scope || !Array.isArray(scope.audit))
-          throw new Error(
-            "Retained acceptance state is unavailable. Pending intent remains fenced",
-          );
-        const request = workerRequest(m, operation, requestId);
-        const { token: _token, ...publicRequest } = request;
-        const expectedDigest = createHash("sha256")
-          .update(JSON.stringify(publicRequest))
-          .digest("hex");
-        const receipt = retained.receipts[`model:${requestId}`];
-        const receiptEvidence = !receipt
-          ? "absent"
-          : receipt.digest !== expectedDigest
-            ? "digest-mismatch"
-            : receipt.response === undefined
-              ? "intent"
-              : receipt.response.ok === false &&
-                  receipt.response.receipt === "failed" &&
-                  receipt.response.code !== "ambiguous"
-                ? "failed"
-                : receipt.response.ok
-                  ? "applied"
-                  : "ambiguous";
-        const reconciliation = reconcilePendingAcceptanceAmendment(
-          pending,
-          currentAcceptance,
-          owner,
-          {
-            identityMatches: true,
-            scopeRevision: scope.revision,
-            scopeCriteria: scope.criteria,
-            audit: scope.audit,
-            receipt: receiptEvidence,
-            receiptDigestMatches: !receipt || receipt.digest === expectedDigest,
-          },
-        );
-        if (reconciliation.decision === "confirm-applied") {
-          currentAmendment();
-          return publishAmendment(amendmentAudit(reconciliation.audit.at));
-        }
-        if (reconciliation.decision === "abort-not-applied") {
-          currentAmendment();
-          delete target.pendingAcceptanceAmendment;
-          this.save(g);
-          throw new Error(
-            "The pending acceptance amendment was not applied. Resume the retained session " +
-              "before issuing a new amendment",
-          );
-        }
-        throw new Error(
-          "Retained acceptance state cannot resolve the pending amendment. " +
-            reconciliation.reason,
-        );
-      }
-      const capabilities = await callTuiWorker(
-        m,
-        { operation: "capabilities" },
-        { timeoutMs: 2000, signal },
-      );
-      if (
-        !capabilities.ok ||
-        (capabilities.data as any)?.capabilities?.acceptanceScopeAmendment !== true
-      )
-        throw new Error(
-          "Worker does not support safe acceptance amendments. No scope or outcome was changed",
-        );
-      currentAmendment();
-      if (!target.pendingAcceptanceAmendment) {
-        target.pendingAcceptanceAmendment = {
-          expectedRevision: revision,
-          revision: revision + 1,
-          acceptance: criteria,
-          reason: params.reason,
-          at: new Date().toISOString(),
-          workerEpoch: m.workerEpoch,
-          attempt: target.attempt ?? 1,
-          requestId,
-        };
-        if (target.report)
-          target.historicalReports = [...(target.historicalReports ?? []), target.report];
-        if (target.lastOutcome !== undefined || target.reportOutcome !== undefined)
-          target.historicalOutcomes = [
-            ...(target.historicalOutcomes ?? []),
-            ...(target.lastOutcome !== undefined ? [target.lastOutcome] : []),
-            ...(target.reportOutcome !== undefined ? [target.reportOutcome] : []),
-          ].slice(-16);
-        delete target.report;
-        delete target.lastOutcome;
-        delete target.reportOutcome;
-        target.acceptedDelivery = false;
-        this.invalidateVerification(
-          target,
-          "interrupted",
-          "Acceptance amendment is pending. Old outcome and verification are stale",
-        );
-        this.save(g);
-      }
-      const amended = await callTuiWorker(
-        m,
-        {
-          operation: "amend_acceptance",
-          expectedRevision: revision,
-          revision: revision + 1,
-          criteria,
-          reason: params.reason,
-        },
-        { requestId, timeoutMs: 5000, signal },
-      );
-      const confirmation = await callTuiWorker(m, { operation: "status" }, { timeoutMs: 2000 });
-      currentAmendment();
-      const snapshot = validateLiveStatus(confirmation, m);
-      if (
-        !snapshot ||
-        snapshot.acceptanceRevision !== revision + 1 ||
-        JSON.stringify(snapshot.acceptance) !== JSON.stringify(criteria)
-      )
-        throw new Error(
-          amended.ok
-            ? "Worker acceptance revision could not be confirmed"
-            : `Acceptance amendment was not confirmed. ${amended.code}: ${amended.message}`,
-        );
-      currentAmendment();
-      return publishAmendment(amendmentAudit(new Date().toISOString()));
-    }
     if (op === "idle_decision") {
       // The worker answers only its own pending request ID, so no recheck is needed here.
       const m = this.manifest(child!);
@@ -11132,11 +10773,6 @@ export class TuiNativeManager {
           !this.ready())
       )
         throw new Error("Current authority does not permit native child prompts");
-      if (c.pendingAcceptanceAmendment)
-        throw new Error(
-          "Acceptance amendment is awaiting confirmation. Reissue its exact criteria and reason " +
-            "before resuming or steering this worker.",
-        );
       const m = this.manifest(c);
       if (c.spec.assignedGoal) {
         const goal = await this.goalRequest(
@@ -11435,18 +11071,10 @@ export class TuiNativeManager {
       this.evictRetainedGroups(owner);
       return result;
     }
-    if (op === "wait" || op === "wait_group") {
-      const deadline = Date.now() + (params.wait_ms ?? 1000);
-      while (g.children.some(active) && Date.now() < deadline) {
-        if (signal?.aborted) throw new Error("Wait cancelled. Worker continues");
-        await pause(100);
-        await settlesWithin(this.refresh(owner), Math.max(100, deadline - Date.now()), signal);
-      }
-    }
     if (op === "result") {
       const c = child ?? g.children[(params.child ?? 1) - 1];
       if (!c?.report)
-        return response(c?.error ? `Worker failed: ${c.error}` : "Result not ready. Use wait.", {
+        return response(c?.error ? `Worker failed: ${c.error}` : "Result not ready.", {
           operation: op,
           job_id: g.id,
           failed: c?.state === "failed" || (!!c && verificationFailedForDelivery(c)),

@@ -12,42 +12,6 @@ import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { callTuiWorker, awaitTuiWorkerVerification } from "./tui-worker-client.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { resolveAgentProfileLaunch } from "./profiles.ts";
-import parentNotifications from "./notify-proxy.ts";
-import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
-import { MAX_TASK_OUTCOME_ARTIFACTS, MAX_TASK_OUTCOME_SUMMARY_BYTES } from "./outcome.ts";
-
-test("RPC reporting proxies advertise model-sized payloads", async () => {
-  const tools = new Map<string, any>();
-  const pi = { registerTool: (tool: any) => tools.set(tool.name, tool) } as any;
-  const previous = {
-    id: process.env.PI_SUBAGENT_ID,
-    outcome: process.env.PI_SUBAGENT_OUTCOME_PATH,
-  };
-  process.env.PI_SUBAGENT_ID = "subagent-child-" + "a".repeat(24);
-  process.env.PI_SUBAGENT_OUTCOME_PATH = "/tmp/outcome.json";
-  try {
-    parentNotifications(pi);
-    const { default: taskOutcomeTool } = await import("./outcome-proxy.ts");
-    taskOutcomeTool(pi);
-    assert.equal(
-      tools.get("notify_parent").parameters.properties.message.maxLength,
-      MAX_PARENT_NOTIFICATION_BYTES,
-    );
-    assert.equal(
-      tools.get("task_outcome").parameters.properties.summary.maxLength,
-      MAX_TASK_OUTCOME_SUMMARY_BYTES,
-    );
-    assert.equal(
-      tools.get("task_outcome").parameters.properties.artifacts.maxItems,
-      MAX_TASK_OUTCOME_ARTIFACTS,
-    );
-  } finally {
-    if (previous.id === undefined) delete process.env.PI_SUBAGENT_ID;
-    else process.env.PI_SUBAGENT_ID = previous.id;
-    if (previous.outcome === undefined) delete process.env.PI_SUBAGENT_OUTCOME_PATH;
-    else process.env.PI_SUBAGENT_OUTCOME_PATH = previous.outcome;
-  }
-});
 
 test(
   "worker trust skips only unresolved asks without persisting trust or loading project " + "policy",

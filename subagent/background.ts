@@ -1,16 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
-import { step, active, childActive, boundedText, type Event } from "./background-machine.js";
-import {
-  constants,
-  closeSync,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  readdirSync,
-  rmdirSync,
-  unlinkSync,
-} from "node:fs";
+
+import { step, active, boundedText, type Event } from "./background-machine.js";
+
+import { constants, closeSync, openSync } from "node:fs";
+
 import {
   access,
   lstat,
@@ -22,14 +15,15 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+
 import { dirname, join } from "node:path";
-import {
-  processStartTokenAsync as readProcessStartToken,
-  processStartToken as readSyncProcessStartToken,
-  sameProcessStartTokenFamily,
-} from "../shared/process-identity.mjs";
-import { SUBAGENT_CHILD_ID_PATTERN } from "./control.js";
+
+import { processStartTokenAsync as readProcessStartToken } from "../shared/process-identity.mjs";
+
+import { SUBAGENT_CHILD_ID_PATTERN } from "./child-identity.ts";
+
 import { validateOutcomeSummaries, type TaskOutcomeSummary } from "./outcome.ts";
+
 import {
   MAX_RETAINED_SUBAGENT_JOB_BYTES,
   MAX_RETAINED_SUBAGENT_REPORT_BYTES,
@@ -41,11 +35,9 @@ import {
 
 export const BACKGROUND_SUBAGENT_ID_PATTERN = /^subagent-job-[0-9a-f]{24}$/;
 export const MAX_BACKGROUND_SUBAGENTS = 16;
-export const MAX_BACKGROUND_SUBAGENT_WAIT_MS = 24 * 60 * 60 * 1000;
 // Includes the Permission Gate's bounded pre-reload drain plus a full
 // replacement-extension startup window.
 export const BACKGROUND_SUBAGENT_RELOAD_ADOPTION_TIMEOUT_MS = 65_000;
-export const MAX_BACKGROUND_SUBAGENT_TEXT_BYTES = 50 * 1024;
 export const MAX_STATE_BYTES = 128 * 1024;
 const TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_TERMINAL_RECORDS = 100;
@@ -118,8 +110,6 @@ export type BackgroundSubagentRecord = {
   artifacts?: BackgroundSubagentArtifact[];
   taskOutcomes?: TaskOutcomeSummary[];
   error?: string;
-  /** Returned only by forced legacy reap; the durable audit lives outside deleted job storage. */
-  worktreeReapAudit?: LegacyWorktreeReapAudit & { auditPath: string };
 };
 
 export type BackgroundSubagentOutcome = {
@@ -127,38 +117,6 @@ export type BackgroundSubagentOutcome = {
   failed: boolean;
   reports?: RetainedSubagentReport[];
   taskOutcomes?: TaskOutcomeSummary[];
-};
-
-export type LegacyWorktreeReapAudit = {
-  schemaVersion: 1;
-  jobId: string;
-  sessionId: string;
-  attemptedAt: string;
-  reason: string;
-  optedInChildren: Array<{ childId?: string; taskId?: string; label: string }>;
-  provenChildSessions: Array<{
-    taskId: string;
-    childId: string;
-    sessionId: string;
-    provenance: "native-task-store";
-  }>;
-  knownWorktrees: Array<{
-    ownerSessionId: string;
-    taskId: string;
-    childId: string;
-    path: string;
-    repo: string;
-    commonDir: string;
-    branch: string;
-    physicalIdentity?: { dev: string; ino: string; birthtimeMs: string };
-  }>;
-  uncertainty: string[];
-  cleanupAttempted: false;
-};
-export type LegacyWorktreeReapInventory = {
-  knownWorktrees?: unknown[];
-  provenChildSessions?: unknown[];
-  uncertainty?: string[];
 };
 
 export type BackgroundSubagentResultPage = {
@@ -187,14 +145,10 @@ export type RuntimeRegistry = {
   flushTimers: Map<string, NodeJS.Timeout>;
   pendingLaunches: Map<string, { sessionId: string; controller: AbortController }>;
   sessions: Map<string, { phase: BackgroundSessionPhase; generation: number }>;
-  storageReaders: Map<string, number>;
-  reaped: Set<string>;
-  reaping: Set<string>;
 };
 
 const RUNTIME_KEY = "__paeBackgroundSubagentRuntimeV3";
 const NOTIFICATION_STATE_KEY = "__paeBackgroundSubagentNotificationV1";
-const LEGACY_MANAGERS_KEY = "__paeBackgroundSubagentManagersV3";
 const MANAGERS_KEY = "__paeBackgroundSubagentManagersV4";
 const CHILD_TRACKER_KEY = "__paeBackgroundSubagentChildrenV1";
 const MAX_TRACKED_CHILD_GROUPS = 256;
@@ -209,7 +163,6 @@ function runtimeRegistry(): RuntimeRegistry {
   return registry;
 }
 
-/** Snapshot only logical identities. Controllers remain shell-owned process handles. */
 function runtimeStep(
   runtime: RuntimeRegistry,
   event: Event,
@@ -220,25 +173,13 @@ function runtimeStep(
       pendingLaunches: new Map(
         [...runtime.pendingLaunches].map(([id, pending]) => [id, pending.sessionId]),
       ),
-      controllers: new Set(runtime.controllers.keys()),
-      flushTimers: new Set(runtime.flushTimers.keys()),
-      storageReaders: new Map(runtime.storageReaders),
       ...extra,
-      reaping: new Set(runtime.reaping),
-      reaped: new Set(runtime.reaped),
     },
     event,
   );
   if (!next.accepted) throw new Error(next.reason);
   for (const id of runtime.pendingLaunches.keys()) {
     if (!next.state.pendingLaunches?.has(id)) runtime.pendingLaunches.delete(id);
-  }
-  runtime.storageReaders.clear();
-  for (const [directory, count] of next.state.storageReaders!)
-    runtime.storageReaders.set(directory, count);
-  for (const key of ["reaping", "reaped"] as const) {
-    runtime[key].clear();
-    for (const directory of next.state[key]!) runtime[key].add(directory);
   }
   return next.state;
 }
@@ -374,7 +315,7 @@ function parseRecord(value: unknown): BackgroundSubagentRecord {
   ]);
   for (const key of Object.keys(data))
     if (!allowed.has(key)) throw new Error(`unknown background subagent field ${key}`);
-  if (![1, 2, SCHEMA_VERSION].includes(data.schemaVersion as number))
+  if (data.schemaVersion !== SCHEMA_VERSION)
     throw new Error("unsupported background subagent state schema");
   const id = requiredString(data.id, "background subagent id", 64);
   if (!BACKGROUND_SUBAGENT_ID_PATTERN.test(id)) throw new Error("invalid background subagent id");
@@ -394,9 +335,6 @@ function parseRecord(value: unknown): BackgroundSubagentRecord {
     if (!Number.isFinite(Date.parse(requiredString(data[field], field, 64))))
       throw new Error(`invalid ${field}`);
   }
-  if (data.schemaVersion !== SCHEMA_VERSION && data.children !== undefined) {
-    throw new Error("legacy background subagent state cannot contain child identities");
-  }
   const children = data.children === undefined ? undefined : parseChildren(data.children);
   const parsedArtifacts = data.artifacts === undefined ? undefined : parseArtifacts(data.artifacts);
   const taskOutcomes =
@@ -412,8 +350,6 @@ function parseRecord(value: unknown): BackgroundSubagentRecord {
     // Child descriptors are the authority for controllable identities. Older
     // records and artifacts stay addressable by ordinal without acquiring an
     // identity merely because one appeared in artifact metadata.
-    // Keep the field order artifacts are created with, so a parsed record
-    // serializes exactly like its in-memory original (reap compares the two).
     const { child, ...rest } = artifact;
     return {
       child,
@@ -521,77 +457,16 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-type LegacyReloadAdopter = (sessionId: string) => boolean;
-
-function legacyReloadAdopterFacts(value: unknown, root: string) {
-  try {
-    const candidate = value as
-      | {
-          root?: unknown;
-          managerAbiVersion?: unknown;
-          adoptReload?: (sessionId: string) => unknown;
-        }
-      | undefined;
-    return {
-      legacy: value,
-      legacyRoot: candidate?.root,
-      legacyMarker: candidate?.managerAbiVersion,
-      legacyRootExpected: root,
-      legacyAdoptMethod: !!candidate && typeof candidate.adoptReload === "function",
-    };
-  } catch {
-    return {
-      legacy: value,
-      legacyRoot: undefined,
-      legacyMarker: null,
-      legacyRootExpected: root,
-      legacyAdoptMethod: false,
-    };
-  }
-}
-
-function legacyReloadAdopter(value: unknown, root: string): LegacyReloadAdopter | undefined {
-  const selected = step(
-    {},
-    {
-      type: "abi-manager",
-      candidate: undefined,
-      version: undefined,
-      expectedVersion: 4,
-      root: undefined,
-      expectedRoot: root,
-      methods: [],
-      ...legacyReloadAdopterFacts(value, root),
-    },
-  );
-  if (!selected.accepted || selected.state.abi?.fallback === undefined) return undefined;
-  const candidate = selected.state.abi.fallback as { adoptReload(sessionId: string): unknown };
-  return (sessionId) => {
-    try {
-      return candidate.adoptReload.call(candidate, sessionId) === true;
-    } catch {
-      return false;
-    }
-  };
-}
-
 export class BackgroundSubagentManager {
   readonly managerAbiVersion = 4;
   private readonly records = new Map<string, BackgroundSubagentRecord>();
   private readonly runtime = runtimeRegistry();
   private readonly writeChains = new Map<string, Promise<void>>();
   private readonly reloadAdoptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private migratedRecordIds = new Set<string>();
-  private readonly adoptLegacyReload?: LegacyReloadAdopter;
   private initialized?: Promise<void>;
   private ownerStartToken = "";
 
-  constructor(
-    readonly root: string,
-    legacyManager?: unknown,
-  ) {
-    this.adoptLegacyReload = legacyReloadAdopter(legacyManager, root);
-  }
+  constructor(readonly root: string) {}
 
   private sessionState(sessionId: string): { phase: BackgroundSessionPhase; generation: number } {
     const next = step(
@@ -684,14 +559,7 @@ export class BackgroundSubagentManager {
         );
         if (!admission.accepted || !admission.state.discovery!.candidate) continue;
         const record = parseRecord(JSON.parse(await readFile(this.statePath(entry.name), "utf8")));
-        const discovered = step(
-          { record },
-          {
-            type: "discovery-record",
-            name: entry.name,
-            adoptLegacy: this.adoptLegacyReload,
-          },
-        );
+        const discovered = step({ record }, { type: "discovery-record", name: entry.name });
         if (!discovered.accepted) continue;
         const recovered = step(
           { record },
@@ -709,57 +577,11 @@ export class BackgroundSubagentManager {
           await this.persist(record);
         }
         this.records.set(record.id, record);
-        const adoption = step(
-          { record },
-          {
-            type: "discovery-record",
-            name: entry.name,
-            adoptLegacy: this.adoptLegacyReload,
-          },
-        );
-        if (adoption.accepted && adoption.state.discovery!.adopt) {
-          this.migratedRecordIds.add(record.id);
-        }
       } catch {
         // Malformed records are ignored, never trusted or removed automatically.
       }
     }
     await this.prune();
-  }
-
-  private async refreshMigratedRecords(): Promise<void> {
-    if (this.migratedRecordIds.size === 0) return;
-    for (const id of [...this.migratedRecordIds]) {
-      try {
-        const info = await lstat(this.statePath(id));
-        const admission = step(
-          {},
-          {
-            type: "discovery-state",
-            file: info.isFile(),
-            symlink: info.isSymbolicLink(),
-            bytes: info.size,
-          },
-        );
-        if (!admission.accepted || !admission.state.discovery!.candidate) continue;
-        const persisted = parseRecord(JSON.parse(await readFile(this.statePath(id), "utf8")));
-        const current = this.records.get(id);
-        const refreshed = step({ record: current }, { type: "refresh", record: persisted });
-        if (refreshed.accepted) this.records.set(id, refreshed.state.record!);
-        const membership = step(
-          { migrated: this.migratedRecordIds },
-          {
-            type: "migration-refresh",
-            id,
-            persisted,
-          },
-        );
-        if (membership.accepted) this.migratedRecordIds = membership.state.migrated!;
-      } catch {
-        // A V3 owner may be between its atomic write and rename. Keep the last
-        // trusted snapshot and retry on the next operation.
-      }
-    }
   }
 
   private async persist(record: BackgroundSubagentRecord): Promise<void> {
@@ -768,7 +590,6 @@ export class BackgroundSubagentManager {
     const current = previous
       .catch(() => undefined)
       .then(() => {
-        runtimeStep(this.runtime, { type: "storage-write", directory: this.jobDir(record.id) });
         return writeAtomicBytes(this.statePath(record.id), serializeBoundedState(snapshot));
       });
     const replacement = step(
@@ -811,7 +632,6 @@ export class BackgroundSubagentManager {
         ? launchSignal.reason
         : new Error(accepting.reason);
     await this.initialize();
-    await this.refreshMigratedRecords();
     const initialized = step(
       { session },
       { type: "launch-check", generation: launchGeneration, aborted: launchSignal?.aborted },
@@ -1126,33 +946,13 @@ export class BackgroundSubagentManager {
 
   async get(id: string): Promise<BackgroundSubagentRecord> {
     await this.initialize();
-    await this.refreshMigratedRecords();
     const record = this.records.get(id);
-    const next = step(
-      { record, reaped: this.runtime.reaped },
-      { type: "get", directory: this.jobDir(id) },
-    );
+    const next = step({ record }, { type: "get" });
     if (!next.accepted || !record) throw new Error(`Unknown background subagent: ${id}`);
     return structuredClone(record);
   }
 
   async readResult(
-    id: string,
-    childOrId: number | string | undefined = undefined,
-    offset = 0,
-    limit = MAX_SUBAGENT_RESULT_PAGE_BYTES,
-    diagnostics = false,
-  ): Promise<BackgroundSubagentResultPage> {
-    const key = this.jobDir(id);
-    runtimeStep(this.runtime, { type: "reader", directory: key, action: "acquire" });
-    try {
-      return await this.readResultPage(id, childOrId, offset, limit, diagnostics);
-    } finally {
-      runtimeStep(this.runtime, { type: "reader", directory: key, action: "release" });
-    }
-  }
-
-  private async readResultPage(
     id: string,
     childOrId: number | string | undefined = undefined,
     offset = 0,
@@ -1266,13 +1066,9 @@ export class BackgroundSubagentManager {
 
   async list(sessionId?: string, limit = 50): Promise<BackgroundSubagentRecord[]> {
     await this.initialize();
-    await this.refreshMigratedRecords();
     const next = runtimeStep(this.runtime, {
       type: "list",
-      entries: [...this.records.values()].map((record) => ({
-        record,
-        directory: this.jobDir(record.id),
-      })),
+      records: [...this.records.values()],
       sessionId,
       limit,
     });
@@ -1324,251 +1120,8 @@ export class BackgroundSubagentManager {
     }
   }
 
-  /** Legacy subprocess records have no child PID/pane identity. Reap storage only. */
-  async reapNative(
-    id: string,
-    sessionId: string,
-    options: {
-      force?: true;
-      reason?: string;
-      worktreeInventory?: (
-        record: BackgroundSubagentRecord,
-      ) => Promise<LegacyWorktreeReapInventory>;
-    } = {},
-  ): Promise<BackgroundSubagentRecord> {
-    await this.initialize();
-    await this.refreshMigratedRecords();
-    // No awaits below: validation and deletion cannot interleave with local
-    // finish/progress/result migration, reload, notification, or another reap.
-    const current = this.records.get(id);
-    const directory = this.jobDir(id);
-    const admitted = runtimeStep(
-      this.runtime,
-      {
-        type: "reap",
-        sessionId,
-        force: options.force,
-        reason: options.reason,
-        reasonBytes: Buffer.byteLength(options.reason ?? ""),
-        id,
-        directory,
-      },
-      { record: current, writes: new Set(this.writeChains.keys()) },
-    );
-    if (!admitted.record || !current) throw new Error(`Unknown background subagent: ${id}`);
-    const observe = (event: Event) => {
-      const next = step({}, event);
-      if (!next.accepted) throw new Error(next.reason);
-    };
-    const privateEntry = (file: string, directory = false) => {
-      const info = lstatSync(file);
-      observe({
-        type: "storage-entry",
-        observation: {
-          symlink: info.isSymbolicLink(),
-          directory: info.isDirectory(),
-          file: info.isFile(),
-          uid: info.uid,
-          mode: info.mode,
-        },
-        directory,
-        uid: process.getuid?.(),
-      });
-      return info;
-    };
-    const rootInfo = privateEntry(this.root, true);
-    const jobsInfo = privateEntry(this.jobsRoot, true);
-    const directoryInfo = privateEntry(directory, true);
-    const stateInfo = privateEntry(this.statePath(id));
-    observe({ type: "storage-size", bytes: stateInfo.size });
-    const fd = openSync(this.statePath(id), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    let persisted: BackgroundSubagentRecord;
-    let persistedText: string;
-    try {
-      const opened = fstatSync(fd);
-      observe({ type: "storage-identity", actual: opened, expected: stateInfo, phase: "open" });
-      persistedText = readFileSync(fd, "utf8");
-      persisted = parseRecord(JSON.parse(persistedText));
-    } finally {
-      closeSync(fd);
-    }
-    const snapshot = step({ record: current }, { type: "reap-snapshot", persisted, id, sessionId });
-    if (!snapshot.accepted) throw new Error(snapshot.reason);
-    // Another live executor can still write the record even after reporting a
-    // terminal status. Lost is not proof of death. Fail closed on unknown PID
-    // identity; never signal a PID from this pre-child-identity schema.
-    const verifyExecutorStopped = () => {
-      const proof = step(
-        { record: persisted },
-        { type: "executor-proof", pid: process.pid, migrated: !!this.adoptLegacyReload },
-      );
-      if (proof.accepted && proof.changed) {
-        let alive = true;
-        try {
-          let token: string | undefined;
-          try {
-            const rawToken = readSyncProcessStartToken(persisted.ownerPid);
-            token = rawToken.startsWith("linux-proc:")
-              ? rawToken.slice("linux-proc:".length)
-              : rawToken;
-          } catch {
-            try {
-              process.kill(persisted.ownerPid, 0);
-            } catch (probeError) {
-              if ((probeError as NodeJS.ErrnoException).code === "ESRCH") alive = false;
-              else throw probeError;
-            }
-          }
-          if (
-            token &&
-            sameProcessStartTokenFamily(token, persisted.ownerStartToken) &&
-            token !== persisted.ownerStartToken
-          )
-            alive = false;
-        } catch (error) {
-          if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? ""))
-            alive = false;
-        }
-        const stopped = step(
-          { record: persisted },
-          { type: "reap-executor", observation: alive ? "unknown" : "dead" },
-        );
-        if (!stopped.accepted) throw new Error(stopped.reason);
-      }
-    };
-    verifyExecutorStopped();
-    const files = readdirSync(directory);
-    const fileSnapshots = new Map<
-      string,
-      { dev: number; ino: number; size: number; mtimeMs: number }
-    >();
-    observe({ type: "storage-inventory", files });
-    for (const file of files) {
-      const info = privateEntry(join(directory, file));
-      fileSnapshots.set(file, {
-        dev: info.dev,
-        ino: info.ino,
-        size: info.size,
-        mtimeMs: info.mtimeMs,
-      });
-    }
-    const worktrees = step(
-      { record: persisted },
-      { type: "reap-worktrees", force: options.force === true },
-    );
-    if (!worktrees.accepted) throw new Error(worktrees.reason);
-    const optedIn = worktrees.state.optedIn!;
-
-    runtimeStep(this.runtime, { type: "reap-reserve", directory });
-    let auditResult: (LegacyWorktreeReapAudit & { auditPath: string }) | undefined;
-    try {
-      if (optedIn.length) {
-        let observer: "absent" | "returned" | "failed" = "absent";
-        let inventoryError: string | undefined;
-        let inventory: LegacyWorktreeReapInventory = {};
-        if (options.worktreeInventory) {
-          try {
-            inventory = await options.worktreeInventory(structuredClone(persisted));
-            observer = "returned";
-          } catch (error) {
-            observer = "failed";
-            inventoryError = String(error);
-          }
-        }
-        const inventoried = step(
-          { record: persisted },
-          {
-            type: "reap-inventory",
-            sessionId,
-            now: new Date().toISOString(),
-            reason: options.reason!,
-            inventory,
-            observer,
-            error: inventoryError,
-          },
-        );
-        if (!inventoried.accepted) throw new Error(inventoried.reason);
-        const audit = inventoried.state.audit!;
-        const auditDocument = `${JSON.stringify(audit)}\n`;
-        const auditPath = join(
-          this.root,
-          `worktree-reap-audit-${id}-${randomBytes(8).toString("hex")}.json`,
-        );
-        await writeAtomicBytes(auditPath, auditDocument);
-        auditResult = { ...audit, auditPath };
-      }
-      // Async inventory/audit work leaves time for another process to replace
-      // the retained record or storage. Recheck every destructive authority
-      // immediately before deletion, synchronously and without an intervening
-      // await; any discrepancy leaves the job storage intact.
-      runtimeStep(
-        this.runtime,
-        {
-          type: "reap-revalidate",
-          id,
-          directory,
-          unchanged:
-            this.records.get(id) === current &&
-            JSON.stringify(current) === JSON.stringify(persisted),
-        },
-        { record: current, writes: new Set(this.writeChains.keys()) },
-      );
-      const sameEntry = (
-        path: string,
-        expected: { dev: number; ino: number },
-        isDirectory = false,
-      ) => {
-        const actual = privateEntry(path, isDirectory);
-        observe({ type: "storage-identity", actual, expected, phase: "entry" });
-      };
-      sameEntry(this.root, rootInfo, true);
-      sameEntry(this.jobsRoot, jobsInfo, true);
-      sameEntry(directory, directoryInfo, true);
-      const finalFiles = readdirSync(directory);
-      observe({ type: "storage-inventory", files: finalFiles, previous: files });
-      for (const file of files) {
-        const info = privateEntry(join(directory, file));
-        const expected = fileSnapshots.get(file)!;
-        observe({ type: "storage-identity", actual: info, expected, phase: "file" });
-      }
-      const finalStateInfo = privateEntry(this.statePath(id));
-      observe({
-        type: "storage-identity",
-        actual: finalStateInfo,
-        expected: stateInfo,
-        phase: "state",
-      });
-      const finalFd = openSync(
-        this.statePath(id),
-        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
-      );
-      let finalText: string;
-      try {
-        const opened = fstatSync(finalFd);
-        observe({ type: "storage-identity", actual: opened, expected: stateInfo, phase: "reopen" });
-        finalText = readFileSync(finalFd, "utf8");
-      } finally {
-        closeSync(finalFd);
-      }
-      observe({ type: "storage-text", actual: finalText, expected: persistedText });
-      // Also repeat the liveness proof after the asynchronous interval.
-      verifyExecutorStopped();
-      runtimeStep(this.runtime, { type: "reap-publish", directory });
-      for (const file of files) unlinkSync(join(directory, file));
-      rmdirSync(directory);
-      this.records.delete(id);
-      this.migratedRecordIds.delete(id);
-      const result = structuredClone(persisted);
-      if (auditResult) result.worktreeReapAudit = auditResult;
-      return result;
-    } finally {
-      runtimeStep(this.runtime, { type: "reap-release", directory });
-    }
-  }
-
   async cancel(id: string): Promise<BackgroundSubagentRecord> {
     await this.initialize();
-    await this.refreshMigratedRecords();
     const record = this.records.get(id);
     if (!record) throw new Error(`Unknown background subagent: ${id}`);
     const controller = this.runtime.controllers.get(id);
@@ -1632,23 +1185,18 @@ export class BackgroundSubagentManager {
   }
 
   activateSession(sessionId: string): boolean {
-    // A deployed V3 manager may still own runner closures and its original
-    // reload watchdog. Ask only its stable adoption boundary to release that
-    // watchdog; never return or invoke it as the current manager ABI.
-    const legacyAdopted = this.adoptLegacyReload?.(sessionId) === true;
     const session = this.sessionState(sessionId);
     const adopted = step({ session }, { type: "adopt" }).accepted;
     const next = step({ session }, { type: "activate" });
     if (next.accepted) Object.assign(session, next.state.session);
     this.clearReloadWatchdog(sessionId);
-    return legacyAdopted || adopted;
+    return adopted;
   }
 
   adoptReload(sessionId: string): boolean {
-    const legacyAdopted = this.adoptLegacyReload?.(sessionId) === true;
     const session = this.sessionState(sessionId);
     const next = step({ session }, { type: "adopt" });
-    if (!next.accepted) return legacyAdopted;
+    if (!next.accepted) return false;
     Object.assign(session, next.state.session);
     this.clearReloadWatchdog(sessionId);
     return true;
@@ -1678,15 +1226,6 @@ export class BackgroundSubagentManager {
 
   async markNotified(id: string): Promise<boolean> {
     await this.get(id);
-    const directory = this.jobDir(id);
-    const admitted = step(
-      {},
-      {
-        type: "notify-marker",
-        reserved: this.runtime.reaping.has(directory) || this.runtime.reaped.has(directory),
-      },
-    );
-    if (!admitted.accepted) throw new Error(admitted.reason);
     try {
       const fd = openSync(
         this.notifiedPath(id),
@@ -1719,7 +1258,7 @@ export class BackgroundSubagentManager {
   }
 }
 
-function managerAbiEvent(value: unknown, root: string, legacy: unknown) {
+function managerAbiEvent(value: unknown, root: string) {
   const candidate = value as Record<string, unknown> | undefined;
   const methods = [
     "initialize",
@@ -1744,7 +1283,6 @@ function managerAbiEvent(value: unknown, root: string, legacy: unknown) {
     root: candidate?.root,
     expectedRoot: root,
     methods,
-    ...legacyReloadAdopterFacts(legacy, root),
   };
 }
 
@@ -1755,7 +1293,6 @@ export function sharedBackgroundSubagentManager(root: string): BackgroundSubagen
     {
       type: "abi-manager-registry",
       managers: globals[MANAGERS_KEY],
-      legacyManagers: globals[LEGACY_MANAGERS_KEY],
       root,
     },
   );
@@ -1763,14 +1300,12 @@ export function sharedBackgroundSubagentManager(root: string): BackgroundSubagen
   const managerMap = registry.state.abi!.candidate as Map<string, BackgroundSubagentManager>;
   if (registry.state.abi!.selection === "create") globals[MANAGERS_KEY] = managerMap;
   let manager = managerMap.get(root);
-  const selected = step({}, managerAbiEvent(manager, root, undefined));
+  const selected = step({}, managerAbiEvent(manager, root));
   if (!selected.accepted) throw new Error(selected.reason);
   const abi = selected.state.abi!;
   if (abi.selection === "keep") manager = abi.candidate as BackgroundSubagentManager;
   else {
-    const fallback = step({}, managerAbiEvent(manager, root, registry.state.abi!.fallback));
-    if (!fallback.accepted) throw new Error(fallback.reason);
-    manager = new BackgroundSubagentManager(root, fallback.state.abi!.fallback);
+    manager = new BackgroundSubagentManager(root);
     managerMap.set(root, manager);
   }
   // ABI-compatible reader refresh: keep live runners and their manager intact,
@@ -1781,10 +1316,6 @@ export function sharedBackgroundSubagentManager(root: string): BackgroundSubagen
 
 export function isBackgroundSubagentActive(record: BackgroundSubagentRecord): boolean {
   return active(record);
-}
-
-export function isBackgroundSubagentChildActive(child: BackgroundSubagentChild): boolean {
-  return childActive(child);
 }
 
 type TrackedChildGroup = {

@@ -27,6 +27,7 @@ const { registerGoalManagement } = await jiti.import(
   join(sourceRoot, "workflows/goal/model-control.ts"),
 );
 const { GoalRuntime } = await jiti.import(join(sourceRoot, "workflows/goal/runtime.ts"));
+const { createLifetime } = await jiti.import(join(sourceRoot, "shared/runtime-lifetime.ts"));
 const { bindGoalMutations } = await jiti.import(join(sourceRoot, "workflows/goal/mutations.ts"));
 const { mutateProgress } = await jiti.import(join(sourceRoot, "shared/goal-progress.ts"));
 const { normalizeGoalManageDisplay } = await jiti.import(
@@ -48,7 +49,7 @@ function fixture() {
     sendMessage() {},
     getActiveTools: () => ["goal_complete", "goal_blocked", "goal_wait"],
   };
-  const runtime = new GoalRuntime(pi);
+  const runtime = Object.assign(new GoalRuntime(pi), { lifetime: createLifetime() });
   const ctx = {
     cwd: "/nonexistent/offline-goal-presentation",
     model: { id: "offline" },
@@ -234,28 +235,24 @@ test("paused completion preserves structured verification data", async () => {
   });
   const previous = f.runtime.activeGoal;
   const args = { action: "complete", summary: "Verified all requirements with passing tests." };
-  try {
-    assert.ok(
-      f.tool.parameters.properties.action.anyOf.some((action) => action.const === "complete"),
-    );
-    assert.equal(f.tool.parameters.properties.summary.maxLength, 4000);
-    const result = await f.execute(args),
-      snapshot = structuredClone(result);
-    assert.equal(result.details.summary, args.summary);
-    assert.equal(result.details.goal_id, previous.id);
-    assert.equal(result.terminate, true);
-    assert.equal(f.runtime.activeGoal, undefined);
-    assert.deepEqual(result.details.presentation, {
-      version: 1,
-      tool: "goal_manage",
-      action: "complete",
-      objective,
-    });
-    assert.equal(normalizeGoalManageDisplay(JSON.parse(JSON.stringify(result))).isError, false);
-    assert.deepEqual(result, snapshot);
-  } finally {
-    f.runtime.clearCompletionStatusTimer();
-  }
+  assert.ok(
+    f.tool.parameters.properties.action.anyOf.some((action) => action.const === "complete"),
+  );
+  assert.equal(f.tool.parameters.properties.summary.maxLength, 4000);
+  const result = await f.execute(args),
+    snapshot = structuredClone(result);
+  assert.equal(result.details.summary, args.summary);
+  assert.equal(result.details.goal_id, previous.id);
+  assert.equal(result.terminate, true);
+  assert.equal(f.runtime.activeGoal, undefined);
+  assert.deepEqual(result.details.presentation, {
+    version: 1,
+    tool: "goal_manage",
+    action: "complete",
+    objective,
+  });
+  assert.equal(normalizeGoalManageDisplay(JSON.parse(JSON.stringify(result))).isError, false);
+  assert.deepEqual(result, snapshot);
 });
 
 test("error normalization retains error classification and result immutability", async () => {

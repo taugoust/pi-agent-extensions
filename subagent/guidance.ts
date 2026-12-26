@@ -102,10 +102,9 @@ function socketBases(): string[] {
   return [...new Set(bases.filter((base): base is string => !!base && isAbsolute(base)))];
 }
 /** The first base whose socket path fits the Unix socket limit. */
-function socketBase(platform = process.platform): string {
+function socketBase(): string {
   const bases = socketBases();
-  const pathLimit = platform === "darwin" ? 103 : 107;
-  const fits = bases.find((base) => Buffer.byteLength(socketPathFor(base)) <= pathLimit);
+  const fits = bases.find((base) => Buffer.byteLength(socketPathFor(base)) <= 107);
   if (fits) return fits;
   throw new Error(
     `Guidance socket path is too long in ${bases.join(", ")}.\n` +
@@ -370,7 +369,6 @@ export class GuidanceBroker {
     private upstream?: GuidanceUpstream,
     private history?: GuidanceHistory,
     private identityOptions: {
-      platform?: string;
       processToken?: (pid: number) => string;
     } = {},
   ) {
@@ -493,9 +491,7 @@ export class GuidanceBroker {
   async start(): Promise<void> {
     if (this.closed) throw new Error("Guidance owner closed during startup");
     if (owners.has(this.ownerSessionId)) throw new Error("Guidance owner already active");
-    this.socketDirectory = mkdtempSync(
-      join(socketBase(this.identityOptions.platform), SOCKET_DIRECTORY_PREFIX),
-    );
+    this.socketDirectory = mkdtempSync(join(socketBase(), SOCKET_DIRECTORY_PREFIX));
     chmodSync(this.socketDirectory, 0o700);
     this.recordSocketDirectory();
     this.server = createServer((socket) => {

@@ -1,4 +1,6 @@
 import { harnessReadOnlyRegistry, type ReadonlyPage } from "../../shared/harness-readonly.ts";
+import type { RuntimeLifetime } from "../../shared/runtime-lifetime.ts";
+import { withinDiscoveryBudget } from "../worktree/discovery-budget.ts";
 
 const LIMIT = 20;
 const TIMEOUT_MS = 1_000;
@@ -20,21 +22,23 @@ const states = new Set([
 
 /** Read-only, bounded projection of existing owner-validated providers. Session
  * ownership is not goal assignment. Never expose private runtime/source fields. */
-export async function readGoalSessionActivity(ctx: Context) {
+export async function readGoalSessionActivity(ctx: Context, lifetime: RuntimeLifetime) {
   const sessionId = ctx.sessionManager.getSessionId();
   const registry = harnessReadOnlyRegistry();
   const read = async (kind: "jobs" | "subagents") => {
     const service = registry?.[kind];
     const unavailable = { state: "unavailable", stale: true, truncated: false, items: [] };
     if (!service || service.protocol !== 1 || service.sessionId !== sessionId) return unavailable;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const page = await Promise.race([
-        service.list({ sessionId, limit: LIMIT }) as Promise<ReadonlyPage<any>>,
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(new Error("Activity timeout")), TIMEOUT_MS);
-        }),
-      ]);
+      const page = await withinDiscoveryBudget(
+        AbortSignal.any([lifetime.signal, AbortSignal.timeout(TIMEOUT_MS)]),
+        () =>
+          lifetime.run(
+            `activity-${kind}`,
+            () => service.list({ sessionId, limit: LIMIT }) as Promise<ReadonlyPage<any>>,
+          ),
+      );
+      lifetime.signal.throwIfAborted();
       // Reload/session replacement while awaiting must not expose the old owner.
       if (
         ctx.sessionManager.getSessionId() !== sessionId ||
@@ -101,8 +105,6 @@ export async function readGoalSessionActivity(ctx: Context) {
       };
     } catch {
       return unavailable;
-    } finally {
-      clearTimeout(timer);
     }
   };
   const [jobs, subagents] = await Promise.all([read("jobs"), read("subagents")]);

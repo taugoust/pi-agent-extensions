@@ -4,7 +4,7 @@
  * maxRunning: number, maxPerCwd: number}} |
  * {type: 'start-session-locked' | 'start-state-locked' | 'start-scan-finished' |
  * 'start-reservations-written' | 'start-new-reservation-written' | 'start-created' |
- * 'start-launch-written' | 'start-unrecorded-closed' | 'start-ready-slept'} |
+ * 'start-launch-written' | 'start-unrecorded-closed'} |
  * {type: 'start-candidate', excluded: boolean} |
  * {type: 'start-candidate-metadata' | 'start-reconcile-metadata', metadata?: any} |
  * {type: 'start-candidate-result' | 'start-reconcile-result' | 'start-reconcile-inspected',
@@ -16,10 +16,6 @@
  * {type: 'start-launch-guard', result?: any, aborted: boolean} |
  * {type: 'start-launch-marker' | 'start-gate-marker', cancelled: boolean} |
  * {type: 'start-launch-error', abortError: boolean, reason: string} |
- * {type: 'start-ready-begin', panePid: number} |
- * {type: 'start-ready-clock', expired: boolean} |
- * {type: 'start-ready-read', ready?: any} |
- * {type: 'start-ready-identity', token?: string} |
  * {type: 'start-release-reservation', reservations: string[], id: string}} StartEvent
  */
 const reject = (reason) => ({ rejected: reason });
@@ -32,10 +28,6 @@ export function startStep(state, event) {
   };
   const propose = (status, exitCode, reason, signal) => {
     next.startCandidate = { status, exitCode, reason, signal };
-  };
-  const readyError = (reason) => {
-    next.startError = reason;
-    return accept("runner-ready-error");
   };
   switch (event.type) {
     case "start-release-reservation":
@@ -60,39 +52,6 @@ export function startStep(state, event) {
       if (state.startPhase !== "reconcile-inspect")
         return reject("unexpected reconcile inspection");
       return accept(event.result ? "exclude-candidate" : "keep-candidate");
-    case "start-ready-begin":
-      if (state.startPhase || state.status !== "empty") return reject("readiness already begun");
-      next.expectedPanePid = event.panePid;
-      return accept("runner-ready-clock");
-    case "start-ready-clock":
-      if (state.startPhase !== "runner-ready-clock") return reject("unexpected readiness clock");
-      return event.expired
-        ? readyError("background-job runner did not publish a matching startup identity")
-        : accept("read-runner-ready");
-    case "start-ready-read": {
-      if (state.startPhase !== "read-runner-ready") return reject("unexpected readiness read");
-      const ready = event.ready;
-      if (!ready) return accept("sleep-runner-ready");
-      if (
-        ready.schemaVersion !== 1 ||
-        ready.pid !== state.expectedPanePid ||
-        !Number.isSafeInteger(ready.pid) ||
-        typeof ready.startToken !== "string" ||
-        !/^linux-proc:[0-9]+$/.test(ready.startToken) ||
-        !Number.isFinite(Date.parse(ready.startedAt))
-      )
-        return readyError("background-job runner did not publish a matching startup identity");
-      next.readyIdentity = ready;
-      return accept("probe-runner-identity");
-    }
-    case "start-ready-slept":
-      if (state.startPhase !== "sleep-runner-ready") return reject("unexpected readiness sleep");
-      return accept("runner-ready-clock");
-    case "start-ready-identity":
-      if (state.startPhase !== "probe-runner-identity") return reject("unexpected runner identity");
-      return event.token !== state.readyIdentity.startToken
-        ? readyError("background-job runner process identity changed during startup")
-        : accept("runner-ready");
     case "start-begin":
       if (state.startPhase || state.status !== "empty") return reject("start already begun");
       next.startRequest = event.request;

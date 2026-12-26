@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { createLifetime } from "../shared/runtime-lifetime.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -150,6 +151,7 @@ test("questionnaires append actual ask and answer before promise resolution", as
       workerEpoch: "e",
     };
     const service = createGoalQuestions(f.id, "e", [], () => {}, {
+      lifetime: createLifetime(),
       observe: (q, kind) => recordQuestionnaireQuestion(f.id, actor, q, kind),
     });
     const pending = service.request(input);
@@ -214,7 +216,7 @@ test("actual human cancellation records an answer, not abort or restored waiters
       "epoch",
       branch,
       (data) => branch.push({ type: "custom", customType: "delegated-goal-questions-v1", data }),
-      { observe },
+      { observe, lifetime: createLifetime() },
     );
     const cancelled = service.request(input);
     const question = service.snapshot()[0];
@@ -235,7 +237,10 @@ test("actual human cancellation records an answer, not abort or restored waiters
     await aborted;
     const before = f.history();
     assert.equal(before.at(-1)?.kind, "asked");
-    const restored = createGoalQuestions(f.id, "replacement", branch, () => {}, { observe });
+    const restored = createGoalQuestions(f.id, "replacement", branch, () => {}, {
+      observe,
+      lifetime: createLifetime(),
+    });
     assert.deepEqual(f.history(), before);
     service.dispose();
     restored.dispose();

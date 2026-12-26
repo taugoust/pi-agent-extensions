@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from "node:crypto";
+import type { RuntimeLifetime } from "../shared/runtime-lifetime.ts";
 import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
 import { validInteractionInput } from "../shared/task-interactions.ts";
 import type { GoalQuestion, GoalQuestionReply } from "./goal-story.ts";
@@ -13,20 +14,22 @@ export function createGoalQuestions(
   branch: unknown[],
   persist: (data: unknown) => void,
   options: {
+    lifetime: RuntimeLifetime;
     observe?(question: GoalQuestion, kind: "asked" | "answered"): void;
     bindAttachments?(
       questionId: string,
       input: Extract<TaskInteractionInput, { kind: "questionnaire" }>,
     ): string[];
-  } = {},
+  },
 ) {
+  const lifetime = options.lifetime;
   let state = initialState(workerEpoch);
   const waiters = new Map<
     string,
     {
       resolve(value: TaskInteractionAnswer): void;
       reject(error: Error): void;
-      forwardAbort: AbortController;
+      controller: AbortController;
     }
   >();
   function dispatch(event: Event) {
@@ -82,6 +85,7 @@ export function createGoalQuestions(
   }
   dispatch({ type: "reload", now: Date.now() });
   function forget(id: string) {
+    waiters.get(id)?.controller.abort();
     waiters.delete(id);
     dispatch({ type: "forget", id });
   }
@@ -89,13 +93,16 @@ export function createGoalQuestions(
     if (!dispatch({ type: "cancel", id, now: Date.now() })) return;
     const waiter = waiters.get(id);
     forget(id);
-    waiter?.forwardAbort.abort();
     waiter?.reject(new Error(reason));
   }
+  const dispose = lifetime.defer("goal-questions", () => {
+    dispatch({ type: "close" });
+    service.cancelPending();
+  });
   const service = {
     snapshot: () => structuredClone(state.questions),
     coverage: () => state.truncated,
-    async request(
+    request(
       input: TaskInteractionInput,
       signal?: AbortSignal,
       forward?: (
@@ -103,72 +110,77 @@ export function createGoalQuestions(
         signal: AbortSignal,
       ) => Promise<TaskInteractionAnswer>,
     ): Promise<TaskInteractionAnswer> {
-      // Check availability before invoking the attachment binding effect.
-      if (
-        state.closed ||
-        signal?.aborted ||
-        input.kind !== "questionnaire" ||
-        !validInteractionInput(input)
-      )
-        throw new Error("Goal questionnaire unavailable or invalid");
-      if (state.pending.length >= 4) throw new Error("Too many pending goal questions");
-      const id = randomUUID();
-      const attachmentIds = options.bindAttachments?.(id, input) ?? [];
-      dispatch({
-        type: "ask",
-        id,
-        now: Date.now(),
-        input,
-        aborted: false,
-        attachmentsAvailable: !!options.bindAttachments,
-        attachmentIds,
-      });
-      const question = state.questions.find((q) => q.id === id)!;
-      const forwardAbort = new AbortController();
-      const promise = new Promise<TaskInteractionAnswer>((resolve, reject) =>
-        waiters.set(id, { resolve, reject, forwardAbort }),
-      );
-      const abort = () => {
-        try {
-          cancel(id);
-        } catch (error) {
-          waiters
-            .get(id)
-            ?.reject(error instanceof Error ? error : new Error("Question cancellation failed"));
-          forget(id);
-        }
-      };
-      signal?.addEventListener("abort", abort, { once: true });
-      if (signal?.aborted) abort();
-      // Goal-local attachment authority must not escape to the forwarded DTO.
-      const forwarded = structuredClone(question.request);
-      for (const item of forwarded.questions) delete item.attachmentIds;
-      if (forward && !signal?.aborted)
-        void forward(
-          forwarded,
-          signal ? AbortSignal.any([signal, forwardAbort.signal]) : forwardAbort.signal,
+      return lifetime.run("request", async () => {
+        signal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+        // Check availability before invoking the attachment binding effect.
+        if (
+          state.closed ||
+          signal?.aborted ||
+          input.kind !== "questionnaire" ||
+          !validInteractionInput(input)
         )
-          .then((answer) => {
-            service.answer(
-              { questionId: id, questionRevision: 1, workerEpoch, answer },
-              `forward:${id}`,
-            );
-          })
-          .catch(() => {
-            try {
-              cancel(id, "Goal questionnaire forwarding unavailable");
-            } catch {
-              const waiter = waiters.get(id);
-              forget(id);
-              waiter?.forwardAbort.abort();
-              waiter?.reject(new Error("Goal questionnaire receipt could not be persisted"));
-            }
-          });
-      try {
-        return await promise;
-      } finally {
-        signal?.removeEventListener("abort", abort);
-      }
+          throw new Error("Goal questionnaire unavailable or invalid");
+        if (state.pending.length >= 4) throw new Error("Too many pending goal questions");
+        const id = randomUUID();
+        const attachmentIds = options.bindAttachments?.(id, input) ?? [];
+        dispatch({
+          type: "ask",
+          id,
+          now: Date.now(),
+          input,
+          aborted: false,
+          attachmentsAvailable: !!options.bindAttachments,
+          attachmentIds,
+        });
+        const question = state.questions.find((q) => q.id === id)!;
+        const controller = new AbortController();
+        const promise = new Promise<TaskInteractionAnswer>((resolve, reject) =>
+          waiters.set(id, { resolve, reject, controller }),
+        );
+        const abort = () => {
+          try {
+            cancel(id);
+          } catch (error) {
+            waiters
+              .get(id)
+              ?.reject(error instanceof Error ? error : new Error("Question cancellation failed"));
+            forget(id);
+          }
+        };
+        signal?.addEventListener("abort", abort, { once: true });
+        if (signal?.aborted) abort();
+        // Goal-local attachment authority must not escape to the forwarded DTO.
+        const forwarded = structuredClone(question.request);
+        for (const item of forwarded.questions) delete item.attachmentIds;
+        if (forward && !signal?.aborted)
+          void lifetime
+            .run("goal-question-forward", async () => {
+              const answer = await forward(
+                forwarded,
+                AbortSignal.any([signal!, controller.signal]),
+              );
+              lifetime.signal.throwIfAborted();
+              service.answer(
+                { questionId: id, questionRevision: 1, workerEpoch, answer },
+                `forward:${id}`,
+              );
+            })
+            .catch(() => {
+              if (lifetime.closed) return;
+              try {
+                cancel(id, "Goal questionnaire forwarding unavailable");
+              } catch {
+                const waiter = waiters.get(id);
+                forget(id);
+                waiter?.reject(new Error("Goal questionnaire receipt could not be persisted"));
+              }
+            });
+        try {
+          return await promise;
+        } finally {
+          signal?.removeEventListener("abort", abort);
+        }
+      });
     },
     answer(reply: GoalQuestionReply, requestId: string) {
       const fingerprint = createHash("sha256").update(JSON.stringify(reply)).digest("hex");
@@ -176,15 +188,11 @@ export function createGoalQuestions(
       const waiter = waiters.get(reply.questionId)!;
       forget(reply.questionId);
       waiter.resolve(structuredClone(reply.answer));
-      waiter.forwardAbort.abort();
     },
     cancelPending() {
       for (const id of [...waiters.keys()]) cancel(id);
     },
-    dispose() {
-      dispatch({ type: "close" });
-      for (const id of [...waiters.keys()]) cancel(id);
-    },
+    dispose,
   };
   return service;
 }

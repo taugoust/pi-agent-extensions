@@ -314,8 +314,7 @@ Checked and not counted:
 - An idle-decision resolution whose `notify` result is ignored (`subagent/tui-native.ts:2950-2970`)
   only matters when a receipt write fails. The model has no write failures.
 - A retried `notify_parent` that finds its entry but no queued receipt (`quiet-state.ts:2047-2058`)
-  needs a failed receipt write and the same tool call ID twice. `subagent/notify-proxy.ts` forwards
-  each tool call once.
+  needs a failed receipt write and the same tool call ID twice.
 
 ## Running it by hand
 

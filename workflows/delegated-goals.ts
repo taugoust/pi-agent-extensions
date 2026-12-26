@@ -428,6 +428,7 @@ export class DelegatedGoalRegistry {
     initial: DelegatedGoals = { version: 1, revision: 0, entries: [] },
     private journal: IntentJournal = { save() {} },
     private reload?: () => DelegatedGoals,
+    private admit: () => void = () => {},
   ) {
     validateDelegatedGoals(initial);
     const now = Date.now();
@@ -521,7 +522,7 @@ export class DelegatedGoalRegistry {
   ): Promise<DelegatedGoals> {
     if (sessionId !== this.sessionId)
       return Promise.reject(new Error("Stale delegated goal session"));
-    const result = this.lane.then(() => {
+    return this.enqueue(() => {
       const entry = this.state.entries.find((candidate) => candidate.id === identity.entryId);
       if (
         !entry ||
@@ -574,8 +575,6 @@ export class DelegatedGoalRegistry {
       this.releaseIntents([entry.id]);
       return this.snapshot();
     });
-    this.lane = result.catch(() => {});
-    return result;
   }
 
   private reloadCatalog(): void {
@@ -587,7 +586,7 @@ export class DelegatedGoalRegistry {
   }
 
   validateLaunch(request: DelegatedGoalRequest): Promise<void> {
-    const result = this.lane.then(async () => {
+    return this.enqueue(async () => {
       this.reloadCatalog();
       await this.reconcileLaunchIntent(request.expectedGoalId!);
       const entry = this.state.entries.find((candidate) => candidate.id === request.expectedGoalId);
@@ -599,18 +598,14 @@ export class DelegatedGoalRegistry {
         entry,
       });
     });
-    this.lane = result.catch(() => {});
-    return result;
   }
 
   refresh(): Promise<void> {
-    const result = this.lane.then(() => {
+    return this.enqueue(() => {
       this.reloadCatalog();
       this.finishCommittedHumanForgetReceipts();
       return this.settleUncertainIntents().then(() => this.observeActiveChildren());
     });
-    this.lane = result.catch(() => {});
-    return result;
   }
 
   /** Inspect only the requested Goal. Never scan history or occupy the mutation lane. */
@@ -630,7 +625,10 @@ export class DelegatedGoalRegistry {
   }
 
   private enqueue<T>(operation: () => Promise<T> | T): Promise<T> {
-    const result = this.lane.then(operation);
+    const result = this.lane.then(() => {
+      this.admit();
+      return operation();
+    });
     this.lane = result.catch(() => {});
     return result;
   }
@@ -810,7 +808,7 @@ export class DelegatedGoalRegistry {
       // A retried request ID replays the first result.
       return previous.promise.then(copy);
     }
-    const promise = this.lane.then(async () => {
+    const promise = this.enqueue(async () => {
       this.activeRequestId = r.requestId;
       try {
         return await this.apply(r);
@@ -819,7 +817,6 @@ export class DelegatedGoalRegistry {
       }
     });
     this.requests.set(r.requestId, { fingerprint: key, promise });
-    this.lane = promise.catch(() => {});
     return promise.then(copy);
   }
 
@@ -844,9 +841,11 @@ export class DelegatedGoalRegistry {
       let observed: DelegatedGoalObservation | null;
       try {
         observed = await this.executor.observe(copy(entry));
+        this.admit();
         if (!observed) throw new Error(this.unobservedReason(entry));
         if (pause) this.decide({ type: "pause-observation-admission", entry, observed });
       } catch (error) {
+        this.admit();
         if (pause) {
           if (await this.stopProven(entry, error)) {
             const settled = this.transition({
@@ -900,6 +899,7 @@ export class DelegatedGoalRegistry {
     }
     try {
       await this.executor.verifyStopped(copy(entry));
+      this.admit();
       return true;
     } catch (stopError) {
       const reason = joinReasons(errorText(observeError), errorText(stopError));
@@ -1631,7 +1631,7 @@ export class DelegatedGoalRegistry {
     attempts: number,
     eventId: string,
   ): Promise<DelegatedGoals> {
-    const result = this.lane.then(() => {
+    return this.enqueue(() => {
       const next = copy(this.state);
       let changed = false;
       for (const entry of next.entries) {
@@ -1656,12 +1656,10 @@ export class DelegatedGoalRegistry {
       }
       return this.snapshot();
     });
-    this.lane = result.catch(() => {});
-    return result;
   }
 
   recordHostPr(ref: string, pr: GoalPr, check: GoalCheck): Promise<DelegatedGoals> {
-    const result = this.lane.then(() => {
+    return this.enqueue(() => {
       const next = copy(this.state);
       let changed = false;
       for (const entry of next.entries) {
@@ -1681,8 +1679,6 @@ export class DelegatedGoalRegistry {
       }
       return this.snapshot();
     });
-    this.lane = result.catch(() => {});
-    return result;
   }
 
   private async registerReference(

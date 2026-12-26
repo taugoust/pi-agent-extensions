@@ -52,88 +52,10 @@ test("Linux process-group identity parses stat and reads the current process", a
   );
 });
 
-test("Darwin identity uses bounded locale-stable ps without reading procfs", () => {
-  const token = processStartToken(42, {
-    platform: "darwin",
-    readFileSync() {
-      throw new Error("must not read procfs on Darwin");
-    },
-    execFileSync(command, args, options) {
-      assert.equal(options.env.LC_ALL, "C");
-      assert.equal(options.env.TZ, "UTC");
-      return "Mon Jun  8 12:34:56 2026\n";
-    },
-  });
-  assert.equal(token, "ps-lstart:Mon Jun 8 12:34:56 2026");
-});
-
 test("legacy token families compare only with compatible evidence", () => {
   assert.equal(sameProcessStartTokenFamily("12345", "67890"), true);
-  assert.equal(
-    sameProcessStartTokenFamily(
-      "ps-lstart:Mon Jun 8 12:34:56 2026",
-      "ps-lstart:Mon Jun 8 12:35:56 2026",
-    ),
-    true,
-  );
   assert.equal(sameProcessStartTokenFamily("12345", "ps-lstart:Mon Jun 8 12:34:56 2026"), false);
   assert.equal(sameProcessStartTokenFamily("unknown", "other"), false);
-});
-
-test("Darwin ps identity rejects malformed, multiline and missing process output", () => {
-  for (const output of [
-    "",
-    "not a date",
-    "Mon Jun 8 12:34:56 2026\nother\n",
-    "Mon Feb 31 12:34:56 2026\n",
-  ]) {
-    assert.throws(() =>
-      processStartToken(42, {
-        platform: "darwin",
-        execFileSync: () => output,
-      }),
-    );
-  }
-  assert.throws(() => processStartToken("42", { platform: "darwin" }));
-});
-
-test("Darwin boot identity is stable and command failures remain unknown", () => {
-  const commands = [];
-  const identity = processIdentityEnvironment({
-    platform: "darwin",
-    hostname: () => "test-host",
-    execFileSync(command, args, options) {
-      commands.push([command, args]);
-      assert.equal(options.env.LC_ALL, "C");
-      assert.equal(options.env.TZ, "UTC");
-      return command === "ioreg"
-        ? '\n  "IOPlatformUUID" = "ABCDEF01-2345"\n'
-        : "{ sec = 1712345678, usec = 123456 }\n";
-    },
-    readFileSync() {
-      throw new Error("must not read procfs on Darwin");
-    },
-  });
-  assert.deepEqual(identity, {
-    hostname: "test-host",
-    machineId: "ABCDEF01-2345",
-    bootId: "darwin-boot:1712345678:123456",
-    pidNamespace: "darwin-host",
-  });
-  assert.deepEqual(
-    commands.map(([command]) => command),
-    ["ioreg", "sysctl"],
-  );
-  assert.deepEqual(
-    processIdentityEnvironment({
-      platform: "darwin",
-      hostname: () => "test-host",
-      execFileSync: () => {
-        throw new Error("unavailable");
-      },
-    }),
-    { hostname: "test-host", machineId: "", bootId: "", pidNamespace: "" },
-  );
 });
 
 test("Linux owner environment retains the legacy machine and namespace evidence", () => {

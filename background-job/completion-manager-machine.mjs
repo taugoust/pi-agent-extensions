@@ -72,7 +72,7 @@ export function managerStep(state, event) {
         return accept("verified", ["remove-record"]);
       return accept("checking", ["probe-command"]);
     case "command-recheck":
-      return event.running ? reject("command running") : accept("closing", ["legacy-recheck"]);
+      return event.running ? reject("command running") : accept("closing");
     case "pane-cleanup": {
       const effects = [];
       if (event.record.metadata.pane?.job) effects.push("release-pane");
@@ -91,7 +91,7 @@ export function managerStep(state, event) {
     case "launch-recheck":
       return accept("rechecked", !event.priorLaunch && event.currentLaunch ? ["retry-reap"] : []);
     case "remove-record":
-      return accept("removing", ["legacy-retention", "retain-watched-output", "remove-files"]);
+      return accept("removing", ["retain-watched-output", "remove-files"]);
     default:
       return reject("invalid manager event");
   }

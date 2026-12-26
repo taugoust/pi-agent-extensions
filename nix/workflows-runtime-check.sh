@@ -35,6 +35,7 @@ tests=(
   shared/worktree-host-inspection-machine.test.ts
   shared/worktree-physical-identity.test.ts
   shared/process-quit.test.ts
+  shared/upgrade-floor.test.ts
   shared/worktree-completion.integration.test.mjs
   shared/worktree-reap.integration.test.mjs
   shared/automatic-worktrees.integration.test.mjs
@@ -74,7 +75,7 @@ tests=(
   workflows/goal/goal-run-machine.test.ts
   workflows/goal/workflow-mutex-machine.test.ts
   workflows/goal/managed-run-machine.test.ts
-  workflows/goal/continuation-machine.test.ts
+  workflows/goal/wait.test.ts
   workflows/goal/prompt-machine.test.ts
   workflows/goal/goal-wait-machine.test.ts
   workflows/goal/short-text.test.ts

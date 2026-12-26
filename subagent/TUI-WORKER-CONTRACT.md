@@ -273,20 +273,12 @@ fabricate success. Worktree cleanup does not delete branches, mark work complete
 automatically alter task completion. Only worktrees registered to the managed task are covered;
 external or unregistered worktrees are outside this cleanup boundary.
 
-Legacy RPC coordinators without the current authenticated ancestry inventory fail closed on normal
-opted-in reap; no missing ancestry is treated as an empty worktree set. An explicit force reason
-allows the coordinator itself to be reaped after auditing discoverable registered leftovers and
-recording inventory uncertainty, but never removes worktrees. Such an audit does not establish that
-unregistered or external worktrees do not exist.
-
 Native forced-bypass history remains discoverable in the existing
 `<agent-dir>/state/subagent-worktrees-v1/*.json` ownership records as `reapAudits`, including
 actor/root identities, recorded and observed path identities, reason and provenance uncertainty.
 Retry is idempotent; capacity or persistence errors refuse reap rather than dropping audit history.
-Legacy audits survive report-storage deletion in
-`<agent-dir>/state/background-subagents-v1/worktree-reap-audit-*.json`; the reap result returns
-`auditPath`. These are audit records, not permissions or verification acceptance. Force skips
-removal entirely and preserves all activity, job/descendant, ownership and permission checks.
+These are audit records, not permissions or verification acceptance. Force skips removal entirely
+and preserves all activity, job/descendant, ownership and permission checks.
 
 ## Cancel versus reap
 
@@ -397,8 +389,6 @@ job panes in a live Pi remains an explicit recovery path.
 No billed provider requests: `tui-worker-test-provider.ts` is an explicit local deterministic
 fixture. Tests include:
 
-- `group-wait.test.ts`: mixed backend snapshots, legacy-first completion, stale finished siblings,
-  deadline, empty snapshot and abort.
 - `tui-descendants.test.ts`: multilevel orphan discovery, active-descendant ancestor-reap blockers,
   stale stopped-owner reconciliation, retained results, unrelated-session isolation, live-owner
   takeover refusal, local native reservations, and old-worker capability refusal.
@@ -451,5 +441,5 @@ node --experimental-strip-types --test subagent/tui-root.test.ts
 For native real-Pi tests set `PI_TUI_TEST_PI` and `PI_TUI_ROOT_LAUNCHER` to the immutable raw Pi.
 Without those binaries live tests explicitly skip; mocks alone are not durability evidence.
 `nix/subagent-check.nix` includes the tests and accepts optional `piPackage`/`tuiWorkerLauncher`
-supplied by parent composition. Parent owns overall README/declarative packaging/release; **include
-new `subagent/group-wait.ts` in runtime module links**. This workstream does not commit or publish.
+supplied by parent composition. Parent owns overall README/declarative packaging/release. This
+workstream does not commit or publish.

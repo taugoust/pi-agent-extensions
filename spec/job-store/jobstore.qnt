@@ -68,7 +68,6 @@ module jobstore {
       move("cancelKill", canCancelKill(s, p), doCancelKill(s, p)),
       move("reapLockJob", canReapLockJob(s, p), doReapLockJob(s, p)),
       move("reapCheck", canReapCheck(s, p), doReapCheck(s, p)),
-      move("reapRemove", canReapRemove(s, p), doReapRemove(s, p)),
       move("reapRename", canReapRename(s, p), doReapRename(s, p)),
       move("reapDelete", canReapDelete(s, p), doReapDelete(s, p)),
       move("reapFinish", canReapFinish(s, p), doReapFinish(s, p)),
@@ -193,7 +192,7 @@ module jobstore {
   val w_expiredReap =
     not(PROCS.exists(p => at(s, p, "reap", "job") and opOf(s, p).mode == "expired"))
   // Random runs rarely reach this one. crashBeforeRenameTest does.
-  val w_fastReap = not(PROCS.exists(p => at(s, p, "reap", "retention") and opOf(s, p).fast))
+  val w_fastReap = not(PROCS.exists(p => at(s, p, "reap", "tomb") and opOf(s, p).fast))
 
   // Rare states for the differential test. Its witness traces end in them.
   // An auto-reap that gave up because the output was read after it began.

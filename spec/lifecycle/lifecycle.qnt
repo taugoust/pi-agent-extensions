@@ -222,13 +222,16 @@ module lifecycle {
   }
   action goalFocusCrash = any { parentCrash, parentRestart, goalFocus }
 
-  // Short, deep traces of one attempt. The simulator picks uniformly among enabled moves, and in
-  // attemptStep a parent crash is almost always enabled: it uses up every epoch early and the
-  // parent stays down. This step acts only on the latest attempt of t3, the one task the attempt
-  // steps can launch. The parent crashes at most once, while the second attempt idles. Only the
-  // first attempt's worker crashes, and only after it was prompted again, so a trace still
-  // reaches prompts and resume. A run raises one request at a time. Abandon, launch failure,
-  // idle decisions, verification gates and tree edits are left out.
+  // The attempts adapter replays one real worker per step, so its traces must be short and
+  // deep. The simulator picks uniformly among enabled moves, and in attemptStep a parent crash
+  // is almost always enabled: it uses up every epoch early and the parent stays down. This step
+  // acts only on the latest attempt of t3, the one task the attempt steps can launch. The parent
+  // crashes at most once, while the second attempt idles. Only the first attempt's worker
+  // crashes, and only after it was prompted again, so a trace still reaches prompts and resume.
+  // A run raises one request at a time, because a scripted turn blocks on its first one. Moves
+  // the headless harness has no counterpart for are left out: abandon and launch failure (a
+  // launch records and starts in one call), idle decisions (headless workers have no pane
+  // input), verification gates, and tree edits.
   action attemptStepFocus = {
     nondet a = Set(("t3", latest(s, "t3"))).oneOf()
     nondet o = OUTCOMES.oneOf()

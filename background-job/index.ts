@@ -21,8 +21,7 @@ import { pinRuntimePath } from "./runtime-path.ts";
 import { isAbsolute, join, dirname, resolve } from "node:path";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { completionMessage, quietRunningHint, selectLines } from "./output-hints.ts";
-import { step as completionStep } from "./completion-removal-machine.mjs";
-import { initialDeliveryState } from "./completion-delivery-machine.mjs";
+import { sessionLifetime, type RuntimeLifetime } from "../shared/runtime-lifetime.ts";
 import { readNativeVerificationManifest } from "../shared/verification-worker.ts";
 import { verificationLaunchStep } from "./verification-launch-machine.mjs";
 import { Type } from "@sinclair/typebox";
@@ -93,7 +92,6 @@ const JOB_PATTERN = "^job-[0-9a-f]{24}$";
 const POLL_MS = 2000;
 // How long a later page may reuse the first page's job listing; ancestry is still rechecked.
 const READONLY_LIST_REUSE_MS = 30_000;
-const EXPIRY_SHUTDOWN_WAIT_MS = 3000;
 const COMMAND_AUTHORITY_KEY = "__paeCommandAuthorityV1";
 
 type CommandAuthority = {
@@ -707,7 +705,7 @@ function publicDetails(
                 ...(streams.stdout_truncated ? { stdout_truncated: true } : {}),
                 ...(streams.stderr_truncated ? { stderr_truncated: true } : {}),
               }
-            : { available: false, reason: "legacy-or-adopted-job" },
+            : { available: false, reason: "adopted-job" },
         }
       : {}),
     job_id: record.metadata.id,
@@ -729,9 +727,6 @@ function publicDetails(
     ...(record.launch
       ? {
           pane_id: record.launch.paneId,
-          tmux_socket: record.launch.socketPath,
-          tmux_session: record.launch.sessionId,
-          tmux_window: record.launch.windowId,
         }
       : {}),
     ...(record.metadata.pane
@@ -805,11 +800,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
   if (process.platform !== "linux") return;
   const startup = classifyAgentSHStartup(process.env);
   let managerPromise: Promise<BackgroundJobManager> | undefined;
-  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let lifetime: RuntimeLifetime | undefined;
+  let polling = false,
+    expiring = false;
   let sessionContext: ExtensionContext | undefined;
-  let pollCompletion: Promise<void> | undefined;
-  let resolvePollCompletion: (() => void) | undefined;
-  let deliveryState = initialDeliveryState();
   let runningReminderArmed = false;
   let broker: ParentJobBroker | undefined;
   let localController: LocalJobController | undefined;
@@ -819,6 +813,12 @@ export default function backgroundJob(pi: ExtensionAPI) {
   const reapedJobNames = new Map<string, string>();
   // Advisory UI state only. The poll refreshes it. Never rescan history after a single-job call.
   const runningJobs = new Map<string, string>();
+
+  const ownWork = <T extends (...args: any[]) => Promise<any>>(name: string, work: T): T =>
+    (async (...args: Parameters<T>) => {
+      if (!lifetime) throw new Error("Background job runtime is unavailable");
+      return await lifetime.run(`background-job/${name}`, () => work(...args));
+    }) as T;
 
   const manager = () => {
     if (!managerPromise)
@@ -861,16 +861,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
         return service;
       })();
     return managerPromise;
-  };
-
-  const reduceDelivery = (event: Parameters<typeof completionStep>[1]) => {
-    const result = completionStep(deliveryState, event);
-    if (result.accepted) deliveryState = result.state;
-    return result;
-  };
-  const dispatchDelivery = (event: Parameters<typeof completionStep>[1]) => {
-    const result = reduceDelivery(event);
-    return result.accepted ? result.effects : [];
   };
 
   const claimJobDelivery = async (ctx: ExtensionContext, id: string) => {
@@ -926,18 +916,12 @@ export default function backgroundJob(pi: ExtensionAPI) {
     record: JobRecord,
   ): Promise<void> => {
     const id = record.metadata.id;
-    const candidate = {
-      type: "completion-candidate" as const,
-      sessionId: sessionId(ctx),
-      storedSession: record.metadata.sessionId,
-      activeSession: sessionContext === ctx,
-      terminal: Boolean(record.result),
-      infrastructure: Boolean(record.metadata.infrastructure),
-      outputRead: false,
-    };
-    const admission = dispatchDelivery(candidate);
-    if (!admission.some((effect) => effect.type === "read-completion")) return;
-    if (await service.store.isNotified(id)) return;
+    const current = () =>
+      sessionContext === ctx &&
+      record.metadata.sessionId === sessionId(ctx) &&
+      Boolean(record.result) &&
+      !record.metadata.infrastructure;
+    if (!current() || (await service.store.isNotified(id))) return;
     let output = "";
     try {
       output = sanitizeOutput(readFileSync(service.store.path(id, "output.log"), "utf8"));
@@ -945,98 +929,56 @@ export default function backgroundJob(pi: ExtensionAPI) {
       /* No log is reported as no output. */
     }
     const message = completionMessage(record.result, output);
-    const effects = dispatchDelivery({
-      type: "completion-candidate",
-      ...candidate,
-      sessionId: sessionId(ctx),
-      activeSession: sessionContext === ctx,
-      outputRead: true,
-    });
     // A stall notice still waiting for delivery is moot once the job has ended.
     quietState.consume(ctx, "notification", `${id}:stall`);
-    if (effects.some((effect) => effect.type === "deliver-completion"))
-      quietState.enqueue(
-        ctx,
-        { kind: "job", id, state: record.status, completion: true, message },
-        async () => {
-          await service.store.markNotified(id);
-        },
-      );
+    quietState.enqueue(
+      ctx,
+      { kind: "job", id, state: record.status, completion: true, message },
+      async () => {
+        await service.store.markNotified(id);
+      },
+    );
   };
 
-  // Host-wide expiry touches every session's jobs, so it runs outside the cleanup
-  // reservation and the poll: a slow job elsewhere must not hold up this session's reap
-  // or shutdown. Shutdown stops it and waits only briefly.
-  let expiryFlight: Promise<void> | undefined;
-  let expiryAbort: AbortController | undefined;
-  const expireRetrievedJobs = (token: number) => {
-    const abort = new AbortController();
-    expiryAbort = abort;
-    const flight = (async () => {
-      try {
-        const service = await manager();
-        await service.store.initialize();
-        if (abort.signal.aborted) return;
-        await service.prune(await service.list(1000, false), async () => {
-          if (abort.signal.aborted) throw abort.signal.reason;
-        });
-        await reapExpiredRetrieved(service, service.store, Date.now(), abort.signal);
-      } catch {
-        /* Expiry retries on the next poll. */
-      }
-    })().finally(() => {
-      if (expiryFlight === flight) expiryFlight = undefined;
-      if (expiryAbort === abort) expiryAbort = undefined;
-      dispatchDelivery({ type: "expiry-finished", token });
-    });
-    expiryFlight = flight;
-  };
-  const stopExpiry = async () => {
-    expiryAbort?.abort();
-    const flight = expiryFlight;
-    if (!flight) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const bound = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, EXPIRY_SHUTDOWN_WAIT_MS);
-    });
-    await Promise.race([flight, bound]);
-    clearTimeout(timer);
-  };
-
-  const poll = async (token: number, generation: number) => {
-    const ctx = sessionContext;
-    if (!ctx) {
-      dispatchDelivery({
-        type: "poll-finished",
-        token,
-        generation,
-        aborted: true,
-        reapAvailable: false,
-        now: Date.now(),
-      });
-      return;
+  // Host-wide expiry runs outside the cleanup reservation and the poll, so a slow job
+  // elsewhere never holds up this session's reap. Shutdown aborts it between steps.
+  const expireRetrievedJobs = async (signal: AbortSignal) => {
+    expiring = true;
+    try {
+      const service = await manager();
+      await service.store.initialize();
+      signal.throwIfAborted();
+      const records = await service.list(1000, false);
+      await service.prune(records, async () => signal.throwIfAborted());
+      await reapExpiredRetrieved(service, service.store, Date.now(), signal);
+    } catch {
+      /* Expiry retries on the next poll. */
+    } finally {
+      expiring = false;
     }
-    pollCompletion = new Promise((resolve) => {
-      resolvePollCompletion = resolve;
-    });
+  };
+
+  const poll = async (ctx: ExtensionContext, owner: RuntimeLifetime) => {
+    if (polling) return;
+    polling = true;
     let releasePoll: (() => void) | undefined;
     // Cleanup stops the poll between steps instead of waiting for all of it.
     const interrupted = new AbortController();
-    const current = () =>
-      reduceDelivery({
-        type: "poll-current",
-        token,
-        generation,
-        activeSession: sessionContext === ctx,
-        aborted: interrupted.signal.aborted,
-      }).accepted;
+    const signal = AbortSignal.any([owner.signal, interrupted.signal]);
+    const current = () => !signal.aborted && sessionContext === ctx;
     try {
       releasePoll = reapReservation.enter(() => interrupted.abort());
       const ownerSessionId = sessionId(ctx);
       const service = await manager();
       // Only this session's jobs: probing other sessions' jobs here held up worker reap.
-      const records = await service.listSession(ownerSessionId, 1000, interrupted.signal);
       if (!current()) return;
+      const records = await service.listSession(ownerSessionId, 1000, signal);
+      if (!current()) return;
+      for (const record of records)
+        reapedJobNames.set(
+          record.metadata.id,
+          preview(record.metadata.name || record.metadata.command, 80),
+        );
       const watches = new WatchManager(service, ownerSessionId);
       await watches.recover();
       let delivered = 0;
@@ -1087,59 +1029,30 @@ export default function backgroundJob(pi: ExtensionAPI) {
         setStatusIfChanged(ctx.ui, "background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
     } finally {
       releasePoll?.();
-      resolvePollCompletion?.();
-      resolvePollCompletion = undefined;
-      pollCompletion = undefined;
-      const effects = dispatchDelivery({
-        type: "poll-finished",
-        token,
-        generation,
-        aborted: interrupted.signal.aborted,
-        reapAvailable: reapReservation.available,
-        now: Date.now(),
-      });
-      for (const effect of effects)
-        if (effect.type === "expire-retrieved-jobs") expireRetrievedJobs(effect.token);
-    }
-  };
-  const startPoll = (token: number, generation: number) => void poll(token, generation);
-  const requestPoll = () => {
-    for (const effect of dispatchDelivery({ type: "poll-tick" }))
-      if (effect.type === "poll-session") startPoll(effect.token, effect.generation);
-  };
-  const runDeliveryEffects = (effects: ReturnType<typeof dispatchDelivery>) => {
-    for (const effect of effects) {
-      if (effect.type === "clear-poll-timer") {
-        if (pollTimer) clearInterval(pollTimer);
-        pollTimer = undefined;
-      } else if (effect.type === "start-poll-timer") {
-        pollTimer = setInterval(requestPoll, POLL_MS);
-        pollTimer.unref();
-      } else if (effect.type === "poll-session") {
-        startPoll(effect.token, effect.generation);
-      }
+      polling = false;
+      if (current() && reapReservation.available && !expiring)
+        owner.background("background-job/expiry", expireRetrievedJobs);
     }
   };
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
+    const ownerLifetime = (lifetime = sessionLifetime(event));
+    const owner = sessionId(ctx);
     sessionContext = ctx;
-    const startEffects = dispatchDelivery({
-      type: "session-start",
-      sessionId: sessionId(ctx),
+    ownerLifetime.defer("background-job/watch-cleanup", async (workSettled) => {
+      await workSettled;
+      await cleanupWatchRuntime(owner);
     });
     watchNotified.clear();
     runningJobs.clear();
     for (const [id, sequence] of watchDeliveryCursors(ctx.sessionManager.getBranch?.() ?? []))
       watchNotified.set(id, sequence);
-    const owner = sessionId(ctx);
-    const readonlyGeneration = deliveryState.generation;
     const readAncestry = createJobAncestryReader(nativeTuiStateRoot(process.env, homedir()), owner);
     let readonlyJobs!: HarnessReadOnlyJobs;
     const assertReadonlyOwner = () => {
       if (
         sessionContext !== ctx ||
         sessionId(ctx) !== owner ||
-        deliveryState.generation !== readonlyGeneration ||
         (globalThis as any)[HARNESS_READONLY_KEY]?.jobs !== readonlyJobs
       )
         throw new Error("Read-only jobs service is stale or unavailable");
@@ -1605,28 +1518,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
     };
     (globalThis as any)[LOCAL_JOB_CONTROLLER_KEY] = localController;
     await updateStatus(ctx);
-    runDeliveryEffects(startEffects);
-    void manager()
-      .then(async (service) => {
-        const records = await service.list(1000);
-        if (sessionContext !== ctx || deliveryState.generation !== readonlyGeneration) return;
-        for (const record of records)
-          if (record.metadata.sessionId === owner && !record.metadata.infrastructure) {
-            reapedJobNames.set(
-              record.metadata.id,
-              record.metadata.name
-                ? preview(record.metadata.name, 80)
-                : preview(record.metadata.command, 80),
-            );
-          }
-      })
-      .catch(() => {});
+    await ownerLifetime.background("background-job/poll", () => poll(ctx, ownerLifetime));
+    ownerLifetime.every("background-job/poll", POLL_MS, () => poll(ctx, ownerLifetime));
   });
 
   const cleanupWatchRuntime = async (owner: string) => {
     if (!managerPromise) return;
     try {
-      const service = await manager();
+      const service = await managerPromise;
       const watches = new WatchManager(service, owner);
       const currentControllerToken = await processStartToken(process.pid);
       await new JobStore(join(watches.root, "lock-state")).withLock(async (assertOwned) => {
@@ -1655,8 +1554,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
     }
   };
 
-  pi.on("session_shutdown", async (_event, ctx) => {
-    const owner = sessionId(ctx);
+  pi.on("session_shutdown", async (event, ctx) => {
     if ((globalThis as any)[JOB_BROKER_KEY] === broker) delete (globalThis as any)[JOB_BROKER_KEY];
     if ((globalThis as any)[LOCAL_JOB_CONTROLLER_KEY] === localController)
       delete (globalThis as any)[LOCAL_JOB_CONTROLLER_KEY];
@@ -1670,36 +1568,34 @@ export default function backgroundJob(pi: ExtensionAPI) {
     }
     readonlyJobsByContext.delete(ctx as object);
 
-    const shutdownEffects = dispatchDelivery({
-      type: "session-shutdown",
-      sessionId: owner,
-    });
     sessionContext = undefined;
     runningReminderArmed = false;
     watchNotified.clear();
-    runDeliveryEffects(shutdownEffects);
-    if (shutdownEffects.some((effect) => effect.type === "wait-poll")) await pollCompletion;
-    if (shutdownEffects.some((effect) => effect.type === "abort-expiry-and-wait"))
-      await stopExpiry();
-    await cleanupWatchRuntime(owner);
+    const report = await lifetime?.stop({ reason: event.reason });
+    const survivors = report?.survivors.filter((item) => item.name.startsWith("background-job/"));
+    if (survivors?.length)
+      console.error("Background job shutdown has unfinished runtime work.", survivors);
   });
 
-  pi.on("agent_end", async (_event, ctx) => {
-    const remind = runningReminderArmed;
-    runningReminderArmed = false;
-    if (!remind) return;
-    try {
-      const service = await manager();
-      const ownerSessionId = sessionId(ctx);
-      const records = (await service.list(1000)).filter(
-        (record) => record.metadata.sessionId === ownerSessionId,
-      );
-      for (const record of records) await deliverTerminal(ctx, service, record);
-    } catch (error) {
-      if (ctx.hasUI)
-        setStatusIfChanged(ctx.ui, "background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
-    }
-  });
+  pi.on(
+    "agent_end",
+    ownWork("reminder", async (_event, ctx) => {
+      const remind = runningReminderArmed;
+      runningReminderArmed = false;
+      if (!remind) return;
+      try {
+        const service = await manager();
+        const ownerSessionId = sessionId(ctx);
+        const records = (await service.list(1000)).filter(
+          (record) => record.metadata.sessionId === ownerSessionId,
+        );
+        for (const record of records) await deliverTerminal(ctx, service, record);
+      } catch (error) {
+        if (ctx.hasUI)
+          setStatusIfChanged(ctx.ui, "background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
+      }
+    }),
+  );
 
   const jobTool = {
     name: "background_job",
@@ -1742,7 +1638,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
         "Report only information relevant to the user. yield does not retrieve output.",
     ],
     parameters: JobParameters,
-    async execute(toolCallId, rawParams, signal, _onUpdate, ctx) {
+    execute: ownWork("tool", async (toolCallId, rawParams, signal, _onUpdate, ctx) => {
+      signal = signal ? AbortSignal.any([lifetime!.signal, signal]) : lifetime!.signal;
       const params = rawParams as Params;
       validateJobParams(params);
       const releaseOperation = reapReservation.enter();
@@ -1753,41 +1650,47 @@ export default function backgroundJob(pi: ExtensionAPI) {
           let stopped: JobRecord | undefined;
           try {
             return await withDeadline(
-              async (deadline) => {
-                try {
-                  const service = await manager();
-                  const internal = (rawParams as any)[INTERNAL_JOB_CALL];
-                  const owner = sessionId(ctx);
-                  assertOwned(await service.get(id), owner, internal?.childId);
-                  // Expiry during lookup must not authorize a later cancellation.
-                  if (deadline.aborted) throw deadline.reason;
-                  requested = true;
-                  const record = await service.cancel(id);
-                  reapedJobNames.set(
-                    id,
-                    record.metadata.name
-                      ? preview(record.metadata.name, 80)
-                      : preview(record.metadata.command, 80),
-                  );
-                  if (record.result) stopped = record;
-                  // A late result belongs to the normal completion delivery path.
-                  if (!deadline.aborted) {
-                    if (record.result) await service.store.markNotified(id);
-                    if (["completed", "failed", "cancelled", "lost"].includes(record.status)) {
-                      quietState.consume(ctx, "job", id);
-                      quietState.consume(ctx, "notification", `${id}:stall`);
+              // Tracked apart from the reply deadline, so shutdown joins a late stop.
+              (deadline) =>
+                lifetime!.run(
+                  "background-job/cancel",
+                  async () => {
+                    try {
+                      const service = await manager();
+                      const internal = (rawParams as any)[INTERNAL_JOB_CALL];
+                      const owner = sessionId(ctx);
+                      assertOwned(await service.get(id), owner, internal?.childId);
+                      // Expiry during lookup must not authorize a later cancellation.
+                      if (deadline.aborted) throw deadline.reason;
+                      requested = true;
+                      const record = await service.cancel(id);
+                      reapedJobNames.set(
+                        id,
+                        record.metadata.name
+                          ? preview(record.metadata.name, 80)
+                          : preview(record.metadata.command, 80),
+                      );
+                      if (record.result) stopped = record;
+                      // A late result belongs to the normal completion delivery path.
+                      if (!deadline.aborted) {
+                        if (record.result) await service.store.markNotified(id);
+                        if (["completed", "failed", "cancelled", "lost"].includes(record.status)) {
+                          quietState.consume(ctx, "job", id);
+                          quietState.consume(ctx, "notification", `${id}:stall`);
+                        }
+                      }
+                      await updateStatus(ctx, [{ job_id: id, status: record.status }]);
+                      return toolResult(recordText(record), {
+                        action: params.action,
+                        ...publicDetails(record),
+                      });
+                    } finally {
+                      // Keep reap excluded until the stop actually settles, even after expiry.
+                      releaseOperation();
                     }
-                  }
-                  await updateStatus(ctx, [{ job_id: id, status: record.status }]);
-                  return toolResult(recordText(record), {
-                    action: params.action,
-                    ...publicDetails(record),
-                  });
-                } finally {
-                  // Keep reap excluded until the stop actually settles, even after expiry.
-                  releaseOperation();
-                }
-              },
+                  },
+                  { destructive: true },
+                ),
               30_000,
               { what: "Background job cancellation" },
             );
@@ -2183,7 +2086,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
       } finally {
         if (params.action !== "cancel") releaseOperation();
       }
-    },
+    }),
     renderCall(args, theme, context) {
       const params = args as Params;
       const state = context?.state as { jobName?: string } | undefined;

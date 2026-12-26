@@ -22,7 +22,7 @@ test("Darwin registers no background job integration", () => {
   }
 });
 
-test("background-job token adapter preserves Linux and Darwin identities", async () => {
+test("background-job token adapter preserves Linux identities", async () => {
   const linux = await processStartToken(42, {
     platform: "linux",
     readFile: async () => {
@@ -33,18 +33,4 @@ test("background-job token adapter preserves Linux and Darwin identities", async
     },
   });
   assert.equal(linux, "linux-proc:987");
-
-  const darwin = await processStartToken(42, {
-    platform: "darwin",
-    async execFileAsync(command, args, options) {
-      assert.equal(command, "ps");
-      assert.deepEqual(args, ["-o", "lstart=", "-p", "42"]);
-      assert.equal(options.env.TZ, "UTC");
-      return { stdout: "Mon Jun  8 12:34:56 2026\n" };
-    },
-    async readFile() {
-      throw new Error("must not read procfs on Darwin");
-    },
-  });
-  assert.equal(darwin, "ps-lstart:Mon Jun 8 12:34:56 2026");
 });

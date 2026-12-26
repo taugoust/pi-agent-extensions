@@ -240,6 +240,7 @@ real code and compares the real state with the model after every step.
 | `goals`            | the saved Goal registry, with a scripted executor                            |
 | `jobs`             | the background job store, manager and watch runner                           |
 | `job-cleanup`      | the worker job cleanup reducer's inventory and locked recheck                |
+| `attempts`         | a real subagent manager with the test provider                               |
 | `auto-reap`        | the native lifecycle reducer decision against model scenarios                |
 | `retained-control` | retained lifecycle reducers plus real worker cleanup client/server scenarios |
 
@@ -298,7 +299,21 @@ still commit its launch after the restart, because `canCommitLaunch` checked Run
 process. Commit now requires a live process. The `launchDiesAcrossRestartTest` scenario refuses that
 commit, observes Lost and reconciles the intent so Start can retry. Recovery reaches the same clean
 result. The real registry's stuck unrecorded Start is already #367, not a new bug. The adapter only
-reports `launch-lost-on-parent-restart` for a still live launch with a pending Start or Resume.
+reports `launch-lost-on-parent-restart` for a still live launch with a pending Start or Resume. An
+attempts adapter startup timeout (`launch-failed`) from the original run did not reproduce on
+replay.
+
+Seed `0x039cf5293e0b` exposed an attempts adapter mistake, `cancelled-status-sticks`. The saved
+trace cancels at step 23, prompts at step 24 and fails at step 25. Prompt sets the parent's status
+to running before observing the turn (`subagent/headless-foreground.ts:3432`). A refresh can still
+read the previous cancelled report (`headless-foreground.ts:1079-1113`). The adapter used to treat
+that idle view as the new settlement. Loaded replays also reached the same race at step 20, after
+the earlier cancel and prompt. At step 25 the parent still held cancellation report 26 while the
+worker had settled failure report 32. A refresh 500 ms later showed failed with report 32.
+Settlement now waits for a new worker report and for the parent to observe that exact report before
+comparing status and outcome. A fresh report that stays cancelled is still a mismatch, not a known
+difference. The freshness regression tests run with
+`node --test spec/lifecycle/diff/attempts/settlement.test.mjs`.
 
 The frozen original differential baseline caught 21 of its 22 plants. Mainline additions have since
 expanded `diff/planted.json` to 27 plants. The original expected miss, `completion-redelivered`,

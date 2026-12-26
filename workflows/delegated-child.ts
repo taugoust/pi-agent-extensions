@@ -23,12 +23,15 @@ export function createDelegatedChildGoalService(
   commands: GoalCommandController,
   options: { hostOwnedPublication?: boolean } = {},
 ) {
+  const lifetime = runtime.lifetime;
   let ctx = initial;
-  let lane: Promise<unknown> = Promise.resolve();
   const sessionId = ctx.sessionManager.getSessionId();
   // The authenticated launcher seeds these from the parent's confirmed policy.
   let state = initialState(sessionId, runtime.settings.continuationLimits);
   let recorder: ReturnType<typeof createGoalStoryRecorder> | undefined;
+  lifetime.defer("child-goal", () => {
+    state = step(state, { type: "shutdown" }).state;
+  });
   const observation = (): Observation => ({
     sessionId: ctx.sessionManager.getSessionId(),
     activeGoal: runtime.activeGoal,
@@ -101,10 +104,13 @@ export function createDelegatedChildGoalService(
       goal: view!,
     };
   }
+  let lane: Promise<unknown> = Promise.resolve();
   function serial<T>(fn: () => Promise<T> | T): Promise<T> {
-    const next = lane.then(fn);
-    lane = next.catch(() => {});
-    return next;
+    return lifetime.run("child-control", () => {
+      const result = lane.then(fn);
+      lane = result.catch(() => {});
+      return result;
+    });
   }
   const commandContext = () =>
     new Proxy(ctx, {
@@ -250,7 +256,11 @@ export function createDelegatedChildGoalService(
       event: PrEvent,
     ) {
       return serial(() => {
-        current(entryId, childGoalId, activationId);
+        send({
+          type: "current",
+          observation: observation(),
+          expected: { entryId, childGoalId, activationId },
+        });
         runtime.applyHostPrEvent(ctx, ref, event);
         recordState();
         return snapshot();
@@ -273,8 +283,6 @@ export function createDelegatedChildGoalService(
       if (send({ type: "context", sessionId: next.sessionManager.getSessionId() }).allowed)
         ctx = next;
     },
-    dispose() {
-      send({ type: "shutdown" });
-    },
+    dispose: () => lifetime.stop(),
   };
 }

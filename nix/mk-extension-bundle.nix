@@ -119,7 +119,6 @@ else
         cp ${self}/workflows/taskwarrior-transaction.mjs "$out/workflows/"
         cp ${self}/workflows/goal/prs.ts ${self}/workflows/goal/pr-record-machine.ts \
           ${self}/workflows/goal/accounting.ts ${self}/workflows/goal/wait.ts \
-          ${self}/workflows/goal/continuation-machine.ts \
           ${self}/workflows/goal/completion-summary.ts \
           ${self}/workflows/goal/host-publication-gate.ts \
           ${self}/workflows/goal/repositories.ts "$out/workflows/goal/"

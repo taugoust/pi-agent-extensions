@@ -3,12 +3,12 @@ import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import { processStartToken, stripTmuxExitFooter } from "./tmux.ts";
+import { processStartToken } from "./tmux.ts";
 const exec = promisify(execFile);
 export type PaneIdentity = {
   socket: string;
-  sessionId?: string;
-  windowId?: string;
+  sessionId: string;
+  windowId: string;
   serverPid: number;
   serverToken: string;
   paneId: string;
@@ -59,9 +59,8 @@ export function validatePaneIdentity(v: any): PaneIdentity {
     )
   )
     throw new Error("Invalid tmux identity fields");
-  if (v.sessionId !== undefined || v.windowId !== undefined)
-    if (!/^\$[0-9]+$/.test(v.sessionId ?? "") || !/^@[0-9]+$/.test(v.windowId ?? ""))
-      throw new Error("Invalid tmux session/window identity");
+  if (!/^\$[0-9]+$/.test(v.sessionId) || !/^@[0-9]+$/.test(v.windowId))
+    throw new Error("Invalid tmux session/window identity");
   for (const k of ["serverPid", "panePid"])
     if (!Number.isSafeInteger(v[k]) || v[k] < 1) throw new Error("Invalid tmux process identity");
   if (
@@ -225,13 +224,9 @@ export function requireSamePane(expected: PaneIdentity, actual: PaneObservation)
   validatePaneIdentity(expected);
   const got = actual.identity;
   // Session membership may change when the intact foreground window is promoted.
-  // Require the same server-global window; legacy identities without a window
-  // retain their original session restriction.
+  // Require the same server-global window.
   if (
-    (expected.windowId === undefined &&
-      expected.sessionId !== undefined &&
-      expected.sessionId !== got.sessionId) ||
-    (expected.windowId !== undefined && expected.windowId !== got.windowId) ||
+    expected.windowId !== got.windowId ||
     ["socket", "serverPid", "serverToken", "paneId", "created"].some(
       (k) => (expected as any)[k] !== (got as any)[k],
     ) ||
@@ -256,42 +251,7 @@ export async function capturePane(tmux: string, identity: PaneIdentity): Promise
   requireSamePane(identity, await inspectPane(tmux, identity.paneId, identity.socket));
   // A capture taken while another job reached the foreground is discarded.
   await requireSameJob(identity);
-  return before.dead ? stripTmuxExitFooter(output) : output;
-}
-export async function requireAvailablePane(pane: PaneObservation): Promise<void> {
-  const identityForOrAbsent = async (pid: number): Promise<string | undefined> => {
-    try {
-      return await processStartToken(pid);
-    } catch (error) {
-      try {
-        process.kill(pid, 0);
-      } catch (probeError) {
-        if ((probeError as NodeJS.ErrnoException).code === "ESRCH") return undefined;
-        throw new Error("Cannot verify the process identity for this pane");
-      }
-      throw new Error(
-        `Cannot verify the process identity for this pane. ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
-  };
-  if (pane.piPid) {
-    if (await identityForOrAbsent(pane.piPid))
-      throw new Error("Cannot adopt a pane hosting a live Pi controller");
-  }
-  if (pane.owner) {
-    const match = /^([0-9]+):([a-f0-9]{64})$/.exec(pane.owner);
-    if (!match) throw new Error("Pane has an unrecognized management owner");
-    const ownerPid = Number(match[1]);
-    const current = await identityForOrAbsent(ownerPid);
-    if (
-      ownerPid !== process.pid &&
-      current &&
-      createHash("sha256").update(current).digest("hex") === match[2]
-    )
-      throw new Error("Pane is managed by another live Pi process. It was not interrupted");
-  } else if (pane.identity.controlToken) throw new Error("Pane management metadata is incomplete");
+  return output;
 }
 async function guardedPaneCommand(tmux: string, id: PaneIdentity, command: string): Promise<void> {
   const eq = (name: string, value: string | number) => `#{==:#{${name}},${value}}`;

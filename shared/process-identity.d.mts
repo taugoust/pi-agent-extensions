@@ -7,21 +7,10 @@ export type ProcessIdentityEnvironment = {
 
 export type ProcessIdentityOptions = {
   platform?: NodeJS.Platform | string;
-  execFileSync?: (
-    command: string,
-    args: string[],
-    options: Record<string, unknown>,
-  ) => string | Buffer;
-  execFileAsync?: (
-    command: string,
-    args: string[],
-    options: Record<string, unknown>,
-  ) => Promise<{ stdout: string | Buffer }>;
   readFile?: (path: string, encoding: string) => Promise<string | Buffer>;
   readFileSync?: (path: string, encoding: string) => string | Buffer;
   readlinkSync?: (path: string) => string | Buffer;
   hostname?: () => string;
-  env?: NodeJS.ProcessEnv;
 };
 
 /** Async process identity for callers that use asynchronous process readers. */

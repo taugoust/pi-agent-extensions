@@ -1,4 +1,5 @@
 import { registerHooks } from "node:module";
+import { createLifetime } from "../shared/runtime-lifetime.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 const seams = {
@@ -13,9 +14,11 @@ const seams = {
     }});
     pi.registerCommand('goal',{async handler(args){if(args.trim()!=='status')` +
     `fixture.state={...fixture.state,id:'command-rotated',text:args}}});
-    return {runtime:{get activeGoal(){return fixture.state}},commands:{}};
+    return {runtime:{lifetime:fixture.lifetime,get activeGoal(){return fixture.state}},commands:{}};
   }`,
   "./goal/mutations.ts": "export function bindGoalMutations(){return ()=>{}}",
+  "./goal-reference-tool.ts": "export function registerGoalReferenceTool(){}",
+  "../shared/extension-defaults.ts": "export function readExtensionDefaults(){return {}}",
   "./worktree/worktree.js": "export default function worktree(){}",
   "./worktree/settings.js":
     "export function createWorktreeSettingsRuntime(){return {}};" +
@@ -48,7 +51,7 @@ function fixture(delegatedChild) {
     status: "active",
     tokensUsed: 23,
   };
-  const data = { state: structuredClone(state) };
+  const data = { lifetime: createLifetime(), state: structuredClone(state) };
   globalThis.__ownershipFixture = data;
   workflows(
     {
@@ -97,6 +100,7 @@ test(
       await f.commands.get("goal").handler("status", f.ctx);
       assert.deepEqual(f.data.state, f.state);
     } finally {
+      await f.data.lifetime.stop();
       delete globalThis.__ownershipFixture;
     }
   },

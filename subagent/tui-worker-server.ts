@@ -40,7 +40,6 @@ import type {
 } from "../shared/tui-worker-protocol.ts";
 import { TuiWorkerStore, readPrivateJson } from "./tui-worker-store.ts";
 import { currentGuidanceScope, rebindGuidance } from "./guidance-binding.ts";
-import * as amendmentRecoveryMachine from "./acceptance-amendment-recovery-machine.ts";
 import { readTaskOutcome, validateAcceptance, validateTaskOutcome } from "./outcome.ts";
 import { stepContinuationBudget } from "./continuation-budget-machine.ts";
 import {
@@ -104,7 +103,6 @@ const MUTATIONS = new Set([
   "cancel",
   "compact",
   "verify",
-  "amend_acceptance",
   "exit",
   "prepare_reap",
   "promote",
@@ -192,12 +190,7 @@ export class TuiWorkerServer {
     this.store = store;
     this.adapter = adapter;
     this.manifest = store.readManifest();
-    this.state = store.readState();
-    this.state.acceptanceScope ??= {
-      revision: this.manifest.acceptanceRevision ?? 1,
-      criteria: validateAcceptance(this.manifest.acceptance),
-      audit: [],
-    };
+    this.state = store.readState(true);
     this.state.autoContinuation = stepContinuationBudget(this.state.autoContinuation, {
       type: "reload",
     }).state;
@@ -266,10 +259,7 @@ export class TuiWorkerServer {
     return reply.response;
   }
   getAcceptanceCriteria(): string[] {
-    return this.state.acceptanceScope?.criteria ?? validateAcceptance(this.manifest.acceptance);
-  }
-  getAcceptanceRevision(): number {
-    return this.state.acceptanceScope?.revision ?? this.manifest.acceptanceRevision ?? 1;
+    return validateAcceptance(this.manifest.acceptance);
   }
   private verificationIdentity(): VerificationIdentity {
     const m = this.manifest;
@@ -595,8 +585,7 @@ export class TuiWorkerServer {
     if (signal?.aborted)
       throw new Error("Outcome tool cancelled before recording. Worker state is unchanged");
     const artifact = this.store.artifact("outcome", this.state.sequence + 1, data);
-    const scopeRevision = this.getAcceptanceRevision();
-    this.turn({ type: "outcome", artifact, scopeRevision });
+    this.turn({ type: "outcome", artifact });
     const outcome = validateTaskOutcome(data, this.getAcceptanceCriteria());
     if (outcome.state === "delivered" && this.manifest.verification?.length) {
       this.persist();
@@ -823,7 +812,6 @@ export class TuiWorkerServer {
     try {
       return (
         !!this.state.lastOutcome &&
-        this.state.outcomeScopeRevision === this.getAcceptanceRevision() &&
         readTaskOutcome(this.state.lastOutcome, this.getAcceptanceCriteria())?.state === "delivered"
       );
     } catch {
@@ -863,9 +851,7 @@ export class TuiWorkerServer {
       lastReport: this.state.lastReport,
       lastOutcome: this.state.lastOutcome,
       reportOutcome: this.state.reportOutcome,
-      acceptanceRevision: this.getAcceptanceRevision(),
       acceptance: this.getAcceptanceCriteria(),
-      outcomeScopeRevision: this.state.outcomeScopeRevision,
       sequence: this.state.sequence,
       pid: process.pid,
       sessionFile: this.manifest.sessionFile,
@@ -1156,64 +1142,6 @@ export class TuiWorkerServer {
       now: new Date().toISOString(),
     });
     if (!retry.accepted) return fail(retry.code!, retry.reason!);
-    const amendmentRecovery = retry.effects.find((effect) => effect.type === "recover-amendment");
-    if (amendmentRecovery?.type === "recover-amendment") {
-      const recoveryVerification =
-        amendmentRecoveryMachine.shouldResetVerificationForAmendmentRecovery(
-          amendmentRecovery.action,
-        )
-          ? this.verificationPolicy({
-              type: "flight",
-              action: "new-turn",
-              configured: !!this.manifest.verification?.length,
-              active: !!this.verificationFlight,
-              retained: !!this.state.verification,
-              identity: this.verificationIdentity(),
-              contract: verificationContract(this.manifest.verification ?? []),
-            })
-          : undefined;
-      if (amendmentRecovery.action === "apply") {
-        const applied = this.turn({
-          type: "amend-acceptance",
-          expectedRevision: r.expectedRevision,
-          revision: r.revision,
-          criteria: r.criteria,
-          reason: r.reason,
-          at: amendmentRecovery.at,
-          ownerSessionId: r.ownerSessionId,
-          attempt: r.attempt,
-          workerEpoch: r.workerEpoch,
-          requestId: r.requestId,
-        });
-        if (!applied.accepted)
-          return fail(applied.code ?? "stale", applied.reason ?? "Amendment refused");
-      }
-      if (recoveryVerification) {
-        if (recoveryVerification.effects.includes("abort")) this.verificationAbort?.abort();
-        this.verificationGeneration = recoveryVerification.state.generation!;
-        if (recoveryVerification.effects.includes("replace-record"))
-          this.state.verification = recoveryVerification.state.record;
-        if (recoveryVerification.effects.includes("update-record"))
-          Object.assign(this.state.verification!, recoveryVerification.state.record);
-      }
-      this.persist();
-      const completed = this.turn({
-        type: "complete",
-        request: r,
-        key: receiptKey,
-        digest,
-        data: {
-          acceptanceRevision: r.revision,
-          acceptance: r.criteria,
-          verification: this.verificationSnapshot(),
-          recovered: true,
-        },
-      });
-      const reply = completed.effects.find((effect) => effect.type === "reply");
-      if (reply?.type !== "reply")
-        return fail("unavailable", "Acceptance recovery response unavailable");
-      return reply.response;
-    }
     const replay = retry.effects.find((effect) => effect.type === "reply");
     if (replay?.type === "reply") return replay.response;
     // Exact retries replay their receipt above, even while closing.
@@ -1229,7 +1157,6 @@ export class TuiWorkerServer {
             promptEnqueueAck: true,
             promptReceiptLookup: true,
             cleanupReceiptGenerations: true,
-            acceptanceScopeAmendment: true,
           },
         },
       });
@@ -1251,7 +1178,6 @@ export class TuiWorkerServer {
             promptEnqueueAck: true,
             promptReceiptLookup: true,
             cleanupReceiptGenerations: true,
-            acceptanceScopeAmendment: true,
           },
         },
       });
@@ -1334,74 +1260,6 @@ export class TuiWorkerServer {
         next: r.placement,
       });
       if (!promotion.accepted) return fail("invalid", promotion.reason!);
-    }
-    if (r.operation === "amend_acceptance") {
-      if (this.manifest.assignedGoal)
-        return fail("invalid", "Managed Goal acceptance cannot be amended independently");
-      const current = this.state.acceptanceScope;
-      if (
-        !current ||
-        r.expectedRevision !== current.revision ||
-        r.revision !== current.revision + 1
-      )
-        return fail("stale", "Acceptance scope revision changed");
-      if (current.audit.length >= 1000)
-        return fail("unavailable", "Acceptance amendment audit is full");
-      if (!r.criteria.every((criterion) => current.criteria.includes(criterion)))
-        return fail("invalid", "Acceptance amendment may only narrow assigned criteria");
-      const verification = this.verificationPolicy({
-        type: "flight",
-        action: "new-turn",
-        configured: !!this.manifest.verification?.length,
-        active: !!this.verificationFlight,
-        retained: !!this.state.verification,
-        identity: this.verificationIdentity(),
-        contract: verificationContract(this.manifest.verification ?? []),
-      });
-      const capacity = this.turn({
-        type: "capacity",
-        mutation: true,
-        operation: r.operation,
-        key: receiptKey,
-      });
-      if (!capacity.accepted) return fail(capacity.code!, capacity.reason!);
-      this.recordReceipt(receiptKey, digest, undefined, r.operation);
-      this.persist();
-      const amended = this.turn({
-        type: "amend-acceptance",
-        expectedRevision: r.expectedRevision,
-        revision: r.revision,
-        criteria: r.criteria,
-        reason: r.reason,
-        at: new Date().toISOString(),
-        ownerSessionId: r.ownerSessionId,
-        attempt: r.attempt,
-        workerEpoch: r.workerEpoch,
-        requestId: r.requestId,
-      });
-      if (!amended.accepted)
-        return fail(amended.code ?? "stale", amended.reason ?? "Amendment refused");
-      if (verification.effects.includes("abort")) this.verificationAbort?.abort();
-      this.verificationGeneration = verification.state.generation!;
-      if (verification.effects.includes("replace-record"))
-        this.state.verification = verification.state.record;
-      if (verification.effects.includes("update-record"))
-        Object.assign(this.state.verification!, verification.state.record);
-      this.persist();
-      const completed = this.turn({
-        type: "complete",
-        request: r,
-        key: receiptKey,
-        digest,
-        data: {
-          acceptanceRevision: r.revision,
-          acceptance: r.criteria,
-          verification: this.verificationSnapshot(),
-        },
-      });
-      return completed.effects.find((effect) => effect.type === "reply")!.type === "reply"
-        ? (completed.effects.find((effect) => effect.type === "reply") as any).response
-        : fail("unavailable", "Acceptance amendment response unavailable");
     }
     if (r.operation === "prepare_reap" && this.state.sealed) {
       const capacity = this.turn({
