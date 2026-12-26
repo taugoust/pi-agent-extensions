@@ -2008,7 +2008,7 @@ export class BackgroundJobManager {
 
   async signal(id: string, signal: "SIGINT" | "SIGTERM"): Promise<JobRecord> {
     const record = await this.get(id);
-    if (record.launch && !record.launch.unit)
+    if (record.status === "unavailable" && record.launch && !record.launch.unit)
       throw new Error(
         `Background job ${id} is a legacy launch without a systemd unit identity. ` +
           "Signal is unavailable",
@@ -2043,7 +2043,7 @@ export class BackgroundJobManager {
 
   async cancel(id: string): Promise<JobRecord> {
     const record = await this.get(id);
-    if (record.launch && !record.launch.unit)
+    if (record.status === "unavailable" && record.launch && !record.launch.unit)
       throw new Error(
         `Background job ${id} is a legacy launch without a systemd unit identity. ` +
           "Cancel is unavailable",
