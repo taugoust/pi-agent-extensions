@@ -369,6 +369,7 @@ runtimeTests=(
   subagent/headless-child-machine.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts
+  subagent/maintenance-shutdown.test.ts
   subagent/schema.test.ts
   subagent/session-source.test.ts
   subagent/retained-session.test.ts

@@ -998,6 +998,7 @@ export class TuiNativeManager {
   private groupRefreshes = new Map<Group, Promise<void>>();
   private childLaunches = new Map<Child, Promise<void>>();
   private retentionTimer?: ReturnType<typeof setInterval>;
+  private maintenanceFlight?: Promise<void>;
   private retentionFlights = new Set<Promise<string[]>>();
   private groupIndexTimer?: ReturnType<typeof setInterval>;
   private groupWatcher?: ReturnType<typeof watch>;
@@ -1606,6 +1607,7 @@ export class TuiNativeManager {
     this.groupWatcher?.close();
     try {
       this.groupWatcher = watch(join(this.root, "groups"), (_event, filename) => {
+        if (this.closed) return;
         if (!filename) {
           try {
             this.refreshGroupIndex();
@@ -1625,6 +1627,7 @@ export class TuiNativeManager {
     }
     if (this.groupIndexTimer) clearInterval(this.groupIndexTimer);
     this.groupIndexTimer = setInterval(() => {
+      if (this.closed) return;
       try {
         this.refreshGroupIndex();
       } catch {}
@@ -1959,10 +1962,17 @@ export class TuiNativeManager {
     this.timer.unref?.();
     if (this.retentionTimer) clearInterval(this.retentionTimer);
     const maintenance = () => {
-      void this.cleanupExpiredGroups()
+      if (this.closed || this.maintenanceFlight) return;
+      const flight = this.cleanupExpiredGroups()
         .catch((error) => this.reportBackgroundFailure("Cleaning up expired worker groups", error))
-        .then(() => this.reapDeadOwnerGroups(owner))
-        .catch((error) => this.reportBackgroundFailure("Reaping dead owners' workers", error));
+        .then(() => {
+          if (!this.closed) return this.reapDeadOwnerGroups(owner);
+        })
+        .catch((error) => this.reportBackgroundFailure("Reaping dead owners' workers", error))
+        .finally(() => {
+          if (this.maintenanceFlight === flight) this.maintenanceFlight = undefined;
+        });
+      this.maintenanceFlight = flight;
     };
     this.retentionTimer = setInterval(maintenance, 6 * 60 * 60 * 1000);
     this.retentionTimer.unref?.();
@@ -1971,6 +1981,7 @@ export class TuiNativeManager {
   }
   /** A refresh nobody waits for. It retries every second, and a new failure is reported once. */
   private backgroundRefresh(owner: string): void {
+    if (this.closed) return;
     void this.refresh(owner).then(
       () => (this.backgroundFailure = undefined),
       (error) => this.reportBackgroundFailure("Refreshing workers", error),
@@ -2030,6 +2041,8 @@ export class TuiNativeManager {
     if (this.groupIndexTimer) clearInterval(this.groupIndexTimer);
     this.groupWatcher?.close();
     this.groupWatcher = undefined;
+    await this.maintenanceFlight?.catch(() => undefined);
+    await Promise.allSettled([...this.descendantFlights.values()]);
     await this.launchQueue.catch(() => undefined);
     await this.queue.catch(() => undefined);
     await this.refreshFlight?.catch(() => undefined);
@@ -2321,7 +2334,7 @@ export class TuiNativeManager {
   // without leaving a persistent refusal that could prevent recovery after a restart.
   private readonly deadOwnerReapFailures = new Map<string, string>();
   private async reapDeadOwnerGroups(owner: string): Promise<void> {
-    if (this.inventoryErrors.length) return;
+    if (this.closed || this.inventoryErrors.length) return;
     const refused = (id: string, error: unknown) => {
       const cause = error instanceof Error ? error.message : String(error);
       if (this.deadOwnerReapFailures.get(id) === cause) return;
@@ -2336,6 +2349,7 @@ export class TuiNativeManager {
       const candidates = [...this.groupIndex.keys()].sort();
       const covered = new Set<string>();
       for (const id of candidates) {
+        if (this.closed) return;
         if (covered.has(id)) continue;
         let root: Group | undefined;
         try {
@@ -2346,7 +2360,8 @@ export class TuiNativeManager {
         if (
           !root ||
           root.owner === owner ||
-          (await this.ownerProcessGone(root.owner, [root])) !== true
+          (await this.ownerProcessGone(root.owner, [root])) !== true ||
+          this.closed
         )
           continue;
         let descendants: Group[];
@@ -2360,7 +2375,7 @@ export class TuiNativeManager {
         groups.forEach((group) => covered.add(group.id));
         let finished = true;
         for (const group of groups) {
-          if ((await this.ownerProcessGone(group.owner, groups)) !== true) {
+          if (this.closed || (await this.ownerProcessGone(group.owner, groups)) !== true) {
             finished = false;
             break;
           }
@@ -2372,7 +2387,7 @@ export class TuiNativeManager {
           }
           if (!finished) break;
         }
-        if (finished) {
+        if (finished && !this.closed) {
           try {
             const reaped = await this.reapStoppedDescendants(groups, {
               automatic: true,
@@ -3104,6 +3119,7 @@ export class TuiNativeManager {
       let attempted = cursor;
       try {
         for (const name of names) {
+          if (this.closed) break;
           attempted = name;
           await assertOwned();
           let group: Group;
@@ -3353,17 +3369,24 @@ export class TuiNativeManager {
     freshInventory = true,
     targets?: Group[],
   ): Promise<Group[]> {
+    if (this.closed) return [];
     const groups =
       targets ?? this.descendantGroups(owner, undefined, undefined, false, freshInventory);
     for (const session of new Set(groups.map((g) => g.owner))) {
+      if (this.closed) break;
       const processGone = await this.ownerProcessGone(session, groups);
+      if (this.closed) break;
       if (processGone === "unknown") continue;
       for (let index = 0; index < groups.length; index++) {
+        if (this.closed) break;
         const g = groups[index];
         if (g.owner !== session) continue;
         const snapshot = this.groupDiskSnapshots.get(g) ?? JSON.stringify(g);
-        for (const c of g.children) await this.observe(g, c, true);
-        if (!processGone) continue;
+        for (const c of g.children) {
+          if (this.closed) break;
+          await this.observe(g, c, true);
+        }
+        if (this.closed || !processGone) continue;
         await this.persistDeadOwnerGroup(g, groups, snapshot);
       }
     }
@@ -5976,7 +5999,7 @@ export class TuiNativeManager {
     const autoReap: Group[] = [];
     const autoReapChildren: { group: Group; child: Child }[] = [];
     const flight = Promise.resolve().then(async () => {
-      if (this.reapReserved) return;
+      if (this.closed || this.reapReserved) return;
       this.resolveReapingCompletions(owner);
       if (
         !publicationStep(
@@ -6309,6 +6332,7 @@ export class TuiNativeManager {
     } finally {
       this.lifecycleFlight({ type: reapTarget ? "endReap" : "endRefresh", flight });
     }
+    if (this.closed) return;
     // Reap cleanup runs outside refresh so list and other read-only observations stay responsive.
     // Track these flights so shutdown still waits for their durable completion.
     const startReap = (flight: Promise<void>) => {
