@@ -247,7 +247,6 @@ type SingleResult = {
   command?: string;
   args?: string[];
   childAgentDir?: string;
-  rpcDiagnostics?: NativeSubagentRpcDiagnostics;
   taskOutcome?: TaskOutcome;
   task_outcome?: TaskOutcomeSummary;
   task_id?: string;
@@ -3719,13 +3718,7 @@ export default function (pi: ExtensionAPI) {
         );
       return native.failed ? { isError: true } : undefined;
     }
-    const details = event.details as
-      | SubagentDetails
-      | BackgroundSubagentDetails
-      | SubagentControlDetails
-      | undefined;
-    const control = details as SubagentControlDetails | undefined;
-    if (control?.subagent_control) return control.failed ? { isError: true } : undefined;
+    const details = event.details as SubagentDetails | BackgroundSubagentDetails | undefined;
     const background = details as BackgroundSubagentDetails | undefined;
     if (background?.background_subagent) {
       if (!event.isError && !lifecycleClosing && sessionContext === ctx) {
@@ -4656,10 +4649,7 @@ export default function (pi: ExtensionAPI) {
           0,
           0,
         );
-      if (
-        (result.details as BackgroundSubagentDetails | undefined)?.background_subagent ||
-        (result.details as SubagentControlDetails | undefined)?.subagent_control
-      ) {
+      if ((result.details as BackgroundSubagentDetails | undefined)?.background_subagent) {
         const text =
           result.content.find((part: any) => part?.type === "text")?.text ?? "(no output)";
         return new Text(text, 0, 0);

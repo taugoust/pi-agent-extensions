@@ -958,15 +958,7 @@ test("pi-auto caller preflight is retryable before allocating a VM attempt", asy
   };
   const origins = [{ ...repository, baseline_commit: "a".repeat(40) }];
   await assert.rejects(
-    manager.launchGoal(
-      "owner",
-      "/workspace",
-      spec,
-      assignment,
-      undefined,
-      undefined,
-      origins,
-    ),
+    manager.launchGoal("owner", "/workspace", spec, assignment, undefined, undefined, origins),
     (error: unknown) => {
       assert.ok(isDelegatedGoalNoEffectError(error));
       return true;
@@ -974,15 +966,7 @@ test("pi-auto caller preflight is retryable before allocating a VM attempt", asy
   );
   assert.equal(launchCount, 0, "caller refusal is certified before attempting any launch");
   callerAvailable = true;
-  await manager.launchGoal(
-    "owner",
-    "/workspace",
-    spec,
-    assignment,
-    undefined,
-    undefined,
-    origins,
-  );
+  await manager.launchGoal("owner", "/workspace", spec, assignment, undefined, undefined, origins);
   assert.equal(launchCount, 1, "the same Goal can launch after its caller is repaired");
   assert.equal(launched.automaticWorktrees, false);
   assert.equal(launched.systemPrompt, spec.systemPrompt);

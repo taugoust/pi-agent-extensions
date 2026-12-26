@@ -42,6 +42,7 @@ sources=(
   subagent/platform.test.ts
   subagent/backend.ts
   subagent/background.ts
+  subagent/child-identity.ts
   subagent/outcome.ts
   subagent/outcome.test.ts
   subagent/dashboard.ts
@@ -97,6 +98,7 @@ compileSources=(
   subagent/platform.test.ts
   subagent/backend.ts
   subagent/background.ts
+  subagent/child-identity.ts
   subagent/outcome.ts
   subagent/config.test.ts
   subagent/pi-invocation.test.ts
