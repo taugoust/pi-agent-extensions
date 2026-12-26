@@ -3107,10 +3107,14 @@ export default function (pi: ExtensionAPI) {
             };
           const rows = native.readonlyTaskList(sessionId);
           rows.sort((a: any, b: any) => Number(a.reaped === true) - Number(b.reaped === true));
-          const items = await native.readonlyTaskInventory(
-            sessionId,
-            rows.slice(offset, offset + limit),
+          // The bridge rejects frames over 64 KiB, and long summaries fill that before 50 rows.
+          const page = rows.slice(offset, offset + limit);
+          let bytes = 0;
+          const over = page.findIndex(
+            (row) => (bytes += Buffer.byteLength(JSON.stringify(row)) + 1) > 48 * 1024,
           );
+          if (over > 0) page.length = over;
+          const items = await native.readonlyTaskInventory(sessionId, page);
           assertReadonlyOwner();
           return {
             protocol: HARNESS_READONLY_PROTOCOL,
