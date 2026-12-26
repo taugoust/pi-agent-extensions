@@ -159,7 +159,8 @@ async function headless(root: string, changes: Change[]): Promise<void> {
     changes.push({ path: join(groups, name), records });
     for (const child of group.children ?? []) {
       const worker = /\/workers\/([0-9a-f]{24})$/.exec(String(child.directory ?? ""))?.[1];
-      const detail = `${child.reaped ? "read" : "unread"} ${taskLine(child.spec?.task)}`;
+      // Headless records don't say whether the result was read, so count them as unread.
+      const detail = `unread ${taskLine(child.spec?.task)}`;
       records.push({
         kind: "headless worker",
         id: `${name.slice(0, -5)} ${child.childId}`,
@@ -326,7 +327,9 @@ export async function migrateUpgradeFloor(
     const record = await readJson(join(rpcTasks, task, "state.json"));
     changes.push({
       path: join(rpcTasks, task),
-      records: [{ kind: "old RPC task", id: task, detail: taskLine(record?.spec?.task) }],
+      records: [
+        { kind: "old RPC task", id: task, detail: `unread ${taskLine(record?.spec?.task)}` },
+      ],
     });
   }
   changes.push({ path: rpcTasks, records: [] });
@@ -374,13 +377,14 @@ export async function migrateUpgradeFloor(
       if (!release) throw new Error(`${lock} is held. Something is still running`);
       releases.push(release);
     }
+    // Report first: a removal that fails half-way must not hide what it already deleted.
     for (const { path, text, records } of [...checkpoints, ...changes]) {
-      if (text === undefined) await rm(path, { recursive: true, force: true });
-      else await writeAtomic(path, text);
       for (const record of records) {
         report(record);
         retired.push(record);
       }
+      if (text === undefined) await rm(path, { recursive: true, force: true });
+      else await writeAtomic(path, text);
     }
     return retired;
   } finally {

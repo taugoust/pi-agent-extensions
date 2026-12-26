@@ -100,7 +100,7 @@ test("late record, checkpoint and read failures precede every deletion", async (
   }
 });
 
-test("each retirement is reported before a later failure", async () => {
+test("each retirement is reported before its record is touched", async () => {
   const { paths, jobs, exists, proc } = fixture();
   const audit: string[] = [];
   await assert.rejects(
@@ -110,7 +110,7 @@ test("each retirement is reported before a later failure", async () => {
     }),
   );
   assert.equal(audit.includes(id("a")), true);
-  assert.equal(exists(`${jobs}/${id("a")}`), false);
+  assert.equal(exists(`${jobs}/${id("a")}`), true);
   assert.equal(exists(`${jobs}/${id("c")}`), true);
 });
 
