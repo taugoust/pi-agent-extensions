@@ -657,6 +657,8 @@ type Group = {
     signature: string;
   };
 };
+/** One pass shares disk inventory, never cached process evidence or destructive fences. */
+type GroupInventory = Map<string, Group>;
 type RetainedGroupIndex = {
   owner: string;
   children: Array<{
@@ -1563,19 +1565,25 @@ export class TuiNativeManager {
       } else {
         this.retainedGroups.delete(id);
       }
+      return group;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") this.forgetGroup(id);
       else if (!this.inventoryErrors.includes(name)) this.inventoryErrors.push(name);
     }
   }
-  private refreshGroupIndex() {
+  private refreshGroupIndex(): GroupInventory {
+    const inventory: GroupInventory = new Map();
     const directory = join(this.root, "groups");
     const names = readdirSync(directory).filter((name) =>
       /^subagent-job-[a-f0-9]{24}\.json$/.test(name),
     );
     const present = new Set(names.map((name) => name.slice(0, -5)));
     for (const id of this.groupIndex.keys()) if (!present.has(id)) this.forgetGroup(id);
-    for (const name of names) this.refreshGroupIndexEntry(name);
+    for (const name of names) {
+      const group = this.refreshGroupIndexEntry(name);
+      if (group) inventory.set(group.id, group);
+    }
+    return inventory;
   }
   /** Replace the constructor snapshot only after this session owns its scheduler lease. */
   private reloadOwnedGroups(owner: string): void {
@@ -2210,9 +2218,10 @@ export class TuiNativeManager {
     verifiedOwners?: Set<string>,
     strictWorktrees = false,
     freshInventory = true,
+    inventory?: GroupInventory,
   ): Group[] {
     if (freshInventory) {
-      this.refreshGroupIndex();
+      inventory ??= this.refreshGroupIndex();
       if (!roots) this.loadRetainedGroups(owner);
     }
     const result: Group[] = [];
@@ -2283,11 +2292,11 @@ export class TuiNativeManager {
           if (seen.has(sessionId)) continue;
           seen.add(sessionId);
           verifiedOwners?.add(sessionId);
-          const nested = [...this.groupIndex]
+          const indexed = new Map(this.groupIndex);
+          for (const [id, group] of inventory ?? []) indexed.set(id, group.owner);
+          const nested = [...indexed]
             .filter(([, candidateOwner]) => candidateOwner === sessionId)
-            .map(([groupId]) => {
-              return this.readGroupFromDisk(groupId);
-            })
+            .map(([groupId]) => inventory?.get(groupId) ?? this.readGroupFromDisk(groupId))
             .filter((group): group is Group => !!group);
           result.push(...nested);
           visit(nested, depth + 1);
@@ -2344,29 +2353,31 @@ export class TuiNativeManager {
       } catch {}
     };
     try {
-      this.refreshGroupIndex();
+      const inventory = this.refreshGroupIndex();
       // Pane cleanup must visit the entire inventory, independently of the bounded history GC.
-      const candidates = [...this.groupIndex.keys()].sort();
+      const candidates = [...inventory.keys()].sort();
       const covered = new Set<string>();
       for (const id of candidates) {
         if (this.closed) return;
         if (covered.has(id)) continue;
-        let root: Group | undefined;
-        try {
-          root = this.readGroupFromDisk(id);
-        } catch {
-          continue;
-        }
+        const root = inventory.get(id);
         if (
           !root ||
           root.owner === owner ||
-          (await this.ownerProcessGone(root.owner, [root])) !== true ||
+          (await this.ownerProcessGone(root.owner, [root], inventory)) !== true ||
           this.closed
         )
           continue;
         let descendants: Group[];
         try {
-          descendants = this.descendantGroups(root.owner, [root]);
+          descendants = this.descendantGroups(
+            root.owner,
+            [root],
+            undefined,
+            false,
+            false,
+            inventory,
+          );
         } catch (error) {
           refused(id, error);
           continue;
@@ -2375,7 +2386,10 @@ export class TuiNativeManager {
         groups.forEach((group) => covered.add(group.id));
         let finished = true;
         for (const group of groups) {
-          if (this.closed || (await this.ownerProcessGone(group.owner, groups)) !== true) {
+          if (
+            this.closed ||
+            (await this.ownerProcessGone(group.owner, groups, inventory)) !== true
+          ) {
             finished = false;
             break;
           }
@@ -2389,10 +2403,11 @@ export class TuiNativeManager {
         }
         if (finished && !this.closed) {
           try {
-            const reaped = await this.reapStoppedDescendants(groups, {
-              automatic: true,
-              requireAll: true,
-            });
+            const reaped = await this.reapStoppedDescendants(
+              groups,
+              { automatic: true, requireAll: true },
+              inventory,
+            );
             if (reaped) this.deadOwnerReapFailures.delete(id);
             else refused(id, new Error("Cleanup could not verify every stopped descendant"));
           } catch (error) {
@@ -2409,16 +2424,18 @@ export class TuiNativeManager {
   private async ownerProcessGone(
     owner: string,
     groups: readonly Group[] = [],
+    inventory?: GroupInventory,
   ): Promise<boolean | "unknown"> {
     try {
-      this.refreshGroupIndex();
+      inventory ??= this.refreshGroupIndex();
       const candidates = new Map(
         [...this.groups.values(), ...groups].map((group) => [group.id, group]),
       );
-      for (const id of this.groupIndex.keys()) {
+      for (const id of new Set([...inventory.keys(), ...this.groupIndex.keys()])) {
         if (candidates.has(id)) continue;
-        const group = this.readGroupFromDisk(id);
-        if (group) candidates.set(id, group);
+        const group = inventory.get(id);
+        if (!group) return "unknown";
+        candidates.set(id, group);
       }
       const children = [...candidates.values()]
         .flatMap((group) => group.children)
@@ -2453,12 +2470,13 @@ export class TuiNativeManager {
     owner: string,
     groups: readonly Group[],
     local: () => void,
+    inventory?: GroupInventory,
   ): Promise<boolean> {
     if (this.owner === owner) {
       local();
       return true;
     }
-    if ((await this.ownerProcessGone(owner, groups)) !== true) return false;
+    if ((await this.ownerProcessGone(owner, groups, inventory)) !== true) return false;
     const release = this.observerLease(owner, true);
     if (!release) return false;
     try {
@@ -2479,26 +2497,32 @@ export class TuiNativeManager {
     group: Group,
     related: readonly Group[] = [group],
     expectedSnapshot?: string,
+    inventory?: GroupInventory,
   ) {
     if (this.owner === group.owner) {
       this.save(group);
       return true;
     }
     let saved = false;
-    const acquired = await this.withDeadOwnerLease(group.owner, related, () => {
-      const current = this.readGroupFromDisk(group.id);
-      const persisted = JSON.stringify(current);
-      const baseline = expectedSnapshot ?? this.groupDiskSnapshots.get(group);
-      if (
-        !current ||
-        current.owner !== group.owner ||
-        baseline === undefined ||
-        persisted !== baseline
-      )
-        return;
-      this.save(group, baseline);
-      saved = true;
-    });
+    const acquired = await this.withDeadOwnerLease(
+      group.owner,
+      related,
+      () => {
+        const current = this.readGroupFromDisk(group.id);
+        const persisted = JSON.stringify(current);
+        const baseline = expectedSnapshot ?? this.groupDiskSnapshots.get(group);
+        if (
+          !current ||
+          current.owner !== group.owner ||
+          baseline === undefined ||
+          persisted !== baseline
+        )
+          return;
+        this.save(group, baseline);
+        saved = true;
+      },
+      inventory,
+    );
     return acquired && saved;
   }
   private observerLease(owner: string, ownerProcessGone: boolean): (() => void) | undefined {
@@ -3116,6 +3140,7 @@ export class TuiNativeManager {
         workerReferences = this.workerReferenceIndex(references);
         return workerReferences;
       };
+      let inventory: GroupInventory | undefined;
       let attempted = cursor;
       try {
         for (const name of names) {
@@ -3152,7 +3177,8 @@ export class TuiNativeManager {
             keep(name, "unreadable-group");
             continue;
           }
-          const ownerGone = await this.ownerProcessGone(group.owner, [group]);
+          inventory ??= this.refreshGroupIndex();
+          const ownerGone = await this.ownerProcessGone(group.owner, [group], inventory);
           if (ownerGone === false) {
             keep(name, "owner-running");
             continue;
@@ -3370,11 +3396,15 @@ export class TuiNativeManager {
     targets?: Group[],
   ): Promise<Group[]> {
     if (this.closed) return [];
+    let inventory = freshInventory ? this.refreshGroupIndex() : undefined;
     const groups =
-      targets ?? this.descendantGroups(owner, undefined, undefined, false, freshInventory);
+      targets ??
+      this.descendantGroups(owner, undefined, undefined, false, freshInventory, inventory);
+    if (!groups.length) return groups;
+    inventory ??= this.refreshGroupIndex();
     for (const session of new Set(groups.map((g) => g.owner))) {
       if (this.closed) break;
-      const processGone = await this.ownerProcessGone(session, groups);
+      const processGone = await this.ownerProcessGone(session, groups, inventory);
       if (this.closed) break;
       if (processGone === "unknown") continue;
       for (let index = 0; index < groups.length; index++) {
@@ -3387,7 +3417,7 @@ export class TuiNativeManager {
           await this.observe(g, c, true);
         }
         if (this.closed || !processGone) continue;
-        await this.persistDeadOwnerGroup(g, groups, snapshot);
+        await this.persistDeadOwnerGroup(g, groups, snapshot, inventory);
       }
     }
     return groups;
@@ -3405,7 +3435,9 @@ export class TuiNativeManager {
         records: Array<{ id: string; kind: "pane" | "observed" }>,
       ) => Promise<boolean>;
     } = {},
+    inventory?: GroupInventory,
   ): Promise<void> {
+    if (this.owner !== g.owner) inventory ??= this.refreshGroupIndex();
     if (
       !lifecycleDecision({
         type: "reapChildAdmission",
@@ -3414,7 +3446,7 @@ export class TuiNativeManager {
       })
     )
       throw new Error(`Active child blocks reap: ${g.id}/${c.childId}`);
-    const persistGroup = () => this.persistDeadOwnerGroup(g);
+    const persistGroup = () => this.persistDeadOwnerGroup(g, [g], undefined, inventory);
     if (options.cleanupWorktree && !c.cleanupWorktreeRequested) {
       c.cleanupWorktreeRequested = true;
       await persistGroup();
@@ -3432,10 +3464,15 @@ export class TuiNativeManager {
     }).decision;
     const cleanup = worktreePolicy.cleanup;
     const reconcile = () =>
-      this.reconcileWorktrees(g, c, {
-        ...options,
-        ...(worktreePolicy.mergedRootPolicy ? { mergedRootPolicy: true } : {}),
-      });
+      this.reconcileWorktrees(
+        g,
+        c,
+        {
+          ...options,
+          ...(worktreePolicy.mergedRootPolicy ? { mergedRootPolicy: true } : {}),
+        },
+        inventory,
+      );
     if (!c.reaped) {
       const manifest = this.manifest(c);
       if (manifest?.assignedGoal && !c.workerSessionId) {
@@ -3499,7 +3536,10 @@ export class TuiNativeManager {
           }
         };
         const beforeRemove = async () => {
-          if (this.owner !== g.owner && !(await this.withDeadOwnerLease(g.owner, [g], () => {})))
+          if (
+            this.owner !== g.owner &&
+            !(await this.withDeadOwnerLease(g.owner, [g], () => {}, inventory))
+          )
             throw new Error("Descendant owner resumed during reap. Refusing stale cleanup");
           if (cleanup) await reconcile();
         };
@@ -3673,9 +3713,12 @@ export class TuiNativeManager {
       mergedRootPolicy?: boolean;
       unusedRootBase?: string;
     },
+    inventory?: GroupInventory,
   ) {
+    inventory ??= this.refreshGroupIndex();
     const owners = new Set<string>();
-    const nested = this.descendantGroups(g.owner, [{ ...g, children: [c] }], owners, true);
+    // Cleanup ancestry is a target-specific safety fence, not another host-wide scan.
+    const nested = this.descendantGroups(g.owner, [{ ...g, children: [c] }], owners, true, false);
     const foreground = new HeadlessForegroundManager(
       this.root,
       this.disposition,
@@ -3805,11 +3848,16 @@ export class TuiNativeManager {
     // Only groups whose workers use one of these worktrees, and this reap's own groups, count.
     // An unrelated worker updating its record must not block the reap.
     const groupSnapshot = () => {
-      this.refreshGroupIndex();
       const snapshot = new Map<string, string>();
-      for (const [id, owner] of this.groupIndex) {
-        if (!owners.has(owner)) continue;
+      // Discover newly published groups, but reread only relevant owners at each safety fence.
+      for (const name of readdirSync(join(this.root, "groups"))) {
+        if (!/^subagent-job-[a-f0-9]{24}\.json$/.test(name)) continue;
+        const id = name.slice(0, -5);
+        const indexed = inventory!.get(id);
+        if (indexed && !owners.has(indexed.owner)) continue;
         const group = this.readGroupFromDisk(id);
+        if (!indexed) inventory!.set(id, group);
+        if (!owners.has(group.owner)) continue;
         const relevant =
           group &&
           (nestedIds.has(id) ||
@@ -3877,7 +3925,7 @@ export class TuiNativeManager {
     };
     try {
       const gone = await Promise.all(
-        ownerIds.map(async (owner) => this.ownerProcessGone(owner, [g, ...nested])),
+        ownerIds.map(async (owner) => this.ownerProcessGone(owner, [g, ...nested], inventory)),
       );
       if (gone.some((state) => state !== true))
         throw new Error(
@@ -3975,14 +4023,14 @@ export class TuiNativeManager {
         ...options,
       });
       c.worktreeCleanup = await withoutMissingWorktrees(report);
-      await this.persistDeadOwnerGroup(g, [g, ...nested]);
+      await this.persistDeadOwnerGroup(g, [g, ...nested], undefined, inventory);
       return c.worktreeCleanup;
     } catch (error) {
       if (error instanceof WorktreeReapError) {
         const report = await withoutMissingWorktrees(error.report);
         if (!report.blocked.length && !report.remaining.length) {
           c.worktreeCleanup = report;
-          await this.persistDeadOwnerGroup(g, [g, ...nested]);
+          await this.persistDeadOwnerGroup(g, [g, ...nested], undefined, inventory);
           return report;
         }
         error = new WorktreeReapError(error.message, report);
@@ -4002,7 +4050,7 @@ export class TuiNativeManager {
           const reason = cause instanceof Error ? cause.message : String(cause);
           if (!row.reason.includes(reason)) row.reason += `. ${reason}`;
         }
-      await this.persistDeadOwnerGroup(g, [g, ...nested]);
+      await this.persistDeadOwnerGroup(g, [g, ...nested], undefined, inventory);
       return c.worktreeCleanup;
     } finally {
       releaseOwnerLeases();
@@ -4130,6 +4178,7 @@ export class TuiNativeManager {
       automatic?: true;
       cleanupWorktreeGroupId?: string;
     } = {},
+    inventory?: GroupInventory,
   ): Promise<boolean> {
     const ordered = [...groups].reverse();
     const actionGroups = ordered.filter((group) =>
@@ -4147,10 +4196,14 @@ export class TuiNativeManager {
       actionGroups.some((group) => group.children.some((child) => this.autoReapRefused(child)))
     )
       return false;
+    inventory ??= this.refreshGroupIndex();
     let processGone = new Map<string, boolean | "unknown">();
     for (const nested of actionGroups)
       if (!processGone.has(nested.owner))
-        processGone.set(nested.owner, await this.ownerProcessGone(nested.owner, actionGroups));
+        processGone.set(
+          nested.owner,
+          await this.ownerProcessGone(nested.owner, actionGroups, inventory),
+        );
     if ([...processGone.values()].some((gone) => gone === "unknown")) return false;
     if (options.requireAll && [...processGone.values()].some((gone) => gone !== true)) return false;
     for (const nested of actionGroups) {
@@ -4168,7 +4221,7 @@ export class TuiNativeManager {
     }
     const verifiedGone = new Map<string, boolean | "unknown">();
     for (const owner of processGone.keys())
-      verifiedGone.set(owner, await this.ownerProcessGone(owner, actionGroups));
+      verifiedGone.set(owner, await this.ownerProcessGone(owner, actionGroups, inventory));
     if ([...verifiedGone.values()].some((gone) => gone === "unknown")) return false;
     if (
       [...processGone].some(([owner, initial]) => verifiedGone.get(owner) !== initial) ||
@@ -4185,7 +4238,7 @@ export class TuiNativeManager {
     const finishFence = async (group: Group) => {
       const token = group.reapingToken;
       if (!token) return;
-      const stillGone = await this.ownerProcessGone(group.owner, actionGroups);
+      const stillGone = await this.ownerProcessGone(group.owner, actionGroups, inventory);
       if (stillGone === true) {
         const release = this.observerLease(group.owner, true);
         if (release) {
@@ -4265,7 +4318,7 @@ export class TuiNativeManager {
             ...(options.allowFinishedWaiters ? { allowFinishedWaiters: true as const } : {}),
             ...(options.cleanupWorktreeGroupId === nested.id ? { cleanupWorktree: true } : {}),
           };
-          await this.reapChild(nested, child, childOptions);
+          await this.reapChild(nested, child, childOptions, inventory);
         }
       }
       return true;

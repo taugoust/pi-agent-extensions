@@ -370,6 +370,7 @@ runtimeTests=(
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts
   subagent/maintenance-shutdown.test.ts
+  subagent/maintenance-reads.test.ts
   subagent/schema.test.ts
   subagent/session-source.test.ts
   subagent/retained-session.test.ts
