@@ -109,8 +109,6 @@ export type Event =
     }
   | { type: "result-fallback"; aborted: boolean; hasRetainedReport: boolean }
   | { type: "result-availability"; unavailable: boolean; hasReport: boolean }
-  | { type: "wait-duration"; valid: boolean }
-  | { type: "wait-control"; aborted: boolean; hasActive: boolean; timedOut: boolean }
   | {
       type: "input-control";
       operation: "prompt" | "respond";
@@ -269,10 +267,6 @@ export type Decision =
   | "index-child-mismatch"
   | "group-operation-unsupported"
   | "cancel-group"
-  | "invalid-wait-duration"
-  | "wait-cancelled"
-  | "wait-complete"
-  | "wait-again"
   | "prompt-accepted"
   | "inventory-unverifiable"
   | "preserve-required"
@@ -376,11 +370,6 @@ export function step(state: State, event: Event): Result {
       return result(event.hasRetainedReport ? "retained-result" : "result-unavailable");
     case "result-availability":
       return result(event.unavailable && !event.hasReport ? "result-unavailable" : "allow");
-    case "wait-duration":
-      return result(event.valid ? "allow" : "invalid-wait-duration");
-    case "wait-control":
-      if (event.aborted) return result("wait-cancelled");
-      return result(!event.hasActive || event.timedOut ? "wait-complete" : "wait-again");
     case "input-control":
       return result(
         !event.ownerMatches ? "previous-owner" : event.started ? "allow" : "worker-starting",

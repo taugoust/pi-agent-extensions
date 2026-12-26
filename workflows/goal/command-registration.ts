@@ -5,12 +5,9 @@ import { isStaleContextError, notifyTerminal, safeTerminalText } from "./errors.
 import type { GoalRuntime } from "./runtime.js";
 
 type GoalManagerModule = Pick<typeof import("./menu.js"), "showGoalManager">;
-type GoalSettingsModule = Pick<typeof import("./settings-ui.js"), "showGoalSettings">;
 
 export interface GoalCommandRegistrationOptions {
-  settingsPath?: string;
   loadGoalManager?: () => Promise<GoalManagerModule>;
-  loadGoalSettings?: () => Promise<GoalSettingsModule>;
   /** Human UI only; deliberately absent from model tool and managed-child actions. */
   forgetLegacy?: (id: string, ctx: ExtensionCommandContext) => Promise<void>;
 }
@@ -23,9 +20,6 @@ export function registerGoalCommand(
 ) {
   const loadGoalManager = cachedModuleLoader(
     options.loadGoalManager ?? (() => import("./menu.js")),
-  );
-  const loadGoalSettings = cachedModuleLoader(
-    options.loadGoalSettings ?? (() => import("./settings-ui.js")),
   );
 
   pi.registerCommand("goal", {
@@ -63,22 +57,7 @@ export function registerGoalCommand(
           }
           if (!menuIsCurrent()) return;
           const { showGoalManager } = managerModule;
-          await showGoalManager(runtime, commands, ctx, async (menuCtx, target) => {
-            const settingsAreCurrent = captureMenuOwnership(runtime);
-            let settingsModule: GoalSettingsModule;
-            try {
-              settingsModule = await loadGoalSettings();
-            } catch (error) {
-              if (!settingsAreCurrent()) return;
-              throw error;
-            }
-            if (!settingsAreCurrent()) return;
-            const { showGoalSettings } = settingsModule;
-            await showGoalSettings(runtime, menuCtx, {
-              settingsPath: options.settingsPath,
-              initialScreen: target,
-            });
-          });
+          await showGoalManager(runtime, commands, ctx);
           return;
         }
         switch (result.kind) {

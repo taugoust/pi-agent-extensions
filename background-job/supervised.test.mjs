@@ -2279,7 +2279,7 @@ try {
     name: "Persistent log watch service",
     infrastructure: true,
   });
-  assert.equal((await manager.wait(terminalWatcher.metadata.id, 15000)).record.status, "completed");
+  assert.equal((await terminal(terminalWatcher.metadata.id)).status, "completed");
   await store.replaceMetadata({
     ...(await store.readMetadata(terminalWatcher.metadata.id)),
     ...staleController,

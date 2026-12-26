@@ -216,20 +216,6 @@
     "testFile": "retained-control-scenarios.qnt"
   },
   {
-    "name": "scope amendment leaves old delivery current",
-    "file": "retained-control.qnt",
-    "find": [
-      "      .with(\"scopeRevision\", s.scopeRevision + 1)",
-      "      .with(\"outcomeRevision\", 0)"
-    ],
-    "replace": [
-      "      .with(\"scopeRevision\", s.scopeRevision + 1)",
-      "      .with(\"outcomeRevision\", s.scopeRevision + 1)"
-    ],
-    "test": "parentAcceptanceAmendmentInvalidatesOldEvidenceTest",
-    "testFile": "retained-control-scenarios.qnt"
-  },
-  {
     "name": "newer worktree root gains stale-batch authority",
     "file": "retained-control.qnt",
     "find": ["    x.requestedRootChild != x.currentRootChild and"],

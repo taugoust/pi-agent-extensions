@@ -62,7 +62,7 @@ import {
   stripTerminalControls,
 } from "./worktree/git.js";
 import type { WorktreeSettingsRuntime } from "./worktree/settings.js";
-import { createGoal, transitionGoal, type GoalRuntime } from "./goal/runtime.js";
+import { type GoalRuntime } from "./goal/runtime.js";
 import { verifyHostPrCompletion } from "./goal/host-publication-gate.ts";
 import {
   checkPr,
@@ -75,7 +75,6 @@ import {
   type GoalPr,
   type PrEvent,
 } from "./goal/prs.ts";
-import { currentTokenTotal } from "./goal/accounting.js";
 import type { GoalCommandController } from "./goal/commands.js";
 
 function truncateServiceTextUtf8(text: string, maxBytes: number): string {
@@ -1832,24 +1831,6 @@ export function createWorkflowService(
       const sameGoal = (goal?.id ?? null) === r.expectedGoalId;
       const sameActivation = !goal || r.expectedActivationId === activeActivationId();
       if (!sameGoal || !sameActivation) throw new Error("Goal identity or activation changed");
-      if (r.action === "goal.create_paused") {
-        if (runtime.activeGoal)
-          throw new Error("A goal already exists. Clear it before creating another");
-        if (!ctx.isIdle() || ctx.hasPendingMessages())
-          throw new Error("Wait until Pi is idle before saving a goal");
-        const budget = r.tokenBudget;
-        if (
-          typeof r.objective !== "string" ||
-          !r.objective.trim() ||
-          r.objective.length > MAX_GOAL_OBJECTIVE_LENGTH ||
-          (budget !== undefined &&
-            (!Number.isSafeInteger(budget) || budget < 1 || budget > 1_000_000))
-        )
-          throw new Error(
-            `Provide an objective of 1–${MAX_GOAL_OBJECTIVE_LENGTH} characters ` +
-              "and an optional budget between 1 and 1000000",
-          );
-      }
       if (r.action === "goal.add_task") {
         if (!runtime.activeGoal || runtime.activeGoal.status === "complete")
           throw new Error("There is no current goal to add a task to");
@@ -1864,7 +1845,7 @@ export function createWorkflowService(
       )
         throw new Error("Describe in a short summary why the goal is complete");
       if (
-        ["goal.start", "goal.edit"].includes(r.action) &&
+        r.action === "goal.edit" &&
         (typeof r.objective !== "string" ||
           !r.objective.trim() ||
           r.objective.length > MAX_GOAL_OBJECTIVE_LENGTH ||
@@ -1916,32 +1897,6 @@ export function createWorkflowService(
       }
     }
     requests.set(r.requestId, fingerprint);
-    if (r.action === "goal.create_paused") {
-      current();
-      const goal = transitionGoal(
-        createGoal(r.objective.trim(), r.tokenBudget, currentTokenTotal(ctx)),
-        "paused",
-      );
-      runtime.clearGoalWaitTimer();
-      runtime.cancelContinuationWork();
-      runtime.clearGoalRecovery();
-      runtime.clearBudgetWrapUp();
-      runtime.clearStaleGoalToolCallBlock();
-      runtime.activeGoal = goal;
-      try {
-        runtime.persistGoal(goal);
-      } catch (error) {
-        runtime.activeGoal = undefined;
-        try {
-          runtime.clearPersistedGoal(ctx.cwd);
-        } catch {}
-        throw error;
-      }
-      runtime.ensureInactiveGoalContextContract(ctx);
-      runtime.updateStatus(ctx, goal);
-      notice = null;
-      return snapshot();
-    }
     if (r.action === "goal.add_task") {
       addGoalTask(pi, ctx, runtime.activeGoal!, r.expectedGoalId, r.text);
       notice = null;

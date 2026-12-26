@@ -48,7 +48,6 @@ type TuiWorkerManifestBase = {
   launchMode?: "guard-only" | "none" | "pi-auto-controller";
   foregroundOwner?: { pid: number; token: string };
   acceptance?: string[];
-  acceptanceRevision?: number;
   verification?: import("../subagent/acceptance.ts").VerificationGate[];
   tools?: string[];
   /** Trusted profile policy; absent in legacy manifests and therefore false. */
@@ -191,13 +190,6 @@ export type TuiWorkerOperation =
   | { operation: "cancel"; idleOnly?: true; cleanupGeneration?: number }
   | { operation: "compact" }
   | { operation: "verify" }
-  | {
-      operation: "amend_acceptance";
-      expectedRevision: number;
-      revision: number;
-      criteria: string[];
-      reason: string;
-    }
   /** Ends an idle worker's process without reaping it. Its records stay for resume and reap. */
   | { operation: "exit"; cleanupGeneration?: number }
   | { operation: "jobs"; params: TuiWorkerJobParams }
@@ -357,7 +349,6 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
     cancel: [],
     compact: [],
     verify: [],
-    amend_acceptance: ["expectedRevision", "revision", "criteria", "reason"],
     exit: [],
     jobs: ["params"],
     prepare_reap: [],
@@ -479,36 +470,6 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
           : { cleanupGeneration: integer(data.cleanupGeneration, 1) }),
       };
     }
-    case "amend_acceptance": {
-      const criteria = data.criteria;
-      if (
-        !Number.isSafeInteger(data.expectedRevision) ||
-        (data.expectedRevision as number) < 1 ||
-        !Number.isSafeInteger(data.revision) ||
-        data.revision !== (data.expectedRevision as number) + 1 ||
-        !Array.isArray(criteria) ||
-        criteria.length < 1 ||
-        criteria.length > 16 ||
-        criteria.some(
-          (criterion) =>
-            typeof criterion !== "string" ||
-            !criterion.trim() ||
-            Buffer.byteLength(criterion) > 500,
-        ) ||
-        new Set(criteria).size !== criteria.length
-      )
-        throw new Error("Invalid acceptance amendment revision or criteria");
-      const reason = text(data.reason, 1000);
-      if (!reason.trim()) throw new Error("Acceptance amendment requires a reason");
-      return {
-        ...identity,
-        operation,
-        expectedRevision: data.expectedRevision as number,
-        revision: data.revision as number,
-        criteria: [...criteria] as string[],
-        reason,
-      };
-    }
     case "exit":
       return {
         ...identity,
@@ -589,7 +550,6 @@ export function publicTuiWorkerManifest(
         }
       : { panePid: manifest.panePid, paneProcessToken: manifest.paneProcessToken }),
     tools: manifest.tools,
-    acceptanceRevision: manifest.acceptanceRevision ?? 1,
     cleanupWorktreesOnReap: manifest.cleanupWorktreesOnReap === true,
     automaticWorktrees: manifest.automaticWorktrees === true,
     ...(manifest.worktreeIdentity ? { worktreeIdentity: manifest.worktreeIdentity } : {}),
