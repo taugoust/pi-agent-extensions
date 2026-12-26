@@ -40,7 +40,6 @@ const { mutateProgress, readGoalTasks } = await jiti.import("../shared/goal-prog
 const { loadGoalStateFromSession } = await jiti.import("../workflows/goal/persistence.ts");
 const { readGoalHistory } = await jiti.import("../workflows/goal/history.ts");
 const {
-  validateProgressMutation,
   reconstructProgress: reconstructProgressEntries,
   readScopedProgress: readScopedProgressEntries,
 } = await jiti.import("../progress/progress-state.ts");
