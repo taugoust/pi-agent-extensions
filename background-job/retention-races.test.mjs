@@ -605,6 +605,14 @@ try {
           ":",
           Buffer.alloc(0),
         );
+        await quotaStore.writeLaunch(id, {
+          schemaVersion: 1,
+          unit: `pi-job-${id}.service`,
+          outputPath: join(quotaStore.jobDir(id), "output.log"),
+          viewerSocketPath: join(location, "tmux.sock"),
+          paneId: "%1",
+          launchedAt: new Date().toISOString(),
+        });
         ids.push(id);
       }
       await quotaStore.writeStartReservations([

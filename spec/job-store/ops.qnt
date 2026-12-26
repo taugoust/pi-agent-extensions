@@ -125,7 +125,7 @@ module ops {
 
   // list, prune and the start candidates reconcile every job and run cleanup first.
   pure def doStartBegin(x: S, p: str, j: str, sess: str): S = {
-    val x1 = reconcileAll(cleanupAll(x))
+    val x1 = reconcileAll(x)
     val x2 = setOp(x1, p, IDLE.with("kind", "start").with("job", j).with("sess", sess))
     stage(acquire(x2, p, LkSession(sess)), p, "session")
   }
@@ -133,9 +133,8 @@ module ops {
   pure def canStartLockState(x: S, p: str): bool =
     at(x, p, "start", "session") and canAcquire(x, p, LkState)
 
-  // withLock runs initialize, so cleanup again.
-  pure def doStartLockState(x: S, p: str): S =
-    stage(acquire(cleanupAll(x), p, LkState), p, "state")
+  // Start never finishes removals. Only cleanup (initialize with maintenance) does.
+  pure def doStartLockState(x: S, p: str): S = stage(acquire(x, p, LkState), p, "state")
 
   pure def activeJobs(x: S): int =
     JOBS.filter(k => live(x, k) and not(terminal(job(x, k).result))).size()
