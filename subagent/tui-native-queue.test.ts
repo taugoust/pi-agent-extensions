@@ -292,69 +292,74 @@ test("pane allocation shares a window without blocking another group", async () 
   }
 });
 
-test(
-  "a slow preparation still joins its sibling's already-published window",
-  { timeout: 15000 },
-  async () => {
-    const f = fixture();
-    const blocked = Promise.withResolvers<void>();
-    const entered = Promise.withResolvers<void>();
-    const allocations: any[] = [];
-    try {
-      f.manager.tmux.launch = TuiWorkerTmux.prototype.launch.bind(f.manager.tmux);
-      const caller = await f.manager.tmux.resolveCaller();
-      let preparations = 0;
-      f.manager.tmux.epoch = async () => {
-        if (++preparations === 2) {
-          entered.resolve();
-          await blocked.promise;
-        }
-        return caller.serverEpoch;
-      };
-      f.manager.tmux.locate = async () => caller;
-      f.manager.tmux.commitLaunch = async (input: any, launch: any, requestPane: any) => {
-        launch.protocol.authorize("processCreated");
-        requestPane();
-        launch.protocol.completed("processCreated");
-        allocations.push(input);
-        launch.protocol.authorize("manifestSaved");
-        launch.protocol.completed("manifestSaved");
-        return { placement: { windowId: input.groupWindowId ?? `@${allocations.length}` } };
-      };
-      const input = {
-        ownerSessionId: f.owner,
-        groupId: `subagent-job-${"a".repeat(24)}`,
-        attempt: 1,
-        cwd: f.root,
-        foreground: false,
-        caller,
-        parentDisposition: "native",
-        launcher: process.execPath,
-        launchMode: "none",
-        workerExtension: join(f.root, "fake-extension.ts"),
-      };
-      const launch = (digit: string) =>
-        f.manager.tmux.launch({
-          ...input,
-          directory: join(f.root, "workers", digit.repeat(24)),
-          taskId: `subagent-task-${digit.repeat(24)}`,
-          childId: `subagent-child-${digit.repeat(24)}`,
-        });
-      const first = launch("1");
-      const second = launch("2");
-      await entered.promise;
-      await first;
-      blocked.resolve();
-      await second;
-      assert.equal(allocations[1].groupWindowId, "@1");
-      assert.equal(f.manager.tmux.groupLaunches.size, 0);
-      assert.equal(f.manager.tmux.groupLaunchUsers.size, 0);
-    } finally {
-      blocked.resolve();
-      await f.close();
-    }
-  },
-);
+for (const slowFirst of [false, true]) {
+  test(
+    `slow preparation joins its sibling's published window (${slowFirst ? "slow" : "fast"} first)`,
+    { timeout: 15000 },
+    async () => {
+      const f = fixture();
+      const blocked = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      const allocations: any[] = [];
+      try {
+        f.manager.tmux.launch = TuiWorkerTmux.prototype.launch.bind(f.manager.tmux);
+        const caller = await f.manager.tmux.resolveCaller();
+        f.manager.tmux.epoch = async () => caller.serverEpoch;
+        f.manager.tmux.locate = async (_socket: string, paneId: string) => {
+          if (paneId === "%2") {
+            entered.resolve();
+            await blocked.promise;
+          }
+          return { ...caller, paneId };
+        };
+        f.manager.tmux.commitLaunch = async (input: any, launch: any, requestPane: any) => {
+          launch.protocol.authorize("processCreated");
+          requestPane();
+          launch.protocol.completed("processCreated");
+          allocations.push(input);
+          launch.protocol.authorize("manifestSaved");
+          launch.protocol.completed("manifestSaved");
+          return { placement: { windowId: input.groupWindowId ?? `@${allocations.length}` } };
+        };
+        const input = {
+          ownerSessionId: f.owner,
+          groupId: `subagent-job-${"a".repeat(24)}`,
+          attempt: 1,
+          cwd: f.root,
+          foreground: false,
+          caller,
+          parentDisposition: "native",
+          launcher: process.execPath,
+          launchMode: "none",
+          workerExtension: join(f.root, "fake-extension.ts"),
+        };
+        const launch = (digit: string) =>
+          f.manager.tmux.launch({
+            ...input,
+            caller: { ...caller, paneId: `%${digit}` },
+            directory: join(f.root, "workers", digit.repeat(24)),
+            taskId: `subagent-task-${digit.repeat(24)}`,
+            childId: `subagent-child-${digit.repeat(24)}`,
+          });
+        // Force the slow sibling to arrive first in one case, regardless of filesystem order.
+        const slow = slowFirst ? launch("2") : undefined;
+        if (slowFirst) await entered.promise;
+        const first = launch("1");
+        const second = slow ?? launch("2");
+        await entered.promise;
+        await first;
+        blocked.resolve();
+        await second;
+        assert.equal(allocations[1].groupWindowId, "@1");
+        assert.equal(f.manager.tmux.groupLaunches.size, 0);
+        assert.equal(f.manager.tmux.groupLaunchUsers.size, 0);
+      } finally {
+        blocked.resolve();
+        await f.close();
+      }
+    },
+  );
+}
 
 test("Goal reap facts stay outside the queue and reject a changed child snapshot", async () => {
   const f = fixture();
