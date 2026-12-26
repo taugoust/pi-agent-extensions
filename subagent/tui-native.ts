@@ -995,6 +995,8 @@ export class TuiNativeManager {
   private launchQueue: Promise<unknown> = Promise.resolve();
   private descendantFlights = new Map<string, Promise<Group[]>>();
   private refreshFlight?: Promise<void>;
+  private groupRefreshes = new Map<Group, Promise<void>>();
+  private childLaunches = new Map<Child, Promise<void>>();
   private retentionTimer?: ReturnType<typeof setInterval>;
   private retentionFlights = new Set<Promise<string[]>>();
   private groupIndexTimer?: ReturnType<typeof setInterval>;
@@ -2027,6 +2029,9 @@ export class TuiNativeManager {
     this.groupWatcher = undefined;
     await this.launchQueue.catch(() => undefined);
     await this.queue.catch(() => undefined);
+    await this.refreshFlight?.catch(() => undefined);
+    await Promise.allSettled([...this.groupRefreshes.values()]);
+    await Promise.allSettled([...this.childLaunches.values()]);
     while (this.reapFlights.size) await Promise.allSettled([...this.reapFlights]);
     while (this.retentionFlights.size) await Promise.allSettled([...this.retentionFlights]);
     await this.modeQueue.catch(() => undefined);
@@ -5935,7 +5940,8 @@ export class TuiNativeManager {
     if (!reapTarget && !admission.accepted) return this.refreshFlight;
     const autoReap: Group[] = [];
     const autoReapChildren: { group: Group; child: Child }[] = [];
-    const flight = this.serial(async () => {
+    const flight = Promise.resolve().then(async () => {
+      if (this.reapReserved) return;
       this.resolveReapingCompletions(owner);
       if (
         !publicationStep(
@@ -5948,226 +5954,310 @@ export class TuiNativeManager {
         ).accepted
       )
         return;
-      for (const g of reapTarget ? [reapTarget] : this.groups.values()) {
-        const scanState = { kind: "refresh" as const, closed: false, owner };
-        if (
-          !publicationStep(scanState, {
-            type: "scanGroup",
-            owner: g.owner,
-            reaping: g.reaping === true,
-          }).accepted
-        )
-          continue;
-        const lease = publicationStep(scanState, {
-          type: "foregroundLease",
-          background: g.background,
-          cancelled: g.cancelled,
-          parentOwnerToken: g.parentOwnerToken,
-          currentParentToken: g.background ? g.parentOwnerToken : this.processToken(process.pid),
-        });
-        if (lease.accepted && lease.cancelForeground) await this.cancelGroup(g);
-        if (!this.reapReserved && g.children.some((c) => c.state === "pending") && !g.cancelled) {
-          const caller = await this.tmux.resolveCaller();
-          if (
-            caller.socketPath === g.caller.socketPath &&
-            caller.serverEpoch === g.caller.serverEpoch
-          )
-            g.caller = caller;
-        }
-        for (const c of g.children) if (!this.cancellationSuperseded(c)) await this.observe(g, c);
-        for (const c of g.children)
-          if (!this.cancellationSuperseded(c)) await this.exitFinishedWorker(g, c);
-        let launchReady = false;
-        let launchDisposition: Disposition | undefined;
-        if (!this.reapReserved && !g.cancelled) {
-          const controllerGroup =
-            g.launchMode === "pi-auto-controller" &&
-            g.children.length === 1 &&
-            g.children[0]?.spec.assignedGoal?.backend === "pi-auto";
-          launchReady = controllerGroup
-            ? this.launchReady(g.children[0]?.spec.assignedGoal)
-            : this.ready();
-          if (launchReady) launchDisposition = this.disposition();
-        }
-        const groupLaunchPolicy = nativeLaunchPolicy(
-          {},
-          {
-            type: "authorize",
-            action: "scheduleGroup",
-            facts: {
-              reapReserved: this.reapReserved,
-              canceled: g.cancelled,
-              ready: launchReady,
-              disposition: launchDisposition,
-              launchMode: g.launchMode,
-              piAutoController:
+      await Promise.all(
+        [...(reapTarget ? [reapTarget] : this.groups.values())].map((g) =>
+          this.refreshGroup(g, async () => {
+            const scanState = { kind: "refresh" as const, closed: false, owner };
+            if (
+              !publicationStep(scanState, {
+                type: "scanGroup",
+                owner: g.owner,
+                reaping: g.reaping === true,
+              }).accepted
+            )
+              return;
+            if (g.children.every((c) => c.reaped === true && !active(c))) {
+              for (const c of g.children) {
+                if (!this.cancellationSuperseded(c) && c.pendingActivitySequence !== undefined)
+                  this.notifyActivity(g, c, c.pendingActivitySequence);
+                this.notifyTerminal(g, c);
+              }
+              this.save(g);
+              return;
+            }
+            const lease = publicationStep(scanState, {
+              type: "foregroundLease",
+              background: g.background,
+              cancelled: g.cancelled,
+              parentOwnerToken: g.parentOwnerToken,
+              currentParentToken: g.background
+                ? g.parentOwnerToken
+                : this.processToken(process.pid),
+            });
+            if (lease.accepted && lease.cancelForeground) await this.cancelGroup(g);
+            if (
+              !this.reapReserved &&
+              g.children.some((c) => c.state === "pending") &&
+              !g.cancelled
+            ) {
+              const caller = await this.tmux.resolveCaller();
+              if (
+                caller.socketPath === g.caller.socketPath &&
+                caller.serverEpoch === g.caller.serverEpoch
+              )
+                g.caller = caller;
+            }
+            for (const c of g.children) {
+              if (this.childLaunches.has(c) || this.cancellationSuperseded(c)) continue;
+              if (c.reaped || c.state === "pending" || (c.state === "skipped" && !c.started)) {
+                if (c.pendingActivitySequence !== undefined)
+                  this.notifyActivity(g, c, c.pendingActivitySequence);
+                continue;
+              }
+              await this.observe(g, c);
+            }
+            for (const c of g.children)
+              if (!c.reaped && !this.childLaunches.has(c) && !this.cancellationSuperseded(c))
+                await this.exitFinishedWorker(g, c);
+            let launchReady = false;
+            let launchDisposition: Disposition | undefined;
+            if (!this.reapReserved && !g.cancelled) {
+              const controllerGroup =
                 g.launchMode === "pi-auto-controller" &&
                 g.children.length === 1 &&
-                g.children[0]?.spec.assignedGoal?.backend === "pi-auto" &&
-                this.piAutoControllerReady(),
-            },
-          },
-        );
-        if (groupLaunchPolicy.decision === "scheduleGroup") {
-          let running = g.children.filter(
-            (c) => c.state === "running" || c.state === "launching" || c.state === "waiting",
-          ).length;
-          for (const [index, c] of g.children.entries()) {
-            const candidatePolicy = nativeLaunchPolicy(
+                g.children[0]?.spec.assignedGoal?.backend === "pi-auto";
+              launchReady = controllerGroup
+                ? this.launchReady(g.children[0]?.spec.assignedGoal)
+                : this.ready();
+              if (launchReady) launchDisposition = this.disposition();
+            }
+            const groupLaunchPolicy = nativeLaunchPolicy(
               {},
               {
-                type: "scheduleCandidate",
+                type: "authorize",
+                action: "scheduleGroup",
                 facts: {
-                  closed: this.closed || this.reapReserved,
-                  candidatePending: c.state === "pending",
-                  runningCount: running,
+                  reapReserved: this.reapReserved,
+                  canceled: g.cancelled,
+                  ready: launchReady,
+                  disposition: launchDisposition,
+                  launchMode: g.launchMode,
+                  piAutoController:
+                    g.launchMode === "pi-auto-controller" &&
+                    g.children.length === 1 &&
+                    g.children[0]?.spec.assignedGoal?.backend === "pi-auto" &&
+                    this.piAutoControllerReady(),
                 },
               },
             );
-            if (!candidatePolicy.accepted || candidatePolicy.decision === "continue") continue;
-            let chainReady = true;
-            let priorActive = false;
-            if (g.mode === "chain" && index > 0) {
-              const prior = g.children[index - 1];
-              priorActive = active(prior);
-              if (!priorActive && prior.spec.verification?.length) {
-                let priorManifest: TuiWorkerManifest | undefined;
-                try {
-                  priorManifest = this.manifest(prior);
-                } catch {
-                  this.invalidateVerification(
-                    prior,
-                    "unavailable",
-                    "Prior worker manifest unavailable",
-                  );
+            if (groupLaunchPolicy.decision === "scheduleGroup") {
+              let running = g.children.filter(
+                (c) => c.state === "running" || c.state === "launching" || c.state === "waiting",
+              ).length;
+              const launches: Promise<void>[] = [];
+              for (const [index, c] of g.children.entries()) {
+                const candidatePolicy = nativeLaunchPolicy(
+                  {},
+                  {
+                    type: "scheduleCandidate",
+                    facts: {
+                      closed: this.closed || this.reapReserved,
+                      candidatePending: c.state === "pending",
+                      runningCount: running,
+                    },
+                  },
+                );
+                if (!candidatePolicy.accepted || candidatePolicy.decision === "continue") continue;
+                let chainReady = true;
+                let priorActive = false;
+                if (g.mode === "chain" && index > 0) {
+                  const prior = g.children[index - 1];
+                  priorActive = active(prior);
+                  if (!priorActive && prior.spec.verification?.length) {
+                    let priorManifest: TuiWorkerManifest | undefined;
+                    try {
+                      priorManifest = this.manifest(prior);
+                    } catch {
+                      this.invalidateVerification(
+                        prior,
+                        "unavailable",
+                        "Prior worker manifest unavailable",
+                      );
+                    }
+                    this.currentVerification(prior, priorManifest);
+                  }
+                  chainReady =
+                    prior.state === "completed" &&
+                    (!prior.spec.verification?.length ||
+                      (prior.verification as any)?.status === "passed");
                 }
-                this.currentVerification(prior, priorManifest);
+                const chainPolicy = nativeLaunchPolicy(
+                  {},
+                  {
+                    type: "scheduleChain",
+                    facts: {
+                      chain: g.mode === "chain" && index > 0,
+                      priorActive,
+                      priorSatisfied: chainReady,
+                    },
+                  },
+                );
+                if (!chainPolicy.accepted || chainPolicy.decision === "break") break;
+                if (chainPolicy.decision === "skipChild") {
+                  c.state = observationDecision(
+                    { kind: "child", status: c.state },
+                    { type: "skipLaunch" },
+                  ).state.status;
+                  continue;
+                }
+                await this.serial(async () => {
+                  if (
+                    this.closed ||
+                    this.reapReserved ||
+                    g.cancelled ||
+                    g.reaping ||
+                    c.state !== "pending" ||
+                    this.cancellationPending(c)
+                  )
+                    return;
+                  c.state = observationDecision(
+                    { kind: "child", status: c.state },
+                    { type: "beginLaunch" },
+                  ).state.status;
+                  setLaunchRecord(
+                    c,
+                    doBegin(parentEpoch(), Date.now() + LAUNCH_DEADLINE_MS).launch,
+                  );
+                  const launchAllowed = () =>
+                    c.launch?.rec === "launching" &&
+                    c.state !== "cancelled" &&
+                    !g.cancelled &&
+                    !this.cancellationPending(c);
+                  this.save(g);
+                  running++;
+                  const flight = Promise.resolve()
+                    .then(async () => {
+                      let launchRequested = false;
+                      try {
+                        if (!launchAllowed())
+                          throw new LaunchFailedBeforeProcess("Launch cancelled");
+                        const existing = g.children
+                          .map((child) => this.manifest(child))
+                          .find(Boolean);
+                        const contract = this.workerLaunchContract(c.spec.assignedGoal);
+                        const contractPolicy = nativeLaunchPolicy(
+                          {},
+                          {
+                            type: "authorize",
+                            action: "launchContract",
+                            facts: {
+                              contractLaunchMode: contract.launchMode,
+                              launchMode: g.launchMode,
+                            },
+                          },
+                        );
+                        if (contractPolicy.decision === "rejectContract")
+                          throw new Error(
+                            "Current launcher does not match retained group authority",
+                          );
+                        // Disk executable paths never authorize new launches.
+                        g.launcher = contract.launcher;
+                        const roleModel = this.resolveRoleModel(c.spec.model);
+                        this.resolvedTask(c);
+                        this.save(g);
+                        launchRequested = true;
+                        const manifest = await this.tmux.launch({
+                          launchAllowed,
+                          directory: c.directory,
+                          ownerSessionId: owner,
+                          taskId: c.taskId,
+                          groupId: g.id,
+                          childId: c.childId,
+                          attempt: c.attempt ?? 1,
+                          caller: g.caller,
+                          cwd: c.spec.cwd,
+                          activityCwd: c.spec.worktreeInfo?.path ?? c.spec.cwd,
+                          worktreeRoot: c.spec.worktreeInfo?.path,
+                          foreground: !g.background,
+                          groupWindowId: existing?.placement?.windowId,
+                          windowName:
+                            g.windowName ??
+                            subagentTmuxName(g.children[0].spec.task, g.children[0].spec.name),
+                          paneTitle: c.spec.tmuxAlias ?? subagentTmuxName(c.spec.task, c.spec.name),
+                          displayName:
+                            c.spec.displayName ??
+                            canonicalSubagentName(c.spec.task, undefined, c.spec.name),
+                          nameWindow: g.renameWindowWithFirstChild === true && c === g.children[0],
+                          parentDisposition: this.disposition(),
+                          launcher: g.launcher,
+                          launchMode: g.launchMode,
+                          model: roleModel,
+                          routingEnvironment: this.routingEnvironment(roleModel),
+                          tools: c.spec.tools,
+                          systemPrompt: c.spec.systemPrompt,
+                          acceptance: c.spec.acceptance,
+                          acceptanceRevision: c.spec.acceptanceRevision ?? 1,
+                          verification: c.spec.verification,
+                          cleanupWorktreesOnReap: c.spec.cleanupWorktreesOnReap === true,
+                          automaticWorktrees: c.spec.automaticWorktrees === true,
+                          piAutoRepositories:
+                            c.spec.assignedGoal?.backend === "pi-auto"
+                              ? c.spec.assignedGoal.repos
+                              : undefined,
+                          piAutoOriginBindings: c.spec.hostGoalOrigins,
+                          piAutoStateDirectory: c.spec.piAutoStateDirectory,
+                          piAutoResumeDraftId: c.spec.piAutoResumeDraftId,
+                          piAutoPriorResourceRecordPath: c.spec.piAutoPriorResourceRecordPath,
+                          piAutoPriorManifestPath: c.spec.piAutoPriorManifestPath,
+                          piAutoResumeRepositoryBindings: c.spec.piAutoResumeRepositoryBindings,
+                          worktreeIdentity: c.spec.worktreeInfo?.identity,
+                          resumeSessionFile: c.resumeSessionFile,
+                          operatorCapabilityHash: createHash("sha256")
+                            .update(c.operatorCapability)
+                            .digest("hex"),
+                          assignedGoal: c.spec.assignedGoal,
+                        });
+                        if (!manifest.activityCwd)
+                          throw new Error("Worker launch-time checkout identity unavailable");
+                        await this.serial(async () => {
+                          c.activityCwd = manifest.activityCwd;
+                          this.save(g);
+                        });
+                        if (!launchAllowed()) throw new Error("Launch reservation ended");
+                        await this.tmux.waitReady(manifest, workerReadyTimeoutMs(manifest));
+                        if (!launchAllowed()) throw new Error("Launch reservation ended");
+                        await this.startPrompt(g, c, manifest);
+                      } catch (error) {
+                        if (c.state === "cancelled") {
+                          const manifest = this.manifest(c);
+                          if (manifest) await this.tmux.stopFailedStartup(manifest);
+                          else await this.tmux.stopUncommittedStartup(c.directory);
+                        } else if (!this.cancellationPending(c)) {
+                          const failure = launchRequested
+                            ? error
+                            : new LaunchFailedBeforeProcess(error);
+                          c.error = (await this.failLaunch(c, failure)).slice(0, 1000);
+                        }
+                      }
+                      await this.serial(async () => {
+                        this.notifyTerminal(g, c);
+                        this.save(g);
+                      });
+                    })
+                    .finally(() => {
+                      if (this.childLaunches.get(c) === flight) this.childLaunches.delete(c);
+                    });
+                  this.childLaunches.set(c, flight);
+                  launches.push(flight);
+                });
+                if (g.mode === "chain") break;
               }
-              chainReady =
-                prior.state === "completed" &&
-                (!prior.spec.verification?.length ||
-                  (prior.verification as any)?.status === "passed");
+              await Promise.all(launches);
             }
-            const chainPolicy = nativeLaunchPolicy(
-              {},
-              {
-                type: "scheduleChain",
-                facts: {
-                  chain: g.mode === "chain" && index > 0,
-                  priorActive,
-                  priorSatisfied: chainReady,
-                },
-              },
-            );
-            if (!chainPolicy.accepted || chainPolicy.decision === "break") break;
-            if (chainPolicy.decision === "skipChild") {
-              c.state = observationDecision(
-                { kind: "child", status: c.state },
-                { type: "skipLaunch" },
-              ).state.status;
-              continue;
-            }
-            c.state = observationDecision(
-              { kind: "child", status: c.state },
-              { type: "beginLaunch" },
-            ).state.status;
-            setLaunchRecord(c, doBegin(parentEpoch(), Date.now() + LAUNCH_DEADLINE_MS).launch);
+            for (const c of g.children) this.notifyTerminal(g, c);
             this.save(g);
-            let launchRequested = false;
-            try {
-              const existing = g.children.map((child) => this.manifest(child)).find(Boolean);
-              const contract = this.workerLaunchContract(c.spec.assignedGoal);
-              const contractPolicy = nativeLaunchPolicy(
-                {},
-                {
-                  type: "authorize",
-                  action: "launchContract",
-                  facts: { contractLaunchMode: contract.launchMode, launchMode: g.launchMode },
-                },
-              );
-              if (contractPolicy.decision === "rejectContract")
-                throw new Error("Current launcher does not match retained group authority");
-              g.launcher = contract.launcher; // disk executable paths never authorize new launches
-              const roleModel = this.resolveRoleModel(c.spec.model);
-              this.resolvedTask(c);
-              this.save(g);
-              launchRequested = true;
-              const manifest = await this.tmux.launch({
-                directory: c.directory,
-                ownerSessionId: owner,
-                taskId: c.taskId,
-                groupId: g.id,
-                childId: c.childId,
-                attempt: c.attempt ?? 1,
-                caller: g.caller,
-                cwd: c.spec.cwd,
-                activityCwd: c.spec.worktreeInfo?.path ?? c.spec.cwd,
-                worktreeRoot: c.spec.worktreeInfo?.path,
-                foreground: !g.background,
-                groupWindowId: existing?.placement?.windowId,
-                windowName:
-                  g.windowName ??
-                  subagentTmuxName(g.children[0].spec.task, g.children[0].spec.name),
-                paneTitle: c.spec.tmuxAlias ?? subagentTmuxName(c.spec.task, c.spec.name),
-                displayName:
-                  c.spec.displayName ?? canonicalSubagentName(c.spec.task, undefined, c.spec.name),
-                nameWindow: g.renameWindowWithFirstChild === true && c === g.children[0],
-                parentDisposition: this.disposition(),
-                launcher: g.launcher,
-                launchMode: g.launchMode,
-                model: roleModel,
-                routingEnvironment: this.routingEnvironment(roleModel),
-                tools: c.spec.tools,
-                systemPrompt: c.spec.systemPrompt,
-                acceptance: c.spec.acceptance,
-                acceptanceRevision: c.spec.acceptanceRevision ?? 1,
-                verification: c.spec.verification,
-                cleanupWorktreesOnReap: c.spec.cleanupWorktreesOnReap === true,
-                automaticWorktrees: c.spec.automaticWorktrees === true,
-                piAutoRepositories:
-                  c.spec.assignedGoal?.backend === "pi-auto"
-                    ? c.spec.assignedGoal.repos
-                    : undefined,
-                piAutoOriginBindings: c.spec.hostGoalOrigins,
-                piAutoStateDirectory: c.spec.piAutoStateDirectory,
-                piAutoResumeDraftId: c.spec.piAutoResumeDraftId,
-                piAutoPriorResourceRecordPath: c.spec.piAutoPriorResourceRecordPath,
-                piAutoPriorManifestPath: c.spec.piAutoPriorManifestPath,
-                piAutoResumeRepositoryBindings: c.spec.piAutoResumeRepositoryBindings,
-                worktreeIdentity: c.spec.worktreeInfo?.identity,
-                resumeSessionFile: c.resumeSessionFile,
-                operatorCapabilityHash: createHash("sha256")
-                  .update(c.operatorCapability)
-                  .digest("hex"),
-                assignedGoal: c.spec.assignedGoal,
-              });
-              if (!manifest.activityCwd)
-                throw new Error("Worker launch-time checkout identity unavailable");
-              c.activityCwd = manifest.activityCwd;
-              this.save(g);
-              await this.tmux.waitReady(manifest, workerReadyTimeoutMs(manifest));
-              await this.startPrompt(g, c, manifest);
-              running++;
-            } catch (error) {
-              const failure = launchRequested ? error : new LaunchFailedBeforeProcess(error);
-              c.error = (await this.failLaunch(c, failure)).slice(0, 1000);
-            }
-            this.save(g);
-            if (g.mode === "chain") break;
-          }
-        }
-        for (const c of g.children) this.notifyTerminal(g, c);
-        this.save(g);
-        if (
-          !g.children.some((c) => this.autoReapRefused(c)) &&
-          (await this.goalAttemptReapsOnItsOwn(owner, g))
-        )
-          autoReap.push(g);
-        else
-          for (const c of g.children)
-            if (!this.autoReapRefused(c) && this.reapsOnItsOwn(owner, g, c))
-              autoReapChildren.push({ group: g, child: c });
-      }
+            if (
+              !g.children.some((c) => this.autoReapRefused(c)) &&
+              (await this.goalAttemptReapsOnItsOwn(owner, g))
+            )
+              autoReap.push(g);
+            else
+              for (const c of g.children)
+                if (!this.autoReapRefused(c) && this.reapsOnItsOwn(owner, g, c))
+                  autoReapChildren.push({ group: g, child: c });
+          }),
+        ),
+      );
       if (
         !reapTarget &&
         [...this.groups.values()].some(
@@ -6203,6 +6293,20 @@ export class TuiNativeManager {
       if (g.children.some(cleansWorktree)) startReap(flight);
       else await flight;
     }
+  }
+  /** Only observations of the same group join. Slow workers never hold the global queue. */
+  private refreshGroup(g: Group, run: () => Promise<void>): Promise<void> {
+    return this.groupRefreshes.get(g) ?? this.groupSerial(g, run);
+  }
+  private groupSerial(g: Group, run: () => Promise<void>): Promise<void> {
+    const flight = (this.groupRefreshes.get(g) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(run)
+      .finally(() => {
+        if (this.groupRefreshes.get(g) === flight) this.groupRefreshes.delete(g);
+      });
+    this.groupRefreshes.set(g, flight);
+    return flight;
   }
   private async expireLaunch(g: Group, c: Child, observationOnly = false): Promise<boolean> {
     if (
@@ -7341,7 +7445,7 @@ export class TuiNativeManager {
       if (abort.decision === "abortForeground") {
         applyLifecycleControl(abort, undefined, g);
         this.save(g);
-        void this.serial(() => this.cancelGroup(g)).catch((error) =>
+        void this.cancelGroup(g).catch((error) =>
           this.reportBackgroundFailure(`Cancelling foreground worker group ${g.id}`, error),
         );
       }
@@ -7376,7 +7480,7 @@ export class TuiNativeManager {
         });
         if (!continuation.accepted) throw new Error("Foreground subagent controller closed");
         if (continuation.decision === "cancelForeground") {
-          await this.serial(() => this.cancelGroup(g));
+          await this.cancelGroup(g);
           throw new Error("Foreground subagent cancelled");
         }
         try {
@@ -8274,6 +8378,14 @@ export class TuiNativeManager {
       }
       try {
         if (cancelDecision === "failLaunching") {
+          const launch = this.childLaunches.get(c);
+          if (launch) {
+            const deadline = c.launch?.rec === "launching" ? c.launch.deadline : Date.now();
+            await settlesWithin(
+              launch.catch(() => undefined),
+              Math.max(0, deadline - Date.now()),
+            );
+          }
           c.error = await this.failLaunch(c, new Error("Launch cancelled"));
           const launchResult = lifecycleControlTransition(lifecycleControlState(c, g), {
             type: "cancelLaunchResult",
@@ -8451,24 +8563,34 @@ export class TuiNativeManager {
     return discarded;
   }
   async promote(owner: string, jobId: string): Promise<void> {
-    await this.serial(async () => {
+    const group = this.owned(owner, jobId);
+    if (!group) throw new Error("Unknown TUI subagent");
+    await this.groupSerial(group, () => this.promoteGroup(owner, jobId));
+  }
+  private async promoteGroup(owner: string, jobId: string): Promise<void> {
+    const caller = await this.tmux.resolveCaller();
+    const g = await this.serial(async () => {
+      if (!this.lifecycleContext(owner))
+        throw new Error("Subagent promotion authority unavailable");
       const g = this.owned(owner, jobId);
       if (!g) throw new Error("Unknown TUI subagent");
-      const caller = await this.tmux.resolveCaller();
       if (caller.socketPath !== g.caller.socketPath || caller.serverEpoch !== g.caller.serverEpoch)
         throw new Error("Promotion requires the original tmux server");
       g.caller = caller;
-      const manifests = g.children
-        .filter((c) => !c.reaped)
-        .map((c) => this.manifest(c))
-        .filter(Boolean) as TuiWorkerManifest[];
       g.background = true;
       g.promotionPending = true;
       this.save(g);
-      if (manifests.length) await this.tmux.promote(manifests, g.caller);
+      return g;
+    }, "Promoting the worker");
+    const manifests = g.children
+      .filter((c) => !c.reaped)
+      .map((c) => this.manifest(c))
+      .filter(Boolean) as TuiWorkerManifest[];
+    if (manifests.length) await this.tmux.promote(manifests, caller);
+    await this.serial(async () => {
       g.promotionPending = false;
       this.save(g);
-    }, "Promoting the worker");
+    });
   }
   async promoteForeground(owner: string): Promise<number> {
     const ids = [...this.foregroundWaits].filter((key) => this.groups.get(key)?.owner === owner);
@@ -9074,7 +9196,10 @@ export class TuiNativeManager {
     try {
       // A launch in flight commits or backs out before cleanup takes its inventory.
       await this.launchQueue.catch(() => undefined);
-      await this.serial(async () => {
+      await this.refreshFlight?.catch(() => undefined);
+      await Promise.allSettled([...this.groupRefreshes.values()]);
+      await Promise.allSettled([...this.childLaunches.values()]);
+      await (async () => {
         const inventory = new TuiNativeManager(
           this.root,
           this.disposition,
@@ -9133,7 +9258,7 @@ export class TuiNativeManager {
           for (const c of g.children) {
             await this.reapChild(g, c, options);
           }
-      });
+      })();
       return () => {
         this.reapReserved = false;
       };
@@ -9447,13 +9572,18 @@ export class TuiNativeManager {
     if (!this.lifecycleContext(owner)) throw new Error("Subagent inventory session changed");
     if (this.inventoryErrors.length) throw new Error("Subagent inventory is unverifiable");
     this.loadRetainedGroups(owner);
-    await this.serial(async () => {
-      for (const group of this.groups.values()) {
-        if (group.owner !== owner) continue;
-        for (const child of group.children) await this.observe(group, child, true);
-        this.save(group);
-      }
-    }, "Reading the subagent inventory");
+    await Promise.all(
+      [...this.groups.values()]
+        .filter((group) => group.owner === owner)
+        .map((group) =>
+          this.refreshGroup(group, async () => {
+            for (const child of group.children)
+              if (!child.reaped && !this.childLaunches.has(child))
+                await this.observe(group, child, true);
+            this.save(group);
+          }),
+        ),
+    );
     const descendants = await this.observeDescendants(owner);
     return {
       groups: [...this.groups.values()]
@@ -9520,8 +9650,47 @@ export class TuiNativeManager {
     if (params.force === true && g.children.some(active)) await this.cancelGroup(g);
     if (params.force === true) this.requireForceReapAdmission(g);
     try {
+      const observed = g.children.map((child) => ({
+        child,
+        childId: child.childId,
+        taskId: child.taskId,
+        attempt: child.attempt,
+        state: child.state,
+        sequence: child.runSequence,
+        session: child.workerSessionId,
+      }));
+      const coordinator =
+        g.children.length === 1 &&
+        this.goalDone(g, g.children[0]) &&
+        this.finishedRun(g.children[0])
+          ? g.children[0]
+          : undefined;
+      const finishedOwner =
+        coordinator?.workerSessionId !== undefined &&
+        (await this.finishedGoalOwner(coordinator.workerSessionId));
+      // Taskwarrior reads run subprocesses. Only their unchanged child snapshot enters the queue.
+      const finishedGoals = new Set(
+        finishedOwner ? g.children.filter((child) => this.goalDone(g, child)) : [],
+      );
       let allowFinishedWaiters = false;
       await this.serial(async () => {
+        if (
+          finishedOwner &&
+          (g.children.length !== observed.length ||
+            observed.some((saved, i) => {
+              const child = g.children[i];
+              return (
+                child !== saved.child ||
+                child.childId !== saved.childId ||
+                child.taskId !== saved.taskId ||
+                child.attempt !== saved.attempt ||
+                child.state !== saved.state ||
+                child.runSequence !== saved.sequence ||
+                child.workerSessionId !== saved.session
+              );
+            }))
+        )
+          throw new Error("Worker changed during Goal reap admission. Retry the reap");
         const admissionState = {
           kind: "group" as const,
           reaping:
@@ -9535,22 +9704,19 @@ export class TuiNativeManager {
           descendantBlockers: [],
         });
         if (!initialAdmission.accepted) throw new Error("Group reap is already in progress");
-        const coordinator =
-          g.children.length === 1 &&
-          this.goalDone(g, g.children[0]) &&
-          this.finishedRun(g.children[0])
-            ? g.children[0]
-            : undefined;
         allowFinishedWaiters =
-          coordinator?.workerSessionId !== undefined &&
-          (await this.finishedGoalOwner(coordinator.workerSessionId));
+          finishedOwner &&
+          g.children.length === 1 &&
+          g.children[0] === coordinator &&
+          finishedGoals.has(coordinator!) &&
+          this.finishedRun(coordinator!);
 
         const childFacts = g.children.map((c) => ({
           status: c.state,
           finishedGoal:
             c.state === "waiting" &&
             allowFinishedWaiters &&
-            this.goalDone(g, c) &&
+            finishedGoals.has(c) &&
             this.finishedRun(c),
         }));
         const childAdmission = lifecycleStep(admissionState, {
@@ -10207,7 +10373,7 @@ export class TuiNativeManager {
       // No operation waits behind other workers' refresh for long (#896). Reads answer at once
       // from the last known state, the rest after a bounded wait. The refresh goes on.
       const settled = await settlesWithin(
-        this.refresh(owner, op === "reap" ? directGroup : undefined),
+        this.refresh(owner, op === "reap" || op === "promote" ? directGroup : undefined),
         READ_OPS.has(op) ? READ_REFRESH_MS : BOUNDED_REFRESH_MS,
         signal,
         `${op} cancelled. Nothing was changed`,

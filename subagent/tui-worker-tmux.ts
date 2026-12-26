@@ -515,6 +515,8 @@ async function processIdentityStatus(identity: string): Promise<ProcessIdentityS
 
 export type TuiWorkerLaunch = {
   directory: string;
+  /** Trusted reservation fence. Rechecked before allocation and before releasing Pi. */
+  launchAllowed?: () => boolean;
   assignedGoal?: import("./managed-goal.ts").ManagedGoalAssignment;
   piAutoRepositories?: string[];
   piAutoStateDirectory?: string;
@@ -607,6 +609,16 @@ export function piAutoControllerLaunchContract(
 export class TuiWorkerTmux {
   readonly executable: string;
   private readonly workerStatusTimeoutMs = WORKER_STATUS_TIMEOUT_MS;
+  private groupLaunches = new Map<string, Promise<TuiWorkerManifest>>();
+  private groupLaunchUsers = new Map<string, number>();
+  private groupLaunchKey(input: TuiWorkerLaunch): string {
+    return JSON.stringify([
+      input.caller.socketPath,
+      input.caller.serverEpoch,
+      input.ownerSessionId,
+      input.groupId,
+    ]);
+  }
   constructor(executable = "tmux") {
     if (process.platform !== "linux") throw new Error("Durable native TUI workers are Linux-only");
     this.executable = executable;
@@ -844,8 +856,10 @@ export class TuiWorkerTmux {
   }
   async launch(input: TuiWorkerLaunch): Promise<TuiWorkerManifest> {
     let paneRequested = false;
+    let groupKey: string | undefined;
     const protocol = new LaunchCommitProtocol("tmux");
     const requestPane = () => {
+      if (input.launchAllowed?.() === false) throw new Error("Launch reservation ended");
       paneRequested = true;
     };
     try {
@@ -874,6 +888,8 @@ export class TuiWorkerTmux {
         );
       if (!isAbsolute(input.launcher))
         throw new Error("Worker launcher must be an absolute trusted executable");
+      groupKey = this.groupLaunchKey(input);
+      this.groupLaunchUsers.set(groupKey, (this.groupLaunchUsers.get(groupKey) ?? 0) + 1);
       const launcher = await realpath(input.launcher);
       if (!launcher.startsWith("/nix/store/"))
         throw new Error("Worker launcher must resolve to immutable Nix store executable");
@@ -1124,7 +1140,7 @@ export class TuiWorkerTmux {
       });
       protocol.completed("intentSaved");
       try {
-        return await this.commitLaunch(
+        const manifest = await this.commitGroupLaunch(
           input,
           {
             protocol,
@@ -1149,6 +1165,20 @@ export class TuiWorkerTmux {
           },
           requestPane,
         );
+        if (input.assignedGoal)
+          atomicPrivateJson(store.path("goal-settings.json"), {
+            rpc: { enabled: false },
+            ...input.assignedGoal.policy,
+          });
+        protocol.authorize("nameClaimed");
+        if (input.displayName)
+          await new TaskNameStore(input.directory, manifest).claim(input.displayName);
+        protocol.completed("nameClaimed");
+        if (input.launchAllowed?.() === false) throw new Error("Launch reservation ended");
+        protocol.authorize("gateReleased");
+        await writeFile(gate, "ready\n", { flag: "wx", mode: 0o600 });
+        protocol.completed("gateReleased");
+        return manifest;
       } catch (error) {
         // Release the gate shell now instead of leaving it to wait for the ceiling.
         await writeFile(abort, "abort\n", { mode: 0o600 }).catch(() => undefined);
@@ -1161,6 +1191,44 @@ export class TuiWorkerTmux {
       });
       if (failureKind === "beforeProcess") throw new LaunchFailedBeforeProcess(error);
       throw error;
+    } finally {
+      if (groupKey) {
+        const users = this.groupLaunchUsers.get(groupKey)! - 1;
+        if (users) this.groupLaunchUsers.set(groupKey, users);
+        else {
+          this.groupLaunchUsers.delete(groupKey);
+          this.groupLaunches.delete(groupKey);
+        }
+      }
+    }
+  }
+  /** Only allocation and publication share a group queue. Readiness never holds it. */
+  private async commitGroupLaunch(
+    input: TuiWorkerLaunch,
+    launch: LaunchCommit,
+    requestPane: () => void,
+  ): Promise<TuiWorkerManifest> {
+    const key = this.groupLaunchKey(input);
+    const prior = this.groupLaunches.get(key);
+    const flight = Promise.resolve(prior)
+      .catch(() => undefined)
+      .then((manifest) =>
+        this.commitLaunch(
+          {
+            ...input,
+            groupWindowId: manifest?.placement?.windowId ?? input.groupWindowId,
+          },
+          launch,
+          requestPane,
+        ),
+      );
+    this.groupLaunches.set(key, flight);
+    try {
+      return await flight;
+    } finally {
+      // A sibling may still be preparing outside the allocation queue. Keep its window hint.
+      if (!this.groupLaunchUsers.has(key) && this.groupLaunches.get(key) === flight)
+        this.groupLaunches.delete(key);
     }
   }
   private async commitLaunch(
@@ -1448,17 +1516,6 @@ export class TuiWorkerTmux {
     if (piAutoManifest && piAutoManifestPath)
       atomicPrivateJson(piAutoManifestPath, piAutoManifest, MAX_PI_AUTO_GOAL_STATE_BYTES);
     launch.protocol.completed("manifestSaved");
-    if (input.assignedGoal)
-      atomicPrivateJson(store.path("goal-settings.json"), {
-        rpc: { enabled: false },
-        ...input.assignedGoal.policy,
-      });
-    launch.protocol.authorize("nameClaimed");
-    if (input.displayName) await new TaskNameStore(input.directory, m).claim(input.displayName);
-    launch.protocol.completed("nameClaimed");
-    launch.protocol.authorize("gateReleased");
-    await writeFile(gate, "ready\n", { flag: "wx", mode: 0o600 });
-    launch.protocol.completed("gateReleased");
     return m;
   }
   async rename(manifest: TuiWorkerManifest, alias: string, nameWindow = true): Promise<void> {

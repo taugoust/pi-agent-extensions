@@ -3233,25 +3233,37 @@ test("native refresh coalesces callers behind one slow scan", async () => {
     () => true,
     16,
   );
-  let release!: () => void;
+  const blocked = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
   let scans = 0;
-  manager.serial = (run: any) => {
+  manager.groups.set("fixture", {
+    owner: "parent",
+    background: true,
+    cancelled: true,
+    children: [{ state: "running", spec: {} }],
+  });
+  manager.save = () => {};
+  manager.observe = async () => {
     scans++;
-    return new Promise<void>((resolve) => {
-      release = () => {
-        void run().then(resolve);
-      };
-    });
+    entered.resolve();
+    await blocked.promise;
   };
+  manager.exitFinishedWorker = async () => {};
+  manager.observeDescendants = async () => [];
+  manager.notifyTerminal = () => {};
+  manager.goalAttemptReapsOnItsOwn = async () => false;
+  manager.reapsOnItsOwn = () => false;
   try {
     const first = manager.refresh("parent"),
       second = manager.refresh("parent"),
       third = manager.refresh("parent");
-    assert.equal(scans, 1, "poll bursts queued multiple global scans");
-    release();
+    await entered.promise;
+    assert.equal(scans, 1);
+    blocked.resolve();
     await Promise.all([first, second, third]);
     assert.equal(scans, 1);
   } finally {
+    blocked.resolve();
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
   }
