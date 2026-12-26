@@ -648,7 +648,8 @@ export class TuiWorkerTmux {
    * on the default tmux server. `tmux attach -t pi-subagents` shows them.
    */
   private async detachedCaller(env: NodeJS.ProcessEnv): Promise<TuiWorkerPlacement> {
-    const socket = join(env.TMUX_TMPDIR || "/tmp", `tmux-${process.getuid!()}`, "default");
+    const directory = env.TMUX_TMPDIR || "/tmp";
+    const socket = join(directory, `tmux-${process.getuid!()}`, "default");
     // A server started here keeps this environment. Paseo's binding to the parent agent must
     // not reach the workers.
     const serverEnv = Object.fromEntries(
@@ -658,11 +659,12 @@ export class TuiWorkerTmux {
     );
     let paneId: string;
     try {
+      // -L lets tmux create and check its private socket directory.
       paneId = (
         await exec(
           this.executable,
-          ["-S", socket, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", DETACHED_SESSION],
-          { timeout: TMUX_COMMAND_TIMEOUT_MS, env: serverEnv },
+          ["-L", "default", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", DETACHED_SESSION],
+          { timeout: TMUX_COMMAND_TIMEOUT_MS, env: { ...serverEnv, TMUX_TMPDIR: directory } },
         )
       ).stdout.trim();
     } catch (error) {
