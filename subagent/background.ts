@@ -145,7 +145,6 @@ export type RuntimeRegistry = {
   flushTimers: Map<string, NodeJS.Timeout>;
   pendingLaunches: Map<string, { sessionId: string; controller: AbortController }>;
   sessions: Map<string, { phase: BackgroundSessionPhase; generation: number }>;
-  storageReaders: Map<string, number>;
 };
 
 const RUNTIME_KEY = "__paeBackgroundSubagentRuntimeV3";
@@ -164,7 +163,6 @@ function runtimeRegistry(): RuntimeRegistry {
   return registry;
 }
 
-/** Snapshot only logical identities. Controllers remain shell-owned process handles. */
 function runtimeStep(
   runtime: RuntimeRegistry,
   event: Event,
@@ -175,9 +173,6 @@ function runtimeStep(
       pendingLaunches: new Map(
         [...runtime.pendingLaunches].map(([id, pending]) => [id, pending.sessionId]),
       ),
-      controllers: new Set(runtime.controllers.keys()),
-      flushTimers: new Set(runtime.flushTimers.keys()),
-      storageReaders: new Map(runtime.storageReaders),
       ...extra,
     },
     event,
@@ -186,9 +181,6 @@ function runtimeStep(
   for (const id of runtime.pendingLaunches.keys()) {
     if (!next.state.pendingLaunches?.has(id)) runtime.pendingLaunches.delete(id);
   }
-  runtime.storageReaders.clear();
-  for (const [directory, count] of next.state.storageReaders!)
-    runtime.storageReaders.set(directory, count);
   return next.state;
 }
 
@@ -358,8 +350,6 @@ function parseRecord(value: unknown): BackgroundSubagentRecord {
     // Child descriptors are the authority for controllable identities. Older
     // records and artifacts stay addressable by ordinal without acquiring an
     // identity merely because one appeared in artifact metadata.
-    // Keep the field order artifacts are created with, so a parsed record
-    // serializes exactly like its in-memory original (reap compares the two).
     const { child, ...rest } = artifact;
     return {
       child,
@@ -957,28 +947,12 @@ export class BackgroundSubagentManager {
   async get(id: string): Promise<BackgroundSubagentRecord> {
     await this.initialize();
     const record = this.records.get(id);
-    const next = step({ record }, { type: "get", directory: this.jobDir(id) });
+    const next = step({ record }, { type: "get" });
     if (!next.accepted || !record) throw new Error(`Unknown background subagent: ${id}`);
     return structuredClone(record);
   }
 
   async readResult(
-    id: string,
-    childOrId: number | string | undefined = undefined,
-    offset = 0,
-    limit = MAX_SUBAGENT_RESULT_PAGE_BYTES,
-    diagnostics = false,
-  ): Promise<BackgroundSubagentResultPage> {
-    const key = this.jobDir(id);
-    runtimeStep(this.runtime, { type: "reader", directory: key, action: "acquire" });
-    try {
-      return await this.readResultPage(id, childOrId, offset, limit, diagnostics);
-    } finally {
-      runtimeStep(this.runtime, { type: "reader", directory: key, action: "release" });
-    }
-  }
-
-  private async readResultPage(
     id: string,
     childOrId: number | string | undefined = undefined,
     offset = 0,
@@ -1094,10 +1068,7 @@ export class BackgroundSubagentManager {
     await this.initialize();
     const next = runtimeStep(this.runtime, {
       type: "list",
-      entries: [...this.records.values()].map((record) => ({
-        record,
-        directory: this.jobDir(record.id),
-      })),
+      records: [...this.records.values()],
       sessionId,
       limit,
     });

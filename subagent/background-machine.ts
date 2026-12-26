@@ -10,18 +10,13 @@ import type {
 
 export type ChildGroup = { sessionId: string; children: Map<number, Child>; updatedAt: string };
 export type State = {
-  discovery?: { candidate: boolean; adopt: boolean };
+  discovery?: { candidate: boolean };
   activeCount?: number;
   survivesShutdown?: boolean;
-  optedIn?: BackgroundSubagentChildDescriptor[];
   registry?: Partial<RuntimeRegistry>;
   handles?: Map<string, unknown>;
   removedHandle?: unknown;
-  controllers?: Set<string>;
-  flushTimers?: Set<string>;
-  writes?: Set<string>;
   idle?: boolean;
-  storageReaders?: Map<string, number>;
   projected?: Record[];
   pendingLaunches?: Map<string, string>;
   selectedLaunches?: string[];
@@ -34,9 +29,8 @@ export type State = {
   notifications?: BackgroundSubagentNotificationState;
   abi?: {
     kind: "manager" | "manager-registry" | "child-tracker" | "notifications";
-    selection: "keep" | "replace" | "adopt" | "migrate" | "create";
+    selection: "keep" | "replace" | "migrate" | "create";
     candidate?: unknown;
-    fallback?: unknown;
     value?: unknown;
   };
   resultPage?: {
@@ -111,11 +105,10 @@ export type Event =
   | { type: "handle"; action: "replace" | "remove" | "coalesce"; id: string; token?: unknown }
   | { type: "session-idle"; records: Record[]; sessionId: string }
   | { type: "session-initialize" }
-  | { type: "reader"; directory: string; action: "acquire" | "release" }
-  | { type: "get"; directory: string }
+  | { type: "get" }
   | {
       type: "list";
-      entries: { record: Record; directory: string }[];
+      records: Record[];
       sessionId?: string;
       limit: number;
     }
@@ -419,7 +412,6 @@ export function step(state: State, event: Event): Result {
         ...state,
         discovery: {
           candidate: event.directory && /^subagent-job-[0-9a-f]{24}$/.test(event.name),
-          adopt: false,
         },
       });
     case "discovery-state":
@@ -427,14 +419,13 @@ export function step(state: State, event: Event): Result {
         ...state,
         discovery: {
           candidate: event.file && !event.symlink && event.bytes <= 128 * 1024,
-          adopt: false,
         },
       });
     case "discovery-record": {
       if (!record || record.id !== event.name) return reject("Discovery record identity mismatch");
       return accept({
         ...state,
-        discovery: { candidate: true, adopt: false },
+        discovery: { candidate: true },
       });
     }
     case "shutdown-policy":
@@ -450,7 +441,6 @@ export function step(state: State, event: Event): Result {
           flushTimers: existing.flushTimers ?? new Map(),
           pendingLaunches: existing.pendingLaunches ?? new Map(),
           sessions: existing.sessions ?? new Map(),
-          storageReaders: existing.storageReaders ?? new Map(),
         },
       });
     }
@@ -478,27 +468,18 @@ export function step(state: State, event: Event): Result {
       return session
         ? accept(state, false)
         : accept({ ...state, session: { phase: "active", generation: 1 } });
-    case "reader": {
-      const storageReaders = new Map(state.storageReaders);
-      const count = storageReaders.get(event.directory) ?? 0;
-      if (event.action === "acquire") storageReaders.set(event.directory, count + 1);
-      else if (count > 1) storageReaders.set(event.directory, count - 1);
-      else storageReaders.delete(event.directory);
-      return accept({ ...state, storageReaders });
-    }
     case "get":
       if (!record) return reject("Unknown background subagent");
       return accept(state, false);
     case "list":
       return accept({
         ...state,
-        projected: event.entries
+        projected: event.records
           .filter(
-            ({ record, directory }) =>
+            (record) =>
               !state.pendingLaunches?.has(record.id) &&
               (!event.sessionId || record.sessionId === event.sessionId),
           )
-          .map(({ record }) => record)
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
           .slice(0, Math.max(1, Math.min(event.limit, 1000))),
       });
