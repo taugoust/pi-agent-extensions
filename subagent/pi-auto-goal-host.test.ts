@@ -391,9 +391,9 @@ test("VM RPC readiness preserves attachment and startup diagnostics", async (t) 
         assert.equal(diagnostic.workerEpoch, manifest.workerEpoch);
         assert.equal(typeof diagnostic.error, "string");
         const tmux: any = Object.create(TuiWorkerTmux.prototype);
-        tmux.startupExitDetails = async () => ({ authorized: true, exitStatus: 0 });
+        tmux.startupExitDetails = async () => ({ exitStatus: 0 });
         await assert.rejects(
-          tmux.failExitedStartup(manifest, {}, () => ({ exitReason: "clean-exit-before-ready" })),
+          tmux.failExitedStartup(manifest, () => ({ exitReason: "clean-exit-before-ready" })),
           (error: Error) => error.message.includes(diagnostic.error),
         );
         atomicPrivateJson(store.path("startup-failure.json"), {
@@ -401,7 +401,7 @@ test("VM RPC readiness preserves attachment and startup diagnostics", async (t) 
           error: diagnostic.error,
         });
         await assert.rejects(
-          tmux.failExitedStartup(manifest, {}, () => ({ exitReason: "clean-exit-before-ready" })),
+          tmux.failExitedStartup(manifest, () => ({ exitReason: "clean-exit-before-ready" })),
           (error: Error) => !error.message.includes(diagnostic.error),
         );
       }

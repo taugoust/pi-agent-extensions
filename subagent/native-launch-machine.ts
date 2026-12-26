@@ -21,9 +21,7 @@ export type Action =
   | "initialPromptReceipt"
   | "scheduleGroup"
   | "launchContract"
-  | "timeoutParentResult"
   | "timeoutManifestResult"
-  | "timeoutInspectResult"
   | "expire"
   | "timeoutPath"
   | "fail"
@@ -57,21 +55,16 @@ export type Facts = {
   alreadyFailing?: boolean;
   launchEpoch?: string;
   currentEpoch?: string;
-  processAlive?: boolean;
   failing?: boolean;
   canRetry?: boolean;
   deadlinePassed?: boolean;
   epochCurrent?: boolean;
-  validPreviousEpoch?: boolean;
   manifestPresent?: boolean;
   legacy?: boolean;
   dispatchDispatched?: boolean;
   processGone?: boolean;
   epochDifferent?: boolean;
-  parentProcessAlive?: boolean;
-  manifestProcessKnown?: boolean;
   manifestProcessAlive?: boolean;
-  paneDead?: boolean;
   receiptAccepted?: boolean;
   receipt?: string;
   reapReserved?: boolean;
@@ -113,7 +106,6 @@ export type Result =
         | "recover"
         | "fail"
         | "failurePath"
-        | "defer"
         | "manifestStop"
         | "uncommittedStop"
         | "noStop"
@@ -127,9 +119,7 @@ export type Result =
         | "confirmDispatch"
         | "adopt"
         | "retain"
-        | "inspectManifest"
         | "stopUncommitted"
-        | "inspectPane"
         | "stopWorker"
         | "failLaunch"
         | "receiptFailure"
@@ -233,9 +223,7 @@ export function step(_state: State, event: Event): Result {
     case "initialPromptReceipt":
     case "scheduleGroup":
     case "launchContract":
-    case "timeoutParentResult":
     case "timeoutManifestResult":
-    case "timeoutInspectResult":
       accepted = true;
       break;
     case "confirmRecordOutcome":
@@ -284,8 +272,7 @@ export function step(_state: State, event: Event): Result {
     return {
       accepted: true,
       decision:
-        f.launchRecord === "launching" &&
-        (f.launchEpoch === f.currentEpoch || (!!f.launchEpoch && f.processAlive === true))
+        f.launchRecord === "launching" && f.launchEpoch === f.currentEpoch
           ? "keepUncommitted"
           : "stopUncommitted",
     };
@@ -349,27 +336,18 @@ export function step(_state: State, event: Event): Result {
       accepted: true,
       decision: f.contractLaunchMode === f.launchMode ? "launch" : "rejectContract",
     };
-  if (action === "timeoutParentResult")
-    return {
-      accepted: true,
-      decision: f.parentProcessAlive ? "defer" : "inspectManifest",
-    };
+  // Only the owner holding its lock times out a launch, so an earlier epoch's Pi is gone.
   if (action === "timeoutManifestResult")
     return {
       accepted: true,
       decision: !f.manifestPresent
         ? "stopUncommitted"
-        : f.manifestProcessKnown && f.manifestProcessAlive
+        : f.manifestProcessAlive
           ? "failLaunch"
-          : "inspectPane",
+          : "stopWorker",
     };
-  if (action === "timeoutInspectResult")
-    return { accepted: true, decision: f.paneDead ? "stopWorker" : "defer" };
   if (action === "timeoutPath")
-    return {
-      accepted: true,
-      decision: f.epochCurrent ? "fail" : f.validPreviousEpoch ? "recover" : "defer",
-    };
+    return { accepted: true, decision: f.epochCurrent ? "fail" : "recover" };
   if (action === "successorLease")
     return {
       accepted: true,

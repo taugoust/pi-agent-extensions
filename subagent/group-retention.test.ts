@@ -26,15 +26,6 @@ import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { saveOwnedWorktree, ownedWorktrees } from "../shared/subagent-worktrees.ts";
 
-// This suite uses synthetic owner IDs that have no corresponding session process. Treat them as
-// stopped so the tests exercise retained-group cleanup rather than an unavailable owner probe.
-const nativeOwnerProcessGone = (TuiNativeManager.prototype as any).ownerProcessGone;
-(TuiNativeManager.prototype as any).ownerProcessGone = function (owner: string, groups: unknown[]) {
-  if (owner.startsWith("owner-") || owner === "same-parent" || owner === "replacement-owner")
-    return Promise.resolve(true);
-  return nativeOwnerProcessGone.call(this, owner, groups);
-};
-
 const old = new Date("2020-01-01T00:00:00.000Z").toISOString();
 const expiry = Date.parse(old) + 8 * 24 * 60 * 60 * 1000;
 const jobId = (n: number) => `subagent-job-${n.toString(16).padStart(24, "0")}`;
@@ -265,7 +256,8 @@ test("cancelled pending children leave no directory after reap and retention", a
     await manager.reapChild(record, child);
     record.retainedAt = old;
     manager.save(record);
-    allowOwnerObservation(manager);
+    // The owner has gone, so its retained group may expire.
+    manager.owner = undefined;
     const removed = await manager.cleanupExpiredGroups(expiry);
     assert.deepEqual(removed, [record.id]);
     assert.equal(existsSync(child.directory), false);
@@ -1168,7 +1160,11 @@ for (const scenario of [
       assert.deepEqual(await manager.cleanupExpiredGroups(expiry), eligible ? [record.id] : []);
       if (!eligible) {
         const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
-        assert.equal(saved.retainedAt, undefined);
+        // A recent tombstone starts the clock under the gone owner's lease.
+        assert.equal(
+          saved.retainedAt,
+          scenario === "recent" ? new Date(expiry).toISOString() : undefined,
+        );
       }
     } finally {
       await manager.shutdown(false);
@@ -1227,7 +1223,7 @@ test("a proven dead owner cannot start a clock without a validated reap tombston
     const record = durableWorker(root, group(root, 1, { retainedAt: undefined }));
     unlinkSync(join(record.children[0].directory, "reaped.json"));
     persist(root, record);
-    assert.equal(await manager.ownerProcessGone(record.owner, [record]), true);
+    assert.equal(manager.ownerGone(record.owner), true);
     assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
     const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
     assert.equal(saved.retainedAt, undefined);
@@ -1242,13 +1238,12 @@ const rootOwner = (n: number) => `root-session-${n}`;
 const keptReason = (root: string, id: string) =>
   JSON.parse(readFileSync(join(root, ".group-retention-report.json"), "utf8")).kept[id];
 
-test("an expired reaped group of an unknown owner is deleted with its workers (#695)", async () => {
+test("an expired reaped group of a gone owner is deleted with its workers (#695)", async () => {
   const { root, manager } = fixture();
   try {
     const record = durableWorker(root, group(root, 1, { owner: rootOwner(1) }));
     persist(root, record);
 
-    assert.equal(await manager.ownerProcessGone(record.owner, [record]), "unknown");
     assert.deepEqual(await manager.cleanupExpiredGroups(expiry), [record.id]);
     assert.equal(existsSync(record.children[0].directory), false);
     assert.equal(existsSync(join(root, "groups", `${record.id}.json`)), false);
@@ -1258,7 +1253,7 @@ test("an expired reaped group of an unknown owner is deleted with its workers (#
   }
 });
 
-test("other unknown-owner groups are left alone and the reason is kept (#695)", async () => {
+test("other groups of a gone owner are left alone and the reason is kept (#695)", async () => {
   const { root, manager } = fixture();
   try {
     const recent = durableWorker(
@@ -1280,7 +1275,6 @@ test("other unknown-owner groups are left alone and the reason is kept (#695)", 
     assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
     records.forEach((record, index) => {
       assert.equal(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"), before[index]);
-      assert.equal(existsSync(manager.ownerLockPath(record.owner)), false);
       assert.equal(typeof keptReason(root, record.id), "string");
     });
     assert.equal(existsSync(recent.children[0].directory), true);
@@ -1308,9 +1302,8 @@ test("a live owner holding its lease still blocks cleanup of an expired group (#
     assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
     assert.equal(existsSync(record.children[0].directory), true);
     assert.equal(existsSync(join(root, "groups", `${record.id}.json`)), true);
-    assert.equal(readFileSync(join(lease.lock, lease.ownerFile), "utf8"), lease.contents);
     assert.equal(typeof keptReason(root, record.id), "string");
-    holder.releaseOwnerLease(lease);
+    lease.release();
   } finally {
     await holder.shutdown(false);
     await manager.shutdown(false);
@@ -1599,85 +1592,6 @@ test("final group reread cannot redirect deletion to a replacement worker path",
     assert.equal(readFileSync(join(victim, "keep"), "utf8"), "preserve");
     assert.ok(existsSync(join(root, "groups", `${record.id}.json`)));
   } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("activation recovers an empty generation directory after owner-token retirement", () => {
-  const { root, manager } = fixture();
-  const owner = "empty-generation-recovery";
-  try {
-    const lock = manager.ownerLockPath(owner);
-    mkdirSync(lock, { mode: 0o700 });
-    const lease = manager.tryOwnerLease(owner);
-
-    assert.ok(lease);
-    assert.equal(readFileSync(join(lock, lease.ownerFile), "utf8"), lease.contents);
-    manager.releaseOwnerLease(lease);
-    assert.equal(existsSync(lock), false);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("ambiguous owner publication success retains its exact lease handle", () => {
-  const { root, manager } = fixture();
-  const owner = "ambiguous-publish-session";
-  try {
-    const publish = manager.publishOwnerCandidate.bind(manager);
-    let inject = true;
-    manager.publishOwnerCandidate = (candidate: string, lock: string) => {
-      publish(candidate, lock);
-      if (inject) {
-        inject = false;
-        throw new Error("publication acknowledgement lost");
-      }
-    };
-    const lease = manager.tryOwnerLease(owner);
-
-    assert.ok(lease);
-    assert.equal(readFileSync(join(lease.lock, lease.ownerFile), "utf8"), lease.contents);
-    manager.releaseOwnerLease(lease);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("activate racing stale lease reclamation preserves the winning owner generation", async () => {
-  const { root, manager } = fixture();
-  const owner = "owner-race";
-  const winnerManager: any = new TuiNativeManager(
-    root,
-    () => "native",
-    () => false,
-    16,
-  );
-  try {
-    const lock = manager.ownerLockPath(owner);
-    const stale = manager.ownerRecord(owner);
-    stale.nonce = "e".repeat(32);
-    stale.processToken = "stale-process-token";
-    mkdirSync(lock, { mode: 0o700 });
-    writeFileSync(join(lock, `owner-${stale.nonce}`), `${JSON.stringify(stale)}\n`, {
-      mode: 0o600,
-    });
-    const snapshot = manager.ownerLockSnapshot.bind(manager);
-    let activated = false;
-    manager.ownerLockSnapshot = (path: string) => {
-      const prior = snapshot(path);
-      if (!activated) {
-        activated = true;
-        winnerManager.activate(owner);
-      }
-      return prior;
-    };
-
-    assert.equal(manager.tryOwnerLease(owner), undefined);
-    const winner = winnerManager.ownerLock;
-    assert.ok(winner);
-    assert.equal(readFileSync(join(lock, winner.ownerFile), "utf8"), winner.contents);
-  } finally {
-    await winnerManager.shutdown(false);
     rmSync(root, { recursive: true, force: true });
   }
 });

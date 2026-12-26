@@ -52,12 +52,6 @@ export type Event =
       allowFinishedWaiters: boolean;
       descendantBlockers: string[];
     }
-  | {
-      type: "processProof";
-      manifest: "present" | "absent";
-      launchDidNothing: boolean;
-      inspection: "dead" | "alive" | "unknown";
-    }
   | { type: "goalLeftAttempt"; evidence: GoalEvidence }
   | { type: "goalRecordsAttempt"; evidence: GoalEvidence }
   | {
@@ -85,17 +79,12 @@ export type Event =
   | { type: "autoReap"; completionDelivered: boolean; descendantsReaped: boolean }
   | {
       type: "autoReapDescendants";
-      descendants: Array<{
-        ownerProcessGone: boolean | "unknown";
-        settled: boolean;
-        leaseAvailable: boolean;
-      }>;
+      descendants: Array<{ ownerGone: boolean; settled: boolean }>;
     }
-  | { type: "schedulerLeaseAdmission"; ownerProcessGone: boolean | "unknown" }
   | {
       type: "restoreReapingFence";
       reaping: boolean;
-      ownerLiveness: "alive" | "dead" | "unknown" | "legacy" | "completed";
+      ownerLiveness: "alive" | "dead" | "completed";
     }
   | {
       type: "reapChildAdmission";
@@ -227,16 +216,6 @@ export function step(state: State, event: Event): Result {
         return { accepted: false, reason: "pending" };
       if (event.descendantBlockers.length) return { accepted: false, reason: "descendants" };
       return { accepted: true, state: { ...state, reaping: true } };
-    case "processProof":
-      return {
-        accepted: true,
-        decision:
-          event.manifest === "absent"
-            ? event.launchDidNothing
-            : event.inspection === "unknown"
-              ? "unknown"
-              : event.inspection === "dead",
-      };
     case "goalLeftAttempt":
       return { accepted: true, decision: goalLeft(event.evidence) };
     case "goalRecordsAttempt":
@@ -279,21 +258,12 @@ export function step(state: State, event: Event): Result {
     case "autoReapDescendants":
       return {
         accepted: true,
-        decision: event.descendants.some((descendant) => descendant.ownerProcessGone === "unknown")
-          ? "unknown"
-          : event.descendants.every(
-              (descendant) =>
-                descendant.ownerProcessGone && descendant.settled && descendant.leaseAvailable,
-            ),
+        decision: event.descendants.every(
+          (descendant) => descendant.ownerGone && descendant.settled,
+        ),
       };
-    case "schedulerLeaseAdmission":
-      return { accepted: true, decision: event.ownerProcessGone === true };
     case "restoreReapingFence":
-      return {
-        accepted: true,
-        decision:
-          event.reaping && (event.ownerLiveness === "alive" || event.ownerLiveness === "unknown"),
-      };
+      return { accepted: true, decision: event.reaping && event.ownerLiveness === "alive" };
     case "reapChildAdmission":
       return {
         accepted: true,

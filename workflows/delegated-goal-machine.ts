@@ -382,11 +382,6 @@ export function step(state: State, event: Event): Result {
               proof.entryId !== entry.id ||
               !proof.workerEpoch ||
               !/^%[0-9]+$/.test(proof.paneId) ||
-              !Number.isSafeInteger(proof.panePid) ||
-              proof.panePid < 1 ||
-              !new RegExp(`^${proof.panePid}:[0-9]+$`).test(proof.processToken) ||
-              !proof.processBootId ||
-              !proof.processPidNamespace ||
               !Number.isFinite(Date.parse(proof.stoppedAt))))
         )
           return { ok: false, reason: "Verified Goal stop identity does not match" };

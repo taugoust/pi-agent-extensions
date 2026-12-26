@@ -75,9 +75,9 @@ already dispatched stream keeps its captured identity.
 
 Unpromoted foreground groups stage on the same server in a group-specific infrastructure
 session/window tagged `@pi_infrastructure=1`. They remain parent-bound: normal shutdown cancels
-foreground work; a child watchdog verifies the parent PID/start token and exits on parent death.
-Reload does not silently create a new foreground owner. Background children do not depend on a
-parent pipe/socket/PID lifetime.
+foreground work; a child watchdog exits once nobody holds the owning session's lock. Reload does not
+silently create a new foreground owner. Background children do not depend on a parent
+pipe/socket/PID lifetime.
 
 Promotion moves the whole group window into the current caller session without restarting Pi,
 changing PIDs, or leaving child-local job panes behind. Child jobs use their actual local
@@ -87,7 +87,14 @@ movement and requires the original server epoch.
 Session-owned group records rehydrate after parent crash. Already launched background children
 continue independently. **Pending parallel/chain children are scheduled upon parent reattachment; no
 scheduler runs while the parent is absent.** There is no automatic reopening of dead/reaped
-attempts. One PID/start-token-fenced parent scheduler may write a session's groups at a time.
+attempts. One parent scheduler may write a session's groups at a time. It holds the session's owner
+lock, an exclusive flock on `owner-<hash>.flock` in the state root, for its whole life. The kernel
+releases it when that Pi dies, so a free lock means the owner is gone.
+
+Each native worker attempt runs in its own systemd user scope, `pi-worker-<workerEpoch>.scope`,
+started by the shell in its tmux pane. The worker keeps the pane's terminal. Whether the attempt
+still runs is one query of the scope's state, and stopping the scope ends its whole process tree.
+Native workers need a systemd user manager.
 
 ## Canonical task names
 
@@ -171,17 +178,16 @@ global defaults change.
 
 Startup asks the worker for status before it checks the pane, with per-call timeouts that grow from
 1 to 10 seconds, because a loaded worker answers slowly. A worker whose own state shows a `ready`
-event from a live process gets extra time to answer. Startup timeouts retain a private, epoch-bound
+event for its attempt gets extra time to answer. Startup timeouts retain a private, epoch-bound
 `startup-failure.json` with a bounded reason that names the unmet condition (`no-ready-report`,
 `status-unanswered`, `not-ready-for-prompts` or `project-trust-prompt`), never raw terminal text. A
-launch that fails after its worker started stops that worker: it is asked to exit, then its pane's
-process group is signalled, then its dead pane is removed. A failed launch is never started later by
-observation, so its status and notice stay failed. Observer/RPC failures are separate from the
-original task/launch error. A parallel sibling's launch/readiness failure still cancels the group,
-but cleanup must retain another child's authenticated settled report/outcome and terminal execution
-result rather than replacing it with that sibling's timeout. This does not retry readiness by
-replaying any task. Missing sockets or panes remain insufficient proof of child-local cleanup; the
-existing reap safeguards still apply.
+launch that fails after its worker started stops that worker's scope, then removes its pane. A
+failed launch is never started later by observation, so its status and notice stay failed.
+Observer/RPC failures are separate from the original task/launch error. A parallel sibling's
+launch/readiness failure still cancels the group, but cleanup must retain another child's
+authenticated settled report/outcome and terminal execution result rather than replacing it with
+that sibling's timeout. This does not retry readiness by replaying any task. Missing sockets or
+panes remain insufficient proof of child-local cleanup; the existing reap safeguards still apply.
 
 ## Control, results and waits
 
@@ -371,25 +377,25 @@ user-authorized inspection/adoption of surviving jobs. There is no arbitrary cro
 Native ancestor discovery follows only exact manifest identities and retained worker session
 headers, including already-reaped intermediates. Periodic root refresh and list observe reachable
 descendants without dispatching work, inheriting operator mode, consuming notification cursors, or
-broadcasting routine findings. Stopped-parent group snapshots reconcile under the same
-PID/start-token scheduler lock. Live-parent snapshots are observed without being overwritten. Root
-list exposes descendant groups separately from direct groups. Ancestors may read descendant results
-and explicitly reap terminal orphan groups under a stopped-owner lease. Prompt, cancel and resume
-authority remains direct-parent-only. Ancestor reap preflights active descendants and recovers
-stopped-parent terminal branches deepest-first. Reports and session headers remain retained after
-pane removal. Reaped group payloads leave each manager's hot memory after their reports are
-confirmed on disk. Sparse owner and task identities support lazy result, status, reap, resume,
-task-history and ancestry lookup. Refresh does not reload those retained payloads. A low-frequency
-cleanup pass retains fully reaped groups and worker directories for seven days after the last
-retained result or reap access. A legacy group without a recorded start needs validated reap
-tombstones for all started workers. The last recorded reap time starts its clock. A tombstone
-without a recorded time may supply its own file timestamp only after its identity validates. No
-other file age supplies a retention clock. Missing or invalid tombstones keep the group. Cleanup
-only runs under the robust retention lock and an exact inactive-owner generation lease. Live owners,
-pending notifications, unresolved verification, worktree cleanup evidence, referenced records and
-malformed state pin the complete group. Reservations are local to the worker process, not
-coordination authority for arbitrary separate processes deliberately reusing its session ID.
-Unreadable/corrupt inventory fails closed rather than guessing ownership.
+broadcasting routine findings. Stopped-parent group snapshots reconcile under the same owner lock.
+Live-parent snapshots are observed without being overwritten. Root list exposes descendant groups
+separately from direct groups. Ancestors may read descendant results and explicitly reap terminal
+orphan groups under a stopped-owner lease. Prompt, cancel and resume authority remains
+direct-parent-only. Ancestor reap preflights active descendants and recovers stopped-parent terminal
+branches deepest-first. Reports and session headers remain retained after pane removal. Reaped group
+payloads leave each manager's hot memory after their reports are confirmed on disk. Sparse owner and
+task identities support lazy result, status, reap, resume, task-history and ancestry lookup. Refresh
+does not reload those retained payloads. A low-frequency cleanup pass retains fully reaped groups
+and worker directories for seven days after the last retained result or reap access. A legacy group
+without a recorded start needs validated reap tombstones for all started workers. The last recorded
+reap time starts its clock. A tombstone without a recorded time may supply its own file timestamp
+only after its identity validates. No other file age supplies a retention clock. Missing or invalid
+tombstones keep the group. Cleanup only runs under the robust retention lock and an exact
+inactive-owner generation lease. Live owners, pending notifications, unresolved verification,
+worktree cleanup evidence, referenced records and malformed state pin the complete group.
+Reservations are local to the worker process, not coordination authority for arbitrary separate
+processes deliberately reusing its session ID. Unreadable/corrupt inventory fails closed rather than
+guessing ownership.
 
 A missing worktree cleanup receipt can be satisfied by a read-only audit of its recorded checkout
 and branch. The checkout must be absent without ambiguous symlink ancestors. The exact branch must

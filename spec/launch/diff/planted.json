@@ -44,9 +44,9 @@
   {
     "id": "stop-skips-silent-worker",
     "file": "subagent/tui-worker-tmux.ts",
-    "find": "[...steps, \"SIGTERM\", \"SIGKILL\"] as const",
-    "replace": "(steps.length ? [...steps, \"SIGTERM\", \"SIGKILL\"] : [])",
-    "why": "A failed launch whose process doesn't answer its socket is never signalled."
+    "find": "    await stopWorkerScope(manifest);\n    await this.removePane(",
+    "replace": "    await this.removePane(",
+    "why": "A failed launch's scope is never stopped."
   },
   {
     "id": "stop-not-awaited",

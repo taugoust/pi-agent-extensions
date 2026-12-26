@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -8,13 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { LaunchFailedBeforeProcess } from "./launch-record.ts";
-import { atomicPrivateJson } from "./tui-worker-store.ts";
-import {
-  TuiWorkerTmux,
-  processIdentity,
-  processIsAlive,
-  stopLaunchProcess,
-} from "./tui-worker-tmux.ts";
+import { TuiWorkerTmux, processIsAlive, stopLaunchProcess } from "./tui-worker-tmux.ts";
 
 test("launch errors before a process request carry live evidence", async () => {
   const tmux = new TuiWorkerTmux();
@@ -35,6 +27,7 @@ test("siblings replace missing or foreign group windows without touching them", 
         const joined = state === "owned";
         const windowId = joined ? "@2" : "@3";
         (backend as any).epoch = async () => "1:2";
+        (backend as any).scopeStarted = async () => {};
         (backend as any).locate = async (_socket: string, paneId: string, nonce: string) => ({
           socketPath: "/tmp/fake",
           serverEpoch: "1:2",
@@ -109,30 +102,6 @@ test("siblings replace missing or foreign group windows without touching them", 
   }
 });
 
-test("an uncommitted gate is stopped by its saved PID and start token", async () => {
-  const root = mkdtempSync(join(tmpdir(), "launch-process-"));
-  const gate = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-    detached: true,
-    stdio: "ignore",
-  });
-  const exited = once(gate, "exit");
-  try {
-    const token = await processIdentity(gate.pid!);
-    atomicPrivateJson(join(root, "launch-pane.json"), {
-      panePid: gate.pid,
-      paneProcessToken: token,
-    });
-    await new TuiWorkerTmux().stopUncommittedStartup(root);
-    await exited;
-    assert.equal(await processIsAlive(gate.pid!, token), false);
-    assert.equal(readFileSync(join(root, "launch-abort"), "utf8"), "abort\n");
-  } finally {
-    if (gate.exitCode === null && gate.signalCode === null) gate.kill("SIGKILL");
-    await exited;
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test(
   "unreadable process data cannot prove a process stopped",
   {
@@ -157,12 +126,12 @@ test(
       for (const code of ["ENOENT", "ESRCH"]) {
         failure = code;
         assert.equal(await processIsAlive(pid, `${pid}:1`), false);
-        await stopLaunchProcess(pid, `${pid}:1`, 1);
+        await stopLaunchProcess(pid, `${pid}:1`);
       }
       for (const code of ["EACCES", "EIO"]) {
         failure = code;
         await assert.rejects(processIsAlive(pid, `${pid}:1`), { code });
-        await assert.rejects(stopLaunchProcess(pid, `${pid}:1`, 1), { code });
+        await assert.rejects(stopLaunchProcess(pid, `${pid}:1`), { code });
         assert.equal(
           await manager.runtimeState({ runtimePid: pid, runtimeProcessToken: `${pid}:1` }),
           "unknown",
@@ -170,7 +139,7 @@ test(
       }
       failure = undefined;
       await assert.rejects(processIsAlive(pid, `${pid}:1`));
-      await assert.rejects(stopLaunchProcess(pid, `${pid}:1`, 1));
+      await assert.rejects(stopLaunchProcess(pid, `${pid}:1`));
     } finally {
       nativeFs.readFile = readFile;
       syncBuiltinESMExports();
@@ -206,15 +175,3 @@ test(
     }
   },
 );
-
-test("old pane files without a process identity stay undecided", async () => {
-  const root = mkdtempSync(join(tmpdir(), "launch-old-process-"));
-  try {
-    const tmux = new TuiWorkerTmux();
-    await tmux.stopUncommittedStartup(root);
-    atomicPrivateJson(join(root, "launch-pane.json"), { paneId: "%1" });
-    await assert.rejects(tmux.stopUncommittedStartup(root));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});

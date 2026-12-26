@@ -6,7 +6,6 @@ import {
   type State as LaunchState,
   type Event as LaunchEvent,
   type Readiness,
-  type Recovery,
 } from "./launch-commit-machine.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
@@ -39,8 +38,8 @@ import {
   validateWorkerPaths,
 } from "./tui-worker-store.ts";
 import { callTuiWorker, isRetainedWorkerStatus } from "./tui-worker-client.ts";
-import { processEntryGone, processIdentity, processIsAlive } from "./process-identity.ts";
-import { processGroupIdAsync, processIdentityEnvironment } from "../shared/process-identity.mjs";
+import { processIdentity, processIsAlive } from "./process-identity.ts";
+import { SCOPE_STOP_GRACE_S, stopWorkerScope, workerRunning, workerUnit } from "./worker-scope.ts";
 export { processIdentity, processIsAlive } from "./process-identity.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { managedGoalBinding, validateManagedGoalAssignment } from "./managed-goal.ts";
@@ -111,9 +110,12 @@ export const workerReadyTimeoutMs = (manifest: Pick<TuiWorkerManifest, "piAutoGo
 const TMUX_COMMAND_TIMEOUT_MS = 5000;
 /** Ceiling for one launch, about 10 minutes at the 0.05 s poll interval. */
 const LAUNCH_GATE_MAX_POLLS = 12_000;
+/** What tmux answers once its server has exited. */
+const TMUX_SERVER_GONE = /no server running|error connecting to/;
 
 export interface LaunchGate {
   marker: string;
+  unit: string;
   ready: string;
   abort: string;
   ownerPid: number;
@@ -122,21 +124,25 @@ export interface LaunchGate {
 }
 
 /**
- * Shell that holds the worker pane until the parent commits launch metadata.
- * It waits while the parent is alive, because the tmux bookkeeping before the
- * commit can take long on a busy server. It exits early when the parent dies
- * or abandons the launch, and gives up at a fixed ceiling.
+ * Shell that starts the attempt's scope and holds the pane until the parent commits launch
+ * metadata. It waits while the parent is alive, because the tmux bookkeeping before the commit
+ * can take long on a busy server. It exits early when the parent dies or abandons the launch,
+ * and gives up at a fixed ceiling. The scope keeps the pane's terminal, so typing reaches Pi.
  */
 export function launchGateShell(gate: LaunchGate): string {
   if (!Number.isSafeInteger(gate.ownerPid) || gate.ownerPid <= 0)
     throw new Error("Invalid launch owner process");
   const maxPolls = gate.maxPolls ?? LAUNCH_GATE_MAX_POLLS;
-  return (
-    `PASEO_MANAGED_LAUNCH=${gate.marker}; i=0; while [ ! -f ${quote(gate.ready)} ]; do ` +
+  const wait =
+    `tmux wait-for -S ${gate.unit}; i=0; while [ ! -f ${quote(gate.ready)} ]; do ` +
     `[ ! -e ${quote(gate.abort)} ] || exit 125; ` +
     `kill -0 ${gate.ownerPid} 2>/dev/null || exit 125; ` +
     `i=$((i+1)); [ "$i" -lt ${maxPolls} ] || exit 125; sleep 0.05; done; ` +
-    `exec ${gate.command}`
+    `exec ${gate.command}`;
+  return (
+    `PASEO_MANAGED_LAUNCH=${gate.marker}; exec systemd-run --user --scope --quiet --collect ` +
+    `--unit ${gate.unit} --property TimeoutStopSec=${SCOPE_STOP_GRACE_S} ` +
+    `-- /bin/sh -c ${quote(wait)}`
   );
 }
 const REAP_RESPONSE_MARGIN_MS = 10_000;
@@ -150,9 +156,8 @@ export const verificationBudget = (manifest: Pick<TuiWorkerManifest, "verificati
 export const prepareReapBudget = (manifest: Pick<TuiWorkerManifest, "verification">) =>
   verificationBudget(manifest) + JOB_REAP_TIMEOUT_MS + REAP_RESPONSE_MARGIN_MS;
 const NONCE = "@pi_tui_worker_nonce";
+const PANE_OWNER = `#{pane_id} #{${NONCE}}`;
 const GROUP = "@pi_subagent_group_id";
-/** How long a failed worker gets to end after each stop step. */
-const STARTUP_STOP_GRACE_MS = 5000;
 
 type StartupTimeoutReason =
   | "no-ready-report"
@@ -165,106 +170,32 @@ const STARTUP_TIMEOUT_DETAIL: Record<StartupTimeoutReason, string> = {
   "not-ready-for-prompts": "The worker answered but never became ready for prompts.",
   "project-trust-prompt": "The worker is waiting on a project trust prompt.",
 };
-/** The worker's own durable ready event, from a process that is still alive. */
+/** The worker's own durable ready event for this attempt. Its scope says whether it still runs. */
 function workerReportedReady(manifest: TuiWorkerManifest): boolean {
   try {
     const state = new TuiWorkerStore(dirname(manifest.sessionFile)).readState();
-    const ready = state.events.findLast(
+    return state.events.some(
       (event) => event.kind === "ready" && event.workerEpoch === manifest.workerEpoch,
     );
-    const pid = (ready?.data as { pid?: unknown } | undefined)?.pid;
-    if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid < 1) return false;
-    process.kill(pid, 0);
-    return true;
   } catch {
     return false;
   }
 }
-/** A tmux format that is true only for this worker's own pane after its process ended. */
-function ownedDeadPaneCondition(
-  manifest: TuiWorkerManifest,
-  info: { panePid: number; panePidAvailable?: boolean },
-): string {
-  const p = requiredPlacement(manifest);
-  const owner =
-    `#{&&:#{==:#{${NONCE}},${p.ownershipNonce}},` + `#{==:#{${GROUP}},${manifest.groupId}}}`;
-  const serverPid = p.serverEpoch.split(":", 1)[0];
-  const panePid =
-    info.panePidAvailable === false ? "#{==:#{pane_pid},}" : `#{==:#{pane_pid},${info.panePid}}`;
-  return `#{&&:#{&&:#{&&:${owner},#{==:#{pid},${serverPid}}},` + `${panePid}},#{pane_dead}}`;
-}
-/** Asks an idle worker to exit. A worker that does not accept is signalled instead. */
-async function requestWorkerExit(manifest: TuiWorkerManifest): Promise<boolean> {
-  try {
-    const exit = { operation: "exit" } as const;
-    return (await callTuiWorker(manifest, exit, { timeoutMs: STARTUP_STOP_GRACE_MS })).ok;
-  } catch {
-    return false;
-  }
-}
-/** Signals the pane's process group (tmux makes the pane process its leader). */
-async function signalPaneGroup(pid: number, token: string, signal: NodeJS.Signals) {
-  if (!(await processIsAlive(pid, token))) return;
-  for (const target of [-pid, pid]) {
+/** Used only by headless-foreground.ts until #1031 removes it. */
+export async function stopLaunchProcess(pid: number, token: string): Promise<void> {
+  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+    if (!(await processIsAlive(pid, token))) return;
     try {
-      process.kill(target, signal);
+      process.kill(-pid, signal);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
     }
+    for (let polls = 0; polls < 50 && (await processIsAlive(pid, token)); polls++) await pause(100);
   }
+  if (await processIsAlive(pid, token)) throw new Error("Worker did not exit after SIGKILL.");
 }
-async function processEnds(pid: number, token: string, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (await processIsAlive(pid, token)) {
-    if (Date.now() >= deadline) return false;
-    await pause(100);
-  }
-  return true;
-}
-function processGroupAlive(pgid: number): boolean {
-  try {
-    process.kill(-pgid, 0);
-    return true;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ESRCH") return false;
-    if (code === "EPERM") return true;
-    throw error;
-  }
-}
-async function processGroupEnds(pgid: number, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (processGroupAlive(pgid)) {
-    if (Date.now() >= deadline) return false;
-    await pause(100);
-  }
-  return true;
-}
-/** Stop the exact launch process, not another process that reused its PID. */
-export async function stopLaunchProcess(
-  pid: number,
-  token: string,
-  graceMs = STARTUP_STOP_GRACE_MS,
-  exitAccepted = false,
-): Promise<void> {
-  if (!(await processIsAlive(pid, token))) return;
-  const steps = exitAccepted ? [undefined] : [];
-  for (const signal of [...steps, "SIGTERM", "SIGKILL"] as const) {
-    if (signal) await signalPaneGroup(pid, token, signal);
-    if (await processEnds(pid, token, graceMs)) return;
-  }
-  throw new Error("Worker did not exit after SIGKILL.");
-}
-
-/** Extra reads of a partial pane reply before inspection fails. */
 const PANE_REPLY_RETRIES = 3;
 const PANE_REPLY_RETRY_MS = 50;
-/** tmux answered with a partial pane line, as it can while a pane is being torn down. */
-class IncompletePaneReply extends Error {
-  constructor() {
-    super("Worker pane inspection response was incomplete.");
-  }
-}
 const pathWithin = (root: string, path: string) => {
   const part = relative(root, path);
   return !part || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
@@ -424,39 +355,19 @@ function requiredPlacement(manifest: TuiWorkerManifest): TuiWorkerPlacement {
   return manifest.placement;
 }
 
-type ProcessIdentityStatus = "alive" | "gone" | "unknown";
-export type TuiWorkerStopProof = {
-  workerEpoch: string;
-  paneId: string;
-  panePid: number;
-  processToken: string;
-  processBootId: string;
-  processPidNamespace: string;
-  stoppedAt: string;
-};
+/** Records that this attempt's scope was stopped by force, for its owner and its Goal. */
+export type TuiWorkerStopProof = { workerEpoch: string; paneId: string; stoppedAt: string };
 const FORCE_STOP_PROOF_FILE = "force-stop-proof.json";
 function forceStopProofMatches(
   manifest: TuiWorkerManifest,
   value: unknown,
 ): value is TuiWorkerStopProof {
-  if (!value || typeof value !== "object") return false;
-  const proof = value as TuiWorkerStopProof;
-  const nonempty = (field: unknown): field is string =>
-    typeof field === "string" && field.length > 0;
+  const proof = value as TuiWorkerStopProof | undefined;
   return (
-    nonempty(proof.workerEpoch) &&
-    nonempty(proof.paneId) &&
-    Number.isSafeInteger(proof.panePid) &&
-    proof.panePid > 0 &&
-    nonempty(proof.processToken) &&
-    nonempty(proof.processBootId) &&
-    nonempty(proof.processPidNamespace) &&
+    typeof proof?.workerEpoch === "string" &&
+    typeof proof.paneId === "string" &&
     proof.workerEpoch === manifest.workerEpoch &&
     proof.paneId === manifest.placement?.paneId &&
-    proof.panePid === manifest.panePid &&
-    proof.processToken === manifest.paneProcessToken &&
-    proof.processBootId === manifest.processBootId &&
-    proof.processPidNamespace === manifest.processPidNamespace &&
     typeof proof.stoppedAt === "string" &&
     Number.isFinite(Date.parse(proof.stoppedAt))
   );
@@ -492,25 +403,6 @@ interface LaunchCommit {
   windowName: string;
   paneTitle: string;
   activityCwd: string;
-}
-
-async function processIdentityStatus(identity: string): Promise<ProcessIdentityStatus> {
-  if (!/^[1-9][0-9]*:[0-9]+$/.test(identity)) return "unknown";
-  const [pidText] = identity.split(":");
-  const pid = Number(pidText);
-  if (!Number.isSafeInteger(pid) || pid < 1) return "unknown";
-  if (process.platform !== "linux") return "unknown";
-  try {
-    const stat = await readFile(`/proc/${pid}/stat`, "utf8");
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    if (!/^\d+$/.test(fields[19] ?? "")) return "unknown";
-    if (`${pid}:${fields[19]}` !== identity || fields[0] === "Z" || fields[0] === "X")
-      return "gone";
-    return "alive";
-  } catch (error) {
-    if (processEntryGone(error)) return "gone";
-    return "unknown";
-  }
 }
 
 export type TuiWorkerLaunch = {
@@ -649,6 +541,7 @@ export class TuiWorkerTmux {
     const socket = await realpath(env.TMUX.slice(0, second));
     return await this.locate(socket, env.TMUX_PANE!, randomBytes(32).toString("hex"));
   }
+  /** The tmux server's process identity. Pane IDs are unique within one server. */
   private async epoch(socket: string): Promise<string> {
     for (let attempt = 0; ; attempt++) {
       const reply = await this.run(socket, ["display-message", "-p", "#{pid}"]);
@@ -691,168 +584,9 @@ export class TuiWorkerTmux {
       ownershipNonce,
     };
   }
-  /** Retries a partial reply, which tmux can give briefly while a pane is torn down. */
-  private async inspectPaneIdentity(
-    manifest: TuiWorkerManifest,
-    placement: TuiWorkerPlacement,
-  ): Promise<{ dead: boolean; panePid: number; panePidAvailable: boolean }> {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.readPaneIdentity(manifest, placement);
-      } catch (error) {
-        if (!(error instanceof IncompletePaneReply) || attempt >= PANE_REPLY_RETRIES) throw error;
-      }
-      await pause(PANE_REPLY_RETRY_MS);
-    }
-  }
-  private async readPaneIdentity(
-    manifest: TuiWorkerManifest,
-    placement: TuiWorkerPlacement,
-  ): Promise<{ dead: boolean; panePid: number; panePidAvailable: boolean }> {
-    let output: string;
-    try {
-      output = await this.run(
-        placement.socketPath,
-        [
-          "display-message",
-          "-p",
-          "-t",
-          placement.paneId,
-          `#{${NONCE}}|#{${GROUP}}|#{pane_dead}|#{pane_pid}`,
-        ],
-        true,
-      );
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      throw new Error(`Worker pane inspection failed${code ? ` (${code})` : ""}.`);
-    }
-    let line = output.endsWith("\n") ? output.slice(0, -1) : output;
-    if (line.endsWith("\r")) line = line.slice(0, -1);
-    const fields = line.split("|");
-    if (!line || line.includes("\n") || line.includes("\r") || fields.length !== 4)
-      throw new IncompletePaneReply();
-    const [nonce, group, dead, pid] = fields;
-    if (nonce !== placement.ownershipNonce) throw new Error("Worker pane nonce changed.");
-    if (group !== manifest.groupId) throw new Error("Worker pane group changed.");
-    if (!["0", "1"].includes(dead!)) throw new IncompletePaneReply();
-    if (pid === "" && dead === "1") {
-      const savedPid = manifest.panePid;
-      const processToken = manifest.paneProcessToken;
-      if (
-        !savedPid ||
-        !processToken ||
-        Number(processToken.split(":", 1)[0]) !== savedPid ||
-        (await processIdentityStatus(processToken)) !== "gone"
-      )
-        throw new Error("Worker pane process is not confirmed gone.");
-      return { dead: true, panePid: savedPid, panePidAvailable: false };
-    }
-    if (!/^[1-9][0-9]*$/.test(pid!)) throw new IncompletePaneReply();
-    const panePid = Number(pid);
-    if (manifest.panePid !== undefined && panePid !== manifest.panePid)
-      throw new Error("Worker pane PID changed.");
-    return { dead: dead === "1", panePid, panePidAvailable: true };
-  }
-  async inspect(m: TuiWorkerManifest): Promise<{
-    dead: boolean;
-    gone?: boolean;
-    panePid: number;
-    panePidAvailable?: boolean;
-    placement: TuiWorkerPlacement;
-  }> {
-    const p = requiredPlacement(m);
-    for (let attempt = 0; ; attempt++) {
-      let currentEpoch: string;
-      try {
-        currentEpoch = await this.epoch(p.socketPath);
-      } catch (error) {
-        if (await this.proveRestartedWorkerGone(m, false))
-          return { dead: true, gone: true, panePid: m.panePid!, placement: p };
-        throw error;
-      }
-      if (currentEpoch !== p.serverEpoch) {
-        if (await this.proveRestartedWorkerGone(m, true))
-          return { dead: true, gone: true, panePid: m.panePid!, placement: p };
-        throw new Error("Tmux server identity changed. The worker process may still be alive.");
-      }
-      let identity: Awaited<ReturnType<TuiWorkerTmux["inspectPaneIdentity"]>>;
-      try {
-        identity = await this.inspectPaneIdentity(m, p);
-      } catch (error) {
-        if (await this.proveRemovedPaneGone(m, p))
-          return { dead: true, gone: true, panePid: m.panePid!, placement: p };
-        throw error;
-      }
-      const { dead, panePid: pid, panePidAvailable } = identity;
-      if (!dead && m.paneProcessToken) {
-        let token: string;
-        try {
-          token = await processIdentity(Number(pid));
-        } catch (error) {
-          // The process may exit after tmux's live snapshot but before /proc is
-          // read. Missing /proc is NOT proof of an owned dead pane: obtain a
-          // fresh snapshot and revalidate every identity, with bounded retries.
-          if (!processEntryGone(error) || attempt >= 2) throw error;
-          await pause(25);
-          continue;
-        }
-        if (token !== m.paneProcessToken) throw new Error("Worker pane process identity changed");
-      }
-      let placementEpoch: string;
-      try {
-        placementEpoch = await this.epoch(p.socketPath);
-      } catch (error) {
-        if (await this.proveRestartedWorkerGone(m, false))
-          return { dead: true, gone: true, panePid: m.panePid!, placement: p };
-        throw error;
-      }
-      if (placementEpoch !== p.serverEpoch) {
-        if (await this.proveRestartedWorkerGone(m, true))
-          return { dead: true, gone: true, panePid: m.panePid!, placement: p };
-        throw new Error("Tmux server identity changed. The worker process may still be alive.");
-      }
-      const placement = await this.locate(p.socketPath, p.paneId, p.ownershipNonce);
-      if (placement.serverEpoch !== p.serverEpoch) throw new Error("Tmux server identity changed");
-      return {
-        dead,
-        panePid: Number(pid),
-        ...(panePidAvailable ? {} : { panePidAvailable: false }),
-        placement,
-      };
-    }
-  }
-  /**
-   * tmux never reuses a pane ID within one server, so a pane missing from the
-   * same server, together with its recorded process being gone, proves the
-   * worker is gone. This covers dead panes that were closed by hand.
-   */
-  private async proveRemovedPaneGone(
-    m: TuiWorkerManifest,
-    placement: TuiWorkerPlacement,
-  ): Promise<boolean> {
-    if (!m.paneProcessToken || !m.panePid) return false;
-    if (Number(m.paneProcessToken.split(":", 1)[0]) !== m.panePid) return false;
-    try {
-      if ((await this.epoch(placement.socketPath)) !== placement.serverEpoch) return false;
-      const panes = await this.run(placement.socketPath, ["list-panes", "-a", "-F", "#{pane_id}"]);
-      if (panes.split("\n").includes(placement.paneId)) return false;
-      if ((await this.epoch(placement.socketPath)) !== placement.serverEpoch) return false;
-    } catch {
-      return false;
-    }
-    return (await processIdentityStatus(m.paneProcessToken)) === "gone";
-  }
-  private async proveRestartedWorkerGone(
-    m: TuiWorkerManifest,
-    socketReplaced: boolean,
-  ): Promise<boolean> {
-    const placement = requiredPlacement(m);
-    if (!m.paneProcessToken || !m.panePid) return false;
-    if (Number(m.paneProcessToken.split(":", 1)[0]) !== m.panePid) return false;
-    const paneStatus = await processIdentityStatus(m.paneProcessToken);
-    if (paneStatus !== "gone") return false;
-    if (socketReplaced) return true;
-    return (await processIdentityStatus(placement.serverEpoch)) === "gone";
+  /** Whether the attempt's scope has ended. Its pane only shows it. */
+  async inspect(manifest: TuiWorkerManifest): Promise<{ dead: boolean }> {
+    return { dead: !(await workerRunning(manifest)) };
   }
   async launch(input: TuiWorkerLaunch): Promise<TuiWorkerManifest> {
     let paneRequested = false;
@@ -1118,6 +852,7 @@ export class TuiWorkerTmux {
       const abort = store.path("launch-abort");
       const shell = launchGateShell({
         marker,
+        unit: workerUnit({ workerEpoch }),
         ready: gate,
         abort,
         ownerPid: process.pid,
@@ -1134,6 +869,8 @@ export class TuiWorkerTmux {
         runtimeId,
         socketPath: caller.socketPath,
         serverEpoch: caller.serverEpoch,
+        workerEpoch,
+        // Paseo's tmux topology reads these to show the gate pane before its manifest exists.
         ownerPid: process.pid,
         ownerToken: await processIdentity(process.pid),
         presentation: input.foreground ? "foreground-staged" : "background",
@@ -1175,6 +912,7 @@ export class TuiWorkerTmux {
           await new TaskNameStore(input.directory, manifest).claim(input.displayName);
         protocol.completed("nameClaimed");
         if (input.launchAllowed?.() === false) throw new Error("Launch reservation ended");
+        await this.scopeStarted(manifest);
         protocol.authorize("gateReleased");
         await writeFile(gate, "ready\n", { flag: "wx", mode: 0o600 });
         protocol.completed("gateReleased");
@@ -1277,13 +1015,6 @@ export class TuiWorkerTmux {
         cwd,
         shell,
         ";",
-        "set-option",
-        "-p",
-        "-t",
-        groupWindowId,
-        "@pi-launch",
-        nonce,
-        ";",
         "last-pane",
         "-t",
         groupWindowId,
@@ -1317,13 +1048,6 @@ export class TuiWorkerTmux {
             "-y",
             "35",
             shell,
-            ";",
-            "set-option",
-            "-p",
-            "-t",
-            `=${sessionName}:`,
-            "@pi-launch",
-            nonce,
           ]);
           break;
         } catch (error) {
@@ -1350,13 +1074,6 @@ export class TuiWorkerTmux {
         cwd,
         shell,
         ";",
-        "set-option",
-        "-p",
-        "-t",
-        target,
-        "@pi-launch",
-        nonce,
-        ";",
         "rename-window",
         "-t",
         target,
@@ -1373,17 +1090,9 @@ export class TuiWorkerTmux {
     const placement = await this.locate(caller.socketPath, paneId, nonce);
     if (placement.serverEpoch !== caller.serverEpoch)
       throw new Error("Tmux server changed during worker launch");
+    // Paseo's tmux topology matches the pane process to the manifest by these.
     const paneProcessToken = await processIdentity(panePid);
-    const processEnvironment = processIdentityEnvironment();
-    if (!processEnvironment.bootId || !processEnvironment.pidNamespace)
-      throw new Error("Worker process boot identity is unavailable");
-    atomicPrivateJson(store.path("launch-pane.json"), {
-      ...placement,
-      panePid,
-      paneProcessToken,
-      processBootId: processEnvironment.bootId,
-      processPidNamespace: processEnvironment.pidNamespace,
-    });
+    atomicPrivateJson(store.path("launch-pane.json"), placement);
     // Freeze only newly allocated presentation; never rename joined/live windows.
     if (!groupWindowId) {
       await this.run(caller.socketPath, [
@@ -1449,8 +1158,6 @@ export class TuiWorkerTmux {
       placement,
       panePid,
       paneProcessToken,
-      processBootId: processEnvironment.bootId,
-      processPidNamespace: processEnvironment.pidNamespace,
       presentation: input.foreground ? "foreground-staged" : "background",
       execution: "tmux",
       launchMode: input.launchMode,
@@ -1463,9 +1170,6 @@ export class TuiWorkerTmux {
       automaticWorktrees: input.automaticWorktrees === true,
       ...(input.worktreeIdentity ? { worktreeIdentity: input.worktreeIdentity } : {}),
       activityCwd,
-      ...(input.foreground
-        ? { foregroundOwner: { pid: process.pid, token: await processIdentity(process.pid) } }
-        : {}),
       ...(input.operatorCapabilityHash
         ? { operatorCapabilityHash: input.operatorCapabilityHash }
         : {}),
@@ -1548,10 +1252,10 @@ export class TuiWorkerTmux {
     alias: string,
     nameWindow: boolean,
   ): Promise<void> {
-    // Inspect after prior work settles: never reuse an earlier placement/authority snapshot.
-    const inspected = await this.inspect(manifest);
-    if (inspected.dead) throw new Error("Cannot rename stale worker placement");
-    const p = inspected.placement;
+    // Locate after prior work settles: never reuse an earlier placement snapshot.
+    if ((await this.inspect(manifest)).dead)
+      throw new Error("Cannot rename stale worker placement");
+    const p = await this.currentPlacement(manifest);
     await this.run(p.socketPath, ["select-pane", "-t", p.paneId, "-T", alias]);
     const ownedWindow =
       nameWindow &&
@@ -1584,42 +1288,60 @@ export class TuiWorkerTmux {
       ]);
     }
   }
+  /** Where the worker's pane is now. Pane IDs are unique only within one tmux server. */
+  private async currentPlacement(manifest: TuiWorkerManifest): Promise<TuiWorkerPlacement> {
+    const p = requiredPlacement(manifest);
+    const current = await this.locate(p.socketPath, p.paneId, p.ownershipNonce);
+    if (current.serverEpoch !== p.serverEpoch) throw new Error("Tmux server identity changed");
+    return current;
+  }
+  /**
+   * Removes a worker's pane once its scope has ended. A closed pane or an exited tmux server
+   * has removed it already. Pane IDs restart with a new server, so only this worker's nonce
+   * marks its own pane.
+   */
+  private async removePane(placement: TuiWorkerPlacement): Promise<void> {
+    let panes: string;
+    try {
+      panes = await this.run(placement.socketPath, ["list-panes", "-a", "-F", PANE_OWNER]);
+    } catch (error) {
+      if (TMUX_SERVER_GONE.test(String(error))) return;
+      throw error;
+    }
+    if (panes.split("\n").includes(`${placement.paneId} ${placement.ownershipNonce}`))
+      await this.run(placement.socketPath, ["kill-pane", "-t", placement.paneId]);
+  }
+  /** The pane's exit status, a diagnosis only. */
   private async startupExitDetails(
     manifest: TuiWorkerManifest,
-    inspected: Awaited<ReturnType<TuiWorkerTmux["inspect"]>>,
-  ): Promise<{ authorized: boolean; exitStatus?: number; exitSignal?: number }> {
-    if (inspected.gone) return { authorized: true };
-    try {
-      const before = await this.inspect(manifest);
-      if (!before.dead || before.placement.paneId !== inspected.placement.paneId)
-        return { authorized: false };
-      if (before.gone) return { authorized: true };
-      let result: string | undefined;
-      try {
-        result = await this.run(before.placement.socketPath, [
-          "display-message",
-          "-p",
-          "-t",
-          before.placement.paneId,
-          "#{pane_dead_status}|#{pane_dead_signal}",
-        ]);
-      } catch {
-        /* Retain the safe failure diagnosis if the owned pane still validates. */
-      }
-      const after = await this.inspect(manifest);
-      if (!after.dead || after.placement.paneId !== before.placement.paneId)
-        return { authorized: false };
-      const [rawStatus, rawSignal] = result?.split("|") ?? [];
-      const status = /^\d{1,3}$/.test(rawStatus ?? "") ? Number(rawStatus) : undefined;
-      const signal = /^\d{1,3}$/.test(rawSignal ?? "") ? Number(rawSignal) : undefined;
-      return {
-        authorized: true,
-        ...(status !== undefined && status <= 255 ? { exitStatus: status } : {}),
-        ...(signal !== undefined && signal > 0 && signal <= 255 ? { exitSignal: signal } : {}),
-      };
-    } catch {
-      return { authorized: false };
-    }
+  ): Promise<{ exitStatus?: number; exitSignal?: number }> {
+    const p = await this.currentPlacement(manifest);
+    const result = await this.run(p.socketPath, [
+      "display-message",
+      "-p",
+      "-t",
+      p.paneId,
+      "#{pane_dead_status}|#{pane_dead_signal}",
+    ]);
+    const [rawStatus, rawSignal] = result.split("|");
+    const status = /^\d{1,3}$/.test(rawStatus ?? "") ? Number(rawStatus) : undefined;
+    const signal = /^\d{1,3}$/.test(rawSignal ?? "") ? Number(rawSignal) : undefined;
+    return {
+      ...(status !== undefined && status <= 255 ? { exitStatus: status } : {}),
+      ...(signal !== undefined && signal > 0 && signal <= 255 ? { exitSignal: signal } : {}),
+    };
+  }
+  /** The gate signals once it runs inside the attempt's scope, so the scope can be queried. */
+  private async scopeStarted(manifest: TuiWorkerManifest): Promise<void> {
+    await this.run(requiredPlacement(manifest).socketPath, [
+      "wait-for",
+      workerUnit(manifest),
+    ]).catch((error) => {
+      throw new Error(
+        "The worker's systemd scope did not start. Native workers need a systemd user manager.",
+        { cause: error },
+      );
+    });
   }
   async waitReady(manifest: TuiWorkerManifest, timeoutMs = 30_000): Promise<void> {
     let state: LaunchState = { transport: "tmux", stage: "gateReleased" };
@@ -1643,14 +1365,9 @@ export class TuiWorkerTmux {
           break;
         }
         case "inspect": {
-          const inspected = await this.inspect(manifest);
-          ready = apply({
-            type: "readyInspected",
-            now: Date.now(),
-            dead: inspected.dead,
-            gone: inspected.gone,
-          });
-          if (ready.phase === "exited") await this.failExitedStartup(manifest, inspected, apply);
+          const { dead } = await this.inspect(manifest);
+          ready = apply({ type: "readyInspected", now: Date.now(), dead });
+          if (ready.phase === "exited") await this.failExitedStartup(manifest, apply);
           break;
         }
         case "pause":
@@ -1684,10 +1401,9 @@ export class TuiWorkerTmux {
   }
   private async failExitedStartup(
     manifest: TuiWorkerManifest,
-    inspected: Awaited<ReturnType<TuiWorkerTmux["inspect"]>>,
     apply: (event: LaunchEvent) => Readiness,
   ): Promise<never> {
-    const exit = await this.startupExitDetails(manifest, inspected);
+    const exit = await this.startupExitDetails(manifest);
     const reason = apply({ type: "readyExitDiagnosed", ...exit }).exitReason!;
     const presentation =
       manifest.presentation === "foreground-staged" || manifest.presentation === "background"
@@ -1741,26 +1457,10 @@ export class TuiWorkerTmux {
     probe: Readiness,
     apply: (event: LaunchEvent) => Readiness,
   ) {
-    // Preserve a bounded diagnosis, never terminal contents (which may contain
-    // credentials). Revalidate ownership on both sides of the read-only capture.
-    let trustPrompt = false;
-    try {
-      const before = await this.inspect(manifest);
-      const p = before.placement;
-      const pane = await this.run(p.socketPath, [
-        "capture-pane",
-        "-p",
-        "-S",
-        "-80",
-        "-t",
-        p.paneId,
-      ]);
-      const after = await this.inspect(manifest);
-      if (after.placement.paneId === p.paneId && /Trust project folder\?/.test(pane))
-        trustPrompt = true;
-    } catch {
-      /* Missing or changed placement is not authority to capture elsewhere. */
-    }
+    // Preserve a bounded diagnosis, never terminal contents (which may contain credentials).
+    const p = await this.currentPlacement(manifest);
+    const pane = await this.run(p.socketPath, ["capture-pane", "-p", "-S", "-80", "-t", p.paneId]);
+    const trustPrompt = /Trust project folder\?/.test(pane);
     const reason = apply({ type: "readyTimeoutDiagnosed", trustPrompt }).timeoutReason!;
     atomicPrivateJson(
       new TuiWorkerStore(dirname(manifest.sessionFile)).path("startup-failure.json"),
@@ -1790,184 +1490,48 @@ export class TuiWorkerTmux {
       throw error;
     }
   }
-  /** Stop an unresponsive worker only after proving its exact recorded pane identity. */
-  async forceStopUnresponsive(manifest: TuiWorkerManifest): Promise<TuiWorkerStopProof> {
-    const pid = manifest.panePid;
-    const token = manifest.paneProcessToken;
-    if (!pid || !token || !manifest.processBootId || !manifest.processPidNamespace)
-      throw new Error(
-        "Worker process identity is unavailable. Refusing to signal an unverified pane.",
-      );
-    const currentEnvironment = processIdentityEnvironment();
-    if (
-      currentEnvironment.bootId !== manifest.processBootId ||
-      currentEnvironment.pidNamespace !== manifest.processPidNamespace
-    )
-      throw new Error("Worker process boot identity changed. Refusing to signal the recorded PID.");
-    const proof = () => {
-      const stopped: TuiWorkerStopProof = {
-        workerEpoch: manifest.workerEpoch,
-        paneId: manifest.placement!.paneId,
-        panePid: pid,
-        processToken: token,
-        processBootId: manifest.processBootId!,
-        processPidNamespace: manifest.processPidNamespace!,
-        stoppedAt: new Date().toISOString(),
-      };
-      atomicPrivateJson(
-        new TuiWorkerStore(dirname(manifest.sessionFile)).path(FORCE_STOP_PROOF_FILE),
-        stopped,
-      );
-      return stopped;
+  /** Stops the attempt's whole process tree and records that it was stopped by force. */
+  async forceStop(manifest: TuiWorkerManifest): Promise<TuiWorkerStopProof> {
+    await stopWorkerScope(manifest);
+    const stopped: TuiWorkerStopProof = {
+      workerEpoch: manifest.workerEpoch,
+      paneId: requiredPlacement(manifest).paneId,
+      stoppedAt: new Date().toISOString(),
     };
-    let targetWasVerified = false;
-    const verifyTarget = async () => {
-      const inspected = await this.inspect(manifest);
-      if (inspected.panePid !== pid || inspected.placement.paneId !== manifest.placement?.paneId)
-        throw new Error("Worker pane identity changed. Refusing to signal another process.");
-      let observedToken: string;
-      try {
-        observedToken = await processIdentity(pid);
-      } catch (error) {
-        if (!processEntryGone(error)) throw error;
-        if (processGroupAlive(pid)) {
-          if (targetWasVerified) return true;
-          throw new Error(
-            "Worker process identity is unavailable. Refusing to signal its live group.",
-          );
-        }
-        return false;
-      }
-      if (observedToken !== token)
-        throw new Error(
-          "Worker pane process identity changed. Refusing to signal another process.",
-        );
-      if ((await processGroupIdAsync(pid)) !== pid)
-        throw new Error("Worker process group identity changed. Refusing to signal it.");
-      targetWasVerified = true;
-      return processIsAlive(pid, token);
-    };
-    if (!(await verifyTarget())) return proof();
-    for (const signal of ["SIGTERM", "SIGKILL"] as const) {
-      if (!(await verifyTarget())) return proof();
-      try {
-        process.kill(-pid, signal);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      }
-      if (await processGroupEnds(pid, signal === "SIGTERM" ? 1500 : 3000)) return proof();
-    }
-    throw new Error("Verified worker pane did not stop after SIGKILL.");
+    atomicPrivateJson(
+      new TuiWorkerStore(dirname(manifest.sessionFile)).path(FORCE_STOP_PROOF_FILE),
+      stopped,
+    );
+    return stopped;
   }
-  /** Stop a failed launch and wait for its process to end before reading its receipt. */
-  async stopFailedStartup(manifest: TuiWorkerManifest, graceMs = STARTUP_STOP_GRACE_MS) {
-    const { panePid, paneProcessToken } = manifest;
-    if (!panePid || !paneProcessToken) throw new Error("Worker process identity is unknown.");
-    const exitAccepted =
-      (await processIsAlive(panePid, paneProcessToken)) && (await requestWorkerExit(manifest));
-    await stopLaunchProcess(panePid, paneProcessToken, graceMs, exitAccepted);
-    await this.removeDeadPane(manifest).catch(() => undefined);
+  /** Stops a failed launch before its receipt is read, and removes its pane. */
+  async stopFailedStartup(manifest: TuiWorkerManifest) {
+    await stopWorkerScope(manifest);
+    await this.removePane(requiredPlacement(manifest));
   }
+  /** Stops a launch that never wrote its manifest. Its intent names the attempt's scope. */
   async stopUncommittedStartup(directory: string): Promise<void> {
     const store = new TuiWorkerStore(directory);
     await readdir(directory);
-    let pane: { panePid?: number; paneProcessToken?: string } | undefined;
+    let intent: { workerEpoch?: unknown };
     try {
-      pane = readPrivateJson(store.path("launch-pane.json")) as typeof pane;
+      intent = readPrivateJson(store.path("launch-intent.json")) as typeof intent;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    let state: LaunchState = { transport: "tmux", stage: "reserved" };
-    const apply = (event: LaunchEvent) => {
-      const result = launchStep(state, event);
-      if (!result.ok) throw new Error(result.reason);
-      state = result.state;
-      return state.recovery!;
-    };
-    let recovery = apply({
-      type: "recoverPane",
-      panePresent: !!pane,
-      pid: pane?.panePid,
-      token: pane?.paneProcessToken,
-    });
-    if (recovery.phase === "abortKnown") {
-      await writeFile(store.path("launch-abort"), "abort\n", { mode: 0o600 });
-      recovery = apply({ type: "recoverAborted" });
-      await stopLaunchProcess(recovery.pid!, recovery.token!);
-      apply({ type: "recoverStopped" });
-      return;
-    }
-    let intent: unknown;
-    try {
-      intent = readPrivateJson(store.path("launch-intent.json"));
-    } catch (error) {
-      // Intent is a durable fence before every pane request, not a record made afterward.
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      const result = launchStep(state, { type: "recoverIntent", missing: true });
-      if (!result.ok) throw error;
-      state = result.state;
-      if (state.recovery!.phase === "absent") return;
+      // The intent is a durable fence before every pane request. Without it no pane exists.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
-    apply({ type: "recoverIntent", missing: false });
     await writeFile(store.path("launch-abort"), "abort\n", { mode: 0o600 });
-    apply({ type: "recoverAborted" });
-    const found = await this.findLaunchPane(intent, apply);
-    if (state.recovery!.phase === "done") return;
-    recovery = apply({ type: "recoverFound", ...found });
-    if (recovery.phase === "stopFound") {
-      await stopLaunchProcess(recovery.pid!, recovery.token!);
-      apply({ type: "recoverStopped" });
+    if (typeof intent.workerEpoch !== "string" || !/^[a-f0-9]{32}$/.test(intent.workerEpoch))
+      throw new Error("Launch intent names no worker scope");
+    await stopWorkerScope({ workerEpoch: intent.workerEpoch });
+    let pane: TuiWorkerPlacement | undefined;
+    try {
+      pane = readPrivateJson(store.path("launch-pane.json")) as TuiWorkerPlacement;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-  }
-  private async findLaunchPane(
-    value: unknown,
-    apply: (event: LaunchEvent) => Recovery,
-  ): Promise<{ pid: number; token: string } | undefined> {
-    const intent = value as { launchToken?: string; socketPath?: string; serverEpoch?: string };
-    apply({
-      type: "recoverIdentity",
-      launchToken: intent?.launchToken,
-      socketPath: intent?.socketPath,
-      serverEpoch: intent?.serverEpoch,
-      socketAbsolute: typeof intent?.socketPath === "string" && isAbsolute(intent.socketPath),
-    });
-    apply({
-      type: "recoverServer",
-      expected: intent.serverEpoch!,
-      observed: await this.epoch(intent.socketPath!),
-    });
-    const panes = await this.run(intent.socketPath!, [
-      "list-panes",
-      "-a",
-      "-F",
-      "#{@pi-launch} #{pane_pid} #{pane_dead}",
-    ]);
-    apply({ type: "recoverPanesRead" });
-    apply({
-      type: "recoverServer",
-      expected: intent.serverEpoch!,
-      observed: await this.epoch(intent.socketPath!),
-    });
-    const matches = panes.split("\n").map((line) => line.split(" "));
-    const recovery = apply({ type: "recoverMatches", matches });
-    if (recovery.phase === "done") return;
-    const pid = recovery.pid!;
-    return { pid, token: await processIdentity(pid) };
-  }
-  /** Removes an owned pane only after its process ended. Best effort. */
-  private async removeDeadPane(manifest: TuiWorkerManifest) {
-    const p = requiredPlacement(manifest);
-    const inspected = await this.inspect(manifest);
-    if (inspected.gone || !inspected.dead) return;
-    await this.run(p.socketPath, [
-      "if-shell",
-      "-F",
-      "-t",
-      p.paneId,
-      ownedDeadPaneCondition(manifest, inspected),
-      `kill-pane -t ${p.paneId}`,
-    ]);
+    if (pane) await this.removePane(pane);
   }
   /** Move the entire staged group window, including its local background jobs. */
   async promote(
@@ -1982,16 +1546,15 @@ export class TuiWorkerTmux {
     });
     const firstManifest = placed[0]!;
     const firstPlacement = requiredPlacement(firstManifest);
-    const first = await this.inspect(firstManifest);
     if (
       target.socketPath !== firstPlacement.socketPath ||
       target.serverEpoch !== firstPlacement.serverEpoch
     )
       throw new Error("Promotion must use the same tmux server");
     for (const manifest of placed) {
-      const info = await this.inspect(manifest);
+      const current = await this.currentPlacement(manifest);
       if (
-        info.placement.windowId !== firstPlacement.windowId ||
+        current.windowId !== firstPlacement.windowId ||
         manifest.groupId !== firstManifest.groupId
       )
         throw new Error("Promotion requires one group window");
@@ -2022,7 +1585,6 @@ export class TuiWorkerTmux {
         ...manifest,
         presentation: "background",
         execution: "tmux",
-        foregroundOwner: undefined,
       });
     }
     if (firstPlacement.sessionId !== target.sessionId)
@@ -2044,8 +1606,7 @@ export class TuiWorkerTmux {
     ]);
     const promoted: TuiPlacedWorkerManifest[] = [];
     for (const manifest of placed) {
-      const actual = await this.inspect(manifest);
-      const placement = actual.placement;
+      const placement = await this.currentPlacement(manifest);
       // Launcher updates discovery even if an observer disconnects mid-promotion.
       // Worker independently validates that the live pane identity is preserved.
       const next: TuiPlacedWorkerManifest = {
@@ -2053,11 +1614,10 @@ export class TuiWorkerTmux {
         placement,
         presentation: "background",
         execution: "tmux",
-        foregroundOwner: undefined,
       };
       const store = new TuiWorkerStore(dirname(manifest.sessionFile));
       store.writeManifest(next);
-      if (!actual.dead) {
+      if (!(await this.inspect(manifest)).dead) {
         const response = await callTuiWorker(
           manifest,
           { operation: "promote", placement },
@@ -2068,26 +1628,6 @@ export class TuiWorkerTmux {
       promoted.push(next);
     }
     return promoted;
-  }
-  /** True only with proof that the worker's pane can't exist anymore: the
-   * recorded tmux server is still running and lists no such pane, or that
-   * server has exited (a restart) and the worker's Pi process is gone too. */
-  private async paneIsGone(manifest: TuiWorkerManifest): Promise<boolean> {
-    const placement = requiredPlacement(manifest);
-    let current: string | undefined;
-    try {
-      current = await this.epoch(placement.socketPath);
-    } catch {
-      current = undefined;
-    } // no server answers on the socket
-    if (current === placement.serverEpoch) {
-      const panes = (
-        await this.run(placement.socketPath, ["list-panes", "-a", "-F", "#{pane_id}"])
-      ).split("\n");
-      return !panes.includes(placement.paneId);
-    }
-    if (current !== undefined) return await this.proveRestartedWorkerGone(manifest, true);
-    return await this.proveRestartedWorkerGone(manifest, false);
   }
   private async jobManager(): Promise<BackgroundJobManager> {
     const root = join(getAgentDir(), "state", "background-jobs-v1");
@@ -2189,32 +1729,22 @@ export class TuiWorkerTmux {
     } = {},
   ): Promise<TuiWorkerStopProof | undefined> {
     const store = new TuiWorkerStore(dirname(manifest.sessionFile));
-    let forceStopProof: TuiWorkerStopProof | undefined;
-    // A prior verified deletion is idempotent. No other pane is sought by name.
+    const placement = requiredPlacement(manifest);
+    // A finished reap is idempotent. No other pane is sought by name.
     try {
       const tombstone = readPrivateJson(store.path("reaped.json")) as {
         workerEpoch?: string;
         paneId?: string;
       };
-      if (
-        tombstone.workerEpoch !== manifest.workerEpoch ||
-        tombstone.paneId !== requiredPlacement(manifest).paneId
-      )
+      if (tombstone.workerEpoch !== manifest.workerEpoch || tombstone.paneId !== placement.paneId)
         throw new Error("Reap tombstone identity mismatch");
       return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    let savedStopProof: unknown;
-    try {
-      savedStopProof = readPrivateJson(store.path(FORCE_STOP_PROOF_FILE));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    if (savedStopProof !== undefined) {
-      if (!forceStopProofMatches(manifest, savedStopProof))
-        throw new Error("Recorded worker stop proof does not match the retained pane identity");
-      forceStopProof = await this.forceStopUnresponsive(manifest);
+    let forceStopProof: TuiWorkerStopProof | undefined;
+    if (this.readForceStopProof(manifest)) {
+      forceStopProof = await this.forceStop(manifest);
       await options.onVerifiedStop?.(forceStopProof);
     }
     const verifyCleanup = () => {
@@ -2245,16 +1775,7 @@ export class TuiWorkerTmux {
           "Worker lacks verified recursive subagent cleanup. Recover its controller before reap",
         );
     };
-    const verifyGoneCleanup = async () => {
-      // This call is reached only after inspect proves the worker placement is gone.
-      // TuiNativeManager separately gates descendants and worktrees before this boundary.
-      if (options.confirmAdoptedCleanup) {
-        await this.cancelDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
-      } else {
-        await this.cancelDeadJobs(manifest);
-      }
-    };
-    /** A worker that died before sealing requires explicit force unless its placement vanished. */
+    /** A worker that died before sealing requires explicit force unless it never began cleanup. */
     const verifyCleanupOrForce = async () => {
       try {
         verifyCleanup();
@@ -2270,83 +1791,19 @@ export class TuiWorkerTmux {
         } else {
           await this.cancelDeadJobs(manifest);
         }
-        // A hard-killed worker never writes a cleanup record. Its pane proves it
+        // A hard-killed worker never writes a cleanup record. Its ended scope proves it
         // exited, so after cancelling its jobs a normal reap may finish it.
         // Descendants and worktrees are checked before this boundary.
         if (!options.force && !noCleanupRecord) throw error;
       }
     };
-    let info;
-    try {
-      info = await this.inspect(manifest);
-    } catch (error) {
-      // Crash after verified kill-pane but before tombstone publication: only
-      // reconcile an exact durable intent on the same still-live server.
-      let intent: { workerEpoch?: string; paneId?: string };
-      try {
-        intent = readPrivateJson(store.path("reap-intent.json")) as typeof intent;
-      } catch (missing) {
-        if ((missing as NodeJS.ErrnoException).code !== "ENOENT") throw missing;
-        // No reap was started: the pane is gone for another reason, such as being
-        // closed by hand after the worker died. Only an explicit force may finish it.
-        if (!options.force || !(await this.paneIsGone(manifest))) throw error;
-        await verifyCleanupOrForce();
-        await options.beforeRemove?.();
-        await this.reapDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
-        atomicPrivateJson(store.path("reaped.json"), {
-          workerEpoch: manifest.workerEpoch,
-          paneId: requiredPlacement(manifest).paneId,
-          reapedAt: new Date().toISOString(),
-          forced: true,
-          reason: options.reason,
-        });
-        return;
-      }
-      if (
-        intent.workerEpoch !== manifest.workerEpoch ||
-        intent.paneId !== requiredPlacement(manifest).paneId ||
-        (await this.epoch(requiredPlacement(manifest).socketPath)) !==
-          requiredPlacement(manifest).serverEpoch
-      )
-        throw error;
-      const panes = (
-        await this.run(requiredPlacement(manifest).socketPath, [
-          "list-panes",
-          "-a",
-          "-F",
-          "#{pane_id}",
-        ])
-      ).split("\n");
-      if (panes.includes(requiredPlacement(manifest).paneId)) throw error;
-      verifyCleanup();
-      await options.beforeRemove?.();
-      await this.reapDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
-      atomicPrivateJson(store.path("reaped.json"), {
-        ...intent,
-        reapedAt: new Date().toISOString(),
-      });
-      return;
-    }
-    if (info.dead && manifest.verification?.length && !options.force && !options.automatic)
+    let dead = (await this.inspect(manifest)).dead;
+    if (dead && manifest.verification?.length && !options.force && !options.automatic)
       throw new Error(
         "Configured verification cannot be freshly run on a dead worker. Use force:true with an " +
           "audited reason to bypass verification only",
       );
-    if (info.gone) {
-      if (options.force) await verifyCleanupOrForce();
-      else await verifyGoneCleanup();
-      await options.beforeRemove?.();
-      await this.reapDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
-      atomicPrivateJson(store.path("reaped.json"), {
-        workerEpoch: manifest.workerEpoch,
-        paneId: requiredPlacement(manifest).paneId,
-        reapedAt: new Date().toISOString(),
-        placementGone: true,
-        ...(options.force ? { forced: true, reason: options.reason } : {}),
-      });
-      return;
-    }
-    if (!info.dead) {
+    if (!dead) {
       let status: Awaited<ReturnType<typeof callTuiWorker>> | undefined;
       try {
         status = await callTuiWorker(
@@ -2356,13 +1813,11 @@ export class TuiWorkerTmux {
         );
       } catch (error) {
         if (!options.force || !workerRpcUnanswered(error)) throw error;
-        forceStopProof = await this.forceStopUnresponsive(manifest);
+        forceStopProof = await this.forceStop(manifest);
         await options.onVerifiedStop?.(forceStopProof);
-        info = await this.inspect(manifest);
-        if (!info.dead)
-          throw new Error("Verified worker stop did not end its recorded pane process group");
+        dead = true;
       }
-      if (!info.dead) {
+      if (!dead) {
         if (isRetainedWorkerStatus(status!))
           throw new Error("Worker controller stopped. Retry reap against its saved state");
         if (!status!.ok)
@@ -2399,46 +1854,26 @@ export class TuiWorkerTmux {
         await options.onCleanupReceipt?.(response);
         if (!response.ok)
           throw new Error(`Worker reap rejected: ${response.code}: ${response.message}`);
+        // The worker exits on its own once its cleanup reservation is saved.
         const deadline = Date.now() + timeoutMs;
-        while (!info.dead && Date.now() < deadline) {
+        while (!dead && Date.now() < deadline) {
           await pause(50);
-          info = await this.inspect(manifest);
+          dead = (await this.inspect(manifest)).dead;
         }
-        if (!info.dead)
+        if (!dead)
           throw new Error(
             "Worker has not exited after idle cleanup reservation. Refusing to kill a live Pi",
           );
       }
     }
-    // A dead worker cannot delegate cleanup. Its exact placement proves death, and its
-    // saved session scopes job cleanup. Verification and recursive cleanup remain separate.
-    if (info.dead) await verifyCleanupOrForce();
-    else verifyCleanup();
+    // A dead worker cannot delegate cleanup. Its saved session scopes job cleanup.
+    // Verification and recursive cleanup remain separate.
+    await verifyCleanupOrForce();
     // Guarded worktree reconciliation must finish (or audit a forced bypass)
     // while the retained coordinator pane is still available on failure.
     await options.beforeRemove?.();
     await this.reapDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
-    // Reverify immediately before the sole destructive tmux operation.
-    info = await this.inspect(manifest);
-    if (!info.dead) throw new Error("Worker is active. Refusing reap");
-    const placement = requiredPlacement(manifest);
-    atomicPrivateJson(store.path("reap-intent.json"), {
-      workerEpoch: manifest.workerEpoch,
-      paneId: placement.paneId,
-    });
-    const p = placement;
-    const condition = ownedDeadPaneCondition(manifest, info);
-    const removed = await this.run(p.socketPath, [
-      "if-shell",
-      "-F",
-      "-t",
-      p.paneId,
-      condition,
-      `kill-pane -t ${p.paneId}`,
-      "display-message -p PI_REAP_REFUSED",
-    ]);
-    if (removed.includes("PI_REAP_REFUSED"))
-      throw new Error("Worker pane changed at reap boundary");
+    await this.removePane(placement);
     atomicPrivateJson(store.path("reaped.json"), {
       workerEpoch: manifest.workerEpoch,
       paneId: placement.paneId,

@@ -55,23 +55,6 @@ export async function replay(steps) {
           });
       }
     }
-    if (traceStep.move === "schedulerLease") {
-      const owner = traceStep.before?.attempts?.["t1#1"];
-      const ownerProcessGone = owner?.phase === "Stopped" ? true : owner ? false : "unknown";
-      const decision = lifecycleStep(
-        { kind: "child", status: "completed" },
-        { type: "schedulerLeaseAdmission", ownerProcessGone },
-      );
-      covered.push("schedulerLeaseAdmission");
-      if (!("decision" in decision) || decision.decision !== false)
-        mismatches.push({
-          rule: "scheduler-owner-lease-admission-diverged",
-          step: traceStep.index,
-          move: traceStep.move,
-          detail: `${ownerProcessGone}: ${JSON.stringify(decision)}`,
-        });
-      continue;
-    }
     if (traceStep.move !== "autoReap") continue;
     const before = traceStep.before;
     const after = traceStep.state;
@@ -105,11 +88,7 @@ export async function replay(steps) {
         {
           type: "autoReapDescendants",
           descendants: [
-            {
-              ownerProcessGone: true,
-              settled: descendants.every((child) => !active.has(child.phase)),
-              leaseAvailable: true,
-            },
+            { ownerGone: true, settled: descendants.every((child) => !active.has(child.phase)) },
           ],
         },
       );

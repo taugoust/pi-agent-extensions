@@ -37,10 +37,6 @@ export type DelegatedGoalStopProof = {
   attempt: number;
   workerEpoch: string;
   paneId: string;
-  panePid: number;
-  processToken: string;
-  processBootId: string;
-  processPidNamespace: string;
   stoppedAt: string;
 };
 export type DelegatedGoalChild = {
@@ -551,10 +547,6 @@ export class DelegatedGoalRegistry {
           "attempt",
           "workerEpoch",
           "paneId",
-          "panePid",
-          "processToken",
-          "processBootId",
-          "processPidNamespace",
         ].every(
           (key) =>
             previousProof[key as keyof DelegatedGoalStopProof] ===

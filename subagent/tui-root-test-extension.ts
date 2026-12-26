@@ -30,7 +30,8 @@ import {
 import { FOREGROUND_TASKS_KEY } from "../shared/foreground-tasks.ts";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
-import { processIdentity, processIsAlive, TuiWorkerTmux } from "./tui-worker-tmux.ts";
+import { processIdentity, TuiWorkerTmux } from "./tui-worker-tmux.ts";
+import { workerRunning } from "./worker-scope.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { ownedWorktrees, worktreeGit } from "../shared/subagent-worktrees.ts";
@@ -464,11 +465,7 @@ export default function rootTest(pi: ExtensionAPI) {
     const cancelled = await execute(ctx, { operation: "cancel", job_id: started.details.job_id });
     assert.equal(cancelled.details.group.status, "cancelled", JSON.stringify(cancelled));
     // Cancel also ends the worker's Pi (#897), so its job is read from the shared job store.
-    assert.equal(
-      await processIsAlive(worker.panePid!, worker.paneProcessToken!),
-      false,
-      "cancel left the worker's Pi running",
-    );
+    assert.equal(await workerRunning(worker), false, "cancel left the worker's Pi running");
     const workerSession = JSON.parse((await readFile(worker.sessionFile, "utf8")).split("\n")[0]);
     const sessionJobs = await (
       await (new TuiWorkerTmux() as any).jobManager()

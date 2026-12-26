@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { processIdentity } from "./process-identity.ts";
+import { ownerLockHeld, ownerLockPath, takeOwnerLock } from "./owner-lock.ts";
 import { test } from "node:test";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -170,6 +170,7 @@ async function fixture() {
     reaped.push(m.childId);
   };
   manager.tmux.inspect = async () => ({ dead: false });
+  const held = new Set<() => void>();
   return {
     root,
     groups,
@@ -178,7 +179,17 @@ async function fixture() {
     reaped,
     stores,
     manifests,
+    /** Holds a session's owner lock, as its live Pi does. Returns the release. */
+    hold(session: string) {
+      const release = takeOwnerLock(ownerLockPath(root, session))!;
+      held.add(release);
+      return () => {
+        held.delete(release);
+        release();
+      };
+    },
     close: async () => {
+      for (const release of held) release();
       await server.close();
       await manager.shutdown(false);
       await rm(root, { recursive: true, force: true });
@@ -334,7 +345,7 @@ test("one dead-owner pass reaches roots and lost Goal coordinators past 64 group
         ...f.groups[0],
         id: `subagent-job-${suffix}`,
         owner: i === 72 ? "live-root" : "session-0",
-        parentOwnerToken: i === 72 ? await processIdentity(process.pid) : deadToken,
+        parentOwnerToken: deadToken,
         children: [
           {
             childId: `subagent-child-${suffix}`,
@@ -353,6 +364,7 @@ test("one dead-owner pass reaches roots and lost Goal coordinators past 64 group
       extras.push(group);
       atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
     }
+    f.hold("live-root");
     await manager.reapDeadOwnerGroups("current-root");
     for (const group of [...extras.slice(0, 70), ...f.groups.slice(0, 3)]) {
       const saved = readPrivateJson(join(f.root, "groups", `${group.id}.json`)) as any;
@@ -454,6 +466,8 @@ test("automatic reap leaves a running descendant tree alone", async () => {
     f.manager.tmux.inspect = async (manifest: any) => ({
       dead: manifest.childId !== runningChild.childId,
     });
+    // The running worker's Pi holds its session's lock.
+    f.hold("session-2");
     await f.manager.refresh("session-0");
     assert.deepEqual(f.reaped, []);
     assert.equal(f.manager.groups.get(f.groups[1].id).children[0].state, "running");
@@ -916,12 +930,14 @@ for (const ownerProof of ["finished", "stopped"] as const)
         assert.equal(savedCancelled.children[0].state, "cancelled");
         // Finished/stopped proof permits cancellation, not foreign-namespace reap
         // while the owner's process is still alive.
+        const coordinatorLock = f.hold("session-1");
         await assert.rejects(
           f.manager.operation({ operation: "reap", job_id: target.id }, "session-0"),
           Error,
         );
         const retained = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
         assert.equal(retained.children[0].reaped, false);
+        coordinatorLock();
         f.manager.tmux.inspect = async (manifest: any) => ({
           dead: manifest.childId === f.manifests[0].childId,
         });
@@ -1373,14 +1389,11 @@ test(
       f.groups[0].children[0].reaped = false;
       atomicPrivateJson(join(f.root, "groups", `${f.groups[0].id}.json`), f.groups[0]);
       f.manager.groups.set(f.groups[0].id, f.groups[0]);
-      const rootObservation = f.manager.refresh("session-0");
-      await waitForBarrier(entered.promise, rootObservation);
+      // The live coordinator holds its session's lock for its whole life.
       childManager.tmux.inspect = async () => ({ dead: false });
       childManager.activate("session-1");
-      const lock = join(
-        f.root,
-        `owner-${createHash("sha256").update("session-1").digest("hex").slice(0, 32)}.lock`,
-      );
+      const rootObservation = f.manager.refresh("session-0");
+      await waitForBarrier(entered.promise, rootObservation);
       const [prompt, listing] = await Promise.all([
         callTuiWorker(
           f.manifests[0],
@@ -1391,7 +1404,11 @@ test(
       ]);
       assert.equal(prompt.ok, true);
       assert.equal(listing.details.groups.length, 1);
-      assert.equal(existsSync(lock), true, "the coordinator process retains its scheduler lease");
+      assert.equal(
+        ownerLockHeld(ownerLockPath(f.root, "session-1")),
+        true,
+        "the coordinator process retains its scheduler lease",
+      );
       assert.equal(leaseAttempts.includes("session-1"), false);
       resume.resolve();
       await rootObservation;
@@ -1409,7 +1426,7 @@ test(
       assert.equal(publicPrompt.details.operation, "prompt");
       assert.equal(publicPrompt.details.child_id, f.manifests[0].childId);
       assert.equal(continuedListing.details.groups.length, 1);
-      assert.equal(existsSync(lock), true);
+      assert.equal(ownerLockHeld(ownerLockPath(f.root, "session-1")), true);
       assert.equal(leaseAttempts.includes("session-1"), false);
     } finally {
       resume.resolve();
@@ -1468,8 +1485,8 @@ test(
     const observe = f.manager.observe.bind(f.manager);
     f.manager.observe = async (group: any, child: any, observationOnly: boolean) => {
       if (group.owner === "session-2") {
-        assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
-        assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
+        assert.equal(ownerLockHeld(f.manager.ownerLockPath("session-2")), false);
+        assert.equal(ownerLockHeld(f.manager.ownerLockPath("session-3")), false);
         assert.equal(lockHeld(worktreeLock), false);
         entered.resolve();
         await resume.promise;
@@ -1557,8 +1574,8 @@ test(
     const handle = f.server.handle.bind(f.server);
     f.server.handle = async (request: any) => {
       if (request.operation === "status") {
-        assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
-        assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
+        assert.equal(ownerLockHeld(f.manager.ownerLockPath("session-2")), false);
+        assert.equal(ownerLockHeld(f.manager.ownerLockPath("session-3")), false);
         assert.equal(lockHeld(worktreeLock), false);
         entered.resolve();
         await resume.promise;
@@ -1755,16 +1772,7 @@ test(
       await waitForBarrier(entered.promise, reaping);
       childManager.tmux.inspect = async () => ({ dead: false });
       childManager.activate("session-1");
-      assert.equal(existsSync(f.manager.ownerLockPath("session-1")), true);
-      const actualOwnerGone = f.manager.ownerProcessGone.bind(f.manager);
-      let staleProof = true;
-      f.manager.ownerProcessGone = async (owner: string, groups: any[]) => {
-        if (owner === "session-1" && staleProof) {
-          staleProof = false;
-          return true;
-        }
-        return actualOwnerGone(owner, groups);
-      };
+      assert.equal(ownerLockHeld(f.manager.ownerLockPath("session-1")), true);
       const current: any = readPrivateJson(join(f.root, "groups", `${group.id}.json`));
       assert.equal(current.reaping, true, "the resumed owner must retain the cleanup fence");
       await childManager.operation({ operation: "list" }, "session-1");
@@ -1783,56 +1791,6 @@ test(
     }
   },
 );
-
-test("a live resumed attempt blocks takeover of its dead prior session", async () => {
-  const f = await fixture();
-  try {
-    const digit = "e";
-    const directory = join(f.root, "workers", digit.repeat(24));
-    const store = new TuiWorkerStore(directory, true);
-    const groupId = `subagent-job-${digit.repeat(24)}`;
-    const manifest = {
-      ...f.manifests[0],
-      groupId,
-      childId: `subagent-child-${digit.repeat(24)}`,
-      attempt: 2,
-      directory,
-      controlSocket: join(directory, "control.sock"),
-      sessionFile: join(directory, "session.jsonl"),
-    };
-    store.writeManifest(manifest);
-    await writeFile(
-      manifest.sessionFile,
-      JSON.stringify({ type: "session", id: "session-1" }) + "\n",
-      { mode: 0o600 },
-    );
-    const resumed = {
-      ...f.groups[0],
-      id: groupId,
-      children: [
-        {
-          ...f.groups[0].children[0],
-          childId: manifest.childId,
-          taskId: manifest.taskId,
-          attempt: 2,
-          directory,
-          workerSessionId: "session-1",
-          reaped: false,
-          state: "running",
-        },
-      ],
-    };
-    atomicPrivateJson(join(f.root, "groups", `${groupId}.json`), resumed);
-    f.manager.groups.set(f.groups[0].id, f.groups[0]);
-    f.manager.groups.set(groupId, resumed);
-    f.manager.tmux.inspect = async (item: any) => ({
-      dead: item.childId === f.manifests[0].childId,
-    });
-    assert.equal(await f.manager.ownerProcessGone("session-1"), false);
-  } finally {
-    await f.close();
-  }
-});
 
 test("worktree cleanup observes a child without holding its scheduler owner lease", async () => {
   const f = await fixture();
@@ -1874,8 +1832,8 @@ test("worktree cleanup observes a child without holding its scheduler owner leas
   const observe = f.manager.observe.bind(f.manager);
   f.manager.observe = async (group: any, observedChild: any, observationOnly: boolean) => {
     if (group.owner === "session-2") {
-      assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
-      assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
+      assert.equal(ownerLockHeld(f.manager.ownerLockPath("session-2")), false);
+      assert.equal(ownerLockHeld(f.manager.ownerLockPath("session-3")), false);
       entered.resolve();
       await resume.promise;
     }
@@ -1889,8 +1847,8 @@ test("worktree cleanup observes a child without holding its scheduler owner leas
   try {
     const cleanup = f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
     await waitForBarrier(entered.promise, cleanup);
-    assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
-    assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
+    assert.equal(ownerLockHeld(f.manager.ownerLockPath("session-2")), false);
+    assert.equal(ownerLockHeld(f.manager.ownerLockPath("session-3")), false);
     resume.resolve();
     await cleanup;
   } finally {
@@ -2466,6 +2424,8 @@ test("parent cancels a running worker of a coordinator whose Goal stopped", asyn
       abort() {},
       shutdown() {},
     });
+    // The coordinator's Pi is alive and holds its session's lock.
+    f.hold("session-1");
     await coordinatorServer.start();
     coordinatorServer.settled({ assistant: { stopReason: "stop", content: "waiting" } });
     // The coordinator's worker is mid-turn. Abort ends the turn.
@@ -2497,9 +2457,9 @@ test("parent cancels a running worker of a coordinator whose Goal stopped", asyn
     f.manager.abortDescendant = async () => {
       throw Object.assign(new Error("simulated cancel RPC timeout"), { code: "ETIMEDOUT" });
     };
-    f.manager.tmux.forceStopUnresponsive = async () => {
+    f.manager.tmux.forceStop = async () => {
       forceStopCalls++;
-      throw new Error("Simulated process identity mismatch");
+      throw new Error("Simulated stop failure");
     };
     await assert.rejects(cancel(), (error: unknown) => {
       assert.ok(error instanceof Error);
@@ -2507,7 +2467,7 @@ test("parent cancels a running worker of a coordinator whose Goal stopped", asyn
     });
     assert.equal(forceStopCalls, 1, "a bounded timeout permits exact descendant stop");
     assert.deepEqual(readFileSync(descendantGroupPath), beforeTimeout);
-    assert.equal(aborts, 0, "a failed identity check leaves the child untouched");
+    assert.equal(aborts, 0, "a failed stop leaves the child untouched");
     f.manager.abortDescendant = abortDescendant;
     const cancelled = await cancel();
     assert.equal(cancelled.details.child_id, f.manifests[1].childId);
@@ -2562,7 +2522,7 @@ test("parent cancels a worker of a coordinator that died", async () => {
       throw Object.assign(new Error("simulated cancel RPC timeout"), { code: "ETIMEDOUT" });
     };
     let forceStopCalls = 0;
-    f.manager.tmux.forceStopUnresponsive = async (manifest: any) => {
+    f.manager.tmux.forceStop = async (manifest: any) => {
       assert.equal(manifest.childId, f.manifests[1].childId);
       forceStopCalls++;
       return {};

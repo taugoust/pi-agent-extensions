@@ -23,12 +23,7 @@ import {
   step as verificationProjectionStep,
   type Event as VerificationProjectionEvent,
 } from "./verification-projection-machine.ts";
-import {
-  step as leaseStep,
-  unownedLease,
-  type LeaseState,
-  type LeaseEvent,
-} from "./native-owner-lease.ts";
+import { ownerLockHeld, ownerLockPath, takeOwnerLock } from "./owner-lock.ts";
 import {
   type Event as NativeLaunchEvent,
   type State as NativeLaunchState,
@@ -142,11 +137,6 @@ function lifecycleDecision(
 function goalEvidenceDecision(event: GoalEvidenceEvent) {
   return goalEvidenceStep({ kind: "goalEvidence" }, event).decision;
 }
-function leaseDecision(state: LeaseState, event: LeaseEvent) {
-  const result = leaseStep(state, event);
-  if (!result.accepted) throw new Error(result.reason);
-  return result;
-}
 import {
   LaunchFailedBeforeProcess,
   LAUNCH_DEADLINE_MS,
@@ -248,7 +238,6 @@ import {
   readdirSync,
   watch,
   existsSync,
-  readFileSync,
   writeFileSync,
   unlinkSync,
   openSync,
@@ -257,20 +246,12 @@ import {
   readSync,
   constants,
   lstatSync,
-  linkSync,
   realpathSync,
   rmSync,
-  mkdirSync,
   renameSync,
   rmdirSync,
 } from "node:fs";
 import { join, resolve, basename, dirname, relative, sep, isAbsolute } from "node:path";
-import {
-  processOwnerEnvironment,
-  processOwnerIdentity,
-  processOwnerLiveness,
-  processStartToken,
-} from "../shared/process-owner.ts";
 import { validateAcceptance, validateTaskOutcome } from "./outcome.ts";
 import { reconcilePendingAcceptanceAmendment } from "./acceptance-amendment-recovery-machine.ts";
 import {
@@ -296,9 +277,8 @@ import {
   workerReadyTimeoutMs,
   tuiWorkerLaunchContract,
   piAutoControllerLaunchContract,
-  processIdentity,
-  processIsAlive,
   verificationBudget,
+  type TuiWorkerStopProof,
 } from "./tui-worker-tmux.ts";
 import { deliverMode, type ModeDelivery, type ModeTarget } from "./operator-mode.ts";
 import {
@@ -415,6 +395,8 @@ export class ResumePromptNotSentError extends Error {
   }
 }
 
+/** Another Pi's liveness check holds an owner's lock for about a millisecond. */
+const OWNER_LOCK_WAIT_MS = 500;
 /** How long a stopped coordinator gets to exit after it is asked to. */
 const GOAL_EXIT_TIMEOUT_MS = 10_000;
 /** How long a finished worker stays up for follow-ups before its process ends. */
@@ -560,15 +542,7 @@ type Child = {
   historicalVerification?: unknown;
   acceptedDelivery?: boolean;
   assignedGoalStatus?: string | null;
-  forceStopProof?: {
-    workerEpoch: string;
-    paneId: string;
-    panePid: number;
-    processToken: string;
-    processBootId: string;
-    processPidNamespace: string;
-    stoppedAt: string;
-  };
+  forceStopProof?: TuiWorkerStopProof;
   cleanupRequests?: Partial<
     Record<
       "cancel" | "prepare_reap",
@@ -648,7 +622,8 @@ type Group = {
   launchMode: "none" | "guard-only" | "pi-auto-controller";
   promotionPending?: boolean;
   reaping?: boolean;
-  reapingOwner?: ReturnType<typeof processOwnerIdentity>;
+  /** The session and process that publish this fence. */
+  reapingOwner?: { session: string; process: string };
   reapingToken?: string;
   retainedAt?: string;
   cleanupPending?: {
@@ -691,12 +666,7 @@ type ResumeFrom = {
   /** Earlier attempts that can no longer run, so they don't hold the task's worktree. */
   stoppedAttempts?: AttemptIdentity[];
 };
-type NativeOwnerLock = {
-  owner: string;
-  lock: string;
-  ownerFile: string;
-  contents: string;
-};
+type NativeOwnerLock = { owner: string; release: () => void };
 /** Which retention references each worker directory's JSON files contain, scanned once a sweep. */
 type WorkerReferenceIndex = {
   references: Set<string>;
@@ -1030,9 +1000,6 @@ export class TuiNativeManager {
   private ownerLock?: NativeOwnerLock;
   private observerLeases = new Map<string, NativeOwnerLock>();
   private resuming = new Set<string>();
-  private processToken(pid: number): string | undefined {
-    return processStartToken(pid);
-  }
   private initializeWorkerStore(directory: string) {
     return new TuiWorkerStore(directory, true);
   }
@@ -1137,15 +1104,19 @@ export class TuiNativeManager {
     return tuiWorkerLaunchContract(disposition);
   }
   private restoreGroup(group: Group): void {
-    const ownerLiveness = group.reapingOwner
-      ? this.ownerProcessLiveness(group.reapingOwner)
-      : "legacy";
+    const reaper = group.reapingOwner;
+    const reaperAlive =
+      group.reaping === true &&
+      (reaper?.process === parentEpoch() ||
+        (typeof reaper?.session === "string" &&
+          reaper.session !== this.owner &&
+          !this.ownerGone(reaper.session)));
     if (
       !lifecycleDecision(
         {
           type: "restoreReapingFence",
           reaping: group.reaping === true,
-          ownerLiveness,
+          ownerLiveness: reaperAlive ? "alive" : "dead",
         },
         { kind: "group", reaping: group.reaping === true },
       )
@@ -1703,256 +1674,14 @@ export class TuiNativeManager {
     if (this.reapReserved) return "Subagent cleanup is in progress.";
     return "The subagent session changed.";
   }
+  /** The flock a live owner holds for its lifetime. A free lock means the owner is gone. */
   private ownerLockPath(owner: string): string {
-    return join(
-      this.root,
-      `owner-${createHash("sha256").update(owner).digest("hex").slice(0, 32)}.lock`,
-    );
+    return ownerLockPath(this.root, owner);
   }
-  private ownerRecord(owner: string, purpose: "scheduler" | "reconciliation" = "scheduler") {
-    return {
-      ...processOwnerIdentity(),
-      ownerKey: basename(this.ownerLockPath(owner)).slice("owner-".length, -".lock".length),
-      purpose,
-      nonce: randomBytes(16).toString("hex"),
-    };
-  }
-  private ownerProcessLiveness(record: any) {
-    return processOwnerLiveness(record, this.ownerRecordEnvironment(), (pid) =>
-      this.processToken(pid),
-    );
-  }
-  private ownerRecordEnvironment() {
-    return processOwnerEnvironment();
-  }
-  private ownerLockSnapshot(lock: string): { name: string; record: any; contents: string } {
-    const info = lstatSync(lock);
-    leaseDecision(unownedLease, {
-      type: "directory",
-      directory: info.isDirectory(),
-      symbolic: info.isSymbolicLink(),
-    });
-    privateDirectory(lock);
-    const names = readdirSync(lock);
-    leaseDecision(unownedLease, {
-      type: "entries",
-      names,
-    });
-    const path = join(lock, names[0]);
-    const record = readPrivateJson(path) as any;
-    const contents = readFileSync(path, "utf8");
-    leaseDecision(unownedLease, {
-      type: "identity",
-      ownerKey: record.ownerKey,
-      expectedOwnerKey: basename(lock).slice("owner-".length, -".lock".length),
-      nonce: record.nonce,
-      ownerFile: names[0],
-    });
-    return { name: names[0], record, contents };
-  }
-  private publishOwnerCandidate(candidate: string, lock: string): void {
-    renameSync(candidate, lock);
-  }
-  private tryOwnerLease(
-    owner: string,
-    purpose: "scheduler" | "reconciliation" = "scheduler",
-  ): NativeOwnerLock | undefined {
-    const lock = this.ownerLockPath(owner);
-    let state = unownedLease;
-    for (;;) {
-      const acquisition = leaseDecision(state, { type: "acquire" });
-      state = acquisition.state;
-      if (acquisition.effect === "refuse") return;
-      const candidate = join(this.root, `.owner-candidate-${randomBytes(16).toString("hex")}`);
-      const record = this.ownerRecord(owner, purpose);
-      const ownerFile = `owner-${record.nonce}`;
-      mkdirSync(candidate, { mode: 0o700 });
-      writeFileSync(join(candidate, ownerFile), `${JSON.stringify(record)}\n`, {
-        flag: "wx",
-        mode: 0o600,
-      });
-      const contents = `${JSON.stringify(record)}\n`;
-      let success = false;
-      let published: { name: string; contents: string } | undefined;
-      let missing = false;
-      try {
-        this.publishOwnerCandidate(candidate, lock);
-        success = true;
-      } catch (error) {
-        rmSync(candidate, { recursive: true, force: true });
-        try {
-          published = this.ownerLockSnapshot(lock);
-        } catch {}
-        missing = (error as NodeJS.ErrnoException).code === "ENOENT" || !existsSync(lock);
-      }
-      const publication = leaseDecision(state, {
-        type: "published",
-        success,
-        candidate: { name: ownerFile, contents },
-        published,
-        missing,
-      });
-      state = publication.state;
-      if (publication.effect === "acquired") return { owner, lock, ownerFile, contents };
-      if (publication.effect === "retry") continue;
-      const legacy = this.legacyOwnerLock(lock);
-      if (legacy !== undefined) {
-        const inspection = leaseDecision(state, {
-          type: "inspect",
-          format: legacy ? "legacy" : "unsafe",
-          liveness: legacy ? this.legacyOwnerLiveness(legacy.record) : "unknown",
-        });
-        state = inspection.state;
-        if (inspection.effect === "refuse") return;
-        this.retireLegacyOwnerLock(lock, legacy!.contents);
-        continue;
-      }
-      let prior: { name: string; record: any; contents: string } | undefined;
-      try {
-        prior = this.ownerLockSnapshot(lock);
-      } catch {}
-      const inspection = leaseDecision(state, {
-        type: "inspect",
-        format: prior ? "directory" : "unsafe",
-        liveness: prior ? this.ownerProcessLiveness(prior.record) : "unknown",
-      });
-      state = inspection.state;
-      if (inspection.effect === "refuse") return;
-      let observed: string | undefined;
-      try {
-        observed = readFileSync(join(lock, prior!.name), "utf8");
-      } catch {}
-      if (
-        leaseDecision(state, { type: "retire", expected: prior!.contents, observed }).effect ===
-        "retry"
-      )
-        continue;
-      if (!prior) throw new Error("Missing observed owner");
-      const retired = join(this.root, `.owner-retired-${prior.record.nonce}`);
-      try {
-        renameSync(join(lock, prior.name), retired);
-      } catch {
-        continue;
-      }
-      try {
-        rmdirSync(lock);
-      } catch {
-        try {
-          unlinkSync(retired);
-        } catch {}
-        continue;
-      }
-      try {
-        unlinkSync(retired);
-      } catch {}
-    }
-  }
-  /** Owner locks written before the directory format were a JSON file of {pid, token}.
-   * Returns undefined when the lock is not such a file and null when the file is unreadable. */
-  private legacyOwnerLock(lock: string): { record: any; contents: string } | null | undefined {
-    let info: ReturnType<typeof lstatSync>;
-    try {
-      info = lstatSync(lock);
-    } catch {
-      return undefined;
-    }
-    if (!info.isFile()) return undefined;
-    try {
-      const contents = readFileSync(lock, "utf8");
-      return { record: JSON.parse(contents), contents };
-    } catch {
-      return null;
-    }
-  }
-  /** The rule the file format used: the owner is gone once its process token no longer matches. */
-  private legacyOwnerLiveness(record: any): "alive" | "dead" | "unknown" {
-    if (leaseDecision(unownedLease, { type: "legacy-record", record }).effect === "refuse")
-      return "unknown";
-    return leaseDecision(unownedLease, {
-      type: "legacy-token",
-      expected: record.token,
-      observed: this.processToken(record.pid),
-    }).effect === "refuse"
-      ? "alive"
-      : "dead";
-  }
-  /** Removes a dead legacy lock, restoring it if another writer replaced it in between. */
-  private retireLegacyOwnerLock(lock: string, contents: string): void {
-    const retired = join(this.root, `.owner-retired-${randomBytes(16).toString("hex")}`);
-    try {
-      renameSync(lock, retired);
-    } catch {
-      return;
-    }
-    let moved = "";
-    try {
-      moved = readFileSync(retired, "utf8");
-    } catch {}
-    if (
-      leaseDecision(unownedLease, { type: "legacy-moved", expected: contents, observed: moved })
-        .effect === "restore-legacy"
-    ) {
-      try {
-        linkSync(retired, lock);
-      } catch {}
-    }
-    try {
-      unlinkSync(retired);
-    } catch {}
-  }
-  private localReconciliationLease(owner: string): boolean {
-    try {
-      const snapshot = this.ownerLockSnapshot(this.ownerLockPath(owner));
-      return (
-        snapshot.record.purpose === "reconciliation" &&
-        snapshot.record.pid !== process.pid &&
-        this.ownerProcessLiveness(snapshot.record) === "alive"
-      );
-    } catch {
-      return false;
-    }
-  }
-  private acquireSchedulerLease(owner: string): NativeOwnerLock | undefined {
-    let lease = this.tryOwnerLease(owner);
-    if (lease) return lease;
-    // The reconciliation lease may be released between the failed attempt and this check.
-    // Once it is gone, the lock may be free, so try once more before giving up.
-    if (!this.localReconciliationLease(owner)) return this.tryOwnerLease(owner);
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-      lease = this.tryOwnerLease(owner);
-      if (lease) return lease;
-      if (!this.localReconciliationLease(owner)) return this.tryOwnerLease(owner);
-    }
-    return;
-  }
-  private releaseOwnerLease(lease: NativeOwnerLock): void {
-    const ownerPath = join(lease.lock, lease.ownerFile);
-    const retired = join(this.root, `.owner-retired-${lease.ownerFile.slice("owner-".length)}`);
-    leaseDecision(
-      { phase: "owned", attempts: 0 },
-      {
-        type: "release",
-        expected: lease.contents,
-        observed: readFileSync(ownerPath, "utf8"),
-      },
-    );
-    renameSync(ownerPath, retired);
-    try {
-      rmdirSync(lease.lock);
-    } catch (error) {
-      try {
-        unlinkSync(retired);
-      } catch {}
-      // Retirement released our lease. A successor may have replaced the empty directory
-      // and may already have released it too. Never retry removal against its generation.
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") throw error;
-    }
-    try {
-      unlinkSync(retired);
-    } catch {}
+  /** Waiting covers another Pi that is only checking whether this owner is alive. */
+  private tryOwnerLease(owner: string, waitMs = 0): NativeOwnerLock | undefined {
+    const release = takeOwnerLock(this.ownerLockPath(owner), { waitMs });
+    return release && { owner, release };
   }
   activate(
     owner: string,
@@ -1962,7 +1691,7 @@ export class TuiNativeManager {
   ): void {
     this.reportTerminalFailure = reportTerminalFailure;
     this.completionDelivered = completionDelivered;
-    const lease = this.acquireSchedulerLease(owner);
+    const lease = this.tryOwnerLease(owner, OWNER_LOCK_WAIT_MS);
     if (!lease) {
       this.closed = true;
       throw new Error(
@@ -2081,12 +1810,8 @@ export class TuiNativeManager {
       for (const g of this.groups.values())
         if (g.owner === this.owner && !g.background) await this.cancelGroup(g);
     }
-    if (this.ownerLock) {
-      try {
-        this.releaseOwnerLease(this.ownerLock);
-      } catch {}
-      this.ownerLock = undefined;
-    }
+    this.ownerLock?.release();
+    this.ownerLock = undefined;
   }
   private canonicalTitle(c: Child): string {
     try {
@@ -2324,38 +2049,12 @@ export class TuiNativeManager {
     return result;
   }
   /** Never overwrite a live parent's scheduler state. A stopped parent's groups
-   * can be reconciled under the same PID/start-token lock, without activating a scheduler. */
+   * can be reconciled under its owner lock, without activating a scheduler. */
   private holdsOwnLease(owner: string): boolean {
-    const lease = this.ownerLock;
-    let observed: string | undefined;
-    try {
-      if (lease) observed = readFileSync(join(lease.lock, lease.ownerFile), "utf8");
-    } catch {}
-    return (
-      leaseDecision(unownedLease, {
-        type: "held",
-        lease,
-        owner,
-        currentOwner: this.owner,
-        observed,
-      }).effect === "held"
-    );
+    return this.ownerLock !== undefined && this.ownerLock.owner === owner && this.owner === owner;
   }
   private ownsObserverLease(owner: string): boolean {
-    const lease = this.observerLeases.get(owner);
-    let observed: string | undefined;
-    try {
-      if (lease) observed = readFileSync(join(lease.lock, lease.ownerFile), "utf8");
-    } catch {}
-    return (
-      leaseDecision(unownedLease, {
-        type: "held",
-        lease,
-        owner,
-        currentOwner: owner,
-        observed,
-      }).effect === "held"
-    );
+    return this.observerLeases.has(owner);
   }
   // Maintenance already retries every six hours. Deduplicate each refusal cause in memory,
   // without leaving a persistent refusal that could prevent recovery after a restart.
@@ -2379,13 +2078,7 @@ export class TuiNativeManager {
         if (this.closed) return;
         if (covered.has(id)) continue;
         const root = inventory.get(id);
-        if (
-          !root ||
-          root.owner === owner ||
-          (await this.ownerProcessGone(root.owner, [root], inventory)) !== true ||
-          this.closed
-        )
-          continue;
+        if (!root || root.owner === owner || !this.ownerGone(root.owner) || this.closed) continue;
         let descendants: Group[];
         try {
           descendants = this.descendantGroups(
@@ -2406,15 +2099,12 @@ export class TuiNativeManager {
           continue;
         let finished = true;
         for (const group of groups) {
-          if (
-            this.closed ||
-            (await this.ownerProcessGone(group.owner, groups, inventory)) !== true
-          ) {
+          if (this.closed || !this.ownerGone(group.owner)) {
             finished = false;
             break;
           }
           for (const child of group.children) {
-            if (active(child) && (await this.processEvidence(child)) !== true) {
+            if (active(child) && !(await this.processGone(child))) {
               finished = false;
               break;
             }
@@ -2440,64 +2130,16 @@ export class TuiNativeManager {
       // A later maintenance pass retries the sweep.
     }
   }
-  /** Resolve the exact worker process that owns a session before any dead-owner takeover. */
-  private async ownerProcessGone(
-    owner: string,
-    groups: readonly Group[] = [],
-    inventory?: GroupInventory,
-  ): Promise<boolean | "unknown"> {
-    try {
-      inventory ??= this.refreshGroupIndex();
-      const candidates = new Map(
-        [...this.groups.values(), ...groups].map((group) => [group.id, group]),
-      );
-      for (const id of new Set([...inventory.keys(), ...this.groupIndex.keys()])) {
-        if (candidates.has(id)) continue;
-        const group = inventory.get(id);
-        if (!group) return "unknown";
-        candidates.set(id, group);
-      }
-      const children = [...candidates.values()]
-        .flatMap((group) => group.children)
-        .filter(
-          (candidate) =>
-            (candidate.workerSessionId ??
-              (candidate.started
-                ? workerSessionId(join(candidate.directory, "session.jsonl"))
-                : undefined)) === owner,
-        );
-      if (!children.length) {
-        // Root Pi owners have no worker record. Their exact saved process identities still
-        // prove death, while a resumed live owner refuses the existing observer lease.
-        const tokens = [...candidates.values()]
-          .filter((group) => group.owner === owner)
-          .map((group) => group.parentOwnerToken);
-        if (!tokens.length || tokens.some((token) => !/^[1-9][0-9]*:[0-9]+$/.test(token)))
-          return "unknown";
-        const live = await Promise.all(
-          [...new Set(tokens)].map((token) => processIsAlive(Number(token.split(":")[0]), token)),
-        );
-        return !live.some(Boolean);
-      }
-      const evidence = await Promise.all(children.map((child) => this.processEvidence(child)));
-      if (evidence.some((item) => item === false)) return false;
-      return evidence.every((item) => item === true) ? true : "unknown";
-    } catch {
-      return "unknown";
-    }
+  /** An owner is gone once nobody holds its lock. Holding it for reconciliation proves it too. */
+  private ownerGone(owner: string): boolean {
+    return this.observerLeases.has(owner) || !ownerLockHeld(this.ownerLockPath(owner));
   }
-  private async withDeadOwnerLease(
-    owner: string,
-    groups: readonly Group[],
-    local: () => void,
-    inventory?: GroupInventory,
-  ): Promise<boolean> {
-    if (this.owner === owner) {
+  private withDeadOwnerLease(owner: string, local: () => void): boolean {
+    if (this.owner === owner || this.observerLeases.has(owner)) {
       local();
       return true;
     }
-    if ((await this.ownerProcessGone(owner, groups, inventory)) !== true) return false;
-    const release = this.observerLease(owner, true);
+    const release = this.observerLease(owner);
     if (!release) return false;
     try {
       local();
@@ -2513,54 +2155,36 @@ export class TuiNativeManager {
       return read();
     });
   }
-  private async persistDeadOwnerGroup(
-    group: Group,
-    related: readonly Group[] = [group],
-    expectedSnapshot?: string,
-    inventory?: GroupInventory,
-  ) {
+  private persistDeadOwnerGroup(group: Group, expectedSnapshot?: string): boolean {
     if (this.owner === group.owner) {
       this.save(group);
       return true;
     }
     let saved = false;
-    const acquired = await this.withDeadOwnerLease(
-      group.owner,
-      related,
-      () => {
-        const current = this.readGroupFromDisk(group.id);
-        const persisted = JSON.stringify(current);
-        const baseline = expectedSnapshot ?? this.groupDiskSnapshots.get(group);
-        if (
-          !current ||
-          current.owner !== group.owner ||
-          baseline === undefined ||
-          persisted !== baseline
-        )
-          return;
-        this.save(group, baseline);
-        saved = true;
-      },
-      inventory,
-    );
+    const acquired = this.withDeadOwnerLease(group.owner, () => {
+      const current = this.readGroupFromDisk(group.id);
+      const persisted = JSON.stringify(current);
+      const baseline = expectedSnapshot ?? this.groupDiskSnapshots.get(group);
+      if (
+        !current ||
+        current.owner !== group.owner ||
+        baseline === undefined ||
+        persisted !== baseline
+      )
+        return;
+      this.save(group, baseline);
+      saved = true;
+    });
     return acquired && saved;
   }
-  private observerLease(owner: string, ownerProcessGone: boolean): (() => void) | undefined {
-    if (lifecycleDecision({ type: "schedulerLeaseAdmission", ownerProcessGone }) !== true) return;
-    const lease = this.tryOwnerLease(owner, "reconciliation");
+  /** Takes a gone owner's lock, so its groups can be reconciled until the release runs. */
+  private observerLease(owner: string): (() => void) | undefined {
+    const lease = this.tryOwnerLease(owner);
     if (!lease) return;
-    leaseDecision({ phase: "owned", attempts: 0 }, { type: "observe" });
     this.observerLeases.set(owner, lease);
     return () => {
-      this.releaseOwnerLease(lease);
-      if (
-        leaseDecision(unownedLease, {
-          type: "forget-observer",
-          registered: this.observerLeases.get(owner),
-          released: lease,
-        }).effect === "forget-observer"
-      )
-        this.observerLeases.delete(owner);
+      lease.release();
+      if (this.observerLeases.get(owner) === lease) this.observerLeases.delete(owner);
     };
   }
   /** Strings whose presence elsewhere pins a group. Undefined when a session id is missing. */
@@ -2819,10 +2443,7 @@ export class TuiNativeManager {
         tombstone.paneId !== manifest.placement?.paneId
       )
         return undefined;
-      const pid = manifest.execution === "rpc-headless" ? manifest.processPid : manifest.panePid;
-      const processToken =
-        manifest.execution === "rpc-headless" ? manifest.processToken : manifest.paneProcessToken;
-      if (!pid || !processToken || (await processIsAlive(pid, processToken))) return undefined;
+      if (!(await this.tmux.inspect(manifest)).dead) return undefined;
       try {
         const status = await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 500 });
         if (!isRetainedWorkerStatus(status)) return undefined;
@@ -3160,7 +2781,6 @@ export class TuiNativeManager {
         workerReferences = this.workerReferenceIndex(references);
         return workerReferences;
       };
-      let inventory: GroupInventory | undefined;
       let attempted = cursor;
       try {
         for (const name of names) {
@@ -3197,28 +2817,11 @@ export class TuiNativeManager {
             keep(name, "unreadable-group");
             continue;
           }
-          inventory ??= this.refreshGroupIndex();
-          const ownerGone = await this.ownerProcessGone(group.owner, [group], inventory);
-          if (ownerGone === false) {
+          if (!this.ownerGone(group.owner)) {
             keep(name, "owner-running");
             continue;
           }
-          const recordedStart = Date.parse(group.retainedAt ?? "");
-          const retainedSince = Number.isFinite(recordedStart)
-            ? recordedStart
-            : (this.retainedTombstoneStart(group, now) ?? NaN);
-          const expired =
-            Number.isFinite(retainedSince) && now - retainedSince >= REAPED_GROUP_RETENTION_MS;
-          // A root Pi session owner has no worker record, so its liveness stays unknown. Only a
-          // fully reaped, expired group may take that owner's lease. A live holder refuses it.
-          if (ownerGone === "unknown" && !expired) {
-            keep(
-              name,
-              Number.isFinite(retainedSince) ? "within-retention" : "retention-start-unknown",
-            );
-            continue;
-          }
-          const release = this.observerLease(group.owner, ownerGone === true || expired);
+          const release = this.observerLease(group.owner);
           if (!release) {
             keep(name, "owner-lease-unavailable");
             continue;
@@ -3425,9 +3028,7 @@ export class TuiNativeManager {
     inventory ??= this.refreshGroupIndex();
     for (const session of new Set(groups.map((g) => g.owner))) {
       if (this.closed) break;
-      const processGone = await this.ownerProcessGone(session, groups, inventory);
-      if (this.closed) break;
-      if (processGone === "unknown") continue;
+      const processGone = this.ownerGone(session);
       for (let index = 0; index < groups.length; index++) {
         if (this.closed) break;
         const g = groups[index];
@@ -3438,7 +3039,7 @@ export class TuiNativeManager {
           await this.observe(g, c, true);
         }
         if (this.closed || !processGone) continue;
-        await this.persistDeadOwnerGroup(g, groups, snapshot, inventory);
+        this.persistDeadOwnerGroup(g, snapshot);
       }
     }
     return groups;
@@ -3467,7 +3068,7 @@ export class TuiNativeManager {
       })
     )
       throw new Error(`Active child blocks reap: ${g.id}/${c.childId}`);
-    const persistGroup = () => this.persistDeadOwnerGroup(g, [g], undefined, inventory);
+    const persistGroup = () => this.persistDeadOwnerGroup(g);
     if (options.cleanupWorktree && !c.cleanupWorktreeRequested) {
       c.cleanupWorktreeRequested = true;
       await persistGroup();
@@ -3557,14 +3158,11 @@ export class TuiNativeManager {
           }
         };
         const beforeRemove = async () => {
-          if (
-            this.owner !== g.owner &&
-            !(await this.withDeadOwnerLease(g.owner, [g], () => {}, inventory))
-          )
+          if (this.owner !== g.owner && !this.withDeadOwnerLease(g.owner, () => {}))
             throw new Error("Descendant owner resumed during reap. Refusing stale cleanup");
           if (cleanup) await reconcile();
         };
-        const recordVerifiedStop = async (stopProof: NonNullable<Child["forceStopProof"]>) => {
+        const recordVerifiedStop = async (stopProof: TuiWorkerStopProof) => {
           const recorded = lifecycleControlTransition(lifecycleControlState(c, g), {
             type: "verifiedForceStop",
             identityVerified: true,
@@ -3947,15 +3545,8 @@ export class TuiNativeManager {
       for (const release of leases.splice(0).reverse()) release();
     };
     try {
-      const gone = await Promise.all(
-        ownerIds.map(async (owner) => this.ownerProcessGone(owner, [g, ...nested], inventory)),
-      );
-      if (gone.some((state) => state !== true))
-        throw new Error(
-          "Live descendant owner blocks worktree reap. Recover through its controller",
-        );
       for (const owner of ownerIds) {
-        const release = this.observerLease(owner, true);
+        const release = this.observerLease(owner);
         if (!release)
           throw new Error(
             `Live descendant owner blocks worktree reap: ${owner}. ` +
@@ -4044,14 +3635,14 @@ export class TuiNativeManager {
         ...options,
       });
       c.worktreeCleanup = await withoutMissingWorktrees(report);
-      await this.persistDeadOwnerGroup(g, [g, ...nested], undefined, inventory);
+      this.persistDeadOwnerGroup(g);
       return c.worktreeCleanup;
     } catch (error) {
       if (error instanceof WorktreeReapError) {
         const report = await withoutMissingWorktrees(error.report);
         if (!report.blocked.length && !report.remaining.length) {
           c.worktreeCleanup = report;
-          await this.persistDeadOwnerGroup(g, [g, ...nested], undefined, inventory);
+          this.persistDeadOwnerGroup(g);
           return report;
         }
         error = new WorktreeReapError(error.message, report);
@@ -4071,7 +3662,7 @@ export class TuiNativeManager {
           const reason = cause instanceof Error ? cause.message : String(cause);
           if (!row.reason.includes(reason)) row.reason += `. ${reason}`;
         }
-      await this.persistDeadOwnerGroup(g, [g, ...nested], undefined, inventory);
+      this.persistDeadOwnerGroup(g);
       return c.worktreeCleanup;
     } finally {
       releaseOwnerLeases();
@@ -4159,35 +3750,10 @@ export class TuiNativeManager {
       }) === true
     );
   }
-  /** The worker's pane is dead, or its launch never let a Pi run. */
-  private async processEvidence(c: Child): Promise<boolean | "unknown"> {
-    try {
-      const m = this.manifest(c);
-      if (!m)
-        return lifecycleDecision({
-          type: "processProof",
-          manifest: "absent",
-          launchDidNothing: this.launchHadNoEffect(c),
-          inspection: "unknown",
-        });
-      const evidence = await this.tmux.inspect(m);
-      return lifecycleDecision({
-        type: "processProof",
-        manifest: "present",
-        launchDidNothing: false,
-        inspection: evidence.dead ? "dead" : "alive",
-      });
-    } catch {
-      return lifecycleDecision({
-        type: "processProof",
-        manifest: "present",
-        launchDidNothing: false,
-        inspection: "unknown",
-      });
-    }
-  }
+  /** The worker's scope has ended, or its launch never let a Pi run. */
   private async processGone(c: Child): Promise<boolean> {
-    return (await this.processEvidence(c)) === true;
+    const m = this.manifest(c);
+    return m ? (await this.tmux.inspect(m)).dead : this.launchHadNoEffect(c);
   }
   private async reapStoppedDescendants(
     groups: Group[],
@@ -4220,32 +3786,16 @@ export class TuiNativeManager {
     )
       return false;
     inventory ??= this.refreshGroupIndex();
-    let processGone = new Map<string, boolean | "unknown">();
+    const processGone = new Map<string, boolean>();
     for (const nested of actionGroups)
       if (!processGone.has(nested.owner))
-        processGone.set(
-          nested.owner,
-          await this.ownerProcessGone(nested.owner, actionGroups, inventory),
-        );
-    if ([...processGone.values()].some((gone) => gone === "unknown")) return false;
-    if (options.requireAll && [...processGone.values()].some((gone) => gone !== true)) return false;
-    for (const nested of actionGroups) {
-      if (processGone.get(nested.owner) === "unknown") continue;
+        processGone.set(nested.owner, this.ownerGone(nested.owner));
+    if (options.requireAll && [...processGone.values()].some((gone) => !gone)) return false;
+    for (const nested of actionGroups)
       for (const child of nested.children) {
         if (!needsReap(nested, child)) continue;
         await this.observe(nested, child, true);
       }
-    }
-    const verifiedGone = new Map<string, boolean | "unknown">();
-    for (const owner of processGone.keys())
-      verifiedGone.set(owner, await this.ownerProcessGone(owner, actionGroups, inventory));
-    if ([...verifiedGone.values()].some((gone) => gone === "unknown")) return false;
-    if (
-      [...processGone].some(([owner, initial]) => verifiedGone.get(owner) !== initial) ||
-      (options.requireAll && [...verifiedGone.values()].some((gone) => gone !== true))
-    )
-      return false;
-    processGone = verifiedGone;
     const releases = new Map<string, () => void>();
     const prepared: Group[] = [];
     const releaseAll = () => {
@@ -4255,9 +3805,8 @@ export class TuiNativeManager {
     const finishFence = async (group: Group) => {
       const token = group.reapingToken;
       if (!token) return;
-      const stillGone = await this.ownerProcessGone(group.owner, actionGroups, inventory);
-      if (stillGone === true) {
-        const release = this.observerLease(group.owner, true);
+      if (this.ownerGone(group.owner)) {
+        const release = this.observerLease(group.owner);
         if (release) {
           let cleared = false;
           try {
@@ -4287,7 +3836,7 @@ export class TuiNativeManager {
       try {
         if (options.requireAll) {
           for (const owner of new Set(actionGroups.map((group) => group.owner))) {
-            const release = this.observerLease(owner, processGone.get(owner) === true);
+            const release = this.observerLease(owner);
             if (!release) return false;
             releases.set(owner, release);
           }
@@ -4295,7 +3844,7 @@ export class TuiNativeManager {
         for (const nested of actionGroups) {
           if (processGone.get(nested.owner) !== true) continue;
           if (!releases.has(nested.owner)) {
-            const release = this.observerLease(nested.owner, true);
+            const release = this.observerLease(nested.owner);
             if (!release) {
               if (options.requireAll) return false;
               continue;
@@ -4318,7 +3867,7 @@ export class TuiNativeManager {
           )
             throw new Error(`Active descendant blocks reap: ${fresh.id}`);
           fresh.reaping = true;
-          fresh.reapingOwner = processOwnerIdentity();
+          fresh.reapingOwner = { session: this.owner!, process: parentEpoch() };
           fresh.reapingToken = randomBytes(12).toString("hex");
           this.save(fresh);
           prepared.push(fresh);
@@ -4343,7 +3892,7 @@ export class TuiNativeManager {
               // The ancestor or maintenance pass reports this refusal once.
               this.notifyAutomaticReapRefusal(nested, child, error, true);
               try {
-                await this.persistDeadOwnerGroup(nested, actionGroups, undefined, inventory);
+                this.persistDeadOwnerGroup(nested);
               } catch {
                 /* The in-memory refusal still prevents an unchanged automatic retry. */
               }
@@ -4768,13 +4317,9 @@ export class TuiNativeManager {
       throw new Error("Worker stop receipt manifest does not match the current child attempt");
     const proof = this.tmux.readForceStopProof(manifest);
     if (!proof) return false;
-    const sameProofIdentity = (candidate: NonNullable<Child["forceStopProof"]>) =>
+    const sameProofIdentity = (candidate: TuiWorkerStopProof) =>
       candidate.workerEpoch === manifest.workerEpoch &&
-      candidate.paneId === manifest.placement?.paneId &&
-      candidate.panePid === manifest.panePid &&
-      candidate.processToken === manifest.paneProcessToken &&
-      candidate.processBootId === manifest.processBootId &&
-      candidate.processPidNamespace === manifest.processPidNamespace;
+      candidate.paneId === manifest.placement?.paneId;
     if (c.forceStopProof && !sameProofIdentity(c.forceStopProof))
       throw new Error("Saved worker stop proof belongs to a different child attempt");
     const wasActive = active(c);
@@ -4893,13 +4438,7 @@ export class TuiNativeManager {
     if (!m) {
       if (observationOnly && !this.ownsObserverLease(g.owner)) return;
       try {
-        const launchEpoch = c.launch?.rec === "launching" ? c.launch.epoch : undefined;
-        const currentEpoch = parentEpoch();
-        const processAlive =
-          launchEpoch && launchEpoch !== currentEpoch
-            ? await processIsAlive(Number(launchEpoch.split(":")[0]), launchEpoch)
-            : undefined;
-        if (cancellationSuperseded()) return;
+        // An earlier epoch's launcher is gone, because this Pi holds the owner's lock.
         const missingManifestPolicy = nativeLaunchPolicy(
           {},
           {
@@ -4907,9 +4446,8 @@ export class TuiNativeManager {
             action: "observeMissingManifest",
             facts: {
               launchRecord: c.launch?.rec,
-              launchEpoch,
-              currentEpoch,
-              processAlive,
+              launchEpoch: c.launch?.rec === "launching" ? c.launch.epoch : undefined,
+              currentEpoch: parentEpoch(),
             },
           },
         );
@@ -6122,9 +5660,7 @@ export class TuiNativeManager {
               background: g.background,
               cancelled: g.cancelled,
               parentOwnerToken: g.parentOwnerToken,
-              currentParentToken: g.background
-                ? g.parentOwnerToken
-                : this.processToken(process.pid),
+              currentParentToken: g.background ? g.parentOwnerToken : parentEpoch(),
             });
             if (lease.accepted && lease.cancelForeground) await this.cancelGroup(g);
             if (
@@ -6466,65 +6002,35 @@ export class TuiNativeManager {
       )
     )
       return false;
-    const epoch = c.launch.epoch;
-    const current = parentEpoch();
     const timeoutPolicy = nativeLaunchPolicy(
       {},
       {
         type: "authorize",
         action: "timeoutPath",
-        facts: {
-          launching: true,
-          epochCurrent: epoch === current,
-          validPreviousEpoch: /^[1-9][0-9]*:[0-9]+$/.test(epoch),
-        },
+        facts: { launching: true, epochCurrent: c.launch.epoch === parentEpoch() },
       },
     );
-    if (!timeoutPolicy.accepted || timeoutPolicy.decision === "defer") return false;
+    if (!timeoutPolicy.accepted) return false;
     if (timeoutPolicy.decision === "recover") {
-      const parentPolicy = nativeLaunchPolicy(
-        {},
-        {
-          type: "authorize",
-          action: "timeoutParentResult",
-          facts: { parentProcessAlive: await processIsAlive(Number(epoch.split(":")[0]), epoch) },
-        },
-      );
-      if (parentPolicy.decision === "defer") return false;
-      const manifest = this.manifest(c);
-      const hasManifestProcess = !!manifest?.panePid && !!manifest.paneProcessToken;
-      const manifestProcessAlive = hasManifestProcess
-        ? await processIsAlive(manifest.panePid!, manifest.paneProcessToken!)
-        : false;
-      const manifestPolicy = nativeLaunchPolicy(
-        {},
-        {
-          type: "authorize",
-          action: "timeoutManifestResult",
-          facts: {
-            manifestPresent: !!manifest,
-            manifestProcessKnown: hasManifestProcess,
-            manifestProcessAlive,
-          },
-        },
-      );
       let stopped = false;
       try {
+        const manifest = this.manifest(c);
+        const manifestPolicy = nativeLaunchPolicy(
+          {},
+          {
+            type: "authorize",
+            action: "timeoutManifestResult",
+            facts: {
+              manifestPresent: !!manifest,
+              manifestProcessAlive: !!manifest && !(await this.tmux.inspect(manifest)).dead,
+            },
+          },
+        );
         if (manifestPolicy.decision === "stopUncommitted") {
           await this.tmux.stopUncommittedStartup(c.directory);
           stopped = true;
           this.confirmLaunch(g, c, true, observationOnly);
-        } else if (manifestPolicy.decision === "inspectPane" && manifest) {
-          const inspection = await this.tmux.inspect(manifest);
-          const inspectionPolicy = nativeLaunchPolicy(
-            {},
-            {
-              type: "authorize",
-              action: "timeoutInspectResult",
-              facts: { paneDead: inspection.dead },
-            },
-          );
-          if (inspectionPolicy.decision === "defer") return false;
+        } else if (manifestPolicy.decision === "stopWorker") {
           stopped = true;
           await this.workerGone(g, c, observationOnly);
         }
@@ -6568,10 +6074,7 @@ export class TuiNativeManager {
       const m = this.manifest(c);
       const epoch = parentEpoch();
       const needsLiveProcess = !this.failingLaunches.has(c) && c.launch.epoch !== epoch;
-      const processAlive =
-        needsLiveProcess && m?.panePid && m.paneProcessToken
-          ? await processIsAlive(m.panePid, m.paneProcessToken)
-          : false;
+      const processAlive = needsLiveProcess && !!m && !(await this.tmux.inspect(m)).dead;
       const evidence = {
         epoch,
         dispatch: "none" as InitialDispatch,
@@ -6701,38 +6204,10 @@ export class TuiNativeManager {
       return false;
     }
     if (!nested.length) return false;
-    const ancestors = [{ ...g, children: [c] }, ...nested];
-    const descendants: Extract<LifecycleEvent, { type: "autoReapDescendants" }>["descendants"] = [];
-    for (const group of nested) {
-      const ownerChild = ancestors
-        .flatMap((ancestor) => ancestor.children.map((child) => ({ ancestor, child })))
-        .find(({ child }) => child.workerSessionId === group.owner);
-      let ownerProcessGone: boolean | "unknown" = "unknown";
-      if (ownerChild && typeof group.owner === "string") {
-        try {
-          ownerProcessGone = await this.processEvidence(ownerChild.child);
-        } catch {
-          ownerProcessGone = "unknown";
-        }
-      }
-      let leaseAvailable = false;
-      if (typeof group.owner === "string") {
-        try {
-          const release = this.observerLease(group.owner, ownerProcessGone === true);
-          if (release) {
-            leaseAvailable = true;
-            release();
-          }
-        } catch {
-          leaseAvailable = false;
-        }
-      }
-      descendants.push({
-        ownerProcessGone,
-        settled: group.children.every((descendant) => STOPPED_CHILD_STATES.has(descendant.state)),
-        leaseAvailable,
-      });
-    }
+    const descendants = nested.map((group) => ({
+      ownerGone: this.ownerGone(group.owner),
+      settled: group.children.every((descendant) => STOPPED_CHILD_STATES.has(descendant.state)),
+    }));
     return lifecycleDecision({ type: "autoReapDescendants", descendants }) === true;
   }
   private finishGroupReap(g: Group): LifecycleState {
@@ -7424,7 +6899,7 @@ export class TuiNativeManager {
       mode: params.chain ? "chain" : params.tasks ? "parallel" : "single",
       background: params.background === true,
       cancelled: false,
-      parentOwnerToken: this.processToken(process.pid)!,
+      parentOwnerToken: parentEpoch(),
       operatorEnabled: enabled,
       ...contract,
       caller,
@@ -7749,7 +7224,7 @@ export class TuiNativeManager {
   private async reconcileVerifiedStoppedGoal(
     g: Group,
     c: Child,
-    proof: NonNullable<Child["forceStopProof"]>,
+    proof: TuiWorkerStopProof,
   ): Promise<void> {
     const assignment = c.spec.assignedGoal;
     if (!assignment) return;
@@ -7762,11 +7237,7 @@ export class TuiNativeManager {
       manifest.childId !== c.childId ||
       manifest.attempt !== c.attempt ||
       manifest.workerEpoch !== proof.workerEpoch ||
-      manifest.placement?.paneId !== proof.paneId ||
-      manifest.panePid !== proof.panePid ||
-      manifest.paneProcessToken !== proof.processToken ||
-      manifest.processBootId !== proof.processBootId ||
-      manifest.processPidNamespace !== proof.processPidNamespace
+      manifest.placement?.paneId !== proof.paneId
     )
       throw new Error("Verified Goal stop proof does not match the retained worker identity");
     const service = (globalThis as any).__paeWorkflowsV1;
@@ -7903,7 +7374,7 @@ export class TuiNativeManager {
         try {
           await this.exitIdleWorker(m);
         } catch {
-          const stopProof = await this.tmux.forceStopUnresponsive(m);
+          const stopProof = await this.tmux.forceStop(m);
           const recorded = lifecycleControlTransition(lifecycleControlState(c, g), {
             type: "verifiedForceStop",
             identityVerified: true,
@@ -7985,7 +7456,6 @@ export class TuiNativeManager {
   ): Promise<boolean> {
     if (!this.lifecycleContext(owner) || !this.ready())
       throw new Error("Ordinary subagent manager is not ready for Goal launch");
-    if (!this.processToken(process.pid)) throw new Error("Parent process identity is unavailable");
     const contract = tuiWorkerLaunchContract(this.disposition());
     if (contract.launchMode === "guard-only" && typeof this.liveOperatorMode(owner) !== "boolean")
       throw new Error("Parent operator authority unavailable");
@@ -8710,7 +8180,7 @@ export class TuiNativeManager {
             settleCancelRequest();
           if (!forceStopRequired && !timedOutLifecycleRequest(error, bounded.signal)) throw error;
           bounded.dispose();
-          const stopProof = await this.tmux.forceStopUnresponsive(m);
+          const stopProof = await this.tmux.forceStop(m);
           const forceStop = lifecycleControlTransition(lifecycleControlState(c, g), {
             type: "verifiedForceStop",
             identityVerified: true,
@@ -8816,12 +8286,8 @@ export class TuiNativeManager {
           targets.push({
             childId: c.childId,
             send: () => this.sendMode(g, c, m),
-            // Only the pane process's own identity proves a worker gone;
-            // a retained "lost" state alone does not.
-            stopped: async () =>
-              !!m.panePid &&
-              !!m.paneProcessToken &&
-              !(await processIsAlive(m.panePid, m.paneProcessToken)),
+            // Only the worker's ended scope proves it gone. A retained "lost" state does not.
+            stopped: async () => (await this.tmux.inspect(m)).dead,
           });
         }
       }
@@ -9552,7 +9018,6 @@ export class TuiNativeManager {
         justReaped ? [justReaped] : [],
         extraGroups,
         idlePeers,
-        inventory,
       ),
     );
   }
@@ -9574,7 +9039,6 @@ export class TuiNativeManager {
     supervisors: AttemptIdentity[],
     extraGroups: readonly Group[] = [],
     idlePeers?: Set<string>,
-    inventory?: GroupInventory,
   ): Promise<WorktreeConflict | undefined> {
     const groups = new Map(
       [...this.groups.values(), ...extraGroups].map((group) => [group.id, group]),
@@ -9673,7 +9137,7 @@ export class TuiNativeManager {
           );
         if (child.activityCwd === undefined && manifest?.activityCwd) {
           child.activityCwd = activityCwd;
-          await this.persistDeadOwnerGroup(group, [group], undefined, inventory);
+          this.persistDeadOwnerGroup(group);
         }
         // Attribute by recorded launch identity before touching a possibly
         // removed, unrelated historical checkout.
@@ -10339,7 +9803,7 @@ export class TuiNativeManager {
             /timed? ?out|timeout|did not answer|without receipt/i.test(message);
           if (timedOut) {
             try {
-              await this.tmux.forceStopUnresponsive(manifest);
+              await this.tmux.forceStop(manifest);
             } catch (stopError) {
               throw new Error(
                 `Descendant cancellation failed for owner ${descendant.owner}, ` +
@@ -11238,15 +10702,6 @@ export class TuiNativeManager {
           )
         )
           throw new Error("Prior worker endpoint is still live. New attempt refused");
-        if (
-          m.panePid &&
-          m.paneProcessToken &&
-          (await processIdentity(m.panePid).then(
-            (token) => token === m.paneProcessToken,
-            () => false,
-          ))
-        )
-          throw new Error("Prior worker process is still live. New attempt refused");
         if (c.reaped) {
           const tombstone = readPrivateJson(
             new TuiWorkerStore(c.directory).path("reaped.json"),

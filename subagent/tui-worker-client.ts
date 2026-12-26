@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { processIsAlive } from "./process-identity.ts";
+import { workerRunning } from "./worker-scope.ts";
 import { DeadlineError, withDeadline } from "../shared/deadline.ts";
 import {
   TUI_WORKER_MAX_FRAME_BYTES,
@@ -195,10 +196,14 @@ async function retainedStatus(
   const saved = store.readManifest();
   const expected = workerRequest(saved, { operation: "status" }, request.requestId);
   if (JSON.stringify(expected) !== JSON.stringify(request)) return undefined;
-  const pid = saved.execution === "rpc-headless" ? saved.runtimePid : saved.panePid;
-  const token =
-    saved.execution === "rpc-headless" ? saved.runtimeProcessToken : saved.paneProcessToken;
-  if (!pid || !token || (await processIsAlive(pid, token))) return undefined;
+  if (
+    saved.execution === "rpc-headless"
+      ? !saved.runtimePid ||
+        !saved.runtimeProcessToken ||
+        (await processIsAlive(saved.runtimePid, saved.runtimeProcessToken))
+      : await workerRunning(saved)
+  )
+    return undefined;
   const state = store.readState();
   const events: typeof state.events = [];
   const response: TuiWorkerResponse = {

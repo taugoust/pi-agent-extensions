@@ -3,8 +3,8 @@ import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { processStartToken } from "../shared/process-owner.ts";
 import { TuiNativeManager } from "./tui-native.ts";
+import { ownerLockPath, takeOwnerLock } from "./owner-lock.ts";
 
 function fixture(t: any, alive = false) {
   const root = mkdtempSync(join(tmpdir(), "pi-reads-"));
@@ -22,7 +22,7 @@ function fixture(t: any, alive = false) {
       mode: "single",
       background: true,
       cancelled: false,
-      parentOwnerToken: alive ? processStartToken(process.pid) : "2147483000:1",
+      parentOwnerToken: "2147483000:1",
       caller: { kind: "headless" },
       operatorEnabled: false,
       launcher: "test",
@@ -45,6 +45,10 @@ function fixture(t: any, alive = false) {
     writeFileSync(join(root, "groups", `${group.id}.json`), JSON.stringify(group), {
       mode: 0o600,
     });
+    if (alive) {
+      const release = takeOwnerLock(ownerLockPath(root, group.owner))!;
+      t.after(release);
+    }
     return group;
   });
   const directories = Number(process.env.PI_MAINTENANCE_WORKERS ?? 0);
@@ -190,13 +194,12 @@ test("worktree fences discover a new group published after the inventory scan", 
     owners.add(group.owner);
     return [f.groups[1], group];
   };
-  const probe = f.manager.ownerProcessGone.bind(f.manager);
-  f.manager.ownerProcessGone = async (...args: any[]) => {
-    const gone = await probe(...args);
+  const lease = f.manager.observerLease.bind(f.manager);
+  f.manager.observerLease = (owner: string) => {
     writeFileSync(join(f.manager.root, "groups", `${group.id}.json`), JSON.stringify(group), {
       mode: 0o600,
     });
-    return gone;
+    return lease(owner);
   };
   await assert.rejects(f.manager.reconcileWorktrees(f.groups[0], f.groups[0].children[0], {}));
   assert.equal(cleanup, false);
@@ -266,16 +269,4 @@ test("idle observations and empty reaps do not introduce a full inventory scan",
   assert.equal(await f.manager.reapStoppedDescendants([]), true);
   assert.equal(f.scans(), 0);
   assert.equal(f.total(), 0);
-});
-
-test("sharing group inventory never caches worker process evidence", async (t) => {
-  const f = fixture(t);
-  const inventory = f.manager.refreshGroupIndex();
-  f.groups[0].children[0].workerSessionId = "worker-owner";
-  let probes = 0;
-  f.manager.processEvidence = async () => ++probes > 1;
-  assert.equal(await f.manager.ownerProcessGone("worker-owner", f.groups, inventory), false);
-  assert.equal(await f.manager.ownerProcessGone("worker-owner", f.groups, inventory), true);
-  assert.equal(probes, 2);
-  assert.equal(f.scans(), 1);
 });

@@ -140,6 +140,7 @@ async function productModules() {
       workerClient,
       processIdentity,
       processTools,
+      workerScope,
     ] = await Promise.all(
       [
         "subagent/tui-native.ts",
@@ -163,6 +164,7 @@ async function productModules() {
         "subagent/tui-worker-client.ts",
         "shared/process-identity.mjs",
         "subagent/process-identity.ts",
+        "subagent/worker-scope.ts",
       ].map((path) => import(product(path).href)),
     );
     modules = {
@@ -187,6 +189,7 @@ async function productModules() {
       ...workerClient,
       ...processIdentity,
       ...processTools,
+      ...workerScope,
     };
     return modules;
   } finally {
@@ -485,37 +488,37 @@ async function workerStopProbe(m, root, responsive = false) {
     { mode: 0o600 },
   );
   // A local Unix socket exercises the actual RPC boundary. For the unresponsive branch only, a
-  // disposable detached helper gives the authenticated stop path a real process-group target.
+  // disposable helper in the attempt's scope gives the stop path a real target.
   const socketPath = join(root, "rpc.sock");
+  const workerEpoch = "f".repeat(32);
   let target;
   if (!responsive) {
     await fs.mkdir(root, { recursive: true });
-    target = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-      detached: true,
-      stdio: "ignore",
-    });
+    target = spawn(
+      "systemd-run",
+      ["--user", "--scope", "--quiet", "--unit", m.workerUnit({ workerEpoch }), "--"].concat(
+        process.execPath,
+        "-e",
+        "console.log('up'); setInterval(() => {}, 1000)",
+      ),
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
     await new Promise((resolve, reject) => {
-      target.once("spawn", resolve);
+      target.stdout.once("data", resolve);
       target.once("error", reject);
     });
   }
-  const processEnvironment = target ? m.processIdentityEnvironment() : undefined;
-  const paneProcessToken = target ? await m.processIdentity(target.pid) : undefined;
   const manifest = {
     ...rootIdentity({ ...child, ownerSessionId: group.owner }),
     runtimeId: "unresponsive-runtime",
     groupId: group.id,
     attempt: 1,
-    workerEpoch: "f".repeat(32),
+    workerEpoch,
     controlToken: "f".repeat(64),
     controlSocket: socketPath,
     sessionFile: store.path("session.jsonl"),
     ...(target
       ? {
-          panePid: target.pid,
-          paneProcessToken,
-          processBootId: processEnvironment.bootId,
-          processPidNamespace: processEnvironment.pidNamespace,
           placement: {
             socketPath: "/tmp/probe-tmux",
             serverEpoch: "1:2",
@@ -535,11 +538,8 @@ async function workerStopProbe(m, root, responsive = false) {
   if (!responsive) manager.cancelTimeoutMs = 50;
   manager.tmux.inspect = async () => {
     inspections++;
-    alive = target ? await m.processIsAlive(target.pid, paneProcessToken) : alive;
-    return {
-      dead: !alive,
-      ...(target ? { panePid: target.pid, placement: manifest.placement } : {}),
-    };
+    alive = target ? await m.workerRunning(manifest) : alive;
+    return { dead: !alive };
   };
   const kill = async () => {
     teardown++;
@@ -671,7 +671,7 @@ async function workerStopProbe(m, root, responsive = false) {
           requests.length === 2,
       };
     }
-    alive = await m.processIsAlive(target.pid, paneProcessToken);
+    alive = await m.workerRunning(manifest);
     const stopProof = await attempt(() => m.readPrivateJson(store.path("force-stop-proof.json")));
     const unresponsiveTimedOutCancelPublishesVerifiedStop =
       cancelReachedRpc &&
@@ -682,11 +682,7 @@ async function workerStopProbe(m, root, responsive = false) {
       inspections > 0 &&
       stopProof.accepted &&
       stopProof.value.workerEpoch === manifest.workerEpoch &&
-      stopProof.value.paneId === manifest.placement.paneId &&
-      stopProof.value.panePid === target.pid &&
-      stopProof.value.processToken === paneProcessToken &&
-      stopProof.value.processBootId === processEnvironment.bootId &&
-      stopProof.value.processPidNamespace === processEnvironment.pidNamespace;
+      stopProof.value.paneId === manifest.placement.paneId;
     const reaped = await attempt(() =>
       manager.operation(
         {
@@ -714,12 +710,7 @@ async function workerStopProbe(m, root, responsive = false) {
     for (const socket of sockets) socket.destroy();
     await new Promise((resolve) => server.close(resolve));
     await manager.shutdown(false);
-    if (target && (await m.processIsAlive(target.pid, paneProcessToken).catch(() => false))) {
-      try {
-        process.kill(-target.pid, "SIGKILL");
-      } catch {}
-      await new Promise((resolve) => target.once("exit", resolve));
-    }
+    if (target) await m.stopWorkerScope(manifest);
   }
 }
 

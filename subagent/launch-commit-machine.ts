@@ -21,45 +21,7 @@ export type State = {
   failed?: boolean;
   failureKind?: "beforeProcess" | "uncertainProcess";
   readiness?: Readiness;
-  recovery?: Recovery;
 };
-export type Recovery = {
-  phase:
-    | "abortKnown"
-    | "readIntent"
-    | "absent"
-    | "abortSearch"
-    | "search"
-    | "serverBefore"
-    | "panes"
-    | "serverAfter"
-    | "matched"
-    | "identifyFound"
-    | "stopFound"
-    | "done";
-  panePresent: boolean;
-  pid?: number;
-  token?: string;
-  launchToken?: string;
-  socketPath?: string;
-  serverEpoch?: string;
-};
-type RecoveryEvent =
-  | { type: "recoverPane"; panePresent: boolean; pid?: unknown; token?: unknown }
-  | { type: "recoverIntent"; missing: boolean }
-  | { type: "recoverAborted" }
-  | { type: "recoverFound"; pid?: number; token?: string }
-  | {
-      type: "recoverIdentity";
-      launchToken?: unknown;
-      socketPath?: unknown;
-      serverEpoch?: unknown;
-      socketAbsolute: boolean;
-    }
-  | { type: "recoverServer"; expected: string; observed: string }
-  | { type: "recoverMatches"; matches: string[][] }
-  | { type: "recoverPanesRead" }
-  | { type: "recoverStopped" };
 export type Readiness = {
   phase: "status" | "poll" | "inspect" | "pause" | "ready" | "timeout" | "exited";
   started: number;
@@ -81,16 +43,15 @@ type ReadyEvent =
   | { type: "readyBegin"; now: number; timeoutMs: number }
   | { type: "readyStatus"; answered: boolean; statusOk: boolean; readyForPrompts: boolean }
   | { type: "readyPoll"; now: number; reportedReady: boolean }
-  | { type: "readyInspected"; now: number; dead: boolean; gone?: boolean }
+  | { type: "readyInspected"; now: number; dead: boolean }
   | { type: "readyPaused" }
   | { type: "readyTimeoutDiagnosed"; trustPrompt: boolean }
-  | { type: "readyExitDiagnosed"; authorized: boolean; exitSignal?: number };
+  | { type: "readyExitDiagnosed"; exitSignal?: number };
 export type Event =
   | { type: "authorize"; stage: Action }
   | { type: "completed"; stage: Action }
   | { type: "failed"; processRequested?: boolean; exclusiveConflict?: boolean }
   | ReadyEvent
-  | RecoveryEvent
   | { type: "headlessPolicy"; state: headlessPolicy.State; event: headlessPolicy.Event }
   | { type: "nativePolicy"; state: nativePolicy.State; event: nativePolicy.Event };
 export type Result =
@@ -130,90 +91,6 @@ export function step(state: State, event: Event): Result {
     return { ok: true, state, headlessPolicy: headlessPolicy.step(event.state, event.event) };
   if (event.type === "nativePolicy")
     return { ok: true, state, nativePolicy: nativePolicy.step(event.state, event.event) };
-  if (event.type.startsWith("recover")) {
-    const e = event as RecoveryEvent;
-    const r = state.recovery;
-    const accept = (recovery: Recovery): Result => ({ ok: true, state: { ...state, recovery } });
-    if (e.type === "recoverPane") {
-      if (r) return reject();
-      if (e.pid !== undefined || e.token !== undefined) {
-        if (
-          typeof e.pid !== "number" ||
-          !Number.isSafeInteger(e.pid) ||
-          e.pid < 1 ||
-          typeof e.token !== "string" ||
-          !/^[a-zA-Z0-9:._-]{1,256}$/.test(e.token)
-        )
-          return { ok: false, reason: "Launch process identity is unknown" };
-        return accept({
-          phase: "abortKnown",
-          panePresent: e.panePresent,
-          pid: e.pid,
-          token: e.token,
-        });
-      }
-      return accept({ phase: "readIntent", panePresent: e.panePresent });
-    }
-    if (!r) return reject();
-    if (e.type === "recoverIntent") {
-      if (r.phase !== "readIntent") return reject();
-      if (e.missing && r.panePresent) return { ok: false, reason: "Launch intent is unavailable" };
-      return accept({ ...r, phase: e.missing ? "absent" : "abortSearch" });
-    }
-    if (e.type === "recoverAborted") {
-      if (r.phase !== "abortKnown" && r.phase !== "abortSearch") return reject();
-      return accept({ ...r, phase: r.phase === "abortKnown" ? "stopFound" : "search" });
-    }
-    if (e.type === "recoverIdentity") {
-      if (r.phase !== "search") return reject();
-      if (
-        typeof e.launchToken !== "string" ||
-        !/^[a-f0-9]{64}$/.test(e.launchToken) ||
-        typeof e.socketPath !== "string" ||
-        !e.socketAbsolute ||
-        typeof e.serverEpoch !== "string"
-      )
-        return { ok: false, reason: "Launch server identity is unknown" };
-      return accept({
-        ...r,
-        phase: "serverBefore",
-        launchToken: e.launchToken,
-        socketPath: e.socketPath,
-        serverEpoch: e.serverEpoch,
-      });
-    }
-    if (e.type === "recoverPanesRead") {
-      if (r.phase !== "panes") return reject();
-      return accept({ ...r, phase: "serverAfter" });
-    }
-    if (e.type === "recoverServer") {
-      if (r.phase !== "serverBefore" && r.phase !== "serverAfter") return reject();
-      if (e.expected !== r.serverEpoch || e.expected !== e.observed)
-        return { ok: false, reason: "Launch server identity changed" };
-      return accept({ ...r, phase: r.phase === "serverBefore" ? "panes" : "matched" });
-    }
-    if (e.type === "recoverMatches") {
-      if (r.phase !== "matched") return reject();
-      const matches = e.matches.filter(([token]) => token === r.launchToken);
-      if (!matches.length) return accept({ ...r, phase: "done" });
-      if (matches.length !== 1) return { ok: false, reason: "Launch pane identity is not unique" };
-      const [, pidText, dead] = matches[0];
-      if (dead === "1") return accept({ ...r, phase: "done" });
-      const pid = Number(pidText);
-      if (dead !== "0" || !Number.isSafeInteger(pid) || pid < 1)
-        return { ok: false, reason: "Launch pane process identity is unknown" };
-      return accept({ ...r, pid, phase: "identifyFound" });
-    }
-    if (e.type === "recoverFound") {
-      if (r.phase !== "search" && r.phase !== "identifyFound") return reject();
-      if (r.phase === "identifyFound" && r.pid !== e.pid) return reject();
-      if (e.pid === undefined && e.token === undefined) return accept({ ...r, phase: "done" });
-      if (!Number.isSafeInteger(e.pid) || (e.pid ?? 0) < 1 || !e.token) return reject();
-      return accept({ ...r, phase: "stopFound", pid: e.pid, token: e.token });
-    }
-    if (r.phase !== "stopFound") return reject();
-    return accept({ ...r, phase: "done" });
-  }
   if (event.type.startsWith("ready")) {
     if (state.stage !== "gateReleased" || state.pending) return reject();
     const e = event as ReadyEvent;
@@ -267,13 +144,6 @@ export function step(state: State, event: Event): Result {
     }
     if (e.type === "readyExitDiagnosed") {
       if (r.phase !== "exited" || r.exitReason) return reject();
-      if (!e.authorized)
-        return {
-          ok: false,
-          reason:
-            "Worker exited before control became ready. Startup diagnostics were not retained " +
-            "because pane ownership changed.",
-        };
       return accept({
         ...r,
         exitReason: e.exitSignal ? "worker-signaled-before-ready" : "worker-exited-before-ready",
@@ -301,7 +171,7 @@ export function step(state: State, event: Event): Result {
     });
   }
   if (event.type === "authorize") {
-    if (state.recovery || state.readiness) return reject();
+    if (state.readiness) return reject();
     const order = orders[state.transport];
     if (state.pending || order[order.indexOf(state.stage) + 1] !== event.stage) return reject();
     return { ok: true, state: { ...state, pending: event.stage } };
