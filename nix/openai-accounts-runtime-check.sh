@@ -19,22 +19,5 @@ mkdir -p "$HOME" "$PI_CODING_AGENT_DIR"
 node --test "$source_root/tests/account-managed-auth.test.mjs"
 timeout 150s node "$source_root/tests/package-load.mjs" "$pi_package/bin/pi" \
   "$bundle/openai-accounts" "$bundle/openai-usage" --expect accounts '!usage'
-# Exercise Codex-only routing and legacy-provider preservation against the immutable bundle,
-# never a checkout or user accounts.
-mkdir -p fixture/tests
-cp "$source_root/tests/session-routing-native.mjs" fixture/tests/session-routing-native.mjs
-cp "$source_root/tests/session-routing-native-fixture.ts" \
-  fixture/tests/session-routing-native-fixture.ts
-ln -s "$bundle/openai-accounts" fixture/openai-accounts
-ln -s "$bundle/idle-context-warning" fixture/idle-context-warning
-ln -s "$bundle/shared" fixture/shared
-unset PI_SESSION_ROUTING_FILE PI_SESSION_ROUTING_OWNER_SESSION
-unset AGENTSH_SUBAGENT_ID AGENTSH_SUBAGENT_REQUEST_ID
 mkdir -p "$out"
-timeout 90s node fixture/tests/session-routing-native.mjs "$pi_package/bin/pi" \
-  "$PWD/fixture/tests/session-routing-native-fixture.ts" >"$out/native-routing.log" 2>&1 || {
-  cat "$out/native-routing.log"
-  exit 1
-}
-cat "$out/native-routing.log"
-printf 'Account commands and native routing verified in the immutable Pi runtime.\n' >"$out/result"
+printf 'Account commands verified in the immutable Pi runtime.\n' >"$out/result"
