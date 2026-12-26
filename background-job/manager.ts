@@ -2010,6 +2010,11 @@ export class BackgroundJobManager {
 
   async signal(id: string, signal: "SIGINT" | "SIGTERM"): Promise<JobRecord> {
     const record = await this.get(id);
+    if (record.status === "unavailable" && record.launch && !record.launch.unit)
+      throw new Error(
+        `Background job ${id} is a legacy launch without a systemd unit identity. ` +
+          "Signal is unavailable",
+      );
     if (record.metadata.pane?.job) {
       // Only the adopted foreground job's process group, and only while it runs.
       if (record.result) throw new Error(`Adopted foreground job of ${id} has ended`);
@@ -2040,6 +2045,11 @@ export class BackgroundJobManager {
 
   async cancel(id: string): Promise<JobRecord> {
     const record = await this.get(id);
+    if (record.status === "unavailable" && record.launch && !record.launch.unit)
+      throw new Error(
+        `Background job ${id} is a legacy launch without a systemd unit identity. ` +
+          "Cancel is unavailable",
+      );
     let cancellation: any = { status: "empty" };
     const decide = (event: any) => {
       const transition = executionStep(cancellation, event);
@@ -2533,9 +2543,12 @@ export class BackgroundJobManager {
         { type: "manual-reap", record, cancelling },
       );
       throw new Error(
-        rejected.reason === "still cancelling"
-          ? `Background job ${id} is still being cancelled. Reap it again once it has stopped`
-          : `Background job ${id} is still running. Cancel it before reaping`,
+        record.status === "unavailable" && record.launch && !record.launch.unit
+          ? `Background job ${id} has unknown liveness because its legacy launch ` +
+              "has no systemd unit identity. Reap is unsafe until completion is recorded"
+          : rejected.reason === "still cancelling"
+            ? `Background job ${id} is still being cancelled. Reap it again once it has stopped`
+            : `Background job ${id} is still running. Cancel it before reaping`,
       );
     }
     const intent = await this.store.readRemovalIntent(id);

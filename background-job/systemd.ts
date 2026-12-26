@@ -218,7 +218,7 @@ export class SystemdBackend implements JobProcessBackend {
   }
 
   async paneState(_id: string, launch: JobLaunch): Promise<PaneState> {
-    if (!launch.unit) throw new Error("Systemd unit identity is missing");
+    if (!launch.unit) return { exists: undefined };
     const result = await this.systemctl(["show", launch.unit, "--property=ActiveState", "--value"]);
     if (result.code !== 0) return { exists: undefined };
     const state = result.stdout.trim();
