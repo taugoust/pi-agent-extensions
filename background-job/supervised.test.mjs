@@ -323,7 +323,10 @@ const readBytes = (body) => {
       };
     }
     let lease;
-    const approve = () => readApprovals++;
+    const approve = () => {
+      readApprovals++;
+      approvedReads.push(body);
+    };
     const grant = (refused) => {
       if (nextLeaseOutcome) {
         const outcome = nextLeaseOutcome;
@@ -408,6 +411,7 @@ const leases = new Map();
 const issuedTokens = [];
 const releasedTokens = [];
 let readApprovals = 0;
+const approvedReads = [];
 // The outcome of the next lease request, the next token use refused as policy-changed, and the
 // next read denied by a stored decision.
 let nextLeaseOutcome;
@@ -416,15 +420,16 @@ const policyChangedTokens = new Set();
 let storedDeny = false;
 // Reads that need an approval; the mock approves them, as a person allowing once would.
 let requireReadApproval = false;
-let leaseReadGate;
-const holdNextLeaseRead = (path) => {
+let watchReadGate;
+const holdNextWatchRead = (path, leasing = true) => {
   let release;
   let signalWatchId;
   let reached = false;
   const held = new Promise((resolve) => (release = resolve));
   const watchId = new Promise((resolve) => (signalWatchId = resolve));
-  leaseReadGate = {
+  watchReadGate = {
     path,
+    leasing,
     signalEntered: () => {
       reached = true;
     },
@@ -508,11 +513,11 @@ const server = createServer((req, res) => {
     if (req.method === "POST" && req.url === `/api/v1/sessions/${sessionId}/tools/read_file`) {
       const body = JSON.parse(raw);
       readRequests.push(body);
-      const gate = leaseReadGate;
-      if (gate?.path === body.path && body.lease?.ttl_ms) {
+      const gate = watchReadGate;
+      if (gate?.path === body.path && Boolean(body.lease?.ttl_ms) === gate.leasing) {
         const watchId = await gate.watchId;
         if (body.actor?.tool_call_id === watchId) {
-          leaseReadGate = undefined;
+          watchReadGate = undefined;
           gate.signalEntered();
           await gate.held;
         }
@@ -1469,36 +1474,58 @@ try {
   await waitFor(() => releasedTokens.includes(deniedToken), "the denied watch kept its lease");
   // A read covered by a stored approval gets no lease; the watch polls without one.
   nextLeaseOutcome = { status: "not_granted", reason: "stored_approval" };
+  const storedGate = holdNextWatchRead(leaseLog, false);
   const stored = await leasedWatch();
+  storedGate.setWatchId(stored.id);
   const storedState = readWatch(watchFile(stored.id));
   assert.ok(storedState.leasing && !storedState.lease && !storedState.relet, "stored approval");
-  await leaseCall({ action: "unwatch", watch_id: stored.id });
-  // A symlink swapped during the grant is a rotation: the watch leases the new target once more.
-  nextLeaseOutcome = { status: "not_granted", reason: "target_changed" };
-  const approvalsBeforeSwap = readApprovals;
-  const leaseGate = holdNextLeaseRead(leaseLog);
-  const swapped = await leasedWatch();
-  leaseGate.setWatchId(swapped.id);
   try {
-    await waitFor(() => leaseGate.reached(), "the swapped watch did not reach its renewal read");
+    await waitFor(() => storedGate.reached(), "the stored watch did not reach its poll");
+    await leaseCall({ action: "unwatch", watch_id: stored.id });
+    // A symlink swapped during the grant is a rotation. Lease the new target once more.
+    nextLeaseOutcome = { status: "not_granted", reason: "target_changed" };
+    const leaseGate = holdNextWatchRead(leaseLog);
+    const swapped = await leasedWatch();
+    const swappedCall = inProcessReads.at(-1).actor.tool_call_id;
+    const swapApprovals = (actor) =>
+      approvedReads.filter((body) => body.actor?.tool_call_id === actor).length;
+    leaseGate.setWatchId(swapped.id);
+    try {
+      await waitFor(() => leaseGate.reached(), "the swapped watch did not reach its renewal read");
+      assert.equal(
+        readWatch(watchFile(swapped.id)).relet,
+        true,
+        "target change did not request a relet before renewal",
+      );
+      // An unwatch request does not drain in-flight reads. Finish the old watch's pending poll
+      // during this renewal so its approval deterministically overlaps the swapped watch.
+      storedGate.release();
+      await waitFor(
+        () => readWatch(watchFile(stored.id)).status === "stopped",
+        "the stored watch did not stop after its pending read",
+      );
+      assert.ok(approvedReads.some((body) => body.actor?.tool_call_id === stored.id));
+    } finally {
+      leaseGate.release();
+    }
+    let renewedSwap;
+    await waitFor(() => {
+      const state = readWatch(watchFile(swapped.id));
+      if (!state.lease?.token) return false;
+      renewedSwap = state;
+      return true;
+    }, "a swapped target was not leased again");
+    assert.equal(renewedSwap.relet, undefined, "the renewed lease kept a transient relet flag");
     assert.equal(
-      readWatch(watchFile(swapped.id)).relet,
-      true,
-      "target change did not request a relet before renewal",
+      swapApprovals(swappedCall),
+      1,
+      "the swapped watch's first read was not asked once",
     );
+    assert.equal(swapApprovals(swapped.id), 1, "a swapped target did not ask once more");
+    await leaseCall({ action: "unwatch", watch_id: swapped.id });
   } finally {
-    leaseGate.release();
+    storedGate.release();
   }
-  let renewedSwap;
-  await waitFor(() => {
-    const state = readWatch(watchFile(swapped.id));
-    if (!state.lease?.token) return false;
-    renewedSwap = state;
-    return true;
-  }, "a swapped target was not leased again");
-  assert.equal(renewedSwap.relet, undefined, "the renewed lease kept a transient relet flag");
-  assert.equal(readApprovals, approvalsBeforeSwap + 2, "a swapped target did not ask once more");
-  await leaseCall({ action: "unwatch", watch_id: swapped.id });
   // Past AgentSH's lease limit, Pi's own grant covers the watch.
   nextLeaseOutcome = { status: "not_granted", reason: "lease_limit", limit: "lane" };
   const limited = await leasedWatch();
