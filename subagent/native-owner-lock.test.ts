@@ -401,6 +401,55 @@ if (activationChildMode) {
     }
   });
 
+  test("release preserves a successor that acquires at the owner retirement barrier", () => {
+    for (const releaseSuccessor of [false, true]) {
+      const { root, manager } = fixture();
+      const owner = "successor-during-release";
+      const other: any = new TuiNativeManager(
+        root,
+        () => "native",
+        () => false,
+        8,
+      );
+      const prior = manager.tryOwnerLease(owner);
+      assert.ok(prior);
+      const fs = createRequire(import.meta.url)("node:fs");
+      const rename = fs.renameSync;
+      let successor: any;
+      fs.renameSync = (source: string, destination: string) => {
+        rename(source, destination);
+        if (source !== join(prior.lock, prior.ownerFile)) return;
+        // Hold the old release after retirement and before rmdir. Publish a real successor
+        // into the empty directory before allowing the old release to continue.
+        assert.deepEqual(readdirSync(prior.lock), []);
+        successor = other.tryOwnerLease(owner);
+        assert.ok(successor);
+        assert.notEqual(successor.ownerFile, prior.ownerFile);
+        if (releaseSuccessor) other.releaseOwnerLease(successor);
+      };
+      syncBuiltinESMExports();
+      try {
+        assert.doesNotThrow(() => manager.releaseOwnerLease(prior));
+        assert.ok(successor);
+        assert.deepEqual(leftoverRetiredLocks(root), []);
+        if (!releaseSuccessor) {
+          assert.deepEqual(readdirSync(successor.lock), [successor.ownerFile]);
+          assert.equal(
+            readFileSync(join(successor.lock, successor.ownerFile), "utf8"),
+            successor.contents,
+          );
+          assert.equal(manager.tryOwnerLease(owner), undefined);
+          other.releaseOwnerLease(successor);
+        }
+        assert.equal(existsSync(prior.lock), false);
+      } finally {
+        fs.renameSync = rename;
+        syncBuiltinESMExports();
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
   test("acquisition retries when an owner releases after a failed publish", () => {
     const { root, manager } = fixture();
     const owner = "release-during-publish";
