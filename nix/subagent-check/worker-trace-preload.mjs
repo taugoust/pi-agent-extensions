@@ -4,6 +4,21 @@ import { basename, dirname } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 
 const tracePath = process.env.PI_TUI_ROOT_TRACE;
+if (
+  process.env.PI_TUI_ROOT_STARTUP &&
+  !process.env.PI_TUI_WORKER_MANIFEST &&
+  process.argv.includes("--session")
+) {
+  try {
+    appendFileSync(
+      process.env.PI_TUI_ROOT_STARTUP,
+      `${JSON.stringify({ at: Date.now(), pid: process.pid, phase: "process-start" })}\n`,
+      { mode: 0o600 },
+    );
+  } catch {
+    // Diagnostics must not affect startup.
+  }
+}
 const MAX_EVENTS = 2048;
 let events = 0;
 let nextSocketId = 0;

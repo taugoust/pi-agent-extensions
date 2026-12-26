@@ -327,6 +327,7 @@ runtimeTests=(
   subagent/launch-commit-machine.test.ts
   subagent/launch-record-manager.test.ts
   subagent/tui-launch-process.test.ts
+  subagent/tui-root-startup.test.ts
   subagent/launch-pane-recovery.test.ts
   subagent/launch-dispatch.test.ts
   subagent/canonical-names.test.ts
