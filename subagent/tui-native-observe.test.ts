@@ -1375,7 +1375,7 @@ test("persisted pre-gate resume failure does not become the current task attempt
   }
 });
 
-test("restored task ledger retries after a persisted certified no-effect attempt", async () => {
+test("restored task ledger retries while an older refresh is blocked (#1009)", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-no-effect-task-ledger-"));
   const previousLauncher = process.env.PI_TUI_WORKER_LAUNCHER;
   const previousMode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
@@ -1482,12 +1482,18 @@ test("restored task ledger retries after a persisted certified no-effect attempt
     () => true,
     16,
   );
+  const blocked = Promise.withResolvers<void>();
+  const scanned = Promise.withResolvers<void>();
+  manager.observeDescendants = async () => {
+    scanned.resolve();
+    await blocked.promise;
+    return [];
+  };
   try {
     const restoredOld = manager.groups.get(oldGroupId);
     const restoredChild = restoredOld.children[0];
     assert.equal(manager.isCurrentTaskAttempt(owner, restoredOld, restoredChild), true);
     assert.equal(manager.byChild(owner, taskId).child.childId, oldChildId);
-    manager.activate(owner);
     manager.tmux.resolveCaller = async () => oldPlacement;
     manager.tmux.inspect = async () => ({ dead: true });
     manager.tmux.waitReady = async () => {};
@@ -1517,6 +1523,12 @@ test("restored task ledger retries after a persisted certified no-effect attempt
       new TuiWorkerStore(directory, true).writeManifest(manifest);
       return manifest;
     };
+    manager.activate(owner);
+    if (manager.timer) clearInterval(manager.timer);
+    // The activation scan has captured only the old groups. Keep it in flight until the
+    // successor is ready, so readiness cannot rely on that scan or a later timer tick.
+    await scanned.promise;
+    const olderRefresh = manager.refreshFlight;
     const next = await manager.launchGoal(
       owner,
       root,
@@ -1534,7 +1546,9 @@ test("restored task ledger retries after a persisted certified no-effect attempt
     assert.equal(next.attempt, 2);
     assert.notEqual(next.jobId, failedGroupId);
     assert.equal(manager.byChild(owner, taskId).child.childId, next.childId);
+    assert.equal(manager.refreshFlight, olderRefresh);
   } finally {
+    blocked.resolve();
     if (previousLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
     else process.env.PI_TUI_WORKER_LAUNCHER = previousLauncher;
     if (previousMode === undefined) delete process.env.PI_TUI_WORKER_LAUNCH_MODE;

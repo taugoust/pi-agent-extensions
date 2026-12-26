@@ -5955,8 +5955,8 @@ export class TuiNativeManager {
     c.terminalNotificationFailure = state.failure;
   }
   /** A refresh the caller needs. It fails with a plain error instead of waiting forever. */
-  private boundedRefresh(owner: string, what: string): Promise<void> {
-    return withDeadline(this.refresh(owner), BOUNDED_REFRESH_MS, {
+  private boundedRefresh(owner: string, what: string, target?: Group): Promise<void> {
+    return withDeadline(this.refresh(owner, target), BOUNDED_REFRESH_MS, {
       what,
       action: "Another worker operation holds the queue. Check subagent operation=list and retry.",
     });
@@ -5964,7 +5964,7 @@ export class TuiNativeManager {
   async refresh(owner: string, reapTarget?: Group): Promise<void> {
     // A timer tick (or an impatient caller) joins the in-flight pass instead of
     // appending another full-group scan to the serialized mutation queue.
-    // Explicit reap refreshes only its own group and never joins an unrelated scan.
+    // Targeted reap and Goal readiness refreshes never join an unrelated scan.
     const admission = publicationStep(
       { kind: "flights", refresh: this.refreshFlight, reaps: [...this.reapFlights] },
       { type: "inspectRefresh" },
@@ -6299,7 +6299,7 @@ export class TuiNativeManager {
         await this.observeDescendants(owner, false);
       this.evictRetainedGroups(owner);
     });
-    // A target-only refresh is part of reap cleanup, not the shared scheduler refresh.
+    // Target-only cleanup and readiness refreshes are not the shared scheduler refresh.
     this.lifecycleFlight({ type: reapTarget ? "beginReap" : "beginRefresh", flight });
     try {
       await flight;
@@ -8217,7 +8217,13 @@ export class TuiNativeManager {
     if (typeof responseJobId === "string") jobId = responseJobId;
     try {
       if (!jobId) throw new Error("Managed Goal launch did not return a job identity");
-      await this.boundedRefresh(owner, "Refreshing workers after the Goal worker launched");
+      // The shared scan may predate this allocation. Join only this attempt's group so
+      // readiness neither misses its launch nor waits for unrelated workers (#1009).
+      await this.boundedRefresh(
+        owner,
+        "Refreshing workers after the Goal worker launched",
+        allocatedAttempt()?.group,
+      );
       const { group, child } = allocatedAttempt() ?? {};
       if (
         goalEvidenceDecision({
