@@ -885,7 +885,8 @@ try {
     (error) => error === unexpectedError,
   );
 
-  for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
+  const startupEvent = { reason: "startup" };
+  for (const handler of handlers.get("session_start") ?? []) await handler(startupEvent, ctx);
 
   const previousManifest = process.env.PI_TUI_WORKER_MANIFEST;
   const previousAuthority = globalThis.__paeCommandAuthorityV1;
@@ -2278,7 +2279,7 @@ try {
     name: "Persistent log watch service",
     infrastructure: true,
   });
-  assert.equal((await manager.wait(terminalWatcher.metadata.id, 15000)).record.status, "completed");
+  assert.equal((await terminal(terminalWatcher.metadata.id)).status, "completed");
   await store.replaceMetadata({
     ...(await store.readMetadata(terminalWatcher.metadata.id)),
     ...staleController,
@@ -2346,7 +2347,8 @@ try {
     }
     return await actualReap.call(this, id, ...args);
   };
-  for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+  for (const handler of handlers.get("session_shutdown") ?? [])
+    await handler({ reason: "quit" }, ctx);
   BackgroundJobManager.prototype.reap = actualReap;
   assert.ok(quiescedWatchReaps > 0, "shutdown did not settle watches before removing their runner");
   for (const id of ownedWatchServices)
@@ -2360,14 +2362,16 @@ try {
   assert.equal(readWatch(shutdownWatchFile).status, "stopped");
   assert.equal((await manager.get(otherInfrastructure.metadata.id)).status, "running");
   assert.equal((await manager.get(ordinary.metadata.id)).status, "running");
-  for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
+  const restartEvent = { reason: "startup" };
+  for (const handler of handlers.get("session_start") ?? []) await handler(restartEvent, ctx);
   await new Promise((resolve) => setTimeout(resolve, 250));
   assert.equal(
     (await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")).trim(),
     shutdownServiceId,
     "a stopped watch does not restart its removed runner",
   );
-  for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+  for (const handler of handlers.get("session_shutdown") ?? [])
+    await handler({ reason: "quit" }, ctx);
   assert.equal(readWatch(shutdownWatchFile).status, "stopped");
   assert.equal(
     (await manager.backend.paneState(ordinary.metadata.id, ordinaryLaunch)).exists,
@@ -2391,6 +2395,8 @@ try {
   execFileSync(tmux, ["-S", join(runtimeRoot, "tmux.sock"), "kill-pane", "-t", foreignPane]);
 
   // A supervisor that goes away fails the job instead of running it natively.
+  const finalStart = { reason: "startup" };
+  for (const handler of handlers.get("session_start") ?? []) await handler(finalStart, ctx);
   await new Promise((resolve) => server.close(resolve));
   const orphan = await call({ action: "start", command: "touch should-not-exist" });
   record = await terminal(orphan.details.job_id);
@@ -2406,7 +2412,8 @@ try {
   }
   server.close();
   globalThis.setInterval = originalSetInterval;
-  for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+  for (const handler of handlers.get("session_shutdown") ?? [])
+    await handler({ reason: "quit" }, ctx);
   try {
     execFileSync(tmux, ["-S", callerSocket, "kill-server"]);
   } catch {}

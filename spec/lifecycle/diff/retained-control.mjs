@@ -15,10 +15,6 @@ import {
   stepWorkerTurn,
   WORKER_RECEIPT_CAPACITY,
 } from "../../../subagent/worker-turn-machine.ts";
-import {
-  reconcilePendingAcceptanceAmendment,
-  shouldResetVerificationForAmendmentRecovery,
-} from "../../../subagent/acceptance-amendment-recovery-machine.ts";
 import { TuiWorkerServer } from "../../../subagent/tui-worker-server.ts";
 import { TuiWorkerStore } from "../../../subagent/tui-worker-store.ts";
 import { callTuiWorker } from "../../../subagent/tui-worker-client.ts";
@@ -55,24 +51,6 @@ function waitingToken(state, report, sequence) {
       verificationRequired: false,
     },
   ).token;
-}
-
-function modelScopeTurn(before) {
-  return {
-    durable: {
-      ...initialWorkerState(),
-      acceptanceScope: {
-        revision: before.scopeRevision,
-        criteria: before.criteria.map((criterion) => `criterion-${criterion}`),
-        audit: [],
-      },
-      lastReport: "old-report",
-      lastOutcome: "old-outcome",
-      reportOutcome: "old-report-outcome",
-      outcomeScopeRevision: before.scopeRevision,
-    },
-    control: initialWorkerTurnControl(),
-  };
 }
 
 function modelRootResult(state) {
@@ -262,53 +240,6 @@ async function concurrentCleanupProtocol(state) {
   }
 }
 
-function offlineAmendmentDecision(state) {
-  const previous = state.criteria.map((criterion) => `criterion-${criterion}`);
-  const acceptance = state.proposedCriteria.map((criterion) => `criterion-${criterion}`);
-  const requestId = "acceptance-amend:model";
-  const pending = {
-    expectedRevision: state.expectedRevision,
-    revision: state.expectedRevision + 1,
-    acceptance,
-    reason: state.auditReason,
-    workerEpoch: "a".repeat(32),
-    attempt: state.attempt,
-    requestId,
-  };
-  const audit = state.offlineAuditMatches
-    ? [
-        {
-          revision: state.expectedRevision + 1,
-          previous,
-          criteria: acceptance,
-          reason: state.auditReason,
-          at: "2026-01-01T00:00:00.000Z",
-          ownerSessionId: "owner",
-          attempt: state.attempt,
-          workerEpoch: "a".repeat(32),
-          requestId,
-        },
-      ]
-    : [];
-  const actual = reconcilePendingAcceptanceAmendment(pending, previous, "owner", {
-    identityMatches: state.offlineIdentityExact,
-    scopeRevision: state.offlineScopeRevision,
-    scopeCriteria: state.offlineScopeMatches
-      ? state.offlineAuditMatches
-        ? acceptance
-        : previous
-      : ["criterion-foreign"],
-    audit,
-    receipt: state.offlineAuditMatches
-      ? "applied"
-      : state.offlineReceiptNoEffect
-        ? "intent"
-        : "ambiguous",
-    receiptDigestMatches: true,
-  });
-  return actual;
-}
-
 function stopDigest(value) {
   return String(value).repeat(64);
 }
@@ -399,7 +330,6 @@ function cleanupTurn(state) {
 export async function replay(steps) {
   const mismatches = [];
   const covered = new Set();
-  let scopeTurn;
   let descendantState = { childStatus: "pending" };
 
   for (const { index, move, state, before } of steps) {
@@ -424,56 +354,6 @@ export async function replay(steps) {
           mismatch("waiting-notification-model-diverged", index, move, JSON.stringify(state)),
         );
       covered.add("waiting-notification-identity");
-    }
-
-    if (move === "amendScope") {
-      scopeTurn = modelScopeTurn(before);
-      const actual = stepWorkerTurn(scopeTurn, {
-        type: "amend-acceptance",
-        expectedRevision: before.scopeRevision,
-        revision: state.scopeRevision,
-        criteria: state.proposedCriteria.map((criterion) => `criterion-${criterion}`),
-        reason: state.auditReason,
-        at: "2026-01-01T00:00:00.000Z",
-        ownerSessionId: "owner",
-        attempt: before.attempt,
-        workerEpoch: "a".repeat(32),
-        requestId: "acceptance-amend:model",
-      });
-      scopeTurn = actual.state;
-      if (
-        !actual.accepted ||
-        scopeTurn.durable.acceptanceScope?.revision !== state.scopeRevision ||
-        scopeTurn.durable.lastReport !== undefined ||
-        scopeTurn.durable.lastOutcome !== undefined ||
-        scopeTurn.durable.reportOutcome !== undefined ||
-        scopeTurn.durable.outcomeScopeRevision !== undefined ||
-        scopeTurn.durable.acceptanceScope.audit.at(-1)?.reason !== state.auditReason
-      )
-        mismatches.push(
-          mismatch("acceptance-scope-model-diverged", index, move, JSON.stringify(actual)),
-        );
-      covered.add("acceptance-scope-invalidation");
-    }
-
-    if (move === "refuseSecondScopeAmendment" && scopeTurn) {
-      const actual = stepWorkerTurn(scopeTurn, {
-        type: "amend-acceptance",
-        expectedRevision: state.expectedRevision,
-        revision: state.scopeRevision,
-        criteria: state.proposedCriteria.map((criterion) => `criterion-${criterion}`),
-        reason: state.auditReason,
-        at: "2026-01-01T00:00:01.000Z",
-        ownerSessionId: "owner",
-        attempt: state.attempt,
-        workerEpoch: "a".repeat(32),
-        requestId: "acceptance-amend:model-stale-retry",
-      });
-      if (actual.accepted || actual.state.durable.acceptanceScope.revision !== state.scopeRevision)
-        mismatches.push(
-          mismatch("stale-scope-amendment-was-accepted", index, move, JSON.stringify(actual)),
-        );
-      covered.add("acceptance-scope-invalidation");
     }
 
     if (
@@ -572,35 +452,6 @@ export async function replay(steps) {
           mismatch("cleanup-client-server-race-diverged", index, move, JSON.stringify(actual)),
         );
       covered.add("cleanup-client-server-generations");
-    }
-
-    if (move === "applyAmendmentRecovery" || move === "confirmAmendmentRetry") {
-      const action = move === "applyAmendmentRecovery" ? "apply" : "confirm";
-      const actual = shouldResetVerificationForAmendmentRecovery(action);
-      const expected = action === "apply";
-      if (actual !== expected || state.verificationRevision !== (expected ? 0 : 1))
-        mismatches.push(
-          mismatch("amendment-verification-boundary-diverged", index, move, JSON.stringify(state)),
-        );
-      covered.add("acceptance-amendment-verifier-boundary");
-    }
-
-    if (
-      move === "reconcileOfflineAppliedAmendment" ||
-      move === "reconcileOfflineNoEffectAmendment" ||
-      move === "refuseAmbiguousOfflineAmendment"
-    ) {
-      const actual = offlineAmendmentDecision(state);
-      const expected = state.offlineApplied
-        ? "confirm-applied"
-        : state.offlineAborted
-          ? "abort-not-applied"
-          : "retain-pending";
-      if (actual.decision !== expected)
-        mismatches.push(
-          mismatch("offline-amendment-model-diverged", index, move, JSON.stringify(actual)),
-        );
-      covered.add("offline-amendment-evidence");
     }
 
     if (

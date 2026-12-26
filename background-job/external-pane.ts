@@ -253,41 +253,6 @@ export async function capturePane(tmux: string, identity: PaneIdentity): Promise
   await requireSameJob(identity);
   return output;
 }
-export async function requireAvailablePane(pane: PaneObservation): Promise<void> {
-  const identityForOrAbsent = async (pid: number): Promise<string | undefined> => {
-    try {
-      return await processStartToken(pid);
-    } catch (error) {
-      try {
-        process.kill(pid, 0);
-      } catch (probeError) {
-        if ((probeError as NodeJS.ErrnoException).code === "ESRCH") return undefined;
-        throw new Error("Cannot verify the process identity for this pane");
-      }
-      throw new Error(
-        `Cannot verify the process identity for this pane. ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
-  };
-  if (pane.piPid) {
-    if (await identityForOrAbsent(pane.piPid))
-      throw new Error("Cannot adopt a pane hosting a live Pi controller");
-  }
-  if (pane.owner) {
-    const match = /^([0-9]+):([a-f0-9]{64})$/.exec(pane.owner);
-    if (!match) throw new Error("Pane has an unrecognized management owner");
-    const ownerPid = Number(match[1]);
-    const current = await identityForOrAbsent(ownerPid);
-    if (
-      ownerPid !== process.pid &&
-      current &&
-      createHash("sha256").update(current).digest("hex") === match[2]
-    )
-      throw new Error("Pane is managed by another live Pi process. It was not interrupted");
-  } else if (pane.identity.controlToken) throw new Error("Pane management metadata is incomplete");
-}
 async function guardedPaneCommand(tmux: string, id: PaneIdentity, command: string): Promise<void> {
   const eq = (name: string, value: string | number) => `#{==:#{${name}},${value}}`;
   const and = (left: string, right: string) => `#{&&:${left},${right}}`;

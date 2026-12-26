@@ -1,4 +1,5 @@
 import { readExtensionDefaults } from "./extension-defaults.js";
+import { sessionLifetime, type RuntimeLifetime } from "./runtime-lifetime.ts";
 import { setStatusIfChanged } from "./status-line.ts";
 import {
   MAX_QUIET_STATE_BATCH_BYTES,
@@ -134,7 +135,8 @@ type Hub = {
   brokerReady?: boolean;
   brokerPending?: number;
   lastGuidanceChild?: string;
-  ackTimer?: ReturnType<typeof setTimeout>;
+  ackTimer?: () => Promise<void>;
+  runtime?: RuntimeLifetime;
   /** Automatic resends of uncertain wakes, per receipt key (#660). */
   redeliveries?: Map<string, number>;
   guidanceSource?: (ctx: any) => QuietUpdate[] | undefined;
@@ -153,13 +155,11 @@ type Hub = {
   receipts: Map<string, QuietStateReceipt>;
   /** Activity receipts that failed to persist and must be retried. */
   activityRetries?: Map<string, Item>;
-  activityTimer?: ReturnType<typeof setTimeout>;
-  /** Identifies the installQuietState instance that owns this session. */
-  writer?: symbol;
+  activityTimer?: () => Promise<void>;
   pi?: ExtensionAPI;
   ctx?: ExtensionContext;
-  timer?: ReturnType<typeof setTimeout>;
-  completionTimer?: ReturnType<typeof setTimeout>;
+  timer?: () => Promise<void>;
+  completionTimer?: () => Promise<void>;
   guidanceDisabled?: boolean;
   ui: boolean;
   compacting: boolean;
@@ -426,15 +426,24 @@ function hubFor(ctx: any): Hub {
   }
   return hub;
 }
+function active(hub: Hub, owner = hub.runtime): owner is RuntimeLifetime {
+  return !!owner && hub.runtime === owner && !owner.closed;
+}
+type TimerField = "activityTimer" | "timer" | "completionTimer" | "ackTimer";
+/** One timer per field. It belongs to the hub's lifetime, so it never fires after shutdown. */
+function arm(hub: Hub, field: TimerField, ms: number, work: () => unknown) {
+  void hub[field]?.();
+  hub[field] = hub.runtime!.after(`quiet-state/${field}`, ms, () => {
+    hub[field] = undefined;
+    return work();
+  });
+}
 function clearTimers(hub: Hub) {
-  if (hub.ackTimer) clearTimeout(hub.ackTimer);
-  hub.ackTimer = undefined;
-  if (hub.timer) clearTimeout(hub.timer);
-  if (hub.completionTimer) clearTimeout(hub.completionTimer);
-  if (hub.activityTimer) clearTimeout(hub.activityTimer);
-  hub.timer = undefined;
-  hub.completionTimer = undefined;
-  hub.activityTimer = undefined;
+  void hub.activityTimer?.();
+  void hub.timer?.();
+  void hub.completionTimer?.();
+  void hub.ackTimer?.();
+  hub.activityTimer = hub.timer = hub.completionTimer = hub.ackTimer = undefined;
 }
 function guidancePending(hub: Hub): boolean {
   return !!transition(hub, { type: "guidance-predicate", query: "pending" }).predicate;
@@ -469,7 +478,6 @@ function machineState(hub: Hub): MachineState {
     localDisabled: hub.localDisabled,
     guidanceDisabled: hub.guidanceDisabled,
     dispatching: hub.dispatching,
-    claimingCompletions: hub.claimingCompletions,
     ui: hub.ui,
     compacting: hub.compacting,
     started: hub.started,
@@ -564,11 +572,10 @@ function acknowledgeProducer(hub: Hub, key: string): void {
     const callback = hub.onDelivered?.get(effect.key);
     if (!callback) continue;
     hub.onDelivered!.delete(effect.key);
-    try {
-      void Promise.resolve(callback()).catch(() => {});
-    } catch {
-      // The delivery receipt stays settled even if the producer write fails.
-    }
+    // Joined at shutdown. The delivery receipt stays settled even if the producer write fails.
+    hub
+      .runtime!.run(`quiet-state/producer`, () => callback(), { destructive: true })
+      .catch(() => {});
   }
 }
 /** Return a not-yet-sent item to the queue, or remember it for a later retry. */
@@ -597,13 +604,10 @@ function scheduleActivity(hub: Hub, delayMs: number): void {
     available: !!hub.pi && !!hub.ctx,
   });
   if (!planned.schedule) return;
-  hub.activityTimer = setTimeout(() => {
-    hub.activityTimer = undefined;
-    if (!hub.pi || !hub.ctx) return;
+  arm(hub, "activityTimer", delayMs, () => {
     retryActivity(hub);
     schedule(hub, nextPollMs(hub, delayMs));
-  }, delayMs);
-  hub.activityTimer.unref?.();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -883,54 +887,49 @@ function reportAdmissionFailure(hub: Hub, ctx: any, items: Item[], error: unknow
 }
 /** Ask the admission gate whether this batch may wake the model. */
 async function admitBatch(hub: Hub, items: Item[]): Promise<boolean> {
-  if (
-    transition(hub, {
-      type: "admission-start",
-      wakeAdmission: !!hub.wakeAdmission,
-      context: !!hub.ctx,
-    }).decision !== "allow"
-  )
-    return false;
-  const controller = new AbortController(),
-    writer = hub.writer,
-    ctx = hub.ctx;
-  hub.wakeAdmission = controller;
+  const owner = hub.runtime;
+  if (!active(hub, owner) || hub.wakeAdmission) return false;
+  const cancellation = (hub.wakeAdmission = new AbortController());
+  const ctx = hub.ctx,
+    ownerSession = session(ctx);
   hub.wakeItems = new Map(items.map((item) => [item.key, item.revision]));
-  try {
-    const decision = await admitHarnessWake(
-      ctx,
-      controller.signal,
-      !!transition(hub, { type: "trusted-updates", items }).predicate,
-    );
-    // The session may have changed owner or ended while we waited.
-    const admission = transition(hub, {
-      type: "admission-finish",
-      items,
-      aborted: controller.signal.aborted,
-      writerCurrent: hub.writer === writer,
-      context: !!hub.ctx,
-      sameSession: !!hub.ctx && session(hub.ctx) === session(ctx),
-      decision,
-    });
-    if (admission.decision === "stale") return false;
-    hub.admissionFailure = undefined;
-    if (admission.decision === "allow") return true;
-    // Autonomous admission has no user Cancel action. Keep its pending revisions retryable.
-    for (const item of admission.consumeItems ?? []) {
-      const success = appendReceipt(hub, item, "consumed");
-      transition(hub, { type: "admission-consume-written", item, success });
+  return await owner.run("quiet-state/admission", async (rootSignal) => {
+    const signal = AbortSignal.any([rootSignal, cancellation.signal]);
+    try {
+      const decision = await admitHarnessWake(
+        ctx,
+        signal,
+        !!transition(hub, { type: "trusted-updates", items }).predicate,
+      );
+      if (!active(hub, owner) || signal.aborted) return false;
+      const admission = transition(hub, {
+        type: "admission-finish",
+        items,
+        aborted: false,
+        writerCurrent: true,
+        context: !!hub.ctx,
+        sameSession: !!hub.ctx && session(hub.ctx) === ownerSession,
+        decision,
+      });
+      if (admission.decision === "stale") return false;
+      hub.admissionFailure = undefined;
+      if (admission.decision === "allow") return true;
+      // Autonomous admission has no user Cancel action. Keep its pending revisions retryable.
+      for (const item of admission.consumeItems ?? []) {
+        const success = appendReceipt(hub, item, "consumed");
+        transition(hub, { type: "admission-consume-written", item, success });
+      }
+      return false;
+    } catch (error) {
+      if (active(hub, owner) && !signal.aborted) reportAdmissionFailure(hub, ctx, items, error);
+      return false;
+    } finally {
+      if (active(hub, owner)) {
+        hub.wakeAdmission = undefined;
+        hub.wakeItems = undefined;
+      }
     }
-    return false;
-  } catch (error) {
-    transition(hub, { type: "admission-failed" });
-    reportAdmissionFailure(hub, ctx, items, error);
-    return false;
-  } finally {
-    if (hub.wakeAdmission === controller) {
-      hub.wakeAdmission = undefined;
-      hub.wakeItems = undefined;
-    }
-  }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1185,7 +1184,7 @@ function guidanceSendBlocked(hub: Hub, items: Item[]): boolean {
 
 /** One run of the guidance timer: reconcile, select a batch, admit it and send it. */
 async function runGuidanceTimer(hub: Hub, delayMs: number) {
-  hub.timer = undefined;
+  const owner = hub.runtime;
   const started = transition(hub, {
     type: "guidance-run-start",
     gate: {
@@ -1230,6 +1229,7 @@ async function runGuidanceTimer(hub: Hub, delayMs: number) {
   const items = selectBatch(hub);
   if (!items.length) return;
   const admitted = await admitBatch(hub, items);
+  if (!active(hub, owner)) return;
   const blocked = admitted && guidanceSendBlocked(hub, items);
   if (admitted && !blocked) reconcileGuidance(hub);
   const afterAdmission = transition(hub, {
@@ -1329,9 +1329,7 @@ function startAckTimer(hub: Hub, items: Item[], delayMs: number): void {
   const planned = transition(hub, { type: "ack-start-timer", items });
   const timer = planned.effects?.find((effect) => effect.type === "arm-ack-timer");
   if (timer?.type !== "arm-ack-timer") return;
-  if (hub.ackTimer) clearTimeout(hub.ackTimer);
-  hub.ackTimer = setTimeout(() => {
-    hub.ackTimer = undefined;
+  arm(hub, "ackTimer", ACK_TIMEOUT_MS, () => {
     acknowledge(hub);
     const expired = transition(hub, { type: "ack-timer-expired", items: timer.items });
     // A busy parent persists the wake at its next turn boundary, and agent_settled checks
@@ -1345,8 +1343,7 @@ function startAckTimer(hub: Hub, items: Item[], delayMs: number): void {
         false,
       );
     schedule(hub, delayMs);
-  }, ACK_TIMEOUT_MS);
-  hub.ackTimer.unref?.();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1406,8 +1403,7 @@ function scheduleCompletions(hub: Hub, delayMs: number) {
     delayMs,
   });
   if (decision.decision !== "ready") return;
-  hub.completionTimer = setTimeout(() => runCompletionTimer(hub, delayMs), delayMs);
-  hub.completionTimer.unref?.();
+  arm(hub, "completionTimer", delayMs, () => runCompletionTimer(hub, delayMs));
 }
 /** The agent is not idle, or delivery is otherwise blocked. */
 function completionSendBlocked(hub: Hub): boolean {
@@ -1433,7 +1429,7 @@ function completionSendBlocked(hub: Hub): boolean {
 
 /** One run of the completion timer: pick the latest wake per worker, admit and send. */
 async function runCompletionTimer(hub: Hub, delayMs: number) {
-  hub.completionTimer = undefined;
+  const owner = hub.runtime!;
   const started = transition(hub, {
     type: "completion-run-start",
     gate: {
@@ -1475,6 +1471,7 @@ async function runCompletionTimer(hub: Hub, delayMs: number) {
     return;
   }
   const admittedResult = await admitBatch(hub, current.items!);
+  if (!active(hub, owner)) return;
   const admissionGate = transition(hub, {
     type: "completion-admission-gate",
     admitted: admittedResult,
@@ -1493,23 +1490,16 @@ async function runCompletionTimer(hub: Hub, delayMs: number) {
     schedule(hub, nextPollMs(hub, delayMs));
     return;
   }
-  const writer = hub.writer;
-  transition(hub, { type: "claiming-completions", claiming: true, writerCurrent: true });
+  hub.claimingCompletions = true;
   let claimed: Item[];
   try {
-    claimed = await claimCompletions(hub, afterAdmission.items!);
+    claimed = await owner.run("quiet-state/claims", () =>
+      claimCompletions(hub, afterAdmission.items!),
+    );
   } finally {
-    transition(hub, {
-      type: "claiming-completions",
-      claiming: false,
-      writerCurrent: hub.writer === writer,
-    });
+    if (active(hub, owner)) hub.claimingCompletions = false;
   }
-  if (
-    transition(hub, { type: "completion-writer-current", writerCurrent: hub.writer === writer })
-      .decision !== "allow"
-  )
-    return;
+  if (!active(hub, owner)) return;
   const afterClaim = transition(hub, {
     type: "completion-run-after-claim",
     items: claimed,
@@ -1524,7 +1514,7 @@ async function runCompletionTimer(hub: Hub, delayMs: number) {
 
 /** A producer may own delivery in another process, or have already finished it. */
 async function claimCompletions(hub: Hub, items: Item[]): Promise<Item[]> {
-  const writer = hub.writer;
+  const owner = hub.runtime;
   const claimed: Item[] = [];
   for (const item of items) {
     const source = transition(hub, {
@@ -1541,13 +1531,12 @@ async function claimCompletions(hub: Hub, items: Item[]): Promise<Item[]> {
     try {
       decision = await hub.jobClaimSource!(hub.ctx!, item.data.id);
     } catch {}
+    if (!active(hub, owner)) return [];
     const result = transition(hub, {
       type: "claim-completion",
       item,
       decision,
-      writerCurrent: hub.writer === writer,
     });
-    if (result.decision === "stale") return [];
     if (result.decision === "claim") claimed.push(result.item!);
     if (result.decision === "consume" && result.item) {
       const success = appendReceipt(hub, result.item, "consumed");
@@ -1611,6 +1600,7 @@ function consumeOlderWakeRevisions(hub: Hub, latest: Map<string, Item>): void {
 
 /** Main entry point after any change: reconcile, then arm whichever timers have work. */
 function schedule(hub: Hub, delayMs: number) {
+  if (!active(hub)) return;
   if (
     transition(hub, {
       type: "schedule-reconcile",
@@ -1632,8 +1622,7 @@ function schedule(hub: Hub, delayMs: number) {
     waitMs,
   });
   if (scheduling.decision !== "ready") return;
-  hub.timer = setTimeout(() => runGuidanceTimer(hub, delayMs), scheduling.waitMs!);
-  hub.timer.unref?.();
+  arm(hub, "timer", scheduling.waitMs!, () => runGuidanceTimer(hub, delayMs));
 }
 
 // ---------------------------------------------------------------------------
@@ -1673,7 +1662,8 @@ function installCommands(pi: any) {
     description:
       "Show quiet harness-state status/notifications or disable/enable quiet model wakeups",
     handler: async (args: string, ctx: any) => {
-      const hub = hubFor(ctx);
+      const hub = hubs().get(session(ctx));
+      if (!hub || !active(hub)) throw new Error("Quiet state runtime is unavailable");
       restore(hub, ctx);
       const command = transition(hub, { type: "command", args, now: Date.now() });
       if (command.reconcile) reconcileGuidance(hub);
@@ -1912,13 +1902,19 @@ export function installQuietState(
   delayMs = 1000,
   jobClaimSource?: JobClaimSource,
 ) {
-  const writer = Symbol("quiet-harness-writer");
+  let runtime: RuntimeLifetime | undefined;
+  let ownedLifetime: RuntimeLifetime | undefined;
   let source: Hub["guidanceSource"];
   installCommands(pi);
-  /** This instance's hub for the session, or undefined when another instance owns it. */
+  const currentHub = (ctx: any): Hub | undefined => {
+    if (!runtime || runtime.closed) return undefined;
+    const hub = hubs().get(session(ctx));
+    return hub?.runtime === runtime && active(hub) ? hub : undefined;
+  };
+  /** Only one installed consumer restores and schedules the shared session hub. */
   const ownedHub = (ctx: any): Hub | undefined => {
-    const hub = hubFor(ctx);
-    return hub.writer === writer ? hub : undefined;
+    const hub = currentHub(ctx);
+    return hub?.runtime === ownedLifetime ? hub : undefined;
   };
   const restoreAndSchedule = (hub: Hub, ctx: any, restarting = false) => {
     hub.jobClaimSource = jobClaimSource ?? hub.jobClaimSource;
@@ -1933,16 +1929,35 @@ export function installQuietState(
     restoreAndSchedule(hub, ctx);
   };
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
+    runtime = sessionLifetime(event);
     const hub = hubFor(ctx);
-    hub.wakeAdmission?.abort();
+    hub.jobClaimSource = jobClaimSource ?? hub.jobClaimSource;
+    hub.guidanceSource = source ?? hub.guidanceSource;
+    if (hub.runtime === runtime) {
+      if (source) schedule(hub, delayMs);
+      return;
+    }
+    const root = runtime,
+      owner = session(ctx);
+    ownedLifetime = root;
+    hub.runtime = root;
+    hub.claimingCompletions = false;
     hub.wakeAdmission = undefined;
     clearTimers(hub);
-    hub.writer = writer;
     hub.pi = pi;
     hub.ctx = ctx;
     hub.delayMs = delayMs;
-    hub.guidanceSource = source ?? hub.guidanceSource;
+    root.defer("quiet-state/release-hub", () => {
+      clearTimers(hub);
+      hub.pi = undefined;
+      hub.ctx = undefined;
+      hub.wakeItems = undefined;
+      hub.wakeAdmission = undefined;
+      hub.guidanceSource = undefined;
+      hub.jobClaimSource = undefined;
+      if (root.reason !== "reload") hubs().delete(owner);
+    });
     const restarting = transition(hub, { type: "runtime-start" }).restarting!;
     restoreAndSchedule(hub, ctx, restarting);
   });
@@ -1975,16 +1990,11 @@ export function installQuietState(
     schedule(hub, delayMs);
   });
   pi.on("session_shutdown", async (event, ctx) => {
-    const hub = ownedHub(ctx);
-    if (!hub) return;
-    hub.wakeAdmission?.abort();
-    hub.wakeAdmission = undefined;
-    clearTimers(hub);
-    restore(hub, ctx);
-    hub.writer = undefined;
-    hub.pi = undefined;
-    hub.ctx = undefined;
-    if (event.reason !== "reload") hubs().delete(session(ctx));
+    if (!ownedHub(ctx)) return;
+    const report = await runtime!.stop({ reason: event.reason });
+    const survivors = report.survivors.filter((item) => item.name.startsWith("quiet-state/"));
+    if (survivors.length)
+      console.error("Quiet state shutdown has unfinished runtime work.", survivors);
   });
   pi.on("message_end", async (event: any, ctx) => {
     const hub = ownedHub(ctx);
@@ -2000,14 +2010,14 @@ export function installQuietState(
       source = value;
     },
     reconcile(ctx: ExtensionContext) {
-      const hub = hubFor(ctx);
-      hub.guidanceSource = source;
+      const hub = currentHub(ctx);
+      if (!hub) return;
+      hub.guidanceSource = source ?? hub.guidanceSource;
       schedule(hub, delayMs);
     },
     enqueue(ctx: ExtensionContext, data: QuietUpdate, onDelivered?: DeliveryCallback): boolean {
-      const hub = hubFor(ctx);
-      hub.pi = pi;
-      hub.ctx = ctx;
+      const hub = currentHub(ctx);
+      if (!hub) return false;
       hub.jobClaimSource = jobClaimSource ?? hub.jobClaimSource;
       const route = transition(hub, { type: "enqueue-route", data, session: session(ctx) });
       if (route.identityError === "foreign-owner")
@@ -2037,7 +2047,8 @@ export function installQuietState(
       terminalId?: string,
       throughSequence?: number,
     ) {
-      const hub = hubFor(ctx);
+      const hub = currentHub(ctx);
+      if (!hub) return;
       const data: QuietUpdate = {
         kind: "subagent",
         id: `${jobId}:${childId}:terminal:${terminalId}`,
@@ -2070,7 +2081,8 @@ export function installQuietState(
       refreshStatus(hub);
     },
     consume(ctx: ExtensionContext, kind: QuietUpdate["kind"], id: string, through?: number) {
-      const hub = hubFor(ctx);
+      const hub = currentHub(ctx);
+      if (!hub) return;
       const key = `${kind}:${id}`;
       // Job callers consume only terminal reads/reap, never running status.
       // Persist a tombstone even before enqueue: an async notified check can lose
@@ -2160,11 +2172,12 @@ export function notifyParent(
   )
     throw new Error("Invalid notification identity");
   const hub = hubs().get(ownerSessionId);
+  const live = !!hub && active(hub);
   const service = step(hub ? machineState(hub) : { pending: new Map(), receipts: new Map() }, {
     type: "notification-service",
-    writerAvailable: !!hub?.pi,
-    contextAvailable: !!hub?.ctx,
-    sameSession: !!hub?.ctx && session(hub.ctx) === ownerSessionId,
+    writerAvailable: live && !!hub.pi,
+    contextAvailable: live && !!hub.ctx,
+    sameSession: live && !!hub.ctx && session(hub.ctx) === ownerSessionId,
     environmentDisabled: envDisabled(),
   });
   if (!hub || !service.allowed)

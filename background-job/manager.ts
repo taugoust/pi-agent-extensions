@@ -72,7 +72,6 @@ const MAX_OUTPUT_BYTES = 50 * 1024;
 const MAX_OUTPUT_LINES = 2000;
 const MAX_RUNNING = 64;
 const MAX_RUNNING_PER_CWD = 32;
-const MAX_WAIT_MS = 12 * 60 * 60 * 1000;
 const STARTING_GRACE_MS = 30_000;
 function adoptionWithin(cwd: string, candidate: string): boolean {
   const rel = relative(cwd, candidate);
@@ -1115,7 +1114,6 @@ export class BackgroundJobManager {
           };
         }
         const id = `job-${randomBytes(12).toString("hex")}`;
-        const supervised = request.supervised && supervisedRequest(request.supervised, request);
         await assertOwned();
         const claimed = await claimPane(tmux, pane, randomBytes(16).toString("hex"));
         const identity = job ? { ...claimed, job } : claimed;
@@ -1999,28 +1997,6 @@ export class BackgroundJobManager {
     };
   }
 
-  async wait(
-    id: string,
-    timeoutMs = 1000,
-    signal?: AbortSignal,
-  ): Promise<{ record: JobRecord; timedOut: boolean }> {
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_WAIT_MS) {
-      throw new Error(`Wait timeout must be an integer between 0 and ${MAX_WAIT_MS}ms`);
-    }
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      if (signal?.aborted) throw abortError();
-      const record = await this.get(id);
-      if (record.result) {
-        await this.store.markNotified(id);
-        return { record, timedOut: false };
-      }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) return { record, timedOut: true };
-      await sleep(Math.min(200, remaining), signal);
-    }
-  }
-
   async signal(id: string, signal: "SIGINT" | "SIGTERM"): Promise<JobRecord> {
     const record = await this.get(id);
     if (record.metadata.pane?.job) {
@@ -2636,11 +2612,6 @@ export class BackgroundJobManager {
         launch: record.launch,
         result: record.result,
       });
-  }
-
-  // Compatibility for explicit UI removal only; never called by read/ack.
-  async remove(id: string): Promise<void> {
-    await this.reap(id);
   }
 }
 

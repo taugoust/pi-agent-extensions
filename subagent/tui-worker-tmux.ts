@@ -553,7 +553,6 @@ export type TuiWorkerLaunch = {
   routingEnvironment?: Record<string, string>;
   systemPrompt?: string;
   acceptance?: string[];
-  acceptanceRevision?: number;
   verification?: import("./acceptance.ts").VerificationGate[];
   cleanupWorktreesOnReap?: boolean;
   automaticWorktrees?: boolean;
@@ -1455,7 +1454,6 @@ export class TuiWorkerTmux {
       execution: "tmux",
       launchMode: input.launchMode,
       acceptance: input.acceptance ?? [],
-      acceptanceRevision: input.acceptanceRevision ?? 1,
       verification: input.verification,
       tools: input.tools,
       ...(input.assignedGoal ? { assignedGoal: input.assignedGoal } : {}),
