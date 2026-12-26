@@ -251,20 +251,20 @@ async function goalCheckpoints(sessionFiles: string[], runs: string): Promise<Re
     const next = lines.map((line) => {
       if (!line.includes("goal")) return line;
       const entry = JSON.parse(line);
-      const current =
+      const upgraded =
         entry.type === "custom" && currentGoalCheckpoint(entry.customType, entry.data);
-      if (!current) return line;
+      if (!upgraded) return line;
       changed = true;
       converted.push({ kind: "old Goal checkpoint", id: `${file} ${entry.id}` });
-      return JSON.stringify({ ...entry, ...current });
+      return JSON.stringify({ ...entry, ...upgraded });
     });
     if (changed) await writeAtomic(file, next.join("\n"));
   }
   for (const name of (await entries(runs)).filter((file) => file.endsWith(".json"))) {
     const checkpoint = await readJson(join(runs, name));
-    const current = checkpoint && currentGoalCheckpoint(checkpoint.customType, checkpoint.data);
-    if (!current) continue;
-    await writeAtomic(join(runs, name), JSON.stringify(current));
+    const upgraded = checkpoint && currentGoalCheckpoint(checkpoint.customType, checkpoint.data);
+    if (!upgraded) continue;
+    await writeAtomic(join(runs, name), JSON.stringify(upgraded));
     converted.push({ kind: "old Goal checkpoint", id: join(runs, name) });
   }
   return converted;
