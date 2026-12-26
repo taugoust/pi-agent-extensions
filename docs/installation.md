@@ -114,14 +114,16 @@ Deploy, stop every Pi and Paseo, run the migration once, then start them again.
 node "$PI_CODING_AGENT_DIR/extensions/shared/upgrade-floor.ts"
 ```
 
-It needs `PI_CODING_AGENT_DIR`, `PI_TUI_WORKER_STATE_ROOT` and `XDG_STATE_HOME`. It refuses and
-changes nothing while any Pi, Paseo or a job runner outside a systemd unit is alive, or while a
-saved Goal still points at an old RPC task. It holds the job store and worker state locks while it
-runs. It removes background jobs without a systemd unit, old adopted-pane jobs, directory locks and
-tombstones, headless groups with their workers and owner locks, file-shaped owner locks, old RPC
-tasks and child agent directories, old background groups, the old saved Goal catalog and the old
-global Goal file. It prints each retired record, and whether its result was unread. Worktrees are
-never touched.
+It needs `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `PI_TUI_WORKER_STATE_ROOT` and
+`XDG_STATE_HOME`, and a configured saved Goal store. It refuses and changes nothing while any Pi,
+Paseo or a job runner outside a systemd unit is alive, or while a saved Goal still points at an old
+RPC task. It holds the job store and worker state locks while it runs. It removes background jobs
+without a systemd unit, old adopted-pane jobs, directory locks and tombstones, headless groups with
+their workers and owner locks, file-shaped owner locks, old RPC tasks and child agent directories,
+old background groups, the old saved Goal catalog and the old global Goal file. It converts old
+current-Goal checkpoints (ordered queues are cleared, budgets without the explicit flag get it) in
+session files and Goal run files. It prints each retired record, and whether its result was unread.
+Worktrees are never touched.
 
 ## Configuration
 
