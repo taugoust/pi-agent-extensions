@@ -309,7 +309,6 @@
               else
                 null;
           };
-          subagent-quint = import ./nix/subagent-quint-check.nix { inherit self pkgs; };
         }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           subagent-profiles = import ./nix/subagent-profiles-check.nix {

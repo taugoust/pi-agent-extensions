@@ -3,12 +3,17 @@ import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { DelegatedGoalEntry } from "./delegated-goals.ts";
-import type { NativeTaskRecord } from "../subagent/resume.ts";
 
 export function goalReviewRoot(
   owner: string,
   entry: Readonly<DelegatedGoalEntry>,
-  record: Pick<NativeTaskRecord, "taskId" | "childId" | "attempt" | "ownerSessionId" | "spec">,
+  record: {
+    taskId: string;
+    childId: string;
+    attempt: number;
+    ownerSessionId: string;
+    spec: { cwd: string; tools?: string[] };
+  },
   parentReadAllowed: boolean,
 ): string {
   if (

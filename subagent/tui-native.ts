@@ -8039,7 +8039,6 @@ export class TuiNativeManager {
     spec: Omit<Spec, "cwd">,
     assignment: ManagedGoalAssignment,
     previous?: DelegatedGoalChild,
-    legacySession?: string,
     gitCheckout?: boolean,
     hostGoalOrigins?: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
     resumePreparation?: import("../workflows/delegated-goals.ts").DelegatedGoalResumePreparation,
@@ -8093,6 +8092,7 @@ export class TuiNativeManager {
     let createWorktreeForResume = false;
     let coordinatorSpec: any;
     let resumed: ResumeFrom | undefined;
+    let sessionFile: string | undefined;
     if (assignment.backend === "pi-auto" && !hostGoalOrigins)
       throw new DelegatedGoalNoEffectError("Pi Auto Goal lifetime origins are unavailable");
     const piAutoContinuity = resumePreparation?.piAutoContinuity;
@@ -8131,7 +8131,7 @@ export class TuiNativeManager {
               this.save(g);
               return previous;
             }
-            legacySession = m.sessionFile;
+            sessionFile = m.sessionFile;
           } else {
             let ownedIntegrationWorktree = false;
             if (
@@ -8178,11 +8178,10 @@ export class TuiNativeManager {
               await this.boundedRefresh(owner, "Refreshing workers after the Goal worker exited");
             }
             await releaseWorktree(owner, previous.taskId, previous.childId);
-            legacySession = m.sessionFile;
+            sessionFile = m.sessionFile;
           }
         }
-        if (!legacySession || (!existing && this.byChild(owner, previous.taskId)))
-          throw new Error("Legacy Goal resume requires exact stopped retained-session proof");
+        if (!sessionFile) throw new Error("Goal resume requires its stopped retained session");
       }
       if (assignment.backend === "pi-auto") {
         coordinatorSpec = { ...spec, automaticWorktrees: false };
@@ -8193,7 +8192,7 @@ export class TuiNativeManager {
                 attempt: previous.attempt,
                 spec: { ...spec, cwd },
               } as Child,
-              sessionFile: legacySession!,
+              sessionFile: sessionFile!,
               compact: false,
             }
           : undefined;
@@ -8240,7 +8239,7 @@ export class TuiNativeManager {
                 attempt: previous.attempt,
                 spec: { ...coordinatorSpec, cwd },
               } as Child,
-              sessionFile: legacySession!,
+              sessionFile: sessionFile!,
               compact: false,
               stoppedAttempts: [
                 {

@@ -28,7 +28,7 @@ import {
   processStartToken as readSyncProcessStartToken,
   sameProcessStartTokenFamily,
 } from "../shared/process-identity.mjs";
-import { SUBAGENT_CHILD_ID_PATTERN } from "./control.js";
+import { SUBAGENT_CHILD_ID_PATTERN } from "./child-identity.ts";
 import { validateOutcomeSummaries, type TaskOutcomeSummary } from "./outcome.ts";
 import {
   MAX_RETAINED_SUBAGENT_JOB_BYTES,

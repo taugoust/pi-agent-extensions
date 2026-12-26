@@ -273,7 +273,6 @@ test("oversized sockets refuse Goal Start before assignment and allow clear", as
           { ...assignment, repos: entry.repos },
           undefined,
           undefined,
-          undefined,
           entry.originBindings,
         );
         assert.fail("An unsupported socket must not produce a Goal child");
