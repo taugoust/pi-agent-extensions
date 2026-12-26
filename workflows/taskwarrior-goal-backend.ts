@@ -33,6 +33,7 @@ type GoalDetails = Record<
 export class TaskwarriorGoalBackend {
   private revision = 0;
   private intents: DelegatedGoalIntent[] = [];
+  private queuedGoals = false;
   private owner = processOwnerIdentity();
   constructor(
     readonly sessionId: string,
@@ -67,6 +68,7 @@ export class TaskwarriorGoalBackend {
       },
     );
     const result = JSON.parse(output);
+    this.queuedGoals = result.hasQueuedGoals === true;
     if (result.error) throw new Error(result.error);
     return result.value;
   }
@@ -118,6 +120,10 @@ export class TaskwarriorGoalBackend {
   }
   authorize(request: DelegatedGoalRequest, cwd: string, limits?: unknown): boolean {
     return this.transaction("authorize", { request, cwd, limits });
+  }
+  /** Updated by existing locked reads and writes, without another Taskwarrior export. */
+  hasQueuedGoals(): boolean {
+    return this.queuedGoals;
   }
   ready(): Array<{ request: DelegatedGoalRequest; cwd: string; limits?: unknown }> {
     return this.transaction("ready");

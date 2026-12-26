@@ -3171,6 +3171,55 @@ test("a restarted parent settles a Goal start that never launched a child (#707)
 });
 
 if (process.env.TASK_BINARY)
+  test("Taskwarrior idle readiness polls only explicitly queued saved Goals", async (t) => {
+    const f = discoveryFixture(t, false);
+    let service = f.service;
+    const original = TaskwarriorGoalBackend.prototype.ready;
+    let exports = 0;
+    t.mock.method(TaskwarriorGoalBackend.prototype, "ready", function () {
+      exports++;
+      return original.call(this);
+    });
+    const minute = async (expected) => {
+      exports = 0;
+      for (let pass = 0; pass < 12; pass++) await service.startReadyGoals();
+      t.diagnostic(`12 readiness passes. Taskwarrior readiness exports = ${exports}`);
+      assert.equal(exports, expected);
+    };
+    const manage = (params) =>
+      service.manageSavedGoal({ scope: "saved", request_id: randomUUID(), ...params }, f.ctx);
+    await minute(0);
+    const first = (await manage({ action: "create", objective: "Prepare the source" })).goal;
+    const second = (
+      await manage({
+        action: "create",
+        objective: "Build the delivery",
+        management: { depends: [first.id] },
+      })
+    ).goal;
+    await manage({
+      action: "create",
+      objective: "A date alone does not authorize a start",
+      management: { scheduled: "2999-01-01T00:00:00Z" },
+    });
+    await minute(0);
+    await manage({ action: "start", goal_id: second.id });
+    await minute(12);
+    service.dispose();
+    service = createWorkflowService({}, f.ctx, f.runtime, {}, { get: () => ({}) }, () => false);
+    t.after(() => service.dispose());
+    await minute(12);
+    await manage({
+      action: "complete",
+      goal_id: first.id,
+      summary: "Prepared source and verified its contents.",
+    });
+    await minute(1);
+    assert.equal(f.starts(), 1);
+    await minute(0);
+  });
+
+if (process.env.TASK_BINARY)
   test("Taskwarrior tools queue and claim once before calling the run interface", async (t) => {
     const taskData = mkdtempSync(join(tmpdir(), "workflow-taskwarrior-"));
     const settings = {

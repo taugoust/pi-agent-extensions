@@ -672,7 +672,15 @@ export function createWorkflowService(
   }
   let startingReady = false;
   async function startReadyGoals() {
-    if (closed || startingReady || operation || toolMutation || externalBusy()) return;
+    if (
+      closed ||
+      startingReady ||
+      operation ||
+      toolMutation ||
+      externalBusy() ||
+      !delegatedStore.hasQueuedGoals()
+    )
+      return;
     startingReady = true;
     try {
       for (const queued of delegatedStore.ready()) {
