@@ -516,18 +516,20 @@ export class JobStore {
     return join(this.jobDir(id), name);
   }
 
-  async initialize(): Promise<void> {
+  async initialize(maintenance = true): Promise<void> {
     await mkdir(this.jobsRoot, { recursive: true, mode: 0o700 });
     await Promise.all([
       this.assertPrivateDirectory(this.root),
       this.assertPrivateDirectory(this.jobsRoot),
     ]);
-    await this.cleanupPendingRemovals();
-    await this.cleanupLegacyRemovals();
-    await this.sweepWatchedOutput();
+    if (maintenance) {
+      await this.cleanupPendingRemovals();
+      await this.cleanupLegacyRemovals();
+      await this.sweepWatchedOutput();
+    }
   }
 
-  async sweepWatchedOutput(): Promise<void> {
+  async sweepWatchedOutput(id?: string): Promise<void> {
     await sweepWatchedOutput(
       this.root,
       async (id: string) => {
@@ -544,6 +546,7 @@ export class JobStore {
         }
       },
       (id: string, operation: () => Promise<void>) => this.withJobLock(id, operation),
+      id,
     );
   }
 
@@ -885,7 +888,7 @@ export class JobStore {
   }
 
   async listIds(): Promise<string[]> {
-    await this.initialize();
+    await this.initialize(false);
     const entries = await readdir(this.jobsRoot, { withFileTypes: true });
     return entries
       .filter((entry) => entry.isDirectory() && JOB_ID_PATTERN.test(entry.name))
@@ -1249,14 +1252,14 @@ export class JobStore {
   }
 
   async withLock<T>(operation: (assertOwned: () => Promise<void>) => Promise<T>): Promise<T> {
-    await this.initialize();
+    await this.initialize(false);
     return await this.withOwnedLock(".lock", "state", operation);
   }
 
   async withRuntimeLock<T>(
     operation: (assertOwned: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
-    await this.initialize();
+    await this.initialize(false);
     return await this.withOwnedLock(".runtime-lock", "runtime", operation);
   }
 

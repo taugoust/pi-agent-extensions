@@ -67,7 +67,7 @@ background_sources=(
   supervised-read.mjs
   supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
   lock-scope.test.mjs
-  pane-read-race.test.ts read-races.test.ts reaped-watch.test.ts
+  pane-read-race.test.ts read-races.test.ts reaped-watch.test.ts bounded-work.test.ts
   watch-output.mjs watch-machine.mjs watch-machine.test.mjs
 )
 copy_sources subagent "${subagent_sources[@]}"
@@ -98,6 +98,7 @@ tsc \
   "$srcdir/background-job/pane-read-race.test.ts" \
   "$srcdir/background-job/read-races.test.ts" \
   "$srcdir/background-job/reaped-watch.test.ts" \
+  "$srcdir/background-job/bounded-work.test.ts" \
   "$srcdir/background-job/platform.test.ts" \
   "$srcdir/background-job/retention.ts" \
   "$srcdir/background-job/store.ts" \
@@ -222,6 +223,7 @@ cp "$FIXTURES/coding-agent.mjs" "$outdir/node_modules/@mariozechner/pi-coding-ag
 cp "$FIXTURES/tui.mjs" "$outdir/node_modules/@mariozechner/pi-tui/index.js"
 node --test "$outdir/background-job/platform.test.js"
 node --test "$outdir/background-job/cancel-deadline.test.js"
+node --test "$outdir/background-job/bounded-work.test.js"
 node "$outdir/background-job/readonly-descendants.test.mjs"
 substituteInPlace "$outdir/background-job/yield.test.mjs" \
   --replace-fail '../shared/background-job.ts' '../shared/background-job.js'

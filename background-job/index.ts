@@ -817,13 +817,15 @@ export default function backgroundJob(pi: ExtensionAPI) {
   const reapReservation = new ReapReservation();
   const watchNotified = new Map<string, number>();
   const reapedJobNames = new Map<string, string>();
+  // Advisory UI state only. The poll refreshes it. Never rescan history after a single-job call.
+  const runningJobs = new Map<string, string>();
 
   const manager = () => {
     if (!managerPromise)
       managerPromise = (async () => {
         const stateRoot = join(getAgentDir(), "state", "background-jobs-v1");
         const store = new JobStore(stateRoot, runtimeRoot(stateRoot));
-        await store.initialize();
+        await store.initialize(false);
         const [tmux, node] = await Promise.all([
           resolveExecutable("tmux"),
           resolveExecutable("node"),
@@ -892,13 +894,22 @@ export default function backgroundJob(pi: ExtensionAPI) {
     return new BackgroundJobManager(store, backend);
   };
 
-  const updateStatus = async (ctx: ExtensionContext) => {
+  const updateStatus = async (
+    ctx: ExtensionContext,
+    records: Array<{ job_id: string; status: string }> = [],
+    replace = false,
+  ) => {
+    const owner = sessionId(ctx);
+    if (replace)
+      for (const [id, session] of runningJobs) if (session === owner) runningJobs.delete(id);
+    for (const record of records) {
+      if (record.status === "running" || record.status === "starting")
+        runningJobs.set(record.job_id, owner);
+      else runningJobs.delete(record.job_id);
+    }
     if (!ctx.hasUI) return;
     try {
-      const ownerSessionId = sessionId(ctx);
-      const running = (await (await manager()).listSession(ownerSessionId, 1000)).filter(
-        (record) => record.status === "running" || record.status === "starting",
-      ).length;
+      const running = [...runningJobs.values()].filter((session) => session === owner).length;
       setStatusIfChanged(
         ctx.ui,
         "background-jobs",
@@ -964,6 +975,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
     const flight = (async () => {
       try {
         const service = await manager();
+        await service.store.initialize();
+        if (abort.signal.aborted) return;
+        await service.prune(await service.list(1000, false), async () => {
+          if (abort.signal.aborted) throw abort.signal.reason;
+        });
         await reapExpiredRetrieved(service, service.store, Date.now(), abort.signal);
       } catch {
         /* Expiry retries on the next poll. */
@@ -1060,7 +1076,12 @@ export default function backgroundJob(pi: ExtensionAPI) {
           // Advisory progress IO cannot suppress independent completion or stall notices.
         }
       }
-      if (current()) await updateStatus(ctx);
+      if (current())
+        await updateStatus(
+          ctx,
+          records.map((record) => ({ job_id: record.metadata.id, status: record.status })),
+          true,
+        );
     } catch {
       if (current() && ctx.hasUI)
         setStatusIfChanged(ctx.ui, "background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
@@ -1107,6 +1128,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
       sessionId: sessionId(ctx),
     });
     watchNotified.clear();
+    runningJobs.clear();
     for (const [id, sequence] of watchDeliveryCursors(ctx.sessionManager.getBranch?.() ?? []))
       watchNotified.set(id, sequence);
     const owner = sessionId(ctx);
@@ -1757,7 +1779,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
                       quietState.consume(ctx, "notification", `${id}:stall`);
                     }
                   }
-                  await updateStatus(ctx);
+                  await updateStatus(ctx, [{ job_id: id, status: record.status }]);
                   return toolResult(recordText(record), {
                     action: params.action,
                     ...publicDetails(record),
@@ -2131,7 +2153,16 @@ export default function backgroundJob(pi: ExtensionAPI) {
             quietState.consume(ctx, "watch", params.watch_id!, params.through_sequence);
           if (params.action === "unwatch") quietState.consume(ctx, "watch", params.watch_id!);
         }
-        await updateStatus(ctx);
+        if (!["watch", "watches", "events", "ack", "unwatch"].includes(params.action)) {
+          const detail = response?.details as any;
+          await updateStatus(
+            ctx,
+            detail?.jobs ??
+              (detail?.job_id
+                ? [{ job_id: detail.job_id, status: detail.reaped ? "reaped" : detail.status }]
+                : []),
+          );
+        }
         return response!;
       } catch (error) {
         if (!(error instanceof AgentSHApprovalDeniedError)) throw error;

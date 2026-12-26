@@ -518,8 +518,6 @@ export class BackgroundJobManager {
     const shell = await resolveExecutable("bash");
     const environment = snapshotEnvironment();
 
-    const records = await this.list(1000, false);
-    await this.prune(records, async () => {});
     const excluded = await this.reconcileStartCandidates();
     let execution: any = { status: "empty" };
     const decide = (event: any) => {
@@ -748,6 +746,11 @@ export class BackgroundJobManager {
         while (next < candidates.length) {
           const id = candidates[next++];
           try {
+            // Results are final. Retained finished jobs need no metadata or backend probes.
+            if (await this.store.readResult(id)) {
+              excluded.add(id);
+              continue;
+            }
             const metadata = await this.store.readMetadata(id);
             let selection = executionStep(
               { status: "empty" },
@@ -2135,7 +2138,7 @@ export class BackgroundJobManager {
     return await this.get(id);
   }
 
-  private async prune(records: JobRecord[], assertOwned: () => Promise<void>): Promise<void> {
+  async prune(records: JobRecord[], assertOwned: () => Promise<void>): Promise<void> {
     const decision = completionStep(
       { kind: "manager", phase: "pruning" },
       { type: "prune", records, now: Date.now() },
@@ -2465,7 +2468,7 @@ export class BackgroundJobManager {
   }
 
   async reap(id: string, expectedSessionId?: string): Promise<void> {
-    await this.store.sweepWatchedOutput();
+    await this.store.sweepWatchedOutput(id);
     await this.awaitCancellation(id);
     await this.withDestructiveLock(
       id,
@@ -2629,7 +2632,11 @@ export class BackgroundJobManager {
       { type: "remove-record" },
     );
     if (decision.effects.includes("retain-watched-output"))
-      retainWatchedOutput(this.store.root, record.metadata.id);
+      retainWatchedOutput(
+        this.store.root,
+        record.metadata.id,
+        record.launch?.unit ? record.metadata.sessionId : undefined,
+      );
     if (decision.effects.includes("remove-files"))
       await this.store.remove(record.metadata.id, {
         metadata: record.metadata,

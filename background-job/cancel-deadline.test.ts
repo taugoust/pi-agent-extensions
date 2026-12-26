@@ -128,29 +128,14 @@ test("cancel deadline covers ownership lookup without requesting an unverified s
   assert.equal(cancel.mock.callCount(), 0);
 });
 
-test("cancel returns the known terminal state when status refresh hangs", async (t) => {
-  const entered = Promise.withResolvers<void>();
-  const refresh = Promise.withResolvers<JobRecord[]>();
-  const released = Promise.withResolvers<void>();
+test("cancel refreshes UI status without rescanning job history", async (t) => {
   t.mock.method(JobStore.prototype, "initialize", async () => {});
   t.mock.method(BackgroundJobManager.prototype, "get", async () => running);
   t.mock.method(BackgroundJobManager.prototype, "cancel", async () => terminal);
-  t.mock.method(BackgroundJobManager.prototype, "listSession", () => {
-    entered.resolve();
-    return refresh.promise;
-  });
+  const refresh = t.mock.method(BackgroundJobManager.prototype, "listSession", async () => []);
   const notified = t.mock.method(JobStore.prototype, "markNotified", async () => true);
-  const enter = ReapReservation.prototype.enter;
-  t.mock.method(ReapReservation.prototype, "enter", function () {
-    const release = enter.call(this);
-    return () => {
-      release();
-      released.resolve();
-    };
-  });
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const result = tool().execute(
-    "refresh-hangs",
+  const response = await tool().execute(
+    "cached-status",
     { action: "cancel", job_id: id },
     undefined,
     undefined,
@@ -160,14 +145,10 @@ test("cancel returns the known terminal state when status refresh hangs", async 
       ui: { setStatus() {}, theme: { fg: (_color, text) => text } },
     },
   );
-  await entered.promise;
-  t.mock.timers.tick(30_000);
-  const response = await result;
   assert.equal(response.details.status, "cancelled");
-  assert.equal(response.details.timed_out, true);
+  assert.equal(response.details.timed_out, undefined);
   assert.equal(notified.mock.callCount(), 1);
-  refresh.resolve([]);
-  await released.promise;
+  assert.equal(refresh.mock.callCount(), 0);
 });
 
 test("cancel preserves ordinary successful results and notification acknowledgement", async (t) => {
