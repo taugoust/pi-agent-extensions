@@ -77,6 +77,10 @@ function fixture(t: any, alive = false) {
     reads,
     scans: () => scans,
     total: () => [...reads.values()].reduce((sum, n) => sum + n, 0),
+    reset() {
+      reads.clear();
+      scans = 0;
+    },
   };
 }
 
@@ -152,6 +156,64 @@ test("worktree fences discover a new group published after the inventory scan", 
   };
   await assert.rejects(f.manager.reconcileWorktrees(f.groups[0], f.groups[0].children[0], {}));
   assert.equal(cleanup, false);
+});
+
+test("explicit reap shares one inventory across both finished children", async (t) => {
+  const f = fixture(t);
+  const group = f.manager.groups.get(f.groups[0].id);
+  f.manager.owner = group.owner;
+  group.mode = "parallel";
+  group.children.push({
+    ...group.children[0],
+    childId: `subagent-child-${"f".repeat(24)}`,
+    taskId: `subagent-task-${"f".repeat(24)}`,
+    directory: join(f.manager.root, "workers", "f".repeat(24)),
+    spec: { ...group.children[0].spec },
+  });
+  for (const child of group.children) child.spec.cleanupWorktreesOnReap = true;
+  f.manager.save(group);
+  f.manager.runWorktreeReap = async () => ({
+    removed: [],
+    blocked: [],
+    remaining: [],
+    remainingWorktrees: [],
+    retainedParentWorktrees: [],
+  });
+  f.reset();
+  const result = await f.manager.operation({ operation: "reap", job_id: group.id }, group.owner);
+  assert.notEqual(result?.isError, true);
+  assert.equal(f.scans(), 1);
+  assert.ok(f.groups.slice(1).every((other) => f.reads.get(other.id) === 1));
+  assert.ok(f.manager.readGroupFromDisk(group.id).children.every((child: any) => child.reaped));
+});
+
+test("worktree activity shares inventory but rereads the exact worker identity", async (t) => {
+  const f = fixture(t);
+  const group = f.groups[0],
+    child = group.children[0];
+  f.manager.owner = group.owner;
+  f.manager.inspectWorktreeActivity = async () => false;
+  const inventory = f.manager.refreshGroupIndex();
+  const identity = {
+    ownerSessionId: group.owner,
+    taskId: child.taskId,
+    childId: child.childId,
+    attempt: 1,
+  };
+  for (let n = 0; n < 2; n++)
+    assert.equal(
+      await f.manager.worktreeReapActivity(
+        group.owner,
+        f.manager.root,
+        identity,
+        [],
+        undefined,
+        inventory,
+      ),
+      false,
+    );
+  assert.equal(f.scans(), 1);
+  assert.equal(f.total(), f.groups.length + 2);
 });
 
 test("idle observations and empty reaps do not introduce a full inventory scan", async (t) => {
