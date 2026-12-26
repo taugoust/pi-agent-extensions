@@ -216,6 +216,17 @@ export async function migrateUpgradeFloor(
     join(jobStore, "jobs"),
     join(state, "subagent-worktrees-v1"),
   ]);
+  const watches = join(jobStore, "watches");
+  for (const lock of [
+    join(paths.tuiRoot, ".retention-lock"),
+    ...(await entries(watches)).flatMap((owner) =>
+      ["lock-state", "ack-lock"].map((dir) => join(watches, owner, dir, ".lock")),
+    ),
+  ]) {
+    if (!(await isDirectory(lock))) continue;
+    await rm(lock, { recursive: true, force: true });
+    retired.push({ kind: "old lock or tombstone", id: lock });
+  }
   const releases = [];
   try {
     for (const lock of [

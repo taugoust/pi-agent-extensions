@@ -24,6 +24,9 @@ function fixture() {
   file(`${jobs}/${id("b")}/launch.json`, { unit: "pi-job.service" });
   file(`${jobs}/${id("c")}/metadata.json`, { pane: { paneId: "%2" } });
   mkdirSync(join(root, `${jobs}/.job-lock-${id("b")}/owner`), { recursive: true });
+  mkdirSync(join(root, "agent/state/background-jobs-v1/watches/w/lock-state/.lock"), {
+    recursive: true,
+  });
   mkdirSync(join(root, "tui"), { recursive: true });
   file("goals/catalog.json");
   file("agent/pi-goal-state.json");
@@ -38,6 +41,7 @@ test("the migration retires only records old versions wrote", async () => {
   assert.equal(exists(`${jobs}/${id("a")}`), false);
   assert.equal(exists(`${jobs}/${id("c")}`), false);
   assert.equal(exists(`${jobs}/.job-lock-${id("b")}/owner`), false);
+  assert.equal(exists("agent/state/background-jobs-v1/watches/w/lock-state/.lock"), false);
   assert.equal(exists("goals/catalog.json"), false);
   assert.equal(exists("agent/pi-goal-state.json"), false);
 });
