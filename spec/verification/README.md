@@ -275,14 +275,6 @@ replayed by the differential test.
    pass and the worker is sealed with the decision still pending, so the parent's answer is refused
    as sealed. The reap should check the idle decisions again before it seals.
 
-Found by reading, outside the differential test:
-
-- **Headless verification results disagree** (headless survey B6). A headless worker has no job
-  backend (`tui-worker-extension.ts:470-476`), so every run ends `unavailable`. The live observe
-  marks every settled gated turn failed, even a `partial` one (`headless-foreground.ts:1115-1124`).
-  The native parent marks such a turn `waiting` (`tui-native.ts:512-513`), and the docs say an
-  interim turn is not failed. The pass branch of that observe is unreachable.
-
 ## Limits
 
 - Random simulation is not a proof. It checks what it reaches.
@@ -296,7 +288,6 @@ Found by reading, outside the differential test:
 - The parent side is not modelled as a state machine. `tui-native.ts` takes `accepted` only from a
   fresh observation of a settled, inactive worker (`tui-native.ts:2455-2512`) and re-checks the
   workspace on every read (`tui-native.ts:2514-2557`). That is a point-in-time view by design.
-- The headless parent is not replayed.
 - A restarted worker that has not settled reports the phase `ready` (`tui-worker-server.ts:2062`).
   The model keeps it in its running turn, which allows the same moves, so the adapter reads `ready`
   as running.
