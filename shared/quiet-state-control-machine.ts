@@ -38,7 +38,6 @@ export type State = {
   ui?: boolean;
   compacting?: boolean;
   dispatching?: boolean;
-  claimingCompletions?: boolean;
 };
 export type Event =
   | { type: "runtime-start" }
@@ -402,7 +401,6 @@ export function step(previous: State, event: Event): Result {
       result.restarting = !state.started;
       state.started = true;
       state.dispatching = false;
-      state.claimingCompletions = false;
       state.ui = false;
       state.compacting = false;
       return result;

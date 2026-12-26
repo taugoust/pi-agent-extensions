@@ -15,8 +15,6 @@ Runtime files:
   authenticated task API, bounded session history, interactions and explicit headless reap.
 - `subagent/tui-native.ts`: background TUI groups/attempts, serialized scheduler, task projections
   and parent lifecycle integration.
-- `subagent/group-wait.ts`: one snapshot/deadline across native and legacy groups; previously
-  finished children and newly started groups do not join a wait.
 - `shared/tui-worker-protocol.ts`: bounded authenticated control and public discovery allowlist.
 - `subagent/tui-worker-store.ts`: private manifests, atomic/fsynced state and retained artifacts.
 - `subagent/tui-worker-server.ts`: child-hosted socket, durable dispatch receipts, live activity,
@@ -426,8 +424,6 @@ job panes in a live Pi remains an explicit recovery path.
 No billed provider requests: `tui-worker-test-provider.ts` is an explicit local deterministic
 fixture. Tests include:
 
-- `group-wait.test.ts`: mixed backend snapshots, legacy-first completion, stale finished siblings,
-  deadline, empty snapshot and abort.
 - `tui-descendants.test.ts`: multilevel orphan discovery, active-descendant ancestor-reap blockers,
   stale stopped-owner reconciliation, retained results, unrelated-session isolation, live-owner
   takeover refusal, local native/headless reservations, and old-worker capability refusal.
@@ -480,5 +476,5 @@ node --experimental-strip-types --test subagent/tui-root.test.ts
 For native real-Pi tests set `PI_TUI_TEST_PI` and `PI_TUI_ROOT_LAUNCHER` to the immutable raw Pi.
 Without those binaries live tests explicitly skip; mocks alone are not durability evidence.
 `nix/subagent-check.nix` includes the tests and accepts optional `piPackage`/`tuiWorkerLauncher`
-supplied by parent composition. Parent owns overall README/declarative packaging/release; **include
-new `subagent/group-wait.ts` in runtime module links**. This workstream does not commit or publish.
+supplied by parent composition. Parent owns overall README/declarative packaging/release. This
+workstream does not commit or publish.

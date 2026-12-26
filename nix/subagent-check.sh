@@ -50,6 +50,7 @@ sources=(
   shared/watch-menu.ts
   shared/task-interactions.ts
   shared/quiet-state.ts
+  shared/runtime-lifetime.ts
   shared/status-line.ts
   shared/quiet-state-machine.ts
   shared/quiet-state-machine.test.ts
@@ -298,8 +299,6 @@ runtimeTests=(
   subagent/state-root.test.ts
   subagent/launch-record.test.ts
   subagent/initial-dispatch-recovery.test.ts
-  subagent/acceptance-amendment-recovery.test.ts
-  subagent/acceptance-amendment-recovery-machine.test.ts
   subagent/launch-record-machine.test.ts
   subagent/launch-commit-machine.test.ts
   subagent/launch-record-manager.test.ts
@@ -308,7 +307,6 @@ runtimeTests=(
   subagent/launch-pane-recovery.test.ts
   subagent/launch-dispatch.test.ts
   subagent/canonical-names.test.ts
-  subagent/group-wait.test.ts
   subagent/tui-native-observe.test.ts
   subagent/tui-native-queue.test.ts
   subagent/retained-goal-lookups.test.ts

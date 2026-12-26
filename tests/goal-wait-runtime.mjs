@@ -244,7 +244,6 @@ async function fixture(directory, script, manager, options = {}) {
     async dispose() {
       await session.abort();
       await owner.dispose();
-      engine.clearCompletionStatusTimer();
       assert.deepEqual(errors, []);
     },
   };
