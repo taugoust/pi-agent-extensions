@@ -3324,7 +3324,8 @@ test("list, tasks and status answer from the last known state behind a slow work
   manager.groups.set(group.id, group);
   // A slow worker holds the shared refresh and the observation of descendant workers.
   manager.refreshFlight = new Promise(() => {});
-  manager.observeDescendants = () => new Promise(() => {});
+  const descendants = Promise.withResolvers<any[]>();
+  manager.observeDescendants = () => descendants.promise;
   try {
     for (const params of [
       { operation: "list" },
@@ -3337,6 +3338,7 @@ test("list, tasks and status answer from the last known state behind a slow work
     }
   } finally {
     manager.refreshFlight = undefined;
+    descendants.resolve([]);
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
   }
