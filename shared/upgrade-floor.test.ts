@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -14,6 +14,8 @@ function fixture() {
     agentDir: join(root, "agent"),
     tuiRoot: join(root, "tui"),
     goalsRoot: join(root, "goals"),
+    sessionDir: join(root, "sessions"),
+    goalTaskData: join(root, "taskwarrior"),
   };
   const file = (path: string, value: unknown = {}) => {
     mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -30,12 +32,19 @@ function fixture() {
   mkdirSync(join(root, "tui"), { recursive: true });
   file("goals/catalog.json");
   file("agent/pi-goal-state.json");
+  const checkpoint = (data: unknown) =>
+    JSON.stringify({ type: "custom", id: "e1", customType: "goal-state", data });
+  mkdirSync(join(root, "sessions"));
+  writeFileSync(
+    join(root, "sessions", "s.jsonl"),
+    checkpoint({ goal: { id: "g", status: "budget_limited", tokenBudget: 250_000 } }),
+  );
   const exists = (path: string) => existsSync(join(root, path));
   return { root, paths, jobs, exists, proc: mkdtempSync(join(tmpdir(), "proc-")) };
 }
 
 test("the migration retires only records old versions wrote", async () => {
-  const { paths, jobs, exists, proc } = fixture();
+  const { root, paths, jobs, exists, proc } = fixture();
   await migrateUpgradeFloor(paths, proc);
   assert.equal(exists(`${jobs}/${id("b")}/launch.json`), true);
   assert.equal(exists(`${jobs}/${id("a")}`), false);
@@ -44,6 +53,11 @@ test("the migration retires only records old versions wrote", async () => {
   assert.equal(exists("agent/state/background-jobs-v1/watches/w/lock-state/.lock"), false);
   assert.equal(exists("goals/catalog.json"), false);
   assert.equal(exists("agent/pi-goal-state.json"), false);
+  const goal = JSON.parse(readFileSync(join(root, "sessions", "s.jsonl"), "utf8")).data.goal;
+  assert.deepEqual(
+    [goal.status, goal.tokenBudget, goal.tokenBudgetExplicit],
+    ["paused", undefined, false],
+  );
 });
 
 test("the migration changes nothing while an old process or job still runs", async () => {

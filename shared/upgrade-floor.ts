@@ -5,13 +5,19 @@
  * nothing that still runs old code can hold or recreate the records it retires.
  */
 import { execFile } from "node:child_process";
-import { lstat, readdir, readFile, rm } from "node:fs/promises";
+import { lstat, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { processStartToken } from "./process-identity.mjs";
 import { worktreeLock } from "./worktree-lock.ts";
 
-export type FloorPaths = { agentDir: string; tuiRoot: string; goalsRoot: string };
+export type FloorPaths = {
+  agentDir: string;
+  sessionDir: string;
+  tuiRoot: string;
+  goalsRoot: string;
+  goalTaskData: string;
+};
 export type Retired = { kind: string; id: string; detail?: string };
 
 const JOB = /^job-[0-9a-f]{24}$/;
@@ -56,11 +62,18 @@ export async function floorPaths(env = process.env): Promise<FloorPaths> {
   const goalsRoot =
     env.PI_DELEGATED_GOALS_STATE_ROOT ??
     (env.XDG_STATE_HOME && join(env.XDG_STATE_HOME, "pi", "delegated-goals"));
-  if (!agentDir || !tuiRoot || !goalsRoot)
-    throw new Error("Set PI_CODING_AGENT_DIR, PI_TUI_WORKER_STATE_ROOT and XDG_STATE_HOME");
-  for (const dir of [agentDir, tuiRoot])
+  const sessionDir = env.PI_CODING_AGENT_SESSION_DIR;
+  if (!agentDir || !sessionDir || !tuiRoot || !goalsRoot)
+    throw new Error(
+      "Set PI_CODING_AGENT_DIR, PI_CODING_AGENT_SESSION_DIR, PI_TUI_WORKER_STATE_ROOT and " +
+        "XDG_STATE_HOME",
+    );
+  const goalTaskData = (await readJson(join(agentDir, "defaults", "workflows.json")))?.goals
+    ?.taskData;
+  if (!goalTaskData) throw new Error("The saved Goal store is not configured");
+  for (const dir of [agentDir, sessionDir, tuiRoot, goalTaskData])
     if (!(await isDirectory(dir))) throw new Error(`${dir} is not a directory`);
-  return { agentDir, tuiRoot, goalsRoot };
+  return { agentDir, sessionDir, tuiRoot, goalsRoot, goalTaskData };
 }
 
 /** Pi, Paseo and job runners outside a systemd unit belonging to this user. */
@@ -195,6 +208,68 @@ async function removeEach(dir: string, kind: string, pattern: RegExp): Promise<R
   return retired;
 }
 
+/** A current-Goal checkpoint in the current format, or undefined when it already is one. */
+function currentGoalCheckpoint(customType: string, data: any) {
+  if (customType === "goals-state") return { customType: "goal-state", data: { goal: null } };
+  if (customType !== "goal-state" || !data || typeof data !== "object") return undefined;
+  const queue = ["queue", "pendingAction", "pendingUnshift"].some((key) => key in data);
+  if (queue || data.goal?.status === "queued")
+    return {
+      customType,
+      data: {
+        ...data,
+        goal: null,
+        queue: undefined,
+        pendingAction: undefined,
+        pendingUnshift: undefined,
+      },
+    };
+  const goal = data.goal;
+  if (!goal || goal.tokenBudgetExplicit !== undefined) return undefined;
+  // Before the explicit flag, a missing budget or 250k was the implicit default.
+  const implicit = goal.tokenBudget === undefined || goal.tokenBudget === 250_000;
+  const status = implicit && goal.status === "budget_limited" ? "paused" : goal.status;
+  const tokenBudget = implicit ? undefined : goal.tokenBudget;
+  return {
+    customType,
+    data: { ...data, goal: { ...goal, status, tokenBudget, tokenBudgetExplicit: !implicit } },
+  };
+}
+
+async function writeAtomic(path: string, text: string): Promise<void> {
+  const temporary = `${path}.upgrade-floor-${process.pid}`;
+  await writeFile(temporary, text, { mode: 0o600, flag: "wx" });
+  await rename(temporary, path);
+}
+
+/** Old current-Goal checkpoints, inline in session files or in the Goal run files. */
+async function goalCheckpoints(sessionFiles: string[], runs: string): Promise<Retired[]> {
+  const converted: Retired[] = [];
+  for (const file of sessionFiles) {
+    const lines = (await absentAs(readFile(file, "utf8"), "")).split("\n");
+    let changed = false;
+    const next = lines.map((line) => {
+      if (!line.includes("goal")) return line;
+      const entry = JSON.parse(line);
+      const current =
+        entry.type === "custom" && currentGoalCheckpoint(entry.customType, entry.data);
+      if (!current) return line;
+      changed = true;
+      converted.push({ kind: "old Goal checkpoint", id: `${file} ${entry.id}` });
+      return JSON.stringify({ ...entry, ...current });
+    });
+    if (changed) await writeAtomic(file, next.join("\n"));
+  }
+  for (const name of (await entries(runs)).filter((file) => file.endsWith(".json"))) {
+    const checkpoint = await readJson(join(runs, name));
+    const current = checkpoint && currentGoalCheckpoint(checkpoint.customType, checkpoint.data);
+    if (!current) continue;
+    await writeAtomic(join(runs, name), JSON.stringify(current));
+    converted.push({ kind: "old Goal checkpoint", id: join(runs, name) });
+  }
+  return converted;
+}
+
 export async function migrateUpgradeFloor(
   paths: FloorPaths,
   procRoot = "/proc",
@@ -255,6 +330,15 @@ export async function migrateUpgradeFloor(
       )),
       ...(await removeEach(paths.goalsRoot, "old saved Goal catalog file", /./)),
       ...(await removeEach(paths.agentDir, "old global Goal file", /^pi-goal-state\.json$/)),
+      ...(await goalCheckpoints(
+        [
+          ...(await entries(paths.sessionDir)).map((name) => join(paths.sessionDir, name)),
+          ...(
+            await entries(join(paths.tuiRoot, "workers"))
+          ).map((worker) => join(paths.tuiRoot, "workers", worker, "session.jsonl")),
+        ].filter((file) => file.endsWith(".jsonl")),
+        join(paths.goalTaskData, "runs"),
+      )),
     );
     return retired;
   } finally {
