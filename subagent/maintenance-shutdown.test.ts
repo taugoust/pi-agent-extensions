@@ -84,7 +84,7 @@ test("shutdown joins maintenance and suppresses its next sweep and stale callbac
   const f = fixture(t);
   const cleanup = deferred<string[]>();
   f.manager.cleanupExpiredGroups = () => cleanup.promise;
-  f.manager.ownerProcessGone = async () => false;
+  f.manager.ownerGone = () => false;
   f.manager.activate("current-owner");
   f.resetReads();
   let stopped = false;
@@ -116,7 +116,8 @@ test("shutdown joins an active dead-owner sweep and stops before another group",
   const probing = deferred();
   const process = deferred<boolean>();
   f.manager.cleanupExpiredGroups = async () => [];
-  f.manager.ownerProcessGone = () => {
+  f.manager.ownerGone = () => true;
+  f.manager.reapStoppedDescendants = () => {
     probing.resolve();
     return process.promise;
   };
@@ -139,15 +140,19 @@ test("shutdown joins descendant observations without persisting or changing owne
   const f = fixture(t);
   const probing = deferred();
   const process = deferred<boolean>();
-  const groups = [...f.manager.groupIndex.keys()].map((id) => f.manager.readGroupFromDisk(id));
+  const groups = [...f.manager.groupIndex.keys()].map((id) => ({
+    ...f.manager.readGroupFromDisk(id),
+    children: [{}],
+  }));
   f.manager.descendantGroups = () => groups;
-  f.manager.ownerProcessGone = () => {
+  f.manager.ownerGone = () => true;
+  let observations = 0;
+  f.manager.observe = () => {
+    if (observations++) return;
     probing.resolve();
     return process.promise;
   };
-  let observations = 0;
-  f.manager.observe = async () => observations++;
-  f.manager.persistDeadOwnerGroup = async () => observations++;
+  f.manager.persistDeadOwnerGroup = () => observations++;
   const observing = f.manager.observedDescendants("current-owner");
   await probing.promise;
   let stopped = false;
@@ -159,6 +164,6 @@ test("shutdown joins descendant observations without persisting or changing owne
     process.resolve(true);
     await Promise.all([shutdown, observing]);
   }
-  assert.equal(observations, 0);
+  assert.equal(observations, 1);
   assert.deepEqual(await f.manager.observeDescendants("current-owner"), []);
 });

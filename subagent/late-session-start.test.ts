@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
+import { ownerLockHeld } from "./owner-lock.ts";
 
 // Isolate every owner lease and state file before the extension resolves its roots.
 const root = await mkdtemp(join(tmpdir(), "pi-late-session-start-"));
@@ -72,7 +73,10 @@ async function leases(): Promise<string[]> {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     for (const name of names)
-      if (/^(owner-[0-9a-f]{32}\.lock|owner\.lock)$/.test(basename(name)))
+      if (
+        /^(owner-[0-9a-f]{32}\.lock|owner\.lock)$/.test(basename(name)) ||
+        (/^owner-[0-9a-f]{32}\.flock$/.test(basename(name)) && ownerLockHeld(join(directory, name)))
+      )
         found.push(join(directory, name));
   }
   return found.sort();
@@ -135,7 +139,7 @@ test(
       phase = "started";
       const held = await leases();
       assert.ok(
-        held.some((file) => /\/owner-[0-9a-f]{32}\.lock$/.test(file)),
+        held.some((file) => /\/owner-[0-9a-f]{32}\.flock$/.test(file)),
         `normal start did not activate the native manager: ${held.join(", ")}`,
       );
       assert.equal(globals.__paeLocalSubagentControllerV1?.sessionId, "completed-start-session");

@@ -3415,10 +3415,6 @@ test("workflow views omit private stop proofs but keep registry evidence", async
     ...started.goal.child,
     workerEpoch: "worker-epoch",
     paneId: "%21",
-    panePid: 2100,
-    processToken: "2100:98765",
-    processBootId: "boot-21",
-    processPidNamespace: "pid:[4026531836]",
     stoppedAt: new Date().toISOString(),
   };
   const registry = await f.service.reconcileVerifiedStoppedGoal(

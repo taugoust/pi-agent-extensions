@@ -428,7 +428,7 @@ test("#437 a running sibling does not retain a delivered terminal child", async 
 
 test("#437 a child waits only for its own descendants to be reaped", async () => {
   const f = await settledGroupFixture();
-  const nested = { children: [{ reaped: false }] };
+  const nested = { owner: "nested-owner", children: [{ reaped: false }] };
   f.manager.descendantGroups = (_owner: string, roots: any[]) =>
     roots?.[0]?.children[0] === f.children[0] ? [nested] : [];
   try {

@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
 import { TuiNativeManager } from "./tui-native.ts";
-import { processOwnerIdentity } from "../shared/process-owner.ts";
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "foreign-persistence-"));
@@ -16,9 +15,6 @@ async function fixture() {
     16,
   );
   manager.owner = "root-session";
-  // These tests isolate the persistence CAS. Process-death authentication is
-  // exercised by the owner-lock and descendant integration tests.
-  manager.ownerProcessGone = async () => true;
   const id = `subagent-job-${"a".repeat(24)}`;
   const path = join(root, "groups", `${id}.json`);
   const initial = {
@@ -76,13 +72,13 @@ test("a fresh foreign snapshot reconciles after the owner's final disk update", 
   }
 });
 
-test("a reused PID cannot retain a dead cleanup owner's fence", async () => {
+test("an exited cleanup owner cannot retain its fence", async () => {
   const f = await fixture();
   try {
     const group: any = f.initial;
     group.reaping = true;
     group.reapingToken = "f".repeat(24);
-    group.reapingOwner = { ...processOwnerIdentity(), bootId: "previous-boot" };
+    group.reapingOwner = { session: "gone-reaper", process: "previous-process" };
     f.manager.restoreGroup(group);
     assert.equal(group.reaping, undefined);
     assert.equal(group.reapingOwner, undefined);

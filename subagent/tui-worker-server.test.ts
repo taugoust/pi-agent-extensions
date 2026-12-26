@@ -11,7 +11,7 @@ import net from "node:net";
 import { AdmissionLane } from "../idle-context-warning/admission.ts";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { processIdentity } from "./tui-worker-tmux.ts";
+import { workerUnit } from "./worker-scope.ts";
 import { createHash } from "node:crypto";
 import { TuiWorkerStore, readPrivateJson, validateWorkerManifest } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
@@ -384,16 +384,19 @@ test("worker status includes the authenticated owned active-job snapshot", async
 
 test("stopped worker status reads its saved record after cancel", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pi-worker-stopped-status-"));
-  const workerProcess = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-    stdio: "ignore",
-  });
-  await once(workerProcess, "spawn");
   const store = new TuiWorkerStore(directory);
-  const manifest = {
-    ...manifestAt(directory),
-    panePid: workerProcess.pid!,
-    paneProcessToken: await processIdentity(workerProcess.pid!),
-  };
+  const manifest = manifestAt(directory);
+  // The worker's Pi runs in its attempt's scope.
+  const workerProcess = spawn(
+    "systemd-run",
+    ["--user", "--scope", "--quiet", "--unit", workerUnit(manifest), "--"].concat(
+      process.execPath,
+      "-e",
+      "console.log('up'); setInterval(() => {}, 1000)",
+    ),
+    { stdio: ["ignore", "pipe", "ignore"] },
+  );
+  await once(workerProcess.stdout!, "data");
   store.writeManifest(manifest);
   const worker = new TuiWorkerServer(store, {
     isIdle: () => true,
@@ -454,18 +457,6 @@ test("stopped worker status reads its saved record after cancel", async () => {
       workerProcess.kill("SIGKILL");
       await exited;
     }
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-test("status keeps the transport error when worker liveness is unknown", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "pi-worker-unknown-status-"));
-  try {
-    const manifest = manifestAt(directory);
-    const store = new TuiWorkerStore(directory);
-    store.writeManifest(manifest);
-    await assert.rejects(callTuiWorker(manifest, { operation: "status" }), { code: "ENOENT" });
-  } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });

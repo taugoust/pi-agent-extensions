@@ -125,10 +125,6 @@ test("verified stopped worker reconciles the parent Goal registry without child 
     ...child,
     workerEpoch: "worker-epoch",
     paneId: "%21",
-    panePid: 2100,
-    processToken: "2100:98765",
-    processBootId: "boot-21",
-    processPidNamespace: "pid:[4026531836]",
     stoppedAt: new Date().toISOString(),
   };
   const paused = await f.registry.reconcileVerifiedStoppedChild(

@@ -27,7 +27,8 @@ import { managedGoalBinding, MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { TaskNameStore } from "./task-name-store.ts";
-import { processIsAlive, TuiWorkerTmux, WorkerAliasProjection } from "./tui-worker-tmux.ts";
+import { TuiWorkerTmux, WorkerAliasProjection } from "./tui-worker-tmux.ts";
+import { ownerLockHeld, ownerLockPath } from "./owner-lock.ts";
 import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
 import {
   MAX_TASK_OUTCOME_ARTIFACTS,
@@ -776,15 +777,9 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         watching = true;
         void (async () => {
           const current = store.readManifest();
-          if (current.presentation !== "foreground-staged" || !current.foregroundOwner) return;
-          const owner = current.foregroundOwner;
-          let alive: boolean;
-          try {
-            alive = await processIsAlive(owner.pid, owner.token);
-          } catch {
-            // An unreadable identity does not prove that the owner ended.
-            return;
-          }
+          if (current.presentation !== "foreground-staged") return;
+          const root = resolve(store.directory, "..", "..");
+          const alive = ownerLockHeld(ownerLockPath(root, current.ownerSessionId));
           if (!alive) {
             await ctx.abort();
             if (!ctx.isIdle()) return;

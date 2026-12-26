@@ -642,6 +642,8 @@ test("a restored parent expires a queued launch from its saved deadline", async 
     const child = group.children[0];
     assert.equal(child.launch.deadline, 0);
     let stops = 0;
+    // The queued worker still runs in its scope.
+    restored.tmux.inspect = async () => ({ dead: false });
     restored.tmux.stopFailedStartup = async () => {
       stops++;
       const closing = f.worker.close();
@@ -655,30 +657,6 @@ test("a restored parent expires a queued launch from its saved deadline", async 
     assert.equal(f.sends(), 0);
   } finally {
     await restored?.shutdown(false);
-    await f.close();
-  }
-});
-
-test("an expired launch does not stop a still-live older parent", async () => {
-  const f = await fixture();
-  const parent = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-    detached: true,
-    stdio: "ignore",
-  });
-  const exited = once(parent, "exit");
-  try {
-    f.child.launch.epoch = await processIdentity(parent.pid!);
-    f.child.launch.deadline = 0;
-    let stops = 0;
-    f.manager.tmux.stopFailedStartup = async () => {
-      stops++;
-    };
-    assert.equal(await f.manager.expireLaunch(f.group, f.child), false);
-    assert.equal(stops, 0);
-    assert.equal(f.child.launch.rec, "launching");
-  } finally {
-    parent.kill("SIGKILL");
-    await exited;
     await f.close();
   }
 });

@@ -117,10 +117,6 @@ test("verified process stop pauses only the matching assigned Goal and records p
     attempt: 2,
     workerEpoch: "epoch",
     paneId: "%8",
-    panePid: 808,
-    processToken: "808:12345",
-    processBootId: "boot-id",
-    processPidNamespace: "pid:[4026531836]",
     stoppedAt: new Date(0).toISOString(),
   };
   const result = step(initialState(), {
@@ -135,8 +131,7 @@ test("verified process stop pauses only the matching assigned Goal and records p
   assert.deepEqual(result.entry?.stopProof, proof);
   for (const invalid of [
     { ...proof, childId: "other" },
-    { ...proof, panePid: 809 },
-    { ...proof, processBootId: "" },
+    { ...proof, paneId: "not-a-pane" },
   ])
     assert.equal(
       step(initialState(), { type: "stopped-pause", entry: active, proof: invalid, at: 1 }).ok,

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -53,25 +54,12 @@ async function fixture() {
   store.writeState(state);
   const tmux = new TuiWorkerTmux();
   const calls: string[] = [];
-  let inspections = 0;
-  (tmux as any).inspect = async () => {
-    inspections++;
-    return { dead: true, placement: manifest.placement, panePid: 123, processToken: "123:fixture" };
-  };
+  (tmux as any).inspect = async () => ({ dead: true });
   (tmux as any).run = async (_socket: string, args: string[]) => {
     calls.push(args[0] === "if-shell" ? "kill-pane" : args[0]);
     return "";
   };
-  return {
-    root,
-    manifest,
-    store,
-    tmux,
-    calls,
-    resetInspections() {
-      inspections = 0;
-    },
-  };
+  return { root, manifest, store, tmux, calls };
 }
 
 test(
@@ -97,7 +85,6 @@ test(
         "failed registry cleanup must preserve the dead coordinator pane",
       );
       f.calls.length = 0;
-      f.resetInspections();
       await f.tmux.reap(f.manifest, undefined, {
         beforeRemove: async () => {
           f.calls.push("worktree-cleanup");
@@ -162,12 +149,7 @@ async function liveReapFixture(
   });
   const backend = new TuiWorkerTmux();
   const kills: string[] = [];
-  (backend as any).inspect = async () => ({
-    dead,
-    placement: manifest.placement,
-    panePid: 123,
-    processToken: "123:fixture",
-  });
+  (backend as any).inspect = async () => ({ dead });
   (backend as any).run = async (_socket: string, args: string[]) => {
     kills.push(args[0]);
     return "";
@@ -203,53 +185,27 @@ test("status capability and prepare refusals never authorize pane removal", asyn
   }
 });
 
-test(
-  "force does not bypass required cleanup callback or the post-cleanup activity " + "recheck",
-  async () => {
-    const f = await fixture();
-    try {
-      let cleaned = 0;
-      await assert.rejects(
-        f.tmux.reap(f.manifest, undefined, {
-          force: true,
-          reason: "audit",
-          beforeRemove: async () => {
-            cleaned++;
-            throw new Error("force cleanup blocked");
-          },
-        }),
-        Error,
-      );
-      assert.equal(cleaned, 1);
-      assert.equal(f.calls.includes("kill-pane"), false);
-
-      f.calls.length = 0;
-      f.resetInspections();
-      // The pane is dead before cleanup but becomes live before the destructive boundary.
-      (f.tmux as any).inspect = async () => ({
-        dead: inspections++ === 0,
-        placement: f.manifest.placement,
-        panePid: 123,
-        processToken: "123:fixture",
-      });
-      let inspections = 0;
-      await assert.rejects(
-        f.tmux.reap(f.manifest, undefined, {
-          force: true,
-          reason: "audit",
-          beforeRemove: async () => {
-            cleaned++;
-          },
-        }),
-        Error,
-      );
-      assert.equal(cleaned, 2);
-      assert.equal(f.calls.includes("kill-pane"), false);
-    } finally {
-      await rm(f.root, { recursive: true, force: true });
-    }
-  },
-);
+test("force does not bypass the required cleanup callback", async () => {
+  const f = await fixture();
+  try {
+    let cleaned = 0;
+    await assert.rejects(
+      f.tmux.reap(f.manifest, undefined, {
+        force: true,
+        reason: "audit",
+        beforeRemove: async () => {
+          cleaned++;
+          throw new Error("force cleanup blocked");
+        },
+      }),
+      Error,
+    );
+    assert.equal(cleaned, 1);
+    assert.equal(f.calls.includes("kill-pane"), false);
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
 
 /** A worker that died before it could seal itself: no cleanup receipt. */
 async function crashedWorker() {
@@ -737,35 +693,6 @@ test("dead owned pane reaps empty or missing sessions without force and with for
   }
 });
 
-test("vanished server reaps empty or missing sessions without force and with force", async () => {
-  for (const [name, removeSession] of [
-    ["empty", false],
-    ["missing", true],
-  ] as const) {
-    for (const force of [false, true]) {
-      const f = await afterTmuxRestart([]);
-      try {
-        const { rm: remove, writeFile } = await import("node:fs/promises");
-        if (removeSession) await remove(f.manifest.sessionFile);
-        else await writeFile(f.manifest.sessionFile, "");
-        await f.tmux.reap(
-          f.manifest,
-          undefined,
-          force ? { force: true, reason: "startup failure" } : undefined,
-        );
-        const { readFile } = await import("node:fs/promises");
-        const tombstone = JSON.parse(await readFile(f.store.path("reaped.json"), "utf8"));
-        assert.equal(tombstone.placementGone, true, `${name} session force=${force}`);
-        assert.equal(tombstone.forced, force || undefined);
-        assert.equal(f.calls.includes("kill-pane"), false);
-      } finally {
-        delete process.env.PI_CODING_AGENT_DIR;
-        await rm(f.root, { recursive: true, force: true });
-      }
-    }
-  }
-});
-
 test("malformed readable session refuses reap", async () => {
   const f = await crashedWorker();
   try {
@@ -817,12 +744,7 @@ test("empty session cannot override a live or uncertain worker", async () => {
       throw new Error("Worker identity is uncertain");
     };
     await assert.rejects(f.tmux.reap(f.manifest));
-    (f.tmux as any).inspect = async () => ({
-      dead: false,
-      placement: f.manifest.placement,
-      panePid: 123,
-      processToken: "123:fixture",
-    });
+    (f.tmux as any).inspect = async () => ({ dead: false });
     await assert.rejects(f.tmux.reap(f.manifest));
     assert.equal(f.calls.includes("kill-pane"), false);
     await assert.rejects(readFile(f.store.path("reaped.json")));
@@ -855,83 +777,56 @@ test("empty dead session still honors the before-remove callback", async () => {
   }
 });
 
-test(
-  "a crashed worker whose pane was closed by hand reports the real error, and force finishes " +
-    "it",
-  async () => {
+test("normal reap removes only the pane carrying its nonce", async () => {
+  for (const state of ["owned", "replacement", "removed"]) {
     const f = await crashedWorker();
+    const tmux = (...args: string[]) =>
+      execFileSync("tmux", ["-S", join(f.root, "tmux"), ...args], {
+        env: { PATH: process.env.PATH, HOME: f.root, TERM: "xterm" },
+        encoding: "utf8",
+      }).trim();
     try {
-      (f.tmux as any).inspect = async () => {
-        throw new Error("can't find pane: %1");
-      };
-      (f.tmux as any).epoch = async () => "1:2";
-      (f.tmux as any).run = async (_socket: string, args: string[]) =>
-        args[0] === "list-panes" ? "%2\n%3" : "";
-      await assert.rejects(f.tmux.reap(f.manifest), Error, "not ENOENT reap-intent.json");
-      await f.tmux.reap(f.manifest, undefined, { force: true, reason: "pane closed by hand" });
-      const { readFile } = await import("node:fs/promises");
+      tmux("-f", "/dev/null", "new-session", "-d", "-s", "test", "sleep 60");
+      const pane = tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "sleep 60");
+      const nonce = f.manifest.placement.ownershipNonce;
+      tmux(
+        "set-option",
+        "-p",
+        "-t",
+        pane,
+        "@pi_tui_worker_nonce",
+        state === "owned" ? nonce : "other",
+      );
+      if (state === "removed") tmux("kill-pane", "-t", pane);
+      Object.assign(f.manifest.placement, { socketPath: join(f.root, "tmux"), paneId: pane });
+      const calls = join(f.root, "tmux-calls");
+      const wrapper = join(f.root, "count-tmux");
+      await writeFile(wrapper, `#!/bin/sh\necho call >> '${calls}'\nexec tmux "$@"\n`, {
+        mode: 0o700,
+      });
+      f.tmux = new TuiWorkerTmux(wrapper);
+      await f.tmux.reap(f.manifest);
+      assert.equal((await readFile(calls, "utf8")).trim().split("\n").length, 1);
+      assert.equal(
+        tmux("list-panes", "-F", "#{pane_id}").split("\n").includes(pane),
+        state === "replacement",
+      );
       const tombstone = JSON.parse(await readFile(f.store.path("reaped.json"), "utf8"));
-      assert.equal(tombstone.forced, true);
-      assert.equal(tombstone.reason, "pane closed by hand");
+      assert.notEqual(tombstone.forced, true);
       await f.tmux.reap(f.manifest);
     } finally {
+      tmux("kill-server");
       delete process.env.PI_CODING_AGENT_DIR;
       await rm(f.root, { recursive: true, force: true });
     }
-  },
-);
-
-/** The tmux server restarted after the worker crashed. The old server's
- * processes are faked as gone or alive by identity. */
-async function afterTmuxRestart(alive: string[]) {
-  const f = await crashedWorker();
-  f.manifest.panePid = 123;
-  f.manifest.paneProcessToken = "123:4";
-  (f.tmux as any).inspect = async () => {
-    if (await (f.tmux as any).proveRestartedWorkerGone(f.manifest, true))
-      return { dead: true, gone: true, placement: f.manifest.placement, panePid: 123 };
-    throw new Error("Tmux server identity changed");
-  };
-  (f.tmux as any).epoch = async () => "9:9";
-  (f.tmux as any).run = async (_socket: string, args: string[]) =>
-    args[0] === "list-panes" ? "%1" : "";
-  (f.tmux as any).proveRestartedWorkerGone = async (manifest: any, socketReplaced: boolean) => {
-    const token = manifest.paneProcessToken;
-    if (!manifest.panePid || typeof token !== "string") return false;
-    if (Number(token.split(":", 1)[0]) !== manifest.panePid) return false;
-    return (
-      !alive.includes(token) && (socketReplaced || !alive.includes(manifest.placement.serverEpoch))
-    );
-  };
-  return f;
-}
-
-test("normal reap preserves the replacement server", async () => {
-  const f = await afterTmuxRestart([]);
-  try {
-    await f.tmux.reap(f.manifest);
-    assert.equal(
-      f.calls.includes("kill-pane"),
-      false,
-      "a pane ID on the new server is never touched",
-    );
-    const { readFile } = await import("node:fs/promises");
-    const tombstone = JSON.parse(await readFile(f.store.path("reaped.json"), "utf8"));
-    assert.equal(tombstone.placementGone, true);
-    assert.notEqual(tombstone.forced, true);
-    await f.tmux.reap(f.manifest);
-  } finally {
-    delete process.env.PI_CODING_AGENT_DIR;
-    await rm(f.root, { recursive: true, force: true });
   }
 });
 
 test("no-force reap cancels a vanished coordinator's unlaunched child jobs", async () => {
-  const f = await afterTmuxRestart([]);
+  const f = await crashedWorker();
   try {
     await f.job(`job-${"1".repeat(24)}`, false);
     await f.tmux.reap(f.manifest);
-    assert.equal(f.calls.includes("kill-pane"), false);
     const cleanup = JSON.parse(await readFile(f.store.path("dead-job-cleanup.json"), "utf8"));
     const receipt = JSON.parse(await readFile(cleanup.artifact, "utf8"));
     assert.equal(receipt.report.jobs[0].status, "cancelled");
@@ -942,7 +837,7 @@ test("no-force reap cancels a vanished coordinator's unlaunched child jobs", asy
 });
 
 test("normal reap refuses an initialized store without its job inventory", async () => {
-  const f = await afterTmuxRestart([]);
+  const f = await crashedWorker();
   try {
     const { mkdir } = await import("node:fs/promises");
     await mkdir(join(f.root, "agent", "state", "background-jobs-v1"), { recursive: true });
@@ -955,7 +850,7 @@ test("normal reap refuses an initialized store without its job inventory", async
 });
 
 test("normal reap refuses unreadable job metadata", async () => {
-  const f = await afterTmuxRestart([]);
+  const f = await crashedWorker();
   try {
     await f.job(`job-${"2".repeat(24)}`, true);
     const { writeFile } = await import("node:fs/promises");
@@ -978,34 +873,3 @@ test("normal reap refuses unreadable job metadata", async () => {
     await rm(f.root, { recursive: true, force: true });
   }
 });
-
-test("restart recovery refuses reap while the recorded pane process is still alive", async () => {
-  for (const alive of [["123:4"]]) {
-    const f = await afterTmuxRestart(alive);
-    try {
-      await assert.rejects(
-        f.tmux.reap(f.manifest, undefined, { force: true, reason: "tmux restarted" }),
-      );
-    } finally {
-      delete process.env.PI_CODING_AGENT_DIR;
-      await rm(f.root, { recursive: true, force: true });
-    }
-  }
-});
-
-test(
-  "force refuses a worker from before a tmux restart without a recorded Pi " + "identity",
-  async () => {
-    const f = await afterTmuxRestart([]);
-    try {
-      delete f.manifest.panePid;
-      delete f.manifest.paneProcessToken;
-      await assert.rejects(
-        f.tmux.reap(f.manifest, undefined, { force: true, reason: "tmux restarted" }),
-      );
-    } finally {
-      delete process.env.PI_CODING_AGENT_DIR;
-      await rm(f.root, { recursive: true, force: true });
-    }
-  },
-);

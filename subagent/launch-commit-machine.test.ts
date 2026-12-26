@@ -7,7 +7,6 @@ import {
   type State,
   type Event,
   type Readiness,
-  type Recovery,
 } from "./launch-commit-machine.ts";
 import { LaunchCommitProtocol } from "./launch-commit.ts";
 
@@ -170,7 +169,7 @@ test("readiness authorizes one observation at a time and rejects all out of orde
   assert.equal(apply("inspect", { type: "readyInspected", now: 20, dead: false }).inspectedAt, 20);
   assert.equal(apply("pause", { type: "readyPaused" }).phase, "status");
 });
-test("startup exit diagnostics need unchanged ownership and preserve signal diagnosis", () => {
+test("startup exit diagnostics preserve signal diagnosis", () => {
   const readiness: Readiness = {
     phase: "exited",
     started: 0,
@@ -182,29 +181,22 @@ test("startup exit diagnostics need unchanged ownership and preserve signal diag
     reportedReady: false,
   };
   const state: State = { stage: "gateReleased", readiness };
-  assert.equal(step(state, { type: "readyExitDiagnosed", authorized: false }).ok, false);
   for (const exitSignal of [undefined, 0, 9]) {
-    const result = step(state, { type: "readyExitDiagnosed", authorized: true, exitSignal });
+    const result = step(state, { type: "readyExitDiagnosed", exitSignal });
     assert.ok(result.ok);
     assert.equal(
       result.state.readiness!.exitReason,
       exitSignal ? "worker-signaled-before-ready" : "worker-exited-before-ready",
     );
-    assert.equal(step(result.state, { type: "readyExitDiagnosed", authorized: true }).ok, false);
+    assert.equal(step(result.state, { type: "readyExitDiagnosed" }).ok, false);
   }
   for (const phase of ["status", "poll", "inspect", "pause", "ready", "timeout"] as const) {
     assert.equal(
-      step(
-        { ...state, readiness: { ...readiness, phase } },
-        { type: "readyExitDiagnosed", authorized: true },
-      ).ok,
+      step({ ...state, readiness: { ...readiness, phase } }, { type: "readyExitDiagnosed" }).ok,
       false,
     );
   }
-  assert.equal(
-    step({ stage: "gateReleased" }, { type: "readyExitDiagnosed", authorized: true }).ok,
-    false,
-  );
+  assert.equal(step({ stage: "gateReleased" }, { type: "readyExitDiagnosed" }).ok, false);
 });
 test("startup needs a successful status and explicit prompt readiness", () => {
   for (const statusOk of [false, true])
@@ -266,168 +258,6 @@ test("failure cannot prove no effect after process request or exclusive conflict
       assert.throws(() => protocol.authorize("locked"));
       assert.throws(() => protocol.failed({ processRequested, exclusiveConflict }));
     }
-});
-test("uncommitted recovery authorizes abort and exact process stop before effects", () => {
-  const base: State = { stage: "reserved" };
-  const run = (state: State, event: Event) => {
-    const result = step(state, event);
-    assert.ok(result.ok);
-    return result.state;
-  };
-  for (const [pid, token] of [
-    [undefined, "token"],
-    [0, "token"],
-    [1.5, "token"],
-    [1, ""],
-    [1, "bad token"],
-  ]) {
-    assert.equal(step(base, { type: "recoverPane", panePresent: true, pid, token }).ok, false);
-  }
-  let state = run(base, { type: "recoverPane", panePresent: true, pid: 7, token: "epoch:7" });
-  assert.deepEqual(state.recovery, {
-    phase: "abortKnown",
-    panePresent: true,
-    pid: 7,
-    token: "epoch:7",
-  });
-  assert.equal(step(state, { type: "recoverPane", panePresent: false }).ok, false);
-  assert.equal(step(state, { type: "authorize", stage: "locked" }).ok, false);
-  state = run(state, { type: "recoverAborted" });
-  assert.equal(state.recovery!.phase, "stopFound");
-  state = run(state, { type: "recoverStopped" });
-  assert.equal(state.recovery!.phase, "done");
-  for (const panePresent of [false, true]) {
-    state = run(base, { type: "recoverPane", panePresent });
-    assert.equal(step(state, { type: "recoverIntent", missing: true }).ok, !panePresent);
-    state = run(state, { type: "recoverIntent", missing: false });
-    state = run(state, { type: "recoverAborted" });
-    assert.equal(state.recovery!.phase, "search");
-    assert.equal(run(state, { type: "recoverFound" }).recovery!.phase, "done");
-    assert.equal(step(state, { type: "recoverFound", pid: 0, token: "token" }).ok, false);
-    assert.equal(step(state, { type: "recoverFound", pid: 7 }).ok, false);
-    assert.equal(
-      run(state, { type: "recoverFound", pid: 7, token: "token" }).recovery!.phase,
-      "stopFound",
-    );
-  }
-  const phases: Recovery["phase"][] = [
-    "abortKnown",
-    "readIntent",
-    "absent",
-    "abortSearch",
-    "search",
-    "stopFound",
-    "done",
-  ];
-  const events: [Event, Recovery["phase"][]][] = [
-    [{ type: "recoverIntent", missing: false }, ["readIntent"]],
-    [{ type: "recoverAborted" }, ["abortKnown", "abortSearch"]],
-    [{ type: "recoverFound" }, ["search"]],
-    [{ type: "recoverStopped" }, ["stopFound"]],
-  ];
-  for (const [event, allowed] of events) {
-    assert.equal(step(base, event).ok, false);
-    for (const phase of phases) {
-      const current = { ...base, recovery: { phase, panePresent: false } };
-      assert.equal(step(current, event).ok, allowed.includes(phase));
-      assert.equal(step({ ...current, failed: true }, event).ok, false);
-    }
-  }
-});
-test("pane search fences both server observations and selects only a unique live process", () => {
-  const base: State = {
-    stage: "reserved",
-    recovery: { phase: "search", panePresent: false },
-  };
-  const run = (state: State, event: Event) => {
-    const result = step(state, event);
-    assert.ok(result.ok);
-    return result.state;
-  };
-  const identity: Event = {
-    type: "recoverIdentity",
-    launchToken: "a".repeat(64),
-    socketPath: "/tmp/socket",
-    serverEpoch: "server",
-    socketAbsolute: true,
-  };
-  for (const patch of [
-    { launchToken: "bad" },
-    { socketPath: undefined },
-    { serverEpoch: 5 },
-    { socketAbsolute: false },
-  ]) {
-    assert.equal(step(base, { ...identity, ...patch } as Event).ok, false);
-  }
-  let state = run(base, identity);
-  assert.equal(state.recovery!.phase, "serverBefore");
-  assert.equal(
-    step(state, { type: "recoverServer", expected: "other", observed: "other" }).ok,
-    false,
-  );
-  const server: Event = { type: "recoverServer", expected: "server", observed: "server" };
-  assert.equal(step(state, { ...server, observed: "replacement" }).ok, false);
-  state = run(state, server);
-  assert.equal(state.recovery!.phase, "panes");
-  state = run(state, { type: "recoverPanesRead" });
-  assert.equal(state.recovery!.phase, "serverAfter");
-  assert.equal(step(state, { ...server, observed: "replacement" }).ok, false);
-  state = run(state, server);
-  assert.equal(state.recovery!.phase, "matched");
-  const token = "a".repeat(64);
-  for (const matches of [[], [[token, "7", "1"]], [["foreign", "7", "0"]]]) {
-    assert.equal(run(state, { type: "recoverMatches", matches }).recovery!.phase, "done");
-  }
-  for (const matches of [
-    [
-      [token, "7", "0"],
-      [token, "8", "0"],
-    ],
-    [[token, "0", "0"]],
-    [[token, "7", "unknown"]],
-  ]) {
-    assert.equal(step(state, { type: "recoverMatches", matches }).ok, false);
-  }
-  state = run(state, { type: "recoverMatches", matches: [[token, "7", "0"]] });
-  assert.equal(state.recovery!.phase, "identifyFound");
-  assert.equal(state.recovery!.pid, 7);
-  assert.equal(step(state, { type: "recoverFound", pid: 8, token: "identity" }).ok, false);
-  assert.equal(step(state, { type: "recoverFound" }).ok, false);
-  assert.equal(
-    run(state, { type: "recoverFound", pid: 7, token: "identity" }).recovery!.phase,
-    "stopFound",
-  );
-  const allPhases: Recovery["phase"][] = [
-    "abortKnown",
-    "readIntent",
-    "absent",
-    "abortSearch",
-    "search",
-    "serverBefore",
-    "panes",
-    "serverAfter",
-    "matched",
-    "identifyFound",
-    "stopFound",
-    "done",
-  ];
-  const events: [Event, Recovery["phase"][]][] = [
-    [identity, ["search"]],
-    [server, ["serverBefore", "serverAfter"]],
-    [{ type: "recoverPanesRead" }, ["panes"]],
-    [{ type: "recoverMatches", matches: [] }, ["matched"]],
-  ];
-  for (const [event, allowed] of events) {
-    assert.equal(step({ stage: "reserved" }, event).ok, false);
-    for (const phase of allPhases) {
-      const current: State = {
-        ...base,
-        recovery: { phase, panePresent: false, serverEpoch: "server" },
-      };
-      assert.equal(step(current, event).ok, allowed.includes(phase));
-      assert.equal(step({ ...current, failed: true }, event).ok, false);
-    }
-  }
 });
 test("manager policy is evaluated through commit step and fenced after failure", () => {
   const state: State = { stage: "reserved" };

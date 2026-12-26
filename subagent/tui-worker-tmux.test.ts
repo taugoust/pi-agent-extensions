@@ -18,21 +18,23 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire, syncBuiltinESMExports } from "node:module";
+import { once } from "node:events";
+import { randomBytes } from "node:crypto";
 import {
   TuiWorkerTmux,
   tuiWorkerLaunchContract,
   processIdentity,
-  processIsAlive,
   launchGateShell,
   workerExtensionPath,
 } from "./tui-worker-tmux.ts";
+import { stopWorkerScope, workerRunning, workerUnit } from "./worker-scope.ts";
+import { ownerLockPath, takeOwnerLock } from "./owner-lock.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { JobStore } from "../background-job/store.ts";
-import { processGroupIdAsync, processIdentityEnvironment } from "../shared/process-identity.mjs";
 import {
   readRetainedConversation,
   validateRetainedConversationFile,
@@ -41,6 +43,32 @@ import {
 const exec = promisify(execFile);
 const rawPi = process.env.PI_TUI_TEST_PI;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const randomEpoch = () => randomBytes(16).toString("hex");
+/** The gate script that a pane command runs in its scope, unquoted. */
+const gateScript = (command: string) =>
+  spawnSync("/bin/sh", ["-c", `printf %s ${command.slice(command.indexOf("/bin/sh -c ") + 11)}`], {
+    encoding: "utf8",
+  }).stdout;
+
+/** Runs `sleep` in an attempt's scope, as a worker's pane does. */
+async function scopedProcess(workerEpoch: string) {
+  const child = spawn(
+    "systemd-run",
+    [
+      "--user",
+      "--scope",
+      "--quiet",
+      "--unit",
+      workerUnit({ workerEpoch }),
+      "--",
+      "sh",
+      "-c",
+    ].concat("echo started; exec sleep 60"),
+    { stdio: ["ignore", "pipe", "ignore"] },
+  );
+  await once(child.stdout!, "data");
+  return child;
+}
 
 for (const foreground of [false, true]) {
   test(
@@ -51,6 +79,7 @@ for (const foreground of [false, true]) {
       const backend = new TuiWorkerTmux();
       const calls: string[][] = [];
       (backend as any).epoch = async () => "1:2";
+      (backend as any).scopeStarted = async () => {};
       (backend as any).locate = async (_socket: string, pane: string, nonce: string) => ({
         socketPath: "/tmp/fake",
         serverEpoch: "1:2",
@@ -73,7 +102,7 @@ for (const foreground of [false, true]) {
           assert.equal(sessionHeader.type, "session");
           assert.equal(sessionHeader.cwd, root);
           assert.ok(sessionHeader.id, "the SDK identity exists before the worker process starts");
-          const command = args[args.indexOf(";") - 1];
+          const command = args.includes(";") ? args[args.indexOf(";") - 1] : args.at(-1);
           assert.equal(intent.launchToken, intent.nonce);
           assert.equal(
             intent.command,
@@ -138,7 +167,9 @@ for (const foreground of [false, true]) {
             PI_SESSION_ROUTING_OWNER_SESSION: "trusted-owner",
           },
         });
-        const command = calls.flat().join(" ");
+        const command = gateScript(
+          calls.flat().find((arg) => arg.startsWith("PASEO_MANAGED_LAUNCH="))!,
+        );
         assert.match(command, /'-u' 'PI_SESSION_ROUTING_FILE'/);
         assert.match(command, /'-u' 'PI_SESSION_ROUTING_OWNER_SESSION'/);
         assert.match(command, /PI_SESSION_ROUTING_FILE=\/trusted\/profile\.json/);
@@ -150,8 +181,7 @@ for (const foreground of [false, true]) {
         assert.doesNotMatch(command, /stale\/tmux|stale-owner/);
         assert.equal(manifest.ownerSessionId, "owner");
         const savedPane = JSON.parse(await readFile(join(root, "launch-pane.json"), "utf8"));
-        assert.equal(savedPane.panePid, manifest.panePid);
-        assert.equal(savedPane.paneProcessToken, manifest.paneProcessToken);
+        assert.equal(savedPane.paneId, manifest.placement!.paneId);
         const before = calls.length;
         await assert.rejects(
           backend.launch({
@@ -198,6 +228,7 @@ test(
     const backend = new TuiWorkerTmux(),
       calls: string[][] = [];
     (backend as any).epoch = async () => "1:2";
+    (backend as any).scopeStarted = async () => {};
     (backend as any).locate = async (_socket: string, pane: string, nonce: string) => ({
       socketPath: "/tmp/fake",
       serverEpoch: "1:2",
@@ -262,7 +293,8 @@ test("early worker exit retains bounded safe startup diagnostics", async () => {
   const root = await mkdtemp(join(tmpdir(), "worker-startup-exit-"));
   const backend = new TuiWorkerTmux();
   const placement = { socketPath: "/fixture/tmux", paneId: "%42" };
-  (backend as any).inspect = async () => ({ dead: true, placement, panePid: 42 });
+  (backend as any).inspect = async () => ({ dead: true });
+  (backend as any).currentPlacement = async () => placement;
   (backend as any).run = async (_socket: string, args: string[]) => {
     assert.deepEqual(args.slice(0, 3), ["display-message", "-p", "-t"]);
     return "17|";
@@ -294,43 +326,12 @@ test("early worker exit retains bounded safe startup diagnostics", async () => {
   }
 });
 
-test("early worker exit does not retain diagnostics after pane ownership changes", async () => {
-  const root = await mkdtemp(join(tmpdir(), "worker-startup-replaced-"));
-  const backend = new TuiWorkerTmux();
-  const placement = { socketPath: "/fixture/tmux", paneId: "%42" };
-  let inspections = 0;
-  (backend as any).inspect = async () => ({
-    dead: inspections++ === 0,
-    placement: inspections > 1 ? { ...placement, paneId: "%43" } : placement,
-    panePid: 42,
-  });
-  let paneReads = 0;
-  (backend as any).run = async () => {
-    paneReads++;
-    throw new Error("must not read replaced pane");
-  };
-  const diagnosticPath = join(root, "startup-failure.json");
-  try {
-    const manifest = {
-      sessionFile: join(root, "session.jsonl"),
-      workerEpoch: "epoch",
-      execution: "tmux",
-      presentation: "background",
-      launchMode: "none",
-    } as TuiWorkerManifest;
-    await assert.rejects(backend.waitReady(manifest, 100));
-    assert.equal(paneReads, 0);
-    await assert.rejects(readFile(diagnosticPath), { code: "ENOENT" });
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
 test("startup timeout retains a safe trust diagnosis rather than terminal secrets", async () => {
   const root = await mkdtemp(join(tmpdir(), "worker-startup-diagnostic-"));
   const backend = new TuiWorkerTmux();
   const placement = { socketPath: "/fixture/tmux", paneId: "%42" };
-  (backend as any).inspect = async () => ({ dead: false, placement });
+  (backend as any).inspect = async () => ({ dead: false });
+  (backend as any).currentPlacement = async () => placement;
   (backend as any).run = async () =>
     "Trust project folder?\nprivate-credential-must-not-be-retained";
   try {
@@ -409,12 +410,12 @@ async function slowStatusWorker(
 
 function liveBackend(inspections: { count: number }) {
   const backend = new TuiWorkerTmux();
-  const placement = { socketPath: "/fixture/tmux", paneId: "%42" };
   (backend as any).inspect = async () => {
     inspections.count++;
-    await sleep(200); // a slow tmux server
-    return { dead: false, placement, panePid: 42 };
+    await sleep(200); // a slow systemd query
+    return { dead: false };
   };
+  (backend as any).currentPlacement = async () => ({ socketPath: "/fixture/tmux", paneId: "%42" });
   (backend as any).run = async () => "";
   return backend;
 }
@@ -502,164 +503,44 @@ test("startup timeout says the worker answered but was never ready for prompts",
   }
 });
 
-test("a failed startup stops the live worker process group and removes its pane", async () => {
-  const root = await mkdtemp(join(tmpdir(), "worker-startup-stop-"));
-  // A process group leader, like a tmux pane process, with a child of its own.
-  const child = spawn("sh", ["-c", "trap '' HUP; sleep 60 & wait"], {
-    detached: true,
-    stdio: "ignore",
-  });
-  const pid = child.pid!;
-  const exited = new Promise((done) => child.once("exit", done));
-  const token = await processIdentity(pid);
-  const backend = new TuiWorkerTmux();
-  const placement = {
-    socketPath: "/fixture/tmux",
-    serverEpoch: "1:2",
-    sessionId: "$1",
-    windowId: "@1",
-    paneId: "%42",
-    ownershipNonce: "nonce",
-  };
-  (backend as any).inspect = async () => ({
-    dead: !(await processIsAlive(pid, token)),
-    placement,
-    panePid: pid,
-  });
-  const commands: string[][] = [];
-  (backend as any).run = async (_socket: string, args: string[]) => {
-    commands.push(args);
-    return "";
-  };
-  try {
-    const manifest = {
-      groupId: `subagent-job-${"1".repeat(24)}`,
-      workerEpoch: "epoch",
-      controlSocket: join(root, "missing.sock"),
-      sessionFile: join(root, "session.jsonl"),
-      placement,
-      panePid: pid,
-      paneProcessToken: token,
-    } as TuiWorkerManifest;
-    await backend.stopFailedStartup(manifest, 2000);
-    await exited;
-    assert.equal(await processIsAlive(pid, token), false);
-    const kill = commands.find((args) => args[0] === "if-shell");
-    assert.ok(kill?.includes("kill-pane -t %42"));
-    assert.match(kill!.join(" "), /#\{pane_dead\}/, "only a dead owned pane is removed");
-  } finally {
+test("stopping a failed startup or forcing a stop ends the attempt's whole scope", async () => {
+  for (const stop of ["stopFailedStartup", "forceStop"] as const) {
+    const root = await mkdtemp(join(tmpdir(), "worker-scope-stop-"));
+    const workerEpoch = randomEpoch();
+    const child = await scopedProcess(workerEpoch);
+    const exited = once(child, "exit");
+    const placement = {
+      socketPath: "/fixture/tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%42",
+      ownershipNonce: "nonce",
+    };
+    const backend = new TuiWorkerTmux();
+    const commands: string[][] = [];
+    (backend as any).locate = async () => placement;
+    (backend as any).run = async (_socket: string, args: string[]) => {
+      commands.push(args);
+      return "";
+    };
     try {
-      process.kill(-pid, "SIGKILL");
-    } catch {}
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("force stop targets only the boot-qualified authenticated pane process group", async () => {
-  const root = await mkdtemp(join(tmpdir(), "worker-force-stop-"));
-  const child = spawn("sh", ["-c", "trap '' HUP; sleep 60 & wait"], {
-    detached: true,
-    stdio: "ignore",
-  });
-  const pid = child.pid!;
-  const exited = new Promise((done) => child.once("exit", done));
-  const token = await processIdentity(pid);
-  const environment = processIdentityEnvironment();
-  const placement = {
-    socketPath: "/fixture/tmux",
-    serverEpoch: "1:2",
-    sessionId: "$1",
-    windowId: "@1",
-    paneId: "%42",
-    ownershipNonce: "nonce",
-  };
-  const manifest = {
-    groupId: `subagent-job-${"1".repeat(24)}`,
-    workerEpoch: "epoch",
-    controlSocket: join(root, "control.sock"),
-    sessionFile: join(root, "session.jsonl"),
-    placement,
-    panePid: pid,
-    paneProcessToken: token,
-    processBootId: environment.bootId,
-    processPidNamespace: environment.pidNamespace,
-  } as TuiWorkerManifest;
-  const backend = new TuiWorkerTmux();
-  (backend as any).inspect = async () => ({ dead: false, placement, panePid: pid });
-  try {
-    const proof = await backend.forceStopUnresponsive(manifest);
-    await exited;
-    assert.equal(proof.workerEpoch, manifest.workerEpoch);
-    assert.equal(proof.paneId, placement.paneId);
-    assert.equal(proof.panePid, pid);
-    assert.equal(proof.processToken, token);
-    assert.equal(proof.processBootId, environment.bootId);
-    assert.equal(await processIsAlive(pid, token), false);
-
-    const mismatch = spawn("sh", ["-c", "trap '' HUP; sleep 60 & wait"], {
-      detached: true,
-      stdio: "ignore",
-    });
-    const mismatchToken = await processIdentity(mismatch.pid!);
-    const mismatchManifest = {
-      ...manifest,
-      panePid: mismatch.pid,
-      paneProcessToken: mismatchToken,
-      processBootId: "different-boot",
-    } as TuiWorkerManifest;
-    await assert.rejects(backend.forceStopUnresponsive(mismatchManifest));
-    assert.equal(await processIsAlive(mismatch.pid!, mismatchToken), true);
-    const validBoot = {
-      ...mismatchManifest,
-      processBootId: environment.bootId,
-      processPidNamespace: environment.pidNamespace,
-    } as TuiWorkerManifest;
-    (backend as any).inspect = async () => ({
-      dead: false,
-      placement,
-      panePid: mismatch.pid,
-    });
-    await assert.rejects(
-      backend.forceStopUnresponsive({ ...validBoot, paneProcessToken: `${mismatch.pid}:0` }),
-    );
-    await assert.rejects(
-      backend.forceStopUnresponsive({ ...validBoot, panePid: mismatch.pid! + 1 }),
-    );
-    await assert.rejects(
-      backend.forceStopUnresponsive({
-        ...validBoot,
-        panePid: undefined,
-        paneProcessToken: undefined,
-      } as TuiWorkerManifest),
-    );
-    assert.equal(await processIsAlive(mismatch.pid!, mismatchToken), true);
-    try {
-      process.kill(-mismatch.pid!, "SIGKILL");
-    } catch {}
-
-    const otherGroup = spawn("sh", ["-c", "sleep 60"], { stdio: "ignore" });
-    const otherToken = await processIdentity(otherGroup.pid!);
-    const otherPgid = await processGroupIdAsync(otherGroup.pid!);
-    assert.notEqual(otherPgid, otherGroup.pid);
-    (backend as any).inspect = async () => ({
-      dead: false,
-      placement,
-      panePid: otherGroup.pid,
-    });
-    await assert.rejects(
-      backend.forceStopUnresponsive({
-        ...manifest,
-        panePid: otherGroup.pid,
-        paneProcessToken: otherToken,
-      } as TuiWorkerManifest),
-    );
-    assert.equal(await processIsAlive(otherGroup.pid!, otherToken), true);
-    otherGroup.kill("SIGTERM");
-  } finally {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {}
-    await rm(root, { recursive: true, force: true });
+      const manifest = {
+        workerEpoch,
+        sessionFile: join(root, "session.jsonl"),
+        placement,
+      } as TuiWorkerManifest;
+      await backend[stop](manifest);
+      await exited;
+      assert.equal(await workerRunning(manifest), false);
+      if (stop === "forceStop") {
+        const proof = JSON.parse(await readFile(join(root, "force-stop-proof.json"), "utf8"));
+        assert.deepEqual([proof.workerEpoch, proof.paneId], [workerEpoch, placement.paneId]);
+      } else assert.equal(commands[0].at(-1), `kill-pane -t ${placement.paneId}`);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await rm(root, { recursive: true, force: true });
+    }
   }
 });
 
@@ -713,6 +594,7 @@ test("worker launch commands override stale roots and retain nested inheritance"
     const commands: string[] = [];
     const launcher = await realpath(process.execPath);
     (backend as any).epoch = async () => "1:2";
+    (backend as any).scopeStarted = async () => {};
     (backend as any).locate = async (_socket: string, pane: string, nonce: string) => ({
       socketPath: "/tmp/fake",
       serverEpoch: "1:2",
@@ -750,8 +632,8 @@ test("worker launch commands override stale roots and retain nested inheritance"
       launcher: process.execPath,
       launchMode: "none",
     });
-    const shell = commands[0];
-    assert.ok(shell, "launch command must reach the tmux transport");
+    assert.ok(commands[0], "launch command must reach the tmux transport");
+    const shell = gateScript(commands[0]);
     const execAt = shell.indexOf("exec ");
     const launcherAt = shell.lastIndexOf(`${quoteShell(launcher)} '--session'`);
     assert.ok(execAt >= 0 && launcherAt > execAt, "launch command retains its env prefix");
@@ -879,16 +761,11 @@ test("public reap retries after prepare_reap refusal and stops its exact group",
   const root = await mkdtemp(join(tmpdir(), "worker-reap-retry-stop-"));
   const directory = root;
   const store = new TuiWorkerStore(directory, true);
-  const child = spawn("sh", ["-c", "trap '' HUP; sleep 60 & wait"], {
-    detached: true,
-    stdio: "ignore",
-  });
-  const panePid = child.pid!;
-  const paneProcessToken = await processIdentity(panePid);
-  const host = processIdentityEnvironment();
+  const workerEpoch = randomEpoch();
+  const child = await scopedProcess(workerEpoch);
   const placement = {
     socketPath: join(root, "tmux.sock"),
-    serverEpoch: await processIdentity(process.pid),
+    serverEpoch: "1:2",
     sessionId: "$1",
     windowId: "@1",
     paneId: "%7",
@@ -902,15 +779,11 @@ test("public reap retries after prepare_reap refusal and stops its exact group",
     groupId: `subagent-job-${"c".repeat(24)}`,
     childId: `subagent-child-${"d".repeat(24)}`,
     attempt: 1,
-    workerEpoch: "e".repeat(32),
+    workerEpoch,
     controlToken: "f".repeat(64),
     controlSocket: join(directory, "control.sock"),
     sessionFile: join(directory, "session.jsonl"),
     placement,
-    panePid,
-    paneProcessToken,
-    processBootId: host.bootId,
-    processPidNamespace: host.pidNamespace,
     launchMode: "none",
     presentation: "background",
   };
@@ -933,7 +806,8 @@ test("public reap retries after prepare_reap refusal and stops its exact group",
   const backend = new TuiWorkerTmux();
   (backend as any).workerStatusTimeoutMs = 100;
   let stopped = false;
-  (backend as any).inspect = async () => ({ dead: stopped, panePid, placement });
+  (backend as any).inspect = async () => ({ dead: stopped });
+  (backend as any).locate = async () => placement;
   const paneRemovals: string[][] = [];
   (backend as any).run = async (_socket: string, args: string[]) => {
     paneRemovals.push(args);
@@ -941,11 +815,10 @@ test("public reap retries after prepare_reap refusal and stops its exact group",
     return "";
   };
   let stopCalls = 0;
-  const stop = backend.forceStopUnresponsive.bind(backend);
-  (backend as any).forceStopUnresponsive = async (target: TuiWorkerManifest) => {
+  const stop = backend.forceStop.bind(backend);
+  (backend as any).forceStop = async (target: TuiWorkerManifest) => {
     stopCalls++;
-    assert.equal(target.panePid, panePid);
-    assert.equal(target.paneProcessToken, paneProcessToken);
+    assert.equal(target.workerEpoch, workerEpoch);
     const proof = await stop(target);
     stopped = true;
     await worker.close();
@@ -957,7 +830,7 @@ test("public reap retries after prepare_reap refusal and stops its exact group",
     await assert.rejects(backend.reap(manifest, 100));
     assert.equal(prepareCalls, 1, "the first refusal must come from prepare_reap");
     assert.equal(stopCalls, 0, "a semantic prepare_reap refusal must not signal a live worker");
-    assert.equal(await processIsAlive(panePid, paneProcessToken), true);
+    assert.equal(await workerRunning(manifest), true);
     await worker.close();
     await unlink(manifest.controlSocket).catch(() => {});
 
@@ -978,7 +851,7 @@ test("public reap retries after prepare_reap refusal and stops its exact group",
     await assert.rejects(backend.reap(manifest, 100));
     assert.equal(stopCalls, 0, "ordinary reap must not stop on a status timeout");
     assert.equal(hangingRequests.length, 1, "ordinary retry must request fresh status");
-    assert.equal(await processIsAlive(panePid, paneProcessToken), true);
+    assert.equal(await workerRunning(manifest), true);
 
     const proof = await backend.reap(manifest, 100, {
       force: true,
@@ -993,9 +866,8 @@ test("public reap retries after prepare_reap refusal and stops its exact group",
     const durableStopProof = JSON.parse(
       await readFile(store.path("force-stop-proof.json"), "utf8"),
     );
-    assert.equal(durableStopProof.processToken, paneProcessToken);
-    assert.equal(durableStopProof.processBootId, host.bootId);
-    assert.equal(await processIsAlive(panePid, paneProcessToken), false);
+    assert.equal(durableStopProof.workerEpoch, workerEpoch);
+    assert.equal(await workerRunning(manifest), false);
     const tombstone = JSON.parse(await readFile(store.path("reaped.json"), "utf8"));
     assert.equal(tombstone.workerEpoch, manifest.workerEpoch);
     assert.equal(tombstone.paneId, placement.paneId);
@@ -1006,9 +878,7 @@ test("public reap retries after prepare_reap refusal and stops its exact group",
   } finally {
     await worker.close().catch(() => {});
     if (hangingServer) await new Promise<void>((resolve) => hangingServer!.close(() => resolve()));
-    try {
-      process.kill(-panePid, "SIGKILL");
-    } catch {}
+    await stopWorkerScope({ workerEpoch });
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -1019,16 +889,11 @@ test(
   async () => {
     const root = await mkdtemp(join(tmpdir(), "worker-reap-retry-stop-"));
     const store = new TuiWorkerStore(root, true);
-    const pane = spawn("sh", ["-c", "trap '' HUP; sleep 60 & wait"], {
-      detached: true,
-      stdio: "ignore",
-    });
-    const panePid = pane.pid!;
-    const paneProcessToken = await processIdentity(panePid);
-    const host = processIdentityEnvironment();
+    const workerEpoch = randomEpoch();
+    await scopedProcess(workerEpoch);
     const placement = {
       socketPath: join(root, "tmux.sock"),
-      serverEpoch: await processIdentity(process.pid),
+      serverEpoch: "1:2",
       sessionId: "$1",
       windowId: "@1",
       paneId: "%7",
@@ -1042,15 +907,11 @@ test(
       groupId: `subagent-job-${"c".repeat(24)}`,
       childId: `subagent-child-${"d".repeat(24)}`,
       attempt: 1,
-      workerEpoch: "e".repeat(32),
+      workerEpoch,
       controlToken: "f".repeat(64),
       controlSocket: join(root, "control.sock"),
       sessionFile: join(root, "session.jsonl"),
       placement,
-      panePid,
-      paneProcessToken,
-      processBootId: host.bootId,
-      processPidNamespace: host.pidNamespace,
       launchMode: "none",
       presentation: "background",
     };
@@ -1071,7 +932,8 @@ test(
     const backend = new TuiWorkerTmux();
     (backend as any).workerStatusTimeoutMs = 1000;
     let stopped = false;
-    (backend as any).inspect = async () => ({ dead: stopped, panePid, placement });
+    (backend as any).inspect = async () => ({ dead: stopped });
+    (backend as any).locate = async () => placement;
     const paneRemovals: string[][] = [];
     (backend as any).run = async (_socket: string, args: string[]) => {
       paneRemovals.push(args);
@@ -1079,13 +941,12 @@ test(
       return "";
     };
     let stopCalls = 0;
-    const stop = backend.forceStopUnresponsive.bind(backend);
+    const stop = backend.forceStop.bind(backend);
     let hangingServer: ReturnType<typeof createServer> | undefined;
     const hangingRequests: any[] = [];
-    (backend as any).forceStopUnresponsive = async (target: TuiWorkerManifest) => {
+    (backend as any).forceStop = async (target: TuiWorkerManifest) => {
       stopCalls++;
-      assert.equal(target.panePid, panePid);
-      assert.equal(target.paneProcessToken, paneProcessToken);
+      assert.equal(target.workerEpoch, workerEpoch);
       const proof = await stop(target);
       stopped = true;
       if (hangingServer)
@@ -1096,7 +957,7 @@ test(
       await assert.rejects(backend.reap(manifest, 100));
       assert.equal(prepareCalls, 1, "the first refusal must come from prepare_reap");
       assert.equal(stopCalls, 0, "semantic refusal must not signal a live worker");
-      assert.equal(await processIsAlive(panePid, paneProcessToken), true);
+      assert.equal(await workerRunning(manifest), true);
       await worker.close();
       hangingServer = createServer((socket) => {
         socket.on("error", () => {});
@@ -1122,7 +983,7 @@ test(
       assert.equal(hangingRequests[0].operation, "status");
       assert.equal(proof?.workerEpoch, manifest.workerEpoch);
       assert.equal(proof?.paneId, placement.paneId);
-      assert.equal(await processIsAlive(panePid, paneProcessToken), false);
+      assert.equal(await workerRunning(manifest), false);
       const tombstone = JSON.parse(await readFile(store.path("reaped.json"), "utf8"));
       assert.equal(tombstone.workerEpoch, manifest.workerEpoch);
       assert.equal(tombstone.paneId, placement.paneId);
@@ -1134,9 +995,7 @@ test(
       await worker.close().catch(() => {});
       if (hangingServer?.listening)
         await new Promise<void>((resolve) => hangingServer!.close(() => resolve()));
-      try {
-        process.kill(-panePid, "SIGKILL");
-      } catch {}
+      await stopWorkerScope({ workerEpoch });
       await rm(root, { recursive: true, force: true });
     }
   },
@@ -1149,20 +1008,15 @@ test(
     const root = await mkdtemp(join(tmpdir(), "manager-reap-status-retry-"));
     const workerDirectory = join(root, "workers", "a".repeat(24));
     const store = new TuiWorkerStore(workerDirectory, true);
-    const pane = spawn("sh", ["-c", "trap '' HUP; sleep 60 & wait"], {
-      detached: true,
-      stdio: "ignore",
-    });
-    const panePid = pane.pid!;
-    const paneProcessToken = await processIdentity(panePid);
-    const host = processIdentityEnvironment();
+    const workerEpoch = randomEpoch();
+    await scopedProcess(workerEpoch);
     const owner = "retry-parent";
     const groupId = `subagent-job-${"b".repeat(24)}`;
     const childId = `subagent-child-${"c".repeat(24)}`;
     const taskId = `subagent-task-${"d".repeat(24)}`;
     const placement = {
       socketPath: join(root, "tmux.sock"),
-      serverEpoch: await processIdentity(process.pid),
+      serverEpoch: "1:2",
       sessionId: "$1",
       windowId: "@1",
       paneId: "%8",
@@ -1177,15 +1031,11 @@ test(
       groupId,
       childId,
       attempt: 1,
-      workerEpoch: "f".repeat(32),
+      workerEpoch,
       controlToken: "1".repeat(64),
       controlSocket: join(workerDirectory, "control.sock"),
       sessionFile: join(workerDirectory, "session.jsonl"),
       placement,
-      panePid,
-      paneProcessToken,
-      processBootId: host.bootId,
-      processPidNamespace: host.pidNamespace,
       launchMode: "none",
       presentation: "background",
     };
@@ -1216,7 +1066,8 @@ test(
     const backend = new TuiWorkerTmux();
     (backend as any).workerStatusTimeoutMs = 1000;
     let stopped = false;
-    (backend as any).inspect = async () => ({ dead: stopped, panePid, placement });
+    (backend as any).inspect = async () => ({ dead: stopped });
+    (backend as any).locate = async () => placement;
     const paneRemovals: string[][] = [];
     (backend as any).run = async (_socket: string, args: string[]) => {
       paneRemovals.push(args);
@@ -1225,7 +1076,7 @@ test(
     };
     let stopCalls = 0;
     let signalCalls = 0;
-    const stop = backend.forceStopUnresponsive.bind(backend);
+    const stop = backend.forceStop.bind(backend);
     let hangingServer: ReturnType<typeof createServer> | undefined;
     let staleStatusServer: ReturnType<typeof createServer> | undefined;
     let staleStatusConnection: any;
@@ -1237,9 +1088,9 @@ test(
       signalStaleRequest = resolve;
     });
     const realManifest = manager.manifest.bind(manager);
-    (backend as any).forceStopUnresponsive = async (target: TuiWorkerManifest) => {
+    (backend as any).forceStop = async (target: TuiWorkerManifest) => {
       stopCalls++;
-      if (await processIsAlive(panePid, paneProcessToken)) signalCalls++;
+      if (await workerRunning(target)) signalCalls++;
       const proof = await stop(target);
       stopped = true;
       await worker.close();
@@ -1274,7 +1125,7 @@ test(
       cancelled: false,
       children: [childRecord],
       caller: placement,
-      parentOwnerToken: await processIdentity(process.pid),
+      parentOwnerToken: "fixture-parent",
       operatorEnabled: false,
       launcher: "/nix/store/fixture/bin/pi",
       launchMode: "none",
@@ -1356,8 +1207,8 @@ test(
       assert.equal(childRecord.verifiedProcessStopped, true);
       assert.equal(childRecord.reaped, false);
       assert.equal(
-        childRecord.forceStopProof.processToken,
-        paneProcessToken,
+        childRecord.forceStopProof.workerEpoch,
+        workerEpoch,
         "stop proof must persist before cleanup refusal",
       );
       await assert.rejects(readFile(store.path("reaped.json")), { code: "ENOENT" });
@@ -1410,7 +1261,7 @@ test(
         "retry uses its saved stop proof without fresh status",
       );
       assert.equal(hangingRequests[0].operation, "status");
-      assert.equal(await processIsAlive(panePid, paneProcessToken), false);
+      assert.equal(await workerRunning(manifest), false);
       assert.equal(paneRemovals.length, 1);
       assert.equal(paneRemovals[0][3], placement.paneId);
     } finally {
@@ -1420,512 +1271,8 @@ test(
       staleStatusConnection?.destroy();
       if (staleStatusServer?.listening)
         await new Promise<void>((resolve) => staleStatusServer!.close(() => resolve()));
-      try {
-        process.kill(-panePid, "SIGKILL");
-      } catch {}
+      await stopWorkerScope({ workerEpoch });
       await manager.shutdown(false);
-      await rm(root, { recursive: true, force: true });
-    }
-  },
-);
-
-test(
-  "inspection retries vanished /proc only with fresh owned tmux death evidence",
-  { skip: process.platform !== "linux" },
-  async (t) => {
-    // Outside Linux's PID range; this deterministically models exit between the
-    // tmux live snapshot and /proc read without racing a real process scheduler.
-    const vanishedPid = 2147483647;
-    await assert.rejects(processIdentity(vanishedPid), { code: "ENOENT" });
-    const epoch = await processIdentity(process.pid);
-    const root = await mkdtemp(join(tmpdir(), "pi-tui-inspect-"));
-    const manifest = {
-      groupId: "owned-group",
-      workerEpoch: "worker-epoch",
-      sessionFile: join(root, "session.jsonl"),
-      panePid: vanishedPid,
-      paneProcessToken: `${vanishedPid}:123`,
-      placement: {
-        socketPath: "/fixture/tmux.sock",
-        serverEpoch: epoch,
-        sessionId: "$1",
-        windowId: "@1",
-        paneId: "%1",
-        ownershipNonce: "owned-nonce",
-      },
-    } as TuiWorkerManifest;
-    const live = `owned-nonce|owned-group|0|${vanishedPid}`;
-    const dead = `owned-nonce|owned-group|1|${vanishedPid}`;
-    const fixture = (snapshots: string[], changeEpoch = false) => {
-      const backend = new TuiWorkerTmux();
-      let reads = 0,
-        kills = 0,
-        epochs = 0;
-      // Stub only the tmux transport; production /proc reads and reap logic run.
-      (backend as any).run = async (socket: string, args: string[]) => {
-        assert.equal(socket, manifest.placement.socketPath);
-        if (args.at(-1) === "#{pid}") {
-          epochs++;
-          return String(changeEpoch && epochs > 1 ? process.ppid : process.pid);
-        }
-        if (args.at(-1) === "#{session_id}|#{window_id}|#{pane_id}") return "$1|@1|%1";
-        if (args.at(-1)?.includes("#{pane_dead}"))
-          return snapshots[Math.min(reads++, snapshots.length - 1)];
-        if (args[0] === "if-shell") {
-          kills++;
-          assert(args[4].includes("#{pane_dead}"));
-          return "";
-        }
-        throw new Error(`Unexpected tmux command: ${args.join(" ")}`);
-      };
-      return { backend, reads: () => reads, kills: () => kills };
-    };
-    try {
-      await t.test(
-        "reap succeeds after revalidated dead snapshot and remains idempotent",
-        async () => {
-          const f = fixture([live, dead]);
-          const store = new TuiWorkerStore(root);
-          const state = store.readState();
-          state.sealed = true;
-          state.reapReservation = "verified-reservation";
-          state.jobCleanup = {
-            workerEpoch: manifest.workerEpoch,
-            artifact: store.artifact("job-cleanup", 1, {
-              workerEpoch: manifest.workerEpoch,
-              report: { jobs: [], subagents: { groups: [] } },
-            }),
-          };
-          store.writeState(state);
-          await f.backend.reap(manifest);
-          assert.equal(f.reads(), 3, "reap must reverify immediately before deletion");
-          assert.equal(f.kills(), 1);
-          await f.backend.reap(manifest);
-          assert.equal(f.kills(), 1);
-        },
-      );
-      await t.test("ESRCH follows the owned snapshot retry without bypassing guards", async (t) => {
-        const nativeFs = createRequire(import.meta.url)("node:fs/promises");
-        const originalReadFile = nativeFs.readFile;
-        const serverPid = vanishedPid - 1;
-        let errorCode = "ESRCH";
-        nativeFs.readFile = async (path: unknown, ...args: unknown[]) => {
-          if (path === `/proc/${vanishedPid}/stat` || path === `/proc/${serverPid}/stat`)
-            throw Object.assign(new Error("Process entry disappeared"), { code: errorCode });
-          return originalReadFile(path, ...args);
-        };
-        syncBuiltinESMExports();
-        try {
-          await t.test("rechecks before accepting a dead owned pane", async () => {
-            const f = fixture([live, dead]);
-            const result = await f.backend.inspect(manifest);
-            assert.equal(result.dead, true);
-            assert.equal(result.panePid, vanishedPid);
-            assert.equal(f.reads(), 2);
-            assert.equal(f.kills(), 0);
-          });
-          for (const [name, snapshot] of [
-            ["nonce", dead.replace("owned-nonce", "foreign-nonce")],
-            ["group", dead.replace("owned-group", "foreign-group")],
-            ["PID", dead.replace(String(vanishedPid), String(process.pid))],
-          ])
-            await t.test(`refuses changed ${name} after ESRCH`, async () => {
-              const f = fixture([live, snapshot]);
-              await assert.rejects(f.backend.inspect(manifest));
-              assert.equal(f.reads(), 2);
-              assert.equal(f.kills(), 0);
-            });
-          await t.test("keeps retries bounded while tmux still reports live", async () => {
-            const f = fixture([live]);
-            await assert.rejects(f.backend.inspect(manifest), { code: "ESRCH" });
-            assert.equal(f.reads(), 3);
-            assert.equal(f.kills(), 0);
-          });
-          await t.test("does not retry unrelated proc errors", async () => {
-            errorCode = "EACCES";
-            const f = fixture([live, dead]);
-            await assert.rejects(f.backend.inspect(manifest), { code: "EACCES" });
-            assert.equal(f.reads(), 1);
-            assert.equal(f.kills(), 0);
-            errorCode = "ESRCH";
-          });
-          await t.test(
-            "reconciles a missing server only with both process identities gone",
-            async () => {
-              const gone = {
-                ...manifest,
-                placement: { ...manifest.placement, serverEpoch: `${serverPid}:456` },
-              };
-              const f = fixture([live]);
-              (f.backend as any).run = async () => {
-                throw Object.assign(new Error("Private server disappeared"), { code: "ENOENT" });
-              };
-              const result = await f.backend.inspect(gone);
-              assert.equal(result.dead, true);
-              assert.equal(result.gone, true);
-              assert.equal(f.kills(), 0);
-            },
-          );
-        } finally {
-          nativeFs.readFile = originalReadFile;
-          syncBuiltinESMExports();
-        }
-      });
-      await t.test(
-        "hard-killed worker cancels and reaps its native jobs without a cleanup seal",
-        async () => {
-          await rm(join(root, "reaped.json"), { force: true });
-          await rm(join(root, "state.json"), { force: true });
-          await writeFile(
-            manifest.sessionFile,
-            `${JSON.stringify({ type: "session", id: "known-session" })}\n`,
-          );
-          const agentDir = await mkdtemp(join(tmpdir(), "hard-killed-agent-"));
-          const jobs = new JobStore(join(agentDir, "state", "background-jobs-v1"));
-          await jobs.initialize();
-          const jobId = `job-${"a".repeat(24)}`;
-          await jobs.create(
-            {
-              schemaVersion: 1,
-              id: jobId,
-              sessionId: "known-session",
-              command: "fixture",
-              cwd: root,
-              shell: "/bin/sh",
-              ownerPid: vanishedPid,
-              ownerToken: `${vanishedPid}:123`,
-              createdAt: new Date().toISOString(),
-            },
-            "fixture",
-            "",
-          );
-          await writeFile(jobs.path(jobId, "output.log"), "", { mode: 0o600 });
-          const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-          process.env.PI_CODING_AGENT_DIR = agentDir;
-          try {
-            const running = fixture([dead]);
-            await running.backend.reap(manifest);
-            assert.equal(running.kills(), 1);
-            assert.equal(await jobs.exists(jobs.jobDir(jobId)), false);
-          } finally {
-            if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-            else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-            await rm(agentDir, { recursive: true, force: true });
-            await rm(join(root, "reaped.json"), { force: true });
-            await rm(join(root, "state.json"), { force: true });
-          }
-        },
-      );
-      await t.test(
-        "old job-only cleanup proof cannot authorize deletion with unknown descendants",
-        async () => {
-          await writeFile(
-            manifest.sessionFile,
-            `${JSON.stringify({ type: "session", id: "known-session" })}\n`,
-          );
-          const f = fixture([dead]);
-          const store = new TuiWorkerStore(root);
-          const state = store.readState();
-          state.sealed = true;
-          state.reapReservation = "old-reservation";
-          state.jobCleanup = {
-            workerEpoch: manifest.workerEpoch,
-            artifact: store.artifact("job-cleanup", 2, {
-              workerEpoch: manifest.workerEpoch,
-              report: { jobs: [] },
-            }),
-          };
-          store.writeState(state);
-          await assert.rejects(f.backend.reap(manifest));
-          assert.equal(f.kills(), 0);
-        },
-      );
-      for (const [name, snapshot] of [
-        ["nonce", dead.replace("owned-nonce", "foreign-nonce")],
-        ["group", dead.replace("owned-group", "foreign-group")],
-        ["PID", dead.replace(String(vanishedPid), String(process.pid))],
-      ] as const)
-        await t.test(`rejects changed ${name} on retry`, async () => {
-          const f = fixture([live, snapshot]);
-          await assert.rejects(f.backend.inspect(manifest));
-          assert.equal(f.kills(), 0);
-        });
-      const liveManifest = {
-        ...manifest,
-        panePid: process.pid,
-        paneProcessToken: await processIdentity(process.pid),
-      };
-      for (const [name, response] of [
-        ["nonce", `foreign-nonce|owned-group|0|${process.pid}`],
-        ["group", `owned-nonce|foreign-group|0|${process.pid}`],
-        ["PID", `owned-nonce|owned-group|0|${process.pid + 1}`],
-      ])
-        await t.test(`refuses a valid changed ${name} immediately`, async () => {
-          const f = fixture([response]);
-          await assert.rejects(f.backend.inspect(liveManifest));
-          assert.equal(f.reads(), 1);
-          assert.equal(f.kills(), 0);
-        });
-      for (const [name, response] of [
-        ["nonce", "foreign-nonce|owned-group|1|"],
-        ["group", "owned-nonce|foreign-group|1|"],
-      ])
-        await t.test(`empty PID does not bypass changed ${name}`, async () => {
-          const f = fixture([response]);
-          await assert.rejects(f.backend.inspect(manifest));
-          assert.equal(f.reads(), 1);
-          assert.equal(f.kills(), 0);
-        });
-      await t.test("dead owned pane with an empty PID uses saved process proof", async () => {
-        const f = fixture(["owned-nonce|owned-group|1|"]);
-        const result = await f.backend.inspect(manifest);
-        assert.equal(result.dead, true);
-        assert.equal(result.panePid, vanishedPid);
-        assert.equal(result.panePidAvailable, false);
-        assert.equal(f.reads(), 1);
-        assert.equal(f.kills(), 0);
-      });
-      const removedPane = (listed: string) => {
-        const backend = new TuiWorkerTmux();
-        (backend as any).run = async (_socket: string, args: string[]) => {
-          if (args.at(-1) === "#{pid}") return String(process.pid);
-          if (args.at(-1)?.includes("#{pane_dead}"))
-            throw Object.assign(new Error("can't find pane"), { code: 1 });
-          if (args[0] === "list-panes") return listed;
-          throw new Error(`Unexpected tmux command: ${args.join(" ")}`);
-        };
-        return backend;
-      };
-      await t.test("a removed pane whose process is gone counts as gone", async () => {
-        const result = await removedPane("%7\n%9").inspect(manifest);
-        assert.equal(result.dead, true);
-        assert.equal(result.gone, true);
-      });
-      await t.test("a removed pane whose process is live is not proof", async () => {
-        await assert.rejects(removedPane("%7\n%9").inspect(liveManifest));
-      });
-      await t.test("a still listed pane that fails inspection is not proof", async () => {
-        const paneId = manifest.placement.paneId;
-        await assert.rejects(removedPane(`%7\n${paneId}`).inspect(manifest));
-      });
-      await t.test("empty PID reap preserves owner and epoch guards at mutation", async () => {
-        const reapRoot = join(root, "empty-pid-reap");
-        const reapManifest = { ...manifest, sessionFile: join(reapRoot, "session.jsonl") };
-        const store = new TuiWorkerStore(reapRoot, true);
-        const state = store.readState();
-        state.sealed = true;
-        state.reapReservation = "verified-reservation";
-        state.jobCleanup = {
-          workerEpoch: reapManifest.workerEpoch,
-          artifact: store.artifact("job-cleanup", 1, {
-            workerEpoch: reapManifest.workerEpoch,
-            report: { jobs: [], subagents: { groups: [] } },
-          }),
-        };
-        store.writeState(state);
-        const f = fixture(["owned-nonce|owned-group|1|"]);
-        let boundary = "";
-        const run = (f.backend as any).run;
-        (f.backend as any).run = async (socket: string, args: string[]) => {
-          if (args[0] === "if-shell") boundary = args[4];
-          return await run(socket, args);
-        };
-        await f.backend.reap(reapManifest);
-        assert.equal(f.reads(), 2);
-        assert.equal(f.kills(), 1);
-        assert.ok(boundary.includes("#{@pi_tui_worker_nonce}"));
-        assert.ok(boundary.includes("#{@pi_subagent_group_id}"));
-        assert.ok(boundary.includes(`#{==:#{pid},${process.pid}}`));
-        assert.ok(boundary.includes("#{==:#{pane_pid},}"));
-        assert.ok(boundary.includes("#{pane_dead}"));
-      });
-      await t.test("empty PID refuses reap while the saved process identity is live", async () => {
-        const livePidDirectory = join(root, "live-empty-pid");
-        await mkdir(livePidDirectory, { recursive: true, mode: 0o700 });
-        const livePidManifest = {
-          ...liveManifest,
-          sessionFile: join(livePidDirectory, "session.jsonl"),
-        };
-        const f = fixture(["owned-nonce|owned-group|1|"]);
-        await assert.rejects(f.backend.reap(livePidManifest));
-        assert.equal(f.reads(), 1);
-        assert.equal(f.kills(), 0);
-        await assert.rejects(readFile(join(root, "live-empty-pid", "reaped.json")), {
-          code: "ENOENT",
-        });
-      });
-      await t.test("live pane with an empty PID remains malformed", async () => {
-        const f = fixture(["owned-nonce|owned-group|0|"]);
-        await assert.rejects(f.backend.inspect(liveManifest));
-        // A partial reply is read again a bounded number of times (#358), then fails.
-        assert.equal(f.reads(), 4);
-        assert.equal(f.kills(), 0);
-      });
-      await t.test(
-        "does not infer death when replacement server sees the live pane PID",
-        async () => {
-          const liveManifest = {
-            ...manifest,
-            panePid: process.pid,
-            paneProcessToken: await processIdentity(process.pid),
-          };
-          const f = fixture([`owned-nonce|owned-group|0|${process.pid}`], true);
-          (f.backend as any).epoch = async () => "999999:5";
-          await assert.rejects(f.backend.inspect(liveManifest));
-          assert.equal(f.reads(), 0, "replacement server pane must not be queried");
-        },
-      );
-      await t.test(
-        "replacement server proves a reused pane PID belongs to another process",
-        async () => {
-          const reusedPidManifest = {
-            ...manifest,
-            panePid: process.pid,
-            paneProcessToken: `${process.pid}:0`,
-          };
-          const f = fixture([`owned-nonce|owned-group|0|${process.pid}`], true);
-          (f.backend as any).epoch = async () => "999999:5";
-          const result = await f.backend.inspect(reusedPidManifest);
-          assert.equal(result.dead, true);
-          assert.equal(result.gone, true);
-          assert.equal(result.placement, manifest.placement);
-          assert.equal(f.reads(), 0, "replacement server pane must not be queried");
-        },
-      );
-      await t.test("missing socket and live recorded server remain uncertain", async () => {
-        const f = fixture([live]);
-        (f.backend as any).epoch = async () => {
-          throw Object.assign(new Error("Missing socket. No server responded."), {
-            code: "ENOENT",
-          });
-        };
-        (f.backend as any).run = async () => {
-          throw new Error("Unexpected pane request. Socket is missing.");
-        };
-        await assert.rejects(f.backend.inspect(manifest));
-        assert.equal(f.reads(), 0);
-      });
-      await t.test("missing socket proves death only when both processes are gone", async () => {
-        const f = fixture([live]);
-        (f.backend as any).epoch = async () => {
-          throw Object.assign(new Error("Missing socket. No server responded."), {
-            code: "ENOENT",
-          });
-        };
-        const goneManifest = {
-          ...manifest,
-          placement: { ...manifest.placement, serverEpoch: `${vanishedPid}:456` },
-        };
-        const result = await f.backend.inspect(goneManifest);
-        assert.equal(result.dead, true);
-        assert.equal(result.gone, true);
-        assert.equal(f.reads(), 0);
-      });
-      await t.test("dead server with live pane process remains uncertain", async () => {
-        const f = fixture([live]);
-        (f.backend as any).epoch = async () => {
-          throw Object.assign(new Error("Missing socket. No server responded."), {
-            code: "ENOENT",
-          });
-        };
-        const liveManifest = {
-          ...manifest,
-          panePid: process.pid,
-          paneProcessToken: await processIdentity(process.pid),
-          placement: { ...manifest.placement, serverEpoch: `${vanishedPid}:456` },
-        };
-        await assert.rejects(f.backend.inspect(liveManifest));
-        assert.equal(f.reads(), 0);
-      });
-      await t.test("malformed recorded process identity is not classified as gone", async () => {
-        const malformedManifest = {
-          ...manifest,
-          panePid: process.pid,
-          paneProcessToken: `${process.pid}:fixture`,
-        };
-        const f = fixture([`owned-nonce|owned-group|1|${process.pid}`], true);
-        await assert.rejects(f.backend.inspect(malformedManifest));
-        assert.equal(f.reads(), 1, "only the old server snapshot may be queried");
-      });
-      await t.test("unprovable process state is not classified as gone", async () => {
-        const f = fixture([dead], true);
-        (f.backend as any).proveRestartedWorkerGone = async () => false;
-        await assert.rejects(f.backend.inspect(manifest));
-        assert.equal(f.reads(), 1, "only the old server snapshot may be queried");
-      });
-      await t.test(
-        "no-force reap marks only a proven vanished placement and is idempotent",
-        async () => {
-          const agentDir = join(root, "isolated-agent");
-          await mkdir(agentDir, { recursive: true, mode: 0o700 });
-          const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-          process.env.PI_CODING_AGENT_DIR = agentDir;
-          await writeFile(
-            manifest.sessionFile,
-            `${JSON.stringify({ type: "session", id: "isolated-session" })}\n`,
-            { mode: 0o600 },
-          );
-          const backend = new TuiWorkerTmux();
-          let killCalls = 0;
-          (backend as any).inspect = async () => ({
-            dead: true,
-            gone: true,
-            panePid: manifest.panePid,
-            placement: manifest.placement,
-          });
-          (backend as any).run = async () => {
-            killCalls++;
-            throw new Error("Unexpected tmux request. Placement is gone.");
-          };
-          try {
-            await backend.reap(manifest);
-            await backend.reap(manifest);
-            const tombstone = JSON.parse(await readFile(join(root, "reaped.json"), "utf8"));
-            assert.equal(tombstone.placementGone, true);
-            assert.equal(killCalls, 0);
-          } finally {
-            if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-            else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-          }
-        },
-      );
-      await t.test(
-        "configured verification blocks no-force reap of a vanished placement",
-        async () => {
-          await rm(join(root, "reaped.json"), { force: true });
-          const backend = new TuiWorkerTmux();
-          (backend as any).inspect = async () => ({ dead: true, gone: true });
-          let killCalls = 0;
-          (backend as any).run = async () => {
-            killCalls++;
-            throw new Error("Unexpected tmux request. Verification blocks reap.");
-          };
-          await assert.rejects(
-            backend.reap({ ...manifest, verification: [{ command: "true" }] } as any),
-          );
-          assert.equal(killCalls, 0);
-          await assert.rejects(readFile(join(root, "reaped.json")), { code: "ENOENT" });
-        },
-      );
-      await t.test("missing /proc never implies death and retry count is bounded", async () => {
-        const f = fixture([live]);
-        await assert.rejects(f.backend.inspect(manifest), { code: "ENOENT" });
-        assert.equal(f.reads(), 3);
-        assert.equal(f.kills(), 0);
-      });
-      await t.test("live process token mismatch is not retried or treated as death", async () => {
-        const f = fixture([`owned-nonce|owned-group|0|${process.pid}`]);
-        await assert.rejects(
-          f.backend.inspect({
-            ...manifest,
-            panePid: process.pid,
-            paneProcessToken: `${process.pid}:0`,
-          }),
-          Error,
-        );
-        assert.equal(f.reads(), 1);
-      });
-    } finally {
       await rm(root, { recursive: true, force: true });
     }
   },
@@ -1941,6 +1288,7 @@ test(
       config = join(root, "agent");
     const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = config;
+    let releaseOwner: (() => void) | undefined;
     const tmux = async (...args: string[]) =>
       (await exec("tmux", ["-S", socket, ...args], { timeout: 5000 })).stdout.trim();
     await mkdir(config, { mode: 0o700 });
@@ -1985,7 +1333,10 @@ test(
         caller.windowId,
         "automatic-rename",
       );
-      const workerDir = join(root, "worker");
+      await mkdir(join(root, "workers"), { mode: 0o700 });
+      const workerDir = join(root, "workers", "worker");
+      // The foreground workers watch this lock, which their owning Pi holds.
+      releaseOwner = takeOwnerLock(ownerLockPath(root, "parent-session"));
       // Launcher process is distinct and actually SIGKILLed after it reports the
       // committed manifest. Nothing in it owns Pi's terminal/control socket.
       const launcherModule = fileURLToPath(new URL("./tui-worker-tmux.ts", import.meta.url));
@@ -2055,9 +1406,7 @@ test(
       const initial = await callTuiWorker(manifest, { operation: "status" });
       assert.ok(initial.ok);
       const piPid = (initial.data as any).pid;
-      // raw launch is the one Pi process
-      assert.equal((await backend.inspect(manifest)).panePid, piPid);
-      assert.equal((await backend.inspect(manifest)).dead, false);
+      assert.equal(await workerRunning(manifest), true);
       // Genuine keyboard slash command proves this is Pi's editor/command parser.
       await tmux("send-keys", "-t", manifest.placement.paneId, "-l", "/name keyboard-worker");
       await tmux("send-keys", "-t", manifest.placement.paneId, "Enter");
@@ -2087,7 +1436,7 @@ test(
         launcher: rawPi!,
         parentDisposition: "native",
         launchMode: "none",
-        directory: join(root, "second"),
+        directory: join(root, "workers", "second"),
         childId: `subagent-child-${"3".repeat(24)}`,
         groupWindowId: manifest.placement.windowId,
         windowName: "agt-must-not-rename",
@@ -2237,7 +1586,7 @@ test(
         launcher: rawPi!,
         parentDisposition: "native",
         launchMode: "none",
-        directory: join(root, "single"),
+        directory: join(root, "workers", "single"),
         childId: `subagent-child-${"4".repeat(24)}`,
         groupId: `subagent-job-${"5".repeat(24)}`,
         foreground: false,
@@ -2252,6 +1601,7 @@ test(
       assert.notEqual(single.placement.windowId, manifest.placement.windowId);
       await backend.reap(single);
     } finally {
+      releaseOwner?.();
       if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
       else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
       await tmux("kill-server").catch(() => undefined);
@@ -2261,7 +1611,7 @@ test(
 );
 
 async function runGate(options: {
-  ownerPid?: number;
+  ownerGone?: boolean;
   maxPolls?: number;
   act: (paths: { ready: string; abort: string }) => Promise<void>;
 }) {
@@ -2269,15 +1619,20 @@ async function runGate(options: {
   const ready = join(dir, "launch-ready");
   const abort = join(dir, "launch-abort");
   const ran = join(dir, "ran");
+  const ownerLock = join(dir, "owner.flock");
+  const releaseOwner = options.ownerGone ? undefined : takeOwnerLock(ownerLock);
   const shell = launchGateShell({
     marker: "test",
+    unit: workerUnit({ workerEpoch: randomEpoch() }),
     ready,
     abort,
-    ownerPid: options.ownerPid ?? process.pid,
+    ownerLock,
     command: `touch '${ran}'`,
     maxPolls: options.maxPolls,
   });
-  const child = spawn("/bin/sh", ["-c", shell], { stdio: "ignore" });
+  // Outside a pane the gate's scope signal must not reach the user's default tmux server.
+  const env = { ...process.env, TMUX: undefined, TMUX_TMPDIR: dir };
+  const child = spawn("/bin/sh", ["-c", shell], { stdio: "ignore", env });
   const exited = new Promise<number | null>((done) => child.on("exit", (code) => done(code)));
   try {
     await options.act({ ready, abort });
@@ -2289,6 +1644,7 @@ async function runGate(options: {
     return { code, commandRan };
   } finally {
     child.kill();
+    releaseOwner?.();
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -2304,58 +1660,13 @@ test("launch gate exits without running Pi when the launch is abandoned", async 
 });
 
 test("launch gate exits without running Pi when the parent is gone", async () => {
-  const gone = spawnSync("/bin/sh", ["-c", "exit 0"]).pid;
-  assert.ok(gone);
-  const result = await runGate({ ownerPid: gone, act: async () => undefined });
+  const result = await runGate({ ownerGone: true, act: async () => undefined });
   assert.deepEqual(result, { code: 125, commandRan: false });
 });
 
 test("launch gate still gives up at its ceiling", async () => {
   const result = await runGate({ maxPolls: 5, act: async () => undefined });
   assert.deepEqual(result, { code: 125, commandRan: false });
-});
-
-const PANE_GROUP = `subagent-job-${"1".repeat(24)}`;
-/** A backend whose pane identity reads come from the given replies, in order. */
-function paneReplies(replies: string[]) {
-  const backend = new TuiWorkerTmux();
-  const placement = {
-    socketPath: "/fixture/tmux",
-    serverEpoch: "1:2",
-    sessionId: "$1",
-    windowId: "@1",
-    paneId: "%42",
-    ownershipNonce: "nonce",
-  };
-  const manifest = {
-    groupId: PANE_GROUP,
-    placement,
-    panePid: 4242,
-  } as TuiWorkerManifest;
-  let reads = 0;
-  (backend as any).run = async () => replies[Math.min(reads++, replies.length - 1)];
-  const inspect = () => (backend as any).inspectPaneIdentity(manifest, placement);
-  return { inspect, reads: () => reads };
-}
-
-test("pane inspection retries a partial reply from a pane being torn down", async () => {
-  const full = `nonce|${PANE_GROUP}|0|4242\n`;
-  const pane = paneReplies([`nonce|${PANE_GROUP}||\n`, full]);
-  assert.deepEqual(await pane.inspect(), { dead: false, panePid: 4242, panePidAvailable: true });
-  assert.equal(pane.reads(), 2);
-});
-
-test("pane inspection never retries an ownership mismatch", async () => {
-  const full = `nonce|${PANE_GROUP}|0|4242\n`;
-  const nonce = paneReplies([`other|${PANE_GROUP}|0|4242\n`, full]);
-  await assert.rejects(nonce.inspect());
-  assert.equal(nonce.reads(), 1);
-  const group = paneReplies([`nonce|other|0|4242\n`, full]);
-  await assert.rejects(group.inspect());
-  assert.equal(group.reads(), 1);
-  const pid = paneReplies([`nonce|${PANE_GROUP}|0|4343\n`, full]);
-  await assert.rejects(pid.inspect());
-  assert.equal(pid.reads(), 1);
 });
 
 test("a parent outside tmux gets one detached session on the default server", async () => {
