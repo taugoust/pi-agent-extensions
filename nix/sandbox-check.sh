@@ -63,8 +63,6 @@ sources=(
   "$srcdir/subagent/backend.ts"
   "$srcdir/subagent/parallel-result.ts"
   "$srcdir/subagent/background-wait.test.ts"
-  "$srcdir/subagent/job-proxy.ts"
-  "$srcdir/subagent/outcome-proxy.ts"
   "$srcdir/sandbox/approval-model.test.ts"
   "$srcdir/sandbox/approval-machine.test.ts"
   "$srcdir/sandbox/watch-grant-machine.test.ts"

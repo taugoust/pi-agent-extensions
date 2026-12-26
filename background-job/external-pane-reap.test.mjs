@@ -133,6 +133,8 @@ if (args.includes("list-panes")) {
 );
 const identity = {
   socket,
+  sessionId: "$1",
+  windowId: "@1",
   serverPid: process.pid,
   serverToken: await processStartToken(process.pid),
   paneId: "%1",

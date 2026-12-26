@@ -1,4 +1,4 @@
-// Focused lifecycle rules for waiting notices, acceptance scope, stale worktree roots,
+// Focused lifecycle rules for waiting notices, stale worktree roots,
 // bounded worker control receipts and pending descendants.
 module retainedControl {
   type State = {
@@ -15,13 +15,6 @@ module retainedControl {
     publishedRunSequence: int,
     publishedSummary: str,
     publishedOutcomeRevision: int,
-    scopeRevision: int,
-    expectedRevision: int,
-    criteria: Set[int],
-    proposedCriteria: Set[int],
-    parentActor: bool,
-    auditReason: str,
-    verificationRevision: int,
     requestedRootChild: int,
     currentRootChild: int,
     rootExists: bool,
@@ -39,22 +32,6 @@ module retainedControl {
     cleanupAccepted: bool,
     pendingConcurrentCleanups: int,
     concurrentCleanupAccepted: bool,
-    amendmentPending: bool,
-    offlineIdentityExact: bool,
-    offlineScopeRevision: int,
-    offlineScopeMatches: bool,
-    offlineAuditMatches: bool,
-    offlineReceiptNoEffect: bool,
-    offlineApplied: bool,
-    offlineAborted: bool,
-    stopRequestId: int,
-    stopRequestSource: int,
-    stopRequestPending: bool,
-    stopRequestSettled: bool,
-    stopRequestAttempt: int,
-    stopRequestPromptGeneration: int,
-    stopPromptGeneration: int,
-    stopRequestReused: bool,
     pendingChild: bool,
     pendingOwnerStopped: bool,
     pendingExactGroup: bool,
@@ -81,13 +58,6 @@ module retainedControl {
     publishedRunSequence: 4,
     publishedSummary: "checks are running",
     publishedOutcomeRevision: 3,
-    scopeRevision: 1,
-    expectedRevision: 1,
-    criteria: Set(1, 2),
-    proposedCriteria: Set(1),
-    parentActor: true,
-    auditReason: "scope narrowed by parent",
-    verificationRevision: 1,
     requestedRootChild: 1,
     currentRootChild: 2,
     rootExists: false,
@@ -105,22 +75,6 @@ module retainedControl {
     cleanupAccepted: false,
     pendingConcurrentCleanups: 0,
     concurrentCleanupAccepted: false,
-    amendmentPending: false,
-    offlineIdentityExact: false,
-    offlineScopeRevision: 1,
-    offlineScopeMatches: false,
-    offlineAuditMatches: false,
-    offlineReceiptNoEffect: false,
-    offlineApplied: false,
-    offlineAborted: false,
-    stopRequestId: 0,
-    stopRequestSource: 0,
-    stopRequestPending: false,
-    stopRequestSettled: false,
-    stopRequestAttempt: 2,
-    stopRequestPromptGeneration: 0,
-    stopPromptGeneration: 0,
-    stopRequestReused: false,
     pendingChild: true,
     pendingOwnerStopped: true,
     pendingExactGroup: true,
@@ -205,33 +159,6 @@ module retainedControl {
       .with("lastMove", "changeWaitingOutcome"),
   }
 
-  pure def canAmendScope(x: State): bool =
-    x.parentActor and
-    x.expectedRevision == x.scopeRevision and
-    x.proposedCriteria != Set() and
-    x.proposedCriteria.forall(criterion => x.criteria.contains(criterion)) and
-    x.auditReason != ""
-
-  action amendScope = all {
-    canAmendScope(s),
-    s' = s
-      .with("scopeRevision", s.scopeRevision + 1)
-      .with("outcomeRevision", 0)
-      .with("verificationRevision", 0)
-      .with("lastMove", "amendScope"),
-  }
-
-  action applyAmendmentRecovery = all {
-    s' = s.with("verificationRevision", 0).with("lastMove", "applyAmendmentRecovery"),
-  }
-
-  action confirmAmendmentRetry = all {
-    s' = s.with("lastMove", "confirmAmendmentRetry"),
-  }
-
-  pure def deliveredCurrent(x: State): bool =
-    x.outcomeRevision > 0 and x.outcomeRevision == x.scopeRevision
-
   pure def canReconcileRoot(x: State): bool =
     x.rootOwnerAuthenticated and
     x.rootRegistryStable and
@@ -314,130 +241,9 @@ module retainedControl {
       .with("lastMove", "concurrentCleanup"),
   }
 
-  pure def canConfirmOfflineAmendment(x: State): bool =
-    x.amendmentPending and
-    x.offlineIdentityExact and
-    x.offlineScopeMatches and
-    x.offlineAuditMatches and
-    x.offlineScopeRevision == x.expectedRevision + 1
-
-  pure def canAbortOfflineAmendment(x: State): bool =
-    x.amendmentPending and
-    x.offlineIdentityExact and
-    x.offlineScopeMatches and
-    not(x.offlineAuditMatches) and
-    x.offlineReceiptNoEffect and
-    x.offlineScopeRevision == x.expectedRevision
-
-  action persistOfflineAmendmentIntent = all {
-    not(s.amendmentPending),
-    s' = s
-      .with("amendmentPending", true)
-      .with("outcomeRevision", 0)
-      .with("verificationRevision", 0)
-      .with("lastMove", "persistOfflineAmendmentIntent"),
-  }
-
-  action observeAppliedAmendment = all {
-    s.amendmentPending,
-    s' = s
-      .with("offlineIdentityExact", true)
-      .with("offlineScopeRevision", s.expectedRevision + 1)
-      .with("offlineScopeMatches", true)
-      .with("offlineAuditMatches", true)
-      .with("offlineReceiptNoEffect", false)
-      .with("lastMove", "observeAppliedAmendment"),
-  }
-
-  action reconcileOfflineAppliedAmendment = all {
-    canConfirmOfflineAmendment(s),
-    s' = s
-      .with("scopeRevision", s.offlineScopeRevision)
-      .with("amendmentPending", false)
-      .with("offlineApplied", true)
-      .with("lastMove", "reconcileOfflineAppliedAmendment"),
-  }
-
-  action observeNoEffectAmendment = all {
-    s.amendmentPending,
-    s' = s
-      .with("offlineIdentityExact", true)
-      .with("offlineScopeRevision", s.expectedRevision)
-      .with("offlineScopeMatches", true)
-      .with("offlineAuditMatches", false)
-      .with("offlineReceiptNoEffect", true)
-      .with("lastMove", "observeNoEffectAmendment"),
-  }
-
-  action reconcileOfflineNoEffectAmendment = all {
-    canAbortOfflineAmendment(s),
-    s' = s
-      .with("amendmentPending", false)
-      .with("offlineAborted", true)
-      .with("lastMove", "reconcileOfflineNoEffectAmendment"),
-  }
-
-  action observeAmbiguousAmendment = all {
-    s.amendmentPending,
-    s' = s
-      .with("offlineIdentityExact", false)
-      .with("offlineScopeRevision", s.expectedRevision)
-      .with("offlineScopeMatches", true)
-      .with("offlineAuditMatches", false)
-      .with("offlineReceiptNoEffect", false)
-      .with("lastMove", "observeAmbiguousAmendment"),
-  }
-
-  action createUnresolvedStop = all {
-    not(s.stopRequestPending),
-    s' = s
-      .with("stopRequestId", 1)
-      .with("stopRequestSource", 1)
-      .with("stopRequestPending", true)
-      .with("stopRequestSettled", false)
-      .with("stopRequestPromptGeneration", 1)
-      .with("stopPromptGeneration", 1)
-      .with("lastMove", "createUnresolvedStop"),
-  }
-
-  action retryUnresolvedStop = all {
-    s.stopRequestPending and
-    not(s.stopRequestSettled) and
-    s.stopRequestPromptGeneration == s.stopPromptGeneration,
-    s' = s.with("stopRequestReused", true).with("lastMove", "retryUnresolvedStop"),
-  }
-
-  action settleStopRequest = all {
-    s.stopRequestPending,
-    s' = s.with("stopRequestSettled", true).with("lastMove", "settleStopRequest"),
-  }
-
-  action newPromptAfterStop = all {
-    s.stopRequestSettled,
-    s' = s
-      .with("stopPromptGeneration", s.stopPromptGeneration + 1)
-      .with("lastMove", "newPromptAfterStop"),
-  }
-
-  action stopAfterNewPrompt = all {
-    s.stopRequestSettled and s.stopPromptGeneration > s.stopRequestPromptGeneration,
-    s' = s
-      .with("stopRequestId", s.stopRequestId + 1)
-      .with("stopRequestSource", s.stopRequestSource + 1)
-      .with("stopRequestPending", true)
-      .with("stopRequestSettled", false)
-      .with("stopRequestPromptGeneration", s.stopPromptGeneration)
-      .with("stopRequestReused", false)
-      .with("lastMove", "stopAfterNewPrompt"),
-  }
-
   val invariants = and {
-    not(deliveredCurrent(s)) or s.outcomeRevision == s.scopeRevision,
     not(s.rootReconciled) or canReconcileRoot(s),
     not(s.cleanupAccepted) or s.cleanupGeneration == s.requestedCleanupGeneration,
     not(s.concurrentCleanupAccepted) or s.cleanupGeneration == 2,
-    not(s.offlineApplied) or (s.scopeRevision == 2 and not(s.amendmentPending)),
-    not(s.offlineAborted) or (s.scopeRevision == 1 and not(s.amendmentPending)),
-    not(s.stopRequestReused) or s.stopRequestPending,
   }
 }

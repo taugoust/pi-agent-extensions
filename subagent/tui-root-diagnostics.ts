@@ -99,7 +99,7 @@ export async function rootFixtureDiagnostics(root: string): Promise<string> {
     await section(`WORKER_SESSION_TAIL ${worker}`, () =>
       fixtureFileTail(join(worker, "session.jsonl")),
     );
-    for (const name of ["launch-intent.json", "launch-ready", "rpc.stderr.log", "rpc.stdout.log"])
+    for (const name of ["launch-intent.json", "launch-ready"])
       await section(`WORKER_ARTIFACT ${worker}/${name}`, () => fixtureFileTail(join(worker, name)));
   }
   return sections.join("\n");

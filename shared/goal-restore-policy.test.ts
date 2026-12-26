@@ -32,11 +32,10 @@ function sessionGoal(overrides: Partial<ActiveGoal> = {}) {
   return goal({ ...overrides });
 }
 
-test("load selects the latest canonical entry before legacy entries", () => {
-  const legacy = entry("goals-state", { goals: [] });
+test("load selects the latest Goal entry", () => {
   const canonical1 = entry("goal-state", { goal: null });
   const canonical2 = entry("goal-state", { goal: sessionGoal({ id: "latest" }) });
-  const loaded = restore({ type: "load", entries: [legacy, canonical1, canonical2], now: 50 });
+  const loaded = restore({ type: "load", entries: [canonical1, canonical2], now: 50 });
   assert.equal(loaded.goal?.id, "latest");
   assert.equal(loaded.goal?.startedAt, 1);
 });
@@ -58,51 +57,6 @@ test("load preserves briefs and accepts legacy goals without one", () => {
     now: 50,
   });
   assert.equal(withoutBrief.goal?.brief, undefined);
-});
-
-test("load selects legacy state when canonical entries are absent", () => {
-  const loaded = restore({
-    type: "load",
-    entries: [entry("goals-state", { goal: sessionGoal({ id: "legacy" }) })],
-    now: 50,
-  });
-  assert.equal(loaded.goal?.id, "legacy");
-});
-
-test("load preserves legacy queue compatibility and drops completed goals", () => {
-  const first = sessionGoal({ id: "first", status: "paused" });
-  const second = sessionGoal({ id: "second", status: "active" });
-  const completed = sessionGoal({ id: "done", status: "complete" });
-  const loaded = restore({
-    type: "load",
-    entries: [entry("goals-state", { goals: [first, second, completed] })],
-    now: 50,
-  });
-  assert.equal(loaded.goal, undefined);
-  assert.deepEqual(loaded.legacyQueueState, { retainedGoals: 2 });
-});
-
-test("load normalizes legacy implicit budget without resetting usage", () => {
-  const loaded = restore({
-    type: "load",
-    entries: [
-      entry("goal-state", {
-        goal: sessionGoal({
-          status: "budget_limited",
-          tokenBudget: 250_000,
-          tokenBudgetExplicit: undefined,
-          tokensUsed: 2_500,
-          startedAt: Number.NaN,
-        }),
-      }),
-    ],
-    now: 77,
-  });
-  assert.equal(loaded.goal?.status, "paused");
-  assert.equal(loaded.goal?.tokenBudget, undefined);
-  assert.equal(loaded.goal?.tokenBudgetExplicit, false);
-  assert.equal(loaded.goal?.tokensUsed, 2_500);
-  assert.equal(loaded.goal?.startedAt, 77);
 });
 
 test("load rejects invalid Goal identity, policy, task, and status fields", () => {
@@ -130,41 +84,14 @@ test("load rejects invalid Goal identity, policy, task, and status fields", () =
       entries: [entry("goal-state", { goal: sessionGoal(invalid) })],
       now: 50,
     });
-    assert.deepEqual(loaded, { goal: undefined, legacyQueueState: undefined });
+    assert.deepEqual(loaded, { goal: undefined });
   }
 });
 
-test("load rejects malformed canonical envelopes and does not fall back past corruption", () => {
-  const validLegacy = entry("goals-state", { goal: sessionGoal({ id: "legacy" }) });
-  const malformed = [
-    { goal: "not a Goal" },
-    { goal: null, queue: {} },
-    { goal: null, queue: [null] },
-    { goal: null, pendingAction: {} },
-    { goal: null, pendingAction: { kind: "advance", goalId: "g" } },
-  ];
-  for (const data of malformed) {
-    const loaded = restore({
-      type: "load",
-      entries: [validLegacy, entry("goal-state", data)],
-      now: 50,
-    });
-    assert.deepEqual(loaded, { goal: undefined, legacyQueueState: undefined });
-  }
-});
-
-test("load rejects malformed legacy envelopes and discards completed canonical Goals", () => {
-  for (const data of [
-    { goals: [null] },
-    { goals: "not an array" },
-    { goal: sessionGoal({ status: "complete" }) },
-  ]) {
-    const loaded = restore({
-      type: "load",
-      entries: [entry(data.goal ? "goal-state" : "goals-state", data)],
-      now: 50,
-    });
-    assert.deepEqual(loaded, { goal: undefined, legacyQueueState: undefined });
+test("load rejects a malformed envelope and discards a completed Goal", () => {
+  for (const data of [{ goal: "not a Goal" }, { goal: sessionGoal({ status: "complete" }) }]) {
+    const loaded = restore({ type: "load", entries: [entry("goal-state", data)], now: 50 });
+    assert.deepEqual(loaded, { goal: undefined });
   }
 });
 
@@ -199,42 +126,6 @@ test("startup initial policy covers every restore flag, session reason, and Goal
   }
 });
 
-test("migration-scope decides when legacy scoped progress must be read", () => {
-  const goalWithoutTasks = sessionGoal({ progressId: "scope-a", tasks: undefined });
-  const migration = restore({
-    type: "migration-scope",
-    loaded: { goal: goalWithoutTasks, legacyQueueState: undefined },
-  });
-  assert.deepEqual(migration, { goal: goalWithoutTasks, scope: "scope-a" });
-  assert.equal(
-    restore({
-      type: "migration-scope",
-      loaded: { goal: sessionGoal({ tasks: [] }), legacyQueueState: undefined },
-    }),
-    undefined,
-  );
-  assert.equal(
-    restore({
-      type: "migration-scope",
-      loaded: { goal: undefined, legacyQueueState: { retainedGoals: 1 } },
-    }),
-    undefined,
-  );
-});
-
-test("migration applies shell-observed progress steps without changing other Goal fields", () => {
-  const original = sessionGoal({ tasks: undefined, tokensUsed: 88 });
-  const next = restore({
-    type: "migrate-tasks",
-    goal: original,
-    steps: [{ id: "legacy-task", text: "restore checklist", status: "pending" }],
-  });
-  assert.deepEqual(next.tasks, [
-    { id: "legacy-task", text: "restore checklist", status: "pending" },
-  ]);
-  assert.equal(next.tokensUsed, 88);
-});
-
 test("navigation makes a fresh activation and pauses only the selected branch Goal", () => {
   const previous = sessionGoal({ revision: 12, status: "active" });
   const selected = sessionGoal({
@@ -247,7 +138,7 @@ test("navigation makes a fresh activation and pauses only the selected branch Go
   });
   const result = restore({
     type: "navigate",
-    loaded: { goal: selected, legacyQueueState: undefined },
+    loaded: { goal: selected },
     previousGoal: previous,
     activationId: "fresh-activation",
     now: 50,
@@ -264,7 +155,7 @@ test("navigation makes a fresh activation and pauses only the selected branch Go
 test("navigation does not inherit revision from a different goal", () => {
   const result = restore({
     type: "navigate",
-    loaded: { goal: sessionGoal({ id: "selected", revision: 3 }), legacyQueueState: undefined },
+    loaded: { goal: sessionGoal({ id: "selected", revision: 3 }) },
     previousGoal: sessionGoal({ id: "previous", revision: 12 }),
     activationId: "fresh-activation",
     now: 50,

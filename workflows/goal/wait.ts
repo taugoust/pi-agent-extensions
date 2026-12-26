@@ -1,5 +1,5 @@
-import { step, type State, type Result } from "./continuation-machine.ts";
 import { MAX_GOAL_WAIT_REASON_LENGTH } from "../../shared/goal-text-limits.ts";
+import type { RuntimeLifetime } from "../../shared/runtime-lifetime.ts";
 
 export interface GoalWait {
   reason: string;
@@ -92,52 +92,26 @@ export function normalizeGoalWait(value: unknown): GoalWait | undefined {
 }
 
 export class GoalWaitTimer {
-  private state: State = { generation: 0 };
-  private timer?: NodeJS.Timeout;
+  private cancel?: () => Promise<void>;
+  constructor(private lifetime: () => RuntimeLifetime) {}
 
   clear() {
-    this.apply(step(this.state, { type: "clear" }), () => {});
+    void this.cancel?.();
+    this.cancel = undefined;
   }
 
   schedule(resumeAt: number, onDue: () => void) {
-    this.apply(
-      step(this.state, {
-        type: "schedule",
-        deadline: resumeAt,
-        now: Date.now(),
-        maxDelay: MAX_GOAL_WAIT_DELAY_MS,
-      }),
-      onDue,
-    );
-  }
-
-  private apply(result: Result, onDue: () => void) {
-    this.state = result.state;
-    for (const effect of result.effects) {
-      switch (effect.type) {
-        case "cancel_timer":
-          if (this.timer) clearTimeout(this.timer);
-          this.timer = undefined;
-          break;
-        case "schedule_timer":
-          this.timer = setTimeout(() => {
-            this.apply(
-              step(this.state, {
-                type: "timer",
-                generation: effect.generation,
-                now: Date.now(),
-                maxDelay: MAX_GOAL_WAIT_DELAY_MS,
-              }),
-              onDue,
-            );
-          }, effect.delay);
-          break;
-        case "wake_due":
-          this.timer = undefined;
-          onDue();
-          break;
-      }
-    }
+    this.clear();
+    // Long waits re-arm in steps that setTimeout can represent.
+    const arm = () => {
+      const delay = Math.min(MAX_GOAL_WAIT_DELAY_MS, Math.max(0, resumeAt - Date.now()));
+      this.cancel = this.lifetime().after("goal-wait", delay, () => {
+        this.cancel = undefined;
+        if (Date.now() < resumeAt) arm();
+        else onDue();
+      });
+    };
+    arm();
   }
 }
 

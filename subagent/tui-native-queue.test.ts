@@ -188,6 +188,32 @@ test(
   },
 );
 
+test("a foreground launch waits for its native worker and returns the result", async () => {
+  const f = fixture();
+  const running = Promise.withResolvers<any>();
+  try {
+    f.manager.startPrompt = async (_g: any, c: any) => {
+      c.started = true;
+      c.launch = { rec: "started", confirmedBy: "fixture" };
+      c.state = "running";
+      running.resolve(c);
+    };
+    let returned = false;
+    const launching = f.manager
+      .launch({ task: "Foreground task", worktree: false }, f.owner, f.root)
+      .finally(() => (returned = true));
+    const child = await running.promise;
+    assert.equal(f.launched[0].foreground, true);
+    assert.equal(returned, false, "the parent waits while its worker runs");
+    child.state = "completed";
+    const result = await launching;
+    assert.equal(result.details.operation, "result");
+    assert.equal(result.details.group.status, "completed");
+  } finally {
+    await f.close();
+  }
+});
+
 for (const stage of ["allocation", "readiness"]) {
   test(`cancel fences an in-flight ${stage} and removes its pane`, { timeout: 15000 }, async () => {
     const f = fixture();

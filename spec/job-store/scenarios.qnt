@@ -43,7 +43,6 @@ module scenarios {
     move("reapBegin", canReapBegin(s, p, j, mode), doReapBegin(s, p, j, mode))
   action reapLockJob(p: str): bool = move("reapLockJob", canReapLockJob(s, p), doReapLockJob(s, p))
   action reapCheck(p: str): bool = move("reapCheck", canReapCheck(s, p), doReapCheck(s, p))
-  action reapRemove(p: str): bool = move("reapRemove", canReapRemove(s, p), doReapRemove(s, p))
   action reapRename(p: str): bool = move("reapRename", canReapRename(s, p), doReapRename(s, p))
   action reapDelete(p: str): bool = move("reapDelete", canReapDelete(s, p), doReapDelete(s, p))
   action reapFinish(p: str): bool = move("reapFinish", canReapFinish(s, p), doReapFinish(s, p))
@@ -73,14 +72,13 @@ module scenarios {
       .expect(job(s, "j1").result == Done("completed") and job(s, "j1").retrieved)
 
   // ---------------------------------------------------------------- Happy path
-  // Another process auto-reaps the retrieved job: Session, Job, check, Retention, intent,
+  // Another process auto-reaps the retrieved job: Session, Job, check, intent,
   // rename, delete, drop the intent.
   run autoReapTest =
     completedTest
       .then(reapBegin("p2", "j1", "expired"))
       .then(reapLockJob("p2"))
       .then(reapCheck("p2"))
-      .then(reapRemove("p2"))
       .then(reapRename("p2"))
       .then(reapDelete("p2"))
       .then(reapFinish("p2"))
@@ -145,7 +143,6 @@ module scenarios {
     completedTest
       .then(reapBegin("p1", "j1", "tool"))
       .then(reapCheck("p1"))
-      .then(reapRemove("p1"))
       .then(crash("p1"))
       .then(cleanup("p2"))
       .then(all { assert(live(s, "j1") and job(s, "j1").intent == Pending), readBegin("p2", "j1") })
@@ -155,8 +152,7 @@ module scenarios {
         reapBegin("p2", "j1", "tool"),
       })
       .then(reapCheck("p2"))
-      .then(all { assert(opOf(s, "p2").fast), reapRemove("p2") })
-      .then(reapDelete("p2"))
+      .then(all { assert(opOf(s, "p2").fast), reapDelete("p2") })
       .then(reapFinish("p2"))
       .expect(job(s, "j1").dir == DirGone and job(s, "j1").intent == NoIntent)
 
@@ -166,7 +162,6 @@ module scenarios {
     completedTest
       .then(reapBegin("p1", "j1", "tool"))
       .then(reapCheck("p1"))
-      .then(reapRemove("p1"))
       .then(reapRename("p1"))
       .then(crash("p1"))
       .then(readBegin("p2", "j1"))
@@ -184,7 +179,6 @@ module scenarios {
     completedTest
       .then(reapBegin("p1", "j1", "tool"))
       .then(reapCheck("p1"))
-      .then(reapRemove("p1"))
       .then(reapRename("p1"))
       .then(cleanup("p2"))
       .then(reapDelete("p1"))
@@ -195,7 +189,6 @@ module scenarios {
     completedTest
       .then(reapBegin("p1", "j1", "tool"))
       .then(reapCheck("p1"))
-      .then(reapRemove("p1"))
       .then(cleanup("p2"))
       .then(reapRename("p1"))
       .then(reapDelete("p1"))
@@ -275,7 +268,6 @@ module scenarios {
       .then(readBegin("p2", "j1"))
       .then(reapBegin("p1", "j1", "tool"))
       .then(reapCheck("p1"))
-      .then(reapRemove("p1"))
       .then(reapRename("p1"))
       .then(readProbe("p2"))
       .expect(proc(s, "p2").view == VGone and proc(s, "p2").viewSeen == Done("completed"))
@@ -287,7 +279,6 @@ module scenarios {
       .then(restart("p1"))
       .then(reapBegin("p2", "j1", "tool"))
       .then(reapCheck("p2"))
-      .then(reapRemove("p2"))
       .then(reapRename("p2"))
       .then(reapDelete("p2"))
       .then(reapFinish("p2"))
@@ -304,7 +295,6 @@ module scenarios {
       .then(cancelBegin("p2", "j1"))
       .then(reapBegin("p2", "j1", "tool"))
       .then(reapCheck("p2"))
-      .then(reapRemove("p2"))
       .then(reapRename("p2"))
       .then(reapDelete("p2"))
       .then(reapFinish("p2"))
@@ -318,7 +308,6 @@ module scenarios {
     completedTest
       .then(reapBegin("p1", "j1", "tool"))
       .then(reapCheck("p1"))
-      .then(reapRemove("p1"))
       .then(startBegin("p2", "j2", "s2"))
       .then(startLockState("p2"))
       .then(startCreate("p2"))

@@ -1,7 +1,5 @@
 import { spawn } from "node:child_process";
 import { constants, promises as fs } from "node:fs";
-import { join } from "node:path";
-import { processOwnerIsLive } from "./process-owner.ts";
 
 const BUSY = 75;
 
@@ -12,30 +10,16 @@ const BUSY = 75;
  */
 export async function worktreeLock(
   path: string,
-  options: {
-    waitMs?: number;
-    signal?: AbortSignal;
-    legacyLockHeld?: (path: string) => Promise<boolean>;
-  } = {},
+  options: { waitMs?: number; signal?: AbortSignal } = {},
 ): Promise<((() => Promise<void>) & { assertOwned: () => Promise<void> }) | undefined> {
   const deadline = Date.now() + (options.waitMs ?? 0);
   for (;;) {
     options.signal?.throwIfAborted();
-    let handle;
-    try {
-      handle = await fs.open(
-        path,
-        constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW,
-        0o600,
-      );
-    } catch (error: any) {
-      if (error.code !== "EISDIR") throw error;
-      if (await (options.legacyLockHeld ?? legacyLockHeld)(path)) {
-        if (Date.now() >= deadline) return undefined;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      continue;
-    }
+    const handle = await fs.open(
+      path,
+      constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW,
+      0o600,
+    );
     try {
       const opened = await handle.stat();
       if (!opened.isFile() || opened.uid !== process.getuid?.() || (opened.mode & 0o777) !== 0o600)
@@ -89,27 +73,4 @@ function flock(fd: number, waitMs: number, signal?: AbortSignal): Promise<boolea
       else reject(new Error(`flock failed: ${errors.trim() || code}`));
     });
   });
-}
-
-/**
- * Pi versions before flock published a directory holding one owner file. Anything but a single
- * owner proven dead still holds the lock, as it did for those versions.
- */
-async function legacyLockHeld(lock: string): Promise<boolean> {
-  const names = await fs.readdir(lock).catch((error) => {
-    if (error.code !== "ENOENT") throw error;
-    return undefined;
-  });
-  if (!names) return false;
-  if (names.length !== 1) return true;
-  const owner = join(lock, names[0]);
-  const record = JSON.parse(await fs.readFile(owner, "utf8").catch(() => "null"));
-  if (!record || processOwnerIsLive(record)) return true;
-  await fs.unlink(owner).catch((error) => {
-    if (error.code !== "ENOENT") throw error;
-  });
-  await fs.rmdir(lock).catch((error) => {
-    if (!["ENOENT", "ENOTEMPTY"].includes(error.code)) throw error;
-  });
-  return false;
 }

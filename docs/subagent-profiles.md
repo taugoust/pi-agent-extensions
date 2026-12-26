@@ -150,8 +150,6 @@ read profile files, so a broken custom profile does not disable ordinary delegat
 - Profiles can list core and extension tools, such as `background_job` and `fetch`. The tool must
   already be loaded in the worker. Listing it doesn't load its extension or MCP provider. Internal
   reporting tools are always added.
-- Headless foreground workers have no tmux pane. They drop `background_job` and `subagent` when
-  those come from the profile, and refuse the launch when the call asks for them explicitly.
 - The guarded native proxy still only accepts its own core tools and the supervised job proxy, not
   arbitrary extension tools.
 - Resolved model/thinking, instructions, tools, cwd, acceptance, and the trusted

@@ -14,7 +14,6 @@ import {
   validHumanForgetResourceViews,
 } from "../workflows/human-goal-forget.ts";
 import { requestGoalWorker } from "./goal-rpc.ts";
-import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { managedGoalBinding } from "./managed-goal.ts";
 import { type Publication } from "./native-lifecycle-publication-machine.ts";
 import {
@@ -476,14 +475,6 @@ export class PiAutoGoalBackend {
       throw new Error("Pi Auto host descendant inventory is unverifiable");
     if (descendants.some((group) => group.children.some((item) => item.reaped !== true)))
       throw new Error("Pi Auto host descendants must be reaped before completion");
-    const foreground = new HeadlessForegroundManager(
-      this.manager.root,
-      this.manager.disposition,
-      () => false,
-      this.manager.groupLimit,
-    );
-    if (foreground.retainedWorktreeReapTargets([...owners]).some((target) => !target.reaped))
-      throw new Error("Pi Auto host foreground descendants must be reaped before completion");
     const targets = [
       { ownerSessionId: owner, taskId: c.taskId, childId: c.childId },
       ...this.manager.worktreeTargets(descendants),

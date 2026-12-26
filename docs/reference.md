@@ -191,9 +191,9 @@ Native TUI worker warnings are routed to the owning parent agent, never to a wor
 The parent receives a guidance notification and resolves the exact pending request using `subagent`
 with `operation: "idle_decision"`, `child_id`, `request_id`, `worker_epoch`, and
 `choice: "ignore" | "compact" | "cancel"`. Native status includes pending request details; stale or
-foreign decisions are rejected. RPC-headless, legacy RPC, and AgentSH workers without this parent
-channel fail closed instead of opening UI. Extension-originated automatic continuations retain their
-existing behavior; guarded aliases use the separate dispatch protection described below.
+foreign decisions are rejected. Legacy RPC and AgentSH workers without this parent channel fail
+closed instead of opening UI. Extension-originated automatic continuations retain their existing
+behavior; guarded aliases use the separate dispatch protection described below.
 
 Thresholds and optional cheap compaction are configurable in
 `~/.pi/agent/extensions/idle-context-warning.json`:
@@ -505,9 +505,8 @@ an unrelated pane.
 Jobs run in transient systemd user units and do not have a controlling terminal. Their tmux pane is
 an output viewer, and commands that require interactive terminal input are not supported.
 
-Cleanup holds the host-wide retention lock only for short sections around deleting each job, never
-across another session's slow work, and lock waiters killed while waiting leave no lasting lock
-candidates.
+Cleanup holds only the session and per-job locks, never a host-wide one, so one session's slow work
+never blocks another session.
 
 </details>
 <details>
@@ -766,9 +765,9 @@ navigation.
 - Free-text input option
 - Submit review screen showing all answers
 - Custom rendering in chat history
-- One five-minute deadline for the entire questionnaire, including terminal, Paseo, headless-worker
-  and Goal routes. Expiry dismisses pending interactions and returns only `Questionnaire timed out.`
-  with no selected answers. It does not abort or pause the agent, select a recommendation, or add
+- One five-minute deadline for the entire questionnaire, including terminal, Paseo, worker and Goal
+  routes. Expiry dismisses pending interactions and returns only `Questionnaire timed out.` with no
+  selected answers. It does not abort or pause the agent, select a recommendation, or add
   instructions to stop.
 
 **Key bindings**:
@@ -1047,17 +1046,6 @@ filesystem, process, network, and descendant enforcement.
 }
 
 {
-  "operation": "amend_acceptance",
-  "job_id": "subagent-job-...",
-  "child_id": "subagent-child-...",
-  "attempt": 2,
-  "worker_epoch": "...",
-  "acceptance_revision": 1,
-  "acceptance": ["Keep the remaining check"],
-  "reason": "The parent narrowed the task scope"
-}
-
-{
   "mode": "draft",
   "task": "Implement and commit the change in an isolated VM"
 }
@@ -1083,7 +1071,6 @@ disposition. Never combine an operation with launch options (`task`, `tasks`, `c
 | `profiles`                              | `agentScope?` (`user`, `project`, `both`)                                                                                                |
 | `resume`                                | `task_id`, `message?`, `compact?`                                                                                                        |
 | `recover_initial`                       | `action` (`inspect` or `reconcile`), `child_id`, `attempt`, `worker_epoch`, `job_id?`                                                    |
-| `amend_acceptance`                      | `child_id`, `attempt`, `worker_epoch`, `acceptance_revision`, `acceptance`, `reason`, `job_id?`                                          |
 | `prompt`                                | `child_id`, `message`, `job_id?`, `control_mode?`, `wait_for_response?`                                                                  |
 | `list`, `tasks`                         | `limit?` (1–50)                                                                                                                          |
 | `status`, `output`, `cancel`, `promote` | `job_id`                                                                                                                                 |
@@ -1112,12 +1099,6 @@ evidence. `reconcile` only records a proven dispatch or a proven not-dispatched 
 process death. Queued, unknown, missing and stale-epoch evidence keep the delivery fence. It never
 resends the initial prompt. Inspect the same child/attempt/worker epoch again after uncertainty
 clears before resuming.
-
-`amend_acceptance` is a parent-only scope change for the exact live worker attempt. It requires the
-current acceptance revision, a non-empty subset of the existing criteria, and a reason. The reason,
-prior scope and new scope are retained in the parent record. Amendment advances the worker revision,
-invalidate old outcome evidence and interrupts old verification. Fresh outcomes and configured
-verification are still required. A worker cannot waive its own criteria or runtime gates.
 
 Native workers can call `notify_parent({message, requires_guidance?})` without ending their task. A
 TUI worker's note that ends its turn is its report and wakes a background parent once. Mid-turn
@@ -1293,37 +1274,15 @@ SHA-256 are verified before each page is returned, and result artifacts are remo
 terminal job record. Yielding does not cancel execution or acknowledge a result; use `cancel` to
 stop background work and read its retained result before cleanup.
 
-### Headless foreground helpers
-
-On Linux, new native calls without `background:true` run a real Pi RPC worker without creating any
-tmux pane, window, staging session, or separate Paseo agent. The parent waits for the
-single/parallel/chain request. Use the **Foreground** composer button in the companion Paseo plugin
-to inspect bounded conversation history, send direct user instructions, answer questionnaires or
-individual permission requests, and stop a helper. The button indicates pending attention. Closing
-the temporary popover/bottom sheet only hides it; reopening observes the same task. Direct user
-instructions are distinct from parent guidance and take precedence within the task's existing
-tool/authorization boundaries.
-
-The runtime retains an authenticated worker socket, session history and typed pending interactions.
-Missing, stale, cancelled or invalid responses never grant permission. AgentSH authorization and
-explicit prompt-mode settings remain in force. `Stop` aborts the helper's run; explicit `reap` is
-separate. Reaped task history remains readable, with control actions disabled. Foreground execution
-is owner-bound: parent shutdown/reload or cancellation of the owning foreground call can stop it. A
-client disconnect or closing the task view does not.
-
-Background TUI agents may launch foreground helpers. Foreground helpers cannot delegate further or
-use tmux-only background-job tools; use synchronous commands or return that work to the visible
-parent. Headless promotion is explicitly unsupported rather than restarting/replaying a task in a
-terminal. Existing workers are not migrated. Full AgentSH/Draft execution keeps its existing
-backend.
-
 ### Linux native TUI workers
 
-Linux native **background** subagents run as **actual interactive Pi TUIs**, using the configured
-`PI_TUI_WORKER_LAUNCHER` and `PI_TUI_WORKER_LAUNCH_MODE`. The calling Pi must run in tmux. A guarded
-worker gets its own AgentSH guard process; losing the parent does not remove its authorization
-checks or close its terminal. Full AgentSH/Draft backends keep their existing execution model and
-never silently fall back to native.
+Linux native subagents run as **actual interactive Pi TUIs**, using the configured
+`PI_TUI_WORKER_LAUNCHER` and `PI_TUI_WORKER_LAUNCH_MODE`. Without `background:true` the parent waits
+for the single, parallel or chain request. A parent outside tmux, such as Paseo's RPC Pi, places its
+workers in the detached `pi-subagents` session on the default tmux server. A guarded worker gets its
+own AgentSH guard process; losing the parent does not remove its authorization checks or close its
+terminal. Full AgentSH/Draft backends keep their existing execution model and never silently fall
+back to native.
 
 - A background single task gets a new window in the caller's tmux session.
 - Parallel/chain children share their group's window as panes.
@@ -1336,9 +1295,9 @@ never silently fall back to native.
   window name; existing live windows/panes are not renamed. Automatic window renaming and
   application pane-title changes are disabled only on newly allocated worker windows/panes. Other
   backends ignore these labels.
-- Retained foreground TUI workers from before the headless runtime keep their staging sessions.
-  `/background` or `operation=promote` can still move those legacy group windows while preserving Pi
-  PIDs, conversations and sibling jobs. New foreground helpers never create staging sessions.
+- A foreground group gets its own detached staging session. Its workers belong to the parent process
+  and seal themselves when it exits. `/background` or `operation=promote` moves the group window
+  into the caller's session while preserving Pi PIDs, conversations and sibling jobs.
 - Keyboard input, Paseo messages and parent control all reach the same Pi process. Parent control is
   labelled supervising-agent input and never executes slash commands; direct human instructions take
   precedence.
@@ -1355,8 +1314,8 @@ never silently fall back to native.
   `job-cleanup-*.json` artifacts and reaps its owned terminal background jobs. Active/starting jobs,
   adopted jobs, active watches, or unverifiable cleanup refuse reap with blocking IDs; no work is
   automatically cancelled. Cleanup also reserves delegation, preserves descendant results and
-  recursively reaps terminal native/headless subagents. Active descendants block ancestor cleanup.
-  Root `list` and `tasks` expose reachable nested groups, including descendants of retained/reaped
+  recursively reaps terminal native subagents. Active descendants block ancestor cleanup. Root
+  `list` and `tasks` expose reachable nested groups, including descendants of retained/reaped
   ancestors; their results remain readable and stopped parents' stale group state is reconciled
   without replaying prompts or notifications. An ancestor can reap an orphan only through verified
   retained session ancestry and a stopped-owner lease; live parents retain their own lifecycle
@@ -1395,16 +1354,15 @@ rather than adopted. They are also cancelled when Pi exits or replaces the sessi
 as `lost` after an unclean Pi restart; terminal records remain available for seven days. Draft
 cancellation never applies or discards a retained Draft result.
 
-For compatible legacy foreground calls, `/background` promotes running calls in place. New headless
-helpers reject promotion without changing execution. For retained Linux TUI workers this moves their
-existing window, not their process or conversation. In the legacy execution path, a single,
-parallel, or chain call remains one aggregate job; multiple sibling `subagent` calls receive
-separate job IDs. Foreground rendering stops, the original execution continues under the existing
-background manager, and each detached tool result explicitly tells the parent agent to continue
-useful work and consume the result before completing dependent work. The command does nothing to
-existing background jobs or unrelated tools. It refuses an all-at-once handoff when the sixteen-job
-aggregate background limit would be exceeded. Escape retains its normal cancellation behavior before
-a successful handoff; afterward, only `operation=cancel` cancels the detached work.
+For compatible legacy foreground calls, `/background` promotes running calls in place. For Linux TUI
+workers this moves their existing window, not their process or conversation. In the legacy execution
+path, a single, parallel, or chain call remains one aggregate job; multiple sibling `subagent` calls
+receive separate job IDs. Foreground rendering stops, the original execution continues under the
+existing background manager, and each detached tool result explicitly tells the parent agent to
+continue useful work and consume the result before completing dependent work. The command does
+nothing to existing background jobs or unrelated tools. It refuses an all-at-once handoff when the
+sixteen-job aggregate background limit would be exceeded. Escape retains its normal cancellation
+behavior before a successful handoff; afterward, only `operation=cancel` cancels the detached work.
 
 Native children have a parent-owned `background_job` tool when the parent job extension is active
 (explicit child tool allowlists are honored). Starts are executed by the parent, use its durable job
@@ -1519,19 +1477,17 @@ read-only tools never gain command authority. All configured gates must pass bef
 backend/permission, invalid or truncated typed JSON, a rejected configured business verdict, stale
 workspace identity, or cleanup failure blocks acceptance. Unconfigured checks remain
 `not-configured`, never passed. Runtime success does not imply independent review. Full
-AgentSH/legacy execution rejects configured gates; headless helpers currently record Unavailable
-because they have no job placement. No direct host-shell fallback occurs. See
+AgentSH/legacy execution rejects configured gates. No direct host-shell fallback occurs. See
 [Runtime verification](subagent-verification.md) for the gate API, schema subset, literal evidence
 retrieval, identity limits, restart/cleanup contract and offline controls.
 
-Linux native workers (TUI and headless foreground) may automatically continue **once per worker
-assignment** before publishing completion. An eligible `partial` outcome must explicitly set
-`continuation:"routine"`, include remaining work and a next action, and contain no failed acceptance
-checks. This attests that all remaining work is routine and already authorized—not a dependency,
-permission request, safety decision, or scope expansion. Ambiguous partials omit this field (or use
-`"needs_input"`) and return immediately; genuine external or authority blockers use `blocked`. This
-is model-reported eligibility, not semantic proof of authorization; existing tool/permission
-restrictions still apply.
+Linux native workers may automatically continue **once per worker assignment** before publishing
+completion. An eligible `partial` outcome must explicitly set `continuation:"routine"`, include
+remaining work and a next action, and contain no failed acceptance checks. This attests that all
+remaining work is routine and already authorized—not a dependency, permission request, safety
+decision, or scope expansion. Ambiguous partials omit this field (or use `"needs_input"`) and return
+immediately; genuine external or authority blockers use `blocked`. This is model-reported
+eligibility, not semantic proof of authorization; existing tool/permission restrictions still apply.
 
 The continuation uses Pi's final actionable boundary in the same process/session, with unchanged
 tools, model and reasoning settings. No intermediate settled result or completion wake is published.
@@ -1548,13 +1504,12 @@ criteria, session JSONL, attempt history, and checkpoint metadata. Use
 `subagent {operation:"resume",task_id:"subagent-task-...",message:"Continue validation"}` to
 continue the **same saved conversation**. Resume reuses a live worker where supported; only a
 verified closed worker needs a successor attempt. It preserves the saved launch configuration and
-execution kind (headless foreground remains headless; native TUI successors run in the background).
-Only `task_id`, optional `message`, and `compact` are accepted besides `operation`. Use `message`,
-not `task`, for continuation instructions. `model` and `background` are launch-only; resume rejects
-them explicitly rather than silently ignoring overrides or starting unrelated work. Resume never
-accepts an arbitrary session path or widens the task's tools/cwd. Parent-session ownership and
-process start identities prevent foreign or concurrent resumes. Task-owned background jobs remain
-accessible to successor attempts.
+execution kind. Native TUI successors run in the background. Only `task_id`, optional `message`, and
+`compact` are accepted besides `operation`. Use `message`, not `task`, for continuation
+instructions. `model` and `background` are launch-only; resume rejects them explicitly rather than
+silently ignoring overrides or starting unrelated work. Resume never accepts an arbitrary session
+path or widens the task's tools/cwd. Parent-session ownership and process start identities prevent
+foreign or concurrent resumes. Task-owned background jobs remain accessible to successor attempts.
 
 Resume is explicit after a failure, exhausted/ineligible continuation or the existing 90% context
 finalizer. A successor attempt created by explicit resume starts a new automatic continuation

@@ -197,10 +197,8 @@ async function startParent(
           taskId,
           state,
           error,
-          stderr: directory
-            ? await readFile(join(directory, "rpc.stderr.log"), "utf8")
-                .then((text) => text.slice(-4096))
-                .catch(() => undefined)
+          startupFailure: directory
+            ? await readFile(join(directory, "startup-failure.json"), "utf8").catch(() => undefined)
             : undefined,
         })),
       ),
@@ -312,23 +310,15 @@ async function dispatches(log) {
   }
 }
 async function taskRecords(stateRoot) {
-  // Ordinary foreground workers and managed Goal workers use their respective
-  // real managers. Inventory both so cleanup proves no fixture group is missed.
-  const groups = (
-    await Promise.all(
-      ["headless-groups", "groups"].map(async (directory) => {
-        const root = join(stateRoot, directory);
-        const files = await readdir(root).catch((error) =>
-          error?.code === "ENOENT" ? [] : Promise.reject(error),
-        );
-        return Promise.all(
-          files
-            .filter((file) => /^subagent-job-[a-f0-9]{24}\.json$/.test(file))
-            .map(async (file) => JSON.parse(await readFile(join(root, file), "utf8"))),
-        );
-      }),
-    )
-  ).flat();
+  const root = join(stateRoot, "groups");
+  const files = await readdir(root).catch((error) =>
+    error?.code === "ENOENT" ? [] : Promise.reject(error),
+  );
+  const groups = await Promise.all(
+    files
+      .filter((file) => /^subagent-job-[a-f0-9]{24}\.json$/.test(file))
+      .map(async (file) => JSON.parse(await readFile(join(root, file), "utf8"))),
+  );
   return groups.flatMap((group) =>
     group.children.map((child) => ({ ...child, groupId: group.id, groupStatus: group.status })),
   );
@@ -458,7 +448,7 @@ try {
   }
 
   // Session controls route new workers without moving the parent. Changing the
-  // choice while a completed headless worker remains alive must not reroute it.
+  // choice while a completed worker remains alive must not reroute it.
   {
     const dir = join(root, "subagent-provider");
     const params = { task: "route worker tier", acceptance: ["report completion"], model: "cheap" };
@@ -562,7 +552,7 @@ try {
   assert.match(JSON.stringify(resumed), /PROFILE_SCOUT_INSTRUCTION_V1/);
   assert.doesNotMatch(JSON.stringify(resumed), /PROFILE_SCOUT_INSTRUCTION_V2/);
   const resumedRecord = (await taskRecords(parent.stateRoot))[0];
-  assert.equal(resumedRecord.attempt, 1, "live headless resume retains the same task attempt");
+  assert.equal(resumedRecord.attempt, 1, "live resume retains the same task attempt");
   assert.equal(resumedRecord.spec.model, record.spec.model);
   assert.equal(resumedRecord.spec.systemPrompt, record.spec.systemPrompt);
   assert.deepEqual(resumedRecord.spec.tools, record.spec.tools);
@@ -631,10 +621,9 @@ try {
     }
   }
 
-  // Loaded extension tools survive profile resolution and actual worker
-  // activation, while headless-only prohibitions still override that ceiling.
+  // Loaded extension tools survive profile resolution and actual worker activation.
   for (const [label, tools, expected] of [
-    ["extension-defaults", undefined, ["read", "fetch"]],
+    ["extension-defaults", undefined, ["read", "fetch", "background_job", "subagent"]],
     ["extension-narrowed", ["fetch"], ["fetch"]],
   ]) {
     const instance = await startParent(join(root, label), {
@@ -857,15 +846,6 @@ try {
         tools: ["write"],
       },
     },
-    // Explicitly asking a headless worker for pane-only tools fails before launch.
-    ...[
-      ["explicit-job", { agent: "worker", tools: ["background_job"] }],
-      ["explicit-delegation", { agent: "fixture-extended", tools: ["subagent"] }],
-      ["plain-explicit-job", { tools: ["background_job"] }],
-    ].map(([name, launch]) => ({
-      name,
-      params: { task: "must not launch", acceptance: ["no headless pane tools"], ...launch },
-    })),
     {
       name: "malformed",
       params: { task: "must not launch", acceptance: ["required"], agent: "fixture-scout" },

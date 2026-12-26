@@ -40,7 +40,6 @@ import type {
 } from "../shared/tui-worker-protocol.ts";
 import { TuiWorkerStore, readPrivateJson } from "./tui-worker-store.ts";
 import { currentGuidanceScope, rebindGuidance } from "./guidance-binding.ts";
-import * as amendmentRecoveryMachine from "./acceptance-amendment-recovery-machine.ts";
 import { readTaskOutcome, validateAcceptance, validateTaskOutcome } from "./outcome.ts";
 import { stepContinuationBudget } from "./continuation-budget-machine.ts";
 import {
@@ -104,11 +103,9 @@ const MUTATIONS = new Set([
   "cancel",
   "compact",
   "verify",
-  "amend_acceptance",
   "exit",
   "prepare_reap",
   "promote",
-  "respond_interaction",
   "idle_decision",
 ]);
 
@@ -173,13 +170,6 @@ export class TuiWorkerServer {
   }
   readonly store: TuiWorkerStore;
   private adapter: TuiWorkerAdapter;
-  private interactionWaiters = new Map<
-    string,
-    {
-      resolve(answer: import("../shared/foreground-tasks.ts").TaskInteractionAnswer): void;
-      reject(error: Error): void;
-    }
-  >();
   private idleDecisions = new Map<
     string,
     { resolve(choice: "ignore" | "compact" | "cancel"): void; reject(error: Error): void }
@@ -201,11 +191,6 @@ export class TuiWorkerServer {
     this.adapter = adapter;
     this.manifest = store.readManifest();
     this.state = store.readState(true);
-    this.state.acceptanceScope ??= {
-      revision: this.manifest.acceptanceRevision ?? 1,
-      criteria: validateAcceptance(this.manifest.acceptance),
-      audit: [],
-    };
     this.state.autoContinuation = stepContinuationBudget(this.state.autoContinuation, {
       type: "reload",
     }).state;
@@ -254,15 +239,6 @@ export class TuiWorkerServer {
     Object.assign(this.state, result.state.durable);
     for (const effect of result.effects) {
       if (effect.type === "persist") this.persist();
-      if (effect.type === "append-timeline") {
-        try {
-          this.store.appendTimeline(effect.event);
-        } catch (error) {
-          this.turn({ type: "failed" });
-          void this.adapter.abort();
-          throw error;
-        }
-      }
       if (effect.type === "retain-event")
         this.evidence({ type: "retain-event", event: effect.event });
     }
@@ -283,10 +259,7 @@ export class TuiWorkerServer {
     return reply.response;
   }
   getAcceptanceCriteria(): string[] {
-    return this.state.acceptanceScope?.criteria ?? validateAcceptance(this.manifest.acceptance);
-  }
-  getAcceptanceRevision(): number {
-    return this.state.acceptanceScope?.revision ?? this.manifest.acceptanceRevision ?? 1;
+    return validateAcceptance(this.manifest.acceptance);
   }
   private verificationIdentity(): VerificationIdentity {
     const m = this.manifest;
@@ -346,7 +319,6 @@ export class TuiWorkerServer {
       data,
       epoch: this.manifest.workerEpoch,
       now: new Date().toISOString(),
-      timeline: this.manifest.execution === "rpc-headless",
     });
   }
   /** Only deliberate input can release a parent's cancellation. */
@@ -613,8 +585,7 @@ export class TuiWorkerServer {
     if (signal?.aborted)
       throw new Error("Outcome tool cancelled before recording. Worker state is unchanged");
     const artifact = this.store.artifact("outcome", this.state.sequence + 1, data);
-    const scopeRevision = this.getAcceptanceRevision();
-    this.turn({ type: "outcome", artifact, scopeRevision });
+    this.turn({ type: "outcome", artifact });
     const outcome = validateTaskOutcome(data, this.getAcceptanceCriteria());
     if (outcome.state === "delivered" && this.manifest.verification?.length) {
       this.persist();
@@ -841,7 +812,6 @@ export class TuiWorkerServer {
     try {
       return (
         !!this.state.lastOutcome &&
-        this.state.outcomeScopeRevision === this.getAcceptanceRevision() &&
         readTaskOutcome(this.state.lastOutcome, this.getAcceptanceCriteria())?.state === "delivered"
       );
     } catch {
@@ -857,8 +827,7 @@ export class TuiWorkerServer {
       queuedPrompts ||
       !this.adapter.isIdle() ||
       this.idleDecisions.size > 0 ||
-      !!this.verificationFlight ||
-      (this.state.interactions ?? []).some((item) => !item.answer && !item.cancelledAt);
+      !!this.verificationFlight;
     const stalledJobs = waitingOnlyOnStalledJobs(
       active,
       !!this.state.waitingReport || !!this.state.waitingJobIds?.length,
@@ -872,12 +841,7 @@ export class TuiWorkerServer {
       childId: this.manifest.childId,
       attempt: this.manifest.attempt,
       workerEpoch: this.manifest.workerEpoch,
-      active:
-        this.state.active ||
-        queuedPrompts ||
-        !this.adapter.isIdle() ||
-        this.idleDecisions.size > 0 ||
-        !!this.verificationFlight,
+      active,
       sealed: this.sealed,
       phase: this.state.phase,
       parentCancelledIdle: this.state.parentCancelledIdle === true,
@@ -887,24 +851,13 @@ export class TuiWorkerServer {
       lastReport: this.state.lastReport,
       lastOutcome: this.state.lastOutcome,
       reportOutcome: this.state.reportOutcome,
-      acceptanceRevision: this.getAcceptanceRevision(),
       acceptance: this.getAcceptanceCriteria(),
-      outcomeScopeRevision: this.state.outcomeScopeRevision,
       sequence: this.state.sequence,
       pid: process.pid,
       sessionFile: this.manifest.sessionFile,
       presentation: this.manifest.presentation,
       ...guidanceSnapshot(),
       ...(this.manifest.assignedGoal ? { assignedGoal: this.adapter.goalState?.() } : {}),
-      interactions: (this.state.interactions ?? [])
-        .filter((item) => !item.answer && !item.cancelledAt)
-        .slice(-2)
-        .map(({ id, workerEpoch, createdAt, request }) => ({
-          id,
-          workerEpoch,
-          createdAt,
-          request,
-        })),
       idleDecision: [...this.idleDecisions.keys()]
         .map((requestId) => {
           const pending = this.state.events.findLast(
@@ -1189,64 +1142,6 @@ export class TuiWorkerServer {
       now: new Date().toISOString(),
     });
     if (!retry.accepted) return fail(retry.code!, retry.reason!);
-    const amendmentRecovery = retry.effects.find((effect) => effect.type === "recover-amendment");
-    if (amendmentRecovery?.type === "recover-amendment") {
-      const recoveryVerification =
-        amendmentRecoveryMachine.shouldResetVerificationForAmendmentRecovery(
-          amendmentRecovery.action,
-        )
-          ? this.verificationPolicy({
-              type: "flight",
-              action: "new-turn",
-              configured: !!this.manifest.verification?.length,
-              active: !!this.verificationFlight,
-              retained: !!this.state.verification,
-              identity: this.verificationIdentity(),
-              contract: verificationContract(this.manifest.verification ?? []),
-            })
-          : undefined;
-      if (amendmentRecovery.action === "apply") {
-        const applied = this.turn({
-          type: "amend-acceptance",
-          expectedRevision: r.expectedRevision,
-          revision: r.revision,
-          criteria: r.criteria,
-          reason: r.reason,
-          at: amendmentRecovery.at,
-          ownerSessionId: r.ownerSessionId,
-          attempt: r.attempt,
-          workerEpoch: r.workerEpoch,
-          requestId: r.requestId,
-        });
-        if (!applied.accepted)
-          return fail(applied.code ?? "stale", applied.reason ?? "Amendment refused");
-      }
-      if (recoveryVerification) {
-        if (recoveryVerification.effects.includes("abort")) this.verificationAbort?.abort();
-        this.verificationGeneration = recoveryVerification.state.generation!;
-        if (recoveryVerification.effects.includes("replace-record"))
-          this.state.verification = recoveryVerification.state.record;
-        if (recoveryVerification.effects.includes("update-record"))
-          Object.assign(this.state.verification!, recoveryVerification.state.record);
-      }
-      this.persist();
-      const completed = this.turn({
-        type: "complete",
-        request: r,
-        key: receiptKey,
-        digest,
-        data: {
-          acceptanceRevision: r.revision,
-          acceptance: r.criteria,
-          verification: this.verificationSnapshot(),
-          recovered: true,
-        },
-      });
-      const reply = completed.effects.find((effect) => effect.type === "reply");
-      if (reply?.type !== "reply")
-        return fail("unavailable", "Acceptance recovery response unavailable");
-      return reply.response;
-    }
     const replay = retry.effects.find((effect) => effect.type === "reply");
     if (replay?.type === "reply") return replay.response;
     // Exact retries replay their receipt above, even while closing.
@@ -1262,7 +1157,6 @@ export class TuiWorkerServer {
             promptEnqueueAck: true,
             promptReceiptLookup: true,
             cleanupReceiptGenerations: true,
-            acceptanceScopeAmendment: true,
           },
         },
       });
@@ -1284,7 +1178,6 @@ export class TuiWorkerServer {
             promptEnqueueAck: true,
             promptReceiptLookup: true,
             cleanupReceiptGenerations: true,
-            acceptanceScopeAmendment: true,
           },
         },
       });
@@ -1363,79 +1256,10 @@ export class TuiWorkerServer {
     if (r.operation === "promote") {
       const promotion = this.evidence({
         type: "promotion",
-        execution: this.manifest.execution,
         old: this.manifest.placement,
         next: r.placement,
       });
       if (!promotion.accepted) return fail("invalid", promotion.reason!);
-    }
-    if (r.operation === "amend_acceptance") {
-      if (this.manifest.assignedGoal)
-        return fail("invalid", "Managed Goal acceptance cannot be amended independently");
-      const current = this.state.acceptanceScope;
-      if (
-        !current ||
-        r.expectedRevision !== current.revision ||
-        r.revision !== current.revision + 1
-      )
-        return fail("stale", "Acceptance scope revision changed");
-      if (current.audit.length >= 1000)
-        return fail("unavailable", "Acceptance amendment audit is full");
-      if (!r.criteria.every((criterion) => current.criteria.includes(criterion)))
-        return fail("invalid", "Acceptance amendment may only narrow assigned criteria");
-      const verification = this.verificationPolicy({
-        type: "flight",
-        action: "new-turn",
-        configured: !!this.manifest.verification?.length,
-        active: !!this.verificationFlight,
-        retained: !!this.state.verification,
-        identity: this.verificationIdentity(),
-        contract: verificationContract(this.manifest.verification ?? []),
-      });
-      const capacity = this.turn({
-        type: "capacity",
-        mutation: true,
-        operation: r.operation,
-        key: receiptKey,
-      });
-      if (!capacity.accepted) return fail(capacity.code!, capacity.reason!);
-      this.recordReceipt(receiptKey, digest, undefined, r.operation);
-      this.persist();
-      const amended = this.turn({
-        type: "amend-acceptance",
-        expectedRevision: r.expectedRevision,
-        revision: r.revision,
-        criteria: r.criteria,
-        reason: r.reason,
-        at: new Date().toISOString(),
-        ownerSessionId: r.ownerSessionId,
-        attempt: r.attempt,
-        workerEpoch: r.workerEpoch,
-        requestId: r.requestId,
-      });
-      if (!amended.accepted)
-        return fail(amended.code ?? "stale", amended.reason ?? "Amendment refused");
-      if (verification.effects.includes("abort")) this.verificationAbort?.abort();
-      this.verificationGeneration = verification.state.generation!;
-      if (verification.effects.includes("replace-record"))
-        this.state.verification = verification.state.record;
-      if (verification.effects.includes("update-record"))
-        Object.assign(this.state.verification!, verification.state.record);
-      this.persist();
-      const completed = this.turn({
-        type: "complete",
-        request: r,
-        key: receiptKey,
-        digest,
-        data: {
-          acceptanceRevision: r.revision,
-          acceptance: r.criteria,
-          verification: this.verificationSnapshot(),
-        },
-      });
-      return completed.effects.find((effect) => effect.type === "reply")!.type === "reply"
-        ? (completed.effects.find((effect) => effect.type === "reply") as any).response
-        : fail("unavailable", "Acceptance amendment response unavailable");
     }
     if (r.operation === "prepare_reap" && this.state.sealed) {
       const capacity = this.turn({
@@ -1698,37 +1522,6 @@ export class TuiWorkerServer {
         data = { accepted: true, decisionRequestId: r.decisionRequestId };
         break;
       }
-      case "respond_interaction": {
-        const decision = this.interactionStep({
-          type: "answer",
-          identity: this.interactionState().identity,
-          id: r.interactionId,
-          now: new Date().toISOString(),
-          answer: r.answer,
-          liveWaiter: this.interactionWaiters.has(r.interactionId),
-        });
-        if (!decision.ok) return fail(decision.code, decision.error);
-        const waiter = this.interactionWaiters.get(r.interactionId)!;
-        this.applyInteractions(decision.state);
-        try {
-          this.event("interaction_resolved", {
-            id: r.interactionId,
-            kind: r.answer.kind,
-            cancelled: r.answer.cancelled,
-          });
-          this.persist();
-        } catch (error) {
-          this.interactionWaiters.delete(r.interactionId);
-          waiter.reject(
-            error instanceof Error ? error : new Error("Interaction resolution persistence failed"),
-          );
-          throw error;
-        }
-        this.interactionWaiters.delete(r.interactionId);
-        waiter.resolve(r.answer);
-        data = { accepted: true };
-        break;
-      }
     }
     return this.turnResponse({ type: "complete", request: r, key: receiptKey, digest, data });
   }
@@ -1841,7 +1634,6 @@ export class TuiWorkerServer {
     const { ownerSessionId, taskId, runtimeId, childId, attempt, workerEpoch } = this.manifest;
     return {
       identity: { ownerSessionId, taskId, runtimeId, childId, attempt, workerEpoch },
-      interactions: this.state.interactions ?? [],
       idle: Object.fromEntries(this.idleDecisionHistory),
     };
   }
@@ -1849,7 +1641,6 @@ export class TuiWorkerServer {
     return stepInteractions(this.interactionState(), event);
   }
   private applyInteractions(state: InteractionState): void {
-    this.state.interactions = state.interactions;
     this.idleDecisionHistory = new Map(Object.entries(state.idle));
   }
   /** Mark the worker busy for a compaction. Returns how to release that mark afterwards. */
@@ -1888,60 +1679,6 @@ export class TuiWorkerServer {
       return false;
     } finally {
       release();
-    }
-  }
-  async requestInteraction(
-    input: import("../shared/foreground-tasks.ts").TaskInteractionInput,
-    signal?: AbortSignal,
-  ): Promise<import("../shared/foreground-tasks.ts").TaskInteractionAnswer> {
-    const id = `interaction:${randomBytes(16).toString("hex")}`;
-    const decision = this.interactionStep({
-      type: "ask",
-      identity: this.interactionState().identity,
-      id,
-      now: new Date().toISOString(),
-      input,
-      available: !this.sealed && this.manifest.execution === "rpc-headless",
-    });
-    if (!decision.ok) throw new Error(decision.error);
-    const promise = new Promise<import("../shared/foreground-tasks.ts").TaskInteractionAnswer>(
-      (resolve, reject) => this.interactionWaiters.set(id, { resolve, reject }),
-    );
-    this.applyInteractions(decision.state);
-    try {
-      this.event("interaction_pending", { id, kind: input.kind });
-    } catch (error) {
-      this.interactionWaiters.delete(id);
-      throw error;
-    }
-    const abort = () => {
-      const waiter = this.interactionWaiters.get(id);
-      if (!waiter) return;
-      this.interactionWaiters.delete(id);
-      try {
-        const cancelled = this.interactionStep({
-          type: "abort",
-          identity: this.interactionState().identity,
-          id,
-          now: new Date().toISOString(),
-        });
-        if (cancelled.ok) this.applyInteractions(cancelled.state);
-        this.event("interaction_cancelled", { id, kind: input.kind });
-        this.persist();
-      } catch {
-        /* Cancellation stays fail closed even if persistence is unavailable. */
-      } finally {
-        waiter.reject(
-          signal?.reason instanceof Error ? signal.reason : new Error("Interaction cancelled"),
-        );
-      }
-    };
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) abort();
-    try {
-      return await promise;
-    } finally {
-      signal?.removeEventListener("abort", abort);
     }
   }
   private async prepareVerifiedReap(
@@ -2380,25 +2117,6 @@ export class TuiWorkerServer {
     if (this.verificationFlight) await this.verificationFlight.catch(() => undefined);
     for (const check of this.idleWaiters) check();
     this.cancelPendingIdleDecisions();
-    if (this.interactionWaiters.size) {
-      const error = new Error("Headless worker is shutting down");
-      for (const [id, waiter] of this.interactionWaiters) {
-        const cancelled = this.interactionStep({
-          type: "abort",
-          identity: this.interactionState().identity,
-          id,
-          now: new Date().toISOString(),
-        });
-        if (cancelled.ok) this.applyInteractions(cancelled.state);
-        waiter.reject(error);
-      }
-      this.interactionWaiters.clear();
-      try {
-        this.persist();
-      } catch {
-        /* Close still releases authenticated transport. */
-      }
-    }
     // Drain in-flight dispatch before releasing the exclusive writer lock. A
     // replacement extension must never race writes from its old instance.
     await this.queue.catch(() => undefined);

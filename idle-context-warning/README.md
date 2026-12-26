@@ -12,7 +12,7 @@ heuristic, not a measured provider cache state or billing guarantee.
 
 - A root user chooses **Cancel / Ignore / Compact**.
 - A worker's **owning parent** chooses; the worker never opens its own questionnaire. Native TUI and
-  native RPC-headless controllers use the same parent decision service.
+  Pi Auto RPC controllers use the same parent decision service.
 - Without a usable user/parent channel, the request **stays pending**. Missing or disconnected UI is
   never approval, nor an automatic Cancel.
 - `/idle-context` shows/resolves a pending root decision.

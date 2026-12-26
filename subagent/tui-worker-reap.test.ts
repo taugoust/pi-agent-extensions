@@ -285,25 +285,6 @@ test("idle-only cancellation refuses active work and accepts idle workers", asyn
   );
 });
 
-test("idle-only cancellation refuses unresolved worker interactions", async () => {
-  await fixture({}, async (server, _store, manifest) => {
-    server.state.interactions = [
-      {
-        id: "permission:pending",
-        workerEpoch: manifest.workerEpoch,
-        createdAt: new Date().toISOString(),
-        request: { kind: "permission" },
-      },
-    ];
-    const result = await callTuiWorker(manifest, {
-      operation: "cancel",
-      idleOnly: true,
-    });
-    assert.equal(result.ok, false);
-    if (!result.ok) assert.equal(result.code, "busy");
-  });
-});
-
 test("finished Goal cleanup passes its narrow waiting-worker allowance", async () => {
   let received: unknown;
   await fixture(

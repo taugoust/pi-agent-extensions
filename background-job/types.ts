@@ -43,20 +43,11 @@ export type JobMetadata = {
 
 export type JobLaunch = {
   schemaVersion: typeof JOB_SCHEMA_VERSION;
-  socketPath?: string;
-  // Original launch session; move-window may promote the intact owned window.
-  sessionId?: string;
-  serverPid?: number;
-  serverStartToken?: string;
-  ownershipToken?: string;
-  windowId?: string;
-  paneId?: string;
-  panePid?: number;
-  paneStartToken?: string;
-  unit?: string;
+  unit: string;
   invocationId?: string;
-  outputPath?: string;
-  viewerSocketPath?: string;
+  outputPath: string;
+  viewerSocketPath: string;
+  paneId: string;
   launchedAt: string;
 };
 

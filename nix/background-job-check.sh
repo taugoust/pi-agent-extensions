@@ -31,7 +31,7 @@ shared_sources=(
   task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
   process-identity.mjs process-identity.d.mts process-identity.test.mjs
   quiet-state.ts idle-admission.ts extension-defaults.ts extension-config-manifest.json
-  notification-limits.ts deadline.ts
+  notification-limits.ts deadline.ts runtime-lifetime.ts runtime-lifetime.test.ts
   quiet-state-machine.ts quiet-state-machine.test.ts
   quiet-state-control-machine.ts quiet-state-control-machine.test.ts
   quiet-state-dispatch-machine.ts quiet-state-dispatch-machine.test.ts
@@ -45,8 +45,8 @@ background_sources=(
   progress.ts progress-notification.ts progress.test.ts progress-manager.test.ts
   progress-systemd.test.ts process-progress.ts process-progress.test.ts
   manager-publication-race.test.ts output-selection.test.ts dead-session-cleanup.test.ts
-  retention.ts
-  retention-races.test.mjs platform.test.ts legacy-overlap.test.mjs store.ts tmux.ts
+  retention.ts runtime-lifetime.test.ts
+  retention-races.test.mjs platform.test.ts store.ts tmux.ts
   owned-lock-machine.ts owned-lock-machine.test.mjs
   reader-gate-machine.ts
   execution-machine.mjs execution-machine.test.mjs
@@ -56,17 +56,15 @@ background_sources=(
   completion-removal-machine.mjs
   completion-manager-machine.mjs
   completion-store-machine.mjs
-  completion-delivery-machine.mjs completion-delivery-machine.d.mts
   types.ts
   streams.test.mjs runner.mjs watch.ts watch-runner.mjs watch.test.mjs watch-job.test.mjs
   external-pane.ts external-pane-reap.test.mjs runtime-path.ts
   failed-start.test.mjs
   completion-process.mjs completion-race.mjs completion-delivery.test.mjs
   readonly-descendants.test.mjs yield.test.mjs output-hints.ts
-  output-hints.test.mjs lock-races.test.mjs flock-store.test.mjs supervised-client.mjs
+  output-hints.test.mjs flock-store.test.mjs supervised-client.mjs
   supervised-read.mjs
   supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
-  lock-scope.test.mjs
   pane-read-race.test.ts read-races.test.ts reaped-watch.test.ts bounded-work.test.ts
   watch-output.mjs watch-machine.mjs watch-machine.test.mjs
 )
@@ -100,6 +98,7 @@ tsc \
   "$srcdir/background-job/read-races.test.ts" \
   "$srcdir/background-job/reaped-watch.test.ts" \
   "$srcdir/background-job/bounded-work.test.ts" \
+  "$srcdir/background-job/runtime-lifetime.test.ts" \
   "$srcdir/background-job/platform.test.ts" \
   "$srcdir/background-job/retention.ts" \
   "$srcdir/background-job/store.ts" \
@@ -112,6 +111,7 @@ tsc \
   "$srcdir/shared/quiet-state-dispatch-machine.test.ts" \
   "$srcdir/shared/quiet-state-policy-machine.test.ts" \
   "$srcdir/shared/quiet-state-ack-machine.test.ts" \
+  "$srcdir/shared/runtime-lifetime.test.ts" \
   "$srcdir/shared/verification-worker.test.ts" \
   "$srcdir/subagent/readonly-job-ancestry.test.ts"
 node --test "$outdir/subagent/readonly-job-ancestry.test.js"
@@ -123,22 +123,20 @@ node --test "$outdir/background-job/cleanup-owner.test.js"
 background_tests=(
   completion-manager-machine.mjs
   completion-removal-machine.mjs
-  completion-delivery-machine.mjs
   completion-store-machine.mjs
   execution-machine.mjs execution-machine.test.mjs
   execution-start.mjs
   verification-launch-machine.mjs verification-launch-machine.test.mjs
   execution-adoption.mjs execution-adoption.test.mjs
   systemd.test.mjs systemd-unpublished-reap.test.mjs
-  streams.test.mjs retention-races.test.mjs legacy-overlap.test.mjs
+  streams.test.mjs retention-races.test.mjs
   runner.mjs watch-runner.mjs
   watch.test.mjs watch-job.test.mjs external-pane-reap.test.mjs
   failed-start.test.mjs
   completion-process.mjs completion-race.mjs completion-delivery.test.mjs
-  readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs flock-store.test.mjs
+  readonly-descendants.test.mjs yield.test.mjs flock-store.test.mjs
   supervised-client.mjs
   supervised-read.mjs supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
-  lock-scope.test.mjs
   watch-output.mjs watch-machine.mjs watch-machine.test.mjs
 )
 for file in "${background_tests[@]}"; do
@@ -166,7 +164,6 @@ for helper in watch-runner.mjs supervised-read.mjs supervisor-auth.mjs; do
 done
 cp "$srcdir/background-job/owned-lock-machine.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/owned-lock-machine.test.mjs"
-node "$outdir/background-job/lock-races.test.mjs"
 node --test "$outdir/background-job/flock-store.test.mjs"
 cp "$srcdir/background-job/output-hints.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/output-hints.test.mjs"
@@ -226,6 +223,7 @@ cp "$FIXTURES/tui.mjs" "$outdir/node_modules/@mariozechner/pi-tui/index.js"
 node --test "$outdir/background-job/platform.test.js"
 node --test "$outdir/background-job/cancel-deadline.test.js"
 node --test "$outdir/background-job/bounded-work.test.js"
+node --test "$outdir/background-job/runtime-lifetime.test.js"
 node "$outdir/background-job/readonly-descendants.test.mjs"
 substituteInPlace "$outdir/background-job/yield.test.mjs" \
   --replace-fail '../shared/background-job.ts' '../shared/background-job.js'
@@ -235,12 +233,10 @@ node "$outdir/shared/quiet-state-control-machine.test.js"
 node "$outdir/shared/quiet-state-dispatch-machine.test.js"
 node "$outdir/shared/quiet-state-policy-machine.test.js"
 node "$outdir/shared/quiet-state-ack-machine.test.js"
+node --test "$outdir/shared/runtime-lifetime.test.js"
 node "$outdir/background-job/completion-delivery.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/retention-races-agent" \
   node "$outdir/background-job/retention-races.test.mjs"
-PI_CODING_AGENT_DIR="$workdir/legacy-overlap-agent" \
-  node "$outdir/background-job/legacy-overlap.test.mjs"
-node "$outdir/background-job/lock-scope.test.mjs"
 node "$outdir/background-job/failed-start.test.mjs"
 mkdir -p "$workdir/systemd-bin" "$workdir/systemd-state"
 cp "$SOURCE_ROOT/nix/fake-systemd.py" "$workdir/systemd-bin/systemd-run"

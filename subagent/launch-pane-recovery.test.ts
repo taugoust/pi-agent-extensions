@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { atomicPrivateJson } from "./tui-worker-store.ts";
 import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
 import { workerRunning, workerUnit } from "./worker-scope.ts";
+import { ownerLockPath, takeOwnerLock } from "./owner-lock.ts";
 
 test("an uncommitted launch stops the scope its intent names", async () => {
   const root = mkdtempSync(join(tmpdir(), "launch-scope-"));
@@ -57,6 +58,7 @@ test("a readable directory without the intent fence proves no pane request", asy
 
 test("creation preserves the previous selection", async () => {
   const root = mkdtempSync(join(tmpdir(), "launch-tag-command-"));
+  const releaseOwner = takeOwnerLock(ownerLockPath(root, "parent"))!;
   const socket = join(root, "tmux.sock");
   const tmux = (...args: string[]) =>
     execFileSync("tmux", ["-S", socket, ...args], {
@@ -106,6 +108,7 @@ test("creation preserves the previous selection", async () => {
     }
   } finally {
     for (const worker of workers) await backend.stopFailedStartup(worker);
+    releaseOwner();
     try {
       tmux("kill-server");
     } catch {}

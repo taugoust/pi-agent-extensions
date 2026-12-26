@@ -114,7 +114,6 @@ const schemas = {
     complete: b,
     timed_out: b,
     tasks: [overview],
-    foreground_tasks: [overview],
   },
   guidance: {
     coordinatorGuidance: b,

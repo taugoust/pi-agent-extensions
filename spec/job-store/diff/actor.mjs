@@ -13,7 +13,7 @@
 //   { type: "done", ok, value, error }
 //
 // `until` is { event, nth } or null. Events (each right after the operation succeeded):
-//   locked:state|session|job|retention   a flock was acquired
+//   locked:state|session|job   a flock was acquired
 //   intent        rename to .<id>.removal.json        tombstone  rename to <id>.removing-*
 //   delete        rm of a tombstone                   readMeta   open of metadata.json
 //   launchWritten rename to launch.json               launching  backend.launch entered
@@ -53,7 +53,6 @@ const realRename = fsp.rename;
 fsp.rename = async (from, to) => {
   await realRename(from, to);
   const name = basename(String(to));
-  if (name.includes("-candidate-") || name.includes("-retired-")) return;
   if (name.endsWith(".removal.json")) await event("intent");
   else if (/^job-[0-9a-f]{24}\.removing-/.test(name)) await event("tombstone");
   else if (name === "launch.json") await event("launchWritten");
@@ -91,9 +90,10 @@ JobStore.prototype.withOwnedLockAt = async function (path, label, operation) {
   });
 };
 const { BackgroundJobManager } = await import(moduleUrl("manager.ts"));
-const { processStartToken } = await import(moduleUrl("tmux.ts"));
 const runnerPath = join(repo, "background-job", "runner.mjs");
 const hookPath = pathToFileURL(join(import.meta.dirname, "runner-hook.mjs")).href;
+
+const panePid = (launch) => Number(launch.paneId.slice(1));
 
 function procState(pid) {
   try {
@@ -147,10 +147,10 @@ const fakeBackend = {
     }
     const launch = {
       schemaVersion: 1,
-      windowId: "@1",
+      unit: `pi-job-${id}.service`,
+      outputPath: join(jobDir, "output.log"),
+      viewerSocketPath: join(jobDir, "tmux.sock"),
       paneId: `%${child.pid}`,
-      panePid: child.pid,
-      paneStartToken: await processStartToken(child.pid),
       launchedAt: new Date().toISOString(),
     };
     await event("spawned", { id });
@@ -158,7 +158,7 @@ const fakeBackend = {
   },
   async paneState(id, launch) {
     const exists = fs.existsSync(panePath(id));
-    const state = { exists, dead: exists && !alive(launch.panePid) };
+    const state = { exists, dead: exists && !alive(panePid(launch)) };
     await event("probe");
     return state;
   },
@@ -167,22 +167,22 @@ const fakeBackend = {
   },
   async signal(id, launch, signal) {
     await event("signalling");
-    if (!fs.existsSync(panePath(id)) || !alive(launch.panePid)) throw new Error("pane is dead");
-    process.kill(launch.panePid, signal);
+    if (!fs.existsSync(panePath(id)) || !alive(panePid(launch))) throw new Error("pane is dead");
+    process.kill(panePid(launch), signal);
   },
   // Keep the simulated dead pane for inspection until reap.
   async kill(id, launch) {
-    if (alive(launch.panePid)) {
+    if (alive(panePid(launch))) {
       try {
-        process.kill(launch.panePid, "SIGKILL");
+        process.kill(panePid(launch), "SIGKILL");
       } catch {}
-      while (alive(launch.panePid)) await sleep(5);
+      while (alive(panePid(launch))) await sleep(5);
     }
   },
   async reap(id, launch) {
     if (!fs.existsSync(panePath(id))) return;
-    for (let attempt = 0; alive(launch.panePid) && attempt < 20; attempt++) await sleep(25);
-    if (alive(launch.panePid))
+    for (let attempt = 0; alive(panePid(launch)) && attempt < 20; attempt++) await sleep(25);
+    if (alive(panePid(launch)))
       throw new Error(`Background job ${id} pane is still running; cancel it first`);
     fs.rmSync(panePath(id), { force: true });
   },

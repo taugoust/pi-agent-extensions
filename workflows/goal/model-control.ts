@@ -403,7 +403,8 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
   }
 
   async function status(action: string, ctx: ExtensionContext) {
-    const sessionActivity = action === "status" ? await readGoalSessionActivity(ctx) : undefined;
+    const sessionActivity =
+      action === "status" ? await readGoalSessionActivity(ctx, runtime.lifetime) : undefined;
     const goal = runtime.activeGoal;
     runtime.markGoalSeen(goal);
     const state = goal && {

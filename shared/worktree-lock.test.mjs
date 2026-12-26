@@ -1,6 +1,6 @@
 import { registerHooks } from "node:module";
 import { spawn } from "node:child_process";
-import { promises as fs, readFileSync } from "node:fs";
+import { promises as fs } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,15 +31,8 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { serialized, withRepositoryAllocations } = await import("./subagent-worktrees.ts");
+const { serialized } = await import("./subagent-worktrees.ts");
 const { worktreeLock } = await import("./worktree-lock.ts");
-const { processOwnerEnvironment } = await import("./process-owner.ts");
-const owner = {
-  ...processOwnerEnvironment(),
-  pid: 2147483000,
-  processToken: "2147483000:1",
-  nonce: "a".repeat(32),
-};
 async function fixture(action) {
   const root = await fs.mkdtemp(join(tmpdir(), "worktree-lock-"));
   process.env.LOCK_TEST_ROOT = root;
@@ -52,11 +45,6 @@ async function fixture(action) {
     delete process.env.LOCK_TEST_ROOT;
   }
 }
-async function stale(lock, record = owner) {
-  await fs.mkdir(lock, { mode: 0o700 });
-  await fs.writeFile(join(lock, `owner-${record.nonce}`), JSON.stringify(record), { mode: 0o600 });
-}
-
 /** Run `body` in a separate Node process that holds the lock at `lock` until killed. */
 async function holdInChild(lock) {
   const child = spawn(
@@ -129,60 +117,6 @@ test("flock receives the lock file on stdin and the parent handle stays usable",
   });
 });
 
-test("record mutation recovers a dead legacy holder", async () => {
-  await fixture(async (registry) => {
-    const lock = join(
-      registry,
-      `${createHash("sha256").update("parent\0task").digest("hex")}.json.lock`,
-    );
-    await stale(lock);
-    let called = false;
-    await serialized("parent", "task", async () => {
-      called = true;
-    });
-    assert.equal(called, true);
-    assert.equal((await fs.lstat(lock)).isFile(), true);
-  });
-});
-test("allocation recovers a dead legacy holder", async () => {
-  await fixture(async (registry) => {
-    const lock = join(
-      registry,
-      `allocation-${createHash("sha256").update("repo").digest("hex")}.lock`,
-    );
-    await stale(lock);
-    const signal = AbortSignal.timeout(250);
-    let called = false;
-    await withRepositoryAllocations(["repo"], signal, async () => {
-      called = true;
-    });
-    assert.equal(called, true);
-  });
-});
-test("foreign and unknown legacy holders are never stolen", async () => {
-  const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
-  const live = {
-    ...owner,
-    pid: process.pid,
-    processToken: `${process.pid}:${stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]}`,
-  };
-  for (const record of [
-    { ...owner, hostname: "another-host" },
-    { ...owner, machineId: "" },
-    { ...owner, pidNamespace: "another-namespace" },
-    live,
-  ]) {
-    await fixture(async (registry) => {
-      const lock = join(
-        registry,
-        `${createHash("sha256").update("parent\0task").digest("hex")}.json.lock`,
-      );
-      await stale(lock, record);
-      await assert.rejects(serialized("parent", "task", async () => assert.fail()));
-      assert.deepEqual(JSON.parse(await fs.readFile(join(lock, `owner-${record.nonce}`))), record);
-    });
-  }
-});
 test("concurrent holders in one process never overlap", async () => {
   await fixture(async (registry) => {
     const lock = join(registry, "contended.lock");

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { createLifetime } from "../shared/runtime-lifetime.ts";
 registerHooks({
   resolve(specifier, context, next) {
     // Keep progress parsing and restore real. These imports only construct schemas
@@ -73,6 +74,7 @@ function controlledChildFixture() {
   };
   const entries = [];
   const runtime = {
+    lifetime: createLifetime(),
     activeGoal: undefined,
     policyRevision: 1,
     settings: { continuationLimits: { automaticTurns: 9, noProgressTurns: 8 } },
@@ -286,36 +288,25 @@ test("serialized lane recovers from rejected activation without a second goal", 
   service.dispose();
 });
 
-test("shutdown during start and resume rejects results and queued owner commands", async () => {
-  for (const operation of ["start", "resume"]) {
-    const f = controlledChildFixture();
-    const service = createDelegatedChildGoalService(f.pi, f.ctx, f.runtime, f.commands);
-    if (operation === "resume") {
-      await service.bootstrap(f.entry);
-      await service.pause(f.entry.id, f.entry.id, "first");
-    }
-    const entered = Promise.withResolvers();
-    const release = Promise.withResolvers();
-    const command = operation === "start" ? "startGoal" : "resumeGoal";
-    const original = f.commands[command];
-    f.commands[command] = async (...args) => {
-      await original(...args);
-      entered.resolve();
-      await release.promise;
-    };
-    const pending =
-      operation === "start"
-        ? service.bootstrap(f.entry)
-        : service.resume(f.entry.id, f.entry.id, f.entry, "first");
-    const rejected = assert.rejects(pending);
-    await entered.promise;
-    const queued = assert.rejects(service.pause(f.entry.id, f.entry.id, "first"));
-    service.dispose();
-    release.resolve();
-    await Promise.all([rejected, queued]);
-    assert.throws(() => service.snapshot());
-    assert.throws(() => service.recordActivity("late", "Late callback"));
-  }
+test("shutdown joins admitted child work and refuses queued controls", async () => {
+  const f = controlledChildFixture(),
+    entered = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  f.commands.startGoal = async () => {
+    entered.resolve();
+    await release.promise;
+  };
+  const service = createDelegatedChildGoalService(f.pi, f.ctx, f.runtime, f.commands);
+  const rejected = assert.rejects(service.bootstrap(f.entry));
+  await entered.promise;
+  const queued = assert.rejects(service.pause(f.entry.id, f.entry.id, "first"));
+  let joined = false;
+  const stopping = service.dispose().then(() => (joined = true));
+  await new Promise(setImmediate);
+  assert.equal(joined, false);
+  release.resolve();
+  await Promise.all([stopping, rejected, queued]);
+  assert.throws(() => service.snapshot());
 });
 
 test(
@@ -326,6 +317,7 @@ test(
       entries = [],
       prompts = [];
     const runtime = {
+      lifetime: createLifetime(),
       activeGoal: undefined,
       get continuationLimits() {
         return this.settings.continuationLimits;
@@ -518,6 +510,7 @@ test("bootstrap seeds migrated statuses and PR metadata", async () => {
   };
   const entries = [];
   const runtime = {
+    lifetime: createLifetime(),
     activeGoal: undefined,
     settings: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
     get continuationLimits() {
@@ -590,6 +583,7 @@ test(
       },
     ];
     const runtime = {
+      lifetime: createLifetime(),
       activeGoal: {
         id: "legacy-engine",
         progressId: "legacy-lineage",
@@ -724,6 +718,7 @@ test(
         return this.settings.continuationLimits;
       },
       settings: { continuationLimits: { automaticTurns: 7, noProgressTurns: 5 } },
+      lifetime: createLifetime(),
       snapshotSettingsApplicationState: () => ({}),
     };
     const ctx = { sessionManager: { getSessionId: () => "child", getBranch: () => entries } };
@@ -790,6 +785,7 @@ test(
           return this.settings.continuationLimits;
         },
         settings: { continuationLimits: { automaticTurns: 3, noProgressTurns: 2 } },
+        lifetime: createLifetime(),
         snapshotSettingsApplicationState: () => ({}),
         persistGoal(goal) {
           entries.push({

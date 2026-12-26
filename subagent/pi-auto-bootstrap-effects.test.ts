@@ -86,7 +86,6 @@ test("helper allocated before RPC failure fences Start retries", async () => {
           assignment,
           undefined,
           undefined,
-          undefined,
           [
             {
               name: "project",
@@ -199,7 +198,6 @@ test("missing job identity cannot turn allocated bootstrap failure into no effec
           policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
           goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
         },
-        undefined,
         undefined,
         undefined,
         [

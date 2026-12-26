@@ -6,18 +6,8 @@ export type WaitGroup = {
   [key: string]: unknown;
 };
 const active = (status: string) =>
-  [
-    "pending",
-    "launching",
-    "running",
-    "waiting",
-    "waiting-input",
-    "waiting-permission",
-    "cancelling",
-  ].includes(status);
-const waitable = (group: WaitGroup) =>
-  group.background !== false || group.execution === "rpc-headless";
-/** One bounded observation over both backends. New groups/old finished children
+  ["pending", "launching", "running", "waiting", "cancelling"].includes(status);
+/** One bounded observation of background groups. New groups/old finished children
  * never join the snapshot; cancelling observation never cancels execution. */
 export async function waitForGroupSnapshot(
   read: () => Promise<WaitGroup[]>,
@@ -30,7 +20,7 @@ export async function waitForGroupSnapshot(
     if (signal?.aborted) throw signal.reason ?? new Error("Wait cancelled. Work remains running");
   };
   check();
-  const initial = (await read()).filter((g) => waitable(g) && active(g.status));
+  const initial = (await read()).filter((g) => g.background !== false && active(g.status));
   const candidates = initial.flatMap((g) =>
     g.children.filter((c) => active(c.status)).map((c) => ({ job: g.job_id, child: c.child })),
   );

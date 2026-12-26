@@ -122,14 +122,6 @@
     "why": "A resumed attempt runs but the task name still points at the old, dead attempt."
   },
   {
-    "id": "headless-intent-after-spawn",
-    "file": "subagent/headless-foreground.ts",
-    "find": "protocol.authorize(\"intentSaved\");",
-    "replace": "protocol.authorize(\"processCreated\");",
-    "adapters": ["headless"],
-    "why": "A headless launch attempts process creation before its durable recovery intent."
-  },
-  {
     "id": "initial-recovery-allows-live-not-dispatched",
     "file": "subagent/native-launch-machine.ts",
     "find": "f.dispatchNotDispatched &&\n              f.processDead",

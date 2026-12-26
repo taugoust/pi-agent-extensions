@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { createLifetime } from "../shared/runtime-lifetime.ts";
 import assert from "node:assert/strict";
 import { createGoalStoryRecorder, GOAL_STORY_ENTRY } from "./goal-story-recorder.ts";
 import { createGoalQuestions, GOAL_QUESTIONS_ENTRY } from "./goal-questions.ts";
@@ -193,7 +194,9 @@ test(
     const branch: any[] = [];
     const persist = (data: unknown) =>
       branch.push({ type: "custom", customType: GOAL_QUESTIONS_ENTRY, data });
-    const service = createGoalQuestions("goal", "epoch", branch, persist);
+    const service = createGoalQuestions("goal", "epoch", branch, persist, {
+      lifetime: createLifetime(),
+    });
     const pending = service.request(input);
     const q = service.snapshot()[0];
     const reply = { questionId: q.id, questionRevision: q.revision, workerEpoch: "epoch", answer };
@@ -219,10 +222,14 @@ test(
         "r",
       ),
     );
-    const sameEpoch = createGoalQuestions("goal", "epoch", branch, persist);
+    const sameEpoch = createGoalQuestions("goal", "epoch", branch, persist, {
+      lifetime: createLifetime(),
+    });
     sameEpoch.answer(reply, "r");
     sameEpoch.dispose();
-    const restored = createGoalQuestions("goal", "next", branch, persist);
+    const restored = createGoalQuestions("goal", "next", branch, persist, {
+      lifetime: createLifetime(),
+    });
     assert.equal(restored.snapshot()[0].status, "answered");
     assert.throws(() => restored.answer(reply, "r"));
     service.dispose();
@@ -231,7 +238,9 @@ test(
 );
 test("question-only interaction service never captures permission approvals", async () => {
   const prior = (globalThis as any)[WORKER_INTERACTIONS_KEY];
-  const service = createGoalQuestions("goal", "epoch", [], () => {});
+  const service = createGoalQuestions("goal", "epoch", [], () => {}, {
+    lifetime: createLifetime(),
+  });
   try {
     (globalThis as any)[WORKER_INTERACTIONS_KEY] = {
       protocol: 1,
@@ -339,7 +348,9 @@ test(
     "answered receipts",
   async () => {
     const saved: any[] = [];
-    const service = createGoalQuestions("goal", "epoch", [], (data) => saved.push(data));
+    const service = createGoalQuestions("goal", "epoch", [], (data) => saved.push(data), {
+      lifetime: createLifetime(),
+    });
     const first = service.request(input);
     const q = service.snapshot()[0];
     service.answer(
@@ -367,10 +378,14 @@ test("abort and restored pending questions cancel, never approve or replay", asy
   const persist = (data: unknown) =>
     branch.push({ type: "custom", customType: GOAL_QUESTIONS_ENTRY, data });
   const controller = new AbortController();
-  const service = createGoalQuestions("goal", "epoch", branch, persist);
+  const service = createGoalQuestions("goal", "epoch", branch, persist, {
+    lifetime: createLifetime(),
+  });
   const pending = service.request(input, controller.signal);
   const rejection = assert.rejects(pending);
-  const restored = createGoalQuestions("goal", "next", branch, persist);
+  const restored = createGoalQuestions("goal", "next", branch, persist, {
+    lifetime: createLifetime(),
+  });
   assert.equal(restored.snapshot()[0].status, "cancelled");
   controller.abort();
   await rejection;

@@ -9,6 +9,6 @@ pkgs.runCommand "quint-language-server-check"
   }
   ''
     export HOME="$TMPDIR"
-    python3 ${self}/tests/quint/lsp-smoke.py ${self}/tests/quint/native_task.qnt
+    python3 ${self}/tests/quint/lsp-smoke.py ${self}/spec/launch/state.qnt
     touch "$out"
   ''

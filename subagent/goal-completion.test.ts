@@ -43,6 +43,9 @@ test("only observed owned child completion propagates and stops its execution", 
         async observe() {
           return structuredClone(snapshot);
         },
+        async settle() {
+          return { ...structuredClone(snapshot), executionStopped: true };
+        },
         async stop(completion) {
           await Promise.resolve();
           stopped = true;

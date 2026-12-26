@@ -978,112 +978,6 @@ assert.equal(
 );
 assert.equal(reloadLaunchRaceManager.activateSession("session-reload-launch-race"), true);
 
-const legacyV3Root = stateRoot + "-shared";
-let unsafeLegacyStorageCalls = 0;
-let legacyReloadAdoptions = 0;
-const legacyV3Manager = {
-  root: legacyV3Root,
-  async initialize() {
-    unsafeLegacyStorageCalls += 1;
-    throw new Error("must not initialize V3 through V4");
-  },
-  async list() {
-    unsafeLegacyStorageCalls += 1;
-    throw new Error("must not list through V3");
-  },
-  adoptReload(sessionId) {
-    assert.equal(sessionId, "session-v3-upgrade");
-    legacyReloadAdoptions += 1;
-    return true;
-  },
-};
-const legacyV3JobId = "subagent-job-333333333333333333333333";
-const legacyV3SessionId = "session-v3-upgrade";
-const legacyV3CreatedAt = new Date().toISOString();
-const processStat = await readFile(`/proc/${process.pid}/stat`, "utf8");
-const processStartToken = processStat.slice(processStat.lastIndexOf(")") + 2).split(" ")[19];
-const legacyV3State = {
-  schemaVersion: 2,
-  id: legacyV3JobId,
-  sessionId: legacyV3SessionId,
-  backend: "native",
-  mode: "single",
-  summary: "running across V3 to V4 reload",
-  createdAt: legacyV3CreatedAt,
-  updatedAt: legacyV3CreatedAt,
-  ownerPid: process.pid,
-  ownerStartToken: processStartToken,
-  status: "running",
-  latest: "V3 runner is active",
-};
-await mkdir(`${legacyV3Root}/jobs/${legacyV3JobId}`, { recursive: true, mode: 0o700 });
-await writeFile(`${legacyV3Root}/jobs/${legacyV3JobId}/state.json`, JSON.stringify(legacyV3State), {
-  mode: 0o600,
-});
-const backgroundRuntime = globalThis.__paeBackgroundSubagentRuntimeV3;
-backgroundRuntime.controllers.set(legacyV3JobId, new AbortController());
-backgroundRuntime.sessions.set(legacyV3SessionId, { phase: "reloading", generation: 2 });
-
-globalThis.__paeBackgroundSubagentManagersV3 = new Map([[legacyV3Root, legacyV3Manager]]);
-const upgradedSharedManager = background.sharedBackgroundSubagentManager(legacyV3Root);
-assert.notEqual(
-  upgradedSharedManager,
-  legacyV3Manager,
-  "hot upgrade reused an incompatible V3 manager singleton",
-);
-assert.equal(upgradedSharedManager.managerAbiVersion, 4);
-await upgradedSharedManager.initialize();
-assert.equal(
-  (await upgradedSharedManager.get(legacyV3JobId)).status,
-  "running",
-  "V4 manager lost a live V3-owned execution",
-);
-assert.equal(unsafeLegacyStorageCalls, 0, "V4 manager invoked unsafe V3 storage methods");
-assert.equal(upgradedSharedManager.activateSession(legacyV3SessionId), true);
-assert.equal(legacyReloadAdoptions, 1, "V4 manager did not acknowledge the V3 reload watchdog");
-
-const migratedResult = "completed by the retained V3 runner";
-const migratedBytes = Buffer.byteLength(migratedResult);
-const migratedAt = new Date(Date.now() + 1000).toISOString();
-await writeFile(`${legacyV3Root}/jobs/${legacyV3JobId}/result-1.md`, migratedResult, {
-  mode: 0o600,
-});
-await writeFile(
-  `${legacyV3Root}/jobs/${legacyV3JobId}/state.json`,
-  JSON.stringify({
-    ...legacyV3State,
-    updatedAt: migratedAt,
-    status: "completed",
-    latest: migratedResult,
-    result: migratedResult,
-    artifacts: [
-      {
-        child: 1,
-        label: "result",
-        bytes: migratedBytes,
-        totalBytes: migratedBytes,
-        complete: true,
-        sha256: createHash("sha256").update(migratedResult).digest("hex"),
-      },
-    ],
-  }),
-  { mode: 0o600 },
-);
-assert.equal(
-  (await upgradedSharedManager.get(legacyV3JobId)).status,
-  "completed",
-  "V4 manager did not observe the retained V3 runner's result",
-);
-const migratedPage = await upgradedSharedManager.readResult(legacyV3JobId, 1);
-assert.equal(migratedPage.text, migratedResult);
-assert.equal(
-  Object.hasOwn(migratedPage, "childId"),
-  false,
-  "migrated pre-identity result acquired a controllable ID",
-);
-backgroundRuntime.controllers.delete(legacyV3JobId);
-assert.equal(upgradedSharedManager, background.sharedBackgroundSubagentManager(legacyV3Root));
-delete globalThis.__paeBackgroundSubagentManagersV3;
 const legacyPendingNotifications = new Set(["reload-notification"]);
 const legacyInFlightNotifications = new Set(["reload-notification-in-flight"]);
 globalThis.__paeBackgroundSubagentNotificationV1 = {
@@ -1635,7 +1529,7 @@ const staleTime = new Date().toISOString();
 await writeFile(
   staleRoot + "/jobs/" + staleID + "/state.json",
   JSON.stringify({
-    schemaVersion: 1,
+    schemaVersion: 3,
     id: staleID,
     sessionId: "session-stale",
     backend: "agentsh",

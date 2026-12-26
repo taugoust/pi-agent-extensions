@@ -3,18 +3,15 @@
 ## Implemented boundary
 
 **The Linux native route is wired into the actual `subagent/index.ts` tool execution and dashboard
-adapters.** Default `background=false` native launches now use a genuinely headless Pi RPC process;
-`background=true` retains the existing native-TUI/tmux path. `HeadlessForegroundManager` handles
-foreground worker launch/control/status/results/recovery; `TuiNativeManager` remains responsible for
-TUI placement, promotion, and verified pane reap. Full AgentSH execution retains its previous
-backend; this work adds no Darwin route.
+adapters.** Every native launch runs a Pi TUI in tmux. `TuiNativeManager` handles launch, control,
+status, results, recovery, placement, promotion and verified pane reap. With `background=false` the
+parent's tool call waits for the group. Full AgentSH execution retains its previous backend; this
+work adds no Darwin route.
 
 Runtime files:
 
-- `subagent/headless-foreground.ts`: default foreground RPC launches, owner-bound lifetime,
-  authenticated task API, bounded session history, interactions and explicit headless reap.
-- `subagent/tui-native.ts`: background TUI groups/attempts, serialized scheduler, task projections
-  and parent lifecycle integration.
+- `subagent/tui-native.ts`: TUI groups/attempts, serialized scheduler, task projections and parent
+  lifecycle integration.
 - `subagent/group-wait.ts`: one snapshot/deadline across native and legacy groups; previously
   finished children and newly started groups do not join a wait.
 - `shared/tui-worker-protocol.ts`: bounded authenticated control and public discovery allowlist.
@@ -26,40 +23,6 @@ Runtime files:
 - `subagent/tui-worker-client.ts`: control and distinct operator-capability clients.
 - `subagent/tui-worker-tmux.ts`: immutable launcher contract, owned placement, promotion and
   verified dead-pane reap.
-
-## Headless foreground first release
-
-Default native foreground tasks use `pi --mode rpc` through the same immutable trusted launcher and
-authority disposition checks as native TUI workers. Each worker has a private, child-owned FIFO
-opened O_RDWR by a gate-waiting launcher before `exec`; the Pi retains that FIFO as stdin so RPC
-mode never sees accidental EOF. The parent never owns a stdin pipe or writes FIFO frames: prompts,
-abort, status, pending typed interactions and resolution travel through the authenticated
-child-hosted Unix socket. RPC stdout/stderr are not lifetime-critical pipes. The worker manifest
-carries `execution: "rpc-headless"` and process PID/start token, and omits `placement` entirely.
-
-The trusted launcher still removes inherited AgentSH capabilities and starts child-local
-authorization when guard-only mode is selected. RPC `ctx.hasUI` is not a usable custom UI
-(`ctx.ui.custom()` is unsupported); questionnaire/permission adapters use
-`__paeWorkerInteractionsV1` and typed pending DTOs instead. Parent-owned idle-context decisions are
-currently registered only for native TUI-pane workers: RPC-headless workers deliberately do not
-publish `__piIdleContextParentV1`, so their idle warning fails closed rather than waiting for an
-unresolvable parent UI action. Pending requests are committed before display, remain durable while
-Paseo is closed, and accept only authenticated, schema-valid, one-shot answers. Cancellation/timeout
-can never approve a permission. `__paeForegroundTasksV1` exposes exact
-session/epoch/task/child/worker targets for parent UI prompt/respond/stop/view; the Paseo bridge
-must additionally validate its own parent capability. History is read from the Pi session file with
-a bounded tail and bounded cursor pages; live assistant text comes from worker message-update hooks.
-User interactions are never added as model tool parameters.
-
-Headless helpers are flat: the worker blocks the `subagent` tool, and tmux-only operations fail
-visibly with “no pane exists”; there is no fallback to a pane. Their cleanup receipt records an
-explicit flat-headless empty subagent inventory based on that enforced prohibition, without
-requiring the delegation extension to be loaded; the local job controller is still mandatory. A
-background TUI child may create its own direct headless foreground helpers. Promotion of headless
-work is unsupported; no process restart or original-task replay is allowed. Explicit resume of a
-still-live worker uses its endpoint; a dead worker requires verified PID/start-token death and an
-explicit new attempt from its retained session. Uncertain initial dispatch is not replayed. Parent
-shutdown cancels and seals/reaps owned headless workers; background TUI lifetime is unchanged.
 
 ## Placement, scheduling and lifetime
 
@@ -73,11 +36,11 @@ model-supplied routing authority is forwarded. Resumes retain the role model rat
 old provider/account. Each subsequent request resolves a fresh committed routing snapshot; an
 already dispatched stream keeps its captured identity.
 
-Unpromoted foreground groups stage on the same server in a group-specific infrastructure
-session/window tagged `@pi_infrastructure=1`. They remain parent-bound: normal shutdown cancels
-foreground work; a child watchdog exits once nobody holds the owning session's lock. Reload does not
-silently create a new foreground owner. Background children do not depend on a parent
-pipe/socket/PID lifetime.
+Unpromoted foreground groups stage on the same server, or on the default tmux server for a parent
+outside tmux, in a group-specific infrastructure session/window tagged `@pi_infrastructure=1`. They
+remain parent-bound. Normal shutdown cancels foreground work. A child watchdog exits once nobody
+holds the owning session's lock. Reload does not silently create a new foreground owner. Background
+children do not depend on a parent pipe/socket/PID lifetime.
 
 Promotion moves the whole group window into the current caller session without restarting Pi,
 changing PIDs, or leaving child-local job panes behind. Child jobs use their actual local
@@ -98,7 +61,7 @@ Native workers need a systemd user manager.
 
 ## Canonical task names
 
-New native/headless launches accept `displayName` (one to four words, at most 80 characters). Legacy
+New native launches accept `displayName` (one to four words, at most 80 characters). Legacy
 kebab-case `name` remains compatible; absent names use a deterministic bounded task-word fallback,
 never another model request. Presentation does not authorize task control or navigation.
 
@@ -316,29 +279,21 @@ fabricate success. Worktree cleanup does not delete branches, mark work complete
 automatically alter task completion. Only worktrees registered to the managed task are covered;
 external or unregistered worktrees are outside this cleanup boundary.
 
-Legacy RPC coordinators without the current authenticated ancestry inventory fail closed on normal
-opted-in reap; no missing ancestry is treated as an empty worktree set. An explicit force reason
-allows the coordinator itself to be reaped after auditing discoverable registered leftovers and
-recording inventory uncertainty, but never removes worktrees. Such an audit does not establish that
-unregistered or external worktrees do not exist.
-
 Native forced-bypass history remains discoverable in the existing
 `<agent-dir>/state/subagent-worktrees-v1/*.json` ownership records as `reapAudits`, including
 actor/root identities, recorded and observed path identities, reason and provenance uncertainty.
 Retry is idempotent; capacity or persistence errors refuse reap rather than dropping audit history.
-Legacy audits survive report-storage deletion in
-`<agent-dir>/state/background-subagents-v1/worktree-reap-audit-*.json`; the reap result returns
-`auditPath`. These are audit records, not permissions or verification acceptance. Force skips
-removal entirely and preserves all activity, job/descendant, ownership and permission checks.
+These are audit records, not permissions or verification acceptance. Force skips removal entirely
+and preserves all activity, job/descendant, ownership and permission checks.
 
 ## Cancel versus reap
 
 Cancel aborts work but never closes a pane. Idle-only `prepare_reap` synchronously reserves input
 before asynchronously requesting cleanup through the authenticated child's session-bound local
 subagent controller and `LocalJobController.prepareReap`. The subagent controller reserves native
-TUI and headless delegation, refuses active/in-flight descendants, preserves terminal reports, and
-recursively invokes authenticated idle-only child reap before job cleanup. Reservations remain held
-through sealing and release on refusal. Native pane reap requires an advertised `recursiveCleanup`
+TUI delegation, refuses active/in-flight descendants, preserves terminal reports, and recursively
+invokes authenticated idle-only child reap before job cleanup. Reservations remain held through
+sealing and release on refusal. Native pane reap requires an advertised `recursiveCleanup`
 capability before requesting shutdown, then verifies subagent cleanup in the retained receipt; older
 live workers require reload rather than being stopped with an incomplete inventory. The local
 controller reserves ordinary job operations and watch recovery, inventories all session jobs, and
@@ -440,11 +395,9 @@ job panes in a live Pi remains an explicit recovery path.
 No billed provider requests: `tui-worker-test-provider.ts` is an explicit local deterministic
 fixture. Tests include:
 
-- `group-wait.test.ts`: mixed backend snapshots, legacy-first completion, stale finished siblings,
-  deadline, empty snapshot and abort.
 - `tui-descendants.test.ts`: multilevel orphan discovery, active-descendant ancestor-reap blockers,
   stale stopped-owner reconciliation, retained results, unrelated-session isolation, live-owner
-  takeover refusal, local native/headless reservations, and old-worker capability refusal.
+  takeover refusal, local native reservations, and old-worker capability refusal.
 - `tui-native-observe.test.ts`: real control-server observation, new-turn outcome clearing, aborted
   settlement, skipped chain successor, cancelled aggregate and owned/foreign/reaped dashboard job
   routing.
@@ -494,5 +447,5 @@ node --experimental-strip-types --test subagent/tui-root.test.ts
 For native real-Pi tests set `PI_TUI_TEST_PI` and `PI_TUI_ROOT_LAUNCHER` to the immutable raw Pi.
 Without those binaries live tests explicitly skip; mocks alone are not durability evidence.
 `nix/subagent-check.nix` includes the tests and accepts optional `piPackage`/`tuiWorkerLauncher`
-supplied by parent composition. Parent owns overall README/declarative packaging/release; **include
-new `subagent/group-wait.ts` in runtime module links**. This workstream does not commit or publish.
+supplied by parent composition. Parent owns overall README/declarative packaging/release. This
+workstream does not commit or publish.

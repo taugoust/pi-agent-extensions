@@ -32,6 +32,7 @@ const jiti = createJiti(import.meta.url, {
 const { goalStateFixture } = await import("./goal-state-fixture.mjs");
 await goalStateFixture(jiti);
 const { GoalRuntime } = await jiti.import("../workflows/goal/runtime.ts");
+const { createLifetime } = await jiti.import("../shared/runtime-lifetime.ts");
 const { bindGoalMutations } = await jiti.import("../workflows/goal/mutations.ts");
 const { mutateProgress } = await jiti.import("../shared/goal-progress.ts");
 const { registerGoalTools } = await jiti.import("../workflows/goal/tools.ts");
@@ -127,7 +128,7 @@ function fixture() {
       getEntries: () => entries,
     },
   };
-  const runtime = new GoalRuntime(pi);
+  const runtime = Object.assign(new GoalRuntime(pi), { lifetime: createLifetime() });
   runtime.bindWorkflowSession(ctx.sessionManager);
   bindGoalMutations(pi, ctx, runtime, { child: false, busy: () => false });
   registerGoalTools(pi, runtime);
@@ -147,7 +148,7 @@ function fixture() {
     messages,
     call,
     create,
-    dispose: () => runtime.prWatchers.stopAll(),
+    dispose: () => runtime.lifetime.stop(),
   };
 }
 
@@ -558,7 +559,6 @@ test("goal_complete waits for every PR to merge with green CI", async () => {
   forge(2, { verdict: "ok", state: "merged", ci: "green" });
   result = await f.call("goal_complete", { summary: "Verified the change and its tests" });
   assert.equal(result.details.accepted, true, "workers rely on this to prove a completion");
-  f.runtime.clearCompletionStatusTimer();
   f.dispose();
 });
 
@@ -578,7 +578,6 @@ test("completing a paused current goal waits for its PRs too", async () => {
   forge(9, { verdict: "ok", state: "merged", ci: "green" });
   f.runtime.markGoalSeen();
   const result = await f.call("goal_manage", args);
-  f.runtime.clearCompletionStatusTimer();
   f.dispose();
 });
 
@@ -623,8 +622,7 @@ for (const tool of ["goal_complete", "goal_manage"]) {
         assert.equal(result.details?.accepted, undefined);
         assert.equal(result.terminate, undefined);
       } finally {
-        f.runtime.clearCompletionStatusTimer();
-        f.dispose();
+        await f.dispose();
       }
     });
   }

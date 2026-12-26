@@ -17,6 +17,7 @@ const jiti = createJiti(import.meta.url, {
 const { goalStateFixture } = await import("./goal-state-fixture.mjs");
 const projectGoalState = await goalStateFixture(jiti);
 const { GoalRuntime } = await jiti.import("../workflows/goal/runtime.ts");
+const { createLifetime } = await jiti.import("../shared/runtime-lifetime.ts");
 const { loadGoalStateFromSession } = await jiti.import("../workflows/goal/persistence.ts");
 
 test("accounting checkpoints stay within the session size and branch scan budget", () => {
@@ -34,7 +35,7 @@ test("accounting checkpoints stay within the session size and branch scan budget
     },
     events: { on() {}, emit() {} },
   };
-  const runtime = new GoalRuntime(pi);
+  const runtime = Object.assign(new GoalRuntime(pi), { lifetime: createLifetime() });
   runtime.bindWorkflowSession(session);
   const goal = {
     id: "goal-budget",
@@ -188,16 +189,6 @@ test("accounting checkpoints restore branch, clear, reload and legacy state", ()
     }).goal?.tokensUsed,
     10,
   );
-  const legacy = {
-    type: "custom",
-    customType: "goals-state",
-    data: { goal: { ...base, status: "paused" } },
-  };
-  assert.equal(
-    loadGoalStateFromSession({ sessionManager: { getBranch: () => [legacy] } }).goal?.id,
-    base.id,
-  );
-
   const branchA = [{ type: "custom", customType: "goal-state", data: { goal: base } }];
   const selected = { ...base, revision: 4, text: "Selected branch Goal" };
   const branchB = [
@@ -225,6 +216,7 @@ test("accounting checkpoints restore branch, clear, reload and legacy state", ()
     },
     events: { on() {}, emit() {} },
   });
+  runtime.lifetime = createLifetime();
   runtime.bindWorkflowSession(session);
   currentBranch = branchB;
   runtime.resetGoalPersistence(session);

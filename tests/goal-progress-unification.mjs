@@ -23,6 +23,7 @@ const jiti = createJiti(import.meta.url, {
     typebox: join(sdk, "node_modules/typebox/build/index.mjs"),
   },
 });
+const { createLifetime } = await jiti.import("../shared/runtime-lifetime.ts");
 const { goalStateFixture } = await import("./goal-state-fixture.mjs");
 const projectGoalState = await goalStateFixture(jiti);
 const { GoalRuntime, createGoal, nextGoalInstance, transitionGoal } = await jiti.import(
@@ -40,7 +41,6 @@ const { mutateProgress, readGoalTasks } = await jiti.import("../shared/goal-prog
 const { loadGoalStateFromSession } = await jiti.import("../workflows/goal/persistence.ts");
 const { readGoalHistory } = await jiti.import("../workflows/goal/history.ts");
 const {
-  validateProgressMutation,
   reconstructProgress: reconstructProgressEntries,
   readScopedProgress: readScopedProgressEntries,
 } = await jiti.import("../progress/progress-state.ts");
@@ -172,7 +172,7 @@ function fixture(options = {}) {
       getEntries: () => entries,
     },
   };
-  const runtime = new GoalRuntime(pi);
+  const runtime = Object.assign(new GoalRuntime(pi), { lifetime: createLifetime() });
   runtime.bindWorkflowSession(ctx.sessionManager);
   runtime.settings = {
     ...runtime.settings,
@@ -495,7 +495,7 @@ test(
     assert.throws(() => busy.create());
     assert.equal(busy.entries.length, 0);
     const other = fixture(),
-      owner = new GoalRuntime(other.pi);
+      owner = Object.assign(new GoalRuntime(other.pi), { lifetime: createLifetime() });
     owner.bindWorkflowSession(other.ctx.sessionManager);
     assert.ok(owner.acquireWorkflow());
     assert.throws(() => other.create());
@@ -520,46 +520,6 @@ test("standalone history is readable but never becomes a current checklist", () 
     [],
   );
 });
-test(
-  "legacy migration preserves exact linked tasks and IDs without associating standalone " +
-    "history",
-  () => {
-    const f = fixture();
-    const legacy = createGoal("old", undefined, 0);
-    delete legacy.tasks;
-    delete legacy.revision;
-    delete legacy.activationId;
-    legacy.progressId = "original-scope";
-    legacy.status = "paused";
-    const linked = [
-      { id: "kept-id", text: "linked", status: "completed" },
-      { text: "old no id", status: "blocked" },
-    ];
-    f.entries.push(
-      {
-        type: "custom",
-        customType: "progress-scoped-state",
-        data: { version: 1, goalKey: null, steps: [{ text: "unrelated", status: "pending" }] },
-      },
-      { type: "custom", customType: "goal-state", data: { goal: legacy } },
-      {
-        type: "custom",
-        customType: "progress-scoped-state",
-        data: { version: 1, goalKey: "original-scope", steps: linked },
-      },
-    );
-    const restored = loadGoalStateFromSession(f.ctx).goal;
-    assert.equal(restored.tasks[0].id, "kept-id");
-    assert.equal(restored.tasks[1].status, "blocked");
-    assert.ok(restored.tasks[1].id);
-    assert.deepEqual(loadGoalStateFromSession(f.ctx).goal.tasks, restored.tasks);
-    f.runtime.activeGoal = restored;
-    f.runtime.persistGoal(restored);
-    assert.deepEqual(reconstructProgress(f.entries), restored.tasks);
-    assert.equal(readScopedProgress(f.entries, null)[0].text, "unrelated");
-    assert.throws(() => validateProgressMutation({ steps: [] }));
-  },
-);
 test(
   "stable goal identity rotates only activation and rejects stale completion/wait/block " + "calls",
   async () => {
@@ -609,7 +569,6 @@ test(
       .execute("complete2", { summary: "Verified result" }, undefined, undefined, f.ctx);
     assert.equal(result.terminate, true);
     assert.equal(f.runtime.activeGoal, undefined);
-    f.runtime.clearCompletionStatusTimer();
   },
 );
 function completionRequest(f, extra = {}) {
@@ -661,71 +620,67 @@ for (const draft of [true, false])
       const args = completionRequest(f, {
         summary: "  Verified the outcome with passing offline regression tests.  ",
       });
-      try {
-        const result = await manage(f, args);
-        assert.equal(result.terminate, true);
-        assert.equal(result.details.summary, args.summary.trim());
-        assert.equal(result.details.goal_id, previous.id);
-        assert.equal(result.details.presentation.action, "complete");
-        assert.equal(f.runtime.activeGoal, undefined);
-        assert.equal(f.runtime.ownsWorkflow(), false);
-        assert.equal(f.runtime.continuationIntent, undefined);
-        assert.equal(f.runtime.continuationDelivery, undefined);
-        assert.equal(f.runtime.goalWaitTimer.timer, undefined);
-        assert.equal(f.runtime.goalRecovery, undefined);
-        assert.equal(f.runtime.budgetWrapUp, undefined);
-        const completed = projectGoalState(f.entries)
-          .filter((e) => e.customType === "goal-state" && e.data.goal?.status === "complete")
-          .at(-1).data.goal;
-        assert.equal(completed.activationId, previous.activationId);
-        assert.equal(completed.revision, previous.revision + 1);
-        assert.deepEqual(completed.tasks, previous.tasks);
-        assert.equal(
-          completed.tokensUsed,
-          previous.tokensUsed,
-          "paused chat must not be charged to Goal usage",
-        );
-        assert.equal(completed.timeUsedSeconds, previous.timeUsedSeconds);
-        assert.equal(completed.automaticModelTurns, previous.automaticModelTurns);
-        assert.equal(completed.waiting, undefined);
-        assert.equal(loadGoalStateFromSession(f.ctx).goal, undefined);
-        const [history] = readGoalHistory(f.ctx);
-        assert.equal(history.id, previous.id);
-        assert.equal(history.status, "completed");
-        assert.equal(history.summary, args.summary.trim());
-        assert.deepEqual(history.tasks, previous.tasks);
-        // If best-effort archiving fails, the accepted state + matching result still retain
-        // evidence.
-        const fallbackEntries = f.entries.filter((e) => e.customType !== "goal-history");
-        fallbackEntries.push({
-          type: "message",
-          message: { role: "toolResult", toolName: "goal_manage", ...result },
-        });
-        assert.equal(
-          readGoalHistory({ sessionManager: { getBranch: () => fallbackEntries } })[0].summary,
-          args.summary.trim(),
-        );
-        fallbackEntries.at(-1).message.isError = true;
-        assert.equal(
-          readGoalHistory({ sessionManager: { getBranch: () => fallbackEntries } })[0].summary,
-          null,
-        );
-        assert.deepEqual(reconstructProgress(f.entries), []);
-        f.idle(true);
-        for (const handler of f.handlers.get("agent_settled")) await handler({}, f.ctx);
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        for (const [message, options] of f.messages.slice(messageCount)) {
-          assert.equal(message.customType, "goal-contract");
-          assert.equal(message.details.state, "inactive");
-          assert.equal(options.triggerTurn, false);
-        }
-        assert.equal(f.runtime.dispatchContinuationIfSettled(f.ctx), false);
-        const count = f.entries.length;
-        await assert.rejects(manage(f, args));
-        assert.equal(f.entries.length, count, "completion cannot replay against an absent goal");
-      } finally {
-        f.runtime.clearCompletionStatusTimer();
+      const result = await manage(f, args);
+      assert.equal(result.terminate, true);
+      assert.equal(result.details.summary, args.summary.trim());
+      assert.equal(result.details.goal_id, previous.id);
+      assert.equal(result.details.presentation.action, "complete");
+      assert.equal(f.runtime.activeGoal, undefined);
+      assert.equal(f.runtime.ownsWorkflow(), false);
+      assert.equal(f.runtime.continuationIntent, undefined);
+      assert.equal(f.runtime.continuationDelivery, undefined);
+      assert.equal(f.runtime.goalWaitTimer.timer, undefined);
+      assert.equal(f.runtime.goalRecovery, undefined);
+      assert.equal(f.runtime.budgetWrapUp, undefined);
+      const completed = projectGoalState(f.entries)
+        .filter((e) => e.customType === "goal-state" && e.data.goal?.status === "complete")
+        .at(-1).data.goal;
+      assert.equal(completed.activationId, previous.activationId);
+      assert.equal(completed.revision, previous.revision + 1);
+      assert.deepEqual(completed.tasks, previous.tasks);
+      assert.equal(
+        completed.tokensUsed,
+        previous.tokensUsed,
+        "paused chat must not be charged to Goal usage",
+      );
+      assert.equal(completed.timeUsedSeconds, previous.timeUsedSeconds);
+      assert.equal(completed.automaticModelTurns, previous.automaticModelTurns);
+      assert.equal(completed.waiting, undefined);
+      assert.equal(loadGoalStateFromSession(f.ctx).goal, undefined);
+      const [history] = readGoalHistory(f.ctx);
+      assert.equal(history.id, previous.id);
+      assert.equal(history.status, "completed");
+      assert.equal(history.summary, args.summary.trim());
+      assert.deepEqual(history.tasks, previous.tasks);
+      // If best-effort archiving fails, the accepted state + matching result still retain
+      // evidence.
+      const fallbackEntries = f.entries.filter((e) => e.customType !== "goal-history");
+      fallbackEntries.push({
+        type: "message",
+        message: { role: "toolResult", toolName: "goal_manage", ...result },
+      });
+      assert.equal(
+        readGoalHistory({ sessionManager: { getBranch: () => fallbackEntries } })[0].summary,
+        args.summary.trim(),
+      );
+      fallbackEntries.at(-1).message.isError = true;
+      assert.equal(
+        readGoalHistory({ sessionManager: { getBranch: () => fallbackEntries } })[0].summary,
+        null,
+      );
+      assert.deepEqual(reconstructProgress(f.entries), []);
+      f.idle(true);
+      for (const handler of f.handlers.get("agent_settled")) await handler({}, f.ctx);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      for (const [message, options] of f.messages.slice(messageCount)) {
+        assert.equal(message.customType, "goal-contract");
+        assert.equal(message.details.state, "inactive");
+        assert.equal(options.triggerTurn, false);
       }
+      assert.equal(f.runtime.dispatchContinuationIfSettled(f.ctx), false);
+      const count = f.entries.length;
+      await assert.rejects(manage(f, args));
+      assert.equal(f.entries.length, count, "completion cannot replay against an absent goal");
     },
   );
 test(

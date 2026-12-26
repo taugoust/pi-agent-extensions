@@ -2,17 +2,11 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { HeadlessForegroundManager } from "./headless-foreground.ts";
-import {
-  doBegin,
-  LaunchFailedBeforeProcess,
-  readInitialDispatch,
-  setLaunchRecord,
-} from "./launch-record.ts";
+import { doBegin, readInitialDispatch } from "./launch-record.ts";
 import { TUI_WORKER_MAX_MESSAGE_BYTES } from "../shared/tui-worker-protocol.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
@@ -28,7 +22,7 @@ async function until(check: () => boolean) {
   }
 }
 
-async function fixture(headless = false) {
+async function fixture() {
   const root = mkdtempSync(join(tmpdir(), "launch-dispatch-"));
   const directory = join(root, "workers", "a".repeat(24));
   const store = new TuiWorkerStore(directory, true);
@@ -74,18 +68,12 @@ async function fixture(headless = false) {
   (worker as any).queue = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const manager: any = headless
-    ? new HeadlessForegroundManager(
-        root,
-        () => "native",
-        () => true,
-      )
-    : new TuiNativeManager(
-        root,
-        () => "native",
-        () => true,
-        16,
-      );
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
   const child: any = {
     childId: manifest.childId,
     taskId: manifest.taskId,
@@ -112,12 +100,10 @@ async function fixture(headless = false) {
     children: [child],
   };
   manager.groups.set(group.id, group);
-  if (!headless) {
-    manager.owner = group.owner;
-    manager.rebindStaleGuidance = async () => {};
-    manager.notifyActivity = () => {};
-    manager.tmux.inspect = async () => ({ dead: true });
-  }
+  manager.owner = group.owner;
+  manager.rebindStaleGuidance = async () => {};
+  manager.notifyActivity = () => {};
+  manager.tmux.inspect = async () => ({ dead: true });
   return {
     root,
     store,
@@ -210,72 +196,53 @@ test("TUI records death even when cancelling jobs fails and retains the error", 
   }
 });
 
-for (const headless of [false, true]) {
-  test(`${headless ? "headless" : "TUI"} keeps failure intent on a read error`, async () => {
-    const f = await fixture(headless);
-    const nativeFs = createRequire(import.meta.url)("node:fs/promises");
-    const readFile = nativeFs.readFile;
-    try {
-      const token = await processIdentity(process.pid);
-      if (headless) {
-        f.manager.manifest = () => ({
-          ...f.manifest,
-          execution: "rpc-headless",
-          processPid: process.pid,
-          processToken: token,
-          runtimePid: process.pid,
-          runtimeProcessToken: token,
-        });
-        f.manager.stopUnreleasedLauncher = async () => {
-          throw Object.assign(new Error("Unreadable fixture process"), { code: "EACCES" });
-        };
-      } else {
-        f.manager.tmux.stopFailedStartup = async () => {
-          throw Object.assign(new Error("Unreadable fixture process"), { code: "EACCES" });
-        };
-      }
-      nativeFs.readFile = async (path: unknown, ...args: unknown[]) => {
-        if (path === `/proc/${process.pid}/stat`)
-          throw Object.assign(new Error("Unreadable fixture process"), { code: "EACCES" });
-        return readFile(path, ...args);
-      };
-      syncBuiltinESMExports();
-      if (headless) await f.manager.failLaunch(f.group, f.child, new Error("Launch failed"));
-      else await f.manager.failLaunch(f.child, new Error("Launch failed"));
-      assert.equal(f.manager.failingLaunches.has(f.child), true);
-      assert.equal(f.child.launch.rec, "launching");
-      nativeFs.readFile = readFile;
-      syncBuiltinESMExports();
-      await f.manager.observe(f.group, f.child);
-      assert.equal(readInitialDispatch(f.child.directory, f.child.childId), "none");
-      assert.equal(f.sends(), 0);
-    } finally {
-      nativeFs.readFile = readFile;
-      syncBuiltinESMExports();
-      await f.close();
-    }
-  });
+test("TUI keeps failure intent on a read error", async () => {
+  const f = await fixture();
+  const nativeFs = createRequire(import.meta.url)("node:fs/promises");
+  const readFile = nativeFs.readFile;
+  try {
+    f.manager.tmux.stopFailedStartup = async () => {
+      throw Object.assign(new Error("Unreadable fixture process"), { code: "EACCES" });
+    };
+    nativeFs.readFile = async (path: unknown, ...args: unknown[]) => {
+      if (path === `/proc/${process.pid}/stat`)
+        throw Object.assign(new Error("Unreadable fixture process"), { code: "EACCES" });
+      return readFile(path, ...args);
+    };
+    syncBuiltinESMExports();
+    await f.manager.failLaunch(f.child, new Error("Launch failed"));
+    assert.equal(f.manager.failingLaunches.has(f.child), true);
+    assert.equal(f.child.launch.rec, "launching");
+    nativeFs.readFile = readFile;
+    syncBuiltinESMExports();
+    await f.manager.observe(f.group, f.child);
+    assert.equal(readInitialDispatch(f.child.directory, f.child.childId), "none");
+    assert.equal(f.sends(), 0);
+  } finally {
+    nativeFs.readFile = readFile;
+    syncBuiltinESMExports();
+    await f.close();
+  }
+});
 
-  test(`${headless ? "headless" : "TUI"} queues without recording an early start`, async () => {
-    const f = await fixture(headless);
-    try {
-      await f.manager.startPrompt(f.group, f.child, f.manifest);
-      assert.equal(readInitialDispatch(f.child.directory, f.child.childId), "queued");
-      assert.equal(f.child.started, false);
-      assert.equal(f.child.launch.rec, "launching");
-      assert.equal(f.sends(), 0);
-      f.release();
-      await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
-      if (headless) f.manager.confirmLaunch(f.group, f.child);
-      else await f.manager.observe(f.group, f.child);
-      assert.equal(f.child.started, true);
-      assert.equal(f.child.launch.rec, "started");
-      assert.equal(f.sends(), 1);
-    } finally {
-      await f.close();
-    }
-  });
-}
+test("TUI queues without recording an early start", async () => {
+  const f = await fixture();
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    assert.equal(readInitialDispatch(f.child.directory, f.child.childId), "queued");
+    assert.equal(f.child.started, false);
+    assert.equal(f.child.launch.rec, "launching");
+    assert.equal(f.sends(), 0);
+    f.release();
+    await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
+    await f.manager.observe(f.group, f.child);
+    assert.equal(f.child.started, true);
+    assert.equal(f.child.launch.rec, "started");
+    assert.equal(f.sends(), 1);
+  } finally {
+    await f.close();
+  }
+});
 
 test("startup prompts follow the initial task and its embedded instructions", async () => {
   const f = await fixture();
@@ -495,63 +462,6 @@ test("read-only observation cannot expire a launch without its owner's lease", a
   }
 });
 
-test("headless failLaunch routes stopped evidence through root policy", async () => {
-  const f = await fixture(true);
-  try {
-    const token = await processIdentity(process.pid);
-    f.manager.manifest = () => ({
-      ...f.manifest,
-      execution: "rpc-headless",
-      processPid: process.pid,
-      processToken: token,
-      runtimePid: process.pid,
-      runtimeProcessToken: token,
-    });
-    await f.manager.failLaunch(
-      f.group,
-      f.child,
-      new LaunchFailedBeforeProcess("Fixture failed before process creation"),
-    );
-    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
-  } finally {
-    await f.close();
-  }
-});
-
-test("headless observation retries a failed stop after its error clears", async () => {
-  const f = await fixture(true);
-  try {
-    await f.manager.startPrompt(f.group, f.child, f.manifest);
-    const token = await processIdentity(process.pid);
-    f.manager.manifest = () => ({
-      ...f.manifest,
-      execution: "rpc-headless",
-      processPid: process.pid,
-      processToken: token,
-      runtimePid: process.pid,
-      runtimeProcessToken: token,
-    });
-    let stops = 0;
-    f.manager.stopUnreleasedLauncher = async () => {
-      stops++;
-      if (stops === 1) throw new Error("Temporary stop failure");
-      const closing = f.worker.close();
-      f.release();
-      await closing;
-      return true;
-    };
-    await f.manager.failLaunch(f.group, f.child, new Error("Startup failed"));
-    assert.equal(f.child.launch.rec, "launching");
-    await f.manager.observe(f.group, f.child);
-    assert.equal(stops, 2);
-    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
-    assert.equal(f.manager.failingLaunches.has(f.child), false);
-    assert.equal(f.sends(), 0);
-  } finally {
-    await f.close();
-  }
-});
-
 test("initial activity is reported only after dispatch is confirmed", async () => {
   const f = await fixture();
   const sequences: number[] = [];
@@ -668,45 +578,6 @@ test("a launch that dispatches during its stop is recorded started", async () =>
   }
 });
 
-for (const dispatched of [false, true]) {
-  test(`headless stop decides from the receipt (dispatched=${dispatched})`, async () => {
-    const f = await fixture(true);
-    const runtime = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-      detached: true,
-      stdio: "ignore",
-    });
-    const exited = once(runtime, "exit");
-    try {
-      await f.manager.startPrompt(f.group, f.child, f.manifest);
-      if (dispatched) {
-        f.release();
-        await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
-      }
-      const token = await processIdentity(runtime.pid!);
-      f.manager.manifest = () => ({
-        ...f.manifest,
-        execution: "rpc-headless",
-        processPid: runtime.pid,
-        processToken: token,
-        runtimePid: runtime.pid,
-        runtimeProcessToken: token,
-      });
-      await f.manager.failLaunch(f.group, f.child, new Error("Fixture startup failed"));
-      await exited;
-      assert.deepEqual(f.child.launch, {
-        rec: "failed",
-        started: dispatched,
-        noEffect: !dispatched,
-      });
-      assert.equal(f.child.started, dispatched);
-    } finally {
-      if (runtime.exitCode === null && runtime.signalCode === null) runtime.kill("SIGKILL");
-      await exited;
-      await f.close();
-    }
-  });
-}
-
 test("raw old running data recovers a dispatched initial prompt", async () => {
   const f = await fixture();
   let restored: any;
@@ -749,116 +620,6 @@ test("a later parent adopts a stopped launch even with its manifest", async () =
     await f.manager.observe(f.group, f.child);
     assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
   } finally {
-    await f.close();
-  }
-});
-
-test("headless no-effect resume keeps its own source and instruction", async () => {
-  const f = await fixture(true);
-  try {
-    f.child.launch = { rec: "failed", started: false, noEffect: true };
-    f.child.resumeSessionFile = "/retained/original-source.jsonl";
-    f.child.resumeMessage = "Original resume instruction";
-    f.manager.launch = async (...args: any[]) => args[5];
-    const resume = await f.manager.resumeAttempt(f.child, f.manifest, "parent", {});
-    assert.equal(resume.sessionFile, f.child.resumeSessionFile);
-    assert.equal(resume.message, f.child.resumeMessage);
-    delete f.child.resumeSessionFile;
-    const fresh = await f.manager.resumeAttempt(f.child, f.manifest, "parent", {});
-    assert.equal(fresh.sessionFile, undefined);
-    assert.equal(fresh.spec.task, f.child.spec.task);
-  } finally {
-    await f.close();
-  }
-});
-
-async function beforeHeadlessSpawn(directory = true, logExists = false) {
-  const f = await fixture(true);
-  const closing = f.worker.close();
-  f.release();
-  await closing;
-  rmSync(f.child.directory, { recursive: true });
-  if (directory) new TuiWorkerStore(f.child.directory, true);
-  if (logExists) writeFileSync(join(f.child.directory, "rpc.stderr.log"), "", { mode: 0o600 });
-  f.child.launch.epoch = "99999999:1";
-  f.child.launch.deadline = 0;
-  f.child.launching = true;
-  f.manager.persist(f.group);
-  const restored: any = new HeadlessForegroundManager(
-    f.root,
-    () => "native",
-    () => true,
-  );
-  const group = restored.groups.get(f.group.id);
-  assert.ok(group);
-  return { ...f, restored, group, child: group.children[0] };
-}
-
-test("a restarted headless parent fences an attempt that never spawned", async () => {
-  const f = await beforeHeadlessSpawn();
-  try {
-    await f.restored.observe(f.group, f.child);
-    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
-    assert.equal(f.child.status, "failed");
-    assert.equal(f.child.launching, false);
-    assert.equal(existsSync(join(f.child.directory, "rpc.stderr.log")), true);
-  } finally {
-    await f.restored.shutdown(false);
-    await f.close();
-  }
-});
-
-test("an existing spawn reservation keeps a headless attempt uncertain", async () => {
-  const f = await beforeHeadlessSpawn(true, true);
-  try {
-    await f.restored.observe(f.group, f.child);
-    assert.equal(f.child.launch.rec, "launching");
-    assert.equal(f.child.started, false);
-  } finally {
-    await f.restored.shutdown(false);
-    await f.close();
-  }
-});
-
-test("the old headless spawn path refuses the recovery reservation", async () => {
-  const f = await beforeHeadlessSpawn();
-  try {
-    await f.restored.observe(f.group, f.child);
-    assert.throws(() => f.manager.reserveLaunchStderr(f.child), { code: "EEXIST" });
-  } finally {
-    await f.restored.shutdown(false);
-    await f.close();
-  }
-});
-
-test("explicit cancel can fence a legacy headless attempt without a directory", async () => {
-  const f = await beforeHeadlessSpawn(false);
-  try {
-    await f.restored.observe(f.group, f.child);
-    assert.equal(f.child.launch.rec, "launching");
-    assert.equal(existsSync(f.child.directory), false);
-    await f.restored.stopGroup(f.group);
-    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
-    assert.equal(f.child.status, "cancelled");
-    assert.equal(f.child.launching, false);
-  } finally {
-    await f.restored.shutdown(false);
-    await f.close();
-  }
-});
-
-test("cancel falls back to stopping when a headless spawn reservation already exists", async () => {
-  const f = await beforeHeadlessSpawn(true, true);
-  try {
-    let stops = 0;
-    f.restored.failLaunch = async () => {
-      stops++;
-    };
-    await assert.rejects(f.restored.stopGroup(f.group));
-    assert.equal(stops, 1);
-    assert.equal(f.child.launch.rec, "launching");
-  } finally {
-    await f.restored.shutdown(false);
     await f.close();
   }
 });
@@ -929,37 +690,6 @@ test("a corrupt receipt cannot hide a stopped launch behind its deadline", async
     await f.manager.reapGroup(f.group, "parent", [], {});
     assert.equal(reaps, 1);
   } finally {
-    await f.close();
-  }
-});
-
-test("headless observe expires a queued launch after its parent ended", async () => {
-  const f = await fixture(true);
-  const runtime = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-    detached: true,
-    stdio: "ignore",
-  });
-  const exited = once(runtime, "exit");
-  try {
-    await f.manager.startPrompt(f.group, f.child, f.manifest);
-    f.child.launch.epoch = "99999999:1";
-    f.child.launch.deadline = 0;
-    const token = await processIdentity(runtime.pid!);
-    f.manager.manifest = () => ({
-      ...f.manifest,
-      execution: "rpc-headless",
-      processPid: runtime.pid,
-      processToken: token,
-      runtimePid: runtime.pid,
-      runtimeProcessToken: token,
-    });
-    await f.manager.observe(f.group, f.child);
-    await exited;
-    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
-    assert.equal(f.sends(), 0);
-  } finally {
-    if (runtime.exitCode === null && runtime.signalCode === null) runtime.kill("SIGKILL");
-    await exited;
     await f.close();
   }
 });
@@ -1047,117 +777,6 @@ test("oversized resolved tasks do not enter the saved group", async () => {
     await f.close();
   }
 });
-
-test("a large headless chain task resumes within the unchanged launch limit", async () => {
-  const f = await fixture(true);
-  const next = await fixture(true);
-  const launcher = process.env.PI_TUI_WORKER_LAUNCHER;
-  const mode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
-  try {
-    process.env.PI_TUI_WORKER_LAUNCHER = "/nix/store/fixture-launcher";
-    process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
-    f.manager.activate("parent");
-    const raw = "T".repeat(47 * 1024) + " {previous}";
-    const predecessor = "P".repeat(4 * 1024);
-    let previous = predecessor;
-    f.manager.readMessages = () => [{ role: "assistant", text: previous }];
-    let launches = 0;
-    f.manager.launchWorker = async (group: any, child: any) => {
-      launches++;
-      if (launches === 2) {
-        setLaunchRecord(child, { rec: "failed", started: false, noEffect: true });
-        child.status = "failed";
-      } else {
-        setLaunchRecord(child, { rec: "started", confirmedBy: "fixture" });
-        child.status = "completed";
-      }
-      f.manager.persist(group);
-      return {};
-    };
-    const first = await f.manager.launch(
-      {
-        chain: [
-          { task: "previous", worktree: false },
-          { task: raw, worktree: false },
-        ],
-      },
-      "parent",
-      f.root,
-    );
-    const failed = f.manager.groups.get(first.details.job_id).children[1];
-    assert.equal(failed.spec.task, raw);
-    assert.ok(Buffer.byteLength(failed.resolvedTask) > 48 * 1024);
-    assert.ok(Buffer.byteLength(failed.resolvedTask) < TUI_WORKER_MAX_MESSAGE_BYTES);
-    previous = "Q".repeat(4 * 1024);
-    const result = await f.manager.resumeAttempt(failed, undefined, "parent", {});
-    const retry = f.manager.groups.get(result.details.job_id).children[0];
-    assert.equal(launches, 3);
-    assert.equal(retry.spec.task, raw);
-    assert.equal(retry.resolvedTask, failed.resolvedTask);
-    next.child.spec.task = retry.spec.task;
-    next.child.resolvedTask = retry.resolvedTask;
-    await next.manager.startPrompt(next.group, next.child, next.manifest);
-    next.release();
-    await until(() => next.messages.length > 0);
-    assert.equal(next.messages[0].includes(predecessor), true);
-    assert.equal(next.messages[0].includes(previous), false);
-    assert.equal(next.messages[0].includes("{previous}"), false);
-  } finally {
-    if (launcher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
-    else process.env.PI_TUI_WORKER_LAUNCHER = launcher;
-    if (mode === undefined) delete process.env.PI_TUI_WORKER_LAUNCH_MODE;
-    else process.env.PI_TUI_WORKER_LAUNCH_MODE = mode;
-    await f.close();
-    await next.close();
-  }
-});
-
-test("a fresh headless retry sends its saved parent instruction with the task", async () => {
-  const f = await fixture(true);
-  try {
-    f.child.resumeMessage = "NEW_PARENT_INSTRUCTION";
-    await f.manager.startPrompt(f.group, f.child, f.manifest);
-    f.release();
-    await until(() => f.messages.length === 1);
-    assert.ok(f.messages[0].includes(f.child.spec.task));
-    assert.ok(f.messages[0].includes(f.child.resumeMessage));
-    assert.equal(f.messages.length, 1);
-  } finally {
-    await f.close();
-  }
-});
-
-for (const operation of ["prompt", "resume"]) {
-  test(`headless ${operation} confirms a dispatched task before checking started`, async () => {
-    const f = await fixture(true);
-    try {
-      await f.manager.startPrompt(f.group, f.child, f.manifest);
-      f.release();
-      await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
-      assert.equal(f.child.started, false);
-      f.manager.owner = f.group.owner;
-      const token = await processIdentity(process.pid);
-      f.manager.manifest = () => ({
-        ...f.manifest,
-        execution: "rpc-headless",
-        processPid: process.pid,
-        processToken: token,
-        runtimePid: process.pid,
-        runtimeProcessToken: token,
-      });
-      f.manager.runtimeState = async () => "alive";
-      await f.manager.operation(
-        { operation, task_id: f.child.taskId, message: "NEW_INSTRUCTION_AFTER_DISPATCH" },
-        f.group.owner,
-      );
-      await until(() => f.messages.length === 2);
-      assert.equal(f.child.started, true);
-      assert.equal(f.messages[1], "NEW_INSTRUCTION_AFTER_DISPATCH");
-    } finally {
-      await f.close();
-    }
-  });
-}
 
 test("Goal dispatch stays explicit and does not send a generic task prompt", async () => {
   const f = await fixture();

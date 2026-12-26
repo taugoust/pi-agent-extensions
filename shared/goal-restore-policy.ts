@@ -1,16 +1,20 @@
 import type { GoalRecord, GoalStatus } from "./goal-model.ts";
+
 import { MAX_SAVED_GOAL_BRIEF_LENGTH } from "./goal-text-limits.ts";
+
 import {
   validateGoalLimitOverrides,
   type GoalContinuationLimits,
 } from "./delegated-goal-policy.ts";
-import { validateProgressArguments, type ProgressStep } from "./goal-checklist.ts";
+
+import { validateProgressArguments } from "./goal-checklist.ts";
 import {
   normalizeGoalWait,
   normalizeGoalWake,
   type GoalWait,
   type GoalWake,
 } from "../workflows/goal/wait.ts";
+
 import {
   normalizeGoalChecks,
   normalizeGoalPrs,
@@ -19,7 +23,6 @@ import {
 } from "../workflows/goal/prs.ts";
 
 export type SafetyPauseCause = "continuation_limit" | "no_progress";
-const LEGACY_IMPLICIT_TOKEN_BUDGET = 250_000;
 
 export type ActiveGoal = GoalRecord & {
   status: GoalStatus;
@@ -30,13 +33,8 @@ export type ActiveGoal = GoalRecord & {
   checks?: GoalCheck[];
 };
 
-export interface LegacyQueueState {
-  retainedGoals: number;
-}
-
 export interface LoadedGoalState {
   goal: ActiveGoal | undefined;
-  legacyQueueState: LegacyQueueState | undefined;
 }
 
 export interface RestoreEntry {
@@ -47,10 +45,6 @@ export interface RestoreEntry {
 
 export interface RestoreSessionEntry extends RestoreEntry {
   [key: string]: unknown;
-}
-
-interface LegacyStoredGoal extends Omit<ActiveGoal, "status"> {
-  status: GoalStatus | "queued";
 }
 
 export type StartupRestoreEvent =
@@ -82,8 +76,6 @@ export type StartupRestoreDecision =
 
 export type Event =
   | { type: "load"; entries: readonly RestoreSessionEntry[]; now: number }
-  | { type: "migration-scope"; loaded: LoadedGoalState }
-  | { type: "migrate-tasks"; goal: ActiveGoal; steps: ProgressStep[] }
   | { type: "navigation-plan"; loaded: LoadedGoalState }
   | {
       type: "navigate";
@@ -104,18 +96,12 @@ export type Event =
       contextOverflow: boolean;
     };
 
-export interface MigrationScope {
-  goal: ActiveGoal;
-  scope: string;
-}
-
 export interface NavigationPlan {
   goal?: ActiveGoal;
 }
 
 export interface NavigationResult {
   goal: ActiveGoal | undefined;
-  legacyQueueState: LoadedGoalState["legacyQueueState"];
 }
 
 export interface StopCauseResult {
@@ -126,8 +112,6 @@ export interface StopCauseResult {
 
 export interface RestoreResults {
   load: LoadedGoalState;
-  "migration-scope": MigrationScope | undefined;
-  "migrate-tasks": ActiveGoal;
   "navigation-plan": NavigationPlan;
   navigate: NavigationResult;
   "startup-initial": Exclude<StartupRestoreDecision, ActiveGoal>;
@@ -141,10 +125,6 @@ export function step<E extends Event>(state: unknown, event: E): RestoreResults[
   switch (event.type) {
     case "load":
       return loadGoalState(event.entries, event.now) as RestoreResults[E["type"]];
-    case "migration-scope":
-      return migrationScope(event.loaded) as RestoreResults[E["type"]];
-    case "migrate-tasks":
-      return { ...event.goal, tasks: event.steps } as RestoreResults[E["type"]];
     case "navigation-plan":
       return { goal: event.loaded.goal } as RestoreResults[E["type"]];
     case "navigate":
@@ -171,96 +151,13 @@ function normalizeTokenBudget(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-function migrationScope(loaded: LoadedGoalState): MigrationScope | undefined {
-  const goal = loaded.goal;
-  if (!goal || goal.tasks !== undefined) return undefined;
-  return { goal, scope: goal.progressId ?? goal.id };
-}
-
 function loadGoalState(entries: readonly RestoreSessionEntry[], now: number): LoadedGoalState {
-  const canonicalEntry = entries
+  const data = entries
     .filter((entry) => entry.type === "custom" && entry.customType === "goal-state")
-    .at(-1);
-  if (canonicalEntry) return loadCanonicalGoalState(canonicalEntry.data, now);
-  const legacyEntry = entries
-    .filter((entry) => entry.type === "custom" && entry.customType === "goals-state")
-    .at(-1);
-  return legacyEntry ? loadLegacyGoalsState(legacyEntry.data, now) : emptyGoalState();
-}
-
-function loadCanonicalGoalState(data: unknown, now: number): LoadedGoalState {
-  if (!isRecord(data)) return emptyGoalState();
-  const rawGoal = data.goal;
-  if (rawGoal !== null && !isStoredGoal(rawGoal)) return emptyGoalState();
-  const rawQueue = Object.hasOwn(data, "queue") ? data.queue : undefined;
-  if (rawQueue !== undefined && (!Array.isArray(rawQueue) || !rawQueue.every(isQueueGoal))) {
-    return emptyGoalState();
-  }
-  const pendingAction = Object.hasOwn(data, "pendingAction")
-    ? normalizeCanonicalPendingAction(data.pendingAction)
-    : undefined;
-  if (Object.hasOwn(data, "pendingAction") && !pendingAction) return emptyGoalState();
-  const hasQueueFields = rawQueue !== undefined || pendingAction !== undefined;
-  if (hasQueueFields || (isStoredGoal(rawGoal) && rawGoal.status === "queued")) {
-    return legacyQueueState({
-      retainedGoals: countCanonicalLegacyGoals(rawGoal, rawQueue, pendingAction),
-    });
-  }
-  let goal =
-    rawGoal === null || !isCanonicalGoal(rawGoal) ? undefined : normalizeLoadedGoal(rawGoal, now);
-  if (goal?.status === "complete") goal = undefined;
-  return { goal, legacyQueueState: undefined };
-}
-
-function countCanonicalLegacyGoals(
-  goal: unknown,
-  queue: LegacyStoredGoal[] | undefined,
-  pendingAction: { kind: string } | undefined,
-) {
-  let count = isStoredGoal(goal) && goal.status !== "complete" ? 1 : 0;
-  count += (queue ?? []).filter((queuedGoal) => queuedGoal.status !== "complete").length;
-  if (pendingAction?.kind === "prioritize") count += 1;
-  return count;
-}
-
-function normalizeCanonicalPendingAction(value: unknown): { kind: string } | undefined {
-  if (!isRecord(value)) return undefined;
-  if (value.kind === "prioritize" && validObjective(value.objective)) return { kind: "prioritize" };
-  if (
-    value.kind === "advance" &&
-    typeof value.goalId === "string" &&
-    value.goalId.trim() &&
-    (value.reason === "complete" || value.reason === "skip") &&
-    validObjective(value.completedText)
-  ) {
-    return { kind: "advance" };
-  }
-  return undefined;
-}
-
-function loadLegacyGoalsState(data: unknown, now: number): LoadedGoalState {
-  if (!isRecord(data)) return emptyGoalState();
-  let rawGoals: LegacyStoredGoal[];
-  if (Array.isArray(data.goals)) {
-    if (!data.goals.every(isStoredGoal)) return emptyGoalState();
-    rawGoals = data.goals.filter((goal) => goal.status !== "complete");
-  } else if (isStoredGoal(data.goal) && data.goal.status !== "complete") {
-    rawGoals = [data.goal];
-  } else {
-    rawGoals = [];
-  }
-  const pendingAction = normalizeLegacyPendingPrioritize(data.pendingUnshift);
-  const onlyGoal = rawGoals.length === 1 ? rawGoals[0] : undefined;
-  if (onlyGoal && isCanonicalGoal(onlyGoal) && pendingAction === undefined) {
-    return { goal: normalizeLoadedGoal(onlyGoal, now), legacyQueueState: undefined };
-  }
-  if (rawGoals.length === 0 && pendingAction === undefined) return emptyGoalState();
-  return legacyQueueState({ retainedGoals: rawGoals.length + (pendingAction ? 1 : 0) });
-}
-
-function normalizeLegacyPendingPrioritize(value: unknown): { objective: string } | undefined {
-  if (!isRecord(value) || !validObjective(value.objective)) return undefined;
-  return { objective: value.objective };
+    .at(-1)?.data;
+  if (!isRecord(data) || !isStoredGoal(data.goal) || data.goal.status === "complete")
+    return { goal: undefined };
+  return { goal: normalizeLoadedGoal(data.goal, now) };
 }
 
 function validObjective(value: unknown): value is string {
@@ -269,21 +166,13 @@ function validObjective(value: unknown): value is string {
 
 function normalizeLoadedGoal(goal: ActiveGoal, now: number): ActiveGoal {
   const waiting = goal.status === "active" ? normalizeGoalWait(goal.waiting) : undefined;
-  const storedTokenBudget = normalizeTokenBudget(goal.tokenBudget);
-  const wasLegacyImplicitBudget =
-    goal.tokenBudgetExplicit === undefined && storedTokenBudget === LEGACY_IMPLICIT_TOKEN_BUDGET;
-  const tokenBudgetExplicit =
-    goal.tokenBudgetExplicit ??
-    (storedTokenBudget !== undefined && storedTokenBudget !== LEGACY_IMPLICIT_TOKEN_BUDGET);
-  const status =
-    wasLegacyImplicitBudget && goal.status === "budget_limited" ? "paused" : goal.status;
+  const tokenBudgetExplicit = goal.tokenBudgetExplicit === true;
   const prs = normalizeGoalPrs(goal.prs);
   const checks = normalizeGoalChecks(goal.checks);
   return {
     ...goal,
     prs,
     checks,
-    status,
     activationId: goal.activationId ?? goal.id,
     revision: goal.revision ?? 0,
     progressId:
@@ -295,7 +184,7 @@ function normalizeLoadedGoal(goal: ActiveGoal, now: number): ActiveGoal {
     startedAt: isNonNegativeFiniteNumber(goal.startedAt) ? goal.startedAt : now,
     updatedAt: isNonNegativeFiniteNumber(goal.updatedAt) ? goal.updatedAt : now,
     iteration: Math.max(0, Math.floor(nonNegativeFiniteNumber(goal.iteration))),
-    tokenBudget: tokenBudgetExplicit ? storedTokenBudget : undefined,
+    tokenBudget: tokenBudgetExplicit ? normalizeTokenBudget(goal.tokenBudget) : undefined,
     tokenBudgetExplicit,
     tokensUsed: nonNegativeFiniteNumber(goal.tokensUsed),
     timeUsedSeconds: nonNegativeFiniteNumber(goal.timeUsedSeconds),
@@ -346,7 +235,7 @@ function normalizeSafetyPauseCause(value: unknown): SafetyPauseCause | undefined
   return value === "continuation_limit" || value === "no_progress" ? value : undefined;
 }
 
-function isStoredGoal(value: unknown): value is LegacyStoredGoal {
+function isStoredGoal(value: unknown): value is ActiveGoal {
   if (!isRecord(value)) return false;
   try {
     validateGoalLimitOverrides(value.continuationLimits);
@@ -380,15 +269,9 @@ function isStoredGoal(value: unknown): value is LegacyStoredGoal {
       (typeof value.brief === "string" && value.brief.length <= MAX_SAVED_GOAL_BRIEF_LENGTH)) &&
     value.id === value.id.trim() &&
     validObjective(value.text) &&
-    [
-      "active",
-      "queued",
-      "paused",
-      "blocked",
-      "usage_limited",
-      "budget_limited",
-      "complete",
-    ].includes(String(value.status)) &&
+    ["active", "paused", "blocked", "usage_limited", "budget_limited", "complete"].includes(
+      String(value.status),
+    ) &&
     typeof value.startedAt === "number" &&
     typeof value.updatedAt === "number" &&
     typeof value.iteration === "number" &&
@@ -401,29 +284,13 @@ function isStoredGoal(value: unknown): value is LegacyStoredGoal {
   );
 }
 
-function isCanonicalGoal(goal: LegacyStoredGoal): goal is ActiveGoal {
-  return goal.status !== "queued";
-}
-
-function isQueueGoal(value: unknown): value is LegacyStoredGoal {
-  return isStoredGoal(value) && value.status !== "complete";
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function emptyGoalState(): LoadedGoalState {
-  return { goal: undefined, legacyQueueState: undefined };
-}
-
-function legacyQueueState(legacyQueue: LegacyQueueState): LoadedGoalState {
-  return { goal: undefined, legacyQueueState: legacyQueue };
-}
-
 function navigate(event: Extract<Event, { type: "navigate" }>): NavigationResult {
   const goal = event.loaded.goal;
-  if (!goal) return { goal: undefined, legacyQueueState: event.loaded.legacyQueueState };
+  if (!goal) return { goal: undefined };
   const revision = Math.max(
     goal.revision ?? 0,
     event.previousGoal?.id === goal.id ? (event.previousGoal.revision ?? 0) : 0,
@@ -447,7 +314,7 @@ function navigate(event: Extract<Event, { type: "navigate" }>): NavigationResult
     restored.waiting = undefined;
     restored.activeStartedAt = undefined;
   }
-  return { goal: restored, legacyQueueState: event.loaded.legacyQueueState };
+  return { goal: restored };
 }
 
 function startupRestore(event: StartupRestoreEvent): StartupRestoreDecision {

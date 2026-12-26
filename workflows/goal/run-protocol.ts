@@ -218,21 +218,23 @@ export class GoalRunController {
     const run = this.run!;
 
     try {
-      const activation = await this.commands.startGoal(
-        parsed.objective,
-        parsed.tokenBudget,
-        session.ctx,
-        (goal) => {
-          if (this.ownsRun(run, session.generation)) {
-            this.transition({
-              type: "activated",
-              ...run,
-              goalId: goal.id,
-              activationId: goal.activationId ?? goal.id,
-            });
-          }
-        },
-        () => this.ownsRun(run, session.generation),
+      const activation = await this.runtime.lifetime.run("managed-goal-start", () =>
+        this.commands.startGoal(
+          parsed.objective,
+          parsed.tokenBudget,
+          session.ctx,
+          (goal) => {
+            if (this.ownsRun(run, session.generation)) {
+              this.transition({
+                type: "activated",
+                ...run,
+                goalId: goal.id,
+                activationId: goal.activationId ?? goal.id,
+              });
+            }
+          },
+          () => this.ownsRun(run, session.generation),
+        ),
       );
       if (activation?.kind === "busy" && this.ownsRun(run, session.generation)) {
         this.transition({ type: "activation-failed", ...run });

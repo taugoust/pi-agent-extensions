@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, readFile, readdir, rm, mkdir, writeFile, lstat, symlink } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, mkdir, writeFile } from "node:fs/promises";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,46 +9,9 @@ import workerExtension, {
   isAcceptedGoalCompletion,
 } from "./tui-worker-extension.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
-import { processIdentity } from "./tui-worker-tmux.ts";
 import { callTuiWorker, awaitTuiWorkerVerification } from "./tui-worker-client.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { resolveAgentProfileLaunch } from "./profiles.ts";
-import parentNotifications from "./notify-proxy.ts";
-import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
-import { MAX_TASK_OUTCOME_ARTIFACTS, MAX_TASK_OUTCOME_SUMMARY_BYTES } from "./outcome.ts";
-
-test("RPC reporting proxies advertise model-sized payloads", async () => {
-  const tools = new Map<string, any>();
-  const pi = { registerTool: (tool: any) => tools.set(tool.name, tool) } as any;
-  const previous = {
-    id: process.env.PI_SUBAGENT_ID,
-    outcome: process.env.PI_SUBAGENT_OUTCOME_PATH,
-  };
-  process.env.PI_SUBAGENT_ID = "subagent-child-" + "a".repeat(24);
-  process.env.PI_SUBAGENT_OUTCOME_PATH = "/tmp/outcome.json";
-  try {
-    parentNotifications(pi);
-    const { default: taskOutcomeTool } = await import("./outcome-proxy.ts");
-    taskOutcomeTool(pi);
-    assert.equal(
-      tools.get("notify_parent").parameters.properties.message.maxLength,
-      MAX_PARENT_NOTIFICATION_BYTES,
-    );
-    assert.equal(
-      tools.get("task_outcome").parameters.properties.summary.maxLength,
-      MAX_TASK_OUTCOME_SUMMARY_BYTES,
-    );
-    assert.equal(
-      tools.get("task_outcome").parameters.properties.artifacts.maxItems,
-      MAX_TASK_OUTCOME_ARTIFACTS,
-    );
-  } finally {
-    if (previous.id === undefined) delete process.env.PI_SUBAGENT_ID;
-    else process.env.PI_SUBAGENT_ID = previous.id;
-    if (previous.outcome === undefined) delete process.env.PI_SUBAGENT_OUTCOME_PATH;
-    else process.env.PI_SUBAGENT_OUTCOME_PATH = previous.outcome;
-  }
-});
 
 test(
   "worker trust skips only unresolved asks without persisting trust or loading project " + "policy",
@@ -600,7 +563,7 @@ test("Pi's exact too-small compaction error is an explicit idempotent no-op only
 test("cancelled worker aborts job exit turns until deliberate input", async () => {
   const root = await mkdtemp(join(tmpdir(), "worker-cancel-exit-"));
   const store = new TuiWorkerStore(root);
-  const manifest = await profileToolsManifest(root, ["bash"], false);
+  const manifest = profileToolsManifest(root, ["bash"]);
   store.writeManifest(manifest);
   const previous = process.env.PI_TUI_WORKER_MANIFEST;
   process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
@@ -665,14 +628,10 @@ test("cancelled worker aborts job exit turns until deliberate input", async () =
 
 const REPORTING_TOOLS = ["notify_parent", "task_outcome", "verify", "request_guidance", "guidance"];
 
-/** A worker manifest for either a tmux pane or a headless foreground run. */
-async function profileToolsManifest(
-  root: string,
-  tools: string[] | undefined,
-  headless: boolean,
-): Promise<TuiWorkerManifest> {
-  const identity = {
-    protocol: 1 as const,
+/** A worker manifest for a tmux pane. */
+function profileToolsManifest(root: string, tools: string[] | undefined): TuiWorkerManifest {
+  return {
+    protocol: 1,
     ownerSessionId: "parent",
     taskId: "task",
     runtimeId: "runtime",
@@ -683,120 +642,21 @@ async function profileToolsManifest(
     controlToken: "d".repeat(64),
     controlSocket: join(root, "control.sock"),
     sessionFile: join(root, "session.jsonl"),
-    launchMode: "none" as const,
+    launchMode: "none",
     tools,
-  };
-  if (!headless) {
-    return {
-      ...identity,
-      presentation: "background",
-      placement: {
-        socketPath: "/tmp/tmux",
-        serverEpoch: "1:2",
-        sessionId: "$1",
-        windowId: "@1",
-        paneId: "%1",
-        ownershipNonce: "e".repeat(64),
-      },
-    };
-  }
-  return {
-    ...identity,
-    execution: "rpc-headless",
-    presentation: "headless-foreground",
-    processPid: process.pid + 1,
-    processToken: `${process.pid + 1}:1`,
-    fifoPath: join(root, "stdin.fifo"),
-    foregroundOwner: { pid: process.pid, token: await processIdentity(process.pid) },
+    presentation: "background",
+    placement: {
+      socketPath: "/tmp/tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "e".repeat(64),
+    },
   };
 }
 
-test("RPC bootstrap failure creates only a private bounded diagnostic log", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const root = await mkdtemp(join(tmpdir(), "worker-bootstrap-diagnostic-"));
-  const store = new TuiWorkerStore(root);
-  const manifest = await profileToolsManifest(root, ["read"], false);
-  store.writeManifest(manifest);
-  const previous = process.env.PI_TUI_WORKER_MANIFEST;
-  process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
-  const handlers = new Map<string, Function>();
-  let shutdowns = 0;
-  const pi = {
-    registerTool() {},
-    on: (name: string, handler: Function) => handlers.set(name, handler),
-    getActiveTools: () => ["read"],
-    setActiveTools() {},
-  };
-  const ctx = {
-    mode: "rpc",
-    hasUI: false,
-    isIdle: () => true,
-    hasPendingMessages: () => false,
-    abort() {},
-    shutdown() {
-      shutdowns++;
-    },
-    sessionManager: {
-      getSessionFile: () => manifest.sessionFile,
-      getSessionId: () => "bootstrap-diagnostic-child",
-      getSessionName: () => "",
-    },
-  };
-  try {
-    await workerExtension(pi as any);
-    await handlers.get("session_start")!({}, ctx);
-    const path = store.path("rpc.stderr.log");
-    const info = await lstat(path);
-    assert.equal(info.mode & 0o777, 0o600);
-    const diagnostic = await readFile(path, "utf8");
-    assert.ok(diagnostic.includes("headless-worker-error"));
-    assert.equal(shutdowns, 1);
-
-    const headless = await profileToolsManifest(root, ["read"], true);
-    store.writeManifest(headless);
-    await rm(path);
-    const secret = "token=private-value " + "f".repeat(64);
-    const failingCtx = {
-      ...ctx,
-      sessionManager: {
-        ...ctx.sessionManager,
-        getSessionFile() {
-          throw new Error("x".repeat(3000) + " " + secret);
-        },
-      },
-    };
-    await handlers.get("session_start")!({}, failingCtx);
-    const boundedDiagnostic = await readFile(path, "utf8");
-    assert.doesNotMatch(boundedDiagnostic, /private-value|f{64}/);
-    assert.match(boundedDiagnostic, /headless-worker-error .*\[redacted\]/);
-    const record = boundedDiagnostic.trimEnd().split("\n").at(-1)!;
-    assert.ok(Buffer.byteLength(record) <= 128 + 2048);
-    assert.equal(shutdowns, 2);
-
-    // Keep permission/symlink failures on the pre-server mode-rejection path.
-    store.writeManifest(manifest);
-    const target = join(root, "outside.log");
-    await writeFile(target, "untouched", { mode: 0o600 });
-    await rm(path);
-    await writeFile(path, "keep", { mode: 0o644 });
-    await handlers.get("session_start")!({}, ctx);
-    assert.equal(await readFile(path, "utf8"), "keep");
-    assert.equal(shutdowns, 3);
-    await rm(path);
-    await symlink(target, path);
-    await handlers.get("session_start")!({}, ctx);
-    assert.equal(await readFile(target, "utf8"), "untouched");
-    assert.equal(shutdowns, 4);
-    await assert.rejects(lstat(manifest.controlSocket), { code: "ENOENT" });
-  } finally {
-    await handlers.get("session_shutdown")!({}, ctx);
-    if (previous === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
-    else process.env.PI_TUI_WORKER_MANIFEST = previous;
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("profile tools activate extensions without bypassing headless limits", async () => {
+test("profile tools activate extensions", async () => {
   const profile = {
     name: "extended",
     description: "Extension tools",
@@ -807,158 +667,58 @@ test("profile tools activate extensions without bypassing headless limits", asyn
   };
   const options = { defaultModel: "m" };
   const selected = resolveAgentProfileLaunch({ agent: "extended" }, [profile], options);
+  const root = await mkdtemp(join(tmpdir(), "pi-profile-tools-"));
+  const store = new TuiWorkerStore(root);
+  const manifest = profileToolsManifest(root, selected.tools);
+  store.writeManifest(manifest);
+  const previousManifest = process.env.PI_TUI_WORKER_MANIFEST;
+  process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
 
-  for (const headless of [false, true]) {
-    const root = await mkdtemp(join(tmpdir(), "pi-profile-tools-"));
-    const store = new TuiWorkerStore(root);
-    const manifest = await profileToolsManifest(root, selected.tools, headless);
-    store.writeManifest(manifest);
-    const previousManifest = process.env.PI_TUI_WORKER_MANIFEST;
-    process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
+  const handlers = new Map<string, Function>();
+  let activeTools = ["read", "bash", "edit", "write", "fetch", "background_job", "subagent"];
+  const pi = {
+    registerTool() {},
+    on: (name: string, handler: Function) => handlers.set(name, handler),
+    getActiveTools: () => activeTools,
+    setActiveTools: (names: string[]) => {
+      activeTools = names;
+    },
+  };
+  const ctx = {
+    mode: "tui",
+    hasUI: false,
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    abort() {},
+    shutdown() {},
+    sessionManager: {
+      getSessionFile: () => manifest.sessionFile,
+      getSessionId: () => "profile-child",
+    },
+  };
+  const callTool = (toolName: string) => handlers.get("tool_call")!({ toolName }, ctx);
 
-    const handlers = new Map<string, Function>();
-    let activeTools = ["read", "bash", "edit", "write", "fetch", "background_job", "subagent"];
-    const pi = {
-      registerTool() {},
-      on: (name: string, handler: Function) => handlers.set(name, handler),
-      getActiveTools: () => activeTools,
-      setActiveTools: (names: string[]) => {
-        activeTools = names;
-      },
-    };
-    const ctx = {
-      mode: headless ? "rpc" : "tui",
-      hasUI: false,
-      isIdle: () => true,
-      hasPendingMessages: () => false,
-      abort() {},
-      shutdown() {},
-      sessionManager: {
-        getSessionFile: () => manifest.sessionFile,
-        getSessionId: () => "profile-child",
-      },
-    };
-    const callTool = (toolName: string) => handlers.get("tool_call")!({ toolName }, ctx);
+  try {
+    await workerExtension(pi as any);
+    await handlers.get("session_start")!({}, ctx);
+    const status = await callTuiWorker(manifest, { operation: "status" });
+    assert.equal(status.data?.readyForPrompts, true);
 
-    try {
-      await workerExtension(pi as any);
-      await handlers.get("session_start")!({}, ctx);
-      const status = await callTuiWorker(manifest, { operation: "status" });
-      assert.equal(status.data?.readyForPrompts, true);
-
-      // Headless workers drop the tools that need a tmux pane.
-      const ownTools = activeTools.filter((name) => !REPORTING_TOOLS.includes(name));
-      assert.deepEqual(ownTools, headless ? ["read", "fetch"] : profile.tools);
-      for (const tool of ["notify_parent", "task_outcome", "verify", "request_guidance"]) {
-        assert.ok(activeTools.includes(tool));
-      }
-
-      assert.equal(callTool("fetch"), undefined);
-      for (const toolName of ["background_job", "subagent"]) {
-        assert.equal(callTool(toolName)?.block, headless ? true : undefined);
-      }
-    } finally {
-      await handlers.get("session_shutdown")?.({}, ctx);
-      if (previousManifest === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
-      else process.env.PI_TUI_WORKER_MANIFEST = previousManifest;
-      await rm(root, { recursive: true, force: true });
+    const ownTools = activeTools.filter((name) => !REPORTING_TOOLS.includes(name));
+    assert.deepEqual(ownTools, profile.tools);
+    for (const tool of ["notify_parent", "task_outcome", "verify", "request_guidance"]) {
+      assert.ok(activeTools.includes(tool));
     }
+
+    for (const toolName of ["fetch", "background_job", "subagent"])
+      assert.equal(callTool(toolName), undefined);
+  } finally {
+    await handlers.get("session_shutdown")?.({}, ctx);
+    if (previousManifest === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
+    else process.env.PI_TUI_WORKER_MANIFEST = previousManifest;
+    await rm(root, { recursive: true, force: true });
   }
 });
-
-test(
-  "headless RPC workers require child-local AgentSH authority before prompts or " + "delegation",
-  async () => {
-    const root = await mkdtemp(join(tmpdir(), "pi-headless-guard-"));
-    const store = new TuiWorkerStore(root);
-    const manifest = {
-      protocol: 1 as const,
-      ownerSessionId: "parent",
-      taskId: "task",
-      runtimeId: "runtime",
-      groupId: `subagent-job-${"a".repeat(24)}`,
-      childId: `subagent-child-${"b".repeat(24)}`,
-      attempt: 1,
-      workerEpoch: "c".repeat(32),
-      controlToken: "d".repeat(64),
-      controlSocket: join(root, "control.sock"),
-      sessionFile: join(root, "session.jsonl"),
-      launchMode: "guard-only" as const,
-      operatorCapabilityHash: "f".repeat(64),
-      presentation: "headless-foreground" as const,
-      execution: "rpc-headless" as const,
-      processPid: process.pid + 1,
-      processToken: `${process.pid + 1}:1`,
-      fifoPath: join(root, "stdin.fifo"),
-      foregroundOwner: { pid: process.pid, token: await processIdentity(process.pid) },
-    };
-    store.writeManifest(manifest as any);
-    const previous = process.env.PI_TUI_WORKER_MANIFEST;
-    process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
-    const handlers = new Map<string, Function>();
-    const ctx = {
-      mode: "rpc",
-      hasUI: true,
-      isIdle: () => true,
-      hasPendingMessages: () => false,
-      abort: () => {},
-      shutdown: () => {},
-      sessionManager: {
-        getSessionFile: () => manifest.sessionFile,
-        getSessionId: () => "headless-child",
-      },
-    };
-    let sent = 0;
-    const oldJobs = (globalThis as any).__paeLocalJobControllerV1;
-    const oldSubagents = (globalThis as any).__paeLocalSubagentControllerV1;
-    try {
-      workerExtension({
-        registerTool() {},
-        on: (name: string, handler: Function) => handlers.set(name, handler),
-        sendMessage: () => {
-          sent++;
-        },
-      } as any);
-      await handlers.get("session_start")!({}, ctx);
-      assert.equal(
-        (await callTuiWorker(manifest as any, { operation: "status" })).data?.readyForPrompts,
-        false,
-      );
-      const rejected = await callTuiWorker(manifest as any, {
-        operation: "prompt",
-        mode: "steer",
-        message: "must fail closed",
-      });
-      assert.equal(rejected.ok, false);
-      assert.equal(rejected.code, "unavailable");
-      assert.equal(sent, 0);
-      assert.equal(handlers.get("tool_call")!({ toolName: "subagent" }, ctx).block, true);
-      assert.equal(handlers.get("tool_call")!({ toolName: "background_job" }, ctx).block, true);
-      assert.equal(store.readState().active, false);
-      delete (globalThis as any).__paeLocalSubagentControllerV1;
-      (globalThis as any).__paeLocalJobControllerV1 = {
-        protocol: 1,
-        sessionId: "headless-child",
-        async prepareReap(preserve: (report: unknown) => Promise<void>) {
-          await preserve({ jobs: [] });
-          return () => {};
-        },
-      };
-      assert.equal((await callTuiWorker(manifest as any, { operation: "prepare_reap" })).ok, true);
-      const cleanup = JSON.parse(await readFile(store.readState().jobCleanup!.artifact, "utf8"));
-      assert.deepEqual(cleanup.report.subagents, { groups: [], flatHeadless: true });
-    } finally {
-      if (oldJobs === undefined) delete (globalThis as any).__paeLocalJobControllerV1;
-      else (globalThis as any).__paeLocalJobControllerV1 = oldJobs;
-      if (oldSubagents === undefined) delete (globalThis as any).__paeLocalSubagentControllerV1;
-      else (globalThis as any).__paeLocalSubagentControllerV1 = oldSubagents;
-      await handlers.get("session_shutdown")?.({}, ctx);
-      if (previous === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
-      else process.env.PI_TUI_WORKER_MANIFEST = previous;
-      await rm(root, { recursive: true, force: true });
-    }
-  },
-);
 
 test(
   "worker extension with missing selected guard authority never dispatches prompts or " + "tools",
@@ -1078,30 +838,15 @@ test(
 test(
   "owned-job cancellation requires a controller only for workers with " + "background_job",
   async () => {
-    assert.equal(
-      await cancelWorkerOwnedJobs({ execution: "tmux", tools: ["read"] }, undefined, "worker"),
-      0,
-    );
-    assert.equal(
-      await cancelWorkerOwnedJobs(
-        { execution: "rpc-headless", tools: ["background_job"] },
-        undefined,
-        "worker",
-      ),
-      0,
-    );
+    assert.equal(await cancelWorkerOwnedJobs({ tools: ["read"] }, undefined, "worker"), 0);
     await assert.rejects(
-      cancelWorkerOwnedJobs(
-        { execution: "tmux", tools: ["read", "background_job"] },
-        undefined,
-        "worker",
-      ),
+      cancelWorkerOwnedJobs({ tools: ["read", "background_job"] }, undefined, "worker"),
     );
-    await assert.rejects(cancelWorkerOwnedJobs({ execution: "tmux" }, undefined, "worker"));
+    await assert.rejects(cancelWorkerOwnedJobs({}, undefined, "worker"));
     let cancellations = 0;
     assert.equal(
       await cancelWorkerOwnedJobs(
-        { execution: "tmux", tools: ["background_job"] },
+        { tools: ["background_job"] },
         {
           protocol: 1,
           sessionId: "worker",

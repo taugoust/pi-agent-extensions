@@ -40,6 +40,7 @@ const { QUESTIONNAIRE_TIMEOUT_MS, QUESTIONNAIRE_TIMEOUT_REASON, withQuestionnair
   await import("./timeout.ts");
 const { createGoalQuestions, GOAL_QUESTION_RECORDER_KEY } =
   await import("../workflows/goal-questions.ts");
+const { createLifetime } = await import("../shared/runtime-lifetime.ts");
 const keys = [
   "__paeWorkerInteractionsV1",
   "__paeGuidanceHumanV1",
@@ -324,6 +325,7 @@ test(
       "epoch",
       [],
       () => {},
+      { lifetime: createLifetime() },
     );
     t.after(() => recorder.dispose());
     globalThis.__paeWorkerInteractionsV1 = {

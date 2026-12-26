@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
-import { createRequire, syncBuiltinESMExports } from "node:module";
-import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { LaunchFailedBeforeProcess } from "./launch-record.ts";
-import { TuiWorkerTmux, processIsAlive, stopLaunchProcess } from "./tui-worker-tmux.ts";
+import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
 
 test("launch errors before a process request carry live evidence", async () => {
   const tmux = new TuiWorkerTmux();
@@ -101,77 +99,3 @@ test("siblings replace missing or foreign group windows without touching them", 
     }
   }
 });
-
-test(
-  "unreadable process data cannot prove a process stopped",
-  {
-    skip: process.platform !== "linux",
-  },
-  async () => {
-    const nativeFs = createRequire(import.meta.url)("node:fs/promises");
-    const readFile = nativeFs.readFile;
-    const pid = 2_147_483_640;
-    let failure: string | undefined;
-    nativeFs.readFile = async (path: unknown, ...args: unknown[]) => {
-      if (path === `/proc/${pid}/stat`) {
-        if (failure)
-          throw Object.assign(new Error("Unreadable fixture process"), { code: failure });
-        return "malformed stat";
-      }
-      return readFile(path, ...args);
-    };
-    syncBuiltinESMExports();
-    const manager: any = Object.create(HeadlessForegroundManager.prototype);
-    try {
-      for (const code of ["ENOENT", "ESRCH"]) {
-        failure = code;
-        assert.equal(await processIsAlive(pid, `${pid}:1`), false);
-        await stopLaunchProcess(pid, `${pid}:1`);
-      }
-      for (const code of ["EACCES", "EIO"]) {
-        failure = code;
-        await assert.rejects(processIsAlive(pid, `${pid}:1`), { code });
-        await assert.rejects(stopLaunchProcess(pid, `${pid}:1`), { code });
-        assert.equal(
-          await manager.runtimeState({ runtimePid: pid, runtimeProcessToken: `${pid}:1` }),
-          "unknown",
-        );
-      }
-      failure = undefined;
-      await assert.rejects(processIsAlive(pid, `${pid}:1`));
-      await assert.rejects(stopLaunchProcess(pid, `${pid}:1`));
-    } finally {
-      nativeFs.readFile = readFile;
-      syncBuiltinESMExports();
-    }
-  },
-);
-
-test(
-  "an unknown runtime cannot pass the headless reap boundary",
-  {
-    skip: process.platform !== "linux",
-  },
-  async () => {
-    const root = mkdtempSync(join(tmpdir(), "launch-unknown-reap-"));
-    const manager: any = new HeadlessForegroundManager(
-      root,
-      () => "native",
-      () => false,
-    );
-    let cleanups = 0;
-    try {
-      manager.ensureRuntimeIdentity = async (manifest: unknown) => manifest;
-      manager.runtimeState = async () => "unknown";
-      manager.verifyCleanupProof = () => {
-        cleanups++;
-        throw new Error("Cleanup boundary reached");
-      };
-      await assert.rejects(manager.sealAndReap({}, { spec: {} }, {}));
-      assert.equal(cleanups, 0);
-    } finally {
-      await manager.shutdown(false);
-      rmSync(root, { recursive: true, force: true });
-    }
-  },
-);

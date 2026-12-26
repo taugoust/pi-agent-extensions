@@ -1,9 +1,7 @@
-import * as headlessPolicy from "./headless-launch-machine.ts";
 import * as nativePolicy from "./native-launch-machine.ts";
 
 /** Pure authorization for the next launch I/O stage. The shell reports its result.
  * Gate release is the commit marker. Durable recovery remains in launch-record-machine. */
-export type Transport = "tmux" | "headless";
 export type Stage =
   | "reserved"
   | "locked"
@@ -15,7 +13,6 @@ export type Stage =
   | "gateReleased";
 export type Action = Exclude<Stage, "reserved">;
 export type State = {
-  transport: Transport;
   stage: Stage;
   pending?: Action;
   failed?: boolean;
@@ -52,43 +49,23 @@ export type Event =
   | { type: "completed"; stage: Action }
   | { type: "failed"; processRequested?: boolean; exclusiveConflict?: boolean }
   | ReadyEvent
-  | { type: "headlessPolicy"; state: headlessPolicy.State; event: headlessPolicy.Event }
   | { type: "nativePolicy"; state: nativePolicy.State; event: nativePolicy.Event };
 export type Result =
-  | {
-      ok: true;
-      state: State;
-      headlessPolicy?: headlessPolicy.Result;
-      nativePolicy?: nativePolicy.Result;
-    }
+  | { ok: true; state: State; nativePolicy?: nativePolicy.Result }
   | { ok: false; reason: string };
-const orders: Record<Transport, readonly Stage[]> = {
-  tmux: [
-    "reserved",
-    "locked",
-    "sessionPrepared",
-    "intentSaved",
-    "processCreated",
-    "manifestSaved",
-    "nameClaimed",
-    "gateReleased",
-  ],
-  headless: [
-    "reserved",
-    "locked",
-    "sessionPrepared",
-    "intentSaved",
-    "processCreated",
-    "manifestSaved",
-    "nameClaimed",
-    "gateReleased",
-  ],
-};
+const ORDER: readonly Stage[] = [
+  "reserved",
+  "locked",
+  "sessionPrepared",
+  "intentSaved",
+  "processCreated",
+  "manifestSaved",
+  "nameClaimed",
+  "gateReleased",
+];
 export function step(state: State, event: Event): Result {
   const reject = (): Result => ({ ok: false, reason: "Launch commit stage is not authorized" });
   if (state.failed) return reject();
-  if (event.type === "headlessPolicy")
-    return { ok: true, state, headlessPolicy: headlessPolicy.step(event.state, event.event) };
   if (event.type === "nativePolicy")
     return { ok: true, state, nativePolicy: nativePolicy.step(event.state, event.event) };
   if (event.type.startsWith("ready")) {
@@ -172,8 +149,7 @@ export function step(state: State, event: Event): Result {
   }
   if (event.type === "authorize") {
     if (state.readiness) return reject();
-    const order = orders[state.transport];
-    if (state.pending || order[order.indexOf(state.stage) + 1] !== event.stage) return reject();
+    if (state.pending || ORDER[ORDER.indexOf(state.stage) + 1] !== event.stage) return reject();
     return { ok: true, state: { ...state, pending: event.stage } };
   }
   if (event.type === "failed") {
@@ -181,7 +157,6 @@ export function step(state: State, event: Event): Result {
     return {
       ok: true,
       state: {
-        transport: state.transport,
         stage: state.stage,
         failed: true,
         ...(event.processRequested === undefined
@@ -197,5 +172,5 @@ export function step(state: State, event: Event): Result {
   }
   if (event.type !== "completed" || !state.pending || state.pending !== event.stage)
     return reject();
-  return { ok: true, state: { transport: state.transport, stage: event.stage } };
+  return { ok: true, state: { stage: event.stage } };
 }

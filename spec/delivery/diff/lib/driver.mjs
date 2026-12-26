@@ -66,6 +66,7 @@ let clock = 1_800_000_000_000;
 const timers = new Set();
 function fakeSetTimeout(fn, ms = 0, ...args) {
   const handle = {
+    name: fn.name,
     fn: () => fn(...args),
     due: clock + Math.max(0, Number(ms) || 0),
     unref: () => handle,
@@ -259,6 +260,9 @@ async function emit(world, name, event = {}) {
 function hubOf(world) {
   return globalThis.__paeQuietHarnessStateV2?.get(world.session);
 }
+function timerOf(world, field) {
+  return hubOf(world) && [...timers].find((timer) => timer.name === `quiet-state/${field}`);
+}
 
 // ---------------------------------------------------------------- Brokers and the hub
 function upstream(world) {
@@ -296,23 +300,20 @@ async function startBrokerOnly(world) {
   await world.C.start();
 }
 
-async function startHub(world) {
+async function startHub(world, reason = "startup") {
   world.pi = makePi(world);
   world.quiet = installQuietState(world.pi, 5);
   world.quiet.setGuidanceSource(() => world.C?.pendingNotifications().map(guidanceUpdate));
-  await emit(world, "session_start", { reason: "startup" });
+  await emit(world, "session_start", { reason });
 }
 
 async function setupWorld() {
   const world = newWorld();
   world.R = new GuidanceBroker(world.rootSession, join(world.dir, "r"));
   await world.R.start();
-  // The hub instance must exist before the broker can notify it.
-  world.pi = makePi(world);
-  world.quiet = installQuietState(world.pi, 5);
+  await startHub(world);
   await startC(world);
-  world.quiet.setGuidanceSource(() => world.C?.pendingNotifications().map(guidanceUpdate));
-  await emit(world, "session_start", { reason: "startup" });
+  world.quiet.reconcile(world.ctx);
   const launch = world.C.bind({
     ownerSessionId: world.session,
     taskId: WORKER_TASK,
@@ -336,6 +337,7 @@ async function closeBroker(broker) {
 }
 
 async function teardownWorld(world) {
+  await emit(world, "session_shutdown", { reason: "quit" });
   world.escalation?.ac.abort();
   for (const wait of Object.values(world.waits)) wait.ac?.abort();
   await closeBroker(world.C);
@@ -397,7 +399,7 @@ async function fireTimer(world, field) {
   clock += 60_000;
   world.quiet.reconcile(world.ctx);
   for (let i = 0; i < 30 && world.queue.length === before; i++) {
-    const handle = hubOf(world)?.[field];
+    const handle = timerOf(world, field);
     if (!handle) break;
     await fire(handle);
   }
@@ -532,8 +534,8 @@ async function apply(world, step) {
       // again (#660). Only the ack timer fires, so the resend itself is the next dispatch move.
       world.queue = [];
       clock += 11_000;
-      const hub = hubOf(world);
-      if (hub?.ackTimer) await fire(hub.ackTimer);
+      const timer = timerOf(world, "ackTimer");
+      if (timer) await fire(timer);
       world.quiet.reconcile(world.ctx);
       await flush();
       return {};
@@ -568,11 +570,9 @@ async function apply(world, step) {
       world.up = false;
       return {};
     case "restart":
-      world.pi = makePi(world);
-      world.quiet = installQuietState(world.pi, 5);
+      await startHub(world);
       await startC(world);
-      world.quiet.setGuidanceSource(() => world.C?.pendingNotifications().map(guidanceUpdate));
-      await emit(world, "session_start", { reason: "startup" });
+      world.quiet.reconcile(world.ctx);
       if (world.held) await gateOn(world);
       world.up = true;
       return {};
@@ -580,11 +580,9 @@ async function apply(world, step) {
       await emit(world, "session_shutdown", { reason: "reload" });
       await world.C.close();
       world.C = undefined;
-      world.pi = makePi(world);
-      world.quiet = installQuietState(world.pi, 5);
+      await startHub(world, "reload");
       await startBrokerOnly(world);
-      world.quiet.setGuidanceSource(() => world.C?.pendingNotifications().map(guidanceUpdate));
-      await emit(world, "session_start", { reason: "reload" });
+      world.quiet.reconcile(world.ctx);
       if (world.held) await gateOn(world);
       return {};
     case "request":
@@ -990,7 +988,7 @@ async function probe(world, step) {
   clock += 60_000;
   for (const field of ["completionTimer", "timer"])
     for (let i = 0; i < 5 && world.queue.length === before; i++) {
-      const handle = hubOf(world)?.[field];
+      const handle = timerOf(world, field);
       if (!handle) break;
       await fire(handle);
     }

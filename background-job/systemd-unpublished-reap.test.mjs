@@ -190,7 +190,7 @@ if (process.argv[2] === "starter") {
       try {
         current = await readProcessIdentityAsync(pid);
       } catch (error) {
-        if (error.code !== "ENOENT") throw error;
+        if (error.code !== "ENOENT" && error.code !== "ESRCH") throw error;
       }
       if (!current || current.startToken !== previous.startToken || current.state === "Z") break;
       assert.ok(Date.now() < deadline, "old tmux server did not finish shutting down");

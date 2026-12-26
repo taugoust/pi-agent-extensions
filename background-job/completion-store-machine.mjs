@@ -15,8 +15,6 @@
  * {type: 'verify-snapshot', matches: boolean} |
  * {type: 'rename-source', sourceExists: boolean} |
  * {type: 'delete-tombstones', complete: boolean} |
- * {type: 'legacy-removal-candidate', name: string, isDirectory: boolean,
- * isSymlink: boolean, hasIntent: boolean} |
  * {type: 'remove-tree-failure', code: string|undefined, attempt: number,
  * maxRetries: number}} Event
  */
@@ -89,7 +87,6 @@ export function storeStep(state, event) {
       "verify-snapshot",
       "rename-source",
       "delete-tombstones",
-      "legacy-removal-candidate",
       "remove-tree-failure",
     ].includes(event.type)
   ) {
@@ -119,12 +116,6 @@ export function storeStep(state, event) {
     }
     if (event.type === "delete-tombstones") {
       return event.complete ? accept("deleted", "remove-intent") : accept("retry", "retain-intent");
-    }
-    if (event.type === "legacy-removal-candidate") {
-      const match = /^(job-[0-9a-f]{24})\.removing-[0-9]+(?:-[a-f0-9]{16})?$/.exec(event.name);
-      if (!match || !event.isDirectory || event.isSymlink || event.hasIntent)
-        return accept("skipped");
-      return accept("legacy-candidate", "remove-legacy", match[1]);
     }
     if (event.type === "remove-tree-failure") {
       if (event.code === "ENOENT") return accept("removed");

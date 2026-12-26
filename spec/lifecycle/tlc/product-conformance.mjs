@@ -1061,10 +1061,10 @@ async function hungWatchProbe(m, root) {
   };
   const launch = {
     schemaVersion: 1,
-    windowId: "@7",
+    unit: `pi-job-${runner}.service`,
+    outputPath: `${root}/output.log`,
+    viewerSocketPath: `${root}/tmux.sock`,
     paneId: "%7",
-    panePid: 2147483000,
-    paneStartToken: "2147483000:1",
     launchedAt: new Date().toISOString(),
   };
   await fs.mkdir(root, { recursive: true });
@@ -1083,7 +1083,12 @@ async function hungWatchProbe(m, root) {
       runnerLabels.set(id, "replacement-runner");
       runnerAlive = true;
       effects.push({ action: "launch", id });
-      return { ...launch, windowId: "@8", paneId: "%8", launchedAt: new Date().toISOString() };
+      return {
+        ...launch,
+        unit: `pi-job-${id}.service`,
+        paneId: "%8",
+        launchedAt: new Date().toISOString(),
+      };
     },
     async paneState(id) {
       return { exists: true, dead: id !== runner || !runnerAlive };

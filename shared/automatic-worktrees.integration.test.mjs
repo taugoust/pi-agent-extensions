@@ -42,19 +42,6 @@ const {
   withRepositoryAllocations,
 } = await import("./subagent-worktrees.ts");
 const { reapOwnedWorktrees } = await import("./worktree-reap.ts");
-async function loadHeadlessManager() {
-  const scratch = await fs.mkdtemp(join(tmpdir(), "pi-worktree-import-"));
-  const savedAgentDir = process.env.PI_WORKTREE_FIXTURE_AGENT_DIR;
-  process.env.PI_WORKTREE_FIXTURE_AGENT_DIR = scratch;
-  try {
-    return await import("../subagent/headless-foreground.ts");
-  } finally {
-    if (savedAgentDir === undefined) delete process.env.PI_WORKTREE_FIXTURE_AGENT_DIR;
-    else process.env.PI_WORKTREE_FIXTURE_AGENT_DIR = savedAgentDir;
-    await fs.rm(scratch, { recursive: true, force: true });
-  }
-}
-const { HeadlessForegroundManager } = await loadHeadlessManager();
 const { applyAutomaticWorktreePolicy, installWorkerWorktreeContext, workerWorktreeContext } =
   await import("./worker-worktree-context.ts");
 const { discoverAgentProfiles, resolveAgentProfileLaunch } =
@@ -684,68 +671,6 @@ test("NFS device changes preserve retained worktree reuse", () =>
     await withNfsStatfs(root, () => provision([borrower]));
     assert.equal(borrower.spec.worktreeInfo.borrowed, true);
     assert.equal(borrower.spec.cwd, creator.spec.worktreeInfo.path);
-  }));
-
-test("worktree reuse ignores unrelated stale cwd but rejects missing in-target cwd", async () =>
-  fixture(async ({ repo, root }) => {
-    const creator = makeChild(20, repo);
-    await provision([creator]);
-    const worktree = creator.spec.worktreeInfo.path;
-    await releaseWorktree("owner", creator.taskId, creator.childId);
-
-    const foreground = new HeadlessForegroundManager(
-      join(root, "foreground"),
-      () => "native",
-      () => true,
-    );
-    const unrelatedCwd = join(root, "removed-foreign-checkout");
-    const stale = {
-      taskId: id("subagent-task", 21),
-      childId: id("subagent-child", 21),
-      attempt: 1,
-      directory: join(foreground.root, "workers", "2".repeat(24)),
-      activityCwd: unrelatedCwd,
-      spec: { task: "stale worker", cwd: unrelatedCwd },
-      status: "completed",
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      started: true,
-      reaped: false,
-      ownerToken: "owner-token",
-      operatorCapability: "5".repeat(64),
-      workerAlive: true,
-    };
-    const persistStaleGroup = () =>
-      foreground.persist({
-        version: 1,
-        id: id("subagent-job", 21),
-        owner: "old-owner",
-        ownerToken: "owner-token",
-        createdAt: new Date().toISOString(),
-        mode: "single",
-        cancelled: false,
-        launchMode: "none",
-        launcher: "fixture",
-        children: [stale],
-      });
-    persistStaleGroup();
-    const inspect = (path, supervisors) => foreground.worktreeReuseActivity(path, supervisors);
-    try {
-      const borrower = makeChild(22, worktree);
-      await provision([borrower], "owner", false, undefined, undefined, inspect);
-      assert.equal(borrower.spec.cwd, worktree);
-      assert.equal(borrower.spec.worktreeInfo.path, worktree);
-      assert.equal(borrower.spec.worktreeInfo.borrowed, true);
-      await releaseWorktree("owner", borrower.taskId, borrower.childId);
-
-      stale.activityCwd = join(worktree, "removed-child-cwd");
-      persistStaleGroup();
-      await assert.rejects(
-        provision([makeChild(23, worktree)], "owner", false, undefined, undefined, inspect),
-      );
-    } finally {
-      await foreground.shutdown(false);
-    }
   }));
 
 test("a resumed coordinator can relend its worktree to a resumed borrower", async () =>

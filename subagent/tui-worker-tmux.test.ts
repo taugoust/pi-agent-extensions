@@ -1669,6 +1669,28 @@ test("launch gate still gives up at its ceiling", async () => {
   assert.deepEqual(result, { code: 125, commandRan: false });
 });
 
+test("a parent outside tmux gets one detached session on the default server", async () => {
+  const tmuxDir = await mkdtemp(join(tmpdir(), "pi-detached-caller-"));
+  const socket = join(tmuxDir, `tmux-${process.getuid!()}`, "default");
+  const previous = process.env.PI_PASEO_EXISTING_AGENT_ID;
+  process.env.PI_PASEO_EXISTING_AGENT_ID = "parent-agent";
+  try {
+    const backend = new TuiWorkerTmux();
+    const first = await backend.resolveCaller({ TMUX_TMPDIR: tmuxDir });
+    const second = await backend.resolveCaller({ TMUX_TMPDIR: tmuxDir });
+    assert.equal(first.socketPath, socket);
+    assert.equal(second.sessionId, first.sessionId);
+    assert.equal(second.paneId, first.paneId);
+    const { stdout } = await exec("tmux", ["-S", socket, "show-environment", "-g"]);
+    assert.doesNotMatch(stdout, /PI_PASEO_EXISTING_AGENT_ID/);
+  } finally {
+    if (previous === undefined) delete process.env.PI_PASEO_EXISTING_AGENT_ID;
+    else process.env.PI_PASEO_EXISTING_AGENT_ID = previous;
+    await exec("tmux", ["-S", socket, "kill-server"]).catch(() => undefined);
+    await rm(tmuxDir, { recursive: true, force: true });
+  }
+});
+
 test("workers launch with the installed agent directory's worker extension", async () => {
   const agentDir = await mkdtemp(join(tmpdir(), "worker-extension-"));
   try {

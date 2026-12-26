@@ -66,7 +66,6 @@ assert.equal(
   run({ type: "schedule-reconcile", dispatching: true, retryAt: 4, now: 5 }).predicate,
   false,
 );
-assert.equal(run({ type: "completion-writer-current", writerCurrent: false }).decision, "stale");
 assert.equal(run({ type: "dispatch-mode", idle: true }).deliverAs, "followUp");
 assert.equal(run({ type: "dispatch-mode", idle: false }).deliverAs, "steer");
 const dispatchingState: State = {
@@ -125,11 +124,6 @@ const sent = step(tracked, {
 assert.equal(sent.state.lastGuidanceChild, "child-a");
 assert.equal(step(state, { type: "dispatch-state", dispatching: true }).state.dispatching, true);
 assert.equal(
-  step(state, { type: "claiming-completions", claiming: true, writerCurrent: true }).state
-    .claimingCompletions,
-  true,
-);
-assert.equal(
   step(
     { ...state, retryAt: 4 },
     {
@@ -156,19 +150,6 @@ assert.equal(
   }).abortAdmission,
   true,
 );
-assert.equal(
-  run({ type: "admission-start", wakeAdmission: true, context: true }).decision,
-  "blocked",
-);
-assert.equal(
-  run({ type: "admission-start", wakeAdmission: false, context: false }).decision,
-  "blocked",
-);
-assert.equal(
-  run({ type: "admission-start", wakeAdmission: false, context: true }).decision,
-  "allow",
-);
-assert.equal(run({ type: "admission-failed" }).decision, "retry");
 for (const stale of [
   { aborted: true, writerCurrent: true, context: true, sameSession: true },
   { aborted: false, writerCurrent: false, context: true, sameSession: true },
@@ -598,21 +579,15 @@ assert.equal(run({ type: "claim-source", item, available: false }).decision, "sk
 assert.equal(run({ type: "claim-source", item, available: true }).decision, "call");
 const notice: Item = { ...item, key: "notice:one", data: { kind: "notification", id: "notice" } };
 assert.equal(run({ type: "claim-source", item: notice, available: false }).decision, "claim");
-assert.equal(run({ type: "claim-completion", item, writerCurrent: false }).decision, "stale");
 assert.equal(
-  run({ type: "claim-completion", item, writerCurrent: true }, { ...state, pending: new Map() })
-    .decision,
+  run({ type: "claim-completion", item }, { ...state, pending: new Map() }).decision,
   "skip",
 );
-assert.equal(
-  run({ type: "claim-completion", item, writerCurrent: true, decision: "send" }).decision,
-  "claim",
-);
+assert.equal(run({ type: "claim-completion", item, decision: "send" }).decision, "claim");
 assert.equal(
   run({
     type: "claim-completion",
     item,
-    writerCurrent: true,
     decision: "already delivered",
   }).decision,
   "consume",
@@ -621,15 +596,11 @@ assert.equal(
   run({
     type: "claim-completion",
     item,
-    writerCurrent: true,
     decision: "retry later",
   }).decision,
   "skip",
 );
-assert.equal(
-  run({ type: "claim-completion", item: notice, writerCurrent: true }).decision,
-  "claim",
-);
+assert.equal(run({ type: "claim-completion", item: notice }).decision, "claim");
 const consumed = run({ type: "claim-consume-written", item, success: true });
 assert.equal(consumed.state.pending.has(item.key), false);
 assert.deepEqual(consumed.effects, [{ type: "retire-callback", key: item.key }]);

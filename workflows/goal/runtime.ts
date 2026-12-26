@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { RuntimeLifetime } from "../../shared/runtime-lifetime.ts";
 import { step as stepGoalLifecycle } from "../../shared/goal-lifecycle-machine.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -32,10 +33,8 @@ import {
 import { appendGoalPromptMarker } from "./markers.js";
 import {
   type ActiveGoal,
-  clearLegacyPersistedGoal,
   GOAL_ACCOUNTING_ENTRY_TYPE,
   latestPersistedGoal,
-  type LegacyQueueState,
   type SafetyPauseCause,
   serializeGoalState,
 } from "./persistence.js";
@@ -200,7 +199,6 @@ interface GoalTerminalDetails {
 export interface GoalSettingsRuntimeSnapshot {
   settings: GoalSettings;
   activeGoal?: ActiveGoal;
-  legacyQueueState?: LegacyQueueState;
   legacyExperimentalGoalsSetting: boolean;
   continuationIntent?: ContinuationTicket;
   continuationDelivery?: ContinuationTicket;
@@ -292,11 +290,9 @@ export class GoalRuntime {
   /** Terminal details captured for the matching persisted-state snapshot. */
   private terminalDetails?: GoalTerminalDetails;
   private goalStateSink?: (snapshot: GoalStateSnapshot) => void;
-  legacyQueueState?: LegacyQueueState;
   legacyExperimentalGoalsSetting = false;
-  completionStatusTimer?: NodeJS.Timeout;
-  private continuationDispatchTimer?: NodeJS.Timeout;
-  private readonly goalWaitTimer = new GoalWaitTimer();
+  lifetime!: RuntimeLifetime;
+  private readonly goalWaitTimer = new GoalWaitTimer(() => this.lifetime);
   private goalWaitState: GoalWaitState = {};
   continuationIntent?: ContinuationTicket;
   continuationDelivery?: ContinuationTicket;
@@ -316,7 +312,10 @@ export class GoalRuntime {
   staleGoalToolCallsBlocked = false;
   private readonly workflowMutex: WorkflowMutex;
   /** Watches the open PRs of a waiting goal. */
-  readonly prWatchers = new PrWatchers((ref, event) => this.handlePrEvent(ref, event));
+  readonly prWatchers = new PrWatchers(
+    (ref, event) => this.handlePrEvent(ref, event),
+    () => this.lifetime,
+  );
   /** Told about PR events worth waking the goal for. Set by the goal_pr tool module. */
   onPrEvent?: (ctx: StatusContext | undefined, pr: GoalPr, event: PrEvent) => void;
   retryMergedWorktrees?: (
@@ -339,6 +338,7 @@ export class GoalRuntime {
   pendingNonGoalInputs: PendingNonGoalInput[] = [];
   menuGeneration = 0;
   menuController = new AbortController();
+  private continuationTimer?: () => Promise<void>;
 
   readonly pi: ExtensionAPI;
   /** Pi Auto workers: the host applies, publishes and completes the Goal. */
@@ -413,7 +413,7 @@ export class GoalRuntime {
   }
 
   hasLegacyQueueInterface() {
-    return this.legacyExperimentalGoalsSetting || this.legacyQueueState !== undefined;
+    return this.legacyExperimentalGoalsSetting;
   }
 
   setGoalStateSink(sink: ((snapshot: GoalStateSnapshot) => void) | undefined) {
@@ -926,7 +926,6 @@ export class GoalRuntime {
   }
 
   updateStatus(ctx: StatusContext, goal: ActiveGoal) {
-    this.clearCompletionStatusTimer();
     const footer = formatFooterStatus(goal, this.continuationLimits.automaticTurns, ctx.ui.theme);
     ctx.ui.setStatus(STATUS_KEY, footer);
   }
@@ -1387,17 +1386,16 @@ export class GoalRuntime {
     this.clearContinuationDispatchTimer();
     const generation = this.menuGeneration,
       activation = this.activeGoal;
-    this.continuationDispatchTimer = setTimeout(() => {
-      this.continuationDispatchTimer = undefined;
+    this.continuationTimer = this.lifetime.after("goal-continuation", 0, () => {
+      this.continuationTimer = undefined;
       if (!this.timerStillCurrent(generation, activation, goalId)) return;
       this.dispatchContinuationIfSettled(ctx);
-    }, 0);
+    });
   }
 
   private clearContinuationDispatchTimer() {
-    if (!this.continuationDispatchTimer) return;
-    clearTimeout(this.continuationDispatchTimer);
-    this.continuationDispatchTimer = undefined;
+    void this.continuationTimer?.();
+    this.continuationTimer = undefined;
   }
 
   consumeCancelledGoalPrompt(prompt: string) {
@@ -1607,7 +1605,7 @@ export class GoalRuntime {
     this.publishGoalState(buildGoalStateSnapshot(goal, terminal?.summary, terminal?.reason));
   }
 
-  clearPersistedGoal(cwd: string, clearedGoal?: ActiveGoal, reason = "goal cleared") {
+  clearPersistedGoal(clearedGoal?: ActiveGoal, reason = "goal cleared") {
     appendGoalCheckpoint(this.pi, GOAL_STATE_ENTRY_TYPE, serializeGoalState(undefined));
     this.persistedGoal = undefined;
     this.pi.events.emit("pi:goal-progress", {});
@@ -1620,7 +1618,6 @@ export class GoalRuntime {
       });
     }
     this.clearTerminalDetails();
-    clearLegacyPersistedGoal(cwd);
   }
 
   clearActiveGoal(ctx: StatusContext, reason = "goal cleared", releaseWorkflow = true) {
@@ -1659,8 +1656,7 @@ export class GoalRuntime {
     this.clearBudgetWrapUp();
     this.clearStaleGoalToolCallBlock();
     this.activeGoal = undefined;
-    this.legacyQueueState = undefined;
-    this.clearPersistedGoal(ctx.cwd, clearedGoal, reason);
+    this.clearPersistedGoal(clearedGoal, reason);
     ctx.ui.setStatus(STATUS_KEY, undefined);
     if (releaseWorkflow) this.releaseWorkflow();
     this.syncPrWatchers();
@@ -1670,7 +1666,6 @@ export class GoalRuntime {
     return {
       settings: structuredClone(this.settings),
       activeGoal: this.activeGoal ? structuredClone(this.activeGoal) : undefined,
-      legacyQueueState: this.legacyQueueState ? structuredClone(this.legacyQueueState) : undefined,
       legacyExperimentalGoalsSetting: this.legacyExperimentalGoalsSetting,
       continuationIntent: cloneIfSet(this.continuationIntent),
       continuationDelivery: cloneIfSet(this.continuationDelivery),
@@ -1697,7 +1692,6 @@ export class GoalRuntime {
     }
     this.settings = structuredClone(snapshot.settings);
     this.activeGoal = snapshot.activeGoal ? structuredClone(snapshot.activeGoal) : undefined;
-    this.legacyQueueState = cloneIfSet(snapshot.legacyQueueState);
     this.legacyExperimentalGoalsSetting = snapshot.legacyExperimentalGoalsSetting;
     this.continuationIntent = cloneIfSet(snapshot.continuationIntent);
     this.continuationDelivery = snapshot.continuationDelivery
@@ -1731,14 +1725,7 @@ export class GoalRuntime {
   }
 
   showCompletionStatus(ctx: StatusContext) {
-    this.clearCompletionStatusTimer();
     ctx.ui.setStatus(STATUS_KEY, undefined);
-  }
-
-  clearCompletionStatusTimer() {
-    if (!this.completionStatusTimer) return;
-    clearTimeout(this.completionStatusTimer);
-    this.completionStatusTimer = undefined;
   }
 
   private rememberPendingGoalPrompt(goalId: string, prompt: string, resetSafetyEpoch: boolean) {

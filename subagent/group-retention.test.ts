@@ -57,7 +57,7 @@ function group(root: string, n: number, changes: Record<string, unknown> = {}) {
     background: true,
     cancelled: false,
     children: [child],
-    caller: { kind: "headless" },
+    caller: {},
     parentOwnerToken: "b".repeat(64),
     operatorEnabled: false,
     launcher: "test",
@@ -82,12 +82,17 @@ function durableWorker(root: string, value: any) {
     controlToken: "d".repeat(64),
     controlSocket: store.path("control.sock"),
     sessionFile: store.path("session.jsonl"),
-    execution: "rpc-headless" as const,
-    presentation: "headless-foreground" as const,
-    processPid: 2147483000,
-    processToken: "2147483000:1",
-    foregroundOwner: { pid: 1, token: "1:1" },
-    fifoPath: store.path("stdin.fifo"),
+    presentation: "background" as const,
+    placement: {
+      socketPath: join(root, "tmux.sock"),
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "e".repeat(64),
+    },
+    panePid: 2147483000,
+    paneProcessToken: "2147483000:1",
     launchMode: "none" as const,
   };
   store.writeManifest(manifest);
@@ -105,9 +110,11 @@ function durableWorker(root: string, value: any) {
     }),
     { mode: 0o600 },
   );
-  writeFileSync(store.path("reaped.json"), JSON.stringify({ workerEpoch: manifest.workerEpoch }), {
-    mode: 0o600,
-  });
+  writeFileSync(
+    store.path("reaped.json"),
+    JSON.stringify({ workerEpoch: manifest.workerEpoch, paneId: "%1" }),
+    { mode: 0o600 },
+  );
   const artifact = store.path(`job-cleanup-1-${"f".repeat(16)}.json`);
   writeFileSync(artifact, JSON.stringify({ workerEpoch: manifest.workerEpoch }), { mode: 0o600 });
   store.writeState({
@@ -1134,7 +1141,7 @@ for (const scenario of [
       );
       const child = record.children[0];
       const path = join(child.directory, "reaped.json");
-      const tombstone: any = { workerEpoch: "c".repeat(32), reapedAt: old };
+      const tombstone: any = { workerEpoch: "c".repeat(32), reapedAt: old, paneId: "%1" };
       if (scenario === "mtime") delete tombstone.reapedAt;
       if (scenario === "epoch") tombstone.workerEpoch = "e".repeat(32);
       if (scenario === "pane") tombstone.paneId = "%99";
@@ -1197,6 +1204,7 @@ test("the latest validated reap durably starts the clock under the owner lease",
         JSON.stringify({
           workerEpoch: "c".repeat(32),
           reapedAt: new Date(Date.parse(old) + index * 1000).toISOString(),
+          paneId: "%1",
         }),
         { mode: 0o600 },
       );

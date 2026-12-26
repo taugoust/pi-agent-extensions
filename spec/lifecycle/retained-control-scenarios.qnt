@@ -25,23 +25,6 @@ module retainedControlScenarios {
       .then(publishWaiting)
       .expect(not(waitingNoticeChanged(s)))
 
-  run parentAcceptanceAmendmentInvalidatesOldEvidenceTest =
-    init
-      .then(amendScope)
-      .expect(s.scopeRevision == 2 and s.outcomeRevision == 0 and s.verificationRevision == 0)
-      .then(refused(canAmendScope(s), "refuseSecondScopeAmendment"))
-      .expect(not(deliveredCurrent(s)))
-
-  run applyingAnAmendmentRecoveryInvalidatesPriorVerificationTest =
-    init
-      .then(applyAmendmentRecovery)
-      .expect(s.verificationRevision == 0)
-
-  run confirmingAnAmendmentRetryPreservesFreshVerificationTest =
-    init
-      .then(confirmAmendmentRetry)
-      .expect(s.verificationRevision == 1)
-
   run currentRootCannotBeReconciledAsStaleTest =
     init
       .then(setCurrentRoot)
@@ -77,37 +60,6 @@ module retainedControlScenarios {
       .expect(s.cleanupGeneration == 1 and s.pendingConcurrentCleanups == 1)
       .then(completeSecondConcurrentCleanup)
       .expect(s.cleanupGeneration == 2 and s.concurrentCleanupAccepted)
-
-  run offlineAmendmentCommitsOnlyFromExactRetainedAuditTest =
-    init
-      .then(persistOfflineAmendmentIntent)
-      .then(observeAppliedAmendment)
-      .then(reconcileOfflineAppliedAmendment)
-      .expect(s.offlineApplied and s.scopeRevision == 2 and not(s.amendmentPending))
-
-  run offlineAmendmentAbortsOnlyWithUnchangedScopeAndNoEffectTest =
-    init
-      .then(persistOfflineAmendmentIntent)
-      .then(observeNoEffectAmendment)
-      .then(reconcileOfflineNoEffectAmendment)
-      .expect(s.offlineAborted and s.scopeRevision == 1 and not(s.amendmentPending))
-
-  run offlineAmendmentRetainsAmbiguousFenceTest =
-    init
-      .then(persistOfflineAmendmentIntent)
-      .then(observeAmbiguousAmendment)
-      .then(refused(canAbortOfflineAmendment(s), "refuseAmbiguousOfflineAmendment"))
-      .expect(s.amendmentPending and not(s.offlineApplied) and not(s.offlineAborted))
-
-  run headlessStopIdSurvivesUncertainRetryAndRefreshesAfterNewPromptTest =
-    init
-      .then(createUnresolvedStop)
-      .then(retryUnresolvedStop)
-      .expect(s.stopRequestId == 1 and s.stopRequestReused)
-      .then(settleStopRequest)
-      .then(newPromptAfterStop)
-      .then(stopAfterNewPrompt)
-      .expect(s.stopRequestId == 2 and s.stopRequestSource == 2 and not(s.stopRequestReused))
 
   run replayFenceRejectsPrunedMutationButAllowsInspectionTest =
     init

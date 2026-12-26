@@ -16,7 +16,6 @@ export type State = ReceiptState & {
   lastGuidanceChild?: string;
   retryAt?: number;
   dispatching?: boolean;
-  claimingCompletions?: boolean;
   stats?: { guidanceBytes: number; schedulingAttempts: number; [key: string]: number };
 };
 
@@ -32,8 +31,6 @@ type Gate = {
 
 export type Event =
   | { type: "revoke-consumed-wake"; wakeAdmission: boolean; wakeItems?: Map<string, string> }
-  | { type: "admission-start"; wakeAdmission: boolean; context: boolean }
-  | { type: "admission-failed" }
   | { type: "guidance-scheduling-attempt" }
   | {
       type: "dispatch-start";
@@ -46,10 +43,8 @@ export type Event =
   | { type: "dispatch-mode"; idle: boolean }
   | { type: "dispatch-tail"; kind: "guidance" | "completion"; items: Item[]; delayMs: number }
   | { type: "admission-consume-written"; item: Item; success: boolean }
-  | { type: "claiming-completions"; claiming: boolean; writerCurrent: boolean }
   | { type: "poll-delay"; delayMs: number }
   | { type: "schedule-reconcile"; dispatching: boolean; retryAt: number; now: number }
-  | { type: "completion-writer-current"; writerCurrent: boolean }
   | { type: "claim-source"; item: Item; available: boolean }
   | { type: "claim-consume-written"; item: Item; success: boolean }
   | {
@@ -146,7 +141,6 @@ export type Event =
       type: "claim-completion";
       item: Item;
       decision?: "send" | "retry later" | "already delivered";
-      writerCurrent: boolean;
     };
 
 type FlatResult = State & {
@@ -210,8 +204,6 @@ function reduce(previous: State, event: Event): FlatResult {
       return { ...state, decision: "wait", waitMs: Math.max(event.delayMs, 1000) };
     case "schedule-reconcile":
       return { ...state, predicate: !event.dispatching && event.now >= event.retryAt };
-    case "completion-writer-current":
-      return result(state, event.writerCurrent ? "allow" : "stale");
     case "claim-source": {
       const completion = event.item.data.kind === "job" && event.item.data.completion === true;
       if (!completion) return { ...state, decision: "claim", item: event.item };
@@ -286,15 +278,6 @@ function reduce(previous: State, event: Event): FlatResult {
       pending.delete(event.item.key);
       return { ...state, pending };
     }
-    case "claiming-completions":
-      return {
-        ...state,
-        claimingCompletions: event.claiming
-          ? true
-          : event.writerCurrent
-            ? false
-            : state.claimingCompletions,
-      };
     case "revoke-consumed-wake": {
       const remainsPending = [...(event.wakeItems?.entries() ?? [])].some(
         ([key, revision]) => state.pending.get(key)?.revision === revision,
@@ -306,10 +289,6 @@ function reduce(previous: State, event: Event): FlatResult {
         abortAdmission,
       };
     }
-    case "admission-start":
-      return result(state, event.wakeAdmission || !event.context ? "blocked" : "allow");
-    case "admission-failed":
-      return result(state, "retry");
     case "admission-finish": {
       if (event.aborted || !event.writerCurrent || !event.context || !event.sameSession)
         return result(state, "stale");
@@ -497,7 +476,6 @@ function reduce(previous: State, event: Event): FlatResult {
       const item = event.item;
       if (item.data.kind !== "job" || item.data.completion !== true)
         return { ...state, decision: "claim", item };
-      if (!event.writerCurrent) return result(state, "stale");
       if (state.pending.get(item.key)?.revision !== item.revision) return result(state, "skip");
       if (event.decision === "send") return { ...state, decision: "claim", item };
       if (event.decision === "already delivered") return { ...state, decision: "consume", item };
@@ -518,9 +496,6 @@ export function step(previous: State, event: Event): Result {
     ...(flat.lastGuidanceChild !== undefined ? { lastGuidanceChild: flat.lastGuidanceChild } : {}),
     ...(flat.retryAt !== undefined ? { retryAt: flat.retryAt } : {}),
     ...(flat.dispatching !== undefined ? { dispatching: flat.dispatching } : {}),
-    ...(flat.claimingCompletions !== undefined
-      ? { claimingCompletions: flat.claimingCompletions }
-      : {}),
     ...(flat.stats ? { stats: flat.stats } : {}),
   };
   const {
@@ -532,7 +507,6 @@ export function step(previous: State, event: Event): Result {
     lastGuidanceChild: _lastGuidanceChild,
     retryAt: _retryAt,
     dispatching: _dispatching,
-    claimingCompletions: _claimingCompletions,
     stats: _stats,
     ...outputs
   } = flat;
@@ -573,17 +547,13 @@ const EVENT_TYPES = [
   "dispatch-mode",
   "dispatch-tail",
   "admission-consume-written",
-  "claiming-completions",
   "poll-delay",
   "schedule-reconcile",
-  "completion-writer-current",
   "claim-source",
   "claim-consume-written",
   "guidance-predicate",
   "trusted-updates",
   "revoke-consumed-wake",
-  "admission-start",
-  "admission-failed",
   "admission-finish",
   "guidance-timer-blocked",
   "guidance-wait",

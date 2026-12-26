@@ -1335,7 +1335,6 @@ test("persisted pre-gate resume failure does not become the current task attempt
       { taskId, childId: oldChildId, jobId: oldGroupId, attempt: 1 },
       undefined,
       undefined,
-      undefined,
     );
     assert.equal(launches, 1);
     assert.equal(next.taskId, taskId);

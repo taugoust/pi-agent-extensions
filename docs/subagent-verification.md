@@ -84,11 +84,9 @@ placement, cancellation, and recursive cleanup rules, not direct host-shell spaw
 
 Verification requires a live supervised job controller and permission authority. A missing
 controller/permission, full AgentSH job backend, or unsupported placement is **Unavailable**, not
-success. Headless foreground helpers currently have no tmux job placement and therefore cannot
-verify commands: configured gates are retained and produce Unavailable/failed delivery. Full AgentSH
-and non-Linux legacy execution reject configured verification before launching a worker; no native
-fallback occurs. Use a native background task when actual runtime checking is required. None of this
-changes Paseo UI or activates/restarts a running Pi.
+success. Full AgentSH and non-Linux legacy execution reject configured verification before launching
+a worker; no native fallback occurs. None of this changes Paseo UI or activates/restarts a running
+Pi.
 
 ## Separate states
 

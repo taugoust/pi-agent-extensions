@@ -6,6 +6,7 @@ import type { DelegatedGoalEntry } from "../workflows/delegated-goals.ts";
 import { dirname, join } from "node:path";
 import { WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
 import { holdWakes, releaseHeldWakes } from "../shared/quiet-state.ts";
+import { sessionLifetime, type RuntimeLifetime } from "../shared/runtime-lifetime.ts";
 import {
   createGoalQuestions,
   GOAL_QUESTIONS_ENTRY,
@@ -137,10 +138,11 @@ export default async function goalWorker(pi: ExtensionAPI) {
   let disposeWakeHold: (() => void) | undefined;
   let disposeGoalParentNotifications: (() => void) | undefined;
 
-  function startReviews(ctx: ExtensionContext): Reviews | undefined {
+  function startReviews(ctx: ExtensionContext, lifetime: RuntimeLifetime): Reviews | undefined {
     if (!binding.reviewEnabled) return undefined;
     const { taskId, childId, jobId, attempt } = binding.identity;
     const review = createWorkerGoalReview({
+      lifetime,
       entryId: binding.entryId,
       child: { taskId, childId, jobId, attempt },
       workerEpoch,
@@ -164,7 +166,7 @@ export default async function goalWorker(pi: ExtensionAPI) {
     return review;
   }
 
-  function startQuestions(ctx: ExtensionContext): Questions {
+  function startQuestions(ctx: ExtensionContext, lifetime: RuntimeLifetime): Questions {
     const bindAttachments = (id: string, input: Parameters<Reviews["bindAttachments"]>[1]) => {
       if (!reviews && input.questions.some((question) => question.attachmentIds?.length))
         throw Error("Goal attachment registration unavailable");
@@ -176,6 +178,7 @@ export default async function goalWorker(pi: ExtensionAPI) {
       ctx.sessionManager.getBranch() as unknown[],
       (data) => pi.appendEntry(GOAL_QUESTIONS_ENTRY, data),
       {
+        lifetime,
         bindAttachments,
         observe(question, kind) {
           recordQuestionnaireQuestion(
@@ -416,7 +419,8 @@ export default async function goalWorker(pi: ExtensionAPI) {
     reviews?.dispose();
   }
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
+    const lifetime = sessionLifetime(event);
     if (server) {
       current = false;
       await server.close();
@@ -426,8 +430,8 @@ export default async function goalWorker(pi: ExtensionAPI) {
     policy = dedicatedGoalPolicy(binding.policy);
     const retained = restoredPolicy(binding, ctx.sessionManager.getSessionId());
     if (retained) policy = dedicatedGoalPolicy(retained.policy);
-    reviews = startReviews(ctx);
-    questions = startQuestions(ctx);
+    reviews = startReviews(ctx, lifetime);
+    questions = startQuestions(ctx, lifetime);
     // Worker wakes would start turns while the goal is paused. That keeps a
     // restored coordinator busy, so pause, cancel and resume can't prove it stopped.
     disposeWakeHold = holdWakes(

@@ -1,15 +1,5 @@
 import assert from "node:assert/strict";
-import {
-  mkdtemp,
-  mkdir,
-  open,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fork } from "node:child_process";
@@ -18,7 +8,6 @@ import { once } from "node:events";
 import { JobStore } from "./store.js";
 import { BackgroundJobManager } from "./manager.js";
 import { OUTPUT_RETENTION_MS } from "./retention.js";
-import { processIdentityEnvironment } from "../shared/process-identity.mjs";
 
 const nativeFs = createRequire(import.meta.url)("node:fs/promises");
 const nativeReadFile = nativeFs.readFile;
@@ -39,31 +28,6 @@ const gate = () => {
   return { promise, resolve };
 };
 let sequence = 0;
-async function retentionOwner(pid, startToken, token, overrides = {}) {
-  const environment = processIdentityEnvironment();
-  return {
-    ...environment,
-    pid,
-    startToken,
-    token,
-    createdAt: Date.now(),
-    ...overrides,
-  };
-}
-
-async function writeRetentionOwner(lock, owner) {
-  const name = `owner-${owner.token}`;
-  await writeFile(join(lock, name), `${JSON.stringify(owner)}\n`, { mode: 0o600 });
-  return name;
-}
-
-async function readLockSnapshot(lock) {
-  const names = await readdir(lock);
-  return await Promise.all(
-    names.map(async (name) => [name, await readFile(join(lock, name), "utf8")]),
-  );
-}
-
 const terminal = {
   schemaVersion: 1,
   status: "completed",
@@ -88,10 +52,10 @@ async function fixture(completed = true) {
   );
   await store.writeLaunch(id, {
     schemaVersion: 1,
-    windowId: "@1",
+    unit: `pi-job-${id}.service`,
+    outputPath: join(store.jobDir(id), "output.log"),
+    viewerSocketPath: join(root, "tmux.sock"),
     paneId: "%1",
-    panePid: process.pid,
-    paneStartToken: "fixture",
     launchedAt: new Date().toISOString(),
   });
   if (completed) await store.publishResult(id, terminal);
@@ -131,142 +95,6 @@ try {
   child = undefined;
   await contender;
   assert.equal(entered, true, "dead owner blocked restart");
-
-  // Concurrent dead-owner cleaners cannot remove a successor's lock. Model PID
-  // reuse with an impossible start token and exercise eight competing stores.
-  const lock = join(root, ".retention-lock");
-  await rm(lock);
-  await mkdir(lock);
-  await writeRetentionOwner(
-    lock,
-    await retentionOwner(2_147_483_647, "linux-proc:0", "a".repeat(32)),
-  );
-  let active = 0,
-    acquisitions = 0;
-  await Promise.all(
-    Array.from({ length: 8 }, () =>
-      new JobStore(root).withRetentionLock(async () => {
-        assert.equal(++active, 1, "concurrent cleanup stole a live successor lock");
-        await pause(5);
-        active--;
-        acquisitions++;
-      }),
-    ),
-  );
-  assert.equal(acquisitions, 8);
-  assert.equal(
-    (await readdir(root)).some((name) => /^\.retention-lock-(?:candidate|retired)-/.test(name)),
-    false,
-  );
-
-  // Remote, legacy, and malformed owners are not evidence of local death.
-  const refusalCases = [
-    {
-      name: "remote",
-      owner: await retentionOwner(2_147_483_647, "linux-proc:0", "b".repeat(32), {
-        hostname: "other-host",
-        bootId: "other-boot",
-      }),
-    },
-    { name: "legacy", legacy: true },
-    { name: "malformed", malformed: true },
-  ];
-  await Promise.all(
-    refusalCases.map(async (item) => {
-      const refusalRoot = await mkdtemp(join(tmpdir(), `job-retention-${item.name}-`));
-      try {
-        const refusalLock = join(refusalRoot, ".retention-lock");
-        await mkdir(refusalLock);
-        if (item.owner) await writeRetentionOwner(refusalLock, item.owner);
-        if (item.legacy)
-          await writeFile(
-            join(refusalLock, `owner-${process.pid}-${"c".repeat(32)}`),
-            "legacy-token",
-          );
-        if (item.malformed)
-          await writeFile(join(refusalLock, `owner-${"d".repeat(32)}`), "not-json");
-        const before = await readLockSnapshot(refusalLock);
-        let entered = false;
-        await assert.rejects(
-          new JobStore(refusalRoot).withRetentionLock(async () => {
-            entered = true;
-          }),
-        );
-        const after = await readLockSnapshot(refusalLock);
-        assert.equal(entered, false);
-        assert.deepEqual(after, before);
-      } finally {
-        await rm(refusalRoot, { recursive: true, force: true });
-      }
-    }),
-  );
-
-  // PID reuse is dead only when a valid local owner's start token differs.
-  {
-    const reusedLock = join(root, ".retention-lock");
-    await rm(reusedLock);
-    await mkdir(reusedLock);
-    await writeRetentionOwner(
-      reusedLock,
-      await retentionOwner(process.pid, "impossible-start-token", "e".repeat(32)),
-    );
-    let entered = false;
-    await new JobStore(root).withRetentionLock(async () => {
-      entered = true;
-    });
-    assert.equal(entered, true);
-  }
-
-  // A caller that loses ownership must stop before considering its operation complete.
-  {
-    const lossRoot = await mkdtemp(join(tmpdir(), "job-retention-loss-"));
-    try {
-      const lock = join(lossRoot, ".retention-lock");
-      let successor;
-      let sentinelEntered = false;
-      await assert.rejects(
-        new JobStore(lossRoot).withRetentionLock(async (assertOwned) => {
-          await rm(lock, { recursive: true });
-          await mkdir(lock);
-          successor = await retentionOwner(process.pid, "replacement", "f".repeat(32));
-          await writeRetentionOwner(lock, successor);
-          await assertOwned();
-          sentinelEntered = true;
-        }),
-      );
-      assert.equal(sentinelEntered, false);
-      assert.deepEqual(await readLockSnapshot(lock), [
-        [`owner-${successor.token}`, `${JSON.stringify(successor)}\n`],
-      ]);
-    } finally {
-      await rm(lossRoot, { recursive: true, force: true });
-    }
-  }
-
-  // An open reader survives owner retirement while the lock path is freed.
-  {
-    const readerRoot = await mkdtemp(join(tmpdir(), "job-retention-reader-"));
-    try {
-      const lock = join(readerRoot, ".retention-lock");
-      await mkdir(lock);
-      const owner = await retentionOwner(2_147_483_647, "linux-proc:0", "9".repeat(32));
-      const ownerName = await writeRetentionOwner(lock, owner);
-      const reader = await open(join(lock, ownerName), "r");
-      try {
-        await new JobStore(readerRoot).withRetentionLock(async () => {});
-        assert.equal(await reader.readFile("utf8"), `${JSON.stringify(owner)}\n`);
-        assert.equal((await stat(lock)).isFile(), true);
-        assert.equal(
-          (await readdir(readerRoot)).some((name) => name.startsWith(".retention-lock-retired-")),
-          false,
-        );
-      } finally {
-        await reader.close();
-      }
-    } finally {
-      await rm(readerRoot, { recursive: true, force: true });
-    }
-  }
 
   // A slow cross-session reap must not block reading another job.
   {
@@ -621,9 +449,6 @@ try {
   assert.equal(await store.readRemovalIntent(deferredRemovalId), undefined);
 
   const pendingRemovalId = await fixture();
-  const legacyRemovalId = await fixture();
-  const legacyRemoval = join(store.jobsRoot, `${legacyRemovalId}.removing-99999`);
-  await mkdir(legacyRemoval);
   const unrelatedId = await fixture();
   store.removeOnce = async function () {
     const error = new Error("cleanup temporarily lacks permission");
@@ -632,14 +457,11 @@ try {
   };
   await assert.rejects(store.remove(pendingRemovalId), { code: "EACCES" });
   await store.initialize();
-  assert.ok(await store.exists(legacyRemoval), "permission failure dropped legacy tombstone");
   assert.ok(await store.readRemovalIntent(pendingRemovalId));
   assert.equal((await store.readMetadata(unrelatedId)).id, unrelatedId);
   store.removeOnce = originalRemoveOnce;
   await store.initialize();
-  assert.equal(await store.exists(legacyRemoval), false, "legacy tombstone was not retried");
   assert.equal(await store.readRemovalIntent(pendingRemovalId), undefined);
-  await store.remove(legacyRemovalId);
   await store.remove(unrelatedId);
 
   await assert.rejects(store.readRemovalIntent("not-a-job-id"));
@@ -742,9 +564,134 @@ try {
     false,
     "reap after cancel left the job",
   );
+
+  // Start admission counts the reservation index: 32 per cwd and 64 in all.
+  const quota = async (name, liveness = { exists: true, dead: false }) => {
+    const location = await mkdtemp(join(root, `${name}-`));
+    const quotaStore = new JobStore(join(location, "store"));
+    await quotaStore.initialize();
+    let launches = 0;
+    const manager = new BackgroundJobManager(quotaStore, {
+      async launch(id) {
+        launches++;
+        return {
+          schemaVersion: 1,
+          unit: `pi-job-${id}.service`,
+          outputPath: join(quotaStore.jobDir(id), "output.log"),
+          viewerSocketPath: join(location, "tmux.sock"),
+          paneId: "%1",
+          launchedAt: new Date().toISOString(),
+        };
+      },
+      async paneState() {
+        return liveness;
+      },
+      async reap() {},
+    });
+    const running = async (cwd, count) => {
+      const ids = [];
+      for (let i = 0; i < count; i++) {
+        const id = `job-${(++sequence).toString(16).padStart(24, "0")}`;
+        await quotaStore.create(
+          {
+            schemaVersion: 1,
+            id,
+            command: ":",
+            cwd,
+            shell: "/bin/sh",
+            createdAt: new Date().toISOString(),
+            ownerPid: process.pid,
+          },
+          ":",
+          Buffer.alloc(0),
+        );
+        await quotaStore.writeLaunch(id, {
+          schemaVersion: 1,
+          unit: `pi-job-${id}.service`,
+          outputPath: join(quotaStore.jobDir(id), "output.log"),
+          viewerSocketPath: join(location, "tmux.sock"),
+          paneId: "%1",
+          launchedAt: new Date().toISOString(),
+        });
+        ids.push(id);
+      }
+      await quotaStore.writeStartReservations([
+        ...((await quotaStore.readStartReservations()) ?? []),
+        ...ids,
+      ]);
+      return ids;
+    };
+    return { location, quotaStore, manager, running, launches: () => launches };
+  };
+  {
+    const q = await quota("limits");
+    await q.running(q.location, 32);
+    await assert.rejects(q.manager.start({ command: ":", cwd: q.location }));
+    const other = await mkdtemp(join(q.location, "other-"));
+    await q.manager.start({ command: ":", cwd: other });
+    await q.running(other, 31);
+    await assert.rejects(
+      q.manager.start({ command: ":", cwd: await mkdtemp(join(root, "third-")) }),
+    );
+    assert.equal(q.launches(), 1);
+  }
+  {
+    const q = await quota("stale", { exists: false, dead: true });
+    const stale = await q.running(q.location, 32);
+    await q.manager.start({ command: ":", cwd: q.location });
+    assert.equal(q.launches(), 1);
+    for (const id of stale) assert.equal((await q.quotaStore.readResult(id)).status, "lost");
+  }
+  {
+    const q = await quota("eio");
+    const [id] = await q.running(q.location, 1);
+    const failure = Object.assign(new Error("metadata device failed"), { code: "EIO" });
+    const read = q.quotaStore.readMetadata.bind(q.quotaStore);
+    q.quotaStore.readMetadata = async (target) => {
+      if (target === id) throw failure;
+      return await read(target);
+    };
+    await assert.rejects(q.manager.start({ command: ":", cwd: q.location }), (e) => e === failure);
+    assert.equal(q.launches(), 0);
+  }
+
+  // Manual reap takes only the job lock, so a held session lock does not block it.
+  {
+    const id = await fixture();
+    const held = gate();
+    const release = gate();
+    const session = store.withSessionLock("owner", async () => {
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+    await new BackgroundJobManager(store, { async reap() {} }).reap(id);
+    release.resolve();
+    await session;
+    assert.equal(await store.exists(store.jobDir(id)), false);
+  }
+
+  // An adoption that moves the job to another owner while reap waits is rechecked.
+  {
+    const id = await fixture();
+    const held = gate();
+    const release = gate();
+    const transfer = store.withJobLock(id, async () => {
+      held.resolve();
+      await release.promise;
+      await store.replaceMetadata({ ...(await store.readMetadata(id)), sessionId: "foreign" });
+    });
+    await held.promise;
+    const deletion = assert.rejects(new BackgroundJobManager(store, { async reap() {} }).reap(id));
+    release.resolve();
+    await transfer;
+    await deletion;
+    assert.equal((await store.readMetadata(id)).sessionId, "foreign");
+  }
   console.log(
-    "background-job retention races passed: cross-process/dead-owner locks, reset-vs-expiry, no " +
-      "resurrection, snapshot completion, session preservation, reap waits for cancel",
+    "background-job retention races passed: cross-process locks, reset-vs-expiry, no " +
+      "resurrection, snapshot completion, session preservation, reap waits for cancel, " +
+      "start admission, reap without the session lock and owner recheck",
   );
 } finally {
   if (child) {

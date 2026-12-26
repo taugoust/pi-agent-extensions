@@ -72,7 +72,7 @@ try:
     send("initialized", {})
     send("textDocument/didOpen", {"textDocument": {
         "uri": uri, "languageId": "quint", "version": 1,
-        "text": "module native_task { pure val broken = missingName }",
+        "text": "module state { pure val broken = missingName }",
     }})
     errors = receive_until(lambda m: m.get("method") == "textDocument/publishDiagnostics"
                            and m["params"]["uri"] == uri

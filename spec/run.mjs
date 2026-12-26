@@ -69,13 +69,6 @@ if (sensitivity) {
           ...(sandbox ? ["--sandbox"] : []),
         ]),
       );
-    const ownerSensitivity = join(here, name, "headless-owner-conformance/sensitivity.mjs");
-    if (existsSync(ownerSensitivity))
-      results.push(
-        run(`${name}: headless owner sensitivity`, ownerSensitivity, [
-          ...(outDir ? ["--out", join(outDir, name)] : []),
-        ]),
-      );
   }
 }
 for (const name of sensitivity ? [] : selected) {
