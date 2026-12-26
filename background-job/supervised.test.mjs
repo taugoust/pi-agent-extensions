@@ -2158,7 +2158,7 @@ try {
     { expect: undefined, inode: undefined },
     { expect: { device: 7, inode: 10 }, inode: 10 },
   ]);
-  // A 409 conflict while a log rotates passes quietly a few times, then counts as an error.
+  // A 409 conflict reports a read error immediately, while bounded retries keep their backoff.
   const conflicted = join(runnerRoot, `watch-${"6".repeat(24)}.json`);
   saveWatch(
     conflicted,
@@ -2172,9 +2172,9 @@ try {
   runnerWatch = await scanSupervisedWatch(conflicted, Date.now(), conflict);
   for (let i = 0; i < 2; i++)
     runnerWatch = await scanSupervisedWatch(conflicted, runnerWatch.nextPoll, conflict);
-  assert.ok(!runnerWatch.events.some((event) => event.kind === "read-error"));
+  assert.equal(runnerWatch.events.filter((event) => event.kind === "read-error").length, 1);
   runnerWatch = await scanSupervisedWatch(conflicted, runnerWatch.nextPoll, conflict);
-  assert.ok(runnerWatch.events.some((event) => event.kind === "read-error"));
+  assert.equal(runnerWatch.events.filter((event) => event.kind === "read-error").length, 1);
 
   // Auto-reap removes retrieved supervised jobs like native ones.
   const retrievedAt = await store.readRetrieved(outputJob);

@@ -446,10 +446,10 @@ export function step(state, event) {
           if ((event.conflict || event.status === 409) && (w.conflicts ?? 0) < 3) {
             w.conflicts = (w.conflicts ?? 0) + 1;
             w.nextPoll = event.now + Math.min(w.pollMs, 1000) * w.conflicts;
-            break;
+          } else {
+            w.failures = Math.min(16, (w.failures ?? 0) + 1);
+            w.nextPoll = event.now + Math.min(60_000, w.pollMs * 2 ** w.failures);
           }
-          w.failures = Math.min(16, (w.failures ?? 0) + 1);
-          w.nextPoll = event.now + Math.min(60_000, w.pollMs * 2 ** w.failures);
         }
         if (w.lastError !== event.message) {
           w.lastError = event.message;
