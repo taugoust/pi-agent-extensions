@@ -9,10 +9,13 @@ import backgroundJob from "./index.ts";
 import { JobStore } from "./store.ts";
 import { SystemdBackend } from "./systemd.ts";
 import { WatchManager } from "./watch.ts";
+import { ReapReservation } from "./manager.ts";
 
 test("single-job reads do not inspect retained jobs or stopped watches", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "background-bounded-"));
   const prior = process.env.PI_CODING_AGENT_DIR;
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  t.mock.getter(ReapReservation.prototype, "available", () => false);
   try {
     process.env.PI_CODING_AGENT_DIR = root;
     const store = new JobStore(join(root, "state", "background-jobs-v1"));
@@ -59,7 +62,8 @@ test("single-job reads do not inspect retained jobs or stopped watches", async (
     const ctx = {
       cwd: root,
       hasUI: true,
-      sessionManager: { getSessionId: () => metadata.sessionId },
+      isIdle: () => false,
+      sessionManager: { getSessionId: () => metadata.sessionId, getBranch: () => [] },
       ui: { theme: { fg: (_: string, value: string) => value }, setStatus() {} },
     };
     const work: Array<{ action: string; reads: number; probes: number }> = [];
@@ -92,16 +96,21 @@ test("single-job reads do not inspect retained jobs or stopped watches", async (
           }
         }
       }
-      // A fresh extension also exercises the cold manager initialization path.
       let tool: any;
+      const handlers = new Map<string, any[]>();
       backgroundJob({
-        on() {},
+        on(name, handler) {
+          handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+        },
         registerTool(value: any) {
           tool = value;
         },
         registerCommand() {},
         registerMessageRenderer() {},
+        appendEntry() {},
       } as any);
+      const event = { reason: "startup" };
+      for (const handler of handlers.get("session_start") ?? []) await handler(event, ctx);
       for (const action of ["status", "output"]) {
         reads = [];
         probes = 0;
@@ -120,6 +129,8 @@ test("single-job reads do not inspect retained jobs or stopped watches", async (
         );
         work.push({ action, reads: records.length, probes });
       }
+      for (const handler of handlers.get("session_shutdown") ?? [])
+        await handler({ reason: "quit" }, ctx);
     }
     assert.deepEqual(work.slice(2), work.slice(0, 2));
     assert.ok(work.every((entry) => entry.probes > 0));

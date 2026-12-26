@@ -498,7 +498,6 @@ export class JobStore {
       | "launch.json"
       | "process.json"
       | "result.json"
-      | "result.lock"
       | "command"
       | "environment"
       | "supervised-request.json"
