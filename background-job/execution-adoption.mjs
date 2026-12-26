@@ -34,10 +34,9 @@
  * {type: 'pane-approved', currentPane: any, currentJob?: {pid: number, token: string},
  * approvedSubject: Record<string, unknown>} |
  * {type: 'pane-deduplication', records: any[], excludeCompleted: boolean, paneIdentity: any,
- * paneDead: boolean, defaultSocket: string, lockedSessions: string[]} |
+ * paneDead: boolean, lockedSessions: string[]} |
  * {type: 'pane-update-record', current: any} |
- * {type: 'pane-lock-candidate', metadata: any, launch?: any, paneIdentity: any,
- * defaultSocket: string} |
+ * {type: 'pane-lock-candidate', metadata: any, paneIdentity: any} |
  * {type: 'pane-cwd', within: boolean} |
  * {type: 'pane-log-path', within: boolean} |
  * {type: 'pane-log-facts', uid: number, currentUid?: number, regular: boolean} |
@@ -56,14 +55,15 @@ const startTicks = (token) => /^linux-proc:([0-9]+)$/.exec(token ?? "")?.[1];
 
 function samePane(expected, actual, dead = false) {
   if (!expected || !actual) return false;
-  if (
-    expected.windowId === undefined &&
-    expected.sessionId !== undefined &&
-    expected.sessionId !== actual.sessionId
-  )
-    return false;
-  if (expected.windowId !== undefined && expected.windowId !== actual.windowId) return false;
-  for (const key of ["socket", "serverPid", "serverToken", "paneId", "panePid", "created"])
+  for (const key of [
+    "windowId",
+    "socket",
+    "serverPid",
+    "serverToken",
+    "paneId",
+    "panePid",
+    "created",
+  ])
     if (expected[key] !== actual[key]) return false;
   if (!dead && expected.paneToken !== undefined && expected.paneToken !== actual.paneToken)
     return false;
@@ -401,10 +401,8 @@ export function adoptionStep(state, event) {
     if (state.kind !== "pane" || state.awaiting !== "deduplicate-pane")
       return reject("unexpected pane lock candidate");
     const matches =
-      (event.metadata.pane?.socket === event.paneIdentity.socket &&
-        event.metadata.pane?.paneId === event.paneIdentity.paneId) ||
-      ((event.launch?.socketPath ?? event.defaultSocket) === event.paneIdentity.socket &&
-        event.launch?.paneId === event.paneIdentity.paneId);
+      event.metadata.pane?.socket === event.paneIdentity.socket &&
+      event.metadata.pane?.paneId === event.paneIdentity.paneId;
     return accept(next, "deduplicate-pane", {
       sessionId: matches ? (event.metadata.sessionId ?? "") : undefined,
     });
@@ -419,18 +417,11 @@ export function adoptionStep(state, event) {
     const records = (event.records ?? []).filter(
       (record) => !(event.excludeCompleted && record.result),
     );
-    const existing =
-      records.find(
-        (record) =>
-          record.metadata?.pane?.socket === event.paneIdentity?.socket &&
-          record.metadata?.pane?.paneId === event.paneIdentity?.paneId,
-      ) ??
-      records.find(
-        (record) =>
-          (record.launch?.socketPath ?? event.defaultSocket) === event.paneIdentity?.socket &&
-          record.launch?.paneId === event.paneIdentity?.paneId &&
-          record.launch?.panePid === event.paneIdentity?.panePid,
-      );
+    const existing = records.find(
+      (record) =>
+        record.metadata?.pane?.socket === event.paneIdentity?.socket &&
+        record.metadata?.pane?.paneId === event.paneIdentity?.paneId,
+    );
     if (existing && !(event.lockedSessions ?? []).includes(existing.metadata?.sessionId ?? ""))
       return reject("Pane owner changed during adoption. Retry the adoption.");
     if (existing?.metadata?.pane) {
@@ -439,12 +430,6 @@ export function adoptionStep(state, event) {
           "Saved tmux server/pane identity changed. Refusing to target replacement work.",
           "pane-gone",
         );
-    } else if (
-      existing?.launch &&
-      !event.paneDead &&
-      existing.launch.paneStartToken !== event.paneIdentity?.paneToken
-    ) {
-      return reject("Saved native pane process identity changed", "pane-gone");
     }
     next.pendingPaneRecord = existing;
     return accept(next, "check-pane-cwd", { record: existing });
@@ -502,10 +487,7 @@ export function adoptionStep(state, event) {
       return reject("unexpected pane update record");
     if (JSON.stringify(event.current) !== JSON.stringify(state.pendingPaneRecord.metadata))
       return reject("Pane owner changed during adoption. Retry the adoption.");
-    return accept(
-      next,
-      state.pendingPaneRecord.metadata.pane ? "claim-pane" : "replace-native-owner",
-    );
+    return accept(next, "claim-pane");
   }
   if (event.type === "process-cwd") {
     if (

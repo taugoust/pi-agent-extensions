@@ -41,7 +41,7 @@ export function decode(value) {
 }
 
 // The model state with maps turned into objects keyed by strings. Lock keys become
-// "LkState", "LkRetention", "LkSession:s1" or "LkJob:j1".
+// "LkState", "LkSession:s1" or "LkJob:j1".
 export const lockKey = (key) => (typeof key === "string" ? key : `${key.tag}:${key.value}`);
 
 export function plainState(s) {

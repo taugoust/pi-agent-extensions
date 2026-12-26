@@ -11,12 +11,6 @@ import type { JobLaunch } from "./types.ts";
 const execFileAsync = promisify(execFile);
 const TMUX_TIMEOUT_MS = 5_000;
 
-export function stripTmuxExitFooter(output: string): string {
-  // Legacy panes may already contain tmux's default footer. Job metadata owns
-  // the exit status; this terminal decoration is not command output.
-  return output.replace(/(?:\r?\n)*Pane is dead \(status -?\d+, [^\r\n]*\)\r?\n*$/, "");
-}
-
 export type PaneState = {
   exists: boolean | undefined;
   dead?: boolean;

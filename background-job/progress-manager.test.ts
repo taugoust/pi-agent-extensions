@@ -187,6 +187,8 @@ test("adopted process and pane stalls clear on output or tree CPU progress", asy
     else
       f.record.metadata.pane = {
         socket: "/tmp/private-not-used",
+        sessionId: "$1",
+        windowId: "@1",
         serverPid: 1,
         serverToken: "linux-proc:1",
         panePid: 123,

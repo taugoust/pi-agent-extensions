@@ -713,10 +713,10 @@ test("#469 dead headless reap cancels owned jobs and retains their output", asyn
   const foreign = `job-${"8".repeat(24)}`;
   const launch = {
     schemaVersion: 1 as const,
-    windowId: "@2",
+    unit: `pi-job-${id}.service`,
+    outputPath: join(root, "output.log"),
+    viewerSocketPath: join(root, "tmux.sock"),
     paneId: "%2",
-    panePid: 2147483000,
-    paneStartToken: "2147483000:1",
     launchedAt: new Date().toISOString(),
   };
   for (const [jobId, sessionId] of [

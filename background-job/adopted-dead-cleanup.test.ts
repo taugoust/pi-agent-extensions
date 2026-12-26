@@ -75,6 +75,8 @@ try {
       id: paneId,
       pane: {
         paneId: "%1",
+        sessionId: "$1",
+        windowId: "@1",
         socket: join(root, "tmux.sock"),
         serverPid: process.pid,
         panePid: process.pid,

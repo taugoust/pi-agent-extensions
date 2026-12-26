@@ -505,9 +505,8 @@ an unrelated pane.
 Jobs run in transient systemd user units and do not have a controlling terminal. Their tmux pane is
 an output viewer, and commands that require interactive terminal input are not supported.
 
-Cleanup holds the host-wide retention lock only for short sections around deleting each job, never
-across another session's slow work, and lock waiters killed while waiting leave no lasting lock
-candidates.
+Cleanup holds only the session and per-job locks, never a host-wide one, so one session's slow work
+never blocks another session.
 
 </details>
 <details>

@@ -240,10 +240,10 @@ function standInInfrastructure(modules) {
     fake.add(id);
     return {
       schemaVersion: 1,
-      windowId: "@0",
+      unit: `pi-job-${id}.service`,
+      outputPath: `${jobDir}/output.log`,
+      viewerSocketPath: `${jobDir}/tmux.sock`,
       paneId: "%0",
-      panePid: process.pid,
-      paneStartToken: await modules.tmux.processStartToken(process.pid),
       launchedAt: new Date().toISOString(),
     };
   };

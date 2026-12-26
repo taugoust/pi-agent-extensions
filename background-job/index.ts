@@ -705,7 +705,7 @@ function publicDetails(
                 ...(streams.stdout_truncated ? { stdout_truncated: true } : {}),
                 ...(streams.stderr_truncated ? { stderr_truncated: true } : {}),
               }
-            : { available: false, reason: "legacy-or-adopted-job" },
+            : { available: false, reason: "adopted-job" },
         }
       : {}),
     job_id: record.metadata.id,
@@ -727,9 +727,6 @@ function publicDetails(
     ...(record.launch
       ? {
           pane_id: record.launch.paneId,
-          tmux_socket: record.launch.socketPath,
-          tmux_session: record.launch.sessionId,
-          tmux_window: record.launch.windowId,
         }
       : {}),
     ...(record.metadata.pane
