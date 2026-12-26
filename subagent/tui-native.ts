@@ -1916,7 +1916,10 @@ export class TuiNativeManager {
       try {
         unlinkSync(retired);
       } catch {}
-      throw error;
+      // Retirement released our lease. A successor may have replaced the empty directory
+      // and may already have released it too. Never retry removal against its generation.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") throw error;
     }
     try {
       unlinkSync(retired);
