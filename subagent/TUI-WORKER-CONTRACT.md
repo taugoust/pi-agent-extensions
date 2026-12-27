@@ -4,9 +4,9 @@
 
 **The Linux native route is wired into the actual `subagent/index.ts` tool execution and dashboard
 adapters.** Every native launch runs a Pi TUI in tmux. `TuiNativeManager` handles launch, control,
-status, results, recovery, placement, promotion and verified pane reap. With `background=false` the
-parent's tool call waits for the group. Full AgentSH execution retains its previous backend; this
-work adds no Darwin route.
+status, results, recovery, placement and verified pane reap. Single, parallel and chain launches
+return group/child IDs without waiting for completion. There is no native launch selector or
+promotion operation. Full AgentSH execution retains its previous backend. There is no Darwin route.
 
 Runtime files:
 
@@ -21,43 +21,36 @@ Runtime files:
 - `subagent/tui-worker-extension.ts`: real TUI input/session/report hooks and mandatory local
   notification/outcome tools.
 - `subagent/tui-worker-client.ts`: control and distinct operator-capability clients.
-- `subagent/tui-worker-tmux.ts`: immutable launcher contract, owned placement, promotion and
-  verified dead-pane reap.
+- `subagent/tui-worker-tmux.ts`: immutable launcher contract, owned placement and verified dead-pane
+  reap.
 
 ## Placement, scheduling and lifetime
 
-A background single creates a new window in the calling parent's tmux session. Parallel/chain
-children share their group's window. Limits remain 16 background groups (`MAX_BACKGROUND_SUBAGENTS`
-supplied by the existing entry point), eight parallel specifications, four simultaneously launched
-children per group. Role model/thinking defaults remain independent (managed default
-`gpt-6-luna:low`), but physical provider and account follow the owning session. Trusted launch
-environments carry only the private routing descriptor path and owner identity; no credential or
-model-supplied routing authority is forwarded. Resumes retain the role model rather than pinning the
-old provider/account. Each subsequent request resolves a fresh committed routing snapshot; an
-already dispatched stream keeps its captured identity.
+A single task creates a new window in the calling parent's tmux session. Parallel/chain children
+share their group's window. Limits remain 16 groups (`MAX_BACKGROUND_SUBAGENTS` supplied by the
+existing entry point), eight parallel specifications, four simultaneously launched children per
+group. Role model/thinking defaults remain independent (managed default `gpt-6-luna:low`), but
+physical provider and account follow the owning session. Trusted launch environments carry only the
+private routing descriptor path and owner identity; no credential or model-supplied routing
+authority is forwarded. Resumes retain the role model rather than pinning the old provider/account.
+Each subsequent request resolves a fresh committed routing snapshot; an already dispatched stream
+keeps its captured identity.
 
-Unpromoted foreground groups stage on the same server, or on the default tmux server for a parent
-outside tmux, in a group-specific infrastructure session/window tagged `@pi_infrastructure=1`. They
-remain parent-bound. Normal shutdown cancels foreground work. A child watchdog exits once nobody
-holds the owning session's lock. Reload does not silently create a new foreground owner. Background
-children do not depend on a parent pipe/socket/PID lifetime.
+A parent outside tmux uses the detached `pi-subagents` session on the default server. Children do
+not depend on a parent pipe/socket/PID lifetime. Child jobs use their actual local
+`TMUX`/`TMUX_PANE`, not an RPC parent job proxy.
 
-Promotion moves the whole group window into the current caller session without restarting Pi,
-changing PIDs, or leaving child-local job panes behind. Child jobs use their actual local
-`TMUX`/`TMUX_PANE`, not an RPC parent job proxy. Promotion persists durable ownership before
-movement and requires the original server epoch.
-
-Session-owned group records rehydrate after parent crash. Already launched background children
-continue independently. **Pending parallel/chain children are scheduled upon parent reattachment; no
+Session-owned group records rehydrate after parent crash. Already launched children continue
+independently. **Pending parallel/chain children are scheduled upon parent reattachment; no
 scheduler runs while the parent is absent.** There is no automatic reopening of dead/reaped
 attempts. One parent scheduler may write a session's groups at a time. It holds the session's owner
 lock, an exclusive flock on `owner-<hash>.flock` in the state root, for its whole life. The kernel
 releases it when that Pi dies, so a free lock means the owner is gone.
 
 Each native worker attempt runs in its own systemd user scope, `pi-worker-<workerEpoch>.scope`,
-started by the shell in its tmux pane. The worker keeps the pane's terminal. Whether the attempt
-still runs is one query of the scope's state, and stopping the scope ends its whole process tree.
-Native workers need a systemd user manager.
+started by the shell in its tmux pane. The worker keeps the pane's terminal. Its lifetime flock
+proves whether Pi is still running. Reap stops the exact scope to remove leftover processes. Native
+workers need a systemd user manager.
 
 ## Canonical task names
 
@@ -91,20 +84,19 @@ older work settles; a worker-local desired/applied projection coalesces edits, r
 unchanged aliases on observation, and discards old pending desires at shutdown. Only successful tmux
 writes count as applied, so metadata/session-name acknowledgement cannot hide a stale alias. Only
 the first child may rename its owned group window; an explicitly parent-named group keeps its own
-readable alias, and other parallel children never rename that window or a promoted caller session.
-Naming never promotes or changes background visibility. The bridge subscribes to existing native
-agent title updates (including background titles only), binds callbacks to the exact
-agent/session/operator, and updates the existing agent/workspace rather than creating another chat.
-Existing valid Paseo names win initial/reconnect observation. The user-selected conflict policy is
-**latest observed rename wins**, with serialized writes and no revision change for native write
-acknowledgements/echoes. Sequence/generation fences discard stale subscription events; unchanged
-status snapshots are not renames, delayed reconnect baselines cannot overwrite newer local
-revisions, and older asynchronous completions cannot replace a newer observation. Invalid external
-names are visibly rejected in Pi/Paseo and the last canonical name is restored without creating a
-revision. Canonical workers bypass competing LLM title generation. This is eventual reconciliation,
-not strict lossless CAS: simultaneous edits may overwrite one another, and an identical user title
-versus a pending native echo is indistinguishable through the existing native API (echo tracking is
-bounded to 32 writes/30 seconds).
+readable alias, and other parallel children never rename that window or the caller session. The
+bridge subscribes to existing native agent title updates (including background titles only), binds
+callbacks to the exact agent/session/operator, and updates the existing agent/workspace rather than
+creating another chat. Existing valid Paseo names win initial/reconnect observation. The
+user-selected conflict policy is **latest observed rename wins**, with serialized writes and no
+revision change for native write acknowledgements/echoes. Sequence/generation fences discard stale
+subscription events; unchanged status snapshots are not renames, delayed reconnect baselines cannot
+overwrite newer local revisions, and older asynchronous completions cannot replace a newer
+observation. Invalid external names are visibly rejected in Pi/Paseo and the last canonical name is
+restored without creating a revision. Canonical workers bypass competing LLM title generation. This
+is eventual reconciliation, not strict lossless CAS: simultaneous edits may overwrite one another,
+and an identical user title versus a pending native echo is indistinguishable through the existing
+native API (echo tracking is bounded to 32 writes/30 seconds).
 
 ## Authority and input
 
@@ -155,9 +147,9 @@ panes remain insufficient proof of child-local cleanup; the existing reap safegu
 ## Control, results and waits
 
 The child owns the control socket and durable request receipts. Observer disconnection, bounded-wait
-cancellation and parent SIGKILL do not control background worker lifetime. Retry an uncertain
-mutation only with the same request ID; persisted intent without confirmed dispatch returns
-`ambiguous`, never automatic replay. Receipt capacity fails closed.
+cancellation and parent SIGKILL do not control worker lifetime. Retry an uncertain mutation only
+with the same request ID; persisted intent without confirmed dispatch returns `ambiguous`, never
+automatic replay. Receipt capacity fails closed.
 
 Private manifests are 0600 under validated 0700 directories. Public discovery uses an explicit
 allowlist and omits control/operator credentials. Launcher-set
@@ -173,9 +165,9 @@ Structured routine updates go through `quietState.enqueue`, with persisted per-c
 there are no routine parent transcript injections. Background terminal execution snapshots
 (including failed/lost launches) enqueue deduplicated completion wake-ups with job/child
 result-routing IDs. They wake idle parents or steer at the next tool-safe boundary, without sharing
-the guidance quota/throttle. Foreground results and replayed historical settlements do not wake
-again; task outcomes alone remain quiet until settlement. Explicit guidance is separately bounded.
-Findings are rate-limited and remain retained alongside model-reported task outcomes.
+the guidance quota/throttle. Replayed historical settlements do not wake again. Task outcomes alone
+remain quiet until settlement. Explicit guidance is separately bounded. Findings are rate-limited
+and remain retained alongside model-reported task outcomes.
 
 `agent_settled` writes retained reports while leaving Pi idle/messageable. An idle `toolUse` report
 without a valid current-turn `task_outcome` is projected as `waiting`, not completed or executing:

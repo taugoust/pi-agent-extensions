@@ -67,9 +67,6 @@ sources=(
   shared/root-prompt-relay.ts
   shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
-  subagent/foreground-handoff.ts
-  subagent/foreground-handoff-machine.ts
-  subagent/foreground-handoff-machine.test.ts
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
@@ -116,8 +113,6 @@ compileSources=(
   shared/root-prompt-relay.ts
   shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
-  subagent/foreground-handoff.ts
-  subagent/foreground-handoff-machine.test.ts
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
@@ -192,7 +187,6 @@ if [[ "$tier" = fast ]]; then
   node --test "$workdir/out/shared/subagent-permission-machine.test.js"
   node --test "$workdir/out/subagent/process-identity.test.js"
   node --test "$workdir/out/subagent/platform.test.js"
-  node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
   node --test "$workdir/out/shared/root-prompt-relay.test.js"
   node --test "$workdir/out/subagent/config.test.js"
   cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
@@ -382,7 +376,6 @@ if [[ "$tier" = fast ]]; then
     "$workdir/out/subagent/backend.js" \
     "$workdir/out/shared/agentsh-mode.js" \
     "$workdir/out/subagent/background.js" \
-    "$workdir/out/subagent/foreground-handoff.js" \
     "$workdir/out/subagent/result-artifact.js" \
     "$workdir/out/subagent/permission-relay.js" \
     "$workdir/out/shared/subagent-permission.js" \
@@ -397,7 +390,6 @@ if [[ "$tier" = fast ]]; then
     test -f "$bundle/background-job/index.ts"
     test -f "$bundle/subagent/index.ts"
     test -f "$bundle/subagent/background.ts"
-    test -f "$bundle/subagent/foreground-handoff.ts"
     test -f "$bundle/subagent/model-inactivity.ts"
     test -f "$bundle/subagent/permission-proxy.ts"
     test -f "$bundle/subagent/permission-relay.ts"

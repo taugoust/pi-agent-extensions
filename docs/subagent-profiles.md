@@ -18,8 +18,7 @@ orchestration system.
 {
   "agent": "reviewer",
   "task": "Review the current diff",
-  "acceptance": ["Report concrete findings with file/line evidence, or explicitly report none"],
-  "background": true
+  "acceptance": ["Report concrete findings with file/line evidence, or explicitly report none"]
 }
 
 {

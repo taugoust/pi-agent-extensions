@@ -1,8 +1,8 @@
 /**
  * Same-session dynamic subagents for Pi + AgentSH.
  *
- * Spawns raw descendant `pi` processes in RPC mode. Under AgentSH the
- * children inherit the parent process sandbox/session; this extension must not
+ * Native workers run Pi TUIs in tmux. Under AgentSH the children inherit
+ * the parent process sandbox/session; this extension must not
  * invoke pi-auto, pi-supervised, agentsh wrap, or create nested AgentSH sessions.
  */
 
@@ -34,8 +34,6 @@ import {
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
 
 import { TuiWorkerStore } from "./tui-worker-store.ts";
-
-import type { Message } from "@mariozechner/pi-ai";
 
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { readExtensionDefaults } from "../shared/extension-defaults.js";
@@ -119,16 +117,9 @@ import {
   type SubagentChildIdentity,
 } from "./child-identity.ts";
 
-import { DetachableForegroundExecution } from "./foreground-handoff.js";
-
-import { backgroundJobStartAvailable, parentJobBroker } from "../shared/background-job.js";
+import { parentJobBroker } from "../shared/background-job.js";
 import { subagentBackgroundParameter } from "./platform.ts";
-import {
-  requireAcceptance,
-  outcomeSummary,
-  type TaskOutcome,
-  type TaskOutcomeSummary,
-} from "./outcome.ts";
+import { requireAcceptance, outcomeSummary, type TaskOutcomeSummary } from "./outcome.ts";
 import {
   SUBAGENT_NAME_MAX_LENGTH,
   SUBAGENT_NAME_PATTERN,
@@ -206,59 +197,6 @@ import { checkPr, type GoalPr } from "../workflows/goal/prs.ts";
 
 type Mode = "single" | "parallel" | "chain";
 
-type UsageStats = {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  cost: number;
-  contextTokens: number;
-  turns: number;
-};
-
-type StopReason = "completed" | "error" | "aborted" | "timeout" | string;
-
-type SingleResult = {
-  child: number;
-  child_id: string;
-  label: string;
-  task: string;
-  exitCode: number;
-  backgroundState?: "pending" | "running";
-  messages: Message[];
-  stderr: string;
-  usage: UsageStats;
-  model?: string;
-  tools?: string[];
-  systemPrompt?: string;
-  cwd?: string;
-  stopReason?: StopReason;
-  errorMessage?: string;
-  step?: number;
-  command?: string;
-  args?: string[];
-  childAgentDir?: string;
-  taskOutcome?: TaskOutcome;
-  task_outcome?: TaskOutcomeSummary;
-  task_id?: string;
-  attempt?: number;
-  capabilities?: { background_job?: boolean; job_scope?: string; tools?: string[] };
-  warning?: string;
-  lastEvent?: unknown;
-  lastToolCall?: {
-    name: string;
-    args: Record<string, unknown>;
-  };
-  lastToolResult?: string;
-};
-
-type SubagentDetails = {
-  backend?: "native" | "agentsh";
-  failed?: boolean;
-  mode: Mode;
-  results: SingleResult[];
-};
-
 type BackgroundSubagentDetails = {
   background_subagent: true;
   operation:
@@ -333,16 +271,6 @@ type BackgroundSubagentDetails = {
   }>;
 };
 
-type ActiveForegroundSubagent = {
-  toolCallId: string;
-  sessionId: string;
-  backend: "native" | "agentsh";
-  mode: Mode;
-  summary: string;
-  execution: DetachableForegroundExecution<any, any, BackgroundSubagentRecord>;
-  detach(): Promise<BackgroundSubagentRecord | undefined>;
-};
-
 type AgentSHBridge = AdaptiveSubagentBridge & {
   subagentAdapter?: {
     execute(
@@ -405,53 +333,6 @@ function truncateByBytes(text: string, maxBytes = MAX_TEXT_PREVIEW_BYTES): strin
     }
   }
   return Buffer.concat([prefix, suffix]).subarray(0, maxBytes).toString("utf8");
-}
-
-// Keep RPC content indices stable, including thinking blocks and skipped slots.
-export function applyNativeAssistantDelta(message: any, delta: any): void {
-  if (message?.role !== "assistant" || !delta) return;
-  const index = delta.contentIndex;
-  if (!Number.isSafeInteger(index) || index < 0 || index > 4095) {
-    if (delta.type === "start" || delta.type === "done" || delta.type === "error") return;
-    throw new Error("Native subagent RPC returned an invalid content index");
-  }
-  const content = Array.from(
-    message.content ?? [],
-    (part: any) => part ?? { type: "thinking", thinking: "" },
-  );
-  while (content.length <= index) content.push({ type: "thinking", thinking: "" });
-  if (delta.type === "text_start") content[index] = { type: "text", text: "" };
-  else if (delta.type === "text_delta") {
-    content[index] = {
-      type: "text",
-      text:
-        `${content[index]?.type === "text" ? content[index].text : ""}` +
-        `${String(delta.delta ?? "")}`,
-    };
-  } else if (delta.type === "text_end") {
-    content[index] = { type: "text", text: String(delta.content ?? content[index]?.text ?? "") };
-  } else if (delta.type === "toolcall_start") {
-    content[index] = {
-      type: "toolCall",
-      id: delta.id,
-      name: String(delta.toolName ?? "unknown"),
-      arguments: {},
-    };
-  } else if (delta.type === "toolcall_end" && delta.toolCall) content[index] = delta.toolCall;
-  // Thinking is intentionally not displayed or accumulated in progress snapshots.
-  message.content = content;
-}
-
-export function getFinalOutput(messages: Message[]): string {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i];
-    if (msg.role !== "assistant") continue;
-    const textParts = msg.content.filter(
-      (part) => part?.type === "text" && typeof part.text === "string",
-    );
-    if (textParts.length > 0) return textParts.map((part) => part.text).join("");
-  }
-  return "";
 }
 
 function pathOnPath(command: string): string | undefined {
@@ -601,15 +482,6 @@ export async function resolveSubagentProfiles(
   return { ...group, ...(Array.isArray(params.tasks) ? { tasks: resolved } : { chain: resolved }) };
 }
 
-function isFailure(result: SingleResult): boolean {
-  return (
-    (result.exitCode !== -1 && result.exitCode !== 0) ||
-    result.stopReason === "error" ||
-    result.stopReason === "aborted" ||
-    result.stopReason === "timeout"
-  );
-}
-
 function agentResultText(result: any): string {
   const content = Array.isArray(result?.content) ? result.content : [];
   const text = content
@@ -646,15 +518,6 @@ function delegationFormCount(params: any): number {
     Number(typeof params.task === "string" && params.task.trim().length > 0) +
     Number(Array.isArray(params.tasks) && params.tasks.length > 0) +
     Number(Array.isArray(params.chain) && params.chain.length > 0)
-  );
-}
-
-function isDetachableForegroundRequest(params: any): boolean {
-  return (
-    params?.background !== true &&
-    params?.operation === undefined &&
-    params?.action === undefined &&
-    delegationFormCount(params) === 1
   );
 }
 
@@ -965,17 +828,14 @@ function backgroundRecordText(
 
 function backgroundStartResult(
   record: BackgroundSubagentRecord,
-  movedFromForeground: boolean,
   children: BackgroundSubagentChild[] = [],
 ) {
   const jobCapability = record.backend === "native" && Boolean(parentJobBroker(record.sessionId));
-  const guidance = movedFromForeground
-    ? "Moved to the background by the user without restarting. " +
-      "Continue useful parent work. Consume this result before completing dependent work."
-    : "Started without blocking. Continue other work. " +
-      "Use status/output/result/cancel with this job_id, " +
-      "or yield to end the current run. " +
-      "Completion and guidance requests notify you automatically.";
+  const guidance =
+    "Started without blocking. Continue other work. " +
+    "Use status/output/result/cancel with this job_id, " +
+    "or yield to end the current run. " +
+    "Completion and guidance requests notify you automatically.";
   return {
     content: [
       {
@@ -1142,7 +1002,6 @@ export function validateBackgroundOperation(params: any): void {
       "result",
       "cancel",
       "reap",
-      "promote",
       "prompt",
       "resume",
       "recover_initial",
@@ -1252,7 +1111,7 @@ export function validateBackgroundOperation(params: any): void {
           `Unsupported fields: ${unsupported.join(", ")}. ` +
           `Use message (not task) for continuation instructions. ` +
           `Resume preserves the saved launch configuration. ` +
-          `Omit model/background and other launch options. ` +
+          `Omit model and other launch options. ` +
           `No work was started.`,
       );
     if (typeof params.task_id !== "string" || !TASK_ID_PATTERN.test(params.task_id))
@@ -1464,9 +1323,7 @@ export function validateBackgroundOperation(params: any): void {
   }
 }
 
-function validateBackgroundLaunch(params: any): void {
-  if (params.background === true && !backgroundJobStartAvailable())
-    throw new Error("Background subagent launch is supported only on Linux");
+function validateLaunch(params: any): void {
   validateSubagentName(params.name);
   validateSubagentDisplayName(params.displayName);
   for (const items of [params.tasks, params.chain]) {
@@ -1489,16 +1346,9 @@ function validateBackgroundLaunch(params: any): void {
     "task_id",
     "compact",
   ];
-  if (params.background !== true) {
-    if (lifecycleFields.some((field) => params[field] !== undefined))
-      throw new Error("Foreground subagent launch cannot include background lifecycle fields");
-    return;
-  }
-  if (
-    params.operation !== undefined ||
-    lifecycleFields.some((field) => params[field] !== undefined)
-  )
-    throw new Error("Background launch cannot include lifecycle operation fields");
+  if (lifecycleFields.some((field) => params[field] !== undefined))
+    throw new Error("Subagent launch cannot include lifecycle operation fields");
+  if (params.background !== true) return;
   if (params.action !== undefined || params.draft_id !== undefined)
     throw new Error("Draft review/apply/discard/publish cannot run in the background");
   if (delegationFormCount(params) !== 1)
@@ -1693,7 +1543,7 @@ function withoutDescriptions<T>(schema: T): T {
 }
 const SubagentItemFields = withoutDescriptions(SubagentItem);
 
-function subagentParams() {
+function subagentParams(agentsh: boolean) {
   // Keep a flat object for provider/tool-schema compatibility. Advertise the
   // operation-specific shapes in descriptions; validate before any dispatch.
   // Launch overrides must never be silently dropped from a resume/control call.
@@ -1718,7 +1568,7 @@ function subagentParams() {
         pattern: "^subagent-task-[0-9a-f]{24}$",
         description:
           "Resume only: required stable native task ID. Use operation=resume with only " +
-          "task_id, optional message and compact. No task/model/background.",
+          "task_id, optional message and compact. No task/model.",
       }),
     ),
     compact: Type.Optional(
@@ -1752,11 +1602,11 @@ function subagentParams() {
         description: "Exact retained AgentSH Draft identity.",
       }),
     ),
-    ...subagentBackgroundParameter(),
+    ...(agentsh ? subagentBackgroundParameter() : {}),
     operation: Type.Optional(
       Type.String({
         pattern:
-          "^(list|status|output|yield|result|cancel|reap|promote|" +
+          "^(list|status|output|yield|result|cancel|reap|" +
           "prompt|resume|recover_initial|tasks|idle_decision|profiles|verify)$",
         description: [
           "Omit for new launches/Draft disposition. Accepted fields besides operation:",
@@ -1765,7 +1615,7 @@ function subagentParams() {
           "reap {job_id, cleanup_worktree?, force?, reason?}. idle_decision {child_id,",
           "request_id, worker_epoch, choice, job_id?}. recover_initial {action:inspect|reconcile,",
           "child_id, attempt, worker_epoch, job_id?}. list/tasks {limit?}.",
-          "status/output/cancel/promote {job_id}. cancel",
+          "status/output/cancel {job_id}. cancel",
           "also supports an exact child_id for a finished coordinator's idle descendant.",
           "yield {job_id?} returns current state immediately and ends only the current run when",
           "sole tool (not the conversation). Result {job_id?, child_id?, child?, offset?, limit?,",
@@ -1805,7 +1655,7 @@ function subagentParams() {
       Type.String({
         pattern: "^subagent-job-[0-9a-f]{24}$",
         description:
-          "Required for status/output/cancel/reap/promote. Result needs job_id or " +
+          "Required for status/output/cancel/reap. Result needs job_id or " +
           "child_id. Optional for yield to select an owned group snapshot, or " +
           "prompt as an assertion that child_id belongs to this group " +
           "(mismatch rejects before delivery). Omit for resume/list/tasks.",
@@ -2171,9 +2021,6 @@ export default function (pi: ExtensionAPI) {
       },
     };
   };
-  const activeForegroundSubagents = new Map<string, ActiveForegroundSubagent>();
-  const pendingForegroundSubagents = new Map<string, string>();
-  const requestedForegroundHandoffs = new Set<string>();
 
   const updateBackgroundStatus = async (ctx: any) => {
     if (!ctx?.hasUI) return;
@@ -3380,25 +3227,18 @@ export default function (pi: ExtensionAPI) {
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = undefined;
     const survivingReload = backgroundSubagentsSurviveShutdown(event.reason);
-    await tuiNative?.shutdown(true);
+    await tuiNative?.shutdown();
     tuiNative = undefined;
     if (typeof releaseOperator === "function") releaseOperator();
     const shutdownClaims = [...deliveryClaims.entries()];
     try {
       const sessionId = activeSessionId ?? stableSessionId(ctx);
-      for (const [id, entry] of activeForegroundSubagents) {
-        if (entry.sessionId !== sessionId) continue;
-        entry.execution.abort(new Error("Owning Pi session shut down"));
-        activeForegroundSubagents.delete(id);
-      }
       if (survivingReload) backgroundManager.beginReloadAdoption(sessionId);
       else {
         backgroundManager.requestCancelSession(sessionId);
         childTracker.removeSession(sessionId);
       }
     } catch {}
-    pendingForegroundSubagents.clear();
-    requestedForegroundHandoffs.clear();
     if (!survivingReload) {
       applyBackgroundNotificationEvent(notificationState, {
         type: "notify",
@@ -3425,110 +3265,8 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  pi.on("tool_call", (event, ctx) => {
-    if (event.toolName !== "subagent" || !isDetachableForegroundRequest(event.input)) return;
-    try {
-      pendingForegroundSubagents.set(event.toolCallId, stableSessionId(ctx));
-    } catch {
-      /* Tool execution reports the missing session identity. */
-    }
-  });
-
-  pi.registerCommand("background", {
-    description: "Move compatible foreground subagents to the background.",
-    handler: async (args, ctx) => {
-      if (args.trim()) {
-        if (ctx.hasUI) ctx.ui.notify("Usage: /background", "warning");
-        return;
-      }
-      try {
-        const sessionId = stableSessionId(ctx);
-        const tuiMoved = (await nativeTui(ctx)?.promoteForeground(sessionId)) ?? 0;
-        if (tuiMoved && ctx.hasUI)
-          ctx.ui.notify(
-            `Moved ${tuiMoved} native TUI group(s) to the background without restarting Pi.`,
-            "info",
-          );
-        const targetIds = new Set<string>();
-        for (const [toolCallId, pendingSessionId] of pendingForegroundSubagents) {
-          if (pendingSessionId === sessionId) targetIds.add(toolCallId);
-        }
-        for (const entry of activeForegroundSubagents.values()) {
-          if (entry.sessionId === sessionId && entry.execution.detachable)
-            targetIds.add(entry.toolCallId);
-        }
-        if (targetIds.size === 0) {
-          if (!tuiMoved && ctx.hasUI)
-            ctx.ui.notify("No foreground subagents are currently running.", "info");
-          return;
-        }
-        const existing = (await backgroundManager.list(sessionId, 1000)).filter(
-          isBackgroundSubagentActive,
-        ).length;
-        if (existing + targetIds.size > MAX_BACKGROUND_SUBAGENTS) {
-          if (ctx.hasUI) {
-            ctx.ui.notify(
-              `Cannot move ${targetIds.size} foreground subagent ` +
-                `execution${targetIds.size === 1 ? "" : "s"}: ${existing} ` +
-                `background job${existing === 1 ? " is" : "s are"} already ` +
-                `active and the limit is ${MAX_BACKGROUND_SUBAGENTS}.`,
-              "warning",
-            );
-          }
-          return;
-        }
-
-        for (const toolCallId of targetIds) requestedForegroundHandoffs.add(toolCallId);
-        const moved: BackgroundSubagentRecord[] = [];
-        const errors: string[] = [];
-        for (const toolCallId of targetIds) {
-          const entry = activeForegroundSubagents.get(toolCallId);
-          if (!entry?.execution.detachable) continue;
-          try {
-            const record = await entry.detach();
-            if (record) moved.push(record);
-          } catch (error) {
-            requestedForegroundHandoffs.delete(toolCallId);
-            errors.push(
-              `${entry.summary}: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          }
-        }
-        if (moved.length > 0) {
-          completionCheckArmed = true;
-          await updateBackgroundStatus(ctx);
-        }
-        if (ctx.hasUI) {
-          const queued = targetIds.size - moved.length - errors.length;
-          const ids = moved.map((record) => record.id).join(", ");
-          const movedText = moved.length > 0 ? ` Moved now: ${ids}.` : "";
-          const queuedText =
-            queued > 0
-              ? ` ${queued} queued tool ` +
-                `invocation${queued === 1 ? " will" : "s will"} move as execution starts.`
-              : "";
-          ctx.ui.notify(
-            `Background handoff requested for ${targetIds.size} foreground subagent ` +
-              `execution${targetIds.size === 1 ? "" : "s"}.${movedText}${queuedText}`,
-            errors.length ? "warning" : "info",
-          );
-          if (errors.length > 0) ctx.ui.notify(`Could not move: ${errors.join(". ")}`, "warning");
-        }
-      } catch (error) {
-        if (ctx.hasUI)
-          ctx.ui.notify(
-            `Could not move foreground subagents: ` +
-              `${error instanceof Error ? error.message : String(error)}`,
-            "warning",
-          );
-      }
-    },
-  });
-
   pi.on("tool_result", (event, ctx) => {
     if (event.toolName !== "subagent") return;
-    pendingForegroundSubagents.delete(event.toolCallId);
-    requestedForegroundHandoffs.delete(event.toolCallId);
     if (event.isError) return;
     if ((event.details as any)?.tui_subagent && !(event.details as any)?.background_subagent) {
       const native = event.details as any;
@@ -3542,8 +3280,7 @@ export default function (pi: ExtensionAPI) {
         );
       return native.failed ? { isError: true } : undefined;
     }
-    const details = event.details as SubagentDetails | BackgroundSubagentDetails | undefined;
-    const background = details as BackgroundSubagentDetails | undefined;
+    const background = event.details as BackgroundSubagentDetails | undefined;
     if (background?.background_subagent) {
       if (!event.isError && !lifecycleClosing && sessionContext === ctx) {
         for (const id of backgroundOperationConsumedJobIds(background))
@@ -3551,12 +3288,7 @@ export default function (pi: ExtensionAPI) {
       }
       return;
     }
-    const foreground = details as SubagentDetails | undefined;
-    if (
-      foreground?.failed ||
-      (foreground?.backend === "native" && foreground.results.some(isFailure))
-    )
-      return { isError: true };
+    if ((event.details as any)?.failed) return { isError: true };
   });
 
   let subagentTool: any;
@@ -3567,29 +3299,22 @@ export default function (pi: ExtensionAPI) {
       "Delegate a task, parallel tasks or a chain to subagent workers, then inspect and " +
         "control them.",
       "Launch: omit operation and give task (or tasks/chain), acceptance criteria for each " +
-        "task, and optionally agent, model, cwd, worktree" +
-        (backgroundJobStartAvailable()
-          ? " and background=true."
-          : ". Background launch is unavailable on this platform."),
+        "task, and optionally agent, model, cwd, worktree. Native launches return IDs " +
+        "without waiting for completion.",
       "Control: set operation (profiles, list, tasks, status, output, result, prompt, " +
-        "resume, cancel, reap, verify, yield, promote, idle_decision) with the job_id, " +
+        "resume, cancel, reap, verify, yield, idle_decision) with the job_id, " +
         "child_id or task_id it targets.",
       'Resume shape: {operation:"resume",task_id,message?,compact?}. ' +
         'Prompt shape: {operation:"prompt",child_id,message,control_mode?}.',
       "Invalid combinations are rejected before anything runs, with an error explaining " +
         "what to send instead.",
     ].join(" "),
-    promptSnippet: backgroundJobStartAvailable()
-      ? "Delegate work to foreground or background subagents."
-      : "Delegate work to foreground subagents. Background launch is unavailable on this platform.",
+    promptSnippet: "Delegate work to subagents. Native launches return IDs without blocking.",
     promptGuidelines: [
       "Select a named profile with agent, not the human displayName/name. " +
         "operation=profiles lists the catalogue. Omit model/tools/systemPrompt to use " +
         "its defaults, or use explicit narrowing/overrides as documented. Each " +
         "concrete task still requires acceptance criteria.",
-      ...(backgroundJobStartAvailable()
-        ? ["Use subagent background=true when you can do useful work concurrently."]
-        : []),
       "Split independent multi-step work into parallel tasks instead of doing it in many " +
         "small turns. Put resource limits in each task as plain limits.",
       "Read a worker's result before relying on its work. When there is no useful immediate " +
@@ -3604,7 +3329,7 @@ export default function (pi: ExtensionAPI) {
         "interrupt. It returns when accepted unless wait_for_response=true. Prompts do " +
         "not execute slash commands. Don’t relaunch work to retry a rejected control request.",
       "Use subagent resume with only task_id, optional message and compact to continue the " +
-        "saved session rather than start over. Do not send task/model/background or " +
+        "saved session rather than start over. Do not send task/model or " +
         "other launch fields. It returns new group/child IDs when a new attempt is " +
         "needed and compacts only for high measured context usage or an explicit request.",
       "Worker completion and guidance requests notify you automatically. Routine notes wait " +
@@ -3612,15 +3337,16 @@ export default function (pi: ExtensionAPI) {
         "prompt. Use guidance escalate for questions outside your assignment and guidance human " +
         "for the user's own decisions, top level only. Answer a worker's notify_parent " +
         "question with prompt.",
-      "Linux native background subagent groups survive parent restarts. promote moves a " +
-        "foreground group into the background without restarting its workers.",
-      "A finished background subagent's completion notice carries its summary, and it is " +
-        "reaped on its own a few minutes later, keeping its worktree. Read the full result " +
+      "Native subagent groups survive parent restarts. Use returned IDs for controls.",
+      "A finished native subagent's completion notice carries its summary, and it is " +
+        "reaped automatically, keeping its worktree. Read the full result " +
         "only when the summary isn't enough, and reap yourself only to clean up sooner. If " +
         "cleanup is blocked, resolve the reported blocker. Don’t cancel running work merely to " +
         "tidy up.",
     ],
-    parameters: subagentParams(),
+    parameters: subagentParams(
+      agentSHStartup.kind === "full" || bridgeDisposition(agentSHBridge()).kind === "full",
+    ),
 
     async execute(toolCallId, params: any, signal, onUpdate, ctx) {
       const internalManagedExecution = params[INTERNAL_MANAGED_EXECUTION] === true;
@@ -3720,7 +3446,7 @@ export default function (pi: ExtensionAPI) {
           [params, ...(params.tasks ?? []), ...(params.chain ?? [])].some(
             (item) => item?.agent !== undefined,
           );
-        // Managed foreground/background recursion carries the already-resolved
+        // Managed AgentSH recursion carries the already-resolved
         // trusted spec under an unforgeable in-process Symbol, never JSON input.
         if (!internalManagedExecution) params = await resolveSubagentProfiles(params, ctx);
         // AgentSH's legacy protocol omits --tools for an empty list, which
@@ -3771,10 +3497,6 @@ export default function (pi: ExtensionAPI) {
           }
         }
         if (result) return result;
-        if (params.operation === "promote")
-          throw new Error(
-            "promote requires an owned native TUI group. AgentSH groups cannot be promoted",
-          );
       }
       if (params.operation === "verify")
         throw new Error(
@@ -3941,7 +3663,7 @@ export default function (pi: ExtensionAPI) {
       }
 
       params = applyAutomaticWorktreePolicy(params, stableSessionId(ctx));
-      validateBackgroundLaunch(params);
+      validateLaunch(params);
       const requestedWorktrees =
         (params.worktree !== undefined && params.worktree !== false) ||
         [...(params.tasks ?? []), ...(params.chain ?? [])].some(
@@ -4011,19 +3733,12 @@ export default function (pi: ExtensionAPI) {
         const selection = currentSubagentPermissionSelection();
         if (agentSHStartup.kind === "conflict" || selection?.conflict)
           throw new Error("Conflicting command authorities. Native worker launch refused");
-        pendingForegroundSubagents.delete(toolCallId);
         if (params.operation) {
           const forwarded = await forwardToSchedulerOwner(ctx, params, signal);
           if (forwarded !== undefined) return forwarded;
           return await nativeTui(ctx)!.operation(params, stableSessionId(ctx), signal);
         }
-        return await nativeTui(ctx)!.launch(
-          params,
-          stableSessionId(ctx),
-          ctx.cwd,
-          signal,
-          onUpdate,
-        );
+        return await nativeTui(ctx)!.launch(params, stableSessionId(ctx), ctx.cwd);
       }
       if (params.background === true) {
         if (signal?.aborted)
@@ -4097,7 +3812,7 @@ export default function (pi: ExtensionAPI) {
         childProgress.bind(record);
         completionCheckArmed = true;
         await updateBackgroundStatus(ctx);
-        return backgroundStartResult(record, false, childTracker.reconcile(record));
+        return backgroundStartResult(record, childTracker.reconcile(record));
       }
 
       params = { ...params };
@@ -4132,124 +3847,6 @@ export default function (pi: ExtensionAPI) {
           "Conflicting AgentSH guard-only and full-supervisor authorities were " +
             "selected. Refusing subagent execution",
         );
-      }
-
-      if (
-        !internalManagedExecution &&
-        params.action === undefined &&
-        delegationFormCount(params) === 1
-      ) {
-        const sessionId = stableSessionId(ctx);
-        const executionContext = snapshotSubagentExecutionContext(ctx);
-        const childIdentities = createChildIdentities(params, backend.kind === "native");
-        const descriptors = childDescriptors(
-          childIdentities,
-          params.tasks ?? params.chain ?? [params],
-        );
-        if (activeForegroundSubagents.has(toolCallId))
-          throw new Error(`Duplicate active subagent tool-call ID: ${toolCallId}`);
-        let execution!: DetachableForegroundExecution<any, any, BackgroundSubagentRecord>;
-        execution = new DetachableForegroundExecution(
-          (managedSignal, managedUpdate) =>
-            subagentTool.execute(
-              toolCallId,
-              {
-                ...params,
-                [INTERNAL_MANAGED_EXECUTION]: true,
-                [INTERNAL_CHILD_IDENTITIES]: childIdentities,
-              },
-              managedSignal,
-              managedUpdate,
-              executionContext,
-            ),
-          onUpdate,
-        );
-        const abortForeground = () => execution.abort(signal?.reason);
-        if (signal?.aborted) abortForeground();
-        else signal?.addEventListener("abort", abortForeground, { once: true });
-
-        let entry!: ActiveForegroundSubagent;
-        const releaseForegroundOwnership = () => {
-          signal?.removeEventListener("abort", abortForeground);
-          if (activeForegroundSubagents.get(toolCallId) === entry)
-            activeForegroundSubagents.delete(toolCallId);
-        };
-        entry = {
-          toolCallId,
-          sessionId,
-          backend: backend.kind,
-          mode: requestMode(params),
-          summary: requestSummary(params),
-          execution,
-          detach: async () => {
-            const record = await execution.detach(async (adopted) => {
-              const childProgress = createChildProgressBridge(descriptors);
-              const backgroundRecord = await backgroundManager.start(
-                {
-                  sessionId,
-                  backend: backend.kind,
-                  mode: requestMode(params),
-                  summary: requestSummary(params),
-                  children: descriptors,
-                },
-                async (backgroundSignal, update) => {
-                  const unsubscribe = adopted.subscribe((partial) => {
-                    childProgress.capture(partial);
-                    update(agentResultText(partial));
-                  });
-                  const cancelAdopted = () => adopted.abort(backgroundSignal.reason);
-                  if (backgroundSignal.aborted) cancelAdopted();
-                  else backgroundSignal.addEventListener("abort", cancelAdopted, { once: true });
-                  try {
-                    const result = await adopted.completion;
-                    childProgress.capture(result);
-                    return backgroundOutcome(result);
-                  } finally {
-                    unsubscribe();
-                    backgroundSignal.removeEventListener("abort", cancelAdopted);
-                  }
-                },
-              );
-              childProgress.bind(backgroundRecord);
-              releaseForegroundOwnership();
-              return backgroundRecord;
-            });
-            if (record) releaseForegroundOwnership();
-            return record;
-          },
-        };
-        activeForegroundSubagents.set(toolCallId, entry);
-        try {
-          if (requestedForegroundHandoffs.delete(toolCallId)) {
-            try {
-              const record = await entry.detach();
-              if (record) {
-                completionCheckArmed = true;
-                await updateBackgroundStatus(ctx);
-              }
-            } catch (error) {
-              if (ctx.hasUI)
-                ctx.ui.notify(
-                  `Could not move foreground subagent to the background: ` +
-                    `${error instanceof Error ? error.message : String(error)}`,
-                  "warning",
-                );
-            }
-          }
-          const decision = await execution.waitForDecision();
-          if (decision.kind === "completed") return decision.result;
-          completionCheckArmed = true;
-          await updateBackgroundStatus(ctx);
-          return backgroundStartResult(
-            decision.value,
-            true,
-            childTracker.reconcile(decision.value),
-          );
-        } finally {
-          signal?.removeEventListener("abort", abortForeground);
-          if (activeForegroundSubagents.get(toolCallId) === entry)
-            activeForegroundSubagents.delete(toolCallId);
-        }
       }
 
       const executionChildren = internalChildIdentities ?? createChildIdentities(params, false);
@@ -4297,21 +3894,6 @@ export default function (pi: ExtensionAPI) {
       if (args.operation) {
         return new Text(
           `${theme.fg("toolTitle", theme.bold("subagent"))} ${theme.fg("muted", args.operation)}`,
-          0,
-          0,
-        );
-      }
-      if (args.background) {
-        const mode = requestMode(args);
-        return new Text(
-          `${theme.fg("toolTitle", theme.bold("subagent"))} ` +
-            `${theme.fg("accent", `background ${mode}`)}\n  ` +
-            `${theme.fg(
-              "dim",
-              typeof args.task === "string"
-                ? title(args)
-                : (args.tasks ?? args.chain ?? []).slice(0, 3).map(title).join(" · "),
-            )}`,
           0,
           0,
         );

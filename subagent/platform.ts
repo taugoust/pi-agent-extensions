@@ -10,9 +10,8 @@ export function subagentBackgroundParameter(platform = process.platform) {
     background: Type.Optional(
       Type.Boolean({
         description:
-          "Linux launch only (omit operation): return immediately and continue a " +
-          "task/tasks/chain request in the background. Not accepted by resume. " +
-          "Execution placement follows the retained backend, not a new launch option.",
+          "AgentSH launch only (omit operation). Return immediately and continue a " +
+          "task/tasks/chain request in the background. Not accepted by resume.",
       }),
     ),
   };

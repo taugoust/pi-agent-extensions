@@ -28,21 +28,20 @@ with ptrace restrictions, but does **not** prove Yama caused this EACCES. The pr
 idle; after the user's explicit acceptance of the narrower harness-managed boundary, coordinator
 reap no longer inspects unrelated host processes, so this external PID is outside that policy.
 
-Coordinator cleanup-on-reap now uses the existing reserved native/foreground worker controllers.
-Each launcher captures the physical activity checkout at spawn: native Tmux captures it alongside
-the exact canonical pane cwd. For worktree-backed tasks, the provisioned `worktreeInfo.path` is the
-effective activity root and must still resolve to that exact canonical path, with the spawn cwd
-beneath it. The launch identity is written to the private worker manifest and persisted on its
-owner-private child record; reload can recover a missing group copy only from a matching
-authenticated manifest, and resume/replacement attempts capture a fresh identity. Legacy/unavailable
-launch identity fails closed for non-reaped workers. Controllers compare these immutable launch-time
-identities, not the current resolution of mutable lexical cwd symlinks. Fully reaped records are
-skipped before path resolution, so stale records for removed worktrees do not permanently block
-cleanup. Existing worker `prepareReap` still verifies/reaps authenticated descendants and supervised
-jobs before worktree cleanup. The authenticated idle owner self-observation is excluded; busy owner,
-active managed worker/job, unknown managed inventory, dirty/unpreserved/retained/foreign identity,
-and root-last/retry protections remain. Ordinary `/worktree cleanup` retains host-wide same-UID
-cwd/fd inspection.
+Coordinator cleanup-on-reap uses the reserved native worker controller. Each launcher captures the
+physical activity checkout at spawn: native Tmux captures it alongside the exact canonical pane cwd.
+For worktree-backed tasks, the provisioned `worktreeInfo.path` is the effective activity root and
+must still resolve to that exact canonical path, with the spawn cwd beneath it. The launch identity
+is written to the private worker manifest and persisted on its owner-private child record; reload
+can recover a missing group copy only from a matching authenticated manifest, and resume/replacement
+attempts capture a fresh identity. Legacy/unavailable launch identity fails closed for non-reaped
+workers. Controllers compare these immutable launch-time identities, not the current resolution of
+mutable lexical cwd symlinks. Fully reaped records are skipped before path resolution, so stale
+records for removed worktrees do not permanently block cleanup. Existing worker `prepareReap` still
+verifies/reaps authenticated descendants and supervised jobs before worktree cleanup. The
+authenticated idle owner self-observation is excluded; busy owner, active managed worker/job,
+unknown managed inventory, dirty/unpreserved/retained/foreign identity, and root-last/retry
+protections remain. Ordinary `/worktree cleanup` retains host-wide same-UID cwd/fd inspection.
 
 Accepted boundary: coordinator reap does **not** inspect arbitrary untracked editors, terminals,
 shells, or other non-harness processes. A harness-managed worker known to use the same checkout
@@ -53,10 +52,10 @@ Regression coverage includes the original root-self case, busy-root negative con
 unrelated PID bypass under managed scope, active/unavailable managed activity blockers, and an
 external unreaped controller-owned worker sharing the checkout. Native launcher coverage retargets a
 lexical symlink after cwd resolution and verifies its manifest retains the spawn-time physical path.
-Both native and foreground controllers test stable and retargeted aliases, missing/legacy launch
-identity, unresolved physical identity, unrelated activity, and fully reaped removed-worktree
-records. Existing dirty, foreign, attribution, root-last and interrupted-removal/retry safeguards
-remain covered.
+The native controller tests stable and retargeted aliases, missing/legacy launch identity,
+unresolved physical identity, unrelated activity, and fully reaped removed-worktree records.
+Existing dirty, foreign, attribution, root-last and interrupted-removal/retry safeguards remain
+covered.
 
 Live canary retest after parent review and separately authorized activation: reload the candidate;
 use a bounded disposable repository and an explicitly isolated coordinator (`worktree: {}`) with one

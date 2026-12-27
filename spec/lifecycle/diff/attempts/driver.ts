@@ -66,7 +66,6 @@ const commands: Record<string, (args: any) => Promise<any>> = {
         {
           task: "Scripted lifecycle task",
           acceptance: ["Finish the fixture"],
-          background: true,
         },
         owner,
         cwd,
@@ -80,7 +79,6 @@ const commands: Record<string, (args: any) => Promise<any>> = {
           operation: "resume",
           task_id: args.taskId,
           message: "Continue the fixture",
-          background: true,
         },
         owner,
       ),
@@ -149,7 +147,7 @@ const commands: Record<string, (args: any) => Promise<any>> = {
     return await workerOperation(args.jobId, "prepare_reap");
   },
   async shutdown() {
-    await manager.shutdown(false);
+    await manager.shutdown();
     await broker.close();
     setTimeout(() => process.exit(0), 10);
     return {};

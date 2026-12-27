@@ -6,8 +6,6 @@ import backgroundSubagentExtension, {
   backgroundChildProgress,
   backgroundChildStatus,
   decorateChildResultIdentities,
-  getFinalOutput,
-  applyNativeAssistantDelta,
   validateBackgroundOperation,
   resolveSubagentProfiles,
 } from "./index.js";
@@ -163,7 +161,6 @@ const resumeMisuse = {
   operation: "resume",
   task_id: taskId,
   model: "provider/model:high",
-  background: true,
   task: "Continue validation",
 };
 assert.throws(() => validateBackgroundOperation(resumeMisuse), { name: "Error" });
@@ -171,7 +168,6 @@ for (const override of [
   { agent: "scout" },
   { agentScope: "user" },
   { model: "provider/model:high" },
-  { background: false },
   { task: "continue" },
   { job_id: jobId },
   { wait_for_response: true },
@@ -282,48 +278,6 @@ for (const operation of ["wait", "wait_group", "wait_any", "wait_all"]) {
   assert.throws(() => validateBackgroundOperation({ operation }), Error);
 }
 assert.throws(() => validateBackgroundOperation({ operation: "yield", wait_ms: 10 }), Error);
-
-assert.equal(
-  getFinalOutput([
-    {
-      role: "assistant",
-      content: [
-        { type: "text", text: "first " },
-        { type: "thinking", thinking: "hidden" },
-        { type: "text", text: "second" },
-      ],
-    } as any,
-  ]),
-  "first second",
-  "final assistant output dropped a later text block",
-);
-
-const partial: any = { role: "assistant", content: [] };
-for (const delta of [
-  { type: "thinking_start", contentIndex: 0 },
-  { type: "thinking_delta", contentIndex: 0, delta: "not displayed" },
-  { type: "text_start", contentIndex: 1 },
-  { type: "text_delta", contentIndex: 1, delta: "hello" },
-  { type: "text_delta", contentIndex: 1, delta: " world" },
-  { type: "toolcall_start", contentIndex: 3, id: "tool", toolName: "read" },
-]) {
-  applyNativeAssistantDelta(partial, delta);
-  assert.doesNotThrow(() => getFinalOutput([partial]));
-  assert(partial.content.every((part: any) => part && typeof part.type === "string"));
-}
-assert.equal(getFinalOutput([partial]), "hello world");
-assert.equal(
-  getFinalOutput([
-    { role: "assistant", content: [undefined, null, { type: "text", text: "retained" }] } as any,
-  ]),
-  "retained",
-);
-for (const contentIndex of [-1, 1.5, 1000000000]) {
-  assert.throws(
-    () => applyNativeAssistantDelta(partial, { type: "text_delta", contentIndex }),
-    Error,
-  );
-}
 
 assert.equal(backgroundChildStatus({ exitCode: -1, backgroundState: "pending" }), "pending");
 assert.equal(backgroundChildStatus({ exitCode: -1, backgroundState: "running" }), "running");
@@ -474,7 +428,7 @@ async function profileContractCheck() {
     };
     for (const kind of ["tasks", "chain"]) {
       const resolved = await resolveSubagentProfiles(
-        { [kind]: [task], agentScope: "user", background: true },
+        { [kind]: [task], agentScope: "user" },
         ctx,
         root,
       );

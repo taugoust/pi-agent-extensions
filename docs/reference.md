@@ -950,29 +950,27 @@ the AgentSH host; installing them only for a remote trusted Pi control plane is 
 - **Source**: [subagent/](https://github.com/taugoust/pi-agent-extensions/tree/main/subagent)
 - **License**: MIT
 - **Type**: Tool (LLM-callable)
-- **Command**: `/background` moves every currently running foreground `subagent` invocation to the
-  background without restarting it
 - **Security model**: This is the sole model-facing `subagent` registration. With an active AgentSH
   supervisor it delegates through AgentSH, including isolated Git-backed Draft VMs. Without AgentSH
   configuration it starts raw child Pi processes. If AgentSH is expected but unavailable, it fails
   closed and never falls back to native execution.
 
 **Description**: Registers one adaptive `subagent` tool. The parent supplies a single task, parallel
-tasks, a chain, a background lifecycle/control operation, or an AgentSH Draft disposition. Native
-child Pi state is isolated under `$PI_CODING_AGENT_DIR/subagents/...`; AgentSH owns policy,
-streaming, approvals, artifacts, and Draft lifecycle whenever its backend is active. In guard-only
-`pi-unsafe` sessions, each native child loads only immutable Nix-store finalizer and
-permission-proxy extensions. The proxy exposes shell execution under the distinct `parent_bash`
-child-tool name, so a missing proxy cannot fall back to Pi's built-in Bash. Every command is relayed
-from that wrapper through a private one-connection Unix rendezvous to the launcher's parent-bound
-AgentSH Permission Gate, so dangerous commands appear in the parent terminal and Paseo for approval.
-Missing, disconnected, cancelled, stale, or conflicting authority blocks the child command;
-infrastructure loss terminates the child rather than becoming a model-visible ordinary denial. A
-successful child must close its authenticated relay with `goodbye`. This guarded-native relay
-currently requires Linux process identity support. Guarded native children accept only Pi's built-in
-`read`, `bash`, `edit`, and `write` tool names; project/package extensions are deliberately not
-loaded. This is still intent authorization, not containment: full AgentSH is required for
-filesystem, process, network, and descendant enforcement.
+tasks, a chain, a lifecycle/control operation, or an AgentSH Draft disposition. Native child Pi
+state is isolated under `$PI_CODING_AGENT_DIR/subagents/...`; AgentSH owns policy, streaming,
+approvals, artifacts, and Draft lifecycle whenever its backend is active. In guard-only `pi-unsafe`
+sessions, each native child loads only immutable Nix-store finalizer and permission-proxy
+extensions. The proxy exposes shell execution under the distinct `parent_bash` child-tool name, so a
+missing proxy cannot fall back to Pi's built-in Bash. Every command is relayed from that wrapper
+through a private one-connection Unix rendezvous to the launcher's parent-bound AgentSH Permission
+Gate, so dangerous commands appear in the parent terminal and Paseo for approval. Missing,
+disconnected, cancelled, stale, or conflicting authority blocks the child command; infrastructure
+loss terminates the child rather than becoming a model-visible ordinary denial. A successful child
+must close its authenticated relay with `goodbye`. This guarded-native relay currently requires
+Linux process identity support. Guarded native children accept only Pi's built-in `read`, `bash`,
+`edit`, and `write` tool names; project/package extensions are deliberately not loaded. This is
+still intent authorization, not containment: full AgentSH is required for filesystem, process,
+network, and descendant enforcement.
 
 **Modes**:
 
@@ -988,11 +986,6 @@ filesystem, process, network, and descendant enforcement.
 
 {
   "chain": [{ "task": "Find files" }, { "task": "Plan from: {previous}" }]
-}
-
-{
-  "task": "Run the slower investigation",
-  "background": true
 }
 
 { "operation": "yield" }
@@ -1063,21 +1056,22 @@ has no native or CLI fallback.
 
 The tool keeps a flat parameter schema for provider compatibility; its field and operation
 descriptions define the accepted combinations. Omit `operation` for a new launch or Draft
-disposition. Never combine an operation with launch options (`task`, `tasks`, `chain`, `model`,
-`background`, `tools`, `cwd`, etc.).
+disposition. Native launches always return group/child IDs without waiting for completion. There is
+no native launch selector. AgentSH alone retains its `background` launch option. Never combine an
+operation with launch options (`task`, `tasks`, `chain`, `model`, `tools`, `cwd`, etc.).
 
-| Operation                               | Fields besides `operation` (`?` means optional)                                                                                          |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `profiles`                              | `agentScope?` (`user`, `project`, `both`)                                                                                                |
-| `resume`                                | `task_id`, `message?`, `compact?`                                                                                                        |
-| `recover_initial`                       | `action` (`inspect` or `reconcile`), `child_id`, `attempt`, `worker_epoch`, `job_id?`                                                    |
-| `prompt`                                | `child_id`, `message`, `job_id?`, `control_mode?`, `wait_for_response?`                                                                  |
-| `list`, `tasks`                         | `limit?` (1–50)                                                                                                                          |
-| `status`, `output`, `cancel`, `promote` | `job_id`                                                                                                                                 |
-| `verify`                                | `job_id?`, `child_id?`; require a worker or group target                                                                                 |
-| `reap`                                  | `job_id`, `force?`, `reason?`; omitted/false is normal gated reap; `force:true` requires a nonblank bypass reason                        |
-| `yield`                                 | `job_id?` (immediate snapshot; sole tool ends the current run)                                                                           |
-| `result`                                | `job_id?`, `child_id?`, `child?`, `offset?`, `limit?`, `diagnostics?`; require `job_id` or `child_id`; never both `child` and `child_id` |
+| Operation                    | Fields besides `operation` (`?` means optional)                                                                                          |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `profiles`                   | `agentScope?` (`user`, `project`, `both`)                                                                                                |
+| `resume`                     | `task_id`, `message?`, `compact?`                                                                                                        |
+| `recover_initial`            | `action` (`inspect` or `reconcile`), `child_id`, `attempt`, `worker_epoch`, `job_id?`                                                    |
+| `prompt`                     | `child_id`, `message`, `job_id?`, `control_mode?`, `wait_for_response?`                                                                  |
+| `list`, `tasks`              | `limit?` (1–50)                                                                                                                          |
+| `status`, `output`, `cancel` | `job_id`                                                                                                                                 |
+| `verify`                     | `job_id?`, `child_id?`; require a worker or group target                                                                                 |
+| `reap`                       | `job_id`, `force?`, `reason?`; omitted/false is normal gated reap; `force:true` requires a nonblank bypass reason                        |
+| `yield`                      | `job_id?` (immediate snapshot; sole tool ends the current run)                                                                           |
+| `result`                     | `job_id?`, `child_id?`, `child?`, `offset?`, `limit?`, `diagnostics?`; require `job_id` or `child_id`; never both `child` and `child_id` |
 
 Named profiles are selected with `agent` on a single launch or each parallel/chain item,
 independently of the tmux `name`. Builtins are `scout`, `worker`, `reviewer`, and `oracle`;
@@ -1101,31 +1095,30 @@ resends the initial prompt. Inspect the same child/attempt/worker epoch again af
 clears before resuming.
 
 Native workers can call `notify_parent({message, requires_guidance?})` without ending their task. A
-TUI worker's note that ends its turn is its report and wakes a background parent once. Mid-turn
-findings are retained outside model context; explicit guidance requests receive bounded,
-rate-limited parent wake-ups. The parent replies using `subagent` `operation=prompt` and the
-supplied `child_id`. Acceptance means queued, not a parent decision; the worker does not
-automatically pause or wait. Use background workers for this interaction: in-flight parent tools are
-not interrupted. Messages are limited to 1000 characters/2000 bytes and five per minute per child.
-Notifications are retained in private session entries and deduplicated on replay. Background child
-execution completion (including failure, cancellation, or a lost native worker) separately wakes an
-idle parent with `triggerTurn: true`. While the parent is busy, completions remain in the harness
-rather than accumulating stale Pi steering messages. Only the newest pending report per child wakes
-the parent after it settles; reading a result consumes that report and older wakes, not a newer
-unseen report. Accepted native prompts and observed newer running turns durably invalidate older
-pending terminal notices for that worker attempt, including active snapshots observed by a selected
-result read. If invalidation persistence fails, that worker's notices stay suppressed/held while the
-receipt is retried; the retry obligation survives manager restart and extension reload. Later
-completions still notify after recovery. Already-sent messages cannot be retracted. Foreground
-results are returned directly; `task_outcome` alone does not wake the parent before execution
+TUI worker's note that ends its turn is its report and wakes its parent once. Mid-turn findings are
+retained outside model context; explicit guidance requests receive bounded, rate-limited parent
+wake-ups. The parent replies using `subagent` `operation=prompt` and the supplied `child_id`.
+Acceptance means queued, not a parent decision; the worker does not automatically pause or wait.
+In-flight parent tools are not interrupted. Messages are limited to 1000 characters/2000 bytes and
+five per minute per child. Notifications are retained in private session entries and deduplicated on
+replay. Background child execution completion (including failure, cancellation, or a lost native
+worker) separately wakes an idle parent with `triggerTurn: true`. While the parent is busy,
+completions remain in the harness rather than accumulating stale Pi steering messages. Only the
+newest pending report per child wakes the parent after it settles; reading a result consumes that
+report and older wakes, not a newer unseen report. Accepted native prompts and observed newer
+running turns durably invalidate older pending terminal notices for that worker attempt, including
+active snapshots observed by a selected result read. If invalidation persistence fails, that
+worker's notices stay suppressed/held while the receipt is retried; the retry obligation survives
+manager restart and extension reload. Later completions still notify after recovery. Already-sent
+messages cannot be retracted. `task_outcome` alone does not wake the parent before execution
 settles. Completion messages contain result-routing metadata, not report bodies or guidance
-requests. Read `subagent operation=result` before relying on the work, then explicitly reap when its
-retained panes are no longer needed. Completion batches are bounded and deduplicated durably; failed
-sends remain queued for retry. They do not share the guidance lane's 30-second throttle. Historical
-terminal records do not replay on upgrade/reload, and routine progress/findings remain silent.
-Native polling is single-flight: slow refreshes cannot accumulate timer work. Result reads check
-only the selected worker with a bounded, abortable status request, without waiting behind unrelated
-child polling.
+requests. Read `subagent operation=result` before relying on the work. Finished workers are reaped
+automatically while their reports remain readable. Explicit reap requests earlier cleanup.
+Completion batches are bounded and deduplicated durably; failed sends remain queued for retry. They
+do not share the guidance lane's 30-second throttle. Historical terminal records do not replay on
+upgrade/reload, and routine progress/findings remain silent. Native polling is single-flight: slow
+refreshes cannot accumulate timer work. Result reads check only the selected worker with a bounded,
+abortable status request, without waiting behind unrelated child polling.
 
 Guidance wake-ups have a 30-second minimum interval, bounded UTF-8 batches, and no lifetime
 count/byte allowance. Requests are deduplicated by authenticated identity and stable request ID,
@@ -1210,9 +1203,9 @@ Changes apply without a reload. Credentials are never part of this surface.
 Invalid file configuration is reported rather than silently ignored. Restart Pi or `/reload` after
 changing `subagent.json`; existing/resumed children retain their recorded model.
 
-Background launches support single, parallel, and chain requests through both adaptive backends,
-with up to sixteen aggregate invocations active at once. Parallel and chain groups are capped at
-eight children; the native backend runs at most four siblings concurrently. They return immediately,
+Native launches and AgentSH background launches support single, parallel, and chain requests, with
+up to sixteen aggregate invocations active at once. Parallel and chain groups are capped at eight
+children; the native backend runs at most four siblings concurrently. They return immediately,
 retain a 50 KiB preview plus each child's complete terminal report up to 16 MiB in a private
 per-user store, with a fair 32 MiB aggregate cap per job. Completion updates are coalesced into
 private durable state deltas. Terminal execution notifications can wake an idle supervisor; routine
@@ -1231,30 +1224,30 @@ yielding. Existing completion and guidance notifications wake the parent indepen
 `status` and `result` as needed. Every newly launched child receives a stable opaque
 `subagent-child-...` ID. Background start, list, status, output, yield, and result metadata expose
 that ID without exposing a PID, transport, or child state directory. The ID remains the same through
-foreground-to-background handoff and hot extension reload. While a native child is active,
-`operation=prompt` returns when Pi accepts the message by default; it does not wait for the child to
-finish or claim the message has been processed. Negotiated native-worker control may return a
-persisted `queued` receipt before serialized control operations finish. This confirms enqueue only.
-Later dispatch failures surface through existing worker notifications. Internal callers can inspect
-the authenticated read-only receipt lookup. Queued work is never replayed automatically after
-reload. `steer` (the default) queues delivery at the next turn boundary; `follow_up` queues delivery
-after current work. Worker receipts retain a bounded replay window. Pruned request IDs are kept in a
-conservative fixed-size fence, so a false positive may reject a new mutation rather than risk
-replaying an old one. Read-only status and receipt inspection remain available. Cancel, exit and
-prepare-reap use reserved, per-operation generation receipts and remain admitted at ordinary receipt
-capacity. Stale cleanup generations are rejected, and an interrupted prepare-reap remains
-inspectable instead of being silently replayed. New clients negotiate generation support. The
-worker's returned generation-bearing `requestId` is the retry identity; clients must reuse it rather
-than an unversioned base ID. Legacy clients can still send distinct unversioned cleanup IDs;
-replay-fence false positives fail closed. `interrupt` first clears queued continuations and waits
-for the current run to abort, then submits the replacement. Native worker interrupts allow up to
-five seconds for confirmed idle and recheck local command authority before replacement. If
-cancellation was requested but the replacement was not dispatched, `interrupt_incomplete` retains
-that partial result: same-request-ID retries return the receipt without repeating cancellation or
-sending. Inspect worker state before explicitly retrying with a new request (the model tool creates
-a new request ID per prompt). Lost dispatch/persistence remains ambiguous, not a side-effect-free
-busy refusal. Use status/output/result or `yield` snapshots to supervise subsequent work. Foreground
-wait behavior is unchanged; background snapshots return immediately and leave workers running.
+hot extension reload. While a native child is active, `operation=prompt` returns when Pi accepts the
+message by default; it does not wait for the child to finish or claim the message has been
+processed. Negotiated native-worker control may return a persisted `queued` receipt before
+serialized control operations finish. This confirms enqueue only. Later dispatch failures surface
+through existing worker notifications. Internal callers can inspect the authenticated read-only
+receipt lookup. Queued work is never replayed automatically after reload. `steer` (the default)
+queues delivery at the next turn boundary; `follow_up` queues delivery after current work. Worker
+receipts retain a bounded replay window. Pruned request IDs are kept in a conservative fixed-size
+fence, so a false positive may reject a new mutation rather than risk replaying an old one.
+Read-only status and receipt inspection remain available. Cancel, exit and prepare-reap use
+reserved, per-operation generation receipts and remain admitted at ordinary receipt capacity. Stale
+cleanup generations are rejected, and an interrupted prepare-reap remains inspectable instead of
+being silently replayed. New clients negotiate generation support. The worker's returned
+generation-bearing `requestId` is the retry identity; clients must reuse it rather than an
+unversioned base ID. Legacy clients can still send distinct unversioned cleanup IDs; replay-fence
+false positives fail closed. `interrupt` first clears queued continuations and waits for the current
+run to abort, then submits the replacement. Native worker interrupts allow up to five seconds for
+confirmed idle and recheck local command authority before replacement. If cancellation was requested
+but the replacement was not dispatched, `interrupt_incomplete` retains that partial result:
+same-request-ID retries return the receipt without repeating cancellation or sending. Inspect worker
+state before explicitly retrying with a new request (the model tool creates a new request ID per
+prompt). Lost dispatch/persistence remains ambiguous, not a side-effect-free busy refusal. Use
+status/output/result or `yield` snapshots to supervise subsequent work. Snapshots return immediately
+and leave workers running.
 
 Set `wait_for_response: true` only for a deliberately synchronous conversation: that waits through
 the child's next logical `agent_settled` boundary, potentially its entire long-running task, with a
@@ -1277,56 +1270,53 @@ stop background work and read its retained result before cleanup.
 ### Linux native TUI workers
 
 Linux native subagents run as **actual interactive Pi TUIs**, using the configured
-`PI_TUI_WORKER_LAUNCHER` and `PI_TUI_WORKER_LAUNCH_MODE`. Without `background:true` the parent waits
-for the single, parallel or chain request. A parent outside tmux, such as Paseo's RPC Pi, places its
+`PI_TUI_WORKER_LAUNCHER` and `PI_TUI_WORKER_LAUNCH_MODE`. Single, parallel and chain launches return
+IDs immediately. Completion and guidance requests notify the parent. Call `yield` as the sole tool
+when there is no useful immediate work. A parent outside tmux, such as Paseo's RPC Pi, places its
 workers in the detached `pi-subagents` session on the default tmux server. A guarded worker gets its
 own AgentSH guard process; losing the parent does not remove its authorization checks or close its
 terminal. Full AgentSH/Draft backends keep their existing execution model and never silently fall
 back to native.
 
-- A background single task gets a new window in the caller's tmux session.
+- A single task gets a new window in the caller's tmux session.
 - Parallel/chain children share their group's window as panes.
 - New windows and pane titles use `agt-<label>` (at most 32 characters). Optional launch `name`
   selects the group label; `tasks[].name` / `chain[].name` select each pane label. Labels are 1–28
   ASCII lowercase kebab-case characters, without the `agt-` prefix. Without a name, up to four words
   from task text form a short slug (non-ASCII/empty slugs fall back to `agt-worker`). The group's
   default is its first task's label, fixed at creation, including for chains. Names are
-  presentation-only and may repeat; opaque IDs still control ownership. Promotion preserves the
-  window name; existing live windows/panes are not renamed. Automatic window renaming and
-  application pane-title changes are disabled only on newly allocated worker windows/panes. Other
-  backends ignore these labels.
-- A foreground group gets its own detached staging session. Its workers belong to the parent process
-  and seal themselves when it exits. `/background` or `operation=promote` moves the group window
-  into the caller's session while preserving Pi PIDs, conversations and sibling jobs.
+  presentation-only and may repeat; opaque IDs still control ownership. Existing live windows/panes
+  are not renamed. Automatic window renaming and application pane-title changes are disabled only on
+  newly allocated worker windows/panes. Other backends ignore these labels.
 - Keyboard input, Paseo messages and parent control all reach the same Pi process. Parent control is
   labelled supervising-agent input and never executes slash commands; direct human instructions take
   precedence.
-- Launched background workers survive parent exit/crash. Returning to the same parent session
-  reattaches through private manifests. Pending group scheduling resumes with the parent; it is not
-  a separate autonomous supervisor.
-- Completion or cancellation retains the Pi TUI and reports. `operation=reap` explicitly closes
-  verified owned panes and rejects active human/model work. Configured runtime verification must
-  currently pass before normal reap; missing or stale checks run first, and failure retains the
-  affected worker. Exceptional `force:true` with a required `reason` records a verification bypass,
-  not acceptance. It does not bypass any ownership, activity or recursive job-cleanup safeguards,
-  imply permission to merge, or delete unmerged worktrees. Before closing a native child, its
-  authenticated local job controller preserves bounded terminal status/output in retained
-  `job-cleanup-*.json` artifacts and reaps its owned terminal background jobs. Active/starting jobs,
-  adopted jobs, active watches, or unverifiable cleanup refuse reap with blocking IDs; no work is
-  automatically cancelled. Cleanup also reserves delegation, preserves descendant results and
-  recursively reaps terminal native subagents. Active descendants block ancestor cleanup. Root
-  `list` and `tasks` expose reachable nested groups, including descendants of retained/reaped
-  ancestors; their results remain readable and stopped parents' stale group state is reconciled
-  without replaying prompts or notifications. An ancestor can reap an orphan only through verified
-  retained session ancestry and a stopped-owner lease; live parents retain their own lifecycle
-  authority. Failed cleanup leaves the child available for repair. Legacy workers may have an
-  immutable `--extension` entrypoint pinned to the old controller: ordinary reload or resume does
-  not necessarily upgrade that controller. Do not repeatedly reload or kill such panes to bypass
-  missing cleanup proof. A new worker uses the current protocol, but does not clean up the old
-  worker's resources. An already-dead child without a verified cleanup receipt is not automatically
-  recovered: inspect and explicitly adopt retained jobs with user authorization, or recover its
-  child controller. Missing controllers never imply an empty inventory. Reaping is never triggered
-  by a final reply, reading a report, or hiding a UI tab.
+- Launched workers survive parent exit/crash. Returning to the same parent session reattaches
+  through private manifests. Pending group scheduling resumes with the parent; it is not a separate
+  autonomous supervisor.
+- Completion or cancellation retains reports. Finished workers exit and are reaped automatically
+  after delivery and cleanup gates pass. `operation=reap` explicitly closes verified owned panes and
+  rejects active human/model work. Configured runtime verification must currently pass before normal
+  reap; missing or stale checks run first, and failure retains the affected worker. Exceptional
+  `force:true` with a required `reason` records a verification bypass, not acceptance. It does not
+  bypass any ownership, activity or recursive job-cleanup safeguards, imply permission to merge, or
+  delete unmerged worktrees. Before closing a native child, its authenticated local job controller
+  preserves bounded terminal status/output in retained `job-cleanup-*.json` artifacts and reaps its
+  owned terminal background jobs. Active/starting jobs, adopted jobs, active watches, or
+  unverifiable cleanup refuse reap with blocking IDs; no work is automatically cancelled. Cleanup
+  also reserves delegation, preserves descendant results and recursively reaps terminal native
+  subagents. Active descendants block ancestor cleanup. Root `list` and `tasks` expose reachable
+  nested groups, including descendants of retained/reaped ancestors; their results remain readable
+  and stopped parents' stale group state is reconciled without replaying prompts or notifications.
+  An ancestor can reap an orphan only through verified retained session ancestry and a stopped-owner
+  lease; live parents retain their own lifecycle authority. Failed cleanup leaves the child
+  available for repair. Legacy workers may have an immutable `--extension` entrypoint pinned to the
+  old controller: ordinary reload or resume does not necessarily upgrade that controller. Do not
+  repeatedly reload or kill such panes to bypass missing cleanup proof. A new worker uses the
+  current protocol, but does not clean up the old worker's resources. An already-dead child without
+  a verified cleanup receipt is not automatically recovered: inspect and explicitly adopt retained
+  jobs with user authorization, or recover its child controller. Missing controllers never imply an
+  empty inventory. Reading a report or hiding a UI tab does not bypass cleanup gates.
 - Explicit resume can reuse a live idle worker; resuming a reaped task creates a new owned attempt
   from retained context after confirming the old worker ended.
 - Ordinary state updates stay outside model context. Producer-confirmed background completion uses
@@ -1341,28 +1331,17 @@ back to native.
 The launcher/worker protocol is Linux-only. Update the shared Nix configuration and start fresh Pi
 parents to acquire the immutable launcher environment.
 
-### Legacy execution lifetime
+### AgentSH execution lifetime
 
-The older RPC/native execution path outside the Linux TUI implementation and non-TUI backends retain
-their prior lifecycle. Running legacy background subagents survive a hot `/reload` of the same Pi
-session: the replacement extension adopts the process-owned execution, while guarded child
-authorization pauses until the same parent session rebinds. If the replacement extension does not
-adopt within a bounded 65-second shutdown-and-startup window, the retained execution is cancelled
-rather than left orphaned. The first reload that installs this lifecycle support still runs the
-previously loaded shutdown handler, so work started under that older implementation is cancelled
-rather than adopted. They are also cancelled when Pi exits or replaces the session and are reported
-as `lost` after an unclean Pi restart; terminal records remain available for seven days. Draft
-cancellation never applies or discards a retained Draft result.
-
-For compatible legacy foreground calls, `/background` promotes running calls in place. For Linux TUI
-workers this moves their existing window, not their process or conversation. In the legacy execution
-path, a single, parallel, or chain call remains one aggregate job; multiple sibling `subagent` calls
-receive separate job IDs. Foreground rendering stops, the original execution continues under the
-existing background manager, and each detached tool result explicitly tells the parent agent to
-continue useful work and consume the result before completing dependent work. The command does
-nothing to existing background jobs or unrelated tools. It refuses an all-at-once handoff when the
-sixteen-job aggregate background limit would be exceeded. Escape retains its normal cancellation
-behavior before a successful handoff; afterward, only `operation=cancel` cancels the detached work.
+AgentSH retains its prior lifecycle. Running legacy background subagents survive a hot `/reload` of
+the same Pi session: the replacement extension adopts the process-owned execution, while guarded
+child authorization pauses until the same parent session rebinds. If the replacement extension does
+not adopt within a bounded 65-second shutdown-and-startup window, the retained execution is
+cancelled rather than left orphaned. The first reload that installs this lifecycle support still
+runs the previously loaded shutdown handler, so work started under that older implementation is
+cancelled rather than adopted. They are also cancelled when Pi exits or replaces the session and are
+reported as `lost` after an unclean Pi restart; terminal records remain available for seven days.
+Draft cancellation never applies or discards a retained Draft result.
 
 Native children have a parent-owned `background_job` tool when the parent job extension is active
 (explicit child tool allowlists are honored). Starts are executed by the parent, use its durable job
@@ -1497,19 +1476,19 @@ aborts, checkpointed or blocked outcomes, parent guidance requests, user dialogs
 queued messages, authority loss and reap prevent automatic continuation. Existing legacy RPC/AgentSH
 execution paths do not gain automatic continuation.
 
-Native launches also expose a stable `task_id`, distinct from each attempt's `child_id` and
-background group ID. The private task registry retains the original specification, acceptance
-criteria, session JSONL, attempt history, and checkpoint metadata. Use
-`subagent {operation:"tasks"}` to list this parent's retained tasks, then
+Native launches also expose a stable `task_id`, distinct from each attempt's `child_id` and group
+ID. The private task registry retains the original specification, acceptance criteria, session
+JSONL, attempt history, and checkpoint metadata. Use `subagent {operation:"tasks"}` to list this
+parent's retained tasks, then
 `subagent {operation:"resume",task_id:"subagent-task-...",message:"Continue validation"}` to
 continue the **same saved conversation**. Resume reuses a live worker where supported; only a
 verified closed worker needs a successor attempt. It preserves the saved launch configuration and
-execution kind. Native TUI successors run in the background. Only `task_id`, optional `message`, and
-`compact` are accepted besides `operation`. Use `message`, not `task`, for continuation
-instructions. `model` and `background` are launch-only; resume rejects them explicitly rather than
-silently ignoring overrides or starting unrelated work. Resume never accepts an arbitrary session
-path or widens the task's tools/cwd. Parent-session ownership and process start identities prevent
-foreign or concurrent resumes. Task-owned background jobs remain accessible to successor attempts.
+execution kind. Native resumes return IDs without waiting for completion. Only `task_id`, optional
+`message`, and `compact` are accepted besides `operation`. Use `message`, not `task`, for
+continuation instructions. Resume rejects launch overrides instead of silently ignoring them or
+starting unrelated work. Resume never accepts an arbitrary session path or widens the task's
+tools/cwd. Parent-session ownership and process start identities prevent foreign or concurrent
+resumes. Task-owned background jobs remain accessible to successor attempts.
 
 Resume is explicit after a failure, exhausted/ineligible continuation or the existing 90% context
 finalizer. A successor attempt created by explicit resume starts a new automatic continuation
@@ -1523,14 +1502,6 @@ no-op, preserving the existing compacted session without compacting it again. Ot
 errors return a durable `compact_failed` receipt with the cause and restore the worker's actual
 activity state. Repeating the same request ID does not repeat compaction; a new retry remains
 explicit. A new parent-controlled turn clears the previous turn's report and outcome.
-
-Legacy RPC resumes derive required compaction from measured high context (bounded to five minutes),
-not a low-context model checkpoint alone. Disabling required compaction is rejected; their too-small
-no-op is allowed only when high-context compaction is not required. Children created before
-retained-task support have no task ID and cannot be resumed this way. Runtime controls still target
-only active child IDs. A parent crash does not automatically relaunch work; recovery waits for
-previous-child exit and a cleanup grace before admitting a successor. Retained session files can
-contain sensitive project history and stay in the private parent agent directory.
 
 ### Human task dashboard
 

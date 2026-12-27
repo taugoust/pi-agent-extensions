@@ -76,9 +76,9 @@ open descriptors. Unsupported platforms or inaccessible evidence fail closed, pr
 reason. A busy coordinator outside the target checkout does not make that checkout active; a
 coordinator whose current directory is inside the target remains protected, as do real processes,
 borrowers, retained worker evidence and managed-worker activity. Coordinator cleanup-on-reap uses
-its authenticated native/foreground worker controllers and supervised-job cleanup instead; by the
-explicitly accepted scope, it does not inspect arbitrary untracked editors, terminals, shells, or
-other non-harness processes. Known managed workers using the checkout block reap until reaped, and
+its authenticated native worker controller and supervised-job cleanup instead. By the explicitly
+accepted scope, it does not inspect arbitrary untracked editors, terminals, shells, or other
+non-harness processes. Known managed workers using the checkout block reap until reaped, and
 unavailable relevant controller evidence fails closed. This narrower policy does not imply arbitrary
 external processes are idle. Registry release alone is not proof that a user has stopped using the
 checkout.
