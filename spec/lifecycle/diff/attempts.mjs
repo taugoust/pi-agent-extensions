@@ -1,28 +1,24 @@
-// Attempts adapter: replays attempt traces against real headless workers.
-//
-// The target is HeadlessForegroundManager (subagent/headless-foreground.ts). It needs no tmux,
-// so it runs the same locally and in the nix sandbox. Each trace gets a fresh Pi home. A driver
-// process plays the parent Pi (attempts/driver.ts), so a parent crash is a real SIGKILL and a
-// restart is a new manager reading the same records. Workers are real Pi processes in RPC mode
-// with a scripted provider (attempts/provider.ts). No model is ever contacted.
+// Attempts adapter. Replays traces through TuiNativeManager and real background TUI workers.
+// Each trace gets a private Pi home and tmux socket. The driver plays the parent Pi, so a crash
+// is a real SIGKILL and a restart reads the same records. A scripted provider controls turns.
+// No model is ever contacted. Native worker scopes require the systemd user manager.
 //
 // Model attempt ("t3", n) is the real child with attempt number n of one task. Moves map to:
 //
 //   launch, prepareDone   nothing yet. The real launch records and starts in one call
-//   commit                subagent launch for n = 1, operation=resume for later attempts
+//   commit                background launch for n = 1, operation=resume for later attempts
 //   releaseGate           observation. The launcher releases its own gate
 //   firstPrompt           observation. commit already waits for the initial prompt
 //   settle o              the provider ends the turn: task_outcome delivered, partial or
 //                         blocked, or a provider error for Failed
 //   prompt                operation=prompt
-//   cancel                operation=cancel
-//   requestExit           nothing. Headless workers have no finished-worker exit
+//   cancel                worker cancel RPC, the model's run-only boundary (not public cancel)
+//   requestExit           observation. The explicit seal below ends the worker
 //   seal                  prepare_reap to the worker, which seals and exits
-//   workerCrash           SIGKILL the worker's process group
+//   workerCrash           SIGKILL the worker's systemd scope
 //   observeDeath          a manager refresh
 //   reap                  operation=reap
-//   notify                the parent got the run's completion: the launch call's result or a
-//                         completion notification
+//   notify                the parent received the run's completion notification
 //   request, reply        the provider calls request_guidance or questionnaire. The parent
 //                         replies through its guidance broker
 //   parentCrash           SIGKILL the parent process
@@ -51,6 +47,7 @@ import {
 } from "./attempts/env.mjs";
 
 export const name = "attempts";
+export const sandbox = false;
 export const step = "attemptStepFocus";
 // Each trace runs real Pi workers, so the budget is small. expected.json matches this budget.
 export const traces = 10;
@@ -76,8 +73,7 @@ export async function setup() {
 }
 
 // ---------------------------------------------------------------- Helpers
-const ACTIVE = ["pending", "running", "waiting-input", "waiting-permission"];
-const SETTLED = ["completed", "failed", "cancelled"];
+const ACTIVE = ["pending", "launching", "running", "waiting"];
 
 // The real status and outcome a settled model attempt should show.
 function expectedSettled(outcome) {
@@ -134,12 +130,8 @@ class Trace {
     this.stderr = [];
     this.driver = this.startDriver();
     this.parentUp = true;
-    this.parentCrashed = false;
-    // Model attempt number -> { jobId, childId, taskId, directory, commands, flight }
     this.real = new Map();
     this.notifies = new Map();
-    // What every parent so far received. A crashed parent's results stay received.
-    this.flights = {};
     this.notifications = new Map();
     // Attempt numbers whose moves and comparisons are masked, and those whose notifications are.
     this.masked = new Set();
@@ -175,7 +167,6 @@ class Trace {
   async snapshot() {
     if (!this.parentUp) return undefined;
     const snap = await this.driver.request("snapshot");
-    Object.assign(this.flights, snap.flights);
     for (const update of snap.notifications) this.notifications.set(update.id, update);
     return snap;
   }
@@ -202,18 +193,14 @@ class Trace {
     return child;
   }
 
-  // The completions the parent received for attempt n: the launch call's own result, unless
-  // it returned early for guidance, and every completion notification for its job.
+  // Count completion identities received by any parent process in this trace.
   async completions(n) {
     const real = this.real.get(n);
     await this.snapshot();
     if (!real) return 0;
-    const flight = this.flights[real.flight];
-    const direct = flight?.state === "resolved" && !flight.guidance ? 1 : 0;
-    const notified = [...this.notifications.values()].filter(
+    return [...this.notifications.values()].filter(
       (update) => update.completion && update.jobId === real.jobId,
     ).length;
-    return direct + notified;
   }
 
   restartedSince(n) {
@@ -277,6 +264,7 @@ class Trace {
       case "cancel": {
         try {
           await this.driver.request("cancel", { jobId: real.jobId });
+          await this.settleOn(n, (child) => !ACTIVE.includes(child.status));
         } catch (error) {
           throw new Mismatch("cancel-refused", error.message);
         }
@@ -352,26 +340,11 @@ class Trace {
         }
         return;
       }
-      case "parentCrash": {
-        // A run that ended before the crash is the old parent's to report. Let its launch call
-        // return first, then count whatever reached the parent before it died as received.
-        await waitFor(async () => {
-          const snap = await this.snapshot().catch(() => undefined);
-          if (!snap) return true;
-          return snap.children.every((child) => {
-            const real = [...this.real.values()].find((r) => r.childId === child.childId);
-            return ACTIVE.includes(child.status) || snap.flights[real?.flight]?.state !== "pending";
-          });
-        }, 2_000);
+      case "parentCrash":
+        await this.snapshot();
         await this.driver.crash();
         this.parentUp = false;
-        this.parentCrashed = true;
-        // A headless worker watches its owner every 500 ms. Give it time to react, so the
-        // comparison sees what the crash did.
-        const live = [...this.real.values()].filter((r) => workerAlive(r.directory));
-        await waitFor(() => live.every((r) => !workerAlive(r.directory)), 4_000);
         return;
-      }
       case "parentRestart":
         for (const real of this.real.values()) real.restarted = true;
         this.driver = this.startDriver();
@@ -395,28 +368,13 @@ class Trace {
     return gone && /No pending guidance request/.test(text);
   }
 
-  // A parent's launch or resume is one foreground tool call. It makes its next call only after
-  // that one returned, and the manager holds the task's resume lock until then. The call
-  // returns a moment after its run ends, so let it before resuming again. A crashed parent's
-  // calls never return, and the new parent holds no lock for them.
-  async previousCallsReturned(previous) {
-    const open = (real) => !real.restarted && this.flights[real.flight]?.state === "pending";
-    const pending = () => previous.some(([, real]) => open(real));
-    await waitFor(async () => {
-      await this.snapshot();
-      return !pending();
-    }, 10_000);
-  }
-
   async commit(n) {
     const previous = [...this.real.entries()].filter(([m]) => m < n).sort((x, y) => y[0] - x[0]);
-    const key = `attempt-${n}`;
-    if (previous.length && this.parentUp) await this.previousCallsReturned(previous);
     let started;
     try {
       started = previous.length
-        ? await this.driver.request("resume", { key, taskId: previous[0][1].taskId })
-        : await this.driver.request("launch", { key });
+        ? await this.driver.request("resume", { taskId: previous[0][1].taskId })
+        : await this.driver.request("launch");
     } catch (error) {
       throw new Mismatch(previous.length ? "resume-refused" : "launch-refused", error.message);
     }
@@ -429,7 +387,6 @@ class Trace {
       taskId: child.taskId,
       directory: child.directory,
       commands: 0,
-      flight: key,
     });
     // The launch pipeline ends when the initial prompt is accepted. The real code bounds it by
     // 45 s for the worker to answer status and 10 s for the prompt, after the spawn. Under load
@@ -439,26 +396,14 @@ class Trace {
       const view = await this.childOf(n);
       return view && (view.started || !ACTIVE.includes(view.status));
     }, LAUNCH_BOUND_MS);
-    if (!ready) throw new Mismatch("launch-stuck", await this.launchDetail(n, key));
+    if (!ready) throw new Mismatch("launch-stuck", await this.launchDetail(n));
     const view = await this.childOf(n);
     if (view?.started) return;
-    // A failed launch first stops its group, which marks the child cancelled, then seals the
-    // worker and only then records the failure. Let the call return to see what it reported.
-    await this.launchCallReturned(key);
-    throw new Mismatch("launch-failed", await this.launchDetail(n, key));
+    throw new Mismatch("launch-failed", await this.launchDetail(n));
   }
 
-  async launchCallReturned(key) {
-    await waitFor(async () => {
-      await this.snapshot();
-      return this.flights[key]?.state !== "pending";
-    }, LAUNCH_BOUND_MS);
-  }
-
-  async launchDetail(n, key) {
-    const view = await this.childOf(n);
-    const call = JSON.stringify(this.flights[key]);
-    return `${JSON.stringify(view)} call ${call} ${this.stderr.join("")}`;
+  async launchDetail(n) {
+    return `${JSON.stringify(await this.childOf(n))} ${this.stderr.join("")}`;
   }
 
   // ---------------------------------------------------------------- Projection
@@ -480,23 +425,17 @@ class Trace {
     const attempt = state.attempts[key];
     const real = this.real.get(n);
     if (!real) return;
-    // Ground truth first: does the worker process exist?
+    // Ground truth first. Does the worker's scope still run?
     let alive = workerAlive(real.directory);
     if (alive && !attempt.proc)
       alive = await waitFor(() => !workerAlive(real.directory), 5_000).then((gone) => !gone);
     if (!alive && attempt.proc) {
-      // Give a just-started process a moment, then believe /proc.
+      // Give a just-started scope a moment, then believe systemd.
       await pause(200);
       alive = workerAlive(real.directory);
     }
-    if (attempt.proc && !alive) {
-      if (this.parentCrashed && !state.up)
-        throw new Mismatch(
-          "headless-worker-exits-when-parent-dies",
-          `${key} ${attempt.phase} lost its process with the parent`,
-        );
+    if (attempt.proc && !alive)
       throw new Mismatch("worker-died-unexpectedly", `${key} ${attempt.phase} after ${move}`);
-    }
     if (!attempt.proc && alive)
       throw new Mismatch("worker-outlives-model", `${key} ${attempt.phase} after ${move}`);
     if (!this.parentUp) return;
