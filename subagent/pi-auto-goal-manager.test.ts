@@ -872,7 +872,7 @@ test("pi-auto lifecycle references keep backend scope and validation", async () 
   const group = { id: child.jobId, children: [retained] };
   const manifest = { assignedGoal: assignment };
   manager.lifecycleContext = () => true;
-  manager.retainedView = (_owner: string, read: () => unknown) => read();
+  manager.evictRetainedGroups = () => {};
   manager.loadRetainedGoal = () => {};
   manager.owned = () => group;
   manager.isCurrentTaskAttempt = () => true;
@@ -890,7 +890,7 @@ test("pi-auto lifecycle references keep backend scope and validation", async () 
     { ...ref, repos: ["/different/repository"] },
   ]) {
     await assert.rejects(
-      async () => await manager.goalManifest("owner", changed, assignment.entryId),
+      manager.goalManifest("owner", changed, assignment.entryId),
       /Managed Goal assignment or repository scope changed/,
     );
   }

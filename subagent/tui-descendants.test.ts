@@ -2154,6 +2154,7 @@ test(
 
 test("a parent-completed Goal lets its stopped coordinator's workers be cleaned up", async () => {
   const root = await mkdtemp(join(tmpdir(), "parent-goal-"));
+  const owner = "77777777-7777-4777-8777-777777777777";
   const restoreGoals = goalStoreFixture(root);
   const manager: any = new TuiNativeManager(
     root,
@@ -2173,10 +2174,10 @@ test("a parent-completed Goal lets its stopped coordinator's workers be cleaned 
       assignedGoalStatus: "active",
       spec: { task: "goal", cwd: root, assignedGoal: { entryId, policy: {}, goalTools: [] } },
     };
-    const group: any = { id: `subagent-job-${"c".repeat(24)}`, owner: "parent", children: [child] };
+    const group: any = { id: `subagent-job-${"c".repeat(24)}`, owner, children: [child] };
     manager.groups.set(group.id, group);
     manager.observe = async () => {};
-    const store = await savedGoalStore("parent");
+    const store = await savedGoalStore(owner);
     const saveGoal = async (status: string, childId = child.childId) => {
       const linked = { taskId: child.taskId, childId, jobId: group.id, attempt: 1 };
       const entry = {
@@ -2209,11 +2210,11 @@ test("a parent-completed Goal lets its stopped coordinator's workers be cleaned 
     manager.reapChild = async () => {};
     manager.save = () => {};
     manager.descendantGroups = () => [];
-    await manager.reapGroup(group, "parent", [], {});
+    await manager.reapGroup(group, owner, [], {});
     assert.equal(reapOptions.allowFinishedWaiters, undefined);
     await saveGoal("complete");
     assert.equal(await manager.finishedGoalOwner("coordinator-session"), true);
-    await manager.reapGroup(group, "parent", [], {});
+    await manager.reapGroup(group, owner, [], {});
     assert.equal(reapOptions.allowFinishedWaiters, true);
 
     const intent = { requestId: "r", action: "goals.pause", entryId, expectedEntryRevision: 1 };
