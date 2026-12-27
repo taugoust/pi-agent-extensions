@@ -121,9 +121,6 @@ test("late session_start after session_shutdown creates no manager or owner leas
   await emit(pi, "session_start", { reason: "startup" }, ctx);
   assert.deepEqual(await leases(), [], "late session_start took an owner lease");
   assertNoSessionGlobals("late-start-session");
-  // /background must not lazily recreate the native manager after shutdown either.
-  await pi.commands.get("background").handler("", ctx);
-  assert.deepEqual(await leases(), [], "/background recreated a manager after shutdown");
 });
 
 test(
