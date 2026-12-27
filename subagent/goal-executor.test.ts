@@ -767,9 +767,11 @@ test("a parent reload restores the saved intent of a pending start or resume onc
     observe: async () => snapshot(w),
     settle: async () => snapshot(w),
     async stop() {
-      w.exited = true;
+      w.exited = !keepAlive;
     },
   });
+  // A stopped worker exits unless it stays live, as one native can reuse in place.
+  let keepAlive = false;
   const workers: Worker[] = [worker(1)];
   // Each runtime is one parent process. A dead one never gets past a pending readiness.
   const runtime = () => {
@@ -778,7 +780,8 @@ test("a parent reload restores the saved intent of a pending start or resume onc
       sessionId: "owner",
       runtimeId: "runtime",
       async launch(_goal, previous) {
-        if (previous) workers.push(worker(2, workers[0].goal && { ...workers[0].goal }));
+        if (previous && workers.at(-1)!.exited)
+          workers.push(worker(2, workers[0].goal && { ...workers[0].goal }));
         const { attempt } = workers.at(-1)!;
         return {
           taskId: "task",
@@ -855,9 +858,16 @@ test("a parent reload restores the saved intent of a pending start or resume onc
   // The resumed attempt pauses itself for safety before the parent sees it. A reload keeps it.
   workers[1].goal!.status = "paused";
   fourth.die();
-  await runtime().registry.refresh();
+  keepAlive = true;
+  const fifth = runtime();
+  await fifth.registry.refresh();
   assert.deepEqual(calls, ["start-1", "resume-2"]);
   assert.equal(status(), "paused");
+  // An explicit Resume of that same live attempt still runs it once more.
+  await act(fifth.registry, "goals.resume", "resume-in-place");
+  await fifth.registry.refresh();
+  assert.deepEqual(calls, ["start-1", "resume-2", "resume-2"]);
+  assert.equal(status(), "active");
 });
 
 test(

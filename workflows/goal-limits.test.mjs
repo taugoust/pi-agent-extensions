@@ -462,7 +462,8 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
         },
         resumeGoal: () => {
           restoredRuntime.activeGoal.status = "active";
-          restoredRuntime.activeGoal.activationId = "resumed-activation";
+          const writes = globalThis.__goalLimitProgressWrites;
+          restoredRuntime.activeGoal.activationId = `resumed-activation-${writes}`;
         },
       },
     );
@@ -504,6 +505,23 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
     });
     assert.equal(repeated.status, "paused");
     assert.equal(globalThis.__goalLimitProgressWrites, 1);
+    // An explicit parent Pause hands the same worker back, so its explicit Resume runs once.
+    const handedBack = await request({
+      operation: "pause",
+      expectedGoalId: repeated.goalId,
+      expectedActivationId: repeated.activationId,
+    });
+    globalThis.__goalLimitAllowProgress = true;
+    const again = await request({
+      operation: "resume",
+      expectedGoalId: handedBack.goalId,
+      expectedActivationId: handedBack.activationId,
+      entry: update.entry,
+    });
+    delete globalThis.__goalLimitAllowProgress;
+    assert.equal(again.status, "active");
+    assert.notEqual(again.activationId, repeated.activationId);
+    assert.equal(globalThis.__goalLimitProgressWrites, 2);
 
     await reloadWorker();
     globalThis.__paeDedicatedGoalPolicyV1.sessionId = "other-session";
