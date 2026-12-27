@@ -68,7 +68,7 @@ async function scopedProcess(workerEpoch: string, directory: string) {
       "sh",
       "-c",
     ].concat("echo started; exec sleep 60"),
-    { stdio: ["ignore", "pipe", "ignore"] },
+    { detached: true, stdio: ["ignore", "pipe", "ignore"] },
   );
   await once(child.stdout!, "data");
   return child;

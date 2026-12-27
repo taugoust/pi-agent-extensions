@@ -33,7 +33,7 @@ test("an uncommitted launch stops the scope its intent names", async () => {
       "-c",
       "echo started; exec sleep 60",
     ],
-    { stdio: ["ignore", "pipe", "ignore"] },
+    { detached: true, stdio: ["ignore", "pipe", "ignore"] },
   );
   const exited = once(gate, "exit");
   try {

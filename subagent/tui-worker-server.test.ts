@@ -400,7 +400,7 @@ test("stopped worker status reads its saved record after cancel", async () => {
       "--nonblock",
       workerLockPath(manifest),
     ].concat(process.execPath, "-e", "console.log('up'); setInterval(() => {}, 1000)"),
-    { stdio: ["ignore", "pipe", "ignore"] },
+    { detached: true, stdio: ["ignore", "pipe", "ignore"] },
   );
   await once(workerProcess.stdout!, "data");
   store.writeManifest(manifest);

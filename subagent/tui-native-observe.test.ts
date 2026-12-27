@@ -43,7 +43,7 @@ async function liveScope(workerEpoch: string, directory: string) {
       "-c",
       "echo up; exec sleep 600",
     ],
-    { stdio: ["ignore", "pipe", "ignore"] },
+    { detached: true, stdio: ["ignore", "pipe", "ignore"] },
   );
   await once(child.stdout!, "data");
   return () => stopWorkerScope({ workerEpoch });
