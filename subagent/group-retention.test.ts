@@ -535,7 +535,7 @@ test("resume resolves a retained attempt after refresh evicts its payload", asyn
     manager.owner = record.owner;
     let continuation: any;
     manager.launch = async (...args: any[]) => {
-      continuation = args[5];
+      continuation = args[3];
       return { details: { resumed: true } };
     };
     const result = await manager.operation(
@@ -699,12 +699,14 @@ test("retention keeps recent, unsafe, worktree, pending, and referenced groups",
     const worktree = durableWorker(
       root,
       group(root, 8, {
-        child: { spec: { task: "Retain registered cleanup", worktree: true } },
+        child: { spec: { task: "Retain registered cleanup", cwd: root, worktree: true } },
       }),
     );
     const worktreeInfo = group(root, 9, { child: { spec: { worktreeInfo: { path: "/tmp/w" } } } });
     const worktreeCleanup = group(root, 10, { child: { worktreeCleanup: { removed: false } } });
-    const goal = group(root, 11, { child: { spec: { assignedGoal: { id: "goal" } } } });
+    const goal = group(root, 11, {
+      child: { spec: { cwd: root, assignedGoal: { id: "goal" } } },
+    });
     const unknown = group(root, 12, { child: { started: true } });
     const referenced = group(root, 13);
     const referrer = group(root, 14, {
@@ -896,11 +898,12 @@ for (const scenario of [
       if (scenario === "path") mkdirSync(info.path);
       if (scenario === "branch") git("branch", info.branch);
       if (scenario === "repo") renameSync(repo, `${repo}-unavailable`);
-      if (scenario === "symlink") symlinkSync(join(root, "missing-target"), info.path);
       if (scenario === "no-record") record.children[0].taskId = taskId(2);
       if (scenario === "receipt") (record.children[0] as any).worktreeCleanup = { blocked: [{}] };
       if (scenario === "null-receipt") (record.children[0] as any).worktreeCleanup = null;
       persist(root, record);
+      // The checkout is replaced by a dangling symlink after its membership was published.
+      if (scenario === "symlink") symlinkSync(join(root, "missing-target"), info.path);
       manager.refreshGroupIndex();
       const before = scenario !== "repo" ? git("show-ref") : "";
       const removed = await manager.cleanupExpiredGroups(expiry);
@@ -1517,6 +1520,8 @@ test("replaced group identity is not deleted after an indexed lookup", async () 
       16,
     );
     manager.loadRetainedTarget("owner-1", { job_id: record.id });
+    manager.evictRetainedGroups("owner-1");
+    assert.equal(manager.groups.has(record.id), false);
     const replacement = { ...record, owner: "replacement-owner" };
     persist(root, replacement);
 
@@ -1528,10 +1533,8 @@ test("replaced group identity is not deleted after an indexed lookup", async () 
 });
 
 test("an own group is never saved over a newer copy on disk (#666)", async () => {
-  const root = mkdtempSync(join(tmpdir(), "group-retention-"));
-  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  const { root } = fixture();
   try {
-    mkdirSync(join(root, "groups"), { recursive: true, mode: 0o700 });
     const record = group(root, 1, { child: { reaped: false, state: "cancelled" } });
     persist(root, record);
     const manager: any = new TuiNativeManager(
