@@ -36,9 +36,11 @@ export function step(previous: State, event: Event): Result {
       if (event.success) state.activityRetries?.delete(event.item.key);
       return result;
     case "ack-logged-dispatches": {
-      const journal = new Map(event.loggedItems.map((item) => [item.key, item.revision]));
-      result.loggedDispatches = [...state.pending.values()].filter(
-        (item) => journal.get(item.key) === item.revision,
+      const journal = new Set(
+        event.loggedItems.map((item) => JSON.stringify([item.key, item.revision])),
+      );
+      result.loggedDispatches = [...state.pending.values()].filter((item) =>
+        journal.has(JSON.stringify([item.key, item.revision])),
       );
       return result;
     }
