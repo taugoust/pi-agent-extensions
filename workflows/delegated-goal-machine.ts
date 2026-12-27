@@ -134,22 +134,13 @@ export type Event =
       id: string;
       now: number;
     }
-  | { type: "registry-revision"; registry: DelegatedGoals }
-  | { type: "launch-failed"; registry: DelegatedGoals; entryId: string; child: DelegatedGoalChild }
-  | {
-      type: "launch-failure-check";
-      action: string;
-      registry: DelegatedGoals;
-      entryId: string;
-      child?: DelegatedGoalChild;
-    };
+  | { type: "registry-revision"; registry: DelegatedGoals };
 export type Result =
   | ({
       ok: true;
       state: State;
       replay?: boolean;
       registry?: DelegatedGoals;
-      persist?: boolean;
       entry?: DelegatedGoalEntry;
       goals?: DelegatedGoals;
       changed?: boolean;
@@ -671,26 +662,6 @@ export function step(state: State, event: Event): Result {
         const registry = structuredClone(event.registry);
         registry.revision++;
         return { ok: true, state, registry };
-      }
-      case "launch-failed": {
-        const registry = structuredClone(event.registry);
-        const entry = registry.entries.find((candidate) => candidate.id === event.entryId);
-        if (!entry) return reject("Goal identity or revision changed");
-        entry.child = structuredClone(event.child);
-        entry.revision++;
-        registry.revision++;
-        return { ok: true, state, registry, persist: true };
-      }
-      case "launch-failure-check": {
-        if (!event.child || !["goals.start", "goals.resume"].includes(event.action))
-          return { ok: true, state, persist: false };
-        const registry = structuredClone(event.registry);
-        const entry = registry.entries.find((candidate) => candidate.id === event.entryId);
-        if (!entry) return reject("Goal identity or revision changed");
-        entry.child = structuredClone(event.child);
-        entry.revision++;
-        registry.revision++;
-        return { ok: true, state, registry, persist: true };
       }
       default:
         return { ok: true, state, ...control(event) };

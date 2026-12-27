@@ -334,7 +334,8 @@ module scenarios {
       .then(refused(canForget(s, "w1")))
       .expect(tree(s, "w1").phase == Removed and tree(s, "w1").branch and safety)
 
-  // #367: a Start whose launch fails is reconciled, and the Goal can start again.
+  // #367: a Start whose launch fails is reconciled. The created attempt stays recorded, so the
+  // Goal is resumed, not started again.
   run failedStartCanRetryTest =
     init
       .then(move("goalCreate", canCreate(s), doCreate(s)))
@@ -346,8 +347,9 @@ module scenarios {
       .then(refused(canStart(s)))
       .then(move("goalReconcile", canReconcile(s), doReconcile(s)))
       .expect(s.goal.status == GoalPaused and s.goal.intent == NoIntent
-        and att(s, c1).outcome == NoEffect)
-      .then(move("goalStart", canStart(s), doWriteIntent(s)))
+        and s.goal.recorded == 1 and att(s, c1).outcome == NoEffect)
+      .then(refused(canStart(s)))
+      .then(move("goalResume", canResume(s), doWriteIntent(s)))
       .then(move("launch", canLaunch(s, "t1", Root), doLaunch(s, "t1", Root)))
       .expect(phaseOf(s, c2) == Pending and s.goal.intent == LaunchIntent(2))
       .then(move("commit", canCommit(s, c2), doCommit(s, c2)))
@@ -357,7 +359,8 @@ module scenarios {
       .expect(s.goal.recorded == 2 and coordinatorRunning(s) and tree(s, "w1").attached == Set(c2))
 
   // A launch can't commit a coordinator that died while the parent was down. Death is
-  // observed as Lost, and the intent is reconciled so Start can try again (#367).
+  // observed as Lost, and the intent is reconciled with the attempt recorded, so Resume can try
+  // again (#367).
   run launchDiesAcrossRestartTest =
     goalLaunchingTest
       .then(move("parentCrash", s.up, s.with("up", false)))
@@ -369,8 +372,9 @@ module scenarios {
       .then(move("observeDeath", canObserveDeath(s, c1), doObserveDeath(s, c1)))
       .expect(att(s, c1).outcome == Lost)
       .then(move("goalReconcile", canReconcile(s), doReconcile(s)))
-      .expect(s.goal.intent == NoIntent and s.goal.status == GoalPaused and s.goal.recorded == 0)
-      .then(move("goalStart", canStart(s), doWriteIntent(s)))
+      .expect(s.goal.intent == NoIntent and s.goal.status == GoalPaused and s.goal.recorded == 1)
+      .then(refused(canStart(s)))
+      .then(move("goalResume", canResume(s), doWriteIntent(s)))
       .expect(s.goal.intent == LaunchIntent(2))
 
   // A parent cannot commit an in-flight launch after restart. Its intent stays until the

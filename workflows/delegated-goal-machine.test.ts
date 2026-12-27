@@ -373,38 +373,6 @@ test("pure registry mutation events use supplied IDs and timestamps", () => {
   assert.equal(revision.ok, true);
   if (!revision.ok || !revision.registry) throw new Error("Revision rejected");
   assert.equal(revision.registry.revision, 5);
-  const failedLaunch = step(state, {
-    type: "launch-failed",
-    registry: created.registry,
-    entryId: created.entry.id,
-    child: { taskId: "task", childId: "child", jobId: "job", attempt: 1 },
-  });
-  assert.equal(failedLaunch.ok, true);
-  if (!failedLaunch.ok || !failedLaunch.registry) throw new Error("Launch failure rejected");
-  assert.equal(failedLaunch.registry.entries[0].revision, created.entry.revision + 1);
-  assert.equal(failedLaunch.registry.revision, created.registry.revision + 1);
-  rejected(state, {
-    type: "launch-failed",
-    registry: created.registry,
-    entryId: "missing",
-    child: { taskId: "task", childId: "child", jobId: "job", attempt: 1 },
-  });
-  const noFailure = step(state, {
-    type: "launch-failure-check",
-    action: "goals.pause",
-    registry: created.registry,
-    entryId: created.entry.id,
-  });
-  assert.equal(noFailure.ok, true);
-  if (!noFailure.ok) throw new Error("Ordinary failure check rejected");
-  assert.equal(noFailure.persist, false);
-  rejected(state, {
-    type: "launch-failure-check",
-    action: "goals.start",
-    registry: created.registry,
-    entryId: "missing",
-    child: { taskId: "task", childId: "child", jobId: "job", attempt: 1 },
-  });
 });
 
 test("pure mutation event rejections are explicit and leave inputs untouched", () => {
