@@ -19,7 +19,6 @@ import {
   ruleApproval,
   type AutoApprovalContext,
   type ClassifierRequest,
-  type ClassifierVerdict,
   type ClassifyFn,
 } from "./auto-approval.js";
 import {
@@ -28,9 +27,9 @@ import {
   createModelClassifier,
   DEFAULT_CLASSIFIER_PROMPT_FILE,
   loadClassifierPolicy,
-  type ClassifierModel,
   type ClassifierRegistry,
 } from "./auto-approval-classifier.js";
+import type { ClassifierModel, ClassifierVerdict } from "./classifier-machine.js";
 import type { ApprovalRequest } from "./approval-model.js";
 import { validSandboxPreference } from "./settings.js";
 import { DEFAULT_MODEL_TIERS, type ModelTierTable } from "../shared/model-tiers.ts";

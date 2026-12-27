@@ -38,11 +38,8 @@ import {
   type AutoApprovalContext,
   type AutoDecisionRecord,
 } from "./auto-approval.js";
-import {
-  classifierPromptLoader,
-  createModelClassifier,
-  type ClassifierModel,
-} from "./auto-approval-classifier.js";
+import { classifierPromptLoader, createModelClassifier } from "./auto-approval-classifier.js";
+import type { ClassifierModel } from "./classifier-machine.js";
 import { subagentRequestRoutingEnvironment } from "../shared/subagent-routing.ts";
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { spawn } from "node:child_process";

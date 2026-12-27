@@ -1,6 +1,12 @@
 // Classifier policy and deadline control. The shell supplies observations and performs effects.
-import type { ClassifierVerdict } from "./auto-approval.js";
-import type { ClassifierModel } from "./auto-approval-classifier.js";
+export type ClassifierVerdict = {
+  decision: "approve" | "ask";
+  reason: string;
+  model?: string;
+  /** Set when no valid decision was produced. Failures are not cached. */
+  failure?: "infrastructure" | "malformed";
+};
+export type ClassifierModel = { provider: string; id: string; api?: string };
 
 export const DECISION_TOOL_NAME = "approval_decision";
 export type AssistantResponse = {
