@@ -1,44 +1,11 @@
 /** Pure decisions for the invocation deadline, frontend winner and Paseo cards. */
-import type { PaseoQuestion, PaseoQuestionnaireOutcome } from "./paseo.js";
-
-export interface QuestionOption {
-  value: string;
-  label: string;
-  description?: string;
-}
-export interface Question {
-  id: string;
-  label: string;
-  prompt: string;
-  background?: string;
-  recommendation?: string;
-  attachmentIds?: string[];
-  options: QuestionOption[];
-  allowOther: boolean;
-}
-export interface Answer {
-  id: string;
-  value: string;
-  label: string;
-  wasCustom: boolean;
-  index?: number;
-}
-export interface QuestionnaireResult {
-  questions: Question[];
-  answers: Answer[];
-  cancelled: boolean;
-  failure?: { code: "interaction_unavailable"; reason?: UnavailableReason };
-  cancelledByHuman?: true;
-  timedOut?: true;
-}
-
-/** Why a questionnaire ended without a human answer or cancellation. */
-export type UnavailableReason =
-  | "bridge-unknown"
-  | "aborted"
-  | "transport-error"
-  | "declined"
-  | "unknown-choice";
+import type {
+  Question,
+  Answer,
+  QuestionnaireResult,
+  PaseoQuestion,
+  PaseoQuestionnaireOutcome,
+} from "./contracts.ts";
 
 export const TERMINAL_CHOICE = "Answer in terminal";
 export const OTHER_CHOICE = "Other (write an answer)";

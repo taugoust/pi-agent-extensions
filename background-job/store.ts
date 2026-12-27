@@ -900,7 +900,7 @@ export class JobStore {
     }
   }
 
-  private removalIntentPath(id: string): string {
+  removalIntentPath(id: string): string {
     this.jobDir(id);
     return join(this.jobsRoot, `.${id}.removal.json`);
   }

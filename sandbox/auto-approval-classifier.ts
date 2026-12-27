@@ -15,6 +15,7 @@ import {
   DECISION_TOOL_NAME,
   step,
   type AssistantResponse,
+  type ClassifierModel,
   type Event,
   type State,
 } from "./classifier-machine.js";
@@ -25,8 +26,6 @@ import {
   tierModel,
   type ModelTierTable,
 } from "../shared/model-tiers.ts";
-
-export type ClassifierModel = { provider: string; id: string; api?: string };
 
 export type ClassifierRegistry = {
   find(provider: string, id: string): ClassifierModel | undefined;

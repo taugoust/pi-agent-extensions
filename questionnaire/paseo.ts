@@ -1,6 +1,5 @@
 import {
   step,
-  type UnavailableReason,
   TERMINAL_CHOICE,
   OTHER_CHOICE,
   CANCEL_CHOICE,
@@ -9,34 +8,9 @@ import {
   type Connection,
 } from "./arbitration-machine.ts";
 
+import type { QuestionOption, PaseoQuestion, PaseoQuestionnaireOutcome } from "./contracts.ts";
+
 const PASEO_REMOTE_UI_KEY = "__piPaseoRemoteUiV1";
-
-export interface PaseoQuestionOption {
-  value: string;
-  label: string;
-  description?: string;
-}
-
-export interface PaseoQuestion {
-  id: string;
-  label: string;
-  prompt: string;
-  options: PaseoQuestionOption[];
-  allowOther?: boolean;
-}
-
-export interface PaseoAnswer {
-  id: string;
-  value: string;
-  label: string;
-  wasCustom: boolean;
-  index?: number;
-}
-
-export type PaseoQuestionnaireOutcome =
-  | { kind: "answered"; answers: PaseoAnswer[] }
-  | { kind: "cancelled"; byUser?: true; reason?: UnavailableReason }
-  | { kind: "terminal" };
 
 type RemoteQuestionnaireSettings = {
   signal?: AbortSignal;
@@ -79,7 +53,7 @@ function connection(bridge: PaseoRemoteUi): Connection {
   }
 }
 
-function optionChoice(option: PaseoQuestionOption, index: number): string {
+function optionChoice(option: QuestionOption, index: number): string {
   return `${index + 1}. ${option.label}`;
 }
 

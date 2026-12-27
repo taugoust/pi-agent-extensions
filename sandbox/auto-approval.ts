@@ -19,7 +19,7 @@ import {
 import { userInfo } from "node:os";
 import { posix as posixPath } from "node:path";
 import { redactCommandLine } from "../shared/redact-command.ts";
-import { step, type Event, type State } from "./classifier-machine.js";
+import { step, type ClassifierVerdict, type Event, type State } from "./classifier-machine.js";
 import {
   approvalTranscript,
   type ApprovalSubagentContext,
@@ -400,14 +400,6 @@ export type ClassifierRequest = {
   recent_tool_calls: ApprovalToolCall[];
   subagent_task?: ApprovalSubagentTask;
   subagent_context?: ApprovalSubagentContext;
-};
-
-export type ClassifierVerdict = {
-  decision: "approve" | "ask";
-  reason: string;
-  model?: string;
-  /** Set when no valid decision was produced. Failures are not cached. */
-  failure?: "infrastructure" | "malformed";
 };
 
 export type ClassifyFn = (

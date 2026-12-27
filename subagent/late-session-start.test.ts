@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
 import { ownerLockHeld } from "./owner-lock.ts";
+import { atomicPrivateJson, privateDirectory } from "./tui-worker-store.ts";
 
 // Isolate every owner lease and state file before the extension resolves its roots.
 const root = await mkdtemp(join(tmpdir(), "pi-late-session-start-"));
@@ -129,8 +130,24 @@ test(
   async () => {
     const pi = createPi();
     subagent(pi as any);
-    const ctx = createCtx("completed-start-session");
+    const sessionId = "completed-start-session";
+    const ctx = createCtx(sessionId);
     let phase = "registered";
+    // Sixty retained tasks fill two read-only pages.
+    const groups = privateDirectory(join(stateRoot, "groups"), true);
+    const now = new Date().toISOString();
+    const retained = {
+      operatorCapability: "a".repeat(64),
+      spec: { task: "Retained" },
+      reaped: true,
+    };
+    for (const id of Array.from({ length: 60 }, (_, n) => n.toString(16).padStart(24, "0"))) {
+      const child = { childId: `subagent-child-${id}`, taskId: `subagent-task-${id}`, ...retained };
+      atomicPrivateJson(join(groups, `subagent-job-${id}.json`), {
+        ...{ version: 1, id: `subagent-job-${id}`, owner: sessionId, retainedAt: now },
+        children: [{ ...child, directory: join(stateRoot, "workers", id), state: "completed" }],
+      });
+    }
     try {
       await emit(pi, "session_start", { reason: "startup" }, ctx);
       phase = "started";
@@ -140,7 +157,20 @@ test(
         `normal start did not activate the native manager: ${held.join(", ")}`,
       );
       assert.equal(globals.__paeLocalSubagentControllerV1?.sessionId, "completed-start-session");
+      const api = globals[HARNESS_READONLY_KEY].subagents;
+      const first = await api.list({ sessionId });
+      const second = await api.list({ sessionId, cursor: first.nextCursor });
+      const small = await api.list({ sessionId, limit: 20 });
+      assert.deepEqual(
+        [first.items.length, second.items.length, second.revision, small.revision],
+        [50, 10, first.revision, first.revision],
+      );
+      const poll = (owner = sessionId) =>
+        api.list({ sessionId: owner, previousRevision: first.revision });
+      assert.deepEqual(await poll(), { unchanged: true, revision: first.revision });
+      await assert.rejects(poll("foreign"));
       await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
+      await assert.rejects(poll());
       phase = "shutdown";
       assert.deepEqual(await leases(), [], "shutdown left an owner lease behind");
       assertNoSessionGlobals("completed-start-session");

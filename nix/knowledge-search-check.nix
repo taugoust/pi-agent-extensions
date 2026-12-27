@@ -46,39 +46,46 @@ let
         extensions = [ "knowledge-search" ];
       };
 in
-pkgs.runCommand "pi-knowledge-search-behavior-check" { } ''
-  mkdir -p "$TMPDIR/home" "$TMPDIR/data" "$TMPDIR/state" "$TMPDIR/agent"
-  test -f ${runtimeCheck}/passed
-  test -f ${bundle}/knowledge-search/index.ts
-  test -d ${bundle}/knowledge-search/node_modules
-  test ! -e ${bundle}/knowledge-search/config.test.ts
-  env -i \
-    HOME="$TMPDIR/home" \
-    USER=theo \
-    LOGNAME=theo \
-    PI_CODING_AGENT_DIR="$TMPDIR/agent" \
-    XDG_DATA_HOME="$TMPDIR/data" \
-    XDG_STATE_HOME="$TMPDIR/state" \
-    TMPDIR="$TMPDIR" \
-    PATH="${pkgs.nodejs}/bin:${pkgs.coreutils}/bin" \
-    ${pkgs.nodejs}/bin/node --input-type=module -e '
-      import assert from "node:assert/strict";
-      import { createRequire } from "node:module";
-      const require = createRequire(`${bundle}/knowledge-search/index.ts`);
-      const dependencies = [
-        "remark-frontmatter",
-        "remark-parse",
-        "stream-json",
-        "unified",
-      ];
-      for (const dependency of dependencies) {
-        assert.ok(require.resolve(dependency));
-      }
-      for (const developmentDependency of ["tsx", "esbuild", "typebox"]) {
-        assert.throws(() => require.resolve(developmentDependency, {
-          paths: [`${bundle}/knowledge-search`],
-        }));
-      }
-    '
-  touch "$out"
-''
+pkgs.runCommand "pi-knowledge-search-behavior-check"
+  {
+    nativeBuildInputs = [ pkgs.jq ];
+  }
+  ''
+    mkdir -p "$TMPDIR/home" "$TMPDIR/data" "$TMPDIR/state" "$TMPDIR/agent"
+    test -f ${runtimeCheck}/passed
+    test -f ${bundle}/knowledge-search/index.ts
+    test -f ${bundle}/shared/extension-defaults.ts
+    test "$(jq '[.pi.extensions[] | select(. == "knowledge-search")] | length' \
+      ${bundle}/package.json)" -eq 1
+    test -d ${bundle}/knowledge-search/node_modules
+    test ! -e ${bundle}/knowledge-search/config.test.ts
+    env -i \
+      HOME="$TMPDIR/home" \
+      USER=theo \
+      LOGNAME=theo \
+      PI_CODING_AGENT_DIR="$TMPDIR/agent" \
+      XDG_DATA_HOME="$TMPDIR/data" \
+      XDG_STATE_HOME="$TMPDIR/state" \
+      TMPDIR="$TMPDIR" \
+      PATH="${pkgs.nodejs}/bin:${pkgs.coreutils}/bin" \
+      ${pkgs.nodejs}/bin/node --input-type=module -e '
+        import assert from "node:assert/strict";
+        import { createRequire } from "node:module";
+        const require = createRequire(`${bundle}/knowledge-search/index.ts`);
+        const dependencies = [
+          "remark-frontmatter",
+          "remark-parse",
+          "stream-json",
+          "unified",
+        ];
+        for (const dependency of dependencies) {
+          assert.ok(require.resolve(dependency));
+        }
+        for (const developmentDependency of ["tsx", "esbuild", "typebox"]) {
+          assert.throws(() => require.resolve(developmentDependency, {
+            paths: [`${bundle}/knowledge-search`],
+          }));
+        }
+      '
+    touch "$out"
+  ''

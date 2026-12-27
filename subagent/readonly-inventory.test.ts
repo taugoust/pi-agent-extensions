@@ -126,8 +126,14 @@ test(
       f.child.reaped = true;
       assert.equal((await f.rows())[0].stale, true);
       f.child.reaped = false;
+      let changes = 0;
+      f.manager.onInventoryChange = () => changes++;
+      // Descendant observations rebuild their children and never touch this owner's inventory.
+      await f.manager.observe(f.manager.groups.get(f.manifest.groupId), { ...f.child }, true);
+      assert.equal(changes, 0);
       await f.server.close();
       assert.equal((await f.rows())[0].stale, true, "disk state never proves liveness");
+      assert.equal(changes, 1, "a worker that stops answering changes the inventory");
     } finally {
       await f.close();
     }
