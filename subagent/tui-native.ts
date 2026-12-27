@@ -2298,7 +2298,7 @@ export class TuiNativeManager {
       return true;
     }
   }
-  private hasGoalDependency(group: Group): boolean {
+  private async hasGoalDependency(group: Group): Promise<boolean> {
     for (const child of group.children) {
       const assignment = child.spec.assignedGoal as ManagedGoalAssignment | undefined;
       if (!assignment) continue;
@@ -2308,9 +2308,10 @@ export class TuiNativeManager {
         intents: any[] = [];
       try {
         const backend = new TaskwarriorGoalBackend(group.owner, goalBackendSettings());
-        registry = { sessionId: group.owner, registry: backend.load() };
+        const inspected = await backend.inspection(assignment.entryId);
+        registry = { sessionId: group.owner, registry: inspected.state };
         validateDelegatedGoals(registry.registry);
-        intents = backend.loadIntent();
+        intents = inspected.intents;
       } catch {
         return true;
       }
@@ -2794,7 +2795,7 @@ export class TuiNativeManager {
               keep(name, "worktree-dependency");
               continue;
             }
-            if (this.hasGoalDependency(group)) {
+            if (await this.hasGoalDependency(group)) {
               keep(name, "goal-dependency");
               continue;
             }
@@ -2873,7 +2874,7 @@ export class TuiNativeManager {
               JSON.stringify(finalGroup) !== snapshot ||
               !this.cleanupCandidateEligible(finalGroup) ||
               !(await this.retainedWorktreeCleanupResolved(group)) ||
-              this.hasGoalDependency(group) ||
+              (await this.hasGoalDependency(group)) ||
               (await this.removalReferences(
                 group,
                 groupsDirectory,
@@ -3613,7 +3614,7 @@ export class TuiNativeManager {
       }) !== true
     )
       return false;
-    if (!this.goalLeftAttempt(g, c)) return false;
+    if (!(await this.goalLeftAttempt(g, c))) return false;
     if (!(await this.processGone(c))) return false;
     return (
       lifecycleDecision({
@@ -3623,12 +3624,12 @@ export class TuiNativeManager {
     );
   }
   /** Read Goal state as evidence. Unreadable state remains distinct from a stopped Goal. */
-  private goalEvidence(
+  private async goalEvidence(
     group: Group,
     child: Child,
     entryId: string,
     checkPendingIntent = true,
-  ): GoalEvidence {
+  ): Promise<GoalEvidence> {
     const expected: GoalIdentity = {
       ownerSessionId: group.owner,
       ownerEpoch: null,
@@ -3641,9 +3642,9 @@ export class TuiNativeManager {
     };
     try {
       const backend = new TaskwarriorGoalBackend(group.owner, goalBackendSettings());
-      const saved = backend.load();
+      const { state: saved, intents } = await backend.inspection(entryId);
       validateDelegatedGoals(saved);
-      if (checkPendingIntent && backend.loadIntent().some((intent) => intent.entryId === entryId))
+      if (checkPendingIntent && intents.some((intent) => intent.entryId === entryId))
         return { kind: "pending", expected };
       return {
         kind: "registry",
@@ -3660,20 +3661,20 @@ export class TuiNativeManager {
     }
   }
   /** The Goal stopped, finished or was removed, or a newer recorded attempt took it over. */
-  private goalLeftAttempt(group: Group, child: Child): boolean {
+  private async goalLeftAttempt(group: Group, child: Child): Promise<boolean> {
     return (
       lifecycleDecision({
         type: "goalLeftAttempt",
-        evidence: this.goalEvidence(group, child, child.spec.assignedGoal!.entryId),
+        evidence: await this.goalEvidence(group, child, child.spec.assignedGoal!.entryId),
       }) === true
     );
   }
   /** The Goal's saved record names exactly this attempt. A store that can't be read says no. */
-  private goalRecordsAttempt(group: Group, child: Child, entryId: string): boolean {
+  private async goalRecordsAttempt(group: Group, child: Child, entryId: string): Promise<boolean> {
     return (
       lifecycleDecision({
         type: "goalRecordsAttempt",
-        evidence: this.goalEvidence(group, child, entryId, false),
+        evidence: await this.goalEvidence(group, child, entryId, false),
       }) === true
     );
   }
@@ -5122,7 +5123,7 @@ export class TuiNativeManager {
         return false;
       }
     };
-    const recheck = () => {
+    const recheck = async () => {
       if (
         !sameAttempt() ||
         !this.lifecycleContext(owner, signal) ||
@@ -5136,12 +5137,12 @@ export class TuiNativeManager {
           : this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native"))
       )
         throw new Error("Goal prompt authority changed. No new prompt was sent");
-      const current = this.goalManifest(owner, ref, assignment.entryId);
+      const current = await this.goalManifest(owner, ref, assignment.entryId);
       if (current.g !== g || current.c !== c || JSON.stringify(current.m) !== manifest)
         throw new Error("Goal prompt worker identity changed. No new prompt was sent");
     };
     const observeActive = async () => {
-      recheck();
+      await recheck();
       const goal = await this.goalRequest(
         owner,
         ref,
@@ -5150,7 +5151,7 @@ export class TuiNativeManager {
         30_000,
         signal,
       );
-      recheck();
+      await recheck();
       if (
         lifecycleControlDecision({ type: "goalPromptStatus", active: goal.status === "active" }) ===
         "goalPromptRejected"
@@ -6334,18 +6335,18 @@ export class TuiNativeManager {
    * The parent completed this coordinator's Goal itself, for example after a
    * handover. Its own record then never says complete, so trust the parent's.
    */
-  private parentCompletedGoal(group: Group, child: Child): boolean {
+  private async parentCompletedGoal(group: Group, child: Child): Promise<boolean> {
     const assignment = child.spec.assignedGoal as ManagedGoalAssignment | undefined;
     if (!assignment?.entryId) return false;
     return (
       goalEvidenceDecision({
         type: "parentCompleted",
-        evidence: this.goalEvidence(group, child, assignment.entryId),
+        evidence: await this.goalEvidence(group, child, assignment.entryId),
       }) === true
     );
   }
   /** The Goal is complete by the coordinator's own record or the parent's. */
-  private goalDone(group: Group, child: Child): boolean {
+  private async goalDone(group: Group, child: Child): Promise<boolean> {
     const facts = {
       type: "goalDone" as const,
       assigned: !!child.spec.assignedGoal,
@@ -6355,7 +6356,7 @@ export class TuiNativeManager {
     return (
       goalEvidenceDecision({
         ...facts,
-        parentCompleted: this.parentCompletedGoal(group, child),
+        parentCompleted: await this.parentCompletedGoal(group, child),
       }) === true
     );
   }
@@ -6412,7 +6413,7 @@ export class TuiNativeManager {
         if (
           goalEvidenceDecision({
             type: "stoppedGoalEvidence",
-            goalDone: this.goalDone(group, child),
+            goalDone: await this.goalDone(group, child),
             coordinatorStopped: this.stoppedCoordinator(child),
           }) !== true
         )
@@ -6552,7 +6553,7 @@ export class TuiNativeManager {
         const evidence = goalEvidenceDecision({
           type: "finishedGoalEvidence",
           finishedRun: true,
-          parentCompleted: this.parentCompletedGoal(group, child),
+          parentCompleted: await this.parentCompletedGoal(group, child),
           observationError: !!child.observationError,
           assigned: !!child.spec.assignedGoal,
           status: child.assignedGoalStatus,
@@ -7053,8 +7054,8 @@ export class TuiNativeManager {
       return !!this.owned(owner, child.jobId);
     });
   }
-  goalDetails(owner: string, child: DelegatedGoalChild, entryId: string) {
-    const { c, m } = this.goalManifest(owner, child, entryId, true);
+  async goalDetails(owner: string, child: DelegatedGoalChild, entryId: string) {
+    const { c, m } = await this.goalManifest(owner, child, entryId, true);
     return {
       spec: structuredClone(c.spec),
       sessionFile: m.sessionFile,
@@ -7066,13 +7067,14 @@ export class TuiNativeManager {
       reaped: c.reaped === true,
     };
   }
-  goalManifest(owner: string, child: DelegatedGoalChild, entryId: string, retained = false) {
-    if (!this.lifecycleContext(owner, undefined, false))
-      throw new Error("Managed Goal owner context changed");
-    return this.retainedView(owner, () => {
+  async goalManifest(owner: string, child: DelegatedGoalChild, entryId: string, retained = false) {
+    try {
       this.loadRetainedGoal(owner, child);
       const g = this.owned(owner, child.jobId),
         c = g?.children.find((c) => c.childId === child.childId);
+      const recorded = g && c && (await this.goalRecordsAttempt(g, c, entryId));
+      if (!this.lifecycleContext(owner, undefined, false))
+        throw new Error("Managed Goal owner context changed");
       if (
         !g ||
         !c ||
@@ -7081,7 +7083,7 @@ export class TuiNativeManager {
         (c.reaped && !retained)
       )
         throw new Error("Managed Goal task/attempt changed");
-      if (!this.isCurrentTaskAttempt(owner, g, c, true, this.goalRecordsAttempt(g, c, entryId)))
+      if (!this.isCurrentTaskAttempt(owner, g, c, true, recorded))
         throw new Error("Managed Goal has a successor attempt");
       const m = this.manifest(c);
       if (
@@ -7093,10 +7095,12 @@ export class TuiNativeManager {
       )
         throw new Error("Managed Goal assignment or repository scope changed");
       return { g, c, m };
-    });
+    } finally {
+      this.evictRetainedGroups(owner);
+    }
   }
   async goalIsLive(owner: string, child: DelegatedGoalChild, entryId: string) {
-    const { c, m } = this.goalManifest(owner, child, entryId, true);
+    const { c, m } = await this.goalManifest(owner, child, entryId, true);
     return !c.reaped && !(await this.tmux.inspect(m)).dead;
   }
   /** The newest coordinator attempt assigned to this Goal, recorded or not. Reaped attempts
@@ -7175,8 +7179,10 @@ export class TuiNativeManager {
     timeoutMs = 30_000,
     signal?: AbortSignal,
   ): Promise<ChildGoalSnapshot> {
-    const { m } = this.goalManifest(owner, child, entryId),
+    const { m } = await this.goalManifest(owner, child, entryId),
       binding = managedGoalBinding(m);
+    if (!this.lifecycleContext(owner, signal, false))
+      throw new Error("Managed Goal owner context changed");
     return (await requestGoalWorker(
       binding.path,
       {
@@ -7188,11 +7194,11 @@ export class TuiNativeManager {
       signal,
     )) as ChildGoalSnapshot;
   }
-  goalIdentity(owner: string, child: DelegatedGoalChild, entryId: string) {
-    return managedGoalBinding(this.goalManifest(owner, child, entryId).m).identity;
+  async goalIdentity(owner: string, child: DelegatedGoalChild, entryId: string) {
+    return managedGoalBinding((await this.goalManifest(owner, child, entryId)).m).identity;
   }
   async verifyGoalStopped(owner: string, child: DelegatedGoalChild, entryId: string) {
-    const { c, m } = this.goalManifest(owner, child, entryId, true);
+    const { c, m } = await this.goalManifest(owner, child, entryId, true);
     if (child.backend === "pi-auto") await this.piAuto.verifyVmStopped(owner, child, entryId, m);
     await this.verifyGoalHostStopped(owner, child, entryId, c, m);
   }
@@ -7233,7 +7239,7 @@ export class TuiNativeManager {
   /** Ends a stopped coordinator's process so nothing idles while its Goal is paused or done.
    * Its records stay, so a later resume starts a fresh attempt and reap still cleans up. */
   async exitGoalWorker(owner: string, child: DelegatedGoalChild, entryId: string) {
-    const { m } = this.goalManifest(owner, child, entryId, true);
+    const { m } = await this.goalManifest(owner, child, entryId, true);
     if (
       lifecycleControlDecision({
         type: "goalStop",
@@ -7293,8 +7299,8 @@ export class TuiNativeManager {
     }
   }
   /** A resumed Goal runs again in this worker, so a stop's cancelled mark no longer applies. */
-  goalResumed(owner: string, child: DelegatedGoalChild, entryId: string) {
-    const { g, c } = this.goalManifest(owner, child, entryId, true);
+  async goalResumed(owner: string, child: DelegatedGoalChild, entryId: string) {
+    const { g, c } = await this.goalManifest(owner, child, entryId, true);
     if (
       publishLifecycleControl(c, g, {
         type: "goalResume",
@@ -7309,7 +7315,7 @@ export class TuiNativeManager {
    * The managed handle must still shut down the backend and verify its receipt afterward.
    */
   async stopGoal(owner: string, child: DelegatedGoalChild, entryId: string) {
-    const { g, c, m } = this.goalManifest(owner, child, entryId, true);
+    const { g, c, m } = await this.goalManifest(owner, child, entryId, true);
     const alreadyStopped = c.reaped || (await this.tmux.inspect(m)).dead;
     if (
       lifecycleControlDecision({ type: "goalStop", stopped: alreadyStopped }) === "verifyStopped"
@@ -7467,7 +7473,7 @@ export class TuiNativeManager {
         this.loadRetainedGoal(owner, previous);
         const existing = this.owned(owner, previous.jobId);
         if (existing) {
-          const { g, c, m } = this.goalManifest(owner, previous, assignment.entryId, true);
+          const { g, c, m } = await this.goalManifest(owner, previous, assignment.entryId, true);
           retainedWorktreeInfo = c.spec.worktreeInfo;
           await waitForGoalStop(
             () => this.verifyGoalStopped(owner, previous, assignment.entryId),
@@ -7763,7 +7769,7 @@ export class TuiNativeManager {
    * result still reads the saved report, prompt or resume starts a new attempt from its
    * session, and reap cleans up as usual. */
   private async exitFinishedWorker(g: Group, c: Child) {
-    if (!this.finishedWorkerCanExit(g, c)) return;
+    if (!(await this.finishedWorkerCanExit(g, c))) return;
     const token = terminalToken(c);
     const grace = publishLifecycleControl(c, g, {
       type: "exitGrace",
@@ -7796,7 +7802,7 @@ export class TuiNativeManager {
     }
     this.save(g);
   }
-  private finishedWorkerCanExit(g: Group, c: Child): boolean {
+  private async finishedWorkerCanExit(g: Group, c: Child): Promise<boolean> {
     if (
       lifecycleControlDecision({
         type: "finishedWorkerExitCandidate",
@@ -7815,7 +7821,7 @@ export class TuiNativeManager {
         exited: c.exited,
         reaping: g.reaping,
         isGoal: !!c.spec.assignedGoal,
-        goalLeftAttempt: !c.spec.assignedGoal || this.goalLeftAttempt(g, c),
+        goalLeftAttempt: !c.spec.assignedGoal || (await this.goalLeftAttempt(g, c)),
         needsAttention: !!c.needsAttention || !!c.observationError,
         hasPendingPrompts: !!c.promptsAfterStart?.length,
         cancelled: c.state === "cancelled",
@@ -9241,7 +9247,7 @@ export class TuiNativeManager {
       }));
       const coordinator =
         g.children.length === 1 &&
-        this.goalDone(g, g.children[0]) &&
+        (await this.goalDone(g, g.children[0])) &&
         this.finishedRun(g.children[0])
           ? g.children[0]
           : undefined;
@@ -9249,9 +9255,10 @@ export class TuiNativeManager {
         coordinator?.workerSessionId !== undefined &&
         (await this.finishedGoalOwner(coordinator.workerSessionId));
       // Taskwarrior reads run subprocesses. Only their unchanged child snapshot enters the queue.
-      const finishedGoals = new Set(
-        finishedOwner ? g.children.filter((child) => this.goalDone(g, child)) : [],
-      );
+      const goalDone = finishedOwner
+        ? await Promise.all(g.children.map((child) => this.goalDone(g, child)))
+        : [];
+      const finishedGoals = new Set(g.children.filter((_, index) => goalDone[index]));
       let allowFinishedWaiters = false;
       await this.serial(async () => {
         if (
@@ -10465,7 +10472,7 @@ export class TuiNativeManager {
         throw new Error("Worker cancellation or stop superseded the prompt");
       if (!result.ok) throw new Error(`Worker prompt failed: ${result.code}: ${result.message}`);
       if (op === "prompt")
-        recordLegacyAnswer(
+        await recordLegacyAnswer(
           guidanceChildScope(owner, c.childId),
           result.requestId,
           params.message,

@@ -27,7 +27,7 @@ const ANSWERING_ACTOR = Symbol.for("pae.guidance-answering-actor.v1");
 
 export const GUIDANCE_HISTORY_CUSTOM = "coordinator-guidance-history-v1";
 export type GuidanceHistory = {
-  observe?(record: GuidanceRecord): void;
+  observe?(record: GuidanceRecord): void | Promise<void>;
   archive(record: GuidanceRecord): void;
   hasRequest(requestId: string): boolean;
 };
@@ -505,7 +505,7 @@ export class GuidanceBroker {
         received = false;
       const timer = setTimeout(() => socket.destroy(), 5000);
       timer.unref();
-      socket.on("data", (chunk) => {
+      socket.on("data", async (chunk) => {
         data = Buffer.concat([data, chunk]);
         if (data.length > 48 * 1024) {
           socket.destroy();
@@ -522,7 +522,7 @@ export class GuidanceBroker {
               clearTimeout(timer);
               if (frame && typeof frame === "object" && "parentToken" in frame)
                 void this.receiveParent(frame, socket);
-              else this.receive(frame, socket);
+              else await this.receive(frame, socket);
             } else {
               exact(frame, ["cancel"]);
               const waiter = this.waiters.get(frame.cancel);
@@ -605,9 +605,9 @@ export class GuidanceBroker {
   childScope(childId: string): GuidanceScope | undefined {
     return [...this.bindings.values()].find((binding) => binding.scope.childId === childId)?.scope;
   }
-  private observeHistory(record: GuidanceRecord) {
+  private async observeHistory(record: GuidanceRecord) {
     try {
-      this.history?.observe?.(structuredClone(record));
+      await this.history?.observe?.(structuredClone(record));
     } catch (error) {
       console.error("Goal guidance history could not be saved", error);
     }
@@ -663,7 +663,7 @@ export class GuidanceBroker {
       if (parent?.operation === "list")
         result = guidanceListPage(this.records, parent.offset, parent.limit);
       else if (parent?.operation === "reply")
-        result = this.reply(target(), parent.replyId, parent.answer);
+        result = await this.reply(target(), parent.replyId, parent.answer);
       else if (parent?.operation === "escalate") result = await this.forward(target());
       else if (parent?.operation === "subagent") {
         const handler = this.getSubagentHandler();
@@ -675,7 +675,7 @@ export class GuidanceBroker {
       socket.end(JSON.stringify({ error: String(error) }) + "\n");
     }
   }
-  private receive(frame: any, socket: Socket) {
+  private async receive(frame: any, socket: Socket) {
     exact(frame, ["version", "token", "scope", "requestId", "workerRuntimeEpoch", "input"]);
     const binding = this.bindings.get(frame.token);
     if (
@@ -746,7 +746,7 @@ export class GuidanceBroker {
       this.transition(record, { type: "durability-failed", reason: "Request persistence failed" });
       throw error;
     }
-    this.observeHistory(record);
+    const observed = this.observeHistory(record);
     const abort = new AbortController();
     this.waiters.set(record.requestId, { socket, abort });
     // Human-only requests go up automatically; no intermediary model can answer.
@@ -772,6 +772,7 @@ export class GuidanceBroker {
         }
       }
     }
+    await observed;
   }
   list(): GuidanceRecord[] {
     return structuredClone(this.records);
@@ -809,11 +810,11 @@ export class GuidanceBroker {
     return record;
   }
   /** Model lane: it cannot submit a human answer, a permission answer, or extras. */
-  reply(
+  async reply(
     target: GuidanceTarget,
     replyId: string,
     answer: { kind: "guidance"; guidance: string },
-  ): GuidanceRecord {
+  ): Promise<Promise<GuidanceRecord>> {
     exact(answer, ["kind", "guidance"]);
     if (answer.kind !== "guidance")
       throw new Error("Model replies cannot supply human or permission consent");
@@ -821,9 +822,13 @@ export class GuidanceBroker {
     const record = this.locate(target);
     if (record.input.kind !== "guidance")
       throw new Error("Human decision requires top-level questionnaire");
-    return this.settle(target, replyId, answer);
+    return await this.settle(target, replyId, answer);
   }
-  private settle(target: GuidanceTarget, replyId: string, answer: GuidanceAnswer): GuidanceRecord {
+  private async settle(
+    target: GuidanceTarget,
+    replyId: string,
+    answer: GuidanceAnswer,
+  ): Promise<GuidanceRecord> {
     text(replyId, 128);
     const record = this.locate(target),
       digest = fingerprint({ target, answer });
@@ -861,9 +866,9 @@ export class GuidanceBroker {
       waiter?.socket.destroy();
       throw error;
     }
-    this.observeHistory(record);
     const waiter = this.waiters.get(record.requestId)!;
     this.waiters.delete(record.requestId);
+    await this.observeHistory(record);
     waiter.socket.end(JSON.stringify({ answer, answeredBy: record.receipt!.answeredBy }) + "\n");
     waiter.abort.abort();
     return structuredClone(record);
@@ -895,8 +900,8 @@ export class GuidanceBroker {
         },
       });
       this.persist();
-      this.observeHistory(record);
       const waiterSignal = this.waiters.get(record.requestId)!.abort.signal;
+      await this.observeHistory(record);
       const answer = await this.upstream(
         structuredClone(record.input),
         signal ? AbortSignal.any([signal, waiterSignal]) : waiterSignal,
@@ -908,10 +913,10 @@ export class GuidanceBroker {
           !validInteractionAnswer(record.input.questionnaire, answer.answer)
         )
           throw new Error("Invalid authenticated human response");
-        return this.settle(target, `forward:${record.requestId}`, answer);
+        return await this.settle(target, `forward:${record.requestId}`, answer);
       }
       if (answer.kind !== "guidance") throw new Error("Invalid upstream guidance response");
-      return this.reply(target, `forward:${record.requestId}`, answer);
+      return await this.reply(target, `forward:${record.requestId}`, answer);
     } catch (error) {
       if (record.status === "pending") {
         this.transition(record, { type: "unforward" });
@@ -950,7 +955,7 @@ export class GuidanceBroker {
       const answer = await ask(structuredClone(record.input.questionnaire), waiter.abort.signal);
       if (!validInteractionAnswer(record.input.questionnaire, answer))
         throw new Error("Invalid human questionnaire result");
-      return this.settle(target, `human:${record.requestId}`, { kind: "human", answer });
+      return await this.settle(target, `human:${record.requestId}`, { kind: "human", answer });
     } finally {
       this.inFlight.delete(record.requestId);
     }

@@ -570,7 +570,7 @@ test(
       const yielded = await launch;
       assert.equal(yielded.details.guidance_waiting, true);
       assert.equal(child.state, "running");
-      broker.reply(guidanceTarget(record), "tui-reply", {
+      await broker.reply(guidanceTarget(record), "tui-reply", {
         kind: "guidance",
         guidance: "Use helper",
       });

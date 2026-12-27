@@ -1,5 +1,6 @@
 // Executed under flock by TaskwarriorGoalBackend. No taskrc or personal TASKDATA is inherited.
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { readFileSync } from "node:fs";
 import { validHumanForgetReceipt } from "./goal-recovery-receipts.ts";
 import { processOwnerIsLive } from "../shared/process-owner.ts";
@@ -26,42 +27,58 @@ const udas = {
   pirecovery: "string",
 };
 function task(args, stdin) {
-  return execFileSync(
-    input.binary,
-    [
-      "rc:/dev/null",
-      `rc.data.location=${input.taskData}`,
-      "rc.confirmation=off",
-      "rc.recurrence=off",
-      "rc.hooks=off",
-      "rc.json.array=on",
-      "rc.verbose=nothing",
-      ...Object.entries(udas).map(([name, type]) => `rc.uda.${name}.type=${type}`),
-      ...args,
-    ],
-    {
-      input: stdin,
-      stdio: "pipe",
-      encoding: "utf8",
-      timeout: 10000,
-      maxBuffer: 16 * 1024 * 1024,
-      env: { ...process.env, TASKRC: "/dev/null", TASKDATA: input.taskData },
-    },
-  );
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      input.binary,
+      [
+        "rc:/dev/null",
+        `rc.data.location=${input.taskData}`,
+        "rc.confirmation=off",
+        "rc.recurrence=off",
+        "rc.hooks=off",
+        "rc.json.array=on",
+        "rc.verbose=nothing",
+        ...Object.entries(udas).map(([name, type]) => `rc.uda.${name}.type=${type}`),
+        ...args,
+      ],
+      {
+        stdio: "pipe",
+        encoding: "utf8",
+        timeout: 10000,
+        maxBuffer: 16 * 1024 * 1024,
+        env: { ...process.env, TASKRC: "/dev/null", TASKDATA: input.taskData },
+      },
+      (error, stdout) => (error ? reject(error) : resolve(stdout)),
+    );
+    child.stdin.on("error", reject);
+    child.stdin.end(stdin);
+  });
 }
 const parse = (value, fallback) => (value ? JSON.parse(value) : fallback);
-const allTasks = () => JSON.parse(task(["export"]));
 let sessionTasks = [];
-const tasks = () =>
-  (sessionTasks = allTasks()
-    .filter((item) => item.pisession === input.session)
-    .sort((a, b) => a.piorder - b.piorder));
+let ownerRead = false;
+const originals = new Map();
+const normalized = (item) =>
+  Object.fromEntries(
+    Object.entries(item).filter(([, value]) => value !== "" && value !== undefined),
+  );
+const changed = (item) => !isDeepStrictEqual(normalized(item), originals.get(item.uuid));
+async function tasks() {
+  const id = input.goalId ?? input.id ?? input.request?.expectedGoalId;
+  ownerRead = !id || (input.action === "edit" && input.change.depends !== undefined);
+  const filter = ownerRead ? `pisession:${input.session}` : id;
+  sessionTasks = JSON.parse(await task([filter, "export"]))
+    .filter((item) => (input.goalId ? item.pisession : item.pisession === input.session))
+    .sort((a, b) => a.piorder - b.piorder);
+  for (const item of sessionTasks) originals.set(item.uuid, structuredClone(normalized(item)));
+  return sessionTasks;
+}
 const hasQueuedGoals = () => sessionTasks.some((item) => item.piauthorized && !item.pirunid);
 const revision = (items) => Math.max(0, ...items.map((item) => item.piregistry ?? 0));
 const orderedIntents = (intents) => [...intents].sort((a, b) => a.entryId.localeCompare(b.entryId));
-const write = (items) => {
-  if (!items.length) return;
-  task(["import", "-"], JSON.stringify(items));
+const write = async (items) => {
+  const writes = items.filter(changed);
+  if (writes.length) await task(["import", "-"], JSON.stringify(writes));
   sessionTasks = [
     ...new Map([...sessionTasks, ...items].map((item) => [item.uuid, item])).values(),
   ];
@@ -123,8 +140,8 @@ function date(value) {
       ).toISOString()
     : null;
 }
-function ready(item) {
-  const result = JSON.parse(task([item.uuid, "+READY", "export"]));
+async function ready(item) {
+  const result = JSON.parse(await task([item.uuid, "+READY", "export"]));
   const scheduled = item.scheduled ? Date.parse(date(item.scheduled)) : 0;
   return result.length > 0 && scheduled <= Date.now();
 }
@@ -192,7 +209,7 @@ function recovery(item) {
     value.forget.some(
       (receipt) =>
         receipt?.entryId !== item.uuid ||
-        !validHumanForgetReceipt(receipt, input.session, item.piregistry),
+        !validHumanForgetReceipt(receipt, item.pisession, item.piregistry),
     )
   )
     throw new Error("Goal recovery receipt is invalid");
@@ -212,13 +229,29 @@ function catalog(items) {
     ...(humanForgetReceipts.length ? { humanForgetReceipts } : {}),
   };
 }
-function run() {
-  const items = tasks();
+function details(items) {
+  return Object.fromEntries(
+    items
+      .filter((item) => !recovery(item).forget.length)
+      .map((item) => [
+        item.uuid,
+        {
+          management: management(item),
+          startState: {
+            state: item.pirunid ? "claimed" : item.piauthorized ? "queued" : "idle",
+            runId: item.pirunid ?? null,
+          },
+        },
+      ]),
+  );
+}
+async function run() {
+  const items = await tasks();
   const visible = items.filter((item) => !recovery(item).forget.length);
   switch (input.action) {
     case "question-history":
     case "question-event": {
-      const item = allTasks().find((item) => item.uuid === input.goalId && item.pisession);
+      const item = items.find((item) => item.uuid === input.goalId && item.pisession);
       if (!item) throw new Error("Question Goal is not in the saved catalog");
       const story = parse(item.pistory, { version: 1, timeline: [], activity: [] });
       if (input.action === "question-history") return story.questionHistory ?? [];
@@ -242,11 +275,12 @@ function run() {
       }
       appendQuestionHistory(story, event);
       item.pistory = JSON.stringify(story);
-      write([item]);
+      await write([item]);
       return;
     }
     case "load":
       return catalog(items);
+    case "initialize":
     case "inspection":
       return {
         state: catalog(items),
@@ -280,7 +314,7 @@ function run() {
           stopped: current.stopped || budget.stopped,
         },
       });
-      write([item]);
+      await write([item]);
       return;
     }
     case "save": {
@@ -299,7 +333,7 @@ function run() {
         return serialize(
           { ...value, ...(denialBudget ? { denialBudget } : {}) },
           previous,
-          input.state.revision,
+          previous?.piregistry ?? input.state.revision,
           index,
         );
       });
@@ -320,7 +354,7 @@ function run() {
           serialize(
             { ...entry(previous), status: "cleared" },
             previous,
-            input.state.revision,
+            previous.piregistry,
             next.length,
           ),
         );
@@ -330,6 +364,7 @@ function run() {
           clear: (input.state.clearRecoveryReceipts ?? []).filter((r) => r.entryId === item.uuid),
           forget: (input.state.humanForgetReceipts ?? []).filter((r) => r.entryId === item.uuid),
         });
+        if (changed(item)) item.piregistry = input.state.revision;
         recovery(item);
       }
       for (const receipt of [
@@ -341,7 +376,10 @@ function run() {
         const item = owned(next, input.management.id ?? input.state.entries.at(-1).id);
         editManagement(item, input.management.change, next);
       }
-      write(next);
+      const updates = next.filter(changed);
+      if (!updates.length && revision(items) !== input.state.revision) updates.push(next[0]);
+      for (const item of updates) item.piregistry = input.state.revision;
+      await write(next);
       return;
     }
     case "intents":
@@ -366,7 +404,7 @@ function run() {
         )
           throw new Error("Another live Pi owns this Goal launch");
         if (next && ["goals.start", "goals.resume"].includes(next.action)) {
-          if (!ready(item)) throw new Error("Goal is not ready");
+          if (!(await ready(item))) throw new Error("Goal is not ready");
           item.pirunid = next.requestId;
         }
         item.piintent = next ? JSON.stringify([next]) : "";
@@ -378,28 +416,13 @@ function run() {
         if (next && ["goals.start", "goals.resume"].includes(next.action)) item.piauthorized = "";
         writes.push(item);
       }
-      write(writes);
+      await write(writes);
       return;
     }
-    case "details":
-      return Object.fromEntries(
-        visible.map((item) => [
-          item.uuid,
-          {
-            management: management(item),
-            startState: {
-              state: item.pirunid ? "claimed" : item.piauthorized ? "queued" : "idle",
-              runId: item.pirunid ?? null,
-            },
-          },
-        ]),
-      );
-    case "management":
-      return management(owned(visible, input.id));
     case "edit": {
       const item = owned(visible, input.id);
       editManagement(item, input.change, visible);
-      write([item]);
+      await write([item]);
       return;
     }
     case "authorize": {
@@ -411,17 +434,18 @@ function run() {
         cwd: input.cwd,
         limits: input.limits,
       });
-      write([item]);
+      await write([item]);
       return ready(item);
     }
-    case "ready":
-      return visible
-        .filter((item) => item.piauthorized && !item.pirunid && ready(item))
-        .map((item) => parse(item.piauthorized));
+    case "ready": {
+      const queued = visible.filter((item) => item.piauthorized && !item.pirunid);
+      const readiness = await Promise.all(queued.map(ready));
+      return queued.filter((_, index) => readiness[index]).map((item) => parse(item.piauthorized));
+    }
     case "cancel": {
       const item = owned(visible, input.id);
       item.piauthorized = "";
-      write([item]);
+      await write([item]);
       return;
     }
     default:
@@ -429,9 +453,16 @@ function run() {
   }
 }
 try {
-  const value = run();
-  process.stdout.write(JSON.stringify({ value, hasQueuedGoals: hasQueuedGoals() }));
+  const value = await run();
+  process.stdout.write(
+    JSON.stringify({
+      value,
+      details: details(sessionTasks),
+      ownerRead,
+      hasQueuedGoals: ownerRead ? hasQueuedGoals() : hasQueuedGoals() || undefined,
+    }),
+  );
 } catch (error) {
   const message = error.stderr?.trim() || error.message;
-  process.stdout.write(JSON.stringify({ error: message, hasQueuedGoals: hasQueuedGoals() }));
+  process.stdout.write(JSON.stringify({ error: message }));
 }

@@ -376,7 +376,7 @@ export function validateDelegatedGoals(state: DelegatedGoals): void {
 
 type IntentJournal = {
   initial?: DelegatedGoalIntent | DelegatedGoalIntent[] | null;
-  save: (intents: DelegatedGoalIntent[] | null) => void;
+  save: (intents: DelegatedGoalIntent[] | null) => unknown;
 };
 
 /** A host PR registration was checked against an older Goal revision. Nothing was changed. */
@@ -420,10 +420,10 @@ export class DelegatedGoalRegistry {
   constructor(
     readonly sessionId: string,
     private executor: DelegatedGoalExecutor,
-    private persist: (state: DelegatedGoals, request?: DelegatedGoalRequest) => void,
+    private persist: (state: DelegatedGoals, request?: DelegatedGoalRequest) => unknown,
     initial: DelegatedGoals = { version: 1, revision: 0, entries: [] },
     private journal: IntentJournal = { save() {} },
-    private reload?: () => DelegatedGoals,
+    private reload?: () => DelegatedGoals | Promise<DelegatedGoals>,
     private admit: () => void = () => {},
   ) {
     validateDelegatedGoals(initial);
@@ -518,7 +518,7 @@ export class DelegatedGoalRegistry {
   ): Promise<DelegatedGoals> {
     if (sessionId !== this.sessionId)
       return Promise.reject(new Error("Stale delegated goal session"));
-    return this.enqueue(() => {
+    return this.enqueue(async () => {
       const entry = this.state.entries.find((candidate) => candidate.id === identity.entryId);
       if (
         !entry ||
@@ -554,7 +554,7 @@ export class DelegatedGoalRegistry {
             proof[key as keyof DelegatedGoalStopProof],
         )
       ) {
-        this.releaseIntents([entry.id]);
+        await this.releaseIntents([entry.id]);
         return this.snapshot();
       }
       const reduced = step(this.machine, { type: "stopped-pause", entry, proof, at: Date.now() });
@@ -562,16 +562,17 @@ export class DelegatedGoalRegistry {
       const next = copy(this.state);
       Object.assign(next.entries.find((candidate) => candidate.id === entry.id)!, reduced.entry);
       Object.assign(next, this.transition({ type: "registry-revision", registry: next }).registry!);
-      this.commit(next);
+      await this.commit(next);
       this.machine = reduced.state;
-      this.releaseIntents([entry.id]);
+      await this.releaseIntents([entry.id]);
       return this.snapshot();
     });
   }
 
-  private reloadCatalog(): void {
+  private async reloadCatalog(): Promise<void> {
     if (!this.reload) return;
-    const state = this.reload();
+    const state = await this.reload();
+    this.admit();
     validateDelegatedGoals(state);
     for (const entry of state.entries) delete entry.piAuto;
     this.state = state;
@@ -579,7 +580,7 @@ export class DelegatedGoalRegistry {
 
   validateLaunch(request: DelegatedGoalRequest): Promise<void> {
     return this.enqueue(async () => {
-      this.reloadCatalog();
+      await this.reloadCatalog();
       await this.reconcileLaunchIntent(request.expectedGoalId!);
       const entry = this.state.entries.find((candidate) => candidate.id === request.expectedGoalId);
       if (!entry) throw new Error("Saved Goal not found");
@@ -593,9 +594,9 @@ export class DelegatedGoalRegistry {
   }
 
   refresh(): Promise<void> {
-    return this.enqueue(() => {
-      this.reloadCatalog();
-      this.finishCommittedHumanForgetReceipts();
+    return this.enqueue(async () => {
+      await this.reloadCatalog();
+      await this.finishCommittedHumanForgetReceipts();
       return this.settleUncertainIntents().then(() => this.observeActiveChildren());
     });
   }
@@ -743,8 +744,8 @@ export class DelegatedGoalRegistry {
         receiptDigest: humanForgetReceiptDigest(receiptBase),
       };
       next.humanForgetReceipts = [...(next.humanForgetReceipts ?? []), receipt];
-      this.commit(next);
-      this.retireHumanForgetIntent(receipt);
+      await this.commit(next);
+      await this.retireHumanForgetIntent(receipt);
       return this.snapshot();
     });
   }
@@ -753,14 +754,14 @@ export class DelegatedGoalRegistry {
     return entryId;
   }
 
-  private retireHumanForgetIntent(receipt: HumanForgetCommitReceipt): void {
+  private async retireHumanForgetIntent(receipt: HumanForgetCommitReceipt): Promise<void> {
     const intent = receipt.pendingIntent;
     if (!intent) return;
     const pending = this.transition({ type: "pending-intent", entryId: receipt.entryId }).intent;
     if (!pending || JSON.stringify(pending) !== JSON.stringify(intent)) return;
     const result = step(this.machine, { type: "release-exact", intent });
     if (!result.ok) throw new Error(result.reason);
-    this.journal.save(
+    await this.journal.save(
       result.state.intents.length ? copy(result.state.intents.map((item) => item.intent)) : null,
     );
     this.machine = result.state;
@@ -770,31 +771,36 @@ export class DelegatedGoalRegistry {
     return validHumanForgetReceipt(receipt, this.sessionId, this.state.revision);
   }
 
-  private finishCommittedHumanForgetReceipts(): void {
+  private async finishCommittedHumanForgetReceipts(): Promise<void> {
     for (const receipt of this.state.humanForgetReceipts ?? []) {
       if (
         !this.validHumanForgetReceipt(receipt) ||
         this.state.entries.some((entry) => entry.id === receipt.entryId)
       )
         continue;
-      this.retireHumanForgetIntent(receipt);
+      await this.retireHumanForgetIntent(receipt);
     }
   }
 
   mutate(sessionId: string, request: DelegatedGoalRequest): Promise<DelegatedGoals> {
     const r = copy(request);
     const key = fingerprint(r);
-    try {
-      this.decide({
+    const admission = step(
+      {
+        ...this.machine,
+        requests: Object.fromEntries(
+          [...this.requests].map(([id, request]) => [id, request.fingerprint]),
+        ),
+      },
+      {
         type: "request",
         session: sessionId,
         expectedSession: this.sessionId,
         requestId: r.requestId,
         fingerprint: key,
-      });
-    } catch (error) {
-      return Promise.reject(error);
-    }
+      },
+    );
+    if (!admission.ok) return Promise.reject(new Error(admission.reason));
     const previous = this.requests.get(r.requestId);
     if (previous) {
       // A retried request ID replays the first result.
@@ -812,10 +818,11 @@ export class DelegatedGoalRegistry {
     return promise.then(copy);
   }
 
-  private commit(next: DelegatedGoals, request?: DelegatedGoalRequest): void {
+  private async commit(next: DelegatedGoals, request?: DelegatedGoalRequest): Promise<void> {
     this.decide({ type: "validate-registry", registry: next });
-    this.persist(copy(next), request);
+    await this.persist(copy(next), request);
     this.state = next;
+    this.admit();
   }
 
   private async observeActiveChildren(only?: string): Promise<void> {
@@ -870,9 +877,9 @@ export class DelegatedGoalRegistry {
     }
     if (changed) {
       Object.assign(next, this.transition({ type: "registry-revision", registry: next }).registry!);
-      this.commit(next);
+      await this.commit(next);
     }
-    if (reconciled.length) this.releaseIntents(reconciled);
+    if (reconciled.length) await this.releaseIntents(reconciled);
     this.decide({ type: "retryable-pauses", entryIds: retryable });
   }
 
@@ -906,14 +913,16 @@ export class DelegatedGoalRegistry {
     this.decide({ type: "observation-unavailable", entryId, reason: message });
   }
 
-  private releaseIntents(entryIds: string[]): void {
+  private async releaseIntents(entryIds: string[]): Promise<void> {
     let next = this.machine;
     for (const entryId of entryIds) {
       const result = step(next, { type: "release", entryId });
       if (!result.ok) throw new Error(result.reason);
       next = result.state;
     }
-    this.journal.save(next.intents.length ? copy(next.intents.map((item) => item.intent)) : null);
+    await this.journal.save(
+      next.intents.length ? copy(next.intents.map((item) => item.intent)) : null,
+    );
     this.machine = next;
   }
 
@@ -950,10 +959,10 @@ export class DelegatedGoalRegistry {
       const next = copy(this.state);
       const current = next.entries.find((candidate) => candidate.id === entryId)!;
       Object.assign(current, reduced.entry);
-      this.commit(next);
+      await this.commit(next);
     }
     if (reduced.journalChanged) {
-      this.journal.save(
+      await this.journal.save(
         reduced.state.intents.length
           ? copy(reduced.state.intents.map((item) => item.intent))
           : null,
@@ -975,7 +984,7 @@ export class DelegatedGoalRegistry {
     }
     // A finished or cleared Goal has no work left to run twice.
     if (!found || ["complete", "cleared"].includes(entry.status))
-      return this.clearLaunchIntent(entry.id);
+      return await this.clearLaunchIntent(entry.id);
     const action = this.transition({ type: "pending-intent", entryId: entry.id }).intent!.action;
     const linked = step(this.machine, {
       type: "launched",
@@ -1000,8 +1009,8 @@ export class DelegatedGoalRegistry {
       this.transition({ type: "entry-revised", entry: current, action }).entry,
     );
     Object.assign(next, this.transition({ type: "registry-revision", registry: next }).registry!);
-    this.commit(next);
-    this.clearLaunchIntent(entry.id);
+    await this.commit(next);
+    await this.clearLaunchIntent(entry.id);
     await this.observeActiveChildren(entry.id);
   }
 
@@ -1020,15 +1029,15 @@ export class DelegatedGoalRegistry {
       if (intent.action === "goals.pause" && entry.child) continue;
       if (entry.child && !(await this.stopProven(entry, "Its coordinator may still apply it")))
         continue;
-      this.releaseIntents([entry.id]);
+      await this.releaseIntents([entry.id]);
     }
   }
 
-  private clearLaunchIntent(entryId: string): void {
+  private async clearLaunchIntent(entryId: string): Promise<void> {
     const result = step(this.machine, { type: "launch-absent", entryId });
     if (!result.ok) throw new Error(result.reason);
     if (result.journalChanged) {
-      this.journal.save(
+      await this.journal.save(
         result.state.intents.length ? copy(result.state.intents.map((item) => item.intent)) : null,
       );
     }
@@ -1036,7 +1045,7 @@ export class DelegatedGoalRegistry {
   }
 
   private async apply(r: DelegatedGoalRequest): Promise<DelegatedGoals> {
-    this.reloadCatalog();
+    await this.reloadCatalog();
     const plan = this.transition({
       type: "request-reconcile-plan",
       request: r,
@@ -1052,8 +1061,8 @@ export class DelegatedGoalRegistry {
       });
       if (reconciled.noop) return this.snapshot();
     }
-    if (this.state.clearRecoveryReceipts?.length) this.finishCommittedClearRecoveries();
-    if (this.state.humanForgetReceipts?.length) this.finishCommittedHumanForgetReceipts();
+    if (this.state.clearRecoveryReceipts?.length) await this.finishCommittedClearRecoveries();
+    if (this.state.humanForgetReceipts?.length) await this.finishCommittedHumanForgetReceipts();
     const next = copy(this.state);
     const admission = step(this.machine, {
       type: "admit",
@@ -1118,8 +1127,8 @@ export class DelegatedGoalRegistry {
         { ...clearRecovery, clearedRevision: changed.revision },
       ];
     }
-    this.commit(next, r);
-    if (clearRecovery) this.retireClearRecovery(clearRecovery);
+    await this.commit(next, r);
+    if (clearRecovery) await this.retireClearRecovery(clearRecovery);
     if (previousEntry && changed.status === "active") {
       const message = savedGoalContractUpdate(previousEntry, changed);
       if (message) await this.executor.steer?.(copy(changed), message);
@@ -1133,7 +1142,7 @@ export class DelegatedGoalRegistry {
       if (!committed.ok) throw new Error(committed.reason);
       const released = step(committed.state, { type: "release", entryId: changed.id });
       if (!released.ok) throw new Error(released.reason);
-      this.journal.save(
+      await this.journal.save(
         released.state.intents.length
           ? copy(released.state.intents.map((item) => item.intent))
           : null,
@@ -1164,7 +1173,7 @@ export class DelegatedGoalRegistry {
         afterObservation: true,
       });
       if (gate.directive === "complete") {
-        this.recordChildCompletion(next, entry, observed!);
+        await this.recordChildCompletion(next, entry, observed!);
         return null;
       }
     }
@@ -1188,7 +1197,7 @@ export class DelegatedGoalRegistry {
       });
       if (failure.persist) {
         Object.assign(next, failure.registry!);
-        this.commit(next);
+        await this.commit(next);
       }
       throw error;
     }
@@ -1204,14 +1213,14 @@ export class DelegatedGoalRegistry {
     return entry;
   }
 
-  private recordChildCompletion(
+  private async recordChildCompletion(
     next: DelegatedGoals,
     entry: DelegatedGoalEntry,
     observed: DelegatedGoalObservation,
-  ): void {
+  ): Promise<void> {
     Object.assign(entry, this.transition({ type: "child-completed", entry, observed }).entry);
     Object.assign(next, this.transition({ type: "registry-revision", registry: next }).registry!);
-    this.commit(next);
+    await this.commit(next);
   }
 
   /** Write-ahead fence: lost RPC receipts and persistence failures are uncertain.
@@ -1237,8 +1246,9 @@ export class DelegatedGoalRegistry {
       }).intent!;
       const prepared = step(this.machine, { type: "prepare", intent });
       if (!prepared.ok) throw new Error(prepared.reason);
-      this.journal.save(copy(prepared.state.intents.map((item) => item.intent)));
+      await this.journal.save(copy(prepared.state.intents.map((item) => item.intent)));
       this.machine = prepared.state;
+      this.admit();
       this.decide({ type: "effect", entryId: intent.entryId, phase: "in_flight" });
       onEffect();
       this.activeIntents.add(intent.entryId);
@@ -1252,7 +1262,7 @@ export class DelegatedGoalRegistry {
         });
         if (!outcome.ok) throw new Error(outcome.reason);
         if (outcome.journalChanged) {
-          this.journal.save(
+          await this.journal.save(
             outcome.state.intents.length
               ? copy(outcome.state.intents.map((item) => item.intent))
               : null,
@@ -1320,13 +1330,13 @@ export class DelegatedGoalRegistry {
     }
   }
 
-  private persistPreparedOrigins(entry: DelegatedGoalEntry): void {
+  private async persistPreparedOrigins(entry: DelegatedGoalEntry): Promise<void> {
     const next = copy(this.state);
     const target = next.entries.find((item) => item.id === entry.id)!;
     target.repos = copy(entry.repos);
     if (entry.originBindings) target.originBindings = copy(entry.originBindings);
     else delete target.originBindings;
-    this.commit(next);
+    await this.commit(next);
   }
 
   private async start(
@@ -1358,7 +1368,7 @@ export class DelegatedGoalRegistry {
           throw new Error("Pi Auto Goal repository branch or identity moved from its origin pin");
       } else {
         entry.originBindings = copy(preparation.originBindings!);
-        this.persistPreparedOrigins(entry);
+        await this.persistPreparedOrigins(entry);
       }
       // Pi Auto tracks host-verified PRs separately. It starts with the PRs the Goal was
       // created with, and completion still checks those.
@@ -1378,7 +1388,7 @@ export class DelegatedGoalRegistry {
     } catch (error) {
       if (preparation.backend === "pi-auto" && !hadOrigins && isDelegatedGoalNoEffectError(error)) {
         delete entry.originBindings;
-        this.persistPreparedOrigins(entry);
+        await this.persistPreparedOrigins(entry);
       }
       throw error;
     }
@@ -1525,18 +1535,18 @@ export class DelegatedGoalRegistry {
     Object.assign(entry, this.transition({ type: "clear-commit", entry }).entry);
   }
 
-  private retireClearRecovery(receipt: ClearRecoveryReceipt): void {
+  private async retireClearRecovery(receipt: ClearRecoveryReceipt): Promise<void> {
     const pending = this.transition({ type: "pending-intent", entryId: receipt.entryId }).intent;
     if (!pending || JSON.stringify(pending) !== JSON.stringify(receipt.intent)) return;
     const result = step(this.machine, { type: "release-exact", intent: receipt.intent });
     if (!result.ok) throw new Error(result.reason);
-    this.journal.save(
+    await this.journal.save(
       result.state.intents.length ? copy(result.state.intents.map((item) => item.intent)) : null,
     );
     this.machine = result.state;
   }
 
-  private finishCommittedClearRecoveries(): void {
+  private async finishCommittedClearRecoveries(): Promise<void> {
     for (const receipt of this.state.clearRecoveryReceipts ?? []) {
       const entry = this.state.entries.find((candidate) => candidate.id === receipt.entryId);
       if (
@@ -1560,7 +1570,7 @@ export class DelegatedGoalRegistry {
         JSON.stringify(entry.child) !== JSON.stringify(receipt.child)
       )
         continue;
-      this.retireClearRecovery(receipt);
+      await this.retireClearRecovery(receipt);
     }
   }
 
@@ -1623,7 +1633,7 @@ export class DelegatedGoalRegistry {
     attempts: number,
     eventId: string,
   ): Promise<DelegatedGoals> {
-    return this.enqueue(() => {
+    return this.enqueue(async () => {
       const next = copy(this.state);
       let changed = false;
       for (const entry of next.entries) {
@@ -1644,14 +1654,14 @@ export class DelegatedGoalRegistry {
       }
       if (changed) {
         next.revision++;
-        this.commit(next);
+        await this.commit(next);
       }
       return this.snapshot();
     });
   }
 
   recordHostPr(ref: string, pr: GoalPr, check: GoalCheck): Promise<DelegatedGoals> {
-    return this.enqueue(() => {
+    return this.enqueue(async () => {
       const next = copy(this.state);
       let changed = false;
       for (const entry of next.entries) {
@@ -1667,7 +1677,7 @@ export class DelegatedGoalRegistry {
       }
       if (changed) {
         next.revision++;
-        this.commit(next);
+        await this.commit(next);
       }
       return this.snapshot();
     });

@@ -29,11 +29,11 @@ export default function workflows(
   // An assigned Goal installs this same engine once through its trusted worker
   // bootstrap. Do not also create a second default registry/runtime in it.
   if (process.env.PI_DEDICATED_GOAL_CHILD === "1" && !options.delegatedChild) return;
-  let service: ReturnType<typeof createWorkflowService> | undefined,
+  let service: Awaited<ReturnType<typeof createWorkflowService>> | undefined,
     childService: ReturnType<typeof createDelegatedChildGoalService> | undefined,
     commandBusy = false;
   const global = globalThis as typeof globalThis & {
-    __paeWorkflowsV1?: ReturnType<typeof createWorkflowService>;
+    __paeWorkflowsV1?: Awaited<ReturnType<typeof createWorkflowService>>;
     __paeDelegatedChildGoalV1?: ReturnType<typeof createDelegatedChildGoalService>;
   };
   let goalState: ReturnType<typeof goal>;
@@ -182,15 +182,17 @@ export default function workflows(
       global.__paeDelegatedChildGoalV1 = childService;
       return;
     }
-    service = createWorkflowService(
-      pi,
-      ctx,
-      goalState.runtime,
-      goalState.commands,
-      settings,
-      () => commandBusy,
-    );
-    global.__paeWorkflowsV1 = service;
+    await owner.run("workflows-service", async () => {
+      service = await createWorkflowService(
+        pi,
+        ctx,
+        goalState.runtime,
+        goalState.commands,
+        settings,
+        () => commandBusy,
+      );
+      global.__paeWorkflowsV1 = service;
+    });
   });
   pi.on("model_select", async (_event, ctx) => {
     service?.refreshContext(ctx);

@@ -418,7 +418,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       lastWake: goal.lastWake ?? null,
       lastBlocker: goal.lastBlocker ?? null,
       wakeSemantics: GOAL_WAIT_WAKE_SEMANTICS,
-      questionHistory: currentGoalQuestionHistory(ctx.sessionManager.getSessionId()),
+      questionHistory: await currentGoalQuestionHistory(ctx.sessionManager.getSessionId()),
       ...(sessionActivity ? { sessionActivity } : {}),
       tokenBudget: goal.tokenBudget,
       continuationLimits: goal.continuationLimits,

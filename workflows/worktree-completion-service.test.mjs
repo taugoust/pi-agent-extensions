@@ -37,14 +37,13 @@ const seams = {
     "export async function listWorktrees(){return " +
     "[]};export function runGit(){};export const pathsEqual=(a,b)=>a===b;export const " +
     "pathIdentity=x=>x;export const stripTerminalControls=x=>x",
-  "./goal/runtime.js":
-    "export function createGoal(){throw Error('Goal forbidden')};export function " +
-    "transitionGoal(){throw Error('Goal forbidden')}",
-  "./goal/accounting.js": "export function currentTokenTotal(){return 0}",
 };
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith("/workflows/service.ts") && seams[specifier])
+    if (
+      /\/workflows\/service(?:-goals|-worktrees|-prs)?\.ts$/.test(context.parentURL) &&
+      seams[specifier]
+    )
       return {
         shortCircuit: true,
         url: `data:text/javascript,${encodeURIComponent(seams[specifier])}`,
@@ -80,7 +79,7 @@ test(
       snapshotSettingsApplicationState: () => ({}),
       settings: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
     };
-    const service = createWorkflowService({}, ctx, runtime, {}, { get: () => ({}) }, () => false);
+    const service = await createWorkflowService({}, ctx, runtime, {}, { get: () => ({}) });
     const request = (data) =>
       service.handle({
         sessionId: owner,

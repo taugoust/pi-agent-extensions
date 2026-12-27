@@ -37,7 +37,7 @@ registerHooks({
 });
 const { TuiNativeManager } = await import("../subagent/tui-native.ts");
 
-test("Taskwarrior run cleanup reads the same backend as Goal tools", () => {
+test("Taskwarrior run cleanup reads the same backend as Goal tools", async () => {
   const root = mkdtempSync(join(tmpdir(), "pi-taskwarrior-evidence-"));
   const settings: GoalBackendSettings = {
     taskData: join(root, "tasks"),
@@ -79,28 +79,28 @@ test("Taskwarrior run cleanup reads the same backend as Goal tools", () => {
       ],
     };
     const backend = new TaskwarriorGoalBackend(owner, settings);
-    backend.load();
-    backend.save(state);
+    await backend.load();
+    await backend.save(state);
     const manager: any = new TuiNativeManager(
       join(root, "workers"),
       () => "native",
       () => true,
       16,
     );
-    assert.equal(manager.goalRecordsAttempt(group, child, id), true);
-    assert.equal(manager.goalLeftAttempt(group, child), false);
-    assert.equal(manager.hasGoalDependency(group), true);
+    assert.equal(await manager.goalRecordsAttempt(group, child, id), true);
+    assert.equal(await manager.goalLeftAttempt(group, child), false);
+    assert.equal(await manager.hasGoalDependency(group), true);
     state.revision++;
     state.entries[0].revision++;
     state.entries[0].status = "paused";
-    backend.save(state);
-    assert.equal(manager.goalLeftAttempt(group, child), true);
+    await backend.save(state);
+    assert.equal(await manager.goalLeftAttempt(group, child), true);
     state.revision++;
     state.entries[0].revision++;
     state.entries[0].status = "complete";
     state.entries[0].child = null;
-    backend.save(state);
-    assert.equal(manager.hasGoalDependency(group), false);
+    await backend.save(state);
+    assert.equal(await manager.hasGoalDependency(group), false);
   } finally {
     configureGoalBackend(undefined);
     rmSync(root, { recursive: true, force: true });

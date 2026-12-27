@@ -164,8 +164,8 @@ export class PiAutoGoalBackend {
   ) {
     return await buildPiAutoRepositoryBindings(roots, origins);
   }
-  private piAutoGoalState(owner: string, child: DelegatedGoalChild, entryId: string) {
-    const { m } = this.manager.goalManifest(owner, child, entryId, true);
+  private async piAutoGoalState(owner: string, child: DelegatedGoalChild, entryId: string) {
+    const { m } = await this.manager.goalManifest(owner, child, entryId, true);
     const binding = managedGoalBinding(m);
     if (binding.backend !== "pi-auto") throw new Error("Only a Pi Auto Goal has Draft status");
     const retained = (m as any).piAutoGoal;
@@ -220,7 +220,7 @@ export class PiAutoGoalBackend {
     };
   }
   private async readPiAutoGoalStatus(owner: string, child: DelegatedGoalChild, entryId: string) {
-    const launch = this.piAutoGoalState(owner, child, entryId);
+    const launch = await this.piAutoGoalState(owner, child, entryId);
     const status = await runPiAutoGoalStatus(
       launch.workerExecutable,
       launch.manifestPath,
@@ -408,7 +408,7 @@ export class PiAutoGoalBackend {
     const deadline = Date.now() + timeoutMs;
     let lastStatusError = "wrapper has not exited";
     while (Date.now() < deadline) {
-      const { m } = this.manager.goalManifest(owner, child, entryId, true);
+      const { m } = await this.manager.goalManifest(owner, child, entryId, true);
       if ((await this.manager.tmux.inspect(m)).dead) {
         try {
           const launch = await this.readPiAutoGoalStatus(owner, child, entryId);
@@ -433,7 +433,7 @@ export class PiAutoGoalBackend {
     child: DelegatedGoalChild,
     entryId: string,
   ): Promise<void> {
-    const { m } = this.manager.goalManifest(owner, child, entryId, true);
+    const { m } = await this.manager.goalManifest(owner, child, entryId, true);
     const binding = managedGoalBinding(m);
     if (binding.backend !== "pi-auto")
       throw new Error("Graceful Goal teardown requires the pinned Pi Auto backend");
@@ -463,7 +463,7 @@ export class PiAutoGoalBackend {
    * Inspect only; cleanup must still go through normal guarded worktree/reap controls.
    */
   private async verifyPiAutoHostCleanup(owner: string, child: DelegatedGoalChild, entryId: string) {
-    const { g, c, m } = this.manager.goalManifest(owner, child, entryId, true);
+    const { g, c, m } = await this.manager.goalManifest(owner, child, entryId, true);
     if (!c.reaped && !(await this.manager.tmux.inspect(m)).dead)
       throw new Error(
         "Pi Auto controlling host worker must exit before final cleanup verification",
@@ -602,7 +602,7 @@ export class PiAutoGoalBackend {
       !isDeepStrictEqual(child, entry.child)
     )
       throw new Error("Only a failed Pi Auto Start can be cleared this way");
-    const { c, m } = this.manager.goalManifest(owner, child, entry.id, true);
+    const { c, m } = await this.manager.goalManifest(owner, child, entry.id, true);
     const recordPath = join(dirname(m.controlSocket), "pi-auto-goal-resources.json");
     if (m.piAutoGoal?.resourceRecordVersion !== 1 || m.piAutoGoal.resourceRecordPath !== recordPath)
       throw new Error(
@@ -610,7 +610,7 @@ export class PiAutoGoalBackend {
       );
     await this.manager.verifyGoalHostStopped(owner, child, entry.id, c, m);
     await this.verifyPiAutoHostCleanup(owner, child, entry.id);
-    const launch = this.piAutoGoalState(owner, child, entry.id);
+    const launch = await this.piAutoGoalState(owner, child, entry.id);
     validatePiAutoWorkerManifest(
       launch.manifest,
       launch.binding.identity,
@@ -665,7 +665,7 @@ export class PiAutoGoalBackend {
       repositories: launch.expected.repositories,
       origins: launch.originBindings,
     });
-    this.manager.goalManifest(owner, child, entry.id, true);
+    await this.manager.goalManifest(owner, child, entry.id, true);
     await this.verifyPiAutoHostCleanup(owner, child, entry.id);
   }
   /** Read-only display of the retained Draft and Go's current VM resource checks.
@@ -687,7 +687,7 @@ export class PiAutoGoalBackend {
       summary: "VM resource state is unknown.",
     });
     try {
-      const launch = this.piAutoGoalState(owner, child, entryId);
+      const launch = await this.piAutoGoalState(owner, child, entryId);
       validatePiAutoWorkerManifest(
         launch.manifest,
         launch.binding.identity,
@@ -752,7 +752,7 @@ export class PiAutoGoalBackend {
           // No authenticated retained Draft identity is available.
         }
       }
-      const after = this.piAutoGoalState(owner, child, entryId);
+      const after = await this.piAutoGoalState(owner, child, entryId);
       if (!isDeepStrictEqual(after, launch))
         throw new Error("Pi Auto Goal attempt changed during diagnostic inspection");
       return {
@@ -788,7 +788,7 @@ export class PiAutoGoalBackend {
     if (!child || child.backend !== "pi-auto") return legacy();
     let recordPath: string | undefined;
     try {
-      const { m } = this.manager.goalManifest(owner, child, entryId, true);
+      const { m } = await this.manager.goalManifest(owner, child, entryId, true);
       if (!m.piAutoGoal) return legacy();
       const tracked = m.piAutoGoal;
       if (
@@ -809,7 +809,7 @@ export class PiAutoGoalBackend {
       if (
         !isDeepStrictEqual(
           manifestDocument,
-          this.piAutoGoalState(owner, child, entryId).manifest,
+          (await this.piAutoGoalState(owner, child, entryId)).manifest,
         ) ||
         !isDeepStrictEqual(launcherDocument, m)
       )

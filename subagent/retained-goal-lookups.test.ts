@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { managedGoalBinding } from "./managed-goal.ts";
+import { serveGoalWorker } from "./goal-rpc.ts";
 import { goalStoreFixture, savedGoalStore } from "../tests/taskwarrior-store-fixture.ts";
+import { configureGoalBackend, goalBackendSettings } from "../shared/goal-backend-settings.ts";
 
 const owner = "retained-goal-owner";
 const entryId = "11111111-1111-4111-8111-111111111111";
@@ -152,7 +157,7 @@ test("evicted reaped Goal lookups restore its manifest and stop proof", async ()
     assert.equal(restored.groups.has(record.group.id), false);
     assert.equal(restored.retainedGroups.has(record.group.id), true);
     assert.equal(restored.ownsGoalGroup(owner, record.child), true);
-    const details = restored.goalDetails(owner, record.child, entryId);
+    const details = await restored.goalDetails(owner, record.child, entryId);
     assert.deepEqual(details.spec.assignedGoal, assignment);
     assert.equal(details.sessionFile, record.sessionFile);
     assert.equal(details.sessionId, record.sessionId);
@@ -176,8 +181,8 @@ test("retained Goal lookup chooses the highest attempt and rejects a stale child
     assert.equal(restored.ownsGoalGroup(owner, latest.child), true);
     // Backend ownership remains discoverable even when that attempt is superseded.
     assert.equal(restored.ownsGoalGroup(owner, prior.child), true);
-    assert.throws(() => restored.goalDetails(owner, prior.child, entryId), Error);
-    const details = restored.goalDetails(owner, latest.child, entryId);
+    await assert.rejects(restored.goalDetails(owner, prior.child, entryId), Error);
+    const details = await restored.goalDetails(owner, latest.child, entryId);
     assert.equal(details.attempt, 2);
     assert.equal(details.sessionFile, latest.sessionFile);
     await restored.verifyGoalStopped(owner, latest.child, entryId);
@@ -186,6 +191,62 @@ test("retained Goal lookup chooses the highest attempt and rejects a stale child
   } finally {
     f.close();
   }
+});
+
+test("native Goal shutdown fences a request waiting on Taskwarrior evidence", async (t) => {
+  const f = fixture();
+  t.after(() => f.close());
+  const record = retainedGoal(f.root, 6, 1);
+  record.group.children[0].reaped = false;
+  writeFileSync(join(f.root, "groups", `${record.group.id}.json`), JSON.stringify(record.group), {
+    mode: 0o600,
+  });
+  const manager = f.manager();
+  t.after(() => manager.shutdown(false));
+  manager.owner = owner;
+  const manifest = new TuiWorkerStore(record.group.children[0].directory).readManifest();
+  const binding = managedGoalBinding(manifest);
+  let dispatched = 0;
+  const worker = await serveGoalWorker({
+    ...binding,
+    isCurrent: () => true,
+    async handle() {
+      dispatched++;
+      return { status: "active" };
+    },
+  });
+  t.after(() => worker.close());
+  await manager.goalRequest(owner, record.child, entryId, { operation: "observe" });
+  assert.equal(dispatched, 1);
+  const holder = spawn("flock", [
+    "-x",
+    join(f.root, "taskwarrior", "pi-goals.lock"),
+    process.execPath,
+    "-e",
+    "process.stdout.write('locked'); process.stdin.resume()",
+  ]);
+  t.after(() => holder.stdin!.end());
+  await once(holder.stdout!, "data");
+  const started = join(f.root, "read-started");
+  const flock = join(f.root, "flock");
+  writeFileSync(started, "");
+  writeFileSync(flock, `#!/bin/sh\necho started >> '${started}'\nexec flock "$@"\n`, {
+    mode: 0o700,
+  });
+  const watcher = watch(started);
+  t.after(() => watcher.close());
+  const entered = once(watcher, "change");
+  configureGoalBackend({ ...goalBackendSettings(), flockBinary: flock });
+  const rejected = assert.rejects(
+    manager.goalRequest(owner, record.child, entryId, { operation: "observe" }),
+    Error,
+  );
+  await entered;
+  await manager.shutdown(false);
+  const closed = once(holder, "close");
+  holder.stdin!.end();
+  await Promise.all([rejected, closed]);
+  assert.equal(dispatched, 1);
 });
 
 test("a reaped recorded Goal attempt stays current past a later stopped attempt", async () => {
@@ -210,10 +271,10 @@ test("a reaped recorded Goal attempt stays current past a later stopped attempt"
       waiting: null,
     };
     const registry = { version: 1, revision: 1, entries: [entry] };
-    savedGoalStore(owner).save(registry as any);
+    await (await savedGoalStore(owner)).save(registry as any);
     const restored = f.manager() as any;
     restored.owner = owner;
-    const details = restored.goalDetails(owner, recorded.child, entryId);
+    const details = await restored.goalDetails(owner, recorded.child, entryId);
     assert.equal(details.attempt, 1);
     assert.equal(details.sessionFile, recorded.sessionFile);
   } finally {

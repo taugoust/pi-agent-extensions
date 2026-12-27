@@ -40,7 +40,7 @@ async function humanForgetGrant(binding: HumanForgetBinding): Promise<object> {
   return grant;
 }
 
-function fixture() {
+function fixture(journal?: { save: () => void | Promise<void> }) {
   const calls: string[] = [];
   const steers: string[] = [];
   let launches = 0;
@@ -75,12 +75,18 @@ function fixture() {
     },
   };
   const saves: unknown[] = [];
-  const registry = new DelegatedGoalRegistry("parent", executor, (s) => saves.push(s));
+  const registry = new DelegatedGoalRegistry(
+    "parent",
+    executor,
+    (s) => saves.push(s),
+    undefined,
+    journal,
+  );
   let id = 0;
-  const create = (objective: string, brief?: string) =>
+  const create = (objective: string, brief?: string, requestId = String(++id)) =>
     registry.mutate("parent", {
       action: "goals.create",
-      requestId: String(++id),
+      requestId,
       expectedGoalId: null,
       objective,
       ...(brief === undefined ? {} : { brief }),
@@ -1167,7 +1173,14 @@ test(
 );
 
 test("session, idempotency, and in-flight serialization guards", async () => {
-  const f = fixture();
+  const journalEntered = Promise.withResolvers<void>(),
+    gate = Promise.withResolvers<void>();
+  const f = fixture({
+    save() {
+      journalEntered.resolve();
+      return gate.promise;
+    },
+  });
   await f.create("one");
   const entry = f.registry.snapshot().entries[0];
   const request = {
@@ -1176,10 +1189,13 @@ test("session, idempotency, and in-flight serialization guards", async () => {
     expectedGoalId: entry.id,
     expectedEntryRevision: entry.revision,
   };
-  const [a, b] = await Promise.all([
-    f.registry.mutate("parent", request),
-    f.registry.mutate("parent", request),
-  ]);
+  const starting = [f.registry.mutate("parent", request), f.registry.mutate("parent", request)];
+  await journalEntered.promise;
+  const queued = f.create("queued", undefined, "queued");
+  gate.resolve();
+  const [a, b] = await Promise.all(starting);
+  await queued;
+  await assert.rejects(f.create("different", undefined, "queued"));
   assert.deepEqual(a, b);
   assert.equal(f.launches(), 1);
   await assert.rejects(f.registry.mutate("foreign", request));
@@ -1193,15 +1209,11 @@ test("session, idempotency, and in-flight serialization guards", async () => {
       objective: "bad",
     }),
   );
-  let finish!: () => void;
-  f.executor.pause = async () =>
-    await new Promise<void>((resolve) => {
-      finish = resolve;
-    });
+  const entered = Promise.withResolvers<() => void>();
+  f.executor.pause = () => new Promise<void>(entered.resolve);
   const active = f.registry.snapshot().entries[0];
   const pause = f.act(active, "goals.pause");
-  await Promise.resolve();
-  await Promise.resolve();
+  const finish = await entered.promise;
   const later = f.act(active, "goals.clear");
   finish();
   await pause;
