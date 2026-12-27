@@ -4,7 +4,7 @@ import type {
   DelegatedGoalChild,
   DelegatedGoals,
   DelegatedGoalStopProof,
-} from "./delegated-goals.ts";
+} from "./delegated-goal-contract.ts";
 import type { SavedGoalControl } from "./saved-goal-control.ts";
 import type { WorktreeRemovalPreview } from "./worktree/removal-preview.ts";
 

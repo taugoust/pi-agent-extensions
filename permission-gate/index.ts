@@ -153,7 +153,6 @@ type FrameWaiter = {
 };
 
 type GateClaim = {
-  protocol: 1;
   rawSocket: string;
   timeoutRaw?: string;
   startup: AgentSHStartupClassification;
@@ -196,7 +195,6 @@ function claimInheritedGate(startup: AgentSHStartupClassification): GateClaim | 
   if (!socketPresent) return undefined;
 
   const claim: GateClaim = {
-    protocol: PROTOCOL_VERSION,
     rawSocket: rawSocket!,
     timeoutRaw: permissionGateTimeoutPreference(),
     startup,
@@ -211,7 +209,6 @@ const importedAgentSHStartup = classifyAgentSHStartup(process.env);
 const inheritedGateClaim = claimInheritedGate(importedAgentSHStartup);
 if (inheritedGateClaim) {
   installSubagentPermissionSelection({
-    protocol: 1,
     selected: true,
     conflict: inheritedGateClaim.startup.kind === "conflict",
   });

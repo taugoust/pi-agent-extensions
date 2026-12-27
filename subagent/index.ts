@@ -186,9 +186,10 @@ import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 
 import { MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
 import { modeDeliveryNotice } from "./operator-mode.ts";
-import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goals.ts";
+import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goal-contract.ts";
 
-import { checkPr, type GoalPr } from "../workflows/goal/prs.ts";
+import { checkPr } from "../workflows/goal/prs.ts";
+import type { GoalPr } from "../shared/goal-state.ts";
 
 type Mode = "single" | "parallel" | "chain";
 

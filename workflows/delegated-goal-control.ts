@@ -3,10 +3,11 @@ import type {
   DelegatedGoalRequest,
   DelegatedGoalObservation,
   DelegatedGoalIntent,
-} from "./delegated-goals.ts";
-import type { GoalQuestionReply } from "./goal-story.ts";
-import type { GoalReviewReference } from "./goal-review.ts";
-import { emptyGoalStory, recordGoalEvent } from "./goal-story.ts";
+} from "./delegated-goal-contract.ts";
+import type { GoalQuestionReply } from "./goal-story-contract.ts";
+import type { GoalReviewReference } from "./goal-review-contract.ts";
+import { emptyGoalStory } from "./goal-story-machine.ts";
+import { recordGoalEvent } from "./goal-story-updates.ts";
 import { validInteractionAnswer } from "../shared/task-interactions.ts";
 import { completionSummaryRejection } from "./goal/completion-summary.ts";
 import { validateGoalReview } from "./goal-review.ts";

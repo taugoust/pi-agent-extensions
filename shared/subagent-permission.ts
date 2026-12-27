@@ -21,7 +21,6 @@ export const SUBAGENT_PERMISSION_RELOAD_DRAIN_TIMEOUT_MS = 30_000;
 export const SUBAGENT_PERMISSION_RELOAD_REBIND_TIMEOUT_MS = 30_000;
 
 export type SubagentPermissionSelection = {
-  protocol: 1;
   selected: true;
   conflict: boolean;
 };

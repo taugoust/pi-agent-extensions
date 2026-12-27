@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
+import type { GoalCheck, GoalPr, PrEvent } from "../shared/goal-state.ts";
+import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { RuntimeLifetime } from "../shared/runtime-lifetime.ts";
 import {
-  type DelegatedGoalEntry,
   type DelegatedGoalExecutor,
   type DelegatedGoalRegistry,
 } from "./delegated-goals.ts";
@@ -15,9 +16,6 @@ import {
   parsePrRef,
   prFromCheck,
   PrWatchers,
-  type GoalCheck,
-  type GoalPr,
-  type PrEvent,
 } from "./goal/prs.ts";
 
 function truncateServiceTextUtf8(text: string, maxBytes: number): string {

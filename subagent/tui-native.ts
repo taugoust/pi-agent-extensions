@@ -185,7 +185,8 @@ import {
   verifyPiAutoUnappliedDraft,
   type PiAutoRepositoryBinding,
 } from "./pi-auto-goal-receipt.ts";
-import { parsePrRef, type GoalPr } from "../workflows/goal/prs.ts";
+import { parsePrRef } from "../workflows/goal/prs.ts";
+import type { GoalPr } from "../shared/goal-state.ts";
 import {
   isHumanForgetResourceStatus,
   validHumanForgetResourceViews,
@@ -202,11 +203,8 @@ import {
   verifyPiAutoClearProof,
 } from "./pi-auto-goal-clear.ts";
 import type { ChildGoalSnapshot } from "./goal-executor.ts";
-import {
-  validateDelegatedGoals,
-  type DelegatedGoalChild,
-  type PiAutoGoalView,
-} from "../workflows/delegated-goals.ts";
+import { validateDelegatedGoals } from "../workflows/delegated-goals.ts";
+import type { DelegatedGoalChild, PiAutoGoalView } from "../workflows/delegated-goal-contract.ts";
 import {
   DelegatedGoalNoEffectError,
   isDelegatedGoalNoEffectError,

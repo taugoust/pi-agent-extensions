@@ -17,12 +17,9 @@ import {
   DelegatedGoalRegistry,
   DelegatedGoalRevisionError,
   validateDelegatedGoals,
-  type DelegatedGoals,
-  type DelegatedGoalEntry,
   type DelegatedGoalExecutor,
-  type DelegatedGoalRequest,
-  type DelegatedGoalStopProof,
 } from "./delegated-goals.ts";
+import type { DelegatedGoals, DelegatedGoalEntry, DelegatedGoalRequest, DelegatedGoalStopProof } from "./delegated-goal-contract.ts";
 import { registerGoalReview, previewGoalReview } from "./goal-review.ts";
 import { confirmHumanLegacyForget } from "./human-goal-forget.ts";
 import { defaultSavedGoalRepository, validateSavedGoalRepositories } from "./goal/repositories.ts";
@@ -35,7 +32,8 @@ import {
 import { readGoalHistory } from "./goal/history.js";
 import type { GoalRuntime } from "./goal/runtime.js";
 import type { GoalCommandController } from "./goal/commands.js";
-import { parsePrRef, type GoalPr, type GoalCheck } from "./goal/prs.ts";
+import { parsePrRef } from "./goal/prs.ts";
+import type { GoalPr, GoalCheck } from "../shared/goal-state.ts";
 import type { Operation, SavedGoalPrBinding } from "./service-contract.ts";
 import { createWorkflowPrTracking } from "./service-prs.ts";
 

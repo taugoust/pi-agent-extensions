@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import type { DelegatedGoalEntry } from "./delegated-goals.ts";
+import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
 
 export function goalReviewRoot(
   owner: string,

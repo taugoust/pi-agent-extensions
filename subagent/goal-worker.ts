@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import workflows from "../workflows/index.ts";
 import progress from "../progress/index.ts";
 import { sameGoalWorker, serveGoalWorker, type GoalWorkerIdentity } from "./goal-rpc.ts";
-import type { DelegatedGoalEntry } from "../workflows/delegated-goals.ts";
+import type { DelegatedGoalEntry } from "../workflows/delegated-goal-contract.ts";
 import { dirname, join } from "node:path";
 import { installWorkerInteractions } from "../shared/foreground-tasks.ts";
 import { installGoalQuestionRecorder } from "../shared/goal-question-recorder.ts";
@@ -12,8 +12,8 @@ import {
   createGoalQuestions,
   GOAL_QUESTIONS_ENTRY,
 } from "../workflows/goal-questions.ts";
-import type { GoalQuestionReply } from "../workflows/goal-story.ts";
-import type { PrEvent } from "../workflows/goal/prs.ts";
+import type { GoalQuestionReply } from "../workflows/goal-story-contract.ts";
+import type { PrEvent } from "../shared/goal-state.ts";
 import { recordQuestionnaireQuestion } from "../shared/goal-question-journal.ts";
 import { dedicatedGoalPolicy, sameGoalLimits, type DedicatedGoalPolicy } from "./goal-policy.ts";
 import { delegatedChildGoal, type createDelegatedChildGoalService } from "../workflows/delegated-child.ts";
@@ -208,7 +208,6 @@ export default async function goalWorker(pi: ExtensionAPI) {
     );
     if (binding.questionnaireEnabled) {
       releaseInteractions = installWorkerInteractions({
-        protocol: 1,
         mode: "headless",
         workerEpoch,
         supportedKinds: ["questionnaire"],

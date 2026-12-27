@@ -1,4 +1,5 @@
-import type { GoalReviewReference, GoalReviewFileVersion } from "./goal-review.ts";
+import type { GoalReviewFileVersion } from "./goal-review.ts";
+import type { GoalReviewReference } from "./goal-review-contract.ts";
 import type { GoalReferenceRequest, WorkerReviewState } from "./goal-review-contract.ts";
 
 export type Receipt = { fingerprint: string; referenceId: string };

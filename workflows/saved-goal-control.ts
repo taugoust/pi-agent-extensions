@@ -5,7 +5,7 @@ import {
 } from "../shared/goal-text-limits.ts";
 
 import type { GoalManagement } from "./taskwarrior-goal-backend.ts";
-import type { DelegatedGoalEntry } from "./delegated-goals.ts";
+import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
 
 export const SAVED_GOAL_ACTIONS = [
   "list",

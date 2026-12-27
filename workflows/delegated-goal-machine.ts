@@ -6,8 +6,9 @@ import type {
   DelegatedGoalChild,
   DelegatedGoalObservation,
   DelegatedGoals,
-} from "./delegated-goals.ts";
-import { resolveGoalTransitionStatus, type GoalStatus } from "../shared/goal-model.ts";
+} from "./delegated-goal-contract.ts";
+import { resolveGoalTransitionStatus } from "../shared/goal-model.ts";
+import type { GoalStatus } from "../shared/goal-state.ts";
 
 import { control, type ControlEvent, type ControlResult } from "./delegated-goal-control.ts";
 import {

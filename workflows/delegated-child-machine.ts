@@ -1,5 +1,6 @@
 import type { GoalRuntime } from "./goal/runtime.js";
-import { validateDelegatedGoals, type DelegatedGoalEntry } from "./delegated-goals.ts";
+import { validateDelegatedGoals } from "./delegated-goals.ts";
+import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
 
 export const BINDING = "delegated-goal-child-binding-v1";
 type Goal = NonNullable<GoalRuntime["activeGoal"]>;

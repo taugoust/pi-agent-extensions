@@ -2,8 +2,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { GoalRuntime } from "./goal/runtime.js";
 import { goalSessionBranch } from "../shared/goal-session-state.ts";
 import type { GoalCommandController } from "./goal/commands.js";
-import type { DelegatedGoalEntry } from "./delegated-goals.ts";
-import type { PrEvent } from "./goal/prs.ts";
+import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
+import type { PrEvent } from "../shared/goal-state.ts";
 import { readGoalTasks, writeProgress } from "../shared/goal-progress.ts";
 import { createGoalStoryRecorder, GOAL_STORY_ENTRY } from "./goal-story-recorder.ts";
 import {

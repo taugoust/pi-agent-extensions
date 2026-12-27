@@ -6,8 +6,9 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ownedWorktrees } from "../shared/subagent-worktrees.ts";
 import { type TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
-import { type DelegatedGoalChild, type PiAutoGoalView } from "../workflows/delegated-goals.ts";
-import { type GoalPr, parsePrRef } from "../workflows/goal/prs.ts";
+import type { DelegatedGoalChild, PiAutoGoalView, GoalOriginBinding, DelegatedGoalClearVerification } from "../workflows/delegated-goal-contract.ts";
+import { parsePrRef } from "../workflows/goal/prs.ts";
+import type { GoalPr } from "../shared/goal-state.ts";
 import {
   type HumanForgetReport,
   isHumanForgetResourceStatus,
@@ -163,7 +164,7 @@ export class PiAutoGoalBackend<
   }
   async preparePiAutoGoalOrigins(
     roots: string[],
-    origins?: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
+    origins?: GoalOriginBinding[],
   ) {
     return await buildPiAutoRepositoryBindings(roots, origins);
   }
@@ -189,7 +190,7 @@ export class PiAutoGoalBackend<
     const manifest = readPrivateJson(manifestPath);
     const repositories = retained.repositoryBindings as PiAutoRepositoryBinding[];
     const origins =
-      retained.originBindings as import("../workflows/delegated-goals.ts").GoalOriginBinding[];
+      retained.originBindings as GoalOriginBinding[];
     if (
       origins.some((origin, index) => {
         const attempt = repositories[index];
@@ -270,7 +271,7 @@ export class PiAutoGoalBackend<
     owner: string,
     child: DelegatedGoalChild,
     entryId: string,
-    expectedOrigins: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
+    expectedOrigins: GoalOriginBinding[],
   ): Promise<
     | {
         piAutoContinuity?: {
@@ -289,7 +290,7 @@ export class PiAutoGoalBackend<
     owner: string,
     child: DelegatedGoalChild,
     entryId: string,
-    expectedOrigins: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
+    expectedOrigins: GoalOriginBinding[],
   ): Promise<
     | {
         piAutoContinuity?: {
@@ -584,7 +585,7 @@ export class PiAutoGoalBackend<
   /** Fresh clear-only authority; never reused by normal stop or launch reconciliation. */
   async verifyGoalClearable(
     owner: string,
-    context: import("../workflows/delegated-goals.ts").DelegatedGoalClearVerification,
+    context: DelegatedGoalClearVerification,
   ) {
     const { entry, child, intent, entryRevision } = context;
     if (

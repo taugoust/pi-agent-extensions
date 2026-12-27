@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { emptyGoalStory } from "./goal-story.ts";
+import { emptyGoalStory } from "./goal-story-machine.ts";
 import { initialState, step, type Event, type Observation } from "./goal-story-machine.ts";
 export { GOAL_STORY_ENTRY } from "./goal-story-machine.ts";
 

@@ -1,11 +1,8 @@
 import type { TaskInteractionInput } from "../shared/foreground-tasks.ts";
 import { validInteractionInput, validInteractionAnswer } from "../shared/task-interactions.ts";
-import {
-  validateGoalStory,
-  boundQuestionHistory,
-  type GoalQuestion,
-  type GoalQuestionReply,
-} from "./goal-story.ts";
+import { validateGoalStory } from "./goal-story.ts";
+import { boundQuestionHistory } from "./goal-story-updates.ts";
+import type { GoalQuestion, GoalQuestionReply } from "./goal-story-contract.ts";
 
 export type State = {
   workerEpoch: string;

@@ -3,7 +3,7 @@ import { TaskwarriorGoalBackend } from "../workflows/taskwarrior-goal-backend.ts
 import { goalBackendSettings } from "./goal-backend-settings.ts";
 import type { GoalQuestionHistoryEvent, GoalQuestionActor } from "./goal-question-history.ts";
 import type { GuidanceRecord, GuidanceScope } from "./guidance-contract.ts";
-import type { GoalQuestion } from "../workflows/goal-story.ts";
+import type { GoalQuestion } from "../workflows/goal-story-contract.ts";
 
 export async function currentGoalQuestionHistory(sessionId: string) {
   const service = delegatedChildGoal;

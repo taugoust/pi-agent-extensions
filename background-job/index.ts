@@ -1260,7 +1260,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
     harnessReadOnly.jobs = readonlyJobs;
     Object.assign(globalThis, { [HARNESS_READONLY_KEY]: harnessReadOnly });
     broker = {
-      protocol: 1,
       sessionId: owner,
       async execute(identity, callId, params, signal, authorize) {
         if (sessionContext?.sessionManager.getSessionId() !== owner || identity.sessionId !== owner)
@@ -1342,7 +1341,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
       return candidates[0];
     };
     localController = {
-      protocol: 1,
       sessionId: owner,
       async resolveVerification(callId, command, jobId) {
         verificationManifest(callId);

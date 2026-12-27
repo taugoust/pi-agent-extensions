@@ -1,5 +1,5 @@
 import {
-  validateGoalStory,
+  GOAL_STORY_LIMIT,
   type GoalStory,
   type GoalQuestion,
   type GoalCoverage,
@@ -7,9 +7,8 @@ import {
   type GoalActivityEvent,
   type GoalTaskStatus,
   type GoalTimelineKind,
-} from "./goal-story.ts";
-
-export const GOAL_STORY_LIMIT = 200;
+} from "./goal-story-contract.ts";
+import { validateGoalStory } from "./goal-story.ts";
 export const GOAL_STORY_ENTRY = "delegated-goal-story-v1";
 export type Observation = {
   status: string;

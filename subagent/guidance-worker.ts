@@ -54,7 +54,6 @@ export default function guidanceWorker(pi: ExtensionAPI) {
     );
   let releaseCapability: (() => void) | undefined;
   const capability: GuidanceHumanService = {
-    protocol: 1,
     mode: "headless",
     workerEpoch: runtimeEpoch,
     supportedKinds: ["questionnaire"],

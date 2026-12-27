@@ -18,7 +18,7 @@ import {
 import type { WorktreeSettingsRuntime } from "./worktree/settings.js";
 import type { GoalRuntime } from "./goal/runtime.js";
 import type { GoalCommandController } from "./goal/commands.js";
-import type { DelegatedGoalEntry } from "./delegated-goals.ts";
+import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
 import { createWorkflowGoals, GOAL_ACTIONS, uuid } from "./service-goals.ts";
 import { validateGoalManagement } from "./saved-goal-control.ts";
 import { createWorkflowWorktrees } from "./service-worktrees.ts";

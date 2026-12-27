@@ -2,7 +2,7 @@ import { randomUUID, createHash } from "node:crypto";
 import type { RuntimeLifetime } from "../shared/runtime-lifetime.ts";
 import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
 import { validInteractionInput } from "../shared/task-interactions.ts";
-import type { GoalQuestion, GoalQuestionReply } from "./goal-story.ts";
+import type { GoalQuestion, GoalQuestionReply } from "./goal-story-contract.ts";
 import { initialState, step, type Event } from "./goal-questions-machine.ts";
 export const GOAL_QUESTIONS_ENTRY = "delegated-goal-questions-v1";
 

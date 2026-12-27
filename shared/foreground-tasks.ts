@@ -39,7 +39,6 @@ export type TaskInteractionAnswer =
     };
 /** Closing a client view does not cancel a request. */
 export type WorkerInteractionsService = {
-  protocol: 1;
   mode: "headless";
   workerEpoch: string;
   supportedKinds?: Array<TaskInteractionInput["kind"]>;

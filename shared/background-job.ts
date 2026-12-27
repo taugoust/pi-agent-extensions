@@ -72,7 +72,6 @@ export function countOwnedActiveJobs(
 }
 
 export type LocalJobController = {
-  protocol: 1;
   sessionId: string;
   execute(callId: string, params: TuiWorkerJobParams, signal?: AbortSignal): Promise<any>;
   activeJobs?(): Promise<number>;
@@ -154,7 +153,6 @@ export type ParentJobIdentity = {
   placement?: JobPlacement;
 };
 export type ParentJobBroker = {
-  protocol: 1;
   sessionId: string;
   execute(
     identity: ParentJobIdentity,

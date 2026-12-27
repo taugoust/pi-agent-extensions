@@ -1,6 +1,6 @@
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import type { ReapTarget } from "../shared/worktree-contract.ts";
-import type { DelegatedGoalChild } from "../workflows/delegated-goals.ts";
+import type { DelegatedGoalChild } from "../workflows/delegated-goal-contract.ts";
 
 export interface PiAutoGoalController<
   C extends Pick<DelegatedGoalChild, "taskId" | "childId"> & { reaped?: boolean },

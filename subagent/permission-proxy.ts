@@ -22,7 +22,6 @@ const REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
 
 type JsonObject = Record<string, unknown>;
 type Claim = {
-  protocol: 1;
   socketPath: string;
   token: string;
   subagentId: string;
@@ -69,7 +68,6 @@ function claimEnvironment(): Claim | undefined {
   if (existing) return existing;
   if (!socketPresent && !tokenPresent) return undefined;
   const claim: Claim = {
-    protocol: SUBAGENT_PERMISSION_PROTOCOL_VERSION,
     socketPath,
     token,
     subagentId: process.env.PI_SUBAGENT_ID ?? "",

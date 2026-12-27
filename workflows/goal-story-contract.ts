@@ -1,6 +1,8 @@
 import type { GoalQuestionHistoryEvent } from "../shared/goal-question-history.ts";
 import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
 
+export const GOAL_STORY_LIMIT = 200;
+
 export type GoalQuestion = {
   id: string;
   revision: number;
