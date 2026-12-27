@@ -39,7 +39,6 @@ async function fixture() {
     controlToken: "f".repeat(64),
     controlSocket: store.path("control.sock"),
     sessionFile: store.path("session.jsonl"),
-    presentation: "background",
     panePid: process.pid,
     paneProcessToken: token,
     placement: {

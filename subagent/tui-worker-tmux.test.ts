@@ -94,7 +94,6 @@ test("native launcher persists a real session header before background tmux crea
       const intentPath = join(root, "launch-intent.json");
       const intent = JSON.parse(await readFile(intentPath, "utf8"));
       assert.equal(intent.schemaVersion, 1);
-      assert.equal(intent.presentation, "background");
       assert.equal(intent.ownerToken, await processIdentity(process.pid));
       assert.equal(intent.serverEpoch, "1:2");
       assert.equal(intent.socketPath, "/tmp/fake");
@@ -300,7 +299,6 @@ test("early worker exit retains bounded safe startup diagnostics", async () => {
       sessionFile: join(root, "session.jsonl"),
       workerEpoch: "epoch",
       execution: "tmux",
-      presentation: "background",
       launchMode: "guard-only",
       controlToken: "credential-must-not-be-retained",
     } as TuiWorkerManifest;
@@ -311,7 +309,6 @@ test("early worker exit retains bounded safe startup diagnostics", async () => {
     assert.equal(diagnostic.exitStatus, 17);
     assert.deepEqual(diagnostic.launch, {
       execution: "tmux",
-      presentation: "background",
       launchMode: "guard-only",
     });
     assert.doesNotMatch(text, /credential-must-not-be-retained/);
@@ -780,7 +777,6 @@ test("public reap retries after prepare_reap refusal and stops its exact group",
     sessionFile: join(directory, "session.jsonl"),
     placement,
     launchMode: "none",
-    presentation: "background",
   };
   store.writeManifest(manifest);
   let refusedWhileIdle = true;
@@ -908,7 +904,6 @@ test(
       sessionFile: join(root, "session.jsonl"),
       placement,
       launchMode: "none",
-      presentation: "background",
     };
     store.writeManifest(manifest);
     let prepareCalls = 0;
@@ -1032,7 +1027,6 @@ test(
       sessionFile: join(workerDirectory, "session.jsonl"),
       placement,
       launchMode: "none",
-      presentation: "background",
     };
     store.writeManifest(manifest);
     let prepareCalls = 0;

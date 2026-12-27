@@ -904,7 +904,6 @@ export class TuiWorkerTmux {
         // Paseo's tmux topology reads these to show the gate pane before its manifest exists.
         ownerPid: process.pid,
         ownerToken: await processIdentity(process.pid),
-        presentation: "background",
       });
       protocol.completed("intentSaved");
       try {
@@ -1136,7 +1135,6 @@ export class TuiWorkerTmux {
       placement,
       panePid,
       paneProcessToken,
-      presentation: "background",
       execution: "tmux",
       launchMode: input.launchMode,
       acceptance: input.acceptance ?? [],
@@ -1385,7 +1383,6 @@ export class TuiWorkerTmux {
       ...(exit.exitSignal !== undefined ? { exitSignal: exit.exitSignal } : {}),
       launch: {
         execution: "tmux",
-        presentation: manifest.presentation,
         launchMode:
           manifest.launchMode === "guard-only" ||
           manifest.launchMode === "none" ||

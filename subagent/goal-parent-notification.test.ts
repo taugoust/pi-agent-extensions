@@ -41,7 +41,6 @@ function manifestAt(directory: string): TuiWorkerManifest {
       paneId: "%1",
       ownershipNonce: "e".repeat(64),
     },
-    presentation: "background",
     launchMode: "none",
   };
 }

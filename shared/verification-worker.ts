@@ -60,7 +60,6 @@ export function readNativeVerificationManifest(path: string): TuiWorkerManifest 
   });
   if (
     (m.execution !== undefined && m.execution !== "tmux") ||
-    m.presentation !== "background" ||
     !m.placement ||
     m.sessionFile !== join(directory, "session.jsonl") ||
     m.controlSocket !== join(directory, "control.sock") ||

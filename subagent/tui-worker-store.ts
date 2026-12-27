@@ -314,7 +314,6 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
       Buffer.byteLength(m.activityCwd) > 4096)
   )
     throw new Error("Invalid worker launch-time checkout identity");
-  if (m.presentation !== "background") throw new Error("Invalid presentation");
   if (
     m.launchMode !== undefined &&
     m.launchMode !== "guard-only" &&

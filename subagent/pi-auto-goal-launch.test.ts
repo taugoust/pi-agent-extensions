@@ -136,7 +136,6 @@ test("pi-auto helper starts the regular worker lifecycle exactly once", async ()
     controlSocket: store.path("control.sock"),
     controlToken: "d".repeat(64),
     sessionFile,
-    presentation: "background",
     placement: {
       socketPath: "/tmp/fake-tmux",
       serverEpoch: "1:2",

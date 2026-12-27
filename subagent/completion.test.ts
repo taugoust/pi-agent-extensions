@@ -504,7 +504,6 @@ test(
       controlSocket: join(child.directory, "control.sock"),
       sessionFile: join(child.directory, "session.jsonl"),
       launchMode: "none",
-      presentation: "background",
       placement: {
         socketPath: "/tmp/not-real",
         serverEpoch: "1:2",

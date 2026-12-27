@@ -30,7 +30,6 @@ test("cleanup request IDs carry stable generation fences across retries", async 
       paneId: "%1",
       ownershipNonce: "e".repeat(64),
     },
-    presentation: "background",
   };
   store.writeManifest(manifest);
   try {

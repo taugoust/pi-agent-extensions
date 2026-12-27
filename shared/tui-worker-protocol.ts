@@ -85,7 +85,6 @@ type TuiWorkerManifestBase = {
 };
 export type TuiWorkerManifest = TuiWorkerManifestBase & {
   execution?: "tmux";
-  presentation: "background";
   placement: TuiWorkerPlacement;
   panePid?: number;
   paneProcessToken?: string;
@@ -486,7 +485,6 @@ export function publicTuiWorkerManifest(
     controlSocket: manifest.controlSocket,
     sessionFile: manifest.sessionFile,
     placement: manifest.placement,
-    presentation: manifest.presentation,
     execution: manifest.execution,
     launchMode: manifest.launchMode,
     panePid: manifest.panePid,

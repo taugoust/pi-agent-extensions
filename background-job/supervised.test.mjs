@@ -822,7 +822,6 @@ await writeFile(
       paneId: "%1",
       ownershipNonce: "e".repeat(64),
     },
-    presentation: "background",
     launchMode: "none",
   }),
   { mode: 0o600 },

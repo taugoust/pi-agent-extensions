@@ -67,7 +67,6 @@ function fixture() {
       placement,
       activityCwd: root,
       launchMode: "none",
-      presentation: "background",
     };
     store.writeManifest(manifest as any);
     return manifest;

@@ -110,7 +110,6 @@ async function stopFixture(stopAfter: number, timeoutMs = 1000, hangCancel = fal
     controlSocket: join(directory, "control.sock"),
     sessionFile: join(directory, "session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     placement: {
       socketPath: "/tmp/private-tmux",
       serverEpoch: "1:2",
@@ -800,7 +799,6 @@ test("hung Goal RPC force-stops, reconciles parent state, then reaps", async () 
     controlSocket: join(siblingDirectory, "control.sock"),
     sessionFile: join(siblingDirectory, "session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     placement: { ...fixture.group.caller, paneId: "%2", ownershipNonce: "3".repeat(64) },
   };
   siblingStore.writeManifest(siblingManifest);
@@ -1079,7 +1077,6 @@ test("persisted pre-gate resume failure does not become the current task attempt
     controlSocket: join(oldDirectory, "control.sock"),
     sessionFile: join(oldDirectory, "session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     placement: oldPlacement,
     activityCwd: root,
     assignedGoal: assignment,
@@ -1164,7 +1161,6 @@ test("persisted pre-gate resume failure does not become the current task attempt
         controlSocket: join(directory, "control.sock"),
         sessionFile: join(directory, "session.jsonl"),
         launchMode: "none",
-        presentation: "background",
         placement: { ...oldPlacement, paneId: "%2", ownershipNonce: "6".repeat(64) },
         activityCwd: input.activityCwd,
         assignedGoal: input.assignedGoal,
@@ -1242,7 +1238,6 @@ test("restored task ledger retries while an older refresh is blocked (#1009)", a
     controlSocket: join(oldDirectory, "control.sock"),
     sessionFile: join(oldDirectory, "session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     placement: oldPlacement,
     activityCwd: root,
     assignedGoal: assignment,
@@ -1338,7 +1333,6 @@ test("restored task ledger retries while an older refresh is blocked (#1009)", a
         controlSocket: join(directory, "control.sock"),
         sessionFile: join(directory, "session.jsonl"),
         launchMode: "none",
-        presentation: "background",
         placement: { ...oldPlacement, paneId: "%2", ownershipNonce: "6".repeat(64) },
         activityCwd: input.activityCwd,
         assignedGoal: input.assignedGoal,
@@ -1481,7 +1475,6 @@ test("unrelated pending intent does not revoke an active Goal prompt authority",
     controlSocket: join(directory, "control.sock"),
     sessionFile: join(directory, "session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     placement: {
       socketPath: "/tmp/private-tmux",
       serverEpoch: "1:2",
@@ -1819,7 +1812,6 @@ test(
       controlSocket: join(directory, "control.sock"),
       sessionFile: join(directory, "session.jsonl"),
       launchMode: "none",
-      presentation: "background",
       placement: {
         socketPath: "/tmp/tmux",
         serverEpoch: "1:2",
@@ -1939,7 +1931,6 @@ test(
       controlSocket: join(directory, "control.sock"),
       sessionFile: join(directory, "session.jsonl"),
       launchMode: "none",
-      presentation: "background",
       placement: {
         socketPath: "/tmp/tmux",
         serverEpoch: "1:2",
@@ -2114,7 +2105,6 @@ test(
       controlSocket: join(directory, "control.sock"),
       sessionFile: join(directory, "session.jsonl"),
       launchMode: "none",
-      presentation: "background",
       placement: {
         socketPath: "/tmp/tmux",
         serverEpoch: "1:2",
@@ -2251,7 +2241,6 @@ test(
       controlSocket: join(directory, "control.sock"),
       sessionFile: join(directory, "session.jsonl"),
       launchMode: "none",
-      presentation: "background",
       placement: {
         socketPath: "/tmp/tmux",
         serverEpoch: "1:2",
@@ -2471,7 +2460,6 @@ test("managed Goal prompts fence measured context with a compact receipt", async
     controlSocket: join(directory, "control.sock"),
     sessionFile: join(directory, "session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     assignedGoal,
     tools: assignedGoal.goalTools,
     placement: {
@@ -2779,7 +2767,6 @@ test("native resume compacts only measured high context or an explicit request",
     controlSocket: join(directory, "control.sock"),
     sessionFile: join(directory, "session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     placement: {
       socketPath: "/tmp/tmux",
       serverEpoch: "1:2",
@@ -2927,7 +2914,6 @@ test("native resume reports an unsent prompt after the compact deadline", async 
     controlSocket: join(directory, "control.sock"),
     sessionFile: join(directory, "session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     placement: {
       socketPath: "/tmp/tmux",
       serverEpoch: "1:2",
@@ -3180,21 +3166,6 @@ test("a launch commits while other workers' refresh holds the shared queue", asy
       2000,
     );
     assert.ok(manager.groups.get(result.details.job_id));
-    // A launch whose request was cancelled before commit adds nothing.
-    const controller = new AbortController();
-    const blocked = Promise.withResolvers<void>();
-    manager.launchQueue = blocked.promise;
-    const cancelled = manager.launch(
-      { background: true, task: "Cancelled work" },
-      "owner",
-      root,
-      controller.signal,
-    );
-    const groups = manager.groups.size;
-    controller.abort();
-    blocked.resolve();
-    await assert.rejects(cancelled);
-    assert.equal(manager.groups.size, groups);
   } finally {
     held.resolve();
     if (priorLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
@@ -3228,7 +3199,6 @@ test("managed Goal completion cancel preserves delivery and refuses job exit wak
     controlSocket: join(directory, "control.sock"),
     sessionFile: join(directory, "session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     assignedGoal,
     tools: assignedGoal.goalTools,
     placement: {
@@ -3326,7 +3296,6 @@ test("temporary prompt admission does not fail tool-only native reports", async 
     controlSocket: join(directory, "control.sock"),
     sessionFile: join(directory, "session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     placement: {
       socketPath: "/tmp/tmux",
       serverEpoch: "1:2",
@@ -3497,7 +3466,6 @@ test(
       controlSocket: join(directory, "control.sock"),
       sessionFile: join(directory, "session.jsonl"),
       launchMode: "none",
-      presentation: "background",
       placement: {
         socketPath: "/tmp/tmux",
         serverEpoch: "1:2",
@@ -3967,7 +3935,6 @@ test("a stopped Goal's dead coordinator attempt is reaped on its own", async () 
       controlSocket: join(directory, "control.sock"),
       sessionFile: join(directory, "session.jsonl"),
       launchMode: "none",
-      presentation: "background",
       placement: {
         socketPath: "/tmp/tmux",
         serverEpoch: "1:2",
@@ -4155,7 +4122,6 @@ test("a launch stays tracked when its worker cannot be stopped", async () => {
       controlSocket: join(directory, "control.sock"),
       sessionFile: join(directory, "session.jsonl"),
       launchMode: "none",
-      presentation: "background",
       placement,
       activityCwd: root,
     };

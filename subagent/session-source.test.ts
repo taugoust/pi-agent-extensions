@@ -107,7 +107,6 @@ test("sessionSource validates identity and only returns retained session referen
       controlSocket: join(directory, "control.sock"),
       controlToken: "f".repeat(64),
       sessionFile: join(directory, "session.jsonl"),
-      presentation: "background",
       launchMode: "none",
       placement: {
         socketPath: "/tmp/test.sock",
@@ -381,7 +380,6 @@ test("evicted retained workers remain available to read-only identity queries", 
       controlSocket: store.path("control.sock"),
       controlToken: "f".repeat(64),
       sessionFile: store.path("session.jsonl"),
-      presentation: "background" as const,
       launchMode: "none" as const,
       placement: {
         socketPath: "/tmp/test.sock",

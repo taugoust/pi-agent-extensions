@@ -29,7 +29,6 @@ async function fixture() {
     controlToken: "d".repeat(64),
     controlSocket: join(root, "control.sock"),
     sessionFile: join(root, "session.jsonl"),
-    presentation: "background",
     placement: {
       socketPath: "/fixture/tmux",
       serverEpoch: "1:2",
@@ -116,7 +115,6 @@ async function liveReapFixture(
     controlToken: "d".repeat(64),
     controlSocket: join(root, "control.sock"),
     sessionFile: join(root, "session.jsonl"),
-    presentation: "background",
     placement: {
       socketPath: "/fixture/tmux",
       serverEpoch: "1:2",

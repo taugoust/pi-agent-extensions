@@ -29,7 +29,6 @@ async function fixture() {
     sessionFile: join(directory, "session.jsonl"),
     acceptance: ["fixture"],
     verification: gates,
-    presentation: "background",
     launchMode: "none",
     placement: {
       socketPath: "/tmp/test-tmux",

@@ -853,7 +853,6 @@ export class TuiWorkerServer {
       sequence: this.state.sequence,
       pid: process.pid,
       sessionFile: this.manifest.sessionFile,
-      presentation: this.manifest.presentation,
       ...guidanceSnapshot(),
       ...(this.manifest.assignedGoal ? { assignedGoal: this.adapter.goalState?.() } : {}),
       idleDecision: [...this.idleDecisions.keys()]

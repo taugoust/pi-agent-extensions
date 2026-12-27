@@ -184,7 +184,6 @@ test("public discovery strips control capability and clones nested placement", (
     controlSocket: "/tmp/worker/control.sock",
     sessionFile: "/tmp/worker/session.jsonl",
     placement,
-    presentation: "background",
   };
   const exposed = publicTuiWorkerManifest(manifest);
   assert.equal(Object.hasOwn(exposed, "controlToken"), false);

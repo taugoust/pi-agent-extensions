@@ -539,7 +539,6 @@ test(
         controlToken: nonce,
         controlSocket: join(directory, "control.sock"),
         sessionFile: join(directory, "session.jsonl"),
-        presentation: "background",
         launchMode: "none",
         operatorCapabilityHash: createHash("sha256").update(nonce).digest("hex"),
         placement: {
