@@ -11,6 +11,7 @@ import { TuiWorkerStore, atomicPrivateJson, readPrivateJson } from "./tui-worker
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
+import { workerLockPath } from "./worker-scope.ts";
 import { serveGoalWorker } from "./goal-rpc.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import {
@@ -170,6 +171,14 @@ async function fixture() {
   };
   manager.tmux.inspect = async () => ({ dead: false });
   const held = new Set<() => void>();
+  const hold = (path: string) => {
+    const release = takeOwnerLock(path)!;
+    held.add(release);
+    return () => {
+      held.delete(release);
+      release();
+    };
+  };
   return {
     root,
     groups,
@@ -178,15 +187,8 @@ async function fixture() {
     reaped,
     stores,
     manifests,
-    /** Holds a session's owner lock, as its live Pi does. Returns the release. */
-    hold(session: string) {
-      const release = takeOwnerLock(ownerLockPath(root, session))!;
-      held.add(release);
-      return () => {
-        held.delete(release);
-        release();
-      };
-    },
+    hold: (session: string) => hold(ownerLockPath(root, session)),
+    holdWorker: (index: number) => hold(workerLockPath(manifests[index])),
     close: async () => {
       for (const release of held) release();
       await server.close();
@@ -1108,6 +1110,7 @@ test(
         },
       });
       await childServer.start();
+      f.holdWorker(1);
       childServer.settled({ assistant: { stopReason: "stop", content: "idle" } });
       f.groups[1].children[0].reaped = false;
       f.groups[1].children[0].state = "waiting";
@@ -1438,7 +1441,9 @@ test(
       "subagent-worktrees-v1",
       `${createHash("sha256").update(`session-2\0${record.taskId}`).digest("hex")}.json.lock`,
     );
-    f.manager.tmux.inspect = async () => ({ dead: true });
+    const releaseWorker = f.holdWorker(2);
+    const tmux = new TuiWorkerTmux();
+    f.manager.tmux.inspect = tmux.inspect.bind(tmux);
     const entered = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     const handle = f.server.handle.bind(f.server);
@@ -1449,6 +1454,10 @@ test(
         assert.equal(lockHeld(worktreeLock), false);
         entered.resolve();
         await resume.promise;
+        const response = await handle(request);
+        // The finished Pi exits after its final snapshot, not before the RPC probe.
+        releaseWorker();
+        return response;
       }
       return handle(request);
     };
@@ -1987,11 +1996,13 @@ test(
           prepareJobReap: (preserve) => managers[i + 1].prepareReap(`session-${i + 1}`, preserve),
         });
         await server.start();
+        f.holdWorker(i);
         server.settled({ assistant: { stopReason: "stop", content: `result-${i}` } });
         servers.push(server);
       }
       (f.server as any).adapter.prepareJobReap = (preserve: any) =>
         managers[3].prepareReap("session-3", preserve);
+      f.holdWorker(2);
       f.server.settled({ assistant: { stopReason: "stop", content: "leaf" } });
       let rootReport: any;
       const release = await managers[0].prepareReap("session-0", async (report: any) => {
