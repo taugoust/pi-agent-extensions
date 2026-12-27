@@ -1136,6 +1136,7 @@ test("persisted pre-gate resume failure does not become the current task attempt
     16,
   ) as any;
   try {
+    restored.loadRetainedGroups(owner);
     const retainedOld = restored.groups.get(oldGroupId);
     const retainedChild = retainedOld.children[0];
     assert.equal(restored.isCurrentTaskAttempt(owner, retainedOld, retainedChild), true);
@@ -1309,6 +1310,7 @@ test("restored task ledger retries while an older refresh is blocked (#1009)", a
     return [];
   };
   try {
+    manager.loadRetainedGroups(owner);
     const restoredOld = manager.groups.get(oldGroupId);
     const restoredChild = restoredOld.children[0];
     assert.equal(manager.isCurrentTaskAttempt(owner, restoredOld, restoredChild), true);
@@ -1731,12 +1733,9 @@ test(
           spec: { cwd: root, task: "Worktree UI" },
         };
         children.push(child);
-        atomicPrivateJson(join(root, "groups", `${groupId}.json`), {
-          version: 1,
-          id: groupId,
-          owner: "parent",
-          children: [child],
-        });
+        const group = { version: 1, id: groupId, owner: "parent", children: [child] };
+        publishNativeGroupMembership(root, group);
+        atomicPrivateJson(join(root, "groups", `${groupId}.json`), group);
       }
       const restored: any = new TuiNativeManager(
         root,
@@ -1744,6 +1743,7 @@ test(
         () => false,
         16,
       );
+      restored.loadRetainedGroups("parent");
       assert.equal(restored.byChild("parent", taskId).child.attempt, 3);
       assert.equal(
         restored.byChild("parent", children[2].childId).child.attempt,
@@ -2546,6 +2546,7 @@ test("managed Goal prompts fence measured context with a compact receipt", async
   };
   manager.owner = "parent";
   manager.groups.set(group.id, group);
+  publishNativeGroupMembership(root, group);
   manager.tmux.inspect = async () => ({ dead: false });
   manager.goalRequest = async (owner: string, ref: any, entryId: string, request: any) => {
     assert.equal(owner, group.owner);
@@ -3871,6 +3872,7 @@ test("resume restarts an attempt that failed before writing its manifest", async
   };
   manager.owner = owner;
   manager.groups.set(group.id, group);
+  publishNativeGroupMembership(root, group);
   manager.refresh = async () => {};
   const launches: any[] = [];
   manager.launch = async (...args: any[]) => {
