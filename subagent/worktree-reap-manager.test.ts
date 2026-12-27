@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
 import { atomicPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
+import { publishNativeGroupMembership } from "./native-group-store.ts";
 import { keptWorktreeReapReport } from "../shared/worktree-reap.ts";
 import {
   observeWorktreeIdentity,
@@ -415,6 +416,8 @@ test(
     };
     manager.groups.set(group.id, group);
     manager.groups.set(externalGroup.id, externalGroup);
+    publishNativeGroupMembership(root, group);
+    publishNativeGroupMembership(root, externalGroup);
     atomicPrivateJson(join(root, "groups", `${group.id}.json`), group);
     atomicPrivateJson(join(root, "groups", `${externalGroup.id}.json`), externalGroup);
     manager = new TuiNativeManager(
@@ -425,11 +428,19 @@ test(
     );
     manager.owner = owner;
     manager.reapReserved = true;
-    const tracked: any = manager.groups.get(externalGroup.id).children[0];
+    const tracked: any = externalGroup.children[0];
+    const inspect = manager.worktreeReapActivity.bind(manager);
+    manager.worktreeReapActivity = (...args: any[]) => {
+      publishNativeGroupMembership(root, group);
+      publishNativeGroupMembership(root, externalGroup);
+      atomicPrivateJson(join(root, "groups", `${group.id}.json`), group);
+      atomicPrivateJson(join(root, "groups", `${externalGroup.id}.json`), externalGroup);
+      return inspect(...args);
+    };
     let legacySession = false;
     manager.manifest = (observed: any) => {
-      const found = [...manager.groups.values()].find((candidate: any) =>
-        candidate.children.includes(observed),
+      const found = [group, externalGroup].find((candidate: any) =>
+        candidate.children.some((child: any) => child.childId === observed.childId),
       );
       return observed.activityCwd || legacySession
         ? {
@@ -551,7 +562,7 @@ test(
       };
       await assert.rejects(manager.worktreeReapActivity(owner, checkout, justReaped), Error);
       tracked.reaped = true;
-      const reservedRoot = manager.groups.get(group.id).children[0];
+      const reservedRoot = group.children[0];
       reservedRoot.activityCwd = checkout;
       manager.observe = async (_g: any, observed: any) => {
         observed.observationError = undefined;
@@ -730,6 +741,8 @@ test("managed activity never reads or observes a worker in an unrelated checkout
     () => false,
     16,
   );
+  publishNativeGroupMembership(root, group);
+  publishNativeGroupMembership(root, other);
   atomicPrivateJson(join(root, "groups", `${group.id}.json`), group);
   atomicPrivateJson(join(root, "groups", `${other.id}.json`), other);
   await setup.shutdown(false);

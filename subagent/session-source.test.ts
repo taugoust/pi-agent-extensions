@@ -4,6 +4,7 @@ import { chmod, link, mkdir, mkdtemp, rm, symlink, unlink, writeFile } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
+import { initializeNativeGroupStore } from "./native-group-store.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 
@@ -29,14 +30,16 @@ test("a launching worker has no messages until its session file exists", async (
     attempt: 1,
     directory,
     state: "launching",
+    operatorCapability: "2".repeat(64),
     started: false,
     reaped: false,
     spec: { task: "test", cwd: root },
     notifiedSequence: 0,
   };
-  const group: any = { id: groupId, owner, children: [child], cancelled: false };
+  const group: any = { version: 1, id: groupId, owner, children: [child], cancelled: false };
   manager.owner = owner;
   manager.groups.set(groupId, group);
+  manager.save(group);
   const input = { taskId, childId, attempt: 1, runtimeId: null };
   try {
     new TuiWorkerStore(directory, true);
@@ -140,6 +143,7 @@ test("sessionSource validates identity and only returns retained session referen
       notifiedSequence: 0,
     };
     const group: any = {
+      version: 1,
       id: groupId,
       owner,
       ownerToken: "3:4",
@@ -154,6 +158,7 @@ test("sessionSource validates identity and only returns retained session referen
     );
     manager.owner = owner;
     manager.groups.set(groupId, group);
+    manager.save(group);
     const source = manager.readonlyTaskSessionSource(owner, { taskId, childId, attempt: 2 });
     assert.equal(source.sessionFile, manifest.sessionFile);
     assert.equal(source.runtimeId, runtimeId);
@@ -429,6 +434,7 @@ test("evicted retained workers remain available to read-only identity queries", 
       ],
     };
     await writeFile(groupPath, JSON.stringify(group), { mode: 0o600 });
+    initializeNativeGroupStore(root);
 
     const manager: any = new TuiNativeManager(
       root,
@@ -440,7 +446,6 @@ test("evicted retained workers remain available to read-only identity queries", 
     assert.equal(manager.groups.has(groupId), false, "completed group starts evicted");
     assert.equal(manager.readonlyTaskList(owner)[0].childId, childId);
     assert.equal(manager.groups.has(groupId), false, "task listing evicts retained payloads");
-    assert.equal(manager.retainedGroups.has(groupId), true);
 
     const identity = { taskId, childId, attempt: 2 };
     assert.equal(manager.readonlyHasTask(owner, identity), true);
@@ -449,7 +454,6 @@ test("evicted retained workers remain available to read-only identity queries", 
     assert.equal(source.runtimeId, runtimeId);
     assert.equal(source.sessionFile, manifest.sessionFile);
     assert.equal(manager.groups.has(groupId), false, "source lookup evicts retained payloads");
-    assert.equal(manager.retainedGroups.has(groupId), true);
     assert.throws(() =>
       manager.readonlyTaskSessionSource(owner, { ...identity, runtimeId: "wrong-runtime" }),
     );
@@ -472,7 +476,6 @@ test("evicted retained workers remain available to read-only identity queries", 
       false,
       "unsuccessful lookups evict retained payloads",
     );
-    assert.equal(manager.retainedGroups.has(groupId), true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

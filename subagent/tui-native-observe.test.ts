@@ -2653,7 +2653,7 @@ test("managed Goal prompts fence measured context with a compact receipt", async
     restored.tmux.inspect = manager.tmux.inspect;
     restored.goalRequest = manager.goalRequest;
     restored.persistenceWriter = () => {};
-    const retained = restored.groups.get(group.id);
+    const retained = restored.loadRetainedGroup(group.id);
     assert.ok(retained);
     const retainedChild = retained.children[0];
     restored.refresh = async () => restored.observe(retained, retainedChild);

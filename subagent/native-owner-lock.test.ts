@@ -48,6 +48,7 @@ test("an owner is alive while its process holds the lock and gone once it is kil
   try {
     await once(owner.stdout!, "data");
     assert.equal(observer.ownerGone("killed-owner"), false);
+    assert.equal(observer.observerLease("killed-owner"), undefined);
     owner.kill("SIGKILL");
     await exited;
     assert.equal(observer.ownerGone("killed-owner"), true);
@@ -65,10 +66,13 @@ test("a reconciliation lease excludes activation until it is released", async ()
   const resumed = manager();
   try {
     const release = observer.observerLease("observed-session");
-    assert.equal(typeof release, "function");
+    const borrowed = resumed.observerLease("observed-session");
+    assert.equal(typeof borrowed, "function");
     assert.equal(observer.ownerGone("observed-session"), true);
     assert.throws(() => refused.activate("observed-session"), Error);
     release();
+    assert.throws(() => refused.activate("observed-session"), Error);
+    borrowed();
     resumed.activate("observed-session");
     assert.equal(observer.ownerGone("observed-session"), false);
   } finally {

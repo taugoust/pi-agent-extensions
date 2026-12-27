@@ -23,7 +23,23 @@ import {
   step as verificationProjectionStep,
   type Event as VerificationProjectionEvent,
 } from "./verification-projection-machine.ts";
-import { ownerLockHeld, ownerLockPath, takeOwnerLock } from "./owner-lock.ts";
+import {
+  borrowObserverLock,
+  observerLockHeld,
+  ownerLockHeld,
+  ownerLockPath,
+  takeOwnerLock,
+} from "./owner-lock.ts";
+import {
+  openNativeGroupStore,
+  cleanupNativeGroupMembership,
+  publishNativeGroupMembership,
+  removeNativeGroupMembership,
+  readNativeOwnerGroups,
+  readNativeChildGroups,
+  readNativeTaskGroups,
+  readNativePathGroups,
+} from "./native-group-store.ts";
 import {
   type Event as NativeLaunchEvent,
   type State as NativeLaunchState,
@@ -230,7 +246,6 @@ import {
 } from "../shared/subagent-worktrees.ts";
 import {
   readdirSync,
-  watch,
   existsSync,
   writeFileSync,
   unlinkSync,
@@ -593,17 +608,6 @@ type Group = {
 };
 /** One pass shares disk inventory, never cached process evidence or destructive fences. */
 type GroupInventory = Map<string, Group>;
-type RetainedGroupIndex = {
-  owner: string;
-  children: Array<{
-    childId: string;
-    taskId: string;
-    attempt: number;
-    launchNoEffect?: true;
-    reaped?: true;
-    state?: Child["state"];
-  }>;
-};
 /** Child states whose execution has ended. */
 const STOPPED_CHILD_STATES = new Set<Child["state"]>([
   "completed",
@@ -634,7 +638,6 @@ type WorkerReferenceIndex = {
 };
 type Disposition = "native" | "guard-only" | "full" | "unavailable";
 const REAPED_GROUP_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-// The sweep runs every 6 hours, so 64 groups a sweep is 256 a day, above the busiest intake.
 const MAX_RETENTION_SWEEP_GROUPS = 64;
 const active = (child: Child) =>
   ["pending", "launching", "running", "waiting"].includes(child.state);
@@ -650,7 +653,6 @@ const safelyRetainedGroup = (group: Group) =>
       child.terminalNotificationFailure === undefined &&
       (child.verification as any)?.status !== "checking",
   );
-const evictableRetainedGroup = (group: Group) => safelyRetainedGroup(group);
 const worktreeCleanupResolved = (child: Child) => {
   const report = child.worktreeCleanup;
   if (!report) {
@@ -919,7 +921,6 @@ export class TuiNativeManager {
   /** Decides which quiet worker notes were turn-end reports. */
   private turnEndNotes = new TurnEndNotes();
   private cancelTimeoutMs = TUI_WORKER_CANCEL_TIMEOUT_MS;
-  private retainedGroups = new Map<string, RetainedGroupIndex>();
   private groupIndex = new Map<string, string>();
   inventoryErrors: string[] = [];
   private savedGroups = new Map<string, string>();
@@ -932,11 +933,7 @@ export class TuiNativeManager {
   private refreshFlight?: Promise<void>;
   private groupRefreshes = new Map<Group, Promise<void>>();
   private childLaunches = new Map<Child, Promise<void>>();
-  private retentionTimer?: ReturnType<typeof setInterval>;
-  private maintenanceFlight?: Promise<void>;
   private retentionFlights = new Set<Promise<string[]>>();
-  private groupIndexTimer?: ReturnType<typeof setInterval>;
-  private groupWatcher?: ReturnType<typeof watch>;
   private reapFlights = new Set<Promise<void>>();
   /** How long an explicit reap blocks the caller before it continues in the background. */
   private reapWaitMs = 30_000;
@@ -959,7 +956,6 @@ export class TuiNativeManager {
   private backgroundFailure?: string;
   private generation = 0;
   private ownerLock?: NativeOwnerLock;
-  private observerLeases = new Map<string, NativeOwnerLock>();
   private resuming = new Set<string>();
   private initializeWorkerStore(directory: string) {
     return new TuiWorkerStore(directory, true);
@@ -995,61 +991,7 @@ export class TuiNativeManager {
     privateDirectory(join(this.root, "workers"), true);
     this.disposition = privateDisposition;
     this.ready = ready;
-    for (const name of readdirSync(join(this.root, "groups"))) {
-      if (!/^subagent-job-[a-f0-9]{24}\.json$/.test(name)) continue;
-      try {
-        const g = readPrivateJson(join(this.root, "groups", name)) as Group;
-        const persistedGroup = JSON.stringify(g);
-        this.groupDiskSnapshots.set(g, persistedGroup);
-        if (
-          g.version !== 1 ||
-          `${g.id}.json` !== name ||
-          typeof g.owner !== "string" ||
-          !Array.isArray(g.children) ||
-          g.children.length > 8 ||
-          (g.launchMode === "pi-auto-controller" &&
-            (g.children.length !== 1 || g.children[0]?.spec.assignedGoal?.backend !== "pi-auto"))
-        )
-          throw new Error("Invalid retained group");
-        if (
-          g.children.some(
-            (c) =>
-              !/^subagent-child-[a-f0-9]{24}$/.test(c.childId) ||
-              !/^subagent-task-[a-f0-9]{24}$/.test(c.taskId) ||
-              (c.spec?.cleanupWorktreesOnReap !== undefined &&
-                typeof c.spec.cleanupWorktreesOnReap !== "boolean") ||
-              (c.spec?.automaticWorktrees !== undefined &&
-                typeof c.spec.automaticWorktrees !== "boolean") ||
-              !/^[a-f0-9]{64}$/.test(c.operatorCapability) ||
-              (c.launchNoEffect !== undefined &&
-                (c.launchNoEffect !== true || c.state !== "failed")) ||
-              typeof c.directory !== "string" ||
-              (c.activityCwd !== undefined &&
-                (typeof c.activityCwd !== "string" || !isAbsolute(c.activityCwd))) ||
-              !/^[a-f0-9]{24}$/.test(basename(c.directory)) ||
-              c.directory !== join(this.root, "workers", basename(c.directory)),
-          )
-        )
-          throw new Error("Invalid retained child");
-        const retained = this.canEvictRetainedGroup(g);
-        this.restoreGroup(g);
-        this.groups.set(g.id, g);
-        this.groupIndex.set(g.id, g.owner);
-        if (retained) this.indexRetainedGroup(g);
-        // Seed the persistence baseline from disk so constructor normalization is
-        // durable only when it actually changed the record.
-        this.savedGroups.set(g.id, persistedGroup);
-      } catch {
-        this.inventoryErrors.push(
-          name,
-        ); /* Invalid records never authorize launch/control/deletion. */
-      }
-    }
-    for (const [id, group] of this.groups) {
-      if (!this.retainedGroups.has(id)) continue;
-      this.groups.delete(id);
-      this.savedGroups.delete(id);
-    }
+    openNativeGroupStore(this.root);
   }
   disposition: () => Disposition;
   private ready: () => boolean;
@@ -1167,18 +1109,16 @@ export class TuiNativeManager {
         this.groupDiskSnapshots.set(g, text);
         return;
       }
+      publishNativeGroupMembership(this.root, g);
       this.persistenceWriter(file, g);
       this.onInventoryChange?.();
       this.savedGroups.set(g.id, text);
       this.groupDiskSnapshots.set(g, text);
       this.groupIndex.set(g.id, g.owner);
       if (this.canEvictRetainedGroup(g)) {
-        this.indexRetainedGroup(g);
-        if (g.owner !== this.owner) {
-          this.groups.delete(g.id);
-          this.savedGroups.delete(g.id);
-        }
-      } else this.retainedGroups.delete(g.id);
+        this.groups.delete(g.id);
+        this.savedGroups.delete(g.id);
+      }
       return;
     }
     if (this.savedGroups.get(g.id) === text) {
@@ -1186,18 +1126,12 @@ export class TuiNativeManager {
       return;
     }
     this.refuseStaleOwnWrite(g, expectedSnapshot);
+    publishNativeGroupMembership(this.root, g);
     this.persistenceWriter(file, g);
     this.onInventoryChange?.();
     this.savedGroups.set(g.id, text);
     this.groupDiskSnapshots.set(g, text);
     this.groupIndex.set(g.id, g.owner);
-    if (this.canEvictRetainedGroup(g)) {
-      this.indexRetainedGroup(g);
-      if (g.owner !== this.owner) {
-        this.groups.delete(g.id);
-        this.savedGroups.delete(g.id);
-      }
-    } else this.retainedGroups.delete(g.id);
   }
   /**
    * Another process of the same session (the terminal and the Paseo side) may have written this
@@ -1288,7 +1222,7 @@ export class TuiNativeManager {
     }
   }
   private canEvictRetainedGroup(group: Group): boolean {
-    if (!evictableRetainedGroup(group)) return false;
+    if (!safelyRetainedGroup(group)) return false;
     for (const child of group.children) {
       if (this.reapingChildren.has(child.childId)) return false;
       if (
@@ -1308,95 +1242,45 @@ export class TuiNativeManager {
     }
     return true;
   }
-  private indexRetainedGroup(group: Group) {
-    this.retainedGroups.set(group.id, {
-      owner: group.owner,
-      children: group.children.map(
-        ({ childId, taskId, attempt, launchNoEffect, reaped, state }) => ({
-          childId,
-          taskId,
-          attempt: attempt ?? 1,
-          state,
-          ...(launchNoEffect ? { launchNoEffect } : {}),
-          ...(reaped ? { reaped } : {}),
-        }),
-      ),
-    });
-  }
   private loadRetainedGroup(id: string): Group | undefined {
-    const indexed = this.retainedGroups.get(id);
-    if (!indexed) return this.groups.get(id);
     const current = this.groups.get(id);
-    if (current && current.owner === this.owner && current.owner === indexed.owner) return current;
-    const group = readPrivateJson(join(this.root, "groups", `${id}.json`)) as Group;
-    if (
-      group.version !== 1 ||
-      group.id !== id ||
-      !/^subagent-job-[a-f0-9]{24}$/.test(group.id) ||
-      group.owner !== indexed.owner ||
-      !Array.isArray(group.children) ||
-      !this.canEvictRetainedGroup(group) ||
-      group.children.length !== indexed.children.length ||
-      group.children.some(
-        (child, index) =>
-          child.childId !== indexed.children[index].childId ||
-          child.taskId !== indexed.children[index].taskId ||
-          (child.attempt ?? 1) !== indexed.children[index].attempt ||
-          child.launchNoEffect !== indexed.children[index].launchNoEffect ||
-          !/^subagent-child-[a-f0-9]{24}$/.test(child.childId) ||
-          !/^subagent-task-[a-f0-9]{24}$/.test(child.taskId) ||
-          !/^[a-f0-9]{64}$/.test(child.operatorCapability) ||
-          !/^[a-f0-9]{24}$/.test(basename(child.directory)) ||
-          child.directory !== join(this.root, "workers", basename(child.directory)),
-      )
-    )
-      throw new Error("Retained subagent group identity changed");
+    if (current) return current;
+    let group: Group;
+    try {
+      group = this.readGroupFromDisk(id);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      this.forgetGroup(id);
+      return;
+    }
     const persisted = JSON.stringify(group);
     this.restoreGroup(group);
     this.groups.set(id, group);
+    this.groupIndex.set(id, group.owner);
     this.savedGroups.set(id, persisted);
     return group;
   }
-  private loadRetainedGroups(owner?: string): void {
-    for (const [id, group] of this.retainedGroups) {
-      if (owner !== undefined && group.owner !== owner) continue;
-      this.loadRetainedGroup(id);
-    }
+  private loadRetainedGroups(owner: string): void {
+    for (const id of readNativeOwnerGroups(this.root, owner)) this.loadRetainedGroup(id);
   }
-  private loadRetainedTaskHistory(owner: string, taskId: string) {
-    for (const [id, group] of this.retainedGroups) {
-      if (group.owner === owner && group.children.some((child) => child.taskId === taskId))
-        this.loadRetainedGroup(id);
-    }
+  private loadRetainedTaskHistory(owner: string, taskId: string): Group[] {
+    return readNativeTaskGroups(this.root, taskId)
+      .map((id) => this.loadRetainedGroup(id))
+      .filter((group): group is Group => group?.owner === owner);
   }
   private loadRetainedTarget(owner: string, params: any) {
     if (typeof params.job_id === "string") {
-      if (this.retainedGroups.get(params.job_id)?.owner === owner)
-        this.loadRetainedGroup(params.job_id);
-      return;
+      this.loadRetainedGroup(params.job_id);
+    } else if (typeof params.child_id === "string") {
+      for (const id of readNativeChildGroups(this.root, params.child_id))
+        this.loadRetainedGroup(id);
+    } else if (typeof params.task_id === "string") {
+      this.loadRetainedTaskHistory(owner, params.task_id);
     }
-    const target = params.child_id ?? params.task_id;
-    if (typeof target !== "string") return;
-    let selected: { id: string; attempt: number } | undefined;
-    for (const [id, group] of this.retainedGroups) {
-      if (group.owner !== owner) continue;
-      for (const child of group.children) {
-        if (child.childId !== target && child.taskId !== target) continue;
-        if (child.childId === target) {
-          selected = { id, attempt: child.attempt };
-          break;
-        }
-        if (!selected || child.attempt > selected.attempt)
-          selected = { id, attempt: child.attempt };
-      }
-      if (selected && group.children.some((child) => child.childId === target)) break;
-    }
-    if (selected) this.loadRetainedGroup(selected.id);
   }
   private evictRetainedGroups(owner: string) {
     for (const [id, group] of this.groups) {
       if (group.owner !== owner || !this.canEvictRetainedGroup(group)) continue;
-      this.indexRetainedGroup(group);
       this.groups.delete(id);
       this.savedGroups.delete(id);
     }
@@ -1404,21 +1288,30 @@ export class TuiNativeManager {
   private forgetGroup(id: string): void {
     this.groups.delete(id);
     this.savedGroups.delete(id);
-    this.retainedGroups.delete(id);
     this.groupIndex.delete(id);
   }
   private readGroupFromDisk(id: string): Group {
+    if (!/^subagent-job-[a-f0-9]{24}$/.test(id)) throw new Error("Invalid native group identity");
     const group = readPrivateJson(join(this.root, "groups", `${id}.json`)) as Group;
     if (
       group.version !== 1 ||
       group.id !== id ||
-      !/^subagent-job-[a-f0-9]{24}$/.test(group.id) ||
       typeof group.owner !== "string" ||
       (this.groupIndex.get(id) !== undefined && this.groupIndex.get(id) !== group.owner) ||
       !Array.isArray(group.children) ||
       group.children.length > 8 ||
+      (group.launchMode === "pi-auto-controller" &&
+        (group.children.length !== 1 ||
+          group.children[0]?.spec.assignedGoal?.backend !== "pi-auto")) ||
       group.children.some(
         (child) =>
+          (child.spec?.cleanupWorktreesOnReap !== undefined &&
+            typeof child.spec.cleanupWorktreesOnReap !== "boolean") ||
+          (child.spec?.automaticWorktrees !== undefined &&
+            typeof child.spec.automaticWorktrees !== "boolean") ||
+          (child.activityCwd !== undefined &&
+            (typeof child.activityCwd !== "string" || !isAbsolute(child.activityCwd))) ||
+          typeof child.directory !== "string" ||
           !/^subagent-child-[a-f0-9]{24}$/.test(child.childId) ||
           !/^subagent-task-[a-f0-9]{24}$/.test(child.taskId) ||
           !/^[a-f0-9]{64}$/.test(child.operatorCapability) ||
@@ -1438,108 +1331,43 @@ export class TuiNativeManager {
     try {
       const group = this.readGroupFromDisk(id);
       this.groupIndex.set(id, group.owner);
-      if (this.canEvictRetainedGroup(group)) {
-        this.indexRetainedGroup(group);
-        if (group.owner !== this.owner && this.groups.get(id)?.owner === group.owner) {
-          this.groups.delete(id);
-          this.savedGroups.delete(id);
-        }
-      } else {
-        this.retainedGroups.delete(id);
-      }
       return group;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") this.forgetGroup(id);
-      else if (!this.inventoryErrors.includes(name)) this.inventoryErrors.push(name);
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      this.forgetGroup(id);
     }
   }
-  private refreshGroupIndex(): GroupInventory {
+  private refreshGroupIndex(
+    owners: Iterable<string> = this.owner ? [this.owner] : [],
+  ): GroupInventory {
     const inventory: GroupInventory = new Map();
-    const directory = join(this.root, "groups");
-    const names = readdirSync(directory).filter((name) =>
-      /^subagent-job-[a-f0-9]{24}\.json$/.test(name),
-    );
-    const present = new Set(names.map((name) => name.slice(0, -5)));
-    for (const id of this.groupIndex.keys()) if (!present.has(id)) this.forgetGroup(id);
-    for (const name of names) {
+    for (const owner of owners)
+      for (const id of readNativeOwnerGroups(this.root, owner)) {
+        const group = this.refreshGroupIndexEntry(`${id}.json`);
+        if (group?.owner === owner) inventory.set(id, group);
+      }
+    return inventory;
+  }
+  private hostGroupInventory(): GroupInventory {
+    const inventory: GroupInventory = new Map();
+    for (const name of readdirSync(join(this.root, "groups"))) {
       const group = this.refreshGroupIndexEntry(name);
       if (group) inventory.set(group.id, group);
     }
     return inventory;
   }
-  /** Safety boundaries discover new identities without rereading unchanged unrelated groups. */
-  private discoverNewGroups(inventory: GroupInventory): void {
-    const names = readdirSync(join(this.root, "groups")).filter((name) =>
-      /^subagent-job-[a-f0-9]{24}\.json$/.test(name),
-    );
-    const present = new Set(names.map((name) => name.slice(0, -5)));
-    for (const id of this.groupIndex.keys())
-      if (!present.has(id)) {
-        this.forgetGroup(id);
-        inventory.delete(id);
-      }
-    for (const name of names) {
-      if (inventory.has(name.slice(0, -5))) continue;
-      const group = this.refreshGroupIndexEntry(name);
-      if (group) inventory.set(group.id, group);
-    }
+  /** Revalidate membership for only the owners participating in this operation. */
+  private discoverNewGroups(inventory: GroupInventory, owners: Iterable<string>): void {
+    const selected = new Set(owners);
+    const current = this.refreshGroupIndex(selected);
+    for (const [id, group] of inventory)
+      if (selected.has(group.owner) && !current.has(id)) inventory.delete(id);
+    for (const [id, group] of current) inventory.set(id, group);
   }
-  /** Replace the constructor snapshot only after this session owns its scheduler lease. */
   private reloadOwnedGroups(owner: string): void {
-    this.refreshGroupIndex();
-    for (const [id, group] of this.groups) {
-      if (group.owner !== owner) continue;
-      this.groups.delete(id);
-      this.savedGroups.delete(id);
-      this.retainedGroups.delete(id);
-    }
-    for (const [id, indexedOwner] of this.groupIndex) {
-      if (indexedOwner !== owner) continue;
-      const group = this.readGroupFromDisk(id);
-      const persisted = JSON.stringify(group);
-      const retained = this.canEvictRetainedGroup(group);
-      this.restoreGroup(group);
-      this.groups.set(id, group);
-      this.savedGroups.set(id, persisted);
-      if (retained) {
-        this.indexRetainedGroup(group);
-        this.groups.delete(id);
-        this.savedGroups.delete(id);
-      } else {
-        this.retainedGroups.delete(id);
-      }
-    }
-  }
-  private watchGroupIndex() {
-    this.groupWatcher?.close();
-    try {
-      this.groupWatcher = watch(join(this.root, "groups"), (_event, filename) => {
-        if (this.closed) return;
-        if (!filename) {
-          try {
-            this.refreshGroupIndex();
-          } catch {}
-          return;
-        }
-        this.refreshGroupIndexEntry(String(filename));
-      });
-      // Like the manager's timers, the index watcher must not keep the process alive.
-      this.groupWatcher.unref?.();
-      this.groupWatcher.on("error", () => {
-        this.groupWatcher?.close();
-        this.groupWatcher = undefined;
-      });
-    } catch {
-      this.groupWatcher = undefined;
-    }
-    if (this.groupIndexTimer) clearInterval(this.groupIndexTimer);
-    this.groupIndexTimer = setInterval(() => {
-      if (this.closed) return;
-      try {
-        this.refreshGroupIndex();
-      } catch {}
-    }, 60_000);
-    this.groupIndexTimer.unref?.();
+    for (const [id, group] of this.groups) if (group.owner === owner) this.forgetGroup(id);
+    this.loadRetainedGroups(owner);
+    this.evictRetainedGroups(owner);
   }
   /** Runs after the queued operations. With `what`, it gives up with a plain error when it can't
    * start within BOUNDED_REFRESH_MS, and then never runs. */
@@ -1612,7 +1440,6 @@ export class TuiNativeManager {
     this.reloadOwnedGroups(owner);
     this.resolveReapingCompletions(owner);
     this.notify = notify;
-    this.watchGroupIndex();
     // Restore fail-closed suppression synchronously, before quiet-state timers
     // can dispatch an older receipt after a parent restart/reload.
     for (const g of this.groups.values())
@@ -1624,23 +1451,6 @@ export class TuiNativeManager {
     if (this.timer) clearInterval(this.timer);
     this.timer = setInterval(() => this.backgroundRefresh(owner), 1000);
     this.timer.unref?.();
-    if (this.retentionTimer) clearInterval(this.retentionTimer);
-    const maintenance = () => {
-      if (this.closed || this.maintenanceFlight) return;
-      const flight = this.cleanupExpiredGroups()
-        .catch((error) => this.reportBackgroundFailure("Cleaning up expired worker groups", error))
-        .then(() => {
-          if (!this.closed) return this.reapDeadOwnerGroups(owner);
-        })
-        .catch((error) => this.reportBackgroundFailure("Reaping dead owners' workers", error))
-        .finally(() => {
-          if (this.maintenanceFlight === flight) this.maintenanceFlight = undefined;
-        });
-      this.maintenanceFlight = flight;
-    };
-    this.retentionTimer = setInterval(maintenance, 6 * 60 * 60 * 1000);
-    this.retentionTimer.unref?.();
-    maintenance();
     this.backgroundRefresh(owner);
   }
   /** A refresh nobody waits for. It retries every second, and a new failure is reported once. */
@@ -1701,11 +1511,6 @@ export class TuiNativeManager {
     this.closed = true;
     this.generation++;
     if (this.timer) clearInterval(this.timer);
-    if (this.retentionTimer) clearInterval(this.retentionTimer);
-    if (this.groupIndexTimer) clearInterval(this.groupIndexTimer);
-    this.groupWatcher?.close();
-    this.groupWatcher = undefined;
-    await this.maintenanceFlight?.catch(() => undefined);
     await Promise.allSettled([...this.descendantFlights.values()]);
     await this.launchQueue.catch(() => undefined);
     await this.queue.catch(() => undefined);
@@ -1807,6 +1612,7 @@ export class TuiNativeManager {
     latest?: { groupId: string; childId: string; attempt: number };
     ambiguous: boolean;
   } {
+    const candidates = this.loadRetainedTaskHistory(owner, child.taskId);
     let latest: { groupId: string; childId: string; attempt: number } | undefined;
     let ambiguous = false;
     // A stopped later attempt never supersedes the attempt its Goal recorded, even once that
@@ -1815,13 +1621,13 @@ export class TuiNativeManager {
       skipStopped &&
       child.spec?.assignedGoal?.backend !== "pi-auto" &&
       (child.reaped !== true || recorded);
-    const stopped = (retained: RetainedGroupIndex["children"][number]) =>
+    const stopped = (retained: Child) =>
       retained.reaped === true || STOPPED_CHILD_STATES.has(retained.state ?? "pending");
-    const skipped = (retained: RetainedGroupIndex["children"][number]) =>
+    const skipped = (retained: Child) =>
       retained.taskId !== child.taskId ||
       (retained.launchNoEffect === true && child.spec?.assignedGoal?.backend !== "pi-auto") ||
       (skipStoppedLater && retained.childId !== child.childId && stopped(retained));
-    const consider = (candidate: { id: string; children: RetainedGroupIndex["children"] }) => {
+    const consider = (candidate: Group) => {
       for (const retained of candidate.children) {
         if (skipped(retained)) continue;
         const attempt = retained.attempt ?? 1;
@@ -1836,26 +1642,7 @@ export class TuiNativeManager {
         }
       }
     };
-    const seen = new Set<string>();
-    for (const [id, indexed] of this.retainedGroups) {
-      if (indexed.owner !== owner) continue;
-      consider({ id, children: indexed.children });
-      seen.add(id);
-    }
-    for (const candidate of this.groups.values()) {
-      if (candidate.owner !== owner || seen.has(candidate.id)) continue;
-      consider({
-        id: candidate.id,
-        children: candidate.children.map((retained) => ({
-          childId: retained.childId,
-          taskId: retained.taskId,
-          attempt: retained.attempt ?? 1,
-          ...(retained.launchNoEffect ? { launchNoEffect: retained.launchNoEffect } : {}),
-          ...(retained.reaped ? { reaped: retained.reaped } : {}),
-          state: retained.state,
-        })),
-      });
-    }
+    for (const candidate of candidates) consider(candidate);
     return { latest, ambiguous };
   }
   /** Derive reachability only from validated worker identity and its exact retained
@@ -1869,7 +1656,7 @@ export class TuiNativeManager {
     inventory?: GroupInventory,
   ): Group[] {
     if (freshInventory) {
-      inventory ??= this.refreshGroupIndex();
+      inventory ??= this.refreshGroupIndex([owner]);
       if (!roots) this.loadRetainedGroups(owner);
     }
     const result: Group[] = [];
@@ -1940,12 +1727,13 @@ export class TuiNativeManager {
           if (seen.has(sessionId)) continue;
           seen.add(sessionId);
           verifiedOwners?.add(sessionId);
-          const indexed = new Map(this.groupIndex);
-          for (const [id, group] of inventory ?? []) indexed.set(id, group.owner);
-          const nested = [...indexed]
-            .filter(([, candidateOwner]) => candidateOwner === sessionId)
-            .map(([groupId]) => inventory?.get(groupId) ?? this.readGroupFromDisk(groupId))
-            .filter((group): group is Group => !!group);
+          const nested: Group[] = [];
+          for (const id of readNativeOwnerGroups(this.root, sessionId)) {
+            const group = inventory?.get(id) ?? this.refreshGroupIndexEntry(`${id}.json`);
+            if (group?.owner !== sessionId) continue;
+            inventory?.set(id, group);
+            nested.push(group);
+          }
           result.push(...nested);
           visit(nested, depth + 1);
         }
@@ -1959,50 +1747,38 @@ export class TuiNativeManager {
     return this.ownerLock !== undefined && this.ownerLock.owner === owner && this.owner === owner;
   }
   private ownsObserverLease(owner: string): boolean {
-    return this.observerLeases.has(owner);
+    return observerLockHeld(this.ownerLockPath(owner));
   }
-  // Maintenance already retries every six hours. Deduplicate each refusal cause in memory,
-  // without leaving a persistent refusal that could prevent recovery after a restart.
-  private readonly deadOwnerReapFailures = new Map<string, string>();
   private async reapDeadOwnerGroups(owner: string): Promise<void> {
     if (this.closed || this.inventoryErrors.length) return;
     const refused = (id: string, error: unknown) => {
       const cause = error instanceof Error ? error.message : String(error);
-      if (this.deadOwnerReapFailures.get(id) === cause) return;
-      this.deadOwnerReapFailures.set(id, cause);
       try {
         this.reportTerminalFailure?.(`Dead owner cleanup was refused for ${id}. ${cause}`);
       } catch {}
     };
-    try {
-      const inventory = this.refreshGroupIndex();
-      // Pane cleanup must visit the entire inventory, independently of the bounded history GC.
-      const candidates = [...inventory.keys()].sort();
-      const covered = new Set<string>();
-      for (const id of candidates) {
-        if (this.closed) return;
-        if (covered.has(id)) continue;
-        const root = inventory.get(id);
-        if (!root || root.owner === owner || !this.ownerGone(root.owner) || this.closed) continue;
-        let descendants: Group[];
-        try {
-          descendants = this.descendantGroups(
-            root.owner,
-            [root],
-            undefined,
-            false,
-            false,
-            inventory,
-          );
-        } catch (error) {
-          refused(id, error);
-          continue;
-        }
-        const groups = [root, ...descendants];
-        groups.forEach((group) => covered.add(group.id));
-        if (groups.some((group) => group.children.some((child) => this.autoReapRefused(child))))
-          continue;
-        let finished = true;
+    const inventory = this.hostGroupInventory();
+    // Pane cleanup must visit the entire inventory, independently of the bounded history GC.
+    const candidates = [...inventory.keys()].sort();
+    const covered = new Set<string>();
+    for (const id of candidates) {
+      if (this.closed) return;
+      if (covered.has(id)) continue;
+      const root = inventory.get(id);
+      if (!root || root.owner === owner || !this.ownerGone(root.owner) || this.closed) continue;
+      let descendants: Group[];
+      try {
+        descendants = this.descendantGroups(root.owner, [root], undefined, false, false, inventory);
+      } catch (error) {
+        refused(id, error);
+        continue;
+      }
+      const groups = [root, ...descendants];
+      groups.forEach((group) => covered.add(group.id));
+      if (groups.some((group) => group.children.some((child) => this.autoReapRefused(child))))
+        continue;
+      let finished = true;
+      try {
         for (const group of groups) {
           if (this.closed || !this.ownerGone(group.owner)) {
             finished = false;
@@ -2016,31 +1792,31 @@ export class TuiNativeManager {
           }
           if (!finished) break;
         }
-        if (finished && !this.closed) {
-          try {
-            const reaped = await this.reapStoppedDescendants(
-              groups,
-              { automatic: true, requireAll: true },
-              inventory,
-            );
-            if (reaped) this.deadOwnerReapFailures.delete(id);
-            else refused(id, new Error("Cleanup could not verify every stopped descendant"));
-          } catch (error) {
-            // A refused group must not block other finished owners in this pass.
-            refused(id, error);
-          }
+      } catch (error) {
+        refused(id, error);
+        continue;
+      }
+      if (finished && !this.closed) {
+        try {
+          const reaped = await this.reapStoppedDescendants(
+            groups,
+            { automatic: true, requireAll: true },
+            inventory,
+          );
+          if (!reaped) refused(id, new Error("Cleanup could not verify every stopped descendant"));
+        } catch (error) {
+          // A refused group must not block other finished owners in this pass.
+          refused(id, error);
         }
       }
-    } catch {
-      // A later maintenance pass retries the sweep.
     }
   }
   /** An owner is gone once nobody holds its lock. Holding it for reconciliation proves it too. */
   private ownerGone(owner: string): boolean {
-    return this.observerLeases.has(owner) || !ownerLockHeld(this.ownerLockPath(owner));
+    return this.ownsObserverLease(owner) || !ownerLockHeld(this.ownerLockPath(owner));
   }
   private withDeadOwnerLease(owner: string, local: () => void): boolean {
-    if (this.owner === owner || this.observerLeases.has(owner)) {
+    if (this.holdsOwnLease(owner) || this.ownsObserverLease(owner)) {
       local();
       return true;
     }
@@ -2084,13 +1860,7 @@ export class TuiNativeManager {
   }
   /** Takes a gone owner's lock, so its groups can be reconciled until the release runs. */
   private observerLease(owner: string): (() => void) | undefined {
-    const lease = this.tryOwnerLease(owner);
-    if (!lease) return;
-    this.observerLeases.set(owner, lease);
-    return () => {
-      lease.release();
-      if (this.observerLeases.get(owner) === lease) this.observerLeases.delete(owner);
-    };
+    return borrowObserverLock(this.ownerLockPath(owner));
   }
   /** Strings whose presence elsewhere pins a group. Undefined when a session id is missing. */
   private removalReferenceSet(candidate: Group): Set<string> | undefined {
@@ -2221,7 +1991,6 @@ export class TuiNativeManager {
   }
   private async hasWorktreeRegistryDependency(group: Group): Promise<boolean> {
     try {
-      const groups = [...this.groupIndex.keys()].map((id) => this.readGroupFromDisk(id));
       await pruneOwnedWorktrees(async (record) => {
         if (!this.ownsObserverLease(group.owner)) return false;
         const current = this.readGroupFromDisk(group.id);
@@ -2231,6 +2000,13 @@ export class TuiNativeManager {
         );
         if (!creator || creator.reaped !== true) return false;
         const users = [record, ...(record.borrowers ?? [])];
+        const candidates = new Set([
+          ...readNativePathGroups(this.root, record.path),
+          ...users.flatMap((user) => readNativeChildGroups(this.root, user.childId)),
+        ]);
+        const groups = [...candidates]
+          .map((id) => this.refreshGroupIndexEntry(`${id}.json`))
+          .filter((other): other is Group => !!other);
         const hasReapedProof = (user: WorktreeIdentity) =>
           groups.some(
             (other) =>
@@ -2633,6 +2409,13 @@ export class TuiNativeManager {
       atomicPrivateJson(path, { version: 1, at: new Date().toISOString(), kept: report });
     } catch {}
   }
+  async maintainHost(now = Date.now(), report?: (message: string) => void): Promise<string[]> {
+    this.reportTerminalFailure = report;
+    cleanupNativeGroupMembership(this.root);
+    const removed = await this.cleanupExpiredGroups(now);
+    await this.reapDeadOwnerGroups("");
+    return removed;
+  }
   /** Bounded, explicit low-frequency cleanup for fully retained inactive-owner groups. */
   async cleanupExpiredGroups(now = Date.now()): Promise<string[]> {
     const flight = this.cleanupExpiredGroupFiles(now);
@@ -2886,11 +2669,11 @@ export class TuiNativeManager {
             for (const worker of pending.workers)
               this.removeRetainedWorkerDirectory(worker.directory, worker);
             unlinkSync(join(groupsDirectory, name));
+            removeNativeGroupMembership(this.root, group);
             this.onInventoryChange?.();
             kept.delete(group.id);
             removed.push(group.id);
             this.forgetGroup(group.id);
-            this.groupIndex.delete(group.id);
           } catch (error) {
             keep(name, "cleanup-error");
             throw error;
@@ -2924,12 +2707,12 @@ export class TuiNativeManager {
     inventory?: GroupInventory,
   ): Promise<Group[]> {
     if (this.closed) return [];
-    inventory ??= freshInventory ? this.refreshGroupIndex() : undefined;
+    inventory ??= freshInventory ? this.refreshGroupIndex([owner]) : undefined;
     const groups =
       targets ??
       this.descendantGroups(owner, undefined, undefined, false, freshInventory, inventory);
     if (!groups.length) return groups;
-    inventory ??= this.refreshGroupIndex();
+    inventory ??= new Map(groups.map((group) => [group.id, group]));
     for (const session of new Set(groups.map((g) => g.owner))) {
       if (this.closed) break;
       const processGone = this.ownerGone(session);
@@ -2974,7 +2757,7 @@ export class TuiNativeManager {
     } = {},
     inventory?: GroupInventory,
   ): Promise<void> {
-    if (this.owner !== g.owner) inventory ??= this.refreshGroupIndex();
+    if (this.owner !== g.owner) inventory ??= this.refreshGroupIndex([g.owner]);
     if (
       !lifecycleDecision({
         type: "reapChildAdmission",
@@ -3196,6 +2979,7 @@ export class TuiNativeManager {
     owner: string,
     child: Pick<Child, "taskId"> & Partial<Pick<Child, "attempt" | "spec">>,
   ): number {
+    const candidates = this.loadRetainedTaskHistory(owner, child.taskId);
     let highest = child.attempt ?? 1;
     const seen = (other: { taskId: string; attempt?: number; launchNoEffect?: true }) => {
       if (
@@ -3205,18 +2989,12 @@ export class TuiNativeManager {
         return;
       highest = Math.max(highest, other.attempt ?? 1);
     };
-    for (const [, indexed] of this.retainedGroups) {
-      if (indexed.owner === owner) indexed.children.forEach(seen);
-    }
-    for (const group of this.groups.values()) {
-      if (group.owner === owner) group.children.forEach(seen);
-    }
+    for (const group of candidates) group.children.forEach(seen);
     return highest + 1;
   }
   /** Another unreaped attempt of the same task is newer than this child. */
   private newerAttempt(owner: string, c: Child): boolean {
-    for (const group of this.groups.values()) {
-      if (group.owner !== owner) continue;
+    for (const group of this.loadRetainedTaskHistory(owner, c.taskId)) {
       for (const other of group.children)
         if (other.taskId === c.taskId && (other.attempt ?? 1) > (c.attempt ?? 1)) return true;
     }
@@ -3235,11 +3013,18 @@ export class TuiNativeManager {
     },
     inventory?: GroupInventory,
   ) {
-    inventory ??= this.refreshGroupIndex();
+    inventory ??= this.refreshGroupIndex([g.owner]);
     const owners = new Set<string>();
     // Cleanup ancestry is a target-specific safety fence, not another host-wide scan.
-    this.discoverNewGroups(inventory);
-    const nested = this.descendantGroups(g.owner, [{ ...g, children: [c] }], owners, true, false);
+    this.discoverNewGroups(inventory, [g.owner]);
+    const nested = this.descendantGroups(
+      g.owner,
+      [{ ...g, children: [c] }],
+      owners,
+      true,
+      false,
+      inventory,
+    );
     const ownerIds = [...owners].sort();
     const targetRows = [
       { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
@@ -3383,24 +3168,20 @@ export class TuiNativeManager {
     // An unrelated worker updating its record must not block the reap.
     const groupSnapshot = () => {
       const snapshot = new Map<string, string>();
-      // Discover newly published groups, but reread only relevant owners at each safety fence.
-      for (const name of readdirSync(join(this.root, "groups"))) {
-        if (!/^subagent-job-[a-f0-9]{24}\.json$/.test(name)) continue;
-        const id = name.slice(0, -5);
-        const indexed = inventory!.get(id);
-        if (indexed && !owners.has(indexed.owner)) continue;
-        const group = this.readGroupFromDisk(id);
-        if (!indexed) inventory!.set(id, group);
-        if (!owners.has(group.owner)) continue;
-        const relevant =
-          group &&
-          (nestedIds.has(id) ||
-            group.children.some((child) => {
-              const cwd = child.activityCwd ?? pendingCheckout(child);
-              return targetPaths.some((path) => pathWithin(path, cwd));
-            }));
-        if (relevant) snapshot.set(id, JSON.stringify(group));
-      }
+      for (const owner of owners)
+        for (const id of readNativeOwnerGroups(this.root, owner)) {
+          const group = this.refreshGroupIndexEntry(`${id}.json`);
+          if (group?.owner !== owner) continue;
+          inventory!.set(id, group);
+          const relevant =
+            group &&
+            (nestedIds.has(id) ||
+              group.children.some((child) => {
+                const cwd = child.activityCwd ?? pendingCheckout(child);
+                return targetPaths.some((path) => pathWithin(path, cwd));
+              }));
+          if (relevant) snapshot.set(id, JSON.stringify(group));
+        }
       return snapshot;
     };
     const expectedGroups = groupSnapshot();
@@ -3715,7 +3496,7 @@ export class TuiNativeManager {
       actionGroups.some((group) => group.children.some((child) => this.autoReapRefused(child)))
     )
       return false;
-    inventory ??= this.refreshGroupIndex();
+    inventory ??= new Map(actionGroups.map((group) => [group.id, group]));
     const processGone = new Map<string, boolean>();
     for (const nested of actionGroups)
       if (!processGone.has(nested.owner))
@@ -8589,17 +8370,8 @@ export class TuiNativeManager {
       await Promise.allSettled([...this.groupRefreshes.values()]);
       await Promise.allSettled([...this.childLaunches.values()]);
       await (async () => {
-        const inventory = new TuiNativeManager(
-          this.root,
-          this.disposition,
-          () => false,
-          this.groupLimit,
-        );
-        if (inventory.inventoryErrors.length)
-          throw new Error(
-            `Subagent inventory is unverifiable: ` +
-              `${inventory.inventoryErrors.slice(0, 16).join(", ")}`,
-          );
+        const inventory = this.refreshGroupIndex([owner]);
+        this.descendantGroups(owner, [...inventory.values()], undefined, true, false, inventory);
         const groups = [...this.groups.values()].filter((g) => g.owner === owner);
         for (const g of groups) {
           for (const c of g.children) await this.observe(g, c);
@@ -8687,16 +8459,16 @@ export class TuiNativeManager {
     if ((!justReaped && this.owner !== owner) || (!this.reapReserved && !justReaped))
       throw new Error("Worktree cleanup requires the owning subagent reservation");
     if (justReaped) {
-      if (inventory) this.discoverNewGroups(inventory);
-      else inventory = this.refreshGroupIndex();
+      if (inventory) this.discoverNewGroups(inventory, [owner]);
+      else inventory = this.refreshGroupIndex([owner]);
     }
     this.loadRetainedGroups(owner);
     let persistedIdentityMatches = false;
     if (justReaped) {
-      for (const [id, indexedOwner] of this.groupIndex) {
-        if (indexedOwner !== justReaped.ownerSessionId) continue;
+      for (const id of readNativeChildGroups(this.root, justReaped.childId)) {
         const group = this.readGroupFromDisk(id);
         if (
+          group.owner === justReaped.ownerSessionId &&
           group.children.some(
             (child) =>
               child.taskId === justReaped.taskId &&
@@ -8754,10 +8526,7 @@ export class TuiNativeManager {
     path: string,
     supervisors: AttemptIdentity[],
   ): Promise<WorktreeConflict | undefined> {
-    const fresh = new TuiNativeManager(this.root, this.disposition, () => false, this.groupLimit);
-    if (fresh.inventoryErrors.length)
-      throw new Error("Managed subagent activity inventory is unavailable");
-    return fresh.inspectWorktreeActivity(physicalPath(path).path, supervisors);
+    return this.inspectWorktreeActivity(physicalPath(path).path, supervisors);
   }
   private async inspectWorktreeActivity(
     targetPath: string,
@@ -8765,9 +8534,10 @@ export class TuiNativeManager {
     extraGroups: readonly Group[] = [],
     idlePeers?: Set<string>,
   ): Promise<WorktreeConflict | undefined> {
-    const groups = new Map(
-      [...this.groups.values(), ...extraGroups].map((group) => [group.id, group]),
-    );
+    const candidates = readNativePathGroups(this.root, targetPath)
+      .map((id) => this.refreshGroupIndexEntry(`${id}.json`))
+      .filter((group): group is Group => !!group);
+    const groups = new Map([...candidates, ...extraGroups].map((group) => [group.id, group]));
     // Only workers that use this worktree count. A worker in another worktree nested inside it
     // uses that one, and a worker elsewhere is never read or observed.
     const nested = (await ownedWorktrees())
@@ -8966,10 +8736,10 @@ export class TuiNativeManager {
     return [...latest.values()];
   }
   hasOwnedGroups(owner: string): boolean {
-    return (
-      [...this.groups.values()].some((g) => g.owner === owner) ||
-      [...this.retainedGroups.values()].some((group) => group.owner === owner)
-    );
+    return readNativeOwnerGroups(this.root, owner).some((id) => {
+      const group = this.refreshGroupIndexEntry(`${id}.json`);
+      return group?.owner === owner;
+    });
   }
   async completionInventory(owner: string) {
     if (!this.lifecycleContext(owner)) throw new Error("Subagent inventory session changed");
@@ -9056,7 +8826,7 @@ export class TuiNativeManager {
     params: any,
     inventory?: GroupInventory,
   ): Promise<void> {
-    inventory ??= this.refreshGroupIndex();
+    inventory ??= this.refreshGroupIndex([owner]);
     let ownsReapFlight = false;
     if (params.force === true && g.children.some(active)) await this.cancelGroup(g);
     if (params.force === true) this.requireForceReapAdmission(g);
@@ -9142,7 +8912,7 @@ export class TuiNativeManager {
             throw new Error("Group is busy. reap never cancels active or waiting work");
           throw new Error("Pending group work must finish or be explicitly cancelled before reap");
         }
-        this.discoverNewGroups(inventory!);
+        this.discoverNewGroups(inventory!, [owner]);
         const nestedIds = new Set(
           this.descendantGroups(owner, [g], undefined, false, false).map((group) => group.id),
         );
@@ -9196,7 +8966,7 @@ export class TuiNativeManager {
       // Do not keep the manager's mutation queue held while the child runs its
       // potentially long verification/cleanup flight. Status and cancellation
       // can proceed; g.reaping prevents prompts, launches and duplicate reap.
-      this.discoverNewGroups(inventory);
+      this.discoverNewGroups(inventory, [owner]);
       const nestedIds = new Set(
         this.descendantGroups(owner, [g], undefined, false, false).map((group) => group.id),
       );
@@ -9346,7 +9116,7 @@ export class TuiNativeManager {
       await this.cancelGroup(directGroup);
     if (op === "reap" && params.force === true && directGroup)
       this.requireForceReapAdmission(directGroup);
-    const inventory = op === "reap" ? this.refreshGroupIndex() : undefined;
+    const inventory = op === "reap" ? this.refreshGroupIndex([owner]) : undefined;
     const descendantRead =
       ["list", "tasks"].includes(op) ||
       (["cancel", "reap"].includes(op) && !directTarget) ||
@@ -9671,7 +9441,7 @@ export class TuiNativeManager {
       const target = params.child_id ?? params.task_id;
       const foreignChild =
         target &&
-        [...this.groups.values(), ...this.retainedGroups.values()].some(
+        [...this.groups.values()].some(
           (group) =>
             group.owner !== owner &&
             group.children.some((child) => child.childId === target || child.taskId === target),
@@ -10473,5 +10243,23 @@ export class TuiNativeManager {
       }),
       stale,
     );
+  }
+}
+
+/** A single external host-maintenance owner calls this. It starts no scheduler or timer. */
+export async function maintainNativeGroups(
+  root: string,
+  options: { now?: number; report?: (message: string) => void } = {},
+): Promise<string[]> {
+  const manager = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    1,
+  );
+  try {
+    return await manager.maintainHost(options.now, options.report);
+  } finally {
+    await manager.shutdown();
   }
 }

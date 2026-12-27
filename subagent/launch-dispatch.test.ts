@@ -328,7 +328,7 @@ test("a startup prompt keeps its request id across an unacknowledged send", asyn
       () => true,
       16,
     );
-    const group = restored.groups.get(f.group.id);
+    const group = restored.loadRetainedGroup(f.group.id);
     await restored.sendPromptsAfterStart(group, group.children[0], f.manifest);
     await until(() => f.messages.length === 2);
     assert.equal(ids.length, 2);
@@ -497,7 +497,7 @@ test("a restarted TUI manager confirms dispatch even after the worker ended", as
       16,
     );
     restored.tmux.inspect = async () => ({ dead: true });
-    const group = restored.groups.get(f.group.id);
+    const group = restored.loadRetainedGroup(f.group.id);
     const child = group.children[0];
     assert.equal(child.started, false);
     await restored.observe(group, child);
@@ -597,7 +597,7 @@ test("raw old running data recovers a dispatched initial prompt", async () => {
       16,
     );
     restored.tmux.inspect = async () => ({ dead: true });
-    const group = restored.groups.get(f.group.id);
+    const group = restored.loadRetainedGroup(f.group.id);
     const child = group.children[0];
     assert.deepEqual(child.launch, { rec: "failed", started: false, noEffect: false });
     await restored.observe(group, child);
@@ -638,7 +638,7 @@ test("a restored parent expires a queued launch from its saved deadline", async 
       () => true,
       16,
     );
-    const group = restored.groups.get(f.group.id);
+    const group = restored.loadRetainedGroup(f.group.id);
     const child = group.children[0];
     assert.equal(child.launch.deadline, 0);
     let stops = 0;

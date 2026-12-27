@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { TuiWorkerStore, atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TuiNativeManager } from "./tui-native.ts";
+import { publishNativeGroupMembership } from "./native-group-store.ts";
 import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
 import { workerLockPath } from "./worker-scope.ts";
 import { serveGoalWorker } from "./goal-rpc.ts";
@@ -149,7 +150,10 @@ async function fixture() {
     16,
   );
   await initial.shutdown(false);
-  for (const g of groups) atomicPrivateJson(join(root, "groups", `${g.id}.json`), g);
+  for (const g of groups) {
+    publishNativeGroupMembership(root, g);
+    atomicPrivateJson(join(root, "groups", `${g.id}.json`), g);
+  }
   const server = new TuiWorkerServer(stores[2], {
     isIdle: () => true,
     send() {},
@@ -165,6 +169,10 @@ async function fixture() {
     16,
   );
   manager.owner = "session-0";
+  for (const group of groups) {
+    manager.loadRetainedGroups(group.owner);
+    manager.evictRetainedGroups(group.owner);
+  }
   const reaped: string[] = [];
   manager.tmux.reap = async (m: any) => {
     reaped.push(m.childId);
@@ -278,6 +286,7 @@ test("dead-owner sweep reaps finished groups but leaves live work alone", async 
         },
       ],
     };
+    publishNativeGroupMembership(f.root, liveWorkerGroup);
     atomicPrivateJson(join(f.root, "groups", `${liveWorkerGroup.id}.json`), liveWorkerGroup);
 
     f.hold("unrelated");
@@ -288,18 +297,7 @@ test("dead-owner sweep reaps finished groups but leaves live work alone", async 
     manager.tmux.reap = async (manifest: any) => {
       f.reaped.push(manifest.childId);
     };
-    const sweep = manager.reapDeadOwnerGroups.bind(manager);
-    let resolveSweepStarted!: () => void;
-    const sweepStarted = new Promise<void>((resolve) => (resolveSweepStarted = resolve));
-    let sweepFlight: Promise<void> | undefined;
-    manager.reapDeadOwnerGroups = (owner: string) => {
-      sweepFlight = sweep(owner);
-      resolveSweepStarted();
-      return sweepFlight;
-    };
-    manager.activate("root-session");
-    await sweepStarted;
-    await sweepFlight;
+    await manager.reapDeadOwnerGroups("root-session");
     assert.deepEqual(
       f.reaped,
       [...finished].reverse().map((group) => group.children[0].childId),
@@ -326,7 +324,6 @@ test("one dead-owner pass reaches roots and lost Goal coordinators past 64 group
     });
     const notices: string[] = [];
     manager.reportTerminalFailure = (message: string) => notices.push(message);
-    // A mismatched start token proves the saved owner is gone, even if its PID was reused.
     const deadToken = `${process.pid}:0`;
     for (const [index, group] of f.groups.slice(0, 3).entries()) {
       group.parentOwnerToken = deadToken;
@@ -362,6 +359,7 @@ test("one dead-owner pass reaches roots and lost Goal coordinators past 64 group
         ],
       };
       extras.push(group);
+      publishNativeGroupMembership(f.root, group);
       atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
     }
     f.hold("live-root");
@@ -1808,7 +1806,7 @@ test(
       let heldLease: (() => void) | undefined;
       f.manager.tmux.reap = async (manifest: any) => {
         if (manifest.childId === f.manifests[2].childId) {
-          heldLease = f.manager.observerLease("session-1", true);
+          heldLease = f.hold("session-1");
           assert.equal(typeof heldLease, "function");
           throw new Error("planned first-group reap failure");
         }
@@ -2040,21 +2038,33 @@ test("old live worker cannot be stopped by reap without recursive cleanup capabi
   }
 });
 
-test("parallel dead-owner reconciliations fail closed and can retry", async () => {
+test("parallel worktree reaps share observer leases until every borrower finishes", async () => {
   const f = await fixture();
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let calls = 0;
+  f.manager.worktreeReapActivity = async () => false;
+  f.manager.runWorktreeReap = async () => {
+    calls++;
+    if (calls === 1) {
+      entered.resolve();
+      await resume.promise;
+    }
+    return emptyReapReport();
+  };
   try {
-    const first = f.manager.observerLease("session-2", true);
-    assert.ok(first, "a proven-dead owner's lease is available");
-    assert.equal(f.manager.observerLease("session-2", true), undefined);
-    first();
-    const retry = f.manager.observerLease("session-2", true);
-    assert.equal(
-      typeof retry,
-      "function",
-      "the lease is available after the first flight releases it",
-    );
-    retry!();
+    const first = f.manager.reconcileWorktrees(f.groups[0], f.groups[0].children[0], {});
+    await waitForBarrier(entered.promise, first);
+    await f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
+    assert.equal(calls, 2);
+    assert.equal(ownerLockHeld(ownerLockPath(f.root, "session-2")), true);
+    assert.equal(ownerLockHeld(ownerLockPath(f.root, "session-3")), true);
+    resume.resolve();
+    await first;
+    assert.equal(ownerLockHeld(ownerLockPath(f.root, "session-2")), false);
+    assert.equal(ownerLockHeld(ownerLockPath(f.root, "session-3")), false);
   } finally {
+    resume.resolve();
     await f.close();
   }
 });

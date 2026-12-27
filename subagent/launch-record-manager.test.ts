@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { TuiNativeManager } from "./tui-native.ts";
+import { initializeNativeGroupStore } from "./native-group-store.ts";
 import { atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
 import { setLaunchRecord, type LaunchRecord } from "./launch-record.ts";
 
@@ -39,6 +40,7 @@ test("TUI restores and saves launch records", async () => {
   };
   const path = join(root, "groups", `${groupId}.json`);
   atomicPrivateJson(path, group);
+  initializeNativeGroupStore(root);
   const manager: any = new TuiNativeManager(
     root,
     () => "native",
@@ -46,7 +48,7 @@ test("TUI restores and saves launch records", async () => {
     16,
   );
   try {
-    const restored = manager.groups.get(groupId);
+    const restored = manager.loadRetainedGroup(groupId);
     assert.ok(restored);
     const children = restored.children;
     assert.deepEqual(

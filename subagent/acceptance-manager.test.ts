@@ -389,7 +389,7 @@ test(
           16,
         ),
       );
-      const loaded = restored.groups.get(f.group.id);
+      const loaded = restored.loadRetainedGroup(f.group.id);
       const cold = restored.publicGroup(loaded).children[0];
       unaccepted(cold);
       assert.equal(cold.historical_verification.provenance, "retained-unverified");
@@ -465,7 +465,7 @@ test(
           16,
         ),
       );
-      unaccepted(restored.publicGroup(restored.groups.get(f.group.id)).children[0]);
+      unaccepted(restored.publicGroup(restored.loadRetainedGroup(f.group.id)).children[0]);
       assert.equal(child(await f.operation(restored, "status")).accepted_delivery, true);
       const result = await f.operation(restored, "result", { diagnostics: true });
       assert.equal(result.details.accepted_delivery, true);
