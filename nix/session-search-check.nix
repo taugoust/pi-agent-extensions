@@ -1,12 +1,17 @@
 { pkgs, self }:
 let
   runtime = pkgs.callPackage ./session-search-package.nix { src = "${self}/session-search"; };
+  bundle = self.lib.mkExtensionBundle {
+    inherit pkgs;
+    extensions = [ "session-search" ];
+  };
 in
 pkgs.runCommand "pi-session-search-behavior-check"
   {
     nativeBuildInputs = [
       pkgs.nodejs
       pkgs.coreutils
+      pkgs.jq
     ];
   }
   ''
@@ -14,6 +19,10 @@ pkgs.runCommand "pi-session-search-behavior-check"
     test -f ${runtime}/index.ts
     test -f ${runtime}/index-worker.js
     test -f ${runtime}/LICENSE
+    test -f ${bundle}/session-search/index-worker.js
+    test -f ${bundle}/shared/extension-defaults.ts
+    test "$(jq '[.pi.extensions[] | select(. == "session-search")] | length' \
+      ${bundle}/package.json)" -eq 1
     cp -R ${runtime} "$TMPDIR/runtime"
     chmod -R u+w "$TMPDIR/runtime"
     cp ${self}/session-search/index.test.ts "$TMPDIR/runtime/index.test.ts"

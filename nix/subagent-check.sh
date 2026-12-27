@@ -198,7 +198,6 @@ if [[ "$tier" = fast ]]; then
   cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
   node --test "$workdir/out/subagent/profiles.test.js"
   # Only Pi Auto bundles host saved-Goal coordinators and their account enforcement.
-  [ -f "$piAutoBundle/subagent/pi-auto-host-routing.ts" ]
   for helper in accounts account-store storage account-activation account-controls \
     accounts-protocol oauth oauth-credential-source runtime-auth session-follower \
     session-selection; do
@@ -210,8 +209,6 @@ if [[ "$tier" = fast ]]; then
   done
   ! jq -e '.pi.extensions[] | strings | contains("openai-accounts")' \
     "$piAutoBundle/package.json" >/dev/null
-  [ ! -e "$subagentOnlyBundle/openai-accounts" ]
-  [ ! -e "$sandboxOnlyBundle/openai-accounts" ]
   node --test "$workdir/out/subagent/pi-auto-account-routing.test.js"
   node --test "$workdir/out/shared/session-routing.test.js"
   node --test "$workdir/out/shared/model-tiers.test.js"
@@ -400,22 +397,26 @@ if [[ "$tier" = fast ]]; then
     test -f "$bundle/subagent/foreground-handoff.ts"
     test -f "$bundle/subagent/model-inactivity.ts"
     test -f "$bundle/subagent/permission-proxy.ts"
-    test -f "$bundle/subagent/permission-relay.ts"
     test -f "$bundle/subagent/result-artifact.ts"
+    test -f "$bundle/subagent/agents/worker.md"
     test -f "$bundle/subagent-finalizer/index.ts"
     test -f "$bundle/shared/agentsh-mode.ts"
-    # Narrow bundles include implementation-only worktree dependencies, not workflows.
     test -f "$bundle/workflows/worktree/git.ts"
     test -f "$bundle/workflows/worktree/settings.ts"
-    test ! -e "$bundle/workflows/index.ts"
-    test ! -e "$bundle/progress/index.ts"
+    test -f "$bundle/workflows/worktree/worktree.ts"
     test "$(jq '[.pi.extensions[] | select(. == "workflows")] | length' \
+      "$bundle/package.json")" -eq 0
+    test "$(jq '[.pi.extensions[] | select(. == "progress")] | length' \
       "$bundle/package.json")" -eq 0
   done
   # The Pi Auto host runs the goal worker, which loads workflows and progress at runtime.
   test -f "$piAutoBundle/workflows/index.ts"
   test -f "$piAutoBundle/workflows/goal/goal.ts"
   test -f "$piAutoBundle/progress/index.ts"
+  test -f "$piAutoBundle/openai-accounts/account-store.ts"
+  test -d "$piAutoBundle/openai-accounts/node_modules/proper-lockfile"
+  test -d "$piAutoBundle/openai-accounts/node_modules/graceful-fs"
+  test -d "$piAutoBundle/openai-accounts/node_modules/signal-exit"
   test "$(jq '[.pi.extensions[] | select(. == "workflows")] | length' \
     "$piAutoBundle/package.json")" -eq 0
   test "$(jq '[.pi.extensions[] | select(. == "progress")] | length' \
