@@ -271,7 +271,7 @@ async function mergedPrCleanupStillAuthorized(
         (binding.service !== undefined && binding.service !== service)
       )
         return false;
-      const revision = service.savedGoalPrCleanupRevision({
+      const revision = await service.savedGoalPrCleanupRevision({
         sessionId: session.getSessionId?.(),
         serviceEpoch: service.serviceEpoch,
         entryId: goalId,

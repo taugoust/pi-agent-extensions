@@ -200,9 +200,9 @@ test(
     const pending = service.request(input);
     const q = service.snapshot()[0];
     const reply = { questionId: q.id, questionRevision: q.revision, workerEpoch: "epoch", answer };
-    assert.throws(() => service.answer({ ...reply, workerEpoch: "foreign" }, "r"));
-    assert.throws(() => service.answer({ ...reply, questionRevision: 2 }, "r"));
-    assert.throws(() =>
+    await assert.rejects(() => service.answer({ ...reply, workerEpoch: "foreign" }, "r"));
+    await assert.rejects(() => service.answer({ ...reply, questionRevision: 2 }, "r"));
+    await assert.rejects(() =>
       service.answer(
         {
           ...reply,
@@ -211,12 +211,12 @@ test(
         "r",
       ),
     );
-    service.answer(reply, "r");
-    service.answer(reply, "r");
+    await service.answer(reply, "r");
+    await service.answer(reply, "r");
     assert.deepEqual(await pending, answer);
     assert.equal(service.snapshot()[0].status, "answered");
     assert.equal(service.snapshot()[0].revision, 2);
-    assert.throws(() =>
+    await assert.rejects(() =>
       service.answer(
         { ...reply, answer: { kind: "questionnaire", cancelled: true, answers: [] } },
         "r",
@@ -225,13 +225,13 @@ test(
     const sameEpoch = createGoalQuestions("goal", "epoch", branch, persist, {
       lifetime: createLifetime(),
     });
-    sameEpoch.answer(reply, "r");
+    await sameEpoch.answer(reply, "r");
     sameEpoch.dispose();
     const restored = createGoalQuestions("goal", "next", branch, persist, {
       lifetime: createLifetime(),
     });
     assert.equal(restored.snapshot()[0].status, "answered");
-    assert.throws(() => restored.answer(reply, "r"));
+    await assert.rejects(() => restored.answer(reply, "r"));
     service.dispose();
     restored.dispose();
   },
@@ -353,7 +353,7 @@ test(
     });
     const first = service.request(input);
     const q = service.snapshot()[0];
-    service.answer(
+    await service.answer(
       { questionId: q.id, questionRevision: 1, workerEpoch: "epoch", answer },
       "answered",
     );

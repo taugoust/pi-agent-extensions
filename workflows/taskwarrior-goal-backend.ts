@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import type { GoalBackendSettings } from "../shared/goal-backend-settings.ts";
@@ -34,6 +34,8 @@ export class TaskwarriorGoalBackend {
   private revision = 0;
   private intents: DelegatedGoalIntent[] = [];
   private queuedGoals = false;
+  private lane: Promise<void> = Promise.resolve();
+  loadedDetails: GoalDetails = {};
   private owner = processOwnerIdentity();
   constructor(
     readonly sessionId: string,
@@ -42,38 +44,72 @@ export class TaskwarriorGoalBackend {
     this.settings = { ...settings, taskData: localGoalDirectory(settings.taskData) };
   }
 
-  private transaction<T>(action: string, fields: Record<string, unknown> = {}): T {
-    const output = execFileSync(
-      this.settings.flockBinary,
-      [
-        "-x",
-        "-w",
-        "10",
-        join(this.settings.taskData, "pi-goals.lock"),
-        this.settings.nodeBinary ?? "node",
-        fileURLToPath(new URL("./taskwarrior-transaction.mjs", import.meta.url)),
-      ],
-      {
-        input: JSON.stringify({
-          action,
-          session: this.sessionId,
-          taskData: this.settings.taskData,
-          binary: this.settings.taskBinary,
-          owner: this.owner,
-          ...fields,
-        }),
-        encoding: "utf8",
-        timeout: 30000,
-        maxBuffer: 16 * 1024 * 1024,
-      },
-    );
-    const result = JSON.parse(output);
-    this.queuedGoals = result.hasQueuedGoals === true;
-    if (result.error) throw new Error(result.error);
-    return result.value;
+  private async transaction<T>(action: string, fields: Record<string, unknown> = {}): Promise<T> {
+    fields = structuredClone(fields);
+    const previous = this.lane;
+    let release!: () => void;
+    this.lane = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      if (action === "save") {
+        fields.expectedRevision = this.revision;
+        fields.expectedIntents = this.intents;
+      }
+      if (action === "journal") fields.expected = this.intents;
+      const output = await new Promise<string>((resolve, reject) => {
+        const child = execFile(
+          this.settings.flockBinary,
+          [
+            "-x",
+            "-w",
+            "10",
+            join(this.settings.taskData, "pi-goals.lock"),
+            this.settings.nodeBinary ?? "node",
+            fileURLToPath(new URL("./taskwarrior-transaction.mjs", import.meta.url)),
+          ],
+          {
+            encoding: "utf8",
+            timeout: 30000,
+            maxBuffer: 16 * 1024 * 1024,
+          },
+          (error, stdout) => (error ? reject(error) : resolve(stdout)),
+        );
+        child.stdin!.on("error", reject);
+        child.stdin!.end(
+          JSON.stringify({
+            action,
+            session: this.sessionId,
+            taskData: this.settings.taskData,
+            binary: this.settings.taskBinary,
+            owner: this.owner,
+            ...fields,
+          }),
+        );
+      });
+      const result = JSON.parse(output);
+      if (result.hasQueuedGoals !== undefined) this.queuedGoals = result.hasQueuedGoals;
+      if (result.error) throw new Error(result.error);
+      this.loadedDetails = result.ownerRead
+        ? result.details
+        : { ...this.loadedDetails, ...result.details };
+      if (action === "load") this.revision = result.value.revision;
+      if (action === "initialize") {
+        this.revision = result.value.state.revision;
+        this.intents = structuredClone(result.value.intents);
+      }
+      if (action === "save") this.revision = (fields.state as DelegatedGoals).revision;
+      if (action === "intents") this.intents = structuredClone(result.value);
+      if (action === "journal")
+        this.intents = structuredClone(fields.intents as DelegatedGoalIntent[]);
+      return result.value as T;
+    } finally {
+      release();
+    }
   }
 
-  questionHistory(goalId: string): GoalQuestionHistoryEvent[] {
+  questionHistory(goalId: string): Promise<GoalQuestionHistoryEvent[]> {
     return this.transaction("question-history", { goalId });
   }
   appendQuestionEvent(
@@ -81,55 +117,46 @@ export class TaskwarriorGoalBackend {
     event: GoalQuestionHistoryEvent,
     legacyTarget?: { childId: string; workerEpoch: string },
   ) {
-    this.transaction("question-event", { goalId, event, legacyTarget });
+    return this.transaction<void>("question-event", { goalId, event, legacyTarget });
   }
-  load(): DelegatedGoals {
-    const state = this.transaction<DelegatedGoals>("load");
-    this.revision = state.revision;
-    return state;
+  initialize() {
+    return this.transaction<{ state: DelegatedGoals; intents: DelegatedGoalIntent[] }>(
+      "initialize",
+    );
+  }
+  load(): Promise<DelegatedGoals> {
+    return this.transaction("load");
   }
   save(state: DelegatedGoals, management?: { id?: string; change: GoalManagement }) {
-    this.transaction("save", {
-      state,
-      expectedRevision: this.revision,
-      expectedIntents: this.intents,
-      management,
-    });
-    this.revision = state.revision;
+    return this.transaction<void>("save", { state, management });
   }
-  loadIntent(): DelegatedGoalIntent[] {
-    this.intents = this.transaction("intents");
-    return structuredClone(this.intents);
+  loadIntent(): Promise<DelegatedGoalIntent[]> {
+    return this.transaction("intents");
   }
   saveIntent(intents: DelegatedGoalIntent[] | null) {
-    this.transaction("journal", { intents: intents ?? [], expected: this.intents });
-    this.intents = structuredClone(intents ?? []);
-  }
-  details(): GoalDetails {
-    return this.transaction("details");
+    return this.transaction<void>("journal", { intents: intents ?? [] });
   }
   /** One locked read. It does not update the registry's optimistic write fences. */
-  inspection(): { state: DelegatedGoals; intents: DelegatedGoalIntent[]; pending: string[] } {
-    return this.transaction("inspection");
-  }
-  management(id: string): GoalManagement {
-    return this.transaction("management", { id });
+  inspection(
+    id?: string,
+  ): Promise<{ state: DelegatedGoals; intents: DelegatedGoalIntent[]; pending: string[] }> {
+    return this.transaction("inspection", { id });
   }
   edit(id: string, change: GoalManagement) {
-    this.transaction("edit", { id, change });
+    return this.transaction<void>("edit", { id, change });
   }
-  authorize(request: DelegatedGoalRequest, cwd: string, limits?: unknown): boolean {
+  authorize(request: DelegatedGoalRequest, cwd: string, limits?: unknown): Promise<boolean> {
     return this.transaction("authorize", { request, cwd, limits });
   }
   /** Updated by existing locked reads and writes, without another Taskwarrior export. */
   hasQueuedGoals(): boolean {
     return this.queuedGoals;
   }
-  ready(): Array<{ request: DelegatedGoalRequest; cwd: string; limits?: unknown }> {
+  ready(): Promise<Array<{ request: DelegatedGoalRequest; cwd: string; limits?: unknown }>> {
     return this.transaction("ready");
   }
   cancel(id: string) {
-    this.transaction("cancel", { id });
+    return this.transaction<void>("cancel", { id });
   }
   denialBudget(id: string) {
     return this.transaction<{ total: number; consecutive: number; stopped: boolean }>(
@@ -138,6 +165,6 @@ export class TaskwarriorGoalBackend {
     );
   }
   updateDenialBudget(id: string, budget: { total: number; consecutive: number; stopped: boolean }) {
-    this.transaction("denial-budget-update", { id, budget });
+    return this.transaction<void>("denial-budget-update", { id, budget });
   }
 }

@@ -1477,11 +1477,13 @@ test("Goal references pin records and unreferenced finals expire", async () => {
       [referenced, registryFor(referenced, "complete", true)],
       [incomplete, registryFor(incomplete, "active", true)],
     ] as const) {
-      savedGoalStore(record.owner).save(registry as any);
+      await (await savedGoalStore(record.owner)).save(registry as any);
     }
-    savedGoalStore(unreferenced.owner).save(registryFor(unreferenced, "complete", false) as any);
-    const pendingStore = savedGoalStore(pendingIntent.owner);
-    seedGoalIntents(pendingStore, [
+    await (
+      await savedGoalStore(unreferenced.owner)
+    ).save(registryFor(unreferenced, "complete", false) as any);
+    const pendingStore = await savedGoalStore(pendingIntent.owner);
+    await seedGoalIntents(pendingStore, [
       {
         requestId: "goal-finalize",
         action: "goals.complete",

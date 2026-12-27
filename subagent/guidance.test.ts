@@ -101,7 +101,10 @@ test("overlapping rebinds keep one token and do not cancel a pending request", a
     process.env[GUIDANCE_ENV] = JSON.stringify({ ...first, scope });
     for (const binding of reverse ? [second, first] : [first, second]) rebindGuidance(binding);
     assert.deepEqual(readBinding(), first);
-    broker.reply(guidanceTarget(record), "overlap-answer", { kind: "guidance", guidance: "Go." });
+    await broker.reply(guidanceTarget(record), "overlap-answer", {
+      kind: "guidance",
+      guidance: "Go.",
+    });
     assert.deepEqual(await outcome, { answer: { kind: "guidance", guidance: "Go." } });
   }
 });
@@ -144,7 +147,7 @@ test(
       Error,
     );
     for (const record of [first, second])
-      broker.reply(guidanceTarget(record), "answer-" + record.requestId, {
+      await broker.reply(guidanceTarget(record), "answer-" + record.requestId, {
         kind: "guidance",
         guidance: "Continue the assigned implementation.",
       });
@@ -198,7 +201,7 @@ test(
     assert.ok(archived.size > 128);
     assert.ok(Buffer.byteLength(JSON.stringify(broker.records)) < 8 * 1024 * 1024);
     for (const record of [first, second])
-      broker.reply(guidanceTarget(record), "reply-" + record.requestId, {
+      await broker.reply(guidanceTarget(record), "reply-" + record.requestId, {
         kind: "guidance",
         guidance: "Continue.",
       });
@@ -240,7 +243,7 @@ test(
     const retry = requestGuidance(two, "second-runtime", input),
       second = await notices.next();
     for (const record of [first, second])
-      broker.reply(guidanceTarget(record), "reply-" + record.requestId, {
+      await broker.reply(guidanceTarget(record), "reply-" + record.requestId, {
         kind: "guidance",
         guidance: "Continue.",
       });
@@ -269,16 +272,16 @@ test(
         kind: "guidance" as const,
         guidance: "Use parseExisting; retain the current grammar.",
       };
-    const receipt = broker.reply(target, "reply-1", answer);
+    const receipt = await broker.reply(target, "reply-1", answer);
     assert.equal(receipt.status, "answered");
     assert.equal(JSON.parse(await readFile(journal, "utf8")).records[0].receipt.replyId, "reply-1");
     assert.deepEqual(await promise, answer);
-    assert.deepEqual(broker.reply(target, "reply-1", answer), receipt);
-    assert.throws(
-      () => broker.reply(target, "reply-1", { ...answer, guidance: "Different" }),
+    assert.deepEqual(await broker.reply(target, "reply-1", answer), receipt);
+    await assert.rejects(
+      async () => await broker.reply(target, "reply-1", { ...answer, guidance: "Different" }),
       Error,
     );
-    assert.throws(() => broker.reply(target, "reply-2", answer), Error);
+    await assert.rejects(async () => await broker.reply(target, "reply-2", answer), Error);
   },
 );
 
@@ -288,7 +291,7 @@ test("an exact reply retry after restart returns its receipt without writing", a
   const waiting = requestGuidance(binding, "worker-runtime", input);
   const record = await notices.next();
   const answer = { kind: "guidance" as const, guidance: "Use the existing helper." };
-  const receipt = broker.reply(guidanceTarget(record), "saved-reply", answer);
+  const receipt = await broker.reply(guidanceTarget(record), "saved-reply", answer);
   assert.deepEqual(await waiting, answer);
   await broker.close();
   let forwarded = false;
@@ -301,9 +304,11 @@ test("an exact reply retry after restart returns its receipt without writing", a
     const journal = join(root, (await readdir(root))[0], "guidance.json");
     const before = await readFile(journal, "utf8");
     const target = handleTarget(restarted.list()[0]);
-    assert.deepEqual(restarted.reply(target, "saved-reply", answer), receipt);
-    assert.throws(() => restarted.reply(target, "saved-reply", { ...answer, guidance: "Other." }));
-    assert.throws(() => restarted.reply(target, "other-reply", answer));
+    assert.deepEqual(await restarted.reply(target, "saved-reply", answer), receipt);
+    await assert.rejects(
+      async () => await restarted.reply(target, "saved-reply", { ...answer, guidance: "Other." }),
+    );
+    await assert.rejects(async () => await restarted.reply(target, "other-reply", answer));
     await assert.rejects(restarted.forward(target));
     assert.equal(forwarded, false);
     assert.equal(await readFile(journal, "utf8"), before);
@@ -338,7 +343,7 @@ test("aborting an escalation clears its link and keeps the local waiter", async 
   const journal = join(middle.root, (await readdir(middle.root))[0], "guidance.json");
   assert.deepEqual(JSON.parse(await readFile(journal, "utf8")).records, [retained]);
   const answer = { kind: "guidance" as const, guidance: "Continue here." };
-  middle.broker.reply(guidanceTarget(retained), "local-after-abort", answer);
+  await middle.broker.reply(guidanceTarget(retained), "local-after-abort", answer);
   assert.deepEqual(await waiting, answer);
 });
 
@@ -369,7 +374,7 @@ test("two-level ordinary guidance resolves both waiters without human interactio
     kind: "guidance" as const,
     guidance: "Reuse the existing parser; this is within the delegated assignment.",
   };
-  top.broker.reply(guidanceTarget(escalated), "top-reply", answer);
+  await top.broker.reply(guidanceTarget(escalated), "top-reply", answer);
   await forwarding;
   assert.deepEqual(await waiting, answer);
   assert.equal(middle.broker.list()[0].status, "answered");
@@ -397,9 +402,9 @@ test(
     const escalated = await top.notices.next();
     assert.equal(escalated.input.kind, "human");
     assert.equal(middle.notices.buffered.length, 0);
-    assert.throws(
-      () =>
-        top.broker.reply(guidanceTarget(escalated), "model-answer", {
+    await assert.rejects(
+      async () =>
+        await top.broker.reply(guidanceTarget(escalated), "model-answer", {
           kind: "guidance",
           guidance: "compact",
         }),
@@ -503,16 +508,28 @@ test("exact session/task/child/attempt/epochs/goal/request/revision fencing", as
     "requestId",
     "workerRuntimeEpoch",
   ] as const)
-    assert.throws(() => broker.reply({ ...target, [key]: "foreign" }, "reply", answer), Error);
-  assert.throws(() => broker.reply({ ...target, attempt: 2 }, "reply", answer), Error);
-  assert.throws(() => broker.reply({ ...target, expectedRevision: 2 }, "reply", answer), Error);
-  assert.throws(() => broker.reply({ ...target, permission: true } as any, "reply", answer), Error);
+    await assert.rejects(
+      async () => await broker.reply({ ...target, [key]: "foreign" }, "reply", answer),
+      Error,
+    );
+  await assert.rejects(
+    async () => await broker.reply({ ...target, attempt: 2 }, "reply", answer),
+    Error,
+  );
+  await assert.rejects(
+    async () => await broker.reply({ ...target, expectedRevision: 2 }, "reply", answer),
+    Error,
+  );
+  await assert.rejects(
+    async () => await broker.reply({ ...target, permission: true } as any, "reply", answer),
+    Error,
+  );
   for (const scope of [
     { ...binding.scope, childId: "foreign" },
     { ...binding.scope, ownerRuntimeEpoch: "old" },
   ])
     await assert.rejects(requestGuidance({ ...binding, scope }, "worker-runtime", input));
-  broker.reply(target, "good", answer);
+  await broker.reply(target, "good", answer);
   await waiting;
 });
 
@@ -530,8 +547,10 @@ test("permission payloads and model-supplied human answers never enter guidance"
     { kind: "human", answer: humanAnswer },
     { kind: "guidance", guidance: "ok", approved: true },
   ])
-    assert.throws(() => broker.reply(guidanceTarget(record), "reply", answer as any));
-  broker.reply(guidanceTarget(record), "good", {
+    await assert.rejects(
+      async () => await broker.reply(guidanceTarget(record), "reply", answer as any),
+    );
+  await broker.reply(guidanceTarget(record), "good", {
     kind: "guidance",
     guidance: "No permission granted",
   });
@@ -554,8 +573,9 @@ test("explicit abort retains cancelled state and rejects stale answers", async (
   for (let i = 0; i < 20 && broker.list()[0].status === "pending"; i++)
     await new Promise((resolve) => setImmediate(resolve));
   assert.equal(broker.list()[0].status, "cancelled");
-  assert.throws(
-    () => broker.reply(guidanceTarget(record), "late", { kind: "guidance", guidance: "late" }),
+  await assert.rejects(
+    async () =>
+      await broker.reply(guidanceTarget(record), "late", { kind: "guidance", guidance: "late" }),
     Error,
   );
 });
@@ -580,8 +600,12 @@ test(
     const restored = new GuidanceBroker("root", root);
     await restored.start();
     assert.equal(restored.list().at(-1)?.status, "unavailable");
-    assert.throws(() =>
-      restored.reply(guidanceTarget(record), "old-owner", { kind: "guidance", guidance: "old" }),
+    await assert.rejects(
+      async () =>
+        await restored.reply(guidanceTarget(record), "old-owner", {
+          kind: "guidance",
+          guidance: "old",
+        }),
     );
     await assert.rejects(requestGuidance(replaced, "runtime-2", input));
     await restored.close();
@@ -610,8 +634,12 @@ test("crash-retained pending records become unavailable without recreating promi
   await recovered.start();
   assert.equal(recovered.list()[0].status, "unavailable");
   assert.equal(JSON.parse(await readFile(journal, "utf8")).records[0].status, "unavailable");
-  assert.throws(() =>
-    recovered.reply(guidanceTarget(record), "stale", { kind: "guidance", guidance: "no replay" }),
+  await assert.rejects(
+    async () =>
+      await recovered.reply(guidanceTarget(record), "stale", {
+        kind: "guidance",
+        guidance: "no replay",
+      }),
   );
   await recovered.close();
 });
@@ -625,9 +653,9 @@ test("failed receipt persistence cannot resolve/replay the waiter", async (t) =>
     throw new Error("fixture fsync failed");
   };
   const rejected = assert.rejects(waiting);
-  assert.throws(
-    () =>
-      broker.reply(guidanceTarget(record), "reply", {
+  await assert.rejects(
+    async () =>
+      await broker.reply(guidanceTarget(record), "reply", {
         kind: "guidance",
         guidance: "not delivered",
       }),
@@ -635,9 +663,9 @@ test("failed receipt persistence cannot resolve/replay the waiter", async (t) =>
   );
   await rejected;
   assert.equal(broker.list()[0].status, "unavailable");
-  assert.throws(
-    () =>
-      broker.reply(guidanceTarget(record), "reply", {
+  await assert.rejects(
+    async () =>
+      await broker.reply(guidanceTarget(record), "reply", {
         kind: "guidance",
         guidance: "not delivered",
       }),
@@ -692,7 +720,10 @@ test(
     const record = await notices.next();
     assert.throws(() => new GuidanceBroker("root", root), Error);
     assert.equal(broker.list()[0].status, "pending");
-    broker.reply(guidanceTarget(record), "reply", { kind: "guidance", guidance: "exact owner" });
+    await broker.reply(guidanceTarget(record), "reply", {
+      kind: "guidance",
+      guidance: "exact owner",
+    });
     await waiting;
   },
 );

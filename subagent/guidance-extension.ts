@@ -271,7 +271,7 @@ export function installGuidance(
         if (params.operation === "reply") {
           if (!params.replyId || !params.guidance)
             throw new Error("Reply requires replyId and guidance");
-          result = broker.reply(target, params.replyId, {
+          result = await broker.reply(target, params.replyId, {
             kind: "guidance",
             guidance: params.guidance,
           });

@@ -15,7 +15,7 @@ export function createGoalQuestions(
   persist: (data: unknown) => void,
   options: {
     lifetime: RuntimeLifetime;
-    observe?(question: GoalQuestion, kind: "asked" | "answered"): void;
+    observe?(question: GoalQuestion, kind: "asked" | "answered"): void | Promise<void>;
     bindAttachments?(
       questionId: string,
       input: Extract<TaskInteractionInput, { kind: "questionnaire" }>,
@@ -44,18 +44,14 @@ export function createGoalQuestions(
         receipts: structuredClone(result.state.receipts),
       });
     state = result.state;
-    if (result.persist && (event.type === "ask" || event.type === "answer")) {
-      const id = event.type === "ask" ? event.id : event.reply.questionId;
-      try {
-        options.observe?.(
-          structuredClone(state.questions.find((question) => question.id === id)!),
-          event.type === "ask" ? "asked" : "answered",
-        );
-      } catch (error) {
-        console.error("Goal questionnaire history could not be saved", error);
-      }
-    }
     return result.persist;
+  }
+  async function observe(id: string, kind: "asked" | "answered") {
+    try {
+      await options.observe?.(structuredClone(state.questions.find((q) => q.id === id)!), kind);
+    } catch (error) {
+      console.error("Goal questionnaire history could not be saved", error);
+    }
   }
   for (const raw of branch) {
     const entry = raw as {
@@ -132,6 +128,7 @@ export function createGoalQuestions(
           attachmentsAvailable: !!options.bindAttachments,
           attachmentIds,
         });
+        const observed = observe(id, "asked");
         const question = state.questions.find((q) => q.id === id)!;
         const controller = new AbortController();
         const promise = new Promise<TaskInteractionAnswer>((resolve, reject) =>
@@ -155,12 +152,13 @@ export function createGoalQuestions(
         if (forward && !signal?.aborted)
           void lifetime
             .run("goal-question-forward", async () => {
+              await observed;
               const answer = await forward(
                 forwarded,
                 AbortSignal.any([signal!, controller.signal]),
               );
               lifetime.signal.throwIfAborted();
-              service.answer(
+              await service.answer(
                 { questionId: id, questionRevision: 1, workerEpoch, answer },
                 `forward:${id}`,
               );
@@ -176,16 +174,18 @@ export function createGoalQuestions(
               }
             });
         try {
-          return await promise;
+          const [answer] = await Promise.all([promise, observed]);
+          return answer;
         } finally {
           signal?.removeEventListener("abort", abort);
         }
       });
     },
-    answer(reply: GoalQuestionReply, requestId: string) {
+    async answer(reply: GoalQuestionReply, requestId: string) {
       const fingerprint = createHash("sha256").update(JSON.stringify(reply)).digest("hex");
       if (!dispatch({ type: "answer", reply, requestId, fingerprint, now: Date.now() })) return;
       const waiter = waiters.get(reply.questionId)!;
+      await observe(reply.questionId, "answered");
       forget(reply.questionId);
       waiter.resolve(structuredClone(reply.answer));
     },

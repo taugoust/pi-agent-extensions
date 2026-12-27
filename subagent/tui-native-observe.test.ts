@@ -1688,8 +1688,8 @@ test("unrelated pending intent does not revoke an active Goal prompt authority",
   manager.save = () => {};
   manager.tmux.inspect = async () => ({ dead: false, panePid: 1, placement: manifest.placement });
   manager.goalRequest = async () => ({ status: "active" });
-  const pendingStore = savedGoalStore(owner);
-  seedGoalIntents(pendingStore, [
+  const pendingStore = await savedGoalStore(owner);
+  await seedGoalIntents(pendingStore, [
     {
       requestId: "unrelated-pending-pause",
       action: "goals.pause",
@@ -1745,8 +1745,8 @@ test("an unrelated pending intent preserves exact completed-goal observation", a
     summary: "verified",
     waiting: null,
   };
-  const store = savedGoalStore(owner);
-  store.save({ version: 1, revision: 1, entries: [entry] });
+  const store = await savedGoalStore(owner);
+  await store.save({ version: 1, revision: 1, entries: [entry] });
   const manager: any = new TuiNativeManager(
     root,
     () => "native",
@@ -1772,10 +1772,10 @@ test("an unrelated pending intent preserves exact completed-goal observation", a
       entryId: "33333333-3333-3333-3333-333333333333",
       expectedEntryRevision: 2,
     };
-    seedGoalIntents(store, [pendingOther, pendingThird]);
-    assert.deepEqual(store.loadIntent(), [pendingOther, pendingThird]);
-    assert.equal(manager.parentCompletedGoal(group, child), true);
-    store.saveIntent([
+    await seedGoalIntents(store, [pendingOther, pendingThird]);
+    assert.deepEqual(await store.loadIntent(), [pendingOther, pendingThird]);
+    assert.equal(await manager.parentCompletedGoal(group, child), true);
+    await store.saveIntent([
       pendingOther,
       {
         requestId: "pending-this-goal",
@@ -1784,7 +1784,7 @@ test("an unrelated pending intent preserves exact completed-goal observation", a
         expectedEntryRevision: entry.revision,
       },
     ]);
-    assert.equal(manager.parentCompletedGoal(group, child), false);
+    assert.equal(await manager.parentCompletedGoal(group, child), false);
   } finally {
     restoreGoals();
     await manager.shutdown(false);
@@ -4191,8 +4191,8 @@ test("a stopped Goal's dead coordinator attempt is reaped on its own", async () 
     manager.groups.set(group.id, group);
     return { group, child, manifest };
   };
-  const saveGoal = (status: string, linked: any, intent = false) => {
-    const store = savedGoalStore(owner);
+  const saveGoal = async (status: string, linked: any, intent = false) => {
+    const store = await savedGoalStore(owner);
     const entry = {
       id: entryId,
       revision: 1,
@@ -4208,9 +4208,9 @@ test("a stopped Goal's dead coordinator attempt is reaped on its own", async () 
       waiting: null,
     };
     const registry = { version: 1, revision: 1, entries: [entry] };
-    store.save(registry as any);
+    await store.save(registry as any);
     const pending = { requestId: "r", action: "goals.pause", entryId, expectedEntryRevision: 1 };
-    store.saveIntent(intent ? ([pending] as any) : null);
+    await store.saveIntent(intent ? ([pending] as any) : null);
   };
   const first = attempt("1", 1);
   const dead = new Set<string>();
@@ -4222,21 +4222,21 @@ test("a stopped Goal's dead coordinator attempt is reaped on its own", async () 
   const linked = { childId: first.child.childId, group: first.group, number: 1 };
   try {
     // An active Goal keeps its attempt, even when its process is gone.
-    saveGoal("active", linked);
+    await saveGoal("active", linked);
     dead.add(first.child.childId);
     await manager.refresh(owner);
     assert.equal(first.child.reaped, false);
     // A paused Goal keeps an attempt whose process may still run, or while an action is in flight.
-    saveGoal("paused", linked);
+    await saveGoal("paused", linked);
     dead.clear();
     await manager.refresh(owner);
     assert.equal(first.child.reaped, false);
     dead.add(first.child.childId);
-    saveGoal("paused", linked, true);
+    await saveGoal("paused", linked, true);
     await manager.refresh(owner);
     assert.equal(first.child.reaped, false);
     // Paused and gone: the attempt is reaped, and its report and session stay for resume.
-    saveGoal("paused", linked);
+    await saveGoal("paused", linked);
     await manager.refresh(owner);
     assert.equal(first.child.reaped, true);
     assert.deepEqual(reaped, [first.child.childId]);
@@ -4250,7 +4250,7 @@ test("a stopped Goal's dead coordinator attempt is reaped on its own", async () 
     second.group.cancelled = false;
     third.child.state = "waiting";
     third.group.cancelled = false;
-    saveGoal("active", { childId: third.child.childId, group: third.group, number: 3 });
+    await saveGoal("active", { childId: third.child.childId, group: third.group, number: 3 });
     dead.add(second.child.childId);
     await manager.refresh(owner);
     assert.equal(second.child.reaped, true);

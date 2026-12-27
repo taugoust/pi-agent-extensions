@@ -49,7 +49,7 @@ async function waitUntil(what: string, predicate: () => boolean | Promise<boolea
 }
 
 /** Records the parent's saved Goal with the given status, linked to this coordinator attempt. */
-function saveGoal(owner: string, entryId: string, status: string, group: any) {
+async function saveGoal(owner: string, entryId: string, status: string, group: any) {
   const child = group.children[0];
   const entry = {
     id: entryId,
@@ -66,7 +66,7 @@ function saveGoal(owner: string, entryId: string, status: string, group: any) {
     waiting: null,
   };
   const registry = { version: 1, revision: 1, entries: [entry] };
-  savedGoalStore(owner).save(registry as any);
+  await (await savedGoalStore(owner)).save(registry as any);
 }
 
 for (const mode of ["active-manual", "paused-auto"] as const)
@@ -174,12 +174,12 @@ for (const mode of ["active-manual", "paused-auto"] as const)
 
       // Automatic retirement waits while the Goal remains active.
       dead = true;
-      saveGoal(owner, entryId, "active", group);
+      await saveGoal(owner, entryId, "active", group);
       await manager.refresh(owner);
       assert.notEqual(child.reaped, true, "the attempt of an active Goal stays");
 
-      if (mode === "paused-auto") saveGoal(owner, entryId, "paused", group);
-      const goalEvidence = JSON.stringify(savedGoalStore(owner).load());
+      if (mode === "paused-auto") await saveGoal(owner, entryId, "paused", group);
+      const goalEvidence = JSON.stringify(await (await savedGoalStore(owner)).load());
       let manualReap: any;
       if (mode === "paused-auto") await manager.refresh(owner);
       else manualReap = await manager.operation({ operation: "reap", job_id: group.id }, owner);
@@ -192,7 +192,7 @@ for (const mode of ["active-manual", "paused-auto"] as const)
         assert.equal(manualReap.details.worktree_cleanup[0].retainedWorktrees[0].path, worktree);
         assert.ok(manualReap.content[0].text.includes(worktree));
       }
-      assert.equal(JSON.stringify(savedGoalStore(owner).load()), goalEvidence);
+      assert.equal(JSON.stringify(await (await savedGoalStore(owner)).load()), goalEvidence);
       assert.equal(readFileSync(join(worktree, ".dev", "evidence.txt"), "utf8"), "keep me\n");
       const listed = await manager.operation({ operation: "list" }, owner);
       assert.equal(

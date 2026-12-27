@@ -56,10 +56,9 @@ export default function proof(pi: ExtensionAPI) {
         assert.equal(complete, true);
         assert.deepEqual(entry.story.questionHistory, history);
         assert.equal(privateStore.taskData, join(root, "tasks"));
-        const restarted = new TaskwarriorGoalBackend(
-          ctx.sessionManager.getSessionId(),
-          privateStore,
-        ).load().entries[0];
+        const restarted = (
+          await new TaskwarriorGoalBackend(ctx.sessionManager.getSessionId(), privateStore).load()
+        ).entries[0];
         assert.deepEqual(restarted.story?.questionHistory, history);
         const prefix = existsSync(join(root, "proof.json")) ? "restart-" : "";
         writeFileSync(

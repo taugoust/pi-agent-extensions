@@ -152,7 +152,7 @@ test("evicted reaped Goal lookups restore its manifest and stop proof", async ()
     assert.equal(restored.groups.has(record.group.id), false);
     assert.equal(restored.retainedGroups.has(record.group.id), true);
     assert.equal(restored.ownsGoalGroup(owner, record.child), true);
-    const details = restored.goalDetails(owner, record.child, entryId);
+    const details = await restored.goalDetails(owner, record.child, entryId);
     assert.deepEqual(details.spec.assignedGoal, assignment);
     assert.equal(details.sessionFile, record.sessionFile);
     assert.equal(details.sessionId, record.sessionId);
@@ -176,8 +176,11 @@ test("retained Goal lookup chooses the highest attempt and rejects a stale child
     assert.equal(restored.ownsGoalGroup(owner, latest.child), true);
     // Backend ownership remains discoverable even when that attempt is superseded.
     assert.equal(restored.ownsGoalGroup(owner, prior.child), true);
-    assert.throws(() => restored.goalDetails(owner, prior.child, entryId), Error);
-    const details = restored.goalDetails(owner, latest.child, entryId);
+    await assert.rejects(
+      async () => await restored.goalDetails(owner, prior.child, entryId),
+      Error,
+    );
+    const details = await restored.goalDetails(owner, latest.child, entryId);
     assert.equal(details.attempt, 2);
     assert.equal(details.sessionFile, latest.sessionFile);
     await restored.verifyGoalStopped(owner, latest.child, entryId);
@@ -210,10 +213,10 @@ test("a reaped recorded Goal attempt stays current past a later stopped attempt"
       waiting: null,
     };
     const registry = { version: 1, revision: 1, entries: [entry] };
-    savedGoalStore(owner).save(registry as any);
+    await (await savedGoalStore(owner)).save(registry as any);
     const restored = f.manager() as any;
     restored.owner = owner;
-    const details = restored.goalDetails(owner, recorded.child, entryId);
+    const details = await restored.goalDetails(owner, recorded.child, entryId);
     assert.equal(details.attempt, 1);
     assert.equal(details.sessionFile, recorded.sessionFile);
   } finally {

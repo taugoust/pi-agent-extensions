@@ -677,7 +677,7 @@ test("reaped native Goal pauses and completes with retained worker identity", as
     await (f.manager as any).reapChild(group, child);
     assert.equal(child.workerSessionId, "session-1");
 
-    const details = f.manager.goalDetails(group.owner, state.entries[0].child!, entry.id);
+    const details = await f.manager.goalDetails(group.owner, state.entries[0].child!, entry.id);
     const retainedBytes = await readFile(details.sessionFile);
     const restored = createDelegatedGoalExecutor({
       sessionId: group.owner,
@@ -735,7 +735,7 @@ test("reaped native Goal rejects a retained session with a different pinned iden
     f.stores[0].writeManifest(f.manifests[0]);
     child.workerSessionId = "session-1";
     f.manager.groups.set(group.id, group);
-    const details = f.manager.goalDetails(
+    const details = await f.manager.goalDetails(
       group.owner,
       {
         taskId: child.taskId,
@@ -2176,8 +2176,8 @@ test("a parent-completed Goal lets its stopped coordinator's workers be cleaned 
     const group: any = { id: `subagent-job-${"c".repeat(24)}`, owner: "parent", children: [child] };
     manager.groups.set(group.id, group);
     manager.observe = async () => {};
-    const store = savedGoalStore("parent");
-    const saveGoal = (status: string, childId = child.childId) => {
+    const store = await savedGoalStore("parent");
+    const saveGoal = async (status: string, childId = child.childId) => {
       const linked = { taskId: child.taskId, childId, jobId: group.id, attempt: 1 };
       const entry = {
         id: entryId,
@@ -2194,13 +2194,13 @@ test("a parent-completed Goal lets its stopped coordinator's workers be cleaned 
         waiting: null,
       };
       const registry = { version: 1, revision: 1, entries: [entry] };
-      store.save(registry as any);
+      await store.save(registry as any);
     };
 
     assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
-    saveGoal("paused");
+    await saveGoal("paused");
     assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
-    saveGoal("complete", `subagent-child-${"d".repeat(24)}`);
+    await saveGoal("complete", `subagent-child-${"d".repeat(24)}`);
     assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
     let reapOptions: any;
     manager.reapStoppedDescendants = async (_groups: unknown, options: unknown) => {
@@ -2211,15 +2211,15 @@ test("a parent-completed Goal lets its stopped coordinator's workers be cleaned 
     manager.descendantGroups = () => [];
     await manager.reapGroup(group, "parent", [], {});
     assert.equal(reapOptions.allowFinishedWaiters, undefined);
-    saveGoal("complete");
+    await saveGoal("complete");
     assert.equal(await manager.finishedGoalOwner("coordinator-session"), true);
     await manager.reapGroup(group, "parent", [], {});
     assert.equal(reapOptions.allowFinishedWaiters, true);
 
     const intent = { requestId: "r", action: "goals.pause", entryId, expectedEntryRevision: 1 };
-    store.saveIntent([intent] as any);
+    await store.saveIntent([intent] as any);
     assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
-    store.saveIntent(null);
+    await store.saveIntent(null);
 
     child.state = "running";
     assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
