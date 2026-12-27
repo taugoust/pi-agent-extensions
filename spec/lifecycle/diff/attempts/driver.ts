@@ -139,7 +139,7 @@ const commands: Record<string, (args: any) => Promise<any>> = {
         answers: [{ id: "scripted", value: "yes", wasCustom: false }],
       }));
     else
-      broker.reply(guidanceTarget(record), randomBytes(8).toString("hex"), {
+      await broker.reply(guidanceTarget(record), randomBytes(8).toString("hex"), {
         kind: "guidance",
         guidance: "Scripted guidance",
       });
