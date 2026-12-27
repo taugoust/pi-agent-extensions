@@ -24,6 +24,8 @@ pkgs.runCommand "background-job-extension-check"
     TEST_TMUX = "${pkgs.tmux}/bin/tmux";
     MAINTENANCE_PATH = pkgs.lib.findFirst (pkgs.lib.hasPrefix "PATH=") "" maintenance.Environment;
     MAINTENANCE_EXEC = maintenance.ExecStart;
+    MAINTENANCE_TIMEOUT = maintenance.TimeoutSec;
+    PI_EXE = pkgs.lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.pi;
     HAS_MAINTENANCE_TIMER = toString (moduleConfig.systemd.user.timers ? pi-host-maintenance);
     GIT_BIN = "${pkgs.git}/bin";
     nativeBuildInputs = [

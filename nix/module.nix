@@ -671,6 +671,12 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
+        assertion = !maintenance.enable || cfg.package != null;
+        message =
+          "programs.pi.hostMaintenance runs programs.pi.package. "
+          + "Set the package or set programs.pi.hostMaintenance.enable = false.";
+      }
+      {
         assertion = !(builtins.elem ".." (lib.splitString "/" cfg.agentDir));
         message = "programs.pi.agentDir must be relative to home without parent traversal.";
       }
@@ -788,6 +794,8 @@ in
       Unit.Description = "Pi native worker group and background job maintenance";
       Service = {
         Type = "oneshot";
+        TimeoutSec = "5min";
+        WorkingDirectory = "%h";
         Environment = lib.mapAttrsToList (name: value: "${name}=${value}") (
           {
             PI_CODING_AGENT_DIR = "${config.home.homeDirectory}/${cfg.agentDir}";
@@ -802,8 +810,11 @@ in
           // maintenance.environment
         );
         ExecStart = lib.escapeShellArgs [
-          "${pkgs.nodejs_24}/bin/node"
-          "--experimental-transform-types"
+          (lib.getExe cfg.package)
+          "--offline"
+          "--no-extensions"
+          "--no-session"
+          "--extension"
           "${bundle}/shared/host-maintenance.ts"
         ];
       };

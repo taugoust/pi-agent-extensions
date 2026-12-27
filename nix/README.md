@@ -134,7 +134,10 @@ launcher or relax its policy.
 
 Pi sessions clean up only their own workers and jobs. Retained work of sessions that are gone is
 expired by one host-wide pass. The module declares the `pi-host-maintenance` user service and its
-timer by default. The service runs `shared/host-maintenance.ts` from the installed bundle with Node.
+timer by default. This needs `package`. Otherwise set `hostMaintenance.enable = false`. The service
+starts that Pi offline, without a session and with only the bundle's `shared/host-maintenance.ts`
+extension. It runs one pass and exits without a model turn. A pass that takes longer than five
+minutes is stopped.
 
 | Option                        | Default   | Meaning                                                                          |
 | ----------------------------- | --------- | -------------------------------------------------------------------------------- |
