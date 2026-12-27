@@ -63,9 +63,11 @@ test("task and cross-owner path reads stay fresh and skip unrelated records", as
     const directory = join(root, "state", "subagent-worktrees-v1");
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
     const target = record(root);
-    // Existing retained state has no membership yet. The first lookup must transition it.
+    // Retained records require the explicit quiescent upgrade-floor transition.
     const key = createHash("sha256").update(`parent\0${target.taskId}`).digest("hex");
     await fs.writeFile(join(directory, `${key}.json`), JSON.stringify(target), { mode: 0o600 });
+    await assert.rejects(worktrees.ownedWorktreesAtPath(target.path));
+    await worktrees.initializeWorktreePathMembership(root);
     assert.deepEqual(await worktrees.ownedWorktreesAtPath(target.path), [target]);
     for (let n = 2; n <= 784; n++) await worktrees.saveOwnedWorktree(record(root, n));
     const foreign = { ...record(root, 785), path: target.path, ownerSessionId: "foreign" };

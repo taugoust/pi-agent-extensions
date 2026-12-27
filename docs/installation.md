@@ -111,10 +111,12 @@ Older controllers, workers and their records are not supported after the upgrade
 Deploy, stop every Pi and Paseo, run the migration once, then start them again.
 
 ```sh
-node "$PI_CODING_AGENT_DIR/extensions/shared/upgrade-floor.ts"
+shared="$PI_CODING_AGENT_DIR/extensions/shared"
+node --experimental-transform-types "$shared/standalone.mjs" "$PI_SDK" "$shared/upgrade-floor.ts"
 ```
 
-It needs `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `PI_TUI_WORKER_STATE_ROOT` and
+`PI_SDK` is the installed Node package directory of `@earendil-works/pi-coding-agent`. It needs
+`PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `PI_TUI_WORKER_STATE_ROOT` and
 `XDG_STATE_HOME`, and a configured saved Goal store. It refuses and changes nothing while any Pi,
 Paseo or a job runner outside a systemd unit is alive, or while a saved Goal still points at an old
 RPC task. It holds the job store and worker state locks while it runs. It removes background jobs
@@ -123,7 +125,8 @@ their workers and owner locks, file-shaped owner locks, old RPC tasks and child 
 old background groups, the old saved Goal catalog and the old global Goal file. It converts old
 current-Goal checkpoints (ordered queues are cleared, budgets without the explicit flag get it) in
 session files and Goal run files. It prints each retired record, and whether its result was unread.
-Worktrees are never touched.
+Last it publishes the memberships of retained worker groups, background jobs and worktree records.
+Pi refuses to open retained records without them. Worktrees are never touched.
 
 ## Configuration
 
