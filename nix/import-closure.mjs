@@ -113,6 +113,8 @@ while (pending.length) {
       ).resolvedModule?.resolvedFileName;
       if (resolved?.startsWith(`${root}${sep}`)) {
         pending.push(resolved);
+        // TypeScript resolves `./x.mjs` to `x.d.mts`; the bundle also needs the runtime file.
+        if (/\.d\.[cm]?ts$/.test(resolved)) pending.push(resolve(file, "..", specifier));
       } else if (specifier.startsWith(".")) {
         const candidate = resolve(file, "..", specifier);
         if (ts.sys.directoryExists(candidate)) {

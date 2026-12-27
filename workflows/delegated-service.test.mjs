@@ -955,7 +955,7 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   };
   const ref = "github.com/acme/demo#42";
   host.hostPrs = [
-    { ref, url: "https://github.com/acme/demo/pull/42", state: "open", ci: null, checkedAt: 1 },
+    { ref, url: "https://github.com/acme/demo/pull/42", state: "merged", ci: null, checkedAt: 1 },
   ];
   await store.save(state);
   const watching = deferred();
@@ -967,7 +967,7 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
         onEvent = callback;
       }
       sync(refs) {
-        if (refs.includes(ref)) watching.resolve();
+        watching.resolve();
       }
     },
     async checkPr() {

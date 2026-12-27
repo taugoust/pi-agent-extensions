@@ -2,14 +2,6 @@ import {
   sanitizeCompletedTool,
   cloneCompactionState,
   usageZero,
-  MAX_RETAINED_TEXT_BYTES,
-  MAX_RETAINED_TOOL_RESULT_BYTES,
-  MAX_RETAINED_PATHS,
-  MAX_PROTOCOL_DIAGNOSTICS,
-  MAX_METADATA_BYTES,
-  MAX_SUBAGENT_LINE_BYTES,
-  MAX_SUBAGENT_RELEVANT_LINE_BYTES,
-  MAX_SUBAGENT_RESULT_BYTES,
   type RetainedSubagentMessage,
   type SubagentUsage,
   type SubagentCompletedTool,
@@ -27,19 +19,30 @@ import {
   summarizeLiveSubagentToolCall,
   byteLength,
   formatByteCount,
-  MAX_RETAINED_MESSAGES,
-  MAX_RETAINED_TOOLS,
-  MAX_RETAINED_COMPACTION_EVENTS,
-  MAX_TOOL_PREVIEW_BYTES,
-  MAX_LIVE_TOOL_STATUS_BYTES,
   truncateByBytes,
   tailByBytes,
   usageNumber,
   type SubagentStreamState,
   type SubagentStreamInitialState,
-} from "./subagent-stream.js";
+  latestSubagentAssistantText,
+  piProtocolFailure,
+} from "./stream-data.js";
+import {
+  MAX_RETAINED_TEXT_BYTES,
+  MAX_RETAINED_TOOL_RESULT_BYTES,
+  MAX_RETAINED_PATHS,
+  MAX_PROTOCOL_DIAGNOSTICS,
+  MAX_METADATA_BYTES,
+  MAX_SUBAGENT_LINE_BYTES,
+  MAX_SUBAGENT_RELEVANT_LINE_BYTES,
+  MAX_SUBAGENT_RESULT_BYTES,
+  MAX_RETAINED_MESSAGES,
+  MAX_RETAINED_TOOLS,
+  MAX_RETAINED_COMPACTION_EVENTS,
+  MAX_TOOL_PREVIEW_BYTES,
+  MAX_LIVE_TOOL_STATUS_BYTES,
+} from "./stream-limits.js";
 import { normalizeSubagentTerminal, type SubagentTerminal } from "./subagent-terminal.js";
-import { latestSubagentAssistantText, piProtocolFailure } from "./subagent-parent-result.js";
 
 /** Decoder objects belong to the transport shell, never to reducer snapshots. */
 export type StreamState = Omit<SubagentStreamState, "stdoutDecoder">;

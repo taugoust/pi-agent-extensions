@@ -67,11 +67,18 @@ export function createWorkflowPrTracking(
   async function processSavedPrEvent(ref: string, event: PrEvent, attempt: number) {
     const eventId =
       event.watchEventId ?? createHash("sha256").update(JSON.stringify(event)).digest("hex");
-    const owners = [...(savedPrOwners.get(ref) ?? [])];
-    if (!owners.length || !SAVED_PR_EVENTS.has(event.event)) return;
+    if (!SAVED_PR_EVENTS.has(event.event)) return;
+    const before = delegated
+      .snapshot()
+      .entries.filter(
+        (entry) =>
+          entry.child?.backend === "pi-auto" &&
+          ["active", "paused", "budget_limited"].includes(entry.status) &&
+          entry.hostPrs?.some((pr) => pr.ref === ref),
+      );
+    if (!before.length) return;
+    const owners = before.map((entry) => entry.id);
     try {
-      const before = delegated.snapshot().entries.filter((entry) => owners.includes(entry.id));
-      if (!before.length) return;
       const check = await checkPr(ref, true, lifetime.signal);
       current();
       const existing = before.flatMap((entry) => entry.hostPrs ?? []).find((pr) => pr.ref === ref);
@@ -89,11 +96,7 @@ export function createWorkflowPrTracking(
               ).completeMergedWorktree(context(), pr, entry.id, true, current, lifetime.signal)
             : undefined;
         current();
-        const notificationId = savedGoalPrNotificationToolCallId(
-          entry.id,
-          ref,
-          JSON.stringify([eventId, pr.state, pr.ci, pr.headSha ?? null]),
-        );
+        const notificationId = savedGoalPrNotificationToolCallId(entry.id, ref, eventId);
         const parentMessage = truncateServiceTextUtf8(
           [
             `Pi Auto Goal ${entry.id}: PR ${ref} reported ${event.event}; host check ` +
@@ -133,20 +136,14 @@ export function createWorkflowPrTracking(
           await executor.prEvent?.(entry, ref, event);
         }
       }
+      await delegated.clearHostPrFailure(ref, eventId);
       void savedPrRetries.get(ref)?.();
       savedPrRetries.delete(ref);
     } catch (error) {
       if (lifetime.closed) return;
       const reason = error instanceof Error ? error.message : String(error);
       notice.value = `Saved Goal PR watch retained for retry: ${reason.slice(0, 800)}`;
-      try {
-        await delegated.recordHostPrFailure(ref, event.event, reason, attempt + 1, eventId);
-      } catch (persistError) {
-        notice.value += `; failure receipt could not be persisted: ${String(persistError).slice(
-          0,
-          300,
-        )}`;
-      }
+      await delegated.recordHostPrFailure(ref, event.event, reason, attempt + 1, eventId);
       scheduleSavedPrRetry(ref, event, attempt + 1);
     }
   }

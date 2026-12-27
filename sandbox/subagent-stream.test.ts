@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import {
-  MAX_SUBAGENT_LINE_BYTES,
   appendSubagentStdoutChunk,
   appendUtf8LineChunk,
   createSubagentStreamState,
@@ -9,9 +8,9 @@ import {
   parseSubagentPiJsonStdout,
   subagentLiveToolStatus,
   subagentStreamResult,
-  tailByBytes,
-  type SubagentStreamState,
 } from "./subagent-stream.js";
+import { tailByBytes, type SubagentStreamState } from "./stream-data.js";
+import { MAX_SUBAGENT_LINE_BYTES } from "./stream-limits.js";
 
 function line(event: unknown): string {
   return `${JSON.stringify(event)}\n`;

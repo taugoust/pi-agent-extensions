@@ -519,7 +519,11 @@ test("only a stopped pi-auto saved Goal can accept host-checked PR registration"
     { ...checkedPr, ci: "green", checkedAt: 124 },
     { command: "forge-pr -R github.com/team/project check 42 --ci-green", verdict: "ok", at: 124 },
   );
-  assert.equal(recoveredWatch.entries[0].hostPrFailures?.length, 0);
+  assert.equal(recoveredWatch.entries[0].hostPrFailures?.length, 1);
+  const mismatchedHandoff = await registry.clearHostPrFailure(checkedPr.ref, "other-watch");
+  assert.equal(mismatchedHandoff.entries[0].hostPrFailures?.length, 1);
+  const handedOffWatch = await registry.clearHostPrFailure(checkedPr.ref, "watch-id:1");
+  assert.equal(handedOffWatch.entries[0].hostPrFailures?.length, 0);
   const native = structuredClone(result);
   native.entries[0].child!.backend = "native";
   delete native.entries[0].child!.piAutoWorkerBin;
