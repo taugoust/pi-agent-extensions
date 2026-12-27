@@ -3296,8 +3296,17 @@ export class TuiNativeManager {
         completion: record.completion,
         retain: record.retain,
       });
+    const worktreesAtStart = await ownedWorktrees();
+    const cleanedAtStart = new Set(
+      worktreesAtStart
+        .filter((record) => record.reap?.phase === "cleaned")
+        .map((record) => `${record.ownerSessionId}\0${record.taskId}\0${record.childId}`),
+    );
     const relevantRecords = (records: Awaited<ReturnType<typeof ownedWorktrees>>) => {
-      records = records.filter((record) => record.reap?.phase !== "cleaned");
+      records = records.filter(
+        (record) =>
+          !cleanedAtStart.has(`${record.ownerSessionId}\0${record.taskId}\0${record.childId}`),
+      );
       const related = records.filter(relatedRecord);
       const paths = new Set(related.map((record) => record.path));
       return records.filter((record) => relatedRecord(record) || paths.has(record.path));
@@ -3311,7 +3320,7 @@ export class TuiNativeManager {
       );
     const sameSnapshot = (left: Map<string, string>, right: Map<string, string>) =>
       left.size === right.size && [...left].every(([key, value]) => right.get(key) === value);
-    const initialWorktreeRecords = relevantRecords(await ownedWorktrees());
+    const initialWorktreeRecords = relevantRecords(worktreesAtStart);
     const targetPaths = [...new Set(initialWorktreeRecords.map((record) => record.path))];
     // Reconcile reporting only. Absence never authorizes deleting a checkout or its branch.
     const withoutMissingWorktrees = async (report: ReapReport): Promise<ReapReport> => {
