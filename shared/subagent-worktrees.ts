@@ -160,8 +160,8 @@ function validateReap(
   )
     throw new Error("Invalid worktree reap record");
 }
-const recordFile = (owner: string, task: string) =>
-  join(registry(), `${createHash("sha256").update(`${owner}\0${task}`).digest("hex")}.json`);
+const recordFile = (owner: string, task: string, root = registry()) =>
+  join(root, `${createHash("sha256").update(`${owner}\0${task}`).digest("hex")}.json`);
 const validDirectoryIdentity = (identity: unknown) =>
   !!identity &&
   typeof identity === "object" &&
@@ -434,7 +434,7 @@ export async function worktreesNeedingCleanup(
   return pending;
 }
 
-async function readOwnedWorktree(path: string, signal?: AbortSignal) {
+async function readOwnedWorktree(path: string, signal?: AbortSignal, root = registry()) {
   signal?.throwIfAborted();
   let record: OwnedWorktree;
   try {
@@ -477,7 +477,7 @@ async function readOwnedWorktree(path: string, signal?: AbortSignal) {
     ) ||
     (record.physicalIdentity !== undefined && !validPhysicalIdentity(record.physicalIdentity)) ||
     (record.checkoutIdentity !== undefined && !validDirectoryIdentity(record.checkoutIdentity)) ||
-    recordFile(record.ownerSessionId, record.taskId) !== path
+    recordFile(record.ownerSessionId, record.taskId, root) !== path
   )
     throw new Error("Invalid worktree ownership identity");
   if (record.completion)
@@ -495,9 +495,9 @@ export async function ownedWorktree(owner: string, taskId: string, signal?: Abor
   return record?.ownerSessionId === owner && record.taskId === taskId ? record : undefined;
 }
 
-const pathMembershipRoot = () => join(registry(), "paths-v1");
-const pathMembership = (path: string) =>
-  join(pathMembershipRoot(), createHash("sha256").update(pathIdentity(path)).digest("hex"));
+const pathMembershipRoot = (root = registry()) => join(root, "paths-v1");
+const pathMembership = (path: string, root = registry()) =>
+  join(pathMembershipRoot(root), createHash("sha256").update(pathIdentity(path)).digest("hex"));
 async function privateDirectory(path: string) {
   const stat = await fs.lstat(path);
   if (
@@ -508,12 +508,12 @@ async function privateDirectory(path: string) {
   )
     throw new Error("Worktree ownership directory unavailable");
 }
-async function publishPathMembership(record: OwnedWorktree) {
-  const directory = pathMembership(record.path);
+async function publishPathMembership(record: OwnedWorktree, root = registry()) {
+  const directory = pathMembership(record.path, root);
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   await privateDirectory(directory);
   const handle = await fs.open(
-    join(directory, basename(recordFile(record.ownerSessionId, record.taskId))),
+    join(directory, basename(recordFile(record.ownerSessionId, record.taskId, root))),
     constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW,
     0o600,
   );
@@ -524,11 +524,19 @@ async function publishPathMembership(record: OwnedWorktree) {
     await handle.close();
   }
   await syncRegistry(directory);
-  await syncRegistry(pathMembershipRoot());
+  await syncRegistry(pathMembershipRoot(root));
+}
+/** Called only by the quiescent upgrade floor for retained records. */
+export async function initializeWorktreePathMembership(agentDir: string) {
+  await openPathMembership(agentDir, true);
 }
 async function ensurePathMembership() {
-  await privateRegistry();
-  const root = pathMembershipRoot(),
+  await openPathMembership(getAgentDir(), false);
+}
+async function openPathMembership(agentDir: string, migrate: boolean) {
+  const records = join(agentDir, "state", "subagent-worktrees-v1");
+  await privateRegistry(records);
+  const root = pathMembershipRoot(records),
     ready = join(root, "ready");
   const complete = async () => {
     try {
@@ -541,18 +549,23 @@ async function ensurePathMembership() {
     }
   };
   if (await complete()) return;
-  const release = await worktreeLock(join(registry(), "path-membership.lock"), { waitMs: 60_000 });
+  const release = await worktreeLock(join(records, "path-membership.lock"), { waitMs: 60_000 });
   if (!release) throw new Error("Worktree path membership transition is locked");
   try {
     if (await complete()) return;
+    const files = (await fs.readdir(records)).filter((name) => /^[a-f0-9]{64}\.json$/.test(name));
+    if (!migrate && files.length)
+      throw new Error("Retained worktree ownership requires the quiescent upgrade floor");
+    if (files.length > 10000) throw new Error("Worktree ownership migration capacity exceeded");
     await fs.mkdir(root, { mode: 0o700, recursive: true });
     await privateDirectory(root);
-    // Writers enter here before publication. A crash leaves no completion marker, so the
-    // next reader repeats this transition before it can interpret a missing bucket as empty.
-    for (const record of await ownedWorktrees()) await publishPathMembership(record);
+    for (const file of files) {
+      const record = await readOwnedWorktree(join(records, file), undefined, records);
+      if (record) await publishPathMembership(record, records);
+    }
     await fs.mkdir(ready, { mode: 0o700 });
     await syncRegistry(root);
-    await syncRegistry();
+    await syncRegistry(records);
   } finally {
     await release();
   }
@@ -694,9 +707,9 @@ export function recordedWorktreeOwner(record: OwnedWorktree) {
 const save = saveOwnedWorktree;
 const queues: Map<string, Promise<unknown>> = ((globalThis as any).__piWorktreeRegistryWritesV1 ??=
   new Map());
-async function privateRegistry() {
-  await fs.mkdir(registry(), { recursive: true, mode: 0o700 });
-  await privateDirectory(registry());
+async function privateRegistry(root = registry()) {
+  await fs.mkdir(root, { recursive: true, mode: 0o700 });
+  await privateDirectory(root);
 }
 /** Hold every repository's allocation lock, taken in sorted order, while `action` runs. */
 export async function withRepositoryAllocations<T>(

@@ -20,6 +20,10 @@ let
               type = lib.types.listOf lib.types.anything;
               default = [ ];
             };
+            systemd.user = lib.mkOption {
+              type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything);
+              default = { };
+            };
             home = {
               homeDirectory = lib.mkOption {
                 type = lib.types.str;

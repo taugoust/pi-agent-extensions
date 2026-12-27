@@ -130,6 +130,21 @@ policy, or credential files are rewritten by this module. The selected consumer 
 supplies the trusted child-launcher integration; public extension preferences cannot replace that
 launcher or relax its policy.
 
+## Host maintenance
+
+Pi sessions clean up only their own workers and jobs. Retained work of sessions that are gone is
+expired by one host-wide pass. `hostMaintenance.enable = true` declares the `pi-host-maintenance`
+user service and its timer. Both are off by default.
+
+| Option                        | Default   | Meaning                                                                          |
+| ----------------------------- | --------- | -------------------------------------------------------------------------------- |
+| `hostMaintenance.enable`      | `false`   | Declare the service and timer.                                                   |
+| `hostMaintenance.sdk`         | required  | Installed Node package directory of `@earendil-works/pi-coding-agent`.           |
+| `hostMaintenance.interval`    | `"15min"` | Time between the end of one pass and the start of the next.                      |
+| `hostMaintenance.environment` | `{}`      | Extra environment, such as `PI_TUI_WORKER_STATE_ROOT` when Pi uses a custom one. |
+
+A pass holds `state/host-maintenance.lock` in the agent directory, so passes never overlap.
+
 ## Extension settings
 
 Every registry extension has `extensions.<option>.enable` (default `false`) and

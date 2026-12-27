@@ -1,8 +1,7 @@
 /**
- * One-time upgrade-floor migration (#1033). Deploy, stop every Pi and Paseo, then run
- *   node "$PI_CODING_AGENT_DIR/extensions/shared/upgrade-floor.ts"
- * and start them again. It refuses while a Pi, Paseo or a pre-systemd job runner is alive, so
- * nothing that still runs old code can hold or recreate the records it retires.
+ * One-time upgrade-floor migration (#1033). Deploy, stop every Pi and Paseo, run it through
+ * `standalone.mjs` and start them again. It refuses while a Pi, Paseo or a pre-systemd job runner
+ * is alive, so nothing that still runs old code can hold or recreate the records it retires.
  */
 import { execFile, spawn } from "node:child_process";
 import { lstat, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -10,6 +9,9 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { processStartToken } from "./process-identity.mjs";
 import { worktreeLock } from "./worktree-lock.ts";
+import { initializeNativeGroupStore } from "../subagent/native-group-store.ts";
+import { migrateBackgroundJobMembership } from "../background-job/store.ts";
+import { initializeWorktreePathMembership } from "./subagent-worktrees.ts";
 
 export type FloorPaths = {
   agentDir: string;
@@ -386,18 +388,17 @@ export async function migrateUpgradeFloor(
       if (text === undefined) await rm(path, { recursive: true, force: true });
       else await writeAtomic(path, text);
     }
+    // Normal opens refuse retained records without these memberships.
+    initializeNativeGroupStore(paths.tuiRoot);
+    await migrateBackgroundJobMembership(jobStore);
+    await initializeWorktreePathMembership(paths.agentDir);
     return retired;
   } finally {
     for (const release of releases.reverse()) await release();
   }
 }
 
-if (import.meta.main) {
-  try {
-    const retired = await migrateUpgradeFloor(await floorPaths());
-    console.log(`Retired ${retired.length} old records.`);
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  }
+export async function main() {
+  const retired = await migrateUpgradeFloor(await floorPaths());
+  console.log(`Retired ${retired.length} old records.`);
 }
