@@ -137,6 +137,7 @@ async function discoveryFixture(t, busy = true) {
   globalThis.__paeDelegatedGoalExecutorV1 = {
     protocol: 1,
     sessionId,
+    activate() {},
     executionAvailable: () => true,
     async preflight() {},
     async prepareStart() {
@@ -418,7 +419,10 @@ for (const refusal of ["missing", "refused"]) {
             attempt,
           },
           async start(started) {
-            assert.deepEqual(started, entry);
+            // The Goal starts from the saved entry, which names this attempt.
+            assert.equal(started.id, entry.id);
+            assert.equal(started.child.childId, `child:${goalId}:${attempt}`);
+            assert.deepEqual(started.continuationLimits, limits);
             return activate();
           },
           async resume(expectedGoalId, expectedActivationId) {
@@ -2584,6 +2588,7 @@ test(
       globalThis.__paeDelegatedGoalExecutorV1 = {
         protocol: 1,
         sessionId,
+        activate() {},
         executionAvailable: () => false,
         start() {
           throw Error("No child execution");
@@ -2680,6 +2685,7 @@ test(
       globalThis.__paeDelegatedGoalExecutorV1 = {
         protocol: 1,
         sessionId,
+        activate() {},
         executionAvailable: () => false,
         start() {
           throw Error("No child execution");
@@ -2792,6 +2798,7 @@ test(
       globalThis.__paeDelegatedGoalExecutorV1 = {
         protocol: 1,
         sessionId,
+        activate() {},
         executionAvailable: () => true,
         async preflight() {},
         async prepareStart() {

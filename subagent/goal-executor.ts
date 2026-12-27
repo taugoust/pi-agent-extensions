@@ -343,9 +343,6 @@ export function createDelegatedGoalExecutor(options: {
           )))
     )
       throw new Error("Invalid dedicated goal launch identity");
-    // The attempt is durable now. Its worker starts in the background, and the Goal starts or
-    // resumes in it once it is ready. A worker that never gets there leaves the Goal blocked.
-    void serialize(() => attach(structuredClone(entry), structuredClone(child), resume, previous));
     return structuredClone(child);
   }
   async function attach(
@@ -720,6 +717,19 @@ export function createDelegatedGoalExecutor(options: {
       const originBindings = await options.preparePiAutoStart(entry);
       prepared.startPreparation = { backend, originBindings };
       return { backend, originBindings: structuredClone(originBindings) };
+    },
+    // The registry calls this once it durably names the launched attempt. The Goal then starts
+    // or resumes in that worker when it is ready. A worker that never gets there is blocked.
+    activate: (entry: Readonly<DelegatedGoalEntry>, action: "goals.start" | "goals.resume") => {
+      const exact = structuredClone(entry);
+      void serialize(() =>
+        attach(
+          exact,
+          structuredClone(exact.child!),
+          action === "goals.resume",
+          action === "goals.resume" ? bindings.get(exact.id) : undefined,
+        ),
+      );
     },
     start: (entry: Readonly<DelegatedGoalEntry>, preparation?: DelegatedGoalStartPreparation) =>
       serialize(() => launch(entry, false, preparation?.backend)),

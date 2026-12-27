@@ -30,6 +30,18 @@ export function launching(
   };
 }
 
+/** Starts or resumes as the registry does. The returned attempt is activated once saved. */
+export async function launched(
+  executor: ReturnType<typeof createDelegatedGoalExecutor>,
+  action: "start" | "resume",
+  entry: DelegatedGoalEntry,
+  preparation?: any,
+) {
+  const child = await executor[action](entry, preparation);
+  executor.activate({ ...structuredClone(entry), child }, `goals.${action}`);
+  return child;
+}
+
 /** Resolves once the work queued behind the last launch, such as its attach, has run. */
 export const attached = (executor: ReturnType<typeof createDelegatedGoalExecutor>) =>
   executor.verifyStopped({ child: null } as DelegatedGoalEntry);

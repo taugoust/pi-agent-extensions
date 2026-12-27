@@ -11,7 +11,7 @@ import { isDelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts
 import { DelegatedGoalRegistry, type DelegatedGoalEntry } from "../workflows/delegated-goals.ts";
 import { createGoalQuestions } from "../workflows/goal-questions.ts";
 import { goalRegistryFixture } from "../tests/goal-registry-fixture.ts";
-import { attached, launching, type FixtureHandle } from "../tests/goal-launch-fixture.ts";
+import { type FixtureHandle, attached, launched, launching } from "../tests/goal-launch-fixture.ts";
 registerHooks({
   load(url, context, next) {
     return next(
@@ -452,7 +452,7 @@ test(
         ...launching(() => handle),
         async verifyStopped() {},
       });
-      e.child = await executor.start(e);
+      e.child = await launched(executor, "start", e);
       await attached(executor);
       assert.deepEqual(
         calls,
@@ -485,29 +485,40 @@ test("a Goal worker that never starts is blocked, notified and cleared after rel
   process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
   const store = goalRegistryFixture();
   const notices: any[] = [];
+  let notified = Promise.withResolvers<void>();
   let launches = 0;
-  // A real manager and executor over the same state. Only tmux and the parent are fixtures.
-  const runtime = () => {
+  /** A real manager, executor and registry over the same saved state. Only tmux and the parent
+   * are fixtures. After `answered` calls the tmux server answers only once `reach` is called. */
+  const runtime = (answered: number) => {
     const manager: any = new TuiNativeManager(
       root,
       () => "native",
       () => true,
       16,
     );
-    manager.tmux.resolveCaller = async () => ({
-      socketPath: join(root, "tmux.sock"),
-      serverEpoch: "1:2",
-      sessionId: "$1",
-      windowId: "@1",
-      paneId: "%1",
-      ownershipNonce: "1".repeat(64),
-    });
+    const server = Promise.withResolvers<void>();
+    let calls = 0;
+    manager.tmux.resolveCaller = async () => {
+      if (++calls > answered) await server.promise;
+      return {
+        socketPath: join(root, "tmux.sock"),
+        serverEpoch: "1:2",
+        sessionId: "$1",
+        windowId: "@1",
+        paneId: "%1",
+        ownershipNonce: "1".repeat(64),
+      };
+    };
     manager.tmux.launch = async () => {
       launches++;
       throw new Error("The tmux launcher failed");
     };
     manager.tmux.stopUncommittedStartup = async () => {};
-    manager.activate("owner", (notice: unknown) => notices.push(notice) > 0);
+    manager.activate("owner", (notice: unknown) => {
+      notices.push(notice);
+      notified.resolve();
+      return true;
+    });
     const executor = createDelegatedGoalExecutor({
       sessionId: "owner",
       runtimeId: "runtime",
@@ -537,7 +548,7 @@ test("a Goal worker that never starts is blocked, notified and cleared after rel
       initial: store.loadIntent(),
       save: store.saveIntent,
     });
-    return { manager, registry };
+    return { manager, registry, reach: () => server.resolve() };
   };
   const act = (registry: DelegatedGoalRegistry, action: string, requestId: string) => {
     const goal = registry.snapshot().entries[0];
@@ -548,10 +559,20 @@ test("a Goal worker that never starts is blocked, notified and cleared after rel
       expectedEntryRevision: goal.revision,
     } as any);
   };
-  let first: ReturnType<typeof runtime> | undefined;
-  let second: ReturnType<typeof runtime> | undefined;
+  const runtimes: ReturnType<typeof runtime>[] = [];
+  const reload = async (answered: number) => {
+    const previous = runtimes.at(-1);
+    if (previous) {
+      const down = previous.manager.shutdown();
+      previous.reach();
+      await down;
+    }
+    runtimes.push(runtime(answered));
+    return runtimes.at(-1)!;
+  };
   try {
-    first = runtime();
+    // Start allocates the attempt. The tmux server stops answering before its worker launches.
+    const first = await reload(2);
     await first.registry.mutate("owner", {
       action: "goals.create",
       requestId: "create",
@@ -561,7 +582,17 @@ test("a Goal worker that never starts is blocked, notified and cleared after rel
     const started = await act(first.registry, "goals.start", "start");
     assert.equal(started.entries[0].status, "active");
     const child = started.entries[0].child;
-    await first.registry.refresh();
+    // A reload before the launch sees a pending attempt, not a failed one.
+    const second = await reload(0);
+    await second.registry.refresh();
+    assert.equal(store.load().entries[0].status, "active");
+    assert.deepEqual(store.load().entries[0].child, child);
+    assert.deepEqual(notices, []);
+    await assert.rejects(act(second.registry, "goals.start", "retry-pending"));
+    // The launcher then fails before any worker manifest exists.
+    second.reach();
+    await notified.promise;
+    await second.registry.refresh();
     assert.equal(store.load().entries[0].status, "blocked");
     assert.deepEqual(store.load().entries[0].child, child);
     assert.deepEqual(store.loadIntent(), []);
@@ -569,15 +600,16 @@ test("a Goal worker that never starts is blocked, notified and cleared after rel
       notices.map((notice) => [notice.child_id, notice.state]),
       [[child?.childId, "failed"]],
     );
-    await assert.rejects(act(first.registry, "goals.start", "retry"));
-    await first.manager.shutdown();
-    second = runtime();
-    const cleared = await act(second.registry, "goals.clear", "clear");
+    await assert.rejects(act(second.registry, "goals.start", "retry-failed"));
+    const third = await reload(Infinity);
+    const cleared = await act(third.registry, "goals.clear", "clear");
     assert.equal(cleared.entries[0].status, "cleared");
     assert.equal(launches, 1, "the failed attempt is never launched again");
   } finally {
-    await first?.manager.shutdown();
-    await second?.manager.shutdown();
+    for (const { manager, reach } of runtimes) {
+      reach();
+      await manager.shutdown();
+    }
     for (const [key, value] of [
       ["PI_TUI_WORKER_LAUNCHER", env.launcher],
       ["PI_TUI_WORKER_LAUNCH_MODE", env.mode],
@@ -587,6 +619,99 @@ test("a Goal worker that never starts is blocked, notified and cleared after rel
     }
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("a launched attempt runs its Goal only after the registry saved it", async () => {
+  const store = goalRegistryFixture();
+  const calls: string[] = [];
+  let saving: PromiseWithResolvers<void> | undefined;
+  let saveFails = false;
+  let stopped = true;
+  const snapshot = () => ({
+    goalId: "goal",
+    activationId: `activation-${calls.length}`,
+    status: stopped ? ("paused" as const) : ("active" as const),
+    executionStopped: stopped,
+    waiting: null,
+  });
+  const handle: GoalChildHandle = {
+    managed: true,
+    identity: {
+      sessionId: "owner",
+      runtimeId: "runtime",
+      taskId: "task",
+      childId: "child",
+      jobId: "job",
+      attempt: 1,
+      workerEpoch: "epoch",
+    },
+    async start() {
+      calls.push("start");
+      stopped = false;
+      return snapshot();
+    },
+    async resume() {
+      calls.push("resume");
+      stopped = false;
+      return snapshot();
+    },
+    async pause() {
+      stopped = true;
+      return snapshot();
+    },
+    observe: async () => snapshot(),
+    settle: async () => snapshot(),
+    async stop() {},
+  };
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "runtime",
+    ...launching(() => handle),
+    recover: async () => handle,
+    async verifyStopped() {},
+  });
+  const registry = new DelegatedGoalRegistry(
+    "owner",
+    executor,
+    async (state) => {
+      if (saving || saveFails) {
+        // Everything queued behind the launch has run while the save is still open.
+        await attached(executor);
+        calls.push("save");
+        if (saveFails) throw new Error("The Goal state could not be saved");
+        await saving!.promise;
+      }
+      store.save(state);
+    },
+    store.load(),
+  );
+  const act = (action: string, requestId: string) => {
+    const goal = registry.snapshot().entries[0];
+    return registry.mutate("owner", {
+      action,
+      requestId,
+      expectedGoalId: goal.id,
+      expectedEntryRevision: goal.revision,
+    } as any);
+  };
+  await registry.mutate("owner", {
+    action: "goals.create",
+    requestId: "create",
+    expectedGoalId: null,
+    objective: "activate after save",
+  });
+  saving = Promise.withResolvers<void>();
+  const started = act("goals.start", "start");
+  saving.resolve();
+  await started;
+  await attached(executor);
+  assert.deepEqual(calls, ["save", "start"]);
+  saving = undefined;
+  await act("goals.pause", "pause");
+  saveFails = true;
+  await assert.rejects(act("goals.resume", "resume"));
+  await attached(executor);
+  assert.deepEqual(calls, ["save", "start", "save"], "a Resume that wasn't saved never runs");
 });
 
 test(
@@ -700,7 +825,7 @@ test(
     const auto = entry("auto-goal");
     auto.repos = repos;
     auto.originBindings = origins;
-    auto.child = await executor.start(auto);
+    auto.child = await launched(executor, "start", auto);
     assert.equal(auto.child.backend, "pi-auto");
     await executor.pause(auto);
     selected = "native";
@@ -724,7 +849,7 @@ test(
       },
     });
     assert.equal((await reloaded.observe(auto))?.status, "paused");
-    auto.child = await reloaded.resume(auto);
+    auto.child = await launched(reloaded, "resume", auto);
     assert.equal(auto.child.backend, "pi-auto");
     const verification = await reloaded.verifyCompletion(auto);
     assert.deepEqual(verification, {
@@ -739,7 +864,7 @@ test(
     });
 
     const native = entry("native-goal");
-    native.child = await executor.start(native);
+    native.child = await launched(executor, "start", native);
     assert.equal(native.child.backend, "native");
     await attached(executor);
     const mixedReload = createDelegatedGoalExecutor({
@@ -821,7 +946,7 @@ for (const stoppedStatus of ["blocked", "usage_limited", "budget_limited", "comp
         })),
       });
       const e = entry("e");
-      e.child = await executor.start(e);
+      e.child = await launched(executor, "start", e);
       await attached(executor);
       status = stoppedStatus;
       const observed = await executor.observe(e);
@@ -896,14 +1021,14 @@ test(
       });
     const e = entry("catalog-goal");
     const first = make("parent-one");
-    e.child = await first.start(e);
+    e.child = await launched(first, "start", e);
     await attached(first);
     const oldChild = structuredClone(e.child);
     const restored = make("parent-two");
     assert.equal((await restored.observe(e))?.status, "active");
     assert.equal(launches, 1, "Reload is observation/rebind, not another launch");
     await restored.pause(e);
-    const resumed = await restored.resume(e);
+    const resumed = await launched(restored, "resume", e);
     assert.deepEqual(resumed, oldChild);
     await attached(restored);
     assert.equal(activation, 2);
@@ -965,7 +1090,7 @@ test("resume pauses a stale active goal left by a stopped coordinator", async ()
   });
   const e = entry("stale-active-goal");
   e.child = { taskId: "task", childId: "child", jobId: "normal-group", attempt: 1, model: "m" };
-  const resumed = await executor.resume(e);
+  const resumed = await launched(executor, "resume", e);
   assert.equal(resumed.childId, "child");
   await attached(executor);
   assert.equal(paused, 1);
@@ -1027,7 +1152,7 @@ test("resume stops a fresh worker that is busy with an already paused goal", asy
   });
   const e = entry("busy-paused-goal");
   e.child = { taskId: "task", childId: "child", jobId: "normal-group", attempt: 1, model: "m" };
-  const resumed = await executor.resume(e);
+  const resumed = await launched(executor, "resume", e);
   assert.equal(resumed.childId, "child");
   await attached(executor);
   assert.equal(paused, 1);
@@ -1087,7 +1212,7 @@ test("a resume whose fresh worker never idles stops it and reports it blocked", 
   });
   const e = entry("never-idle-goal");
   e.child = { taskId: "task", childId: "child", jobId: "normal-group", attempt: 1, model: "m" };
-  e.child = await executor.resume(e);
+  e.child = await launched(executor, "resume", e);
   await attached(executor);
   assert.equal(stopped, 1);
   assert.equal((await executor.observe(e))?.status, "blocked");
@@ -1143,13 +1268,13 @@ test("one goal observation failure does not disable unrelated goal execution", a
     },
   });
   const affected = entry("affected");
-  affected.child = await executor.start(affected);
+  affected.child = await launched(executor, "start", affected);
   assert.equal(await executor.observe(affected), null);
   await assert.rejects(executor.resume(affected));
   assert.equal(executor.executionAvailable(), true);
 
   const independent = entry("independent");
-  independent.child = await executor.start(independent);
+  independent.child = await launched(executor, "start", independent);
   assert.equal(independent.child.taskId, "task-independent");
   assert.ok(handles.has("independent"));
 });
@@ -1235,8 +1360,8 @@ test(
     });
     const a = entry("a"),
       b = entry("b");
-    a.child = await executor.start(a);
-    b.child = await executor.start(b);
+    a.child = await launched(executor, "start", a);
+    b.child = await launched(executor, "start", b);
     assert.notEqual(a.child.taskId, b.child.taskId);
     assert.equal(a.child.model, "owning-provider/gpt-6-astra:low");
     assert.equal(b.child.model, "owning-provider/gpt-6.1-sol:high");
@@ -1256,7 +1381,7 @@ test(
       "paused metadata edits cannot launch a worker",
     );
     const stale = structuredClone(a);
-    a.child = await executor.resume(a);
+    a.child = await launched(executor, "resume", a);
     assert.equal(a.child.taskId, stale.child!.taskId);
     assert.equal(a.child.attempt, 2);
     assert.equal((await executor.observe(a))?.goalId, "a", "Resume retains goal identity");
@@ -1327,7 +1452,7 @@ test("resume accepts an attempt number past stopped orphan attempts", async () =
   });
   const e = entry("orphaned-goal");
   e.child = { taskId: "task", childId: "child-1", jobId: "group-1", attempt: 1, model: "m" };
-  const resumed = await executor.resume(e);
+  const resumed = await launched(executor, "resume", e);
   assert.equal(resumed.attempt, 4);
   await attached(executor);
   assert.equal(status, "active");
@@ -1452,7 +1577,7 @@ test("repository scope validation is backend-aware and fails closed", async (t) 
         })),
       });
       if (fixture.accepted) {
-        const child = await executor.start(goal);
+        const child = await launched(executor, "start", goal);
         assert.equal(child.backend, "native");
         assert.equal(child.repos, undefined);
         await attached(executor);
@@ -1544,7 +1669,7 @@ test("Pi Auto Start forwards saved origins separately from Resume data", async (
   assert.deepEqual(startPreparation, { backend: "pi-auto", originBindings: origins });
   // The registry persists validated origins onto the entry before invoking Start.
   goal.originBindings = structuredClone(startPreparation.originBindings);
-  const child = await executor.start(goal, startPreparation);
+  const child = await launched(executor, "start", goal, startPreparation);
   assert.equal(child.backend, "pi-auto");
   assert.equal(launchCalls, 1);
 });
@@ -1651,7 +1776,7 @@ test("Pi Auto Resume uses retained backend and one exact preflight receipt", asy
 
   await executor.preflight(goal, "goals.resume");
   assert.deepEqual(await executor.prepareResume(goal), resumePreparation);
-  const child = await executor.resume(goal, resumePreparation);
+  const child = await launched(executor, "resume", goal, resumePreparation);
   assert.equal(child.backend, "pi-auto");
   assert.equal(child.taskId, retainedChild.taskId);
   assert.equal(child.attempt, retainedChild.attempt);

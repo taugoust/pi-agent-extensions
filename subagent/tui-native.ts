@@ -6959,8 +6959,8 @@ export class TuiNativeManager {
     if (!m) throw new Error("Managed Goal assignment or repository scope changed");
     return { g, c, m };
   }
-  /** The exact owned current Goal attempt. Only an attempt whose launch failed may lack a
-   * manifest. Its parent group record then names the Goal. */
+  /** The exact owned current Goal attempt. One that hasn't launched, or failed to, may lack a
+   * manifest. The parent's group record then names the Goal. */
   private async goalAttempt(
     owner: string,
     child: DelegatedGoalChild,
@@ -6985,7 +6985,7 @@ export class TuiNativeManager {
       if (!this.isCurrentTaskAttempt(owner, g, c, true, recorded))
         throw new Error("Managed Goal has a successor attempt");
       const m = this.manifest(c);
-      const assignment = m ? m.assignedGoal : c.launch?.rec === "failed" && c.spec.assignedGoal;
+      const assignment = m ? m.assignedGoal : c.spec.assignedGoal;
       if (
         !assignment ||
         assignment.entryId !== entryId ||
@@ -7003,10 +7003,13 @@ export class TuiNativeManager {
     const { c, m } = await this.goalAttempt(owner, child, entryId, true);
     return !!m && !c.reaped && !(await this.tmux.inspect(m)).dead;
   }
-  /** Why the exact attempt's worker never started, from its durable launch record. */
+  /** Why the exact attempt's worker never started. A pending attempt's launch record reads
+   * failed too, so only a launch that failed and was stopped counts. */
   async goalLaunchFailure(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { c } = await this.goalAttempt(owner, child, entryId, true);
-    return c.launch?.rec === "failed" ? (c.error ?? "The Goal worker did not start") : null;
+    return c.state === "failed" && c.launch?.rec === "failed"
+      ? (c.error ?? "The Goal worker did not start")
+      : null;
   }
   /** The newest coordinator attempt assigned to this Goal, recorded or not. Reaped attempts
    * and launches that never ran a Pi are left out. */

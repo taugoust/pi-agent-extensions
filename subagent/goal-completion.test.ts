@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDelegatedGoalExecutor, type ChildGoalSnapshot } from "./goal-executor.ts";
-import { attached, launching } from "../tests/goal-launch-fixture.ts";
+import { attached, launched, launching } from "../tests/goal-launch-fixture.ts";
 import type { DelegatedGoalEntry } from "../workflows/delegated-goals.ts";
 
 test("only observed owned child completion propagates and stops its execution", async () => {
@@ -56,7 +56,7 @@ test("only observed owned child completion propagates and stops its execution", 
     }),
   });
   const entry = { id: "parent-goal", child: null } as DelegatedGoalEntry;
-  entry.child = await executor.start(entry);
+  entry.child = await launched(executor, "start", entry);
   await attached(executor);
   snapshot = { ...snapshot, goalId: "foreign", status: "complete" };
   await assert.rejects(executor.observe(entry));
@@ -79,7 +79,7 @@ test("only observed owned child completion propagates and stops its execution", 
   instantlyComplete = true;
   stopped = false;
   const immediate = { id: "immediately-completed-parent-goal", child: null } as DelegatedGoalEntry;
-  immediate.child = await executor.start(immediate);
+  immediate.child = await launched(executor, "start", immediate);
   await attached(executor);
   assert.equal(
     stopped,

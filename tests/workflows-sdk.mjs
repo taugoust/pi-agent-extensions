@@ -497,6 +497,7 @@ test(
       globalThis.__paeDelegatedGoalExecutorV1 = {
         protocol: 1,
         sessionId: rootSession,
+        activate() {},
         executionAvailable: () => true,
         async preflight() {},
         async prepareStart() {

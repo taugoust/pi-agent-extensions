@@ -1419,7 +1419,7 @@ test("a committed launch gate does not certify a failed resume as no effect", as
   manager.ready = () => true;
   manager.disposition = () => "native";
   manager.loadRetainedGoal = async () => {};
-  manager.goalManifest = () => ({ g: oldGroup, c: oldChild, m: oldManifest });
+  manager.goalAttempt = manager.goalManifest = () => ({ g: oldGroup, c: oldChild, m: oldManifest });
   manager.tmux.inspect = async () => ({ dead: true });
   manager.launch = async () => ({ details: { job_id: failedGroupId } });
   manager.refresh = async () => {};

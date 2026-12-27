@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDelegatedGoalExecutor } from "./goal-executor.ts";
-import { attached, launching } from "../tests/goal-launch-fixture.ts";
+import { attached, launched, launching } from "../tests/goal-launch-fixture.ts";
 import type { DelegatedGoalEntry } from "../workflows/delegated-goals.ts";
 
 test(
@@ -80,7 +80,7 @@ test(
     assert.equal(executor.executionAvailable(), true);
     assert.equal(executor.executionAvailable(entry), true);
     assert.equal(launches, 0);
-    const resumed = await executor.resume({ ...entry, status: "paused" });
+    const resumed = await launched(executor, "resume", { ...entry, status: "paused" });
     assert.equal(resumed.taskId, entry.child!.taskId);
     assert.equal(resumed.attempt, 2);
     assert.equal(launches, 1);
@@ -146,7 +146,7 @@ test(
         };
       }),
     });
-    entry.child = await executor.start(entry);
+    entry.child = await launched(executor, "start", entry);
     await attached(executor);
     failure = true;
     assert.equal(await executor.observe(entry), null);

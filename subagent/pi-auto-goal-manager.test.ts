@@ -775,7 +775,11 @@ test("dead pi-auto host or native tombstone cannot substitute for VM stop proof"
       resourceRecordPath: "/state/worker/pi-auto-goal-resources.json",
     },
   };
-  manager.goalManifest = () => ({ g: { owner: "owner", children: [c] }, c, m });
+  manager.goalAttempt = manager.goalManifest = () => ({
+    g: { owner: "owner", children: [c] },
+    c,
+    m,
+  });
   manager.tmux = { inspect: async () => ({ dead: true }) };
   let statusReads = 0;
   let receipt: any;

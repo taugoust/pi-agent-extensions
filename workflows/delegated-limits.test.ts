@@ -8,7 +8,7 @@ import {
   type ChildGoalSnapshot,
   type GoalChildHandle,
 } from "../subagent/goal-executor.ts";
-import { launching } from "../tests/goal-launch-fixture.ts";
+import { launched, launching } from "../tests/goal-launch-fixture.ts";
 const entry = (): DelegatedGoalEntry => ({
   id: randomUUID(),
   revision: 3,
@@ -308,7 +308,7 @@ test(
         return handle;
       }),
     });
-    original.child = await executor.start(original);
+    original.child = await launched(executor, "start", original);
     original.status = "active";
     await assert.rejects(executor.updateLimits(original));
     assert.equal(calls, 0);

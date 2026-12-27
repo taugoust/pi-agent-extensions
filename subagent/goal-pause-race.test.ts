@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDelegatedGoalExecutor, type ChildGoalSnapshot } from "./goal-executor.ts";
-import { launching } from "../tests/goal-launch-fixture.ts";
+import { launched, launching } from "../tests/goal-launch-fixture.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -126,7 +126,7 @@ test(
       }),
     });
     const entry = { id: "parent", child: null } as DelegatedGoalEntry;
-    entry.child = await executor.start(entry);
+    entry.child = await launched(executor, "start", entry);
     await assert.rejects(executor.pause(entry));
     assert.equal(stops, 0);
     wrongId = false;
@@ -408,7 +408,7 @@ test("live exited child uses its retained completion instead of pausing", async 
       };
     }),
   });
-  entry.child = await executor.start(entry);
+  entry.child = await launched(executor, "start", entry);
   const observed = await executor.observe(entry);
   assert.equal(observed?.status, "complete");
   assert.equal(observed?.goalId, "live-contract");
@@ -467,7 +467,7 @@ test("live exited child rejects a retained completion for another goal", async (
       };
     }),
   });
-  entry.child = await executor.start(entry);
+  entry.child = await launched(executor, "start", entry);
   assert.equal(await executor.observe(entry), null);
   assert.equal(executor.executionAvailable(), true);
   assert.equal(stops, 0);
