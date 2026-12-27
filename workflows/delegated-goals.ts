@@ -1660,6 +1660,28 @@ export class DelegatedGoalRegistry {
     });
   }
 
+  clearHostPrFailure(ref: string, eventId: string): Promise<DelegatedGoals> {
+    return this.enqueue(async () => {
+      const next = copy(this.state);
+      let changed = false;
+      for (const entry of next.entries) {
+        const failures = entry.hostPrFailures ?? [];
+        const remaining = failures.filter(
+          (failure) => failure.ref !== ref || failure.eventId !== eventId,
+        );
+        if (remaining.length !== failures.length) {
+          entry.hostPrFailures = remaining;
+          changed = true;
+        }
+      }
+      if (changed) {
+        next.revision++;
+        await this.commit(next);
+      }
+      return this.snapshot();
+    });
+  }
+
   recordHostPr(ref: string, pr: GoalPr, check: GoalCheck): Promise<DelegatedGoals> {
     return this.enqueue(async () => {
       const next = copy(this.state);
@@ -1672,7 +1694,6 @@ export class DelegatedGoalRegistry {
           ...(entry.hostChecks ?? []).filter((item) => item.command !== check.command),
           copy(check),
         ];
-        entry.hostPrFailures = (entry.hostPrFailures ?? []).filter((item) => item.ref !== ref);
         changed = true;
       }
       if (changed) {
