@@ -23,6 +23,7 @@ registerHooks({
   },
 });
 const worktrees = await import("./subagent-worktrees.ts");
+const { initializeWorktreePathMembership } = await import("./worktree-ownership-store.ts");
 async function fixture(action) {
   const root = await fs.mkdtemp(join(tmpdir(), "worktree-registry-"));
   process.env.REGISTRY_TEST_ROOT = root;
@@ -67,7 +68,7 @@ test("task and cross-owner path reads stay fresh and skip unrelated records", as
     const key = createHash("sha256").update(`parent\0${target.taskId}`).digest("hex");
     await fs.writeFile(join(directory, `${key}.json`), JSON.stringify(target), { mode: 0o600 });
     await assert.rejects(worktrees.ownedWorktreesAtPath(target.path));
-    await worktrees.initializeWorktreePathMembership(root);
+    await initializeWorktreePathMembership(root);
     assert.deepEqual(await worktrees.ownedWorktreesAtPath(target.path), [target]);
     for (let n = 2; n <= 784; n++) await worktrees.saveOwnedWorktree(record(root, n));
     const foreign = { ...record(root, 785), path: target.path, ownerSessionId: "foreign" };

@@ -1,31 +1,14 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { registerHooks } from "node:module";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { processStartToken } from "./process-identity.mjs";
 import { worktreeLock } from "./worktree-lock.ts";
 import { readNativeOwnerGroups } from "../subagent/native-group-store.ts";
-// The floor receives every root explicitly and never reads the live agent directory.
-registerHooks({
-  resolve(specifier, context, next) {
-    if (
-      specifier === "@earendil-works/pi-coding-agent" ||
-      (context.parentURL?.endsWith("/shared/subagent-worktrees.ts") &&
-        specifier.includes("settings"))
-    )
-      return {
-        shortCircuit: true,
-        url:
-          "data:text/javascript,export function loadWorktreeSettings(){}" +
-          " export function getAgentDir(){throw Error('live agent directory')}",
-      };
-    return next(specifier, context);
-  },
-});
-const { JobStore } = await import("../background-job/store.ts");
-const { floorPaths, migrateUpgradeFloor } = await import("./upgrade-floor.ts");
+// Plain Node loads the floor without the Pi SDK. Every root is passed explicitly.
+import { JobStore } from "../background-job/store.ts";
+import { floorPaths, migrateUpgradeFloor } from "./upgrade-floor.ts";
 
 const id = (digit: string) => `job-${digit.repeat(24)}`;
 
@@ -54,7 +37,7 @@ function fixture() {
   mkdirSync(join(root, "agent/state/background-jobs-v1/watches/w/lock-state/.lock"), {
     recursive: true,
   });
-  mkdirSync(join(root, "tui", "groups"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(root, "tui"), { mode: 0o700 });
   file("goals/catalog.json");
   file("agent/pi-goal-state.json");
   const checkpoint = (data: unknown) =>
