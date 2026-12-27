@@ -12,10 +12,11 @@ pkgs.runCommand "undefined-names-check"
   }
   ''
     cd "$src"
-    echo 'declare function setImmediate(callback: (...args: any[]) => void, ...args: any[]): any;' \
+    echo 'declare const Buffer: any;
+    declare function setImmediate(callback: (...args: any[]) => void, ...args: any[]): any;' \
       > "$TMPDIR/globals.d.ts"
     files=$(find . -name node_modules -prune -o \( -name '*.ts' -o -name '*.mts' \) -print |
-      grep -Ev '\.test\.m?ts$|^\./(nix|spec)/|test-extension|fixture')
+      grep -Ev '\.test\.m?ts$|^\./(nix|spec)/|test-extension|fixture' | sort)
     tsc --noEmit --skipLibCheck --allowImportingTsExtensions --module nodenext \
       --moduleResolution nodenext --target es2022 --lib es2023,dom \
       "$TMPDIR/globals.d.ts" $files > "$TMPDIR/tsc.log" 2>&1 || true
