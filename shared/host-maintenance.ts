@@ -1,7 +1,7 @@
 /**
  * The single host-wide maintenance pass for native worker groups and background jobs. One systemd
  * user timer loads it as the only extension of a Pi that runs no prompt and exits after the pass:
- *   pi --offline --no-session --no-extensions -e .../shared/host-maintenance.ts -p </dev/null
+ *   pi --offline --no-session --no-extensions --extension .../shared/host-maintenance.ts </dev/null
  * Pi sessions only clean up their own work.
  */
 import { mkdir } from "node:fs/promises";
