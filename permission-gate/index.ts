@@ -43,28 +43,26 @@ import {
   type RootPrompt,
 } from "../shared/root-prompt-relay.ts";
 import {
-  SUBAGENT_PERMISSION_AUTHORITY_KEY,
-  SUBAGENT_PERMISSION_SELECTION_KEY,
+  currentSubagentPermissionAuthority,
+  installSubagentPermissionAuthority,
+  installSubagentPermissionSelection,
   createReloadableSubagentPermissionAuthority,
   type ReloadableSubagentPermissionAuthority,
   type SubagentPermissionRequest,
 } from "../shared/subagent-permission.js";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 
-const GATE_CLAIM_KEY = "__paeAgentSHPermissionGateClaimV1";
-const COMMAND_AUTHORITY_KEY = "__paeCommandAuthorityV1";
-export const PERMISSION_GATE_OPERATOR_KEY = "__PAE_PERMISSION_GATE_OPERATOR_V1__";
-
-export type PermissionGateMode = { sessionId: string; enabled: boolean };
-/** Trusted in-process API only. A worker must authenticate its separate operator
- * credential before calling; never dispatch model prompts/tools through this API.
- * Reacquire the service after reload. Unavailable/stale authority throws.
- */
-export type PermissionGateOperatorV1 = {
-  readonly version: 1;
-  status(sessionId: string): PermissionGateMode;
-  applyMode(sessionId: string, enabled: boolean): PermissionGateMode;
-};
+import { agentSH } from "../sandbox/api.js";
+import {
+  commandAuthority as installedCommandAuthority,
+  permissionGateOperator,
+  installCommandAuthority,
+  installPermissionGateOperator,
+  type CommandAuthority,
+  type PermissionGateOperator,
+  type PermissionGateMode,
+} from "../shared/command-authority.ts";
+let gateClaim: GateClaim | undefined;
 const PASEO_REMOTE_UI_KEY = "__piPaseoRemoteUiV1";
 const GATE_SOCKET_ENV = "AGENTSH_PERMISSION_GATE_SOCKET";
 const GATE_TIMEOUT_ENV = "PI_AGENTSH_PERMISSION_GATE_TIMEOUT_MS";
@@ -148,19 +146,6 @@ type PaseoRemoteUi = {
 };
 
 type CommandReceipt = { command: string; cwd: string };
-type CommandAuthority = {
-  protocol: 1;
-  active: boolean;
-  consume(toolCallId: string, command: string, cwd: string): boolean;
-  authorize(
-    toolCallId: string,
-    command: string,
-    cwd: string,
-    ownerSessionId: string,
-    signal?: AbortSignal,
-  ): Promise<void>;
-};
-
 type FrameWaiter = {
   resolve(value: unknown): void;
   reject(error: Error): void;
@@ -189,13 +174,12 @@ function ownEnvironment(name: string): boolean {
  * in-process extension reload/session replacement lifecycle.
  */
 function claimInheritedGate(startup: AgentSHStartupClassification): GateClaim | undefined {
-  const root = globalThis as Record<string, unknown>;
-  const existing = root[GATE_CLAIM_KEY] as GateClaim | undefined;
+  const existing = gateClaim;
   const socketPresent = ownEnvironment(GATE_SOCKET_ENV);
   const rawSocket = socketPresent ? (process.env[GATE_SOCKET_ENV] ?? "") : undefined;
   if (socketPresent) delete process.env[GATE_SOCKET_ENV];
 
-  if (existing?.protocol === PROTOCOL_VERSION && typeof existing.rawSocket === "string") {
+  if (existing) {
     if (
       !existing.startup ||
       (existing.startup.kind !== "guard-only" && existing.startup.kind !== "conflict") ||
@@ -217,7 +201,7 @@ function claimInheritedGate(startup: AgentSHStartupClassification): GateClaim | 
     timeoutRaw: permissionGateTimeoutPreference(),
     startup,
   };
-  root[GATE_CLAIM_KEY] = claim;
+  gateClaim = claim;
   return claim;
 }
 
@@ -226,11 +210,11 @@ function claimInheritedGate(startup: AgentSHStartupClassification): GateClaim | 
 const importedAgentSHStartup = classifyAgentSHStartup(process.env);
 const inheritedGateClaim = claimInheritedGate(importedAgentSHStartup);
 if (inheritedGateClaim) {
-  (globalThis as Record<string, unknown>)[SUBAGENT_PERMISSION_SELECTION_KEY] = {
+  installSubagentPermissionSelection({
     protocol: 1,
     selected: true,
     conflict: inheritedGateClaim.startup.kind === "conflict",
-  };
+  });
 }
 
 function configuredTimeout(raw: string | undefined): number {
@@ -805,14 +789,12 @@ export default function permissionGate(pi: ExtensionAPI) {
     : undefined;
   const publishSubagentAuthority = () => {
     if (subagentAuthority) {
-      (globalThis as Record<string, unknown>)[SUBAGENT_PERMISSION_AUTHORITY_KEY] =
-        subagentAuthority.authority;
+      installSubagentPermissionAuthority(subagentAuthority.authority);
     }
   };
   publishSubagentAuthority();
   const commandReceipts = new Map<string, CommandReceipt>();
   const commandAuthority: CommandAuthority = {
-    protocol: 1,
     active: true,
     async authorize(toolCallId, command, cwd, ownerSessionId, signal) {
       const context = sessionContext;
@@ -840,7 +822,7 @@ export default function permissionGate(pi: ExtensionAPI) {
       return receipt?.command === command && receipt.cwd === cwd;
     },
   };
-  (globalThis as Record<string, unknown>)[COMMAND_AUTHORITY_KEY] = commandAuthority;
+  installCommandAuthority(commandAuthority);
   const authorizeBackgroundStart = (
     event: { toolName: string; toolCallId?: unknown },
     command: string,
@@ -916,7 +898,7 @@ export default function permissionGate(pi: ExtensionAPI) {
   void eagerInitialization?.catch(() => undefined);
 
   const runtimeDisposition = () => {
-    const api = (globalThis as Record<string, any>).__AGENTSH_PI__;
+    const api = agentSH;
     let state: AgentSHRuntimeState | undefined;
     try {
       state =
@@ -1036,11 +1018,10 @@ export default function permissionGate(pi: ExtensionAPI) {
   }
 
   const operatorContext = (sessionId: string): ExtensionContext => {
-    const root = globalThis as Record<string, unknown>;
     const ctx = sessionContext;
     if (
-      root[PERMISSION_GATE_OPERATOR_KEY] !== operatorService ||
-      root[COMMAND_AUTHORITY_KEY] !== commandAuthority ||
+      permissionGateOperator !== operatorService ||
+      installedCommandAuthority !== commandAuthority ||
       !commandAuthority.active ||
       !ctx ||
       !activePiSessionId ||
@@ -1050,15 +1031,14 @@ export default function permissionGate(pi: ExtensionAPI) {
       inheritedGateClaim.error ||
       inheritedGateClaim.client?.failure ||
       subagentAuthority?.phase() !== "active" ||
-      root[SUBAGENT_PERMISSION_AUTHORITY_KEY] !== subagentAuthority.authority ||
+      currentSubagentPermissionAuthority() !== subagentAuthority.authority ||
       runtimeDisposition().kind !== "guard-only"
     ) {
       throw new Error("Permission prompt mode unavailable for this active guard-only session");
     }
     return ctx;
   };
-  const operatorService: PermissionGateOperatorV1 = Object.freeze({
-    version: 1 as const,
+  const operatorService: PermissionGateOperator = Object.freeze({
     status(sessionId: string): PermissionGateMode {
       operatorContext(sessionId);
       return { sessionId, enabled: promptsEnabled() };
@@ -1075,7 +1055,7 @@ export default function permissionGate(pi: ExtensionAPI) {
     },
   });
   // Identity checking revokes captured old handles even if teardown was skipped.
-  (globalThis as Record<string, unknown>)[PERMISSION_GATE_OPERATOR_KEY] = operatorService;
+  installPermissionGateOperator(operatorService);
 
   pi.registerCommand("permission-gate", {
     description: "Permission prompts: off|on|status (guard-only: parent and all children)",

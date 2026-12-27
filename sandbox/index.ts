@@ -183,6 +183,7 @@ import {
   flushSubagentStdout,
 } from "./subagent-stream.js";
 import { normalizeSubagentTerminal } from "./subagent-terminal.js";
+import { installAgentSH } from "./api.js";
 import type {
   AgentSHExecutionTarget,
   AgentSHApprovalRequest,
@@ -436,7 +437,7 @@ type SupervisorState = ApprovalState<ApprovalClient, AbortController> &
   };
 
 const PROTOCOL_VERSION = 1;
-const RELOAD_RETAINED_CLIENTS_KEY = "__paeAgentSHReloadRetainedClientsV1";
+const retainedClients = new Set<ReloadRetainedRestClient>();
 const CONNECT_TIMEOUT_MS = Number(sandboxSetting("PI_AGENTSH_CONNECT_TIMEOUT_MS") || "10000");
 const START_TIMEOUT_MS = Number(sandboxSetting("PI_AGENTSH_START_TIMEOUT_MS") || "30000");
 const WATCH_RECONNECT_MS = Number(sandboxSetting("PI_AGENTSH_WATCH_RECONNECT_MS") || "1500");
@@ -3285,14 +3286,7 @@ type ReloadRetainedRestClient = {
 };
 
 function reloadRetainedClients(): Set<ReloadRetainedRestClient> {
-  const root = globalThis as Record<string, unknown>;
-  const existing = root[RELOAD_RETAINED_CLIENTS_KEY];
-  if (existing instanceof Set) return existing as Set<ReloadRetainedRestClient>;
-  if (existing !== undefined)
-    throw new Error("AgentSH reload-retained client registry is malformed");
-  const created = new Set<ReloadRetainedRestClient>();
-  root[RELOAD_RETAINED_CLIENTS_KEY] = created;
-  return created;
+  return retainedClients;
 }
 
 function disposeRetainedClientWhenIdle(
@@ -5150,7 +5144,7 @@ export default function sandbox(pi: ExtensionAPI) {
   };
 
   const api = createGlobalAPI(state);
-  globalThis.__AGENTSH_PI__ = api;
+  installAgentSH(api);
   const unattended = unattendedWorkerEnabled();
   let unattendedDenialState: UnattendedDenialState | undefined;
   let savedGoalBudget: { total: number; consecutive: number; stopped: boolean } | undefined;
@@ -5937,7 +5931,7 @@ export default function sandbox(pi: ExtensionAPI) {
       );
     },
   };
-  if (globalThis.__AGENTSH_PI__) globalThis.__AGENTSH_PI__.subagentAdapter = agentSHSubagentAdapter;
+  api.subagentAdapter = agentSHSubagentAdapter;
 
   pi.on("tool_result", async (event, ctx) => {
     let content = event.content;

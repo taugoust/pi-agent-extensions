@@ -253,10 +253,11 @@ export type HarnessReadOnlyRegistry = {
   subagents?: HarnessReadOnlySubagents;
 };
 
+export const harnessReadOnly: HarnessReadOnlyRegistry = {
+  protocol: HARNESS_READONLY_PROTOCOL,
+};
 export function harnessReadOnlyRegistry(): HarnessReadOnlyRegistry | undefined {
-  const value = (globalThis as any)[HARNESS_READONLY_KEY] as HarnessReadOnlyRegistry | undefined;
-  if (value?.protocol !== HARNESS_READONLY_PROTOCOL) return undefined;
-  return value;
+  return harnessReadOnly.jobs || harnessReadOnly.subagents ? harnessReadOnly : undefined;
 }
 
 export function truncateUtf8(
@@ -280,14 +281,10 @@ export function truncateUtf8(
 }
 
 export function assertReadonlySession(
-  service: { protocol: number; sessionId: string },
+  service: { sessionId: string },
   sessionId: string,
 ): void {
-  if (
-    service.protocol !== HARNESS_READONLY_PROTOCOL ||
-    !sessionId ||
-    service.sessionId !== sessionId
-  ) {
+  if (!sessionId || service.sessionId !== sessionId) {
     throw new Error("Read-only harness service is unavailable for this Pi session");
   }
 }

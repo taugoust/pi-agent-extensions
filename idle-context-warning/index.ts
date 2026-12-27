@@ -18,14 +18,16 @@ import { installWakeAdmission } from "../shared/idle-admission.ts";
 import { deadlineSignal } from "../shared/deadline.ts";
 import {
   AdmissionLane,
+  parentIdleAdmission,
   type AdmissionDetails,
   type Choice,
   type PendingAdmission,
 } from "./admission.ts";
-import { FORCE_CHEAP_COMPACTION_KEY, registerCompaction } from "./compaction.ts";
+import { forceCompaction, forcedCompaction, registerCompaction } from "./compaction.ts";
 import { lastModelActivity, shouldWarn, warningTitle, type Config } from "./policy.ts";
 export { lastModelActivity, shouldWarn } from "./policy.ts";
 export const REMOTE_PREFLIGHT_KEY = "__piIdleContextPreflightV1";
+let preflightOwner: object | undefined;
 /** How long a compaction may run before it is reported as stuck. */
 const COMPACTION_DEADLINE_MS = 15 * 60_000;
 const globals = globalThis as Record<string, any>;
@@ -90,8 +92,8 @@ function decisionPort(
   info: AdmissionDetails,
 ): ((signal: AbortSignal) => Promise<Choice>) | undefined {
   if (isWorker()) {
-    const parent = globals.__piIdleContextParentV1;
-    return typeof parent?.request === "function"
+    const parent = parentIdleAdmission;
+    return parent
       ? (signal) =>
           parent.request(
             {
@@ -136,7 +138,7 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
   let activeCompactionWait: ActiveCompactionWait | undefined;
   pi.on("session_before_compact", (event, ctx) => {
     const waiting = activeCompactionWait;
-    const forced = globals[FORCE_CHEAP_COMPACTION_KEY];
+    const forced = forcedCompaction;
     try {
       if (
         !waiting ||
@@ -349,8 +351,7 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
       leaf = ctx.sessionManager.getLeafId(),
       sessionId = ctx.sessionManager.getSessionId(),
       token = randomUUID();
-    const forced = { sessionId, token };
-    globals[FORCE_CHEAP_COMPACTION_KEY] = forced;
+    const releaseForcedCompaction = forceCompaction({ sessionId, token });
     try {
       const outcome = await new Promise<CompactOutcome>((resolve) => {
         let finished = false;
@@ -454,8 +455,7 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
         ? outcome
         : { kind: "cancel" };
     } finally {
-      if (globals[FORCE_CHEAP_COMPACTION_KEY] === forced)
-        delete globals[FORCE_CHEAP_COMPACTION_KEY];
+      releaseForcedCompaction();
     }
   };
   const check = async (
@@ -560,7 +560,8 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
   const removeChannelListener = pi.events?.on?.("idle-context:decision-channel-ready", () => {
     void retryDecisionChannel();
   });
-  globals[REMOTE_PREFLIGHT_KEY] = capability;
+  preflightOwner = capability;
+  Object.assign(globalThis, { [REMOTE_PREFLIGHT_KEY]: capability });
   pi.registerCommand("idle-context", {
     description:
       "Resolve idle admission or recover a failed prompt with /idle-context recover [id]",
@@ -642,7 +643,8 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
     invalidate();
     active = ctx;
     capability.ready = true;
-    globals[REMOTE_PREFLIGHT_KEY] = capability;
+    preflightOwner = capability;
+    Object.assign(globalThis, { [REMOTE_PREFLIGHT_KEY]: capability });
     removeRouting?.();
     removeRouting = onSessionRoutingChanged(ctx, revoke);
     removeWake?.();
@@ -673,7 +675,10 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
     removeRouting?.();
     removeWake?.();
     removeChannelListener?.();
-    if (globals[REMOTE_PREFLIGHT_KEY] === capability) delete globals[REMOTE_PREFLIGHT_KEY];
+    if (preflightOwner === capability) {
+      preflightOwner = undefined;
+      Reflect.deleteProperty(globalThis, REMOTE_PREFLIGHT_KEY);
+    }
   });
   const scheduleSubmission = (ctx: ExtensionContext, item: Submission) => {
     submission = item;

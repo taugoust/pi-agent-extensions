@@ -461,52 +461,20 @@ export function createReloadableSubagentPermissionAuthority(
   };
 }
 
+let selection: SubagentPermissionSelection | undefined;
+let authority: SubagentPermissionAuthority | undefined;
+export function installSubagentPermissionSelection(value: SubagentPermissionSelection): void {
+  selection = value;
+}
+export function installSubagentPermissionAuthority(value: SubagentPermissionAuthority): void {
+  authority = value;
+}
 export function currentSubagentPermissionSelection(): SubagentPermissionSelection | undefined {
-  const value = (globalThis as Record<string, unknown>)[SUBAGENT_PERMISSION_SELECTION_KEY];
-  if (value === undefined) return undefined;
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("Parent subagent Permission Gate selection is malformed");
-  }
-  const candidate = value as Partial<SubagentPermissionSelection>;
-  if (
-    candidate.protocol !== SUBAGENT_PERMISSION_PROTOCOL_VERSION ||
-    candidate.selected !== true ||
-    typeof candidate.conflict !== "boolean"
-  ) {
-    throw new Error("Parent subagent Permission Gate selection is malformed");
-  }
-  return candidate as SubagentPermissionSelection;
+  return selection;
 }
 
 export function currentSubagentPermissionAuthority(): SubagentPermissionAuthority | undefined {
-  const value = (globalThis as Record<string, unknown>)[SUBAGENT_PERMISSION_AUTHORITY_KEY];
-  if (value === undefined) {
-    if (currentSubagentPermissionSelection()?.selected) {
-      throw new Error(
-        "Parent subagent Permission Gate was selected but its authority is unavailable",
-      );
-    }
-    return undefined;
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("Parent subagent Permission Gate authority is malformed");
-  }
-  const candidate = value as Partial<SubagentPermissionAuthority>;
-  if (
-    candidate.authorityAbi !== 2 ||
-    candidate.protocol !== SUBAGENT_PERMISSION_PROTOCOL_VERSION ||
-    candidate.selected !== true ||
-    typeof candidate.active !== "boolean" ||
-    !candidate.revoked ||
-    typeof candidate.revoked.aborted !== "boolean" ||
-    typeof candidate.revoked.addEventListener !== "function" ||
-    typeof candidate.waitUntilActive !== "function" ||
-    typeof candidate.prepare !== "function" ||
-    typeof candidate.commit !== "function" ||
-    typeof candidate.abandon !== "function" ||
-    typeof candidate.authorize !== "function"
-  ) {
-    throw new Error("Parent subagent Permission Gate authority is malformed");
-  }
-  return candidate as SubagentPermissionAuthority;
+  if (!authority && selection?.selected)
+    throw new Error("Parent subagent Permission Gate was selected but its authority is unavailable");
+  return authority;
 }

@@ -1,4 +1,3 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MAX_GOAL_PRS, parsePrRef } from "./goal/prs.ts";
 import {
   MAX_GOAL_OBJECTIVE_LENGTH,
@@ -41,26 +40,6 @@ export type SavedGoalControl = {
   task_edits?: { id?: string; text?: string; before_task_id?: string | null }[];
   remove_task_ids?: string[];
 };
-
-/** The harness supplies the context; parameters cannot select another owner. */
-export async function manageSavedGoal(
-  params: SavedGoalControl,
-  ctx: ExtensionContext,
-  signal?: AbortSignal,
-) {
-  signal?.throwIfAborted();
-  const service = (globalThis as any).__paeWorkflowsV1;
-  const available =
-    service?.protocol === 1 &&
-    service.sessionId === ctx.sessionManager.getSessionId() &&
-    typeof service.manageSavedGoal === "function";
-  if (!available) {
-    throw new Error(
-      "Saved-Goal tool controls unavailable for this session. Reload the updated parent runtime",
-    );
-  }
-  return service.manageSavedGoal(params, ctx, signal);
-}
 
 const CREATE_FIELDS = ["objective", "brief", "steps", "prs", "token_budget", "repos", "management"];
 const EXISTING_GOAL_FIELDS = [

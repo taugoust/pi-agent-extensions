@@ -4,10 +4,18 @@ export const ACCOUNT_CONTROLS_KEY = "__paeAccountControlsV1" as const;
 /** Only OpenAI Codex is managed. Requests for any other provider are rejected unchanged. */
 export const ACCOUNT_PROVIDER_IDS = ["openai-codex"] as const;
 export type AccountProviderId = (typeof ACCOUNT_PROVIDER_IDS)[number];
-/**
- * Lifetime-owned service on globalThis[ACCOUNT_CONTROLS_KEY], like the existing
- * foreground service.
- */
+export let accountControls: AccountControlsService | undefined;
+export function installAccountControls(service: AccountControlsService): () => void {
+  accountControls = service;
+  Object.assign(globalThis, { [ACCOUNT_CONTROLS_KEY]: service });
+  return () => {
+    if (accountControls !== service) return;
+    accountControls = undefined;
+    Reflect.deleteProperty(globalThis, ACCOUNT_CONTROLS_KEY);
+  };
+}
+
+/** Lifetime-owned account controls published to Paseo. */
 export interface AccountControlsService {
   protocol: typeof ACCOUNT_CONTROLS_PROTOCOL;
   sessionId: string;

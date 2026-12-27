@@ -10,11 +10,10 @@ type WorkerInterruptContext = {
   goalAssigned: boolean;
 };
 
-const key = Symbol.for("pi.authenticatedWorkerInterruptContext.v1");
+const installedContexts = new Map<string, WorkerInterruptContext>();
 
 function contexts(): Map<string, WorkerInterruptContext> {
-  const global = globalThis as any;
-  return (global[key] ??= new Map<string, WorkerInterruptContext>());
+  return installedContexts;
 }
 
 function transition(

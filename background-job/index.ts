@@ -9,7 +9,7 @@ import {
   requireCleanup,
   type Owner as CleanupOwner,
 } from "../shared/worker-job-cleanup-machine.ts";
-import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
+import { agentSH, type AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
 import { homedir } from "node:os";
 import {
@@ -66,8 +66,8 @@ import { processStartToken } from "./tmux.ts";
 import { SystemdBackend } from "./systemd.ts";
 import type { JobMetadata, JobRecord } from "./types.ts";
 import {
-  JOB_BROKER_KEY,
-  LOCAL_JOB_CONTROLLER_KEY,
+  installParentJobBroker,
+  installLocalJobController,
   JobParameters,
   validateJobParams,
   type JobParams,
@@ -78,9 +78,9 @@ import {
 import {
   HARNESS_READONLY_KEY,
   HARNESS_READONLY_PROTOCOL,
+  harnessReadOnly,
   truncateUtf8,
   type HarnessReadOnlyJobs,
-  type HarnessReadOnlyRegistry,
 } from "../shared/harness-readonly.ts";
 const INTERNAL_JOB_CALL = Symbol("parent-job-call");
 const INTERNAL_VERIFICATION_START = Symbol("supervised-verification-start");
@@ -93,25 +93,12 @@ const JOB_PATTERN = "^job-[0-9a-f]{24}$";
 const POLL_MS = 2000;
 // How long a later page may reuse the first page's job listing; ancestry is still rechecked.
 const READONLY_LIST_REUSE_MS = 30_000;
-const COMMAND_AUTHORITY_KEY = "__paeCommandAuthorityV1";
-
-type CommandAuthority = {
-  protocol: 1;
-  active: boolean;
-  consume(toolCallId: string, command: string, cwd: string): boolean;
-  authorize?(
-    toolCallId: string,
-    command: string,
-    cwd: string,
-    ownerSessionId: string,
-    signal?: AbortSignal,
-  ): Promise<void>;
-};
+import { commandAuthority } from "../shared/command-authority.ts";
 
 type Params = JobParams;
 
 function runtimeState(): AgentSHRuntimeState | undefined {
-  const api = (globalThis as Record<string, any>).__AGENTSH_PI__;
+  const api = agentSH;
   if (!api) return undefined;
   try {
     return api.getSupervisorState?.() ?? { configured: true, active: false };
@@ -123,7 +110,7 @@ function runtimeState(): AgentSHRuntimeState | undefined {
 type ExecutionMode = "native" | "supervised" | "unavailable";
 
 function supervisorAPI(): SupervisorAPI | undefined {
-  return (globalThis as Record<string, any>).__AGENTSH_PI__;
+  return agentSH;
 }
 
 /**
@@ -410,10 +397,8 @@ function requireStartAuthorization(
   command: string,
   cwd: string,
 ): void {
-  const authority = (globalThis as Record<string, unknown>)[COMMAND_AUTHORITY_KEY] as
-    | CommandAuthority
-    | undefined;
-  if (authority?.protocol === 1) {
+  const authority = commandAuthority;
+  if (authority) {
     if (!authority.active)
       throw new Error("Permission Gate command authority is inactive. Refusing background start");
     if (!authority.consume(toolCallId, command, cwd)) {
@@ -797,6 +782,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
   let runningReminderArmed = false;
   let broker: ParentJobBroker | undefined;
   let localController: LocalJobController | undefined;
+  let releaseBroker: (() => void) | undefined;
+  let releaseController: (() => void) | undefined;
   const readonlyJobsByContext = new WeakMap<object, HarnessReadOnlyJobs>();
   const reapReservation = new ReapReservation();
   const watchNotified = new Map<string, number>();
@@ -1044,7 +1031,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
       if (
         sessionContext !== ctx ||
         sessionId(ctx) !== owner ||
-        (globalThis as any)[HARNESS_READONLY_KEY]?.jobs !== readonlyJobs
+        harnessReadOnly.jobs !== readonlyJobs
       )
         throw new Error("Read-only jobs service is stale or unavailable");
     };
@@ -1269,14 +1256,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
         };
       },
     } as HarnessReadOnlyJobs;
-    const registry = ((globalThis as any)[HARNESS_READONLY_KEY] ?? {
-      protocol: HARNESS_READONLY_PROTOCOL,
-    }) as HarnessReadOnlyRegistry;
-    if (registry.protocol === HARNESS_READONLY_PROTOCOL) {
-      readonlyJobsByContext.set(ctx as object, readonlyJobs);
-      registry.jobs = readonlyJobs;
-      (globalThis as any)[HARNESS_READONLY_KEY] = registry;
-    }
+    readonlyJobsByContext.set(ctx, readonlyJobs);
+    harnessReadOnly.jobs = readonlyJobs;
+    Object.assign(globalThis, { [HARNESS_READONLY_KEY]: harnessReadOnly });
     broker = {
       protocol: 1,
       sessionId: owner,
@@ -1304,7 +1286,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
         );
       },
     };
-    (globalThis as any)[JOB_BROKER_KEY] = broker;
+    releaseBroker = installParentJobBroker(broker);
     const verificationDispatches = new Map<
       string,
       { command: string; cwd: string; launching: boolean }
@@ -1412,10 +1394,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
           const tools = pi.getActiveTools();
           if (!tools.includes("bash"))
             throw new Error("Verification cannot expand the worker's command tool authority");
-          const authority = (globalThis as any)[COMMAND_AUTHORITY_KEY] as
-            | CommandAuthority
-            | undefined;
-          if (authority?.protocol !== 1 || !authority.active || !authority.authorize)
+          const authority = commandAuthority;
+          if (!authority?.active)
             throw new Error("Live verification command permission authority unavailable");
           verificationManifest(callId);
           const id = `verification-job-${createHash("sha256").update(callId).digest("hex")}`;
@@ -1572,7 +1552,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
         );
       },
     };
-    (globalThis as any)[LOCAL_JOB_CONTROLLER_KEY] = localController;
+    releaseController = installLocalJobController(localController);
     await updateStatus(ctx);
     await ownerLifetime.background("background-job/poll", () => poll(ctx, ownerLifetime));
     ownerLifetime.every("background-job/poll", POLL_MS, () => poll(ctx, ownerLifetime));
@@ -1611,16 +1591,12 @@ export default function backgroundJob(pi: ExtensionAPI) {
   };
 
   pi.on("session_shutdown", async (event, ctx) => {
-    if ((globalThis as any)[JOB_BROKER_KEY] === broker) delete (globalThis as any)[JOB_BROKER_KEY];
-    if ((globalThis as any)[LOCAL_JOB_CONTROLLER_KEY] === localController)
-      delete (globalThis as any)[LOCAL_JOB_CONTROLLER_KEY];
-    const registry = (globalThis as any)[HARNESS_READONLY_KEY] as
-      | HarnessReadOnlyRegistry
-      | undefined;
-    const readonlyJobs = readonlyJobsByContext.get(ctx as object);
-    if (readonlyJobs && registry?.jobs === readonlyJobs) {
-      delete registry.jobs;
-      if (!registry.subagents) delete (globalThis as any)[HARNESS_READONLY_KEY];
+    releaseBroker?.();
+    releaseController?.();
+    const readonlyJobs = readonlyJobsByContext.get(ctx);
+    if (readonlyJobs && harnessReadOnly.jobs === readonlyJobs) {
+      delete harnessReadOnly.jobs;
+      if (!harnessReadOnly.subagents) Reflect.deleteProperty(globalThis, HARNESS_READONLY_KEY);
     }
     readonlyJobsByContext.delete(ctx as object);
 
@@ -1790,11 +1766,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
         if (params.action === "start" && internal && !internal.authorize) {
           // Brokered calls have no parent tool_call event. Obtain a receipt from
           // the same gate rather than treating delegation itself as approval.
-          const authority = (globalThis as Record<string, unknown>)[COMMAND_AUTHORITY_KEY] as
-            | CommandAuthority
-            | undefined;
-          if (authority?.protocol === 1) {
-            if (!authority.active || !authority.authorize)
+          const authority = commandAuthority;
+          if (authority) {
+            if (!authority.active)
               throw new Error(
                 "Parent Permission Gate lacks active delegated job authorization. Reload the " +
                   "parent",

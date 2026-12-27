@@ -7,14 +7,9 @@
  */
 type StatusUi = { setStatus(key: string, text: string | undefined): void };
 
-// Each extension loads its own copy of this module, and several extensions set
-// the same status (quiet-state), so the cache lives on globalThis.
-const cache = ((globalThis as any)[Symbol.for("pae.status-line.v1")] ??= {
-  statuses: new WeakMap(),
-  widgets: new WeakMap(),
-}) as {
-  statuses: WeakMap<object, Map<string, string | undefined>>;
-  widgets: WeakMap<object, Map<string, string>>;
+const cache = {
+  statuses: new WeakMap<object, Map<string, string | undefined>>(),
+  widgets: new WeakMap<object, Map<string, string>>(),
 };
 const shown = cache.statuses;
 

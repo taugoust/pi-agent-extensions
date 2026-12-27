@@ -18,7 +18,13 @@ import {
 type Thinking = NonNullable<Parameters<typeof compact>[6]>;
 const thinkingSuffix = /:(off|minimal|low|medium|high|xhigh|max)$/;
 const DETAILS_VERSION = "idleContextNativeCompaction";
-export const FORCE_CHEAP_COMPACTION_KEY = "__piIdleContextForceCheapV1";
+export let forcedCompaction: { sessionId: string; token: string } | undefined;
+export function forceCompaction(value: { sessionId: string; token: string }): () => void {
+  forcedCompaction = value;
+  return () => {
+    if (forcedCompaction === value) forcedCompaction = undefined;
+  };
+}
 function resolveCompactionSelector(
   ctx: ExtensionContext,
   selected: { provider: string; id: string },
@@ -98,11 +104,7 @@ export async function beforeCompact(
   try {
     restoreFileTracking(event);
     const settings = readSettings();
-    const forced = (globalThis as Record<string, unknown>)[FORCE_CHEAP_COMPACTION_KEY] as
-      | { sessionId?: string; token?: string }
-      | undefined;
-    const forcedCheap =
-      forced?.sessionId === ctx.sessionManager.getSessionId() && typeof forced.token === "string";
+    const forcedCheap = forcedCompaction?.sessionId === ctx.sessionManager.getSessionId();
     if (
       !forcedCheap &&
       (settings.cheapCompactionModel == null ||

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { delegatedGoalExecutor } from "./goal-execution.ts";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -35,7 +36,7 @@ import { readGoalHistory } from "./goal/history.js";
 import type { GoalRuntime } from "./goal/runtime.js";
 import type { GoalCommandController } from "./goal/commands.js";
 import { parsePrRef, type GoalPr, type GoalCheck } from "./goal/prs.ts";
-import type { Operation } from "./service.ts";
+import type { Operation, SavedGoalPrBinding } from "./service-contract.ts";
 import { createWorkflowPrTracking } from "./service-prs.ts";
 
 /** Delegated-goal actions that only edit metadata and never start or stop a child. */
@@ -176,14 +177,8 @@ export async function createWorkflowGoals(
   }
   function childExecutor(): DelegatedGoalExecutor {
     current();
-    const executor = (globalThis as any).__paeDelegatedGoalExecutorV1;
-    if (
-      executor?.protocol !== 1 ||
-      executor.sessionId !== sessionId ||
-      !["start", "resume", "activate", "pause"].every(
-        (method) => typeof executor[method] === "function",
-      )
-    )
+    const executor = delegatedGoalExecutor;
+    if (executor?.sessionId !== sessionId)
       throw new Error("Dedicated goal child execution is unavailable for this session");
     return executor;
   }
@@ -1258,13 +1253,7 @@ export async function createWorkflowGoals(
     },
     forgetLegacyGoalFromHumanUi,
     /** Internal read-only PR provenance. Not an RPC action or physical cleanup proof. */
-    async savedGoalPrCleanupRevision(binding: {
-      sessionId: string;
-      serviceEpoch: string;
-      entryId: string;
-      ref: string;
-      expectedRevision?: number;
-    }): Promise<number | undefined> {
+    async savedGoalPrCleanupRevision(binding: SavedGoalPrBinding): Promise<number | undefined> {
       try {
         if (binding.sessionId !== sessionId || binding.serviceEpoch !== serviceEpoch) return;
         if (parsePrRef(binding.ref).ref !== binding.ref) return;

@@ -411,8 +411,8 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
   };
 };
 
-declare global {
-  // Shared, discipline-based API installed by the trusted sandbox extension.
-  // eslint-disable-next-line no-var
-  var __AGENTSH_PI__: AgentSHPiAPI | undefined;
+export let agentSH: AgentSHPiAPI | undefined;
+
+export function installAgentSH(api: AgentSHPiAPI): void {
+  agentSH = api;
 }

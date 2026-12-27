@@ -2,7 +2,7 @@
  * Tracks whether this Pi process was told to quit. Pi's shutdown aborts the current run and
  * waits for the agent to go idle, so nothing may start a new turn once a quit signal arrived.
  */
-const STATE = Symbol.for("pi-agent-extensions.process-quit");
+let installedState: QuitState | undefined;
 
 type QuitState = { quitting: boolean };
 
@@ -28,10 +28,9 @@ function watchSignal(state: QuitState, signal: NodeJS.Signals): void {
 const handlers = new Map<NodeJS.Signals, () => void>();
 
 function quitState(): QuitState {
-  const global = globalThis as typeof globalThis & { [STATE]?: QuitState };
-  if (global[STATE]) return global[STATE];
+  if (installedState) return installedState;
   const state: QuitState = { quitting: false };
-  global[STATE] = state;
+  installedState = state;
   for (const signal of quitSignals()) watchSignal(state, signal);
   return state;
 }

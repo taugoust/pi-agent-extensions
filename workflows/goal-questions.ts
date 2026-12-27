@@ -4,7 +4,6 @@ import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/fore
 import { validInteractionInput } from "../shared/task-interactions.ts";
 import type { GoalQuestion, GoalQuestionReply } from "./goal-story.ts";
 import { initialState, step, type Event } from "./goal-questions-machine.ts";
-export { GOAL_QUESTION_RECORDER_KEY } from "../shared/goal-question-recorder.ts";
 export const GOAL_QUESTIONS_ENTRY = "delegated-goal-questions-v1";
 
 /** Persistence and promise ownership for the pure question machine. */

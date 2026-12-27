@@ -7,7 +7,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { ACCOUNT_CONTROLS_KEY, type AccountControlsService } from "./account-controls.js";
+import { accountControls } from "./account-controls.js";
 import {
   getSessionRoutingProfile,
   routingProfilePath,
@@ -20,6 +20,7 @@ import { transition, type Event, type State } from "./session-routing-machine.ts
 
 export const SUBAGENT_ROUTING_KEY = "__paeSubagentRoutingV1";
 export const SUBAGENT_ROUTING_ENTRY = "pi-subagent-routing-v1";
+let activeService: SubagentRoutingService | undefined;
 
 /** Named accounts are only managed for Codex. */
 const NAMED_ACCOUNT_PROVIDER = "openai-codex";
@@ -197,8 +198,7 @@ async function assertKnownSelection(
   ).decision;
   if (decision.route === "default") return;
 
-  const globals = globalThis as unknown as Record<string, unknown>;
-  const accounts = globals[ACCOUNT_CONTROLS_KEY] as AccountControlsService | undefined;
+  const accounts = accountControls;
   if (!accounts)
     transition(
       {},
@@ -245,7 +245,6 @@ function parseCommand(args: string): SubagentRoutingSelection | null | undefined
  * The service never exposes credentials or makes model calls.
  */
 export function registerSubagentRoutingControls(pi: ExtensionAPI): void {
-  const globals = globalThis as unknown as Record<string, unknown>;
   const serviceEpoch = randomUUID();
   let context: ExtensionContext | undefined;
   let state: State = { revision: 0 };
@@ -258,7 +257,7 @@ export function registerSubagentRoutingControls(pi: ExtensionAPI): void {
   function currentContext(sessionId: string): ExtensionContext {
     dispatch({
       type: "serviceAccess",
-      active: globals[SUBAGENT_ROUTING_KEY] === service,
+      active: activeService === service,
       liveSessionId: context?.sessionManager.getSessionId(),
       sessionId,
     });
@@ -289,7 +288,7 @@ export function registerSubagentRoutingControls(pi: ExtensionAPI): void {
         currentContext(request.expectedSessionId);
         dispatch({
           type: "serviceAccess",
-          active: globals[SUBAGENT_ROUTING_KEY] === service,
+          active: activeService === service,
           liveSessionId: context?.sessionManager.getSessionId(),
           sessionId: request.expectedSessionId,
           context: ctx,
@@ -298,7 +297,7 @@ export function registerSubagentRoutingControls(pi: ExtensionAPI): void {
         snapshot(request.expectedSessionId);
         dispatch({
           type: "serviceAccess",
-          active: globals[SUBAGENT_ROUTING_KEY] === service,
+          active: activeService === service,
           liveSessionId: context?.sessionManager.getSessionId(),
           sessionId: request.expectedSessionId,
           context: ctx,
@@ -323,13 +322,15 @@ export function registerSubagentRoutingControls(pi: ExtensionAPI): void {
     },
   };
 
-  globals[SUBAGENT_ROUTING_KEY] = service;
+  activeService = service;
+  Object.assign(globalThis, { [SUBAGENT_ROUTING_KEY]: service });
 
   pi.on("session_start", async (_event, ctx) => {
     context = ctx;
     service.sessionId = ctx.sessionManager.getSessionId();
     dispatch({ type: "serviceStart", sessionId: service.sessionId, serviceEpoch, context: ctx });
-    globals[SUBAGENT_ROUTING_KEY] = service;
+    activeService = service;
+    Object.assign(globalThis, { [SUBAGENT_ROUTING_KEY]: service });
   });
 
   pi.on("session_shutdown", async () => {
@@ -337,10 +338,13 @@ export function registerSubagentRoutingControls(pi: ExtensionAPI): void {
     service.sessionId = "";
     const result = dispatch({
       type: "serviceStop",
-      active: globals[SUBAGENT_ROUTING_KEY] === service,
+      active: activeService === service,
     });
     for (const effect of result.effects) {
-      if (effect === "remove-service") delete globals[SUBAGENT_ROUTING_KEY];
+      if (effect === "remove-service") {
+        activeService = undefined;
+        Reflect.deleteProperty(globalThis, SUBAGENT_ROUTING_KEY);
+      }
     }
   });
 

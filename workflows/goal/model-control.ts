@@ -42,7 +42,7 @@ import { unmergedPrs } from "./pr-tool.ts";
 import { MAX_GOAL_PRS } from "./prs.ts";
 import { GOAL_WAIT_WAKE_SEMANTICS } from "./wait.js";
 import { readGoalSessionActivity } from "./activity.js";
-import { manageSavedGoal } from "../saved-goal-control.ts";
+import { manageSavedGoal } from "../saved-goal-tool-control.ts";
 import type { ActiveGoal } from "./persistence.js";
 import { currentGoalQuestionHistory } from "../../shared/goal-question-journal.ts";
 

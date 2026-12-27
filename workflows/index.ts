@@ -8,7 +8,8 @@ import {
   type WorktreeSettingsRuntime,
 } from "./worktree/settings.js";
 import { createWorkflowService } from "./service.js";
-import { createDelegatedChildGoalService } from "./delegated-child.ts";
+import { installWorkflowService } from "./service-contract.ts";
+import { createDelegatedChildGoalService, installDelegatedChildGoal } from "./delegated-child.ts";
 import { bindGoalMutations } from "./goal/mutations.ts";
 import { registerGoalReferenceTool } from "./goal-reference-tool.ts";
 import { readExtensionDefaults } from "../shared/extension-defaults.ts";
@@ -32,10 +33,8 @@ export default function workflows(
   let service: Awaited<ReturnType<typeof createWorkflowService>> | undefined,
     childService: ReturnType<typeof createDelegatedChildGoalService> | undefined,
     commandBusy = false;
-  const global = globalThis as typeof globalThis & {
-    __paeWorkflowsV1?: Awaited<ReturnType<typeof createWorkflowService>>;
-    __paeDelegatedChildGoalV1?: ReturnType<typeof createDelegatedChildGoalService>;
-  };
+  let releaseService: (() => void) | undefined;
+  let releaseChild: (() => void) | undefined;
   let goalState: ReturnType<typeof goal>;
   let pendingPermissions = 0;
   pi.events.on("permission-gate:waiting", () => {
@@ -158,10 +157,9 @@ export default function workflows(
     owner.defer("workflows-bindings", async (workSettled) => {
       await workSettled;
       pendingPermissions = 0;
-      if (global.__paeDelegatedChildGoalV1 === childService)
-        delete global.__paeDelegatedChildGoalV1;
+      releaseChild?.();
+      releaseService?.();
       childService = undefined;
-      if (global.__paeWorkflowsV1 === service) delete global.__paeWorkflowsV1;
       service = undefined;
     });
     owner.defer(
@@ -179,7 +177,7 @@ export default function workflows(
         goalState.commands,
         { hostOwnedPublication: options.hostOwnedPublication === true },
       );
-      global.__paeDelegatedChildGoalV1 = childService;
+      releaseChild = installDelegatedChildGoal(childService);
       return;
     }
     await owner.run("workflows-service", async () => {
@@ -191,7 +189,7 @@ export default function workflows(
         settings,
         () => commandBusy,
       );
-      global.__paeWorkflowsV1 = service;
+      releaseService = installWorkflowService(service);
     });
   });
   pi.on("model_select", async (_event, ctx) => {

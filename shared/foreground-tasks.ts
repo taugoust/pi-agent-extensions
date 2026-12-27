@@ -1,12 +1,19 @@
-/**
- * Typed human interactions that a worker routes to its owner instead of its own UI.
- *
- * - `__paeWorkerInteractionsV1` is published by a Goal worker. Closing the UI does
- *   not cancel a pending request, and cancellation never becomes permission approval.
- * - `__paeGuidanceHumanV1` is the coordinator-owned human escalation. Questionnaires
- *   of a guidance worker go only there.
- */
-export const WORKER_INTERACTIONS_KEY = "__paeWorkerInteractionsV1";
+/** Typed human interactions routed to the owning coordinator. */
+let interactions: WorkerInteractionsService | undefined;
+let guidance: GuidanceHumanService | undefined;
+export type GuidanceHumanService = WorkerInteractionsService & { isCurrentWorker(): boolean };
+export function installWorkerInteractions(service: WorkerInteractionsService): () => void {
+  interactions = service;
+  return () => {
+    if (interactions === service) interactions = undefined;
+  };
+}
+export function installGuidanceHuman(service: GuidanceHumanService): () => void {
+  guidance = service;
+  return () => {
+    if (guidance === service) guidance = undefined;
+  };
+}
 
 export type TaskQuestion = {
   id: string;
@@ -43,27 +50,15 @@ export function workerInteractionsService(
 ): WorkerInteractionsService | undefined {
   // Separate coordinator-owned human escalation. Never intercept permissions or
   // root/nonworker questionnaires; the capability checks its exact live session.
-  const guidance = (globalThis as any).__paeGuidanceHumanV1;
   if (
     kind === "questionnaire" &&
     process.env.PI_SUBAGENT_GUIDANCE_V1 &&
-    guidance?.protocol === 1 &&
-    guidance.mode === "headless" &&
-    typeof guidance.workerEpoch === "string" &&
-    typeof guidance.request === "function" &&
-    typeof guidance.isCurrentWorker === "function" &&
-    guidance.isCurrentWorker() === true
+    guidance?.isCurrentWorker() === true
   )
     return guidance;
   if (kind === "questionnaire" && process.env.PI_SUBAGENT_GUIDANCE_V1)
     throw new Error("Owning guidance worker unavailable. Refusing direct child-to-human fallback");
-  const value = (globalThis as any)[WORKER_INTERACTIONS_KEY];
-  if (kind && Array.isArray(value?.supportedKinds) && !value.supportedKinds.includes(kind))
+  if (kind && interactions?.supportedKinds && !interactions.supportedKinds.includes(kind))
     return undefined;
-  return value?.protocol === 1 &&
-    value.mode === "headless" &&
-    typeof value.workerEpoch === "string" &&
-    typeof value.request === "function"
-    ? value
-    : undefined;
+  return interactions;
 }

@@ -33,7 +33,8 @@ import {
   type RoutingProfile,
 } from "../shared/session-routing.js";
 import {
-  ACCOUNT_CONTROLS_KEY,
+  accountControls,
+  installAccountControls,
   ACCOUNT_CONTROLS_PROTOCOL,
   type AccountControlsService,
   type AccountManagementRequest,
@@ -371,7 +372,7 @@ export default function accountsExtension(
     getSnapshot: async (request) => {
       const providerId = requireManagedProvider(request?.providerId);
       const sessionId = request.sessionId;
-      if ((globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY] !== accountControlsService)
+      if (accountControls !== accountControlsService)
         throw new Error("stale-service");
       const owner = activeOwner;
       if (!owner || owner.sessionId !== sessionId || !isOwnerCurrent(owner))
@@ -384,11 +385,11 @@ export default function accountsExtension(
     switchAccount: async (request) => switchViaService(request),
     manageAccount: async (request) => manageViaService(request),
   };
-  (globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY] = accountControlsService;
+  const releaseAccountControls = installAccountControls(accountControlsService);
 
   const manageViaService = async (request: AccountManagementRequest) => {
     const providerId = requireManagedProvider(request?.providerId);
-    if ((globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY] !== accountControlsService)
+    if (accountControls !== accountControlsService)
       throw new Error("stale-service");
     const owner = activeOwner;
     if (!owner || request.sessionId !== owner.sessionId || !isOwnerCurrent(owner))
@@ -575,7 +576,7 @@ export default function accountsExtension(
   };
 
   const switchViaService = async (request: AccountSwitchRequest): Promise<AccountSwitchResult> => {
-    if ((globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY] !== accountControlsService)
+    if (accountControls !== accountControlsService)
       throw new Error("stale-service");
     const raw = (request ?? {}) as unknown as Record<string, unknown>;
     const providerId = requireManagedProvider(raw.providerId);
@@ -1973,11 +1974,9 @@ export default function accountsExtension(
     const owner = sessionOwners.get(ctx.sessionManager);
     if (!owner) {
       setStatus(ctx, undefined);
-      if (
-        (globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY] === accountControlsService
-      ) {
+      if (accountControls === accountControlsService) {
         accountControlsService.sessionId = "";
-        delete (globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY];
+        releaseAccountControls();
       }
       return;
     }
@@ -2009,9 +2008,7 @@ export default function accountsExtension(
     );
     restoreCodexGate(ctx);
     setStatus(ctx, undefined);
-    if ((globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY] === accountControlsService) {
-      delete (globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY];
-    }
+    releaseAccountControls();
   });
 }
 

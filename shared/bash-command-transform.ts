@@ -1,33 +1,16 @@
-const REGISTRY_KEY = "__paeBashCommandTransformsV1";
-
 export type BashCommandTransform = (command: string) => string;
 
 type BashCommandTransformRegistry = {
-  protocol: 1;
   transforms: Map<string, BashCommandTransform>;
   applied: WeakSet<object>;
 };
 
+const transformsState: BashCommandTransformRegistry = {
+  transforms: new Map(),
+  applied: new WeakSet(),
+};
 function registry(): BashCommandTransformRegistry {
-  const root = globalThis as Record<string, unknown>;
-  const existing = root[REGISTRY_KEY] as BashCommandTransformRegistry | undefined;
-  if (existing !== undefined) {
-    if (
-      existing?.protocol !== 1 ||
-      !(existing.transforms instanceof Map) ||
-      !(existing.applied instanceof WeakSet)
-    ) {
-      throw new Error("Bash command transform registry is malformed");
-    }
-    return existing;
-  }
-  const created: BashCommandTransformRegistry = {
-    protocol: 1,
-    transforms: new Map(),
-    applied: new WeakSet(),
-  };
-  root[REGISTRY_KEY] = created;
-  return created;
+  return transformsState;
 }
 
 export function registerBashCommandTransform(

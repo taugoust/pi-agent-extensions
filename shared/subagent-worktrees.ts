@@ -505,8 +505,7 @@ export function recordedWorktreeOwner(record: OwnedWorktree) {
   };
 }
 const save = saveOwnedWorktree;
-const queues: Map<string, Promise<unknown>> = ((globalThis as any).__piWorktreeRegistryWritesV1 ??=
-  new Map());
+const queues = new Map<string, Promise<unknown>>();
 /** Hold every repository's allocation lock, taken in sorted order, while `action` runs. */
 export async function withRepositoryAllocations<T>(
   repositories: string[],

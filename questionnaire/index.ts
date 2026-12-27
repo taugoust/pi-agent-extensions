@@ -18,7 +18,7 @@ import { Type } from "@sinclair/typebox";
 import { answerQuestionnaireInPaseo } from "./paseo.js";
 import { QUESTIONNAIRE_TIMEOUT_REASON, withQuestionnaireTimeout } from "./timeout.ts";
 import { workerInteractionsService } from "../shared/foreground-tasks.ts";
-import { GOAL_QUESTION_RECORDER_KEY } from "../shared/goal-question-recorder.ts";
+import { goalQuestionRecorder } from "../shared/goal-question-recorder.ts";
 
 import { step, type FrontendState, type Event } from "./arbitration-machine.ts";
 import type { QuestionOption, Question, Answer, QuestionnaireResult } from "./contracts.ts";
@@ -196,13 +196,9 @@ export default function questionnaire(
       return withQuestionnaireTimeout(
         signal,
         async (signal, humanCancellation) => {
-          const recorder = (globalThis as any)[GOAL_QUESTION_RECORDER_KEY];
+          const recorder = goalQuestionRecorder;
           const goalRecorder =
-            recorder?.protocol === 1 &&
-            recorder.sessionId === ctx.sessionManager.getSessionId() &&
-            typeof recorder.request === "function"
-              ? recorder
-              : undefined;
+            recorder?.sessionId === ctx.sessionManager.getSessionId() ? recorder : undefined;
           if (questions.some((question) => question.attachmentIds?.length) && !goalRecorder)
             return errorResult(
               "Error: Question attachments require the exact dedicated goal recorder",

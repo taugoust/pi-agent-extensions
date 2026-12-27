@@ -9,6 +9,20 @@ export type AdmissionDetails = {
   origin: "submission" | "notification" | "autonomous";
   session: string;
 };
+export type ParentIdleAdmission = {
+  request(
+    details: Pick<AdmissionDetails, "model" | "idleMinutes" | "contextPercent">,
+    signal?: AbortSignal,
+  ): Promise<Choice>;
+};
+export let parentIdleAdmission: ParentIdleAdmission | undefined;
+export function installParentIdleAdmission(value: ParentIdleAdmission): () => void {
+  parentIdleAdmission = value;
+  return () => {
+    if (parentIdleAdmission === value) parentIdleAdmission = undefined;
+  };
+}
+
 export type PendingAdmission = AdmissionDetails & {
   id: string;
   state: "deciding" | "pending" | "compacting";

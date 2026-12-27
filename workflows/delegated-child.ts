@@ -15,6 +15,19 @@ import {
 } from "./delegated-child-machine.ts";
 export { retainedGoalCompletion } from "./delegated-child-machine.ts";
 
+export let delegatedChildGoal: ReturnType<typeof createDelegatedChildGoalService> | undefined;
+export function installDelegatedChildGoal(
+  service: ReturnType<typeof createDelegatedChildGoalService>,
+): () => void {
+  delegatedChildGoal = service;
+  Object.assign(globalThis, { __paeDelegatedChildGoalV1: service });
+  return () => {
+    if (delegatedChildGoal !== service) return;
+    delegatedChildGoal = undefined;
+    Reflect.deleteProperty(globalThis, "__paeDelegatedChildGoalV1");
+  };
+}
+
 /** Trusted worker-only seam into the existing per-child engine. No parent registry. */
 export function createDelegatedChildGoalService(
   pi: ExtensionAPI,

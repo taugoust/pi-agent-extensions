@@ -114,9 +114,7 @@ type Stats = {
   circuitBreaks: number;
 };
 
-/** Last delivery failure, persisted so status survives a restart. */
-/** Per-session state. It lives on globalThis so it survives an extension reload, so
- * field names must stay stable across versions. */
+/** Per-session delivery state. */
 type Hub = {
   /** True after this process has started the session. Reload keeps Pi's queue. */
   started?: boolean;
@@ -161,7 +159,6 @@ type Hub = {
 // Constants
 // ---------------------------------------------------------------------------
 
-const KEY = "__paeQuietHarnessStateV2";
 
 // Custom entry and message types.
 const MESSAGE_CUSTOM = "harness-state";
@@ -370,9 +367,9 @@ function preview(message: string): string {
 // Per-session state (the Hub)
 // ---------------------------------------------------------------------------
 
+const sessionHubs = new Map<string, Hub>();
 function hubs(): Map<string, Hub> {
-  const root = globalThis as any;
-  return (root[KEY] ??= new Map<string, Hub>());
+  return sessionHubs;
 }
 function session(ctx: any): string {
   return ctx.sessionManager.getSessionId();
@@ -1175,9 +1172,9 @@ function dispatch(hub: Hub, kind: "guidance" | "completion", items: Item[], dela
 // Completion and watch alert delivery (idle only)
 // ---------------------------------------------------------------------------
 
-const WAKE_HOLD_KEY = "__paeQuietWakeHoldBySessionV1";
+const heldSessions = new Map<string, () => boolean>();
 function wakeHolds(): Map<string, () => boolean> {
-  return ((globalThis as any)[WAKE_HOLD_KEY] ??= new Map());
+  return heldSessions;
 }
 /**
  * While `held()` is true, worker wakes for this session stay pending instead of

@@ -7,7 +7,7 @@ export type WorkerWorktreeContext = {
   self: WorktreeIdentity;
   worktree?: WorktreeIdentity;
 };
-const key = Symbol.for("pi.authenticatedWorkerWorktreeContext.v1");
+let installedContext: WorkerWorktreeContext | undefined;
 /** Installed only after the worker extension verifies its private manifest/session binding. */
 export function installWorkerWorktreeContext(
   sessionId: string,
@@ -23,13 +23,13 @@ export function installWorkerWorktreeContext(
     },
     ...(manifest.worktreeIdentity ? { worktree: structuredClone(manifest.worktreeIdentity) } : {}),
   };
-  (globalThis as any)[key] = value;
+  installedContext = value;
   return () => {
-    if ((globalThis as any)[key] === value) delete (globalThis as any)[key];
+    if (installedContext === value) installedContext = undefined;
   };
 }
 export function workerWorktreeContext(sessionId: string): WorkerWorktreeContext | undefined {
-  const value = (globalThis as any)[key] as WorkerWorktreeContext | undefined;
+  const value = installedContext;
   return value?.sessionId === sessionId ? structuredClone(value) : undefined;
 }
 /** Parent policy, not the selected child's profile or the presence of a Goal. */

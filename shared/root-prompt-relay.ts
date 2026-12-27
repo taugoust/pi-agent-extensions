@@ -17,7 +17,7 @@ export const ROOT_PROMPT_TOKEN_ENV = "PI_ROOT_PROMPT_TOKEN";
 /** How long a relayed prompt waits for an answer before it counts as declined. */
 export const ROOT_PROMPT_TIMEOUT_MS = 5 * 60 * 1000;
 
-const RELAY_KEY = "__paeRootPromptRelayV1";
+let activeRelay: Relay | undefined;
 const MAX_FRAME_BYTES = 32 * 1024;
 const MAX_OPTIONS = 8;
 
@@ -157,8 +157,7 @@ function removeStaleDirectories(base: string): void {
  */
 export function startRootPromptRelay(presenter: RootPromptPresenter): void {
   if (isSubagentProcess()) return;
-  const globals = globalThis as Record<string, unknown>;
-  const existing = globals[RELAY_KEY] as Relay | undefined;
+  const existing = activeRelay;
   if (existing) {
     existing.presenter = presenter;
     return;
@@ -177,7 +176,7 @@ export function startRootPromptRelay(presenter: RootPromptPresenter): void {
   relay.server.on("error", () => stopRootPromptRelay());
   relay.server.listen(relay.socket);
   relay.server.unref();
-  globals[RELAY_KEY] = relay;
+  activeRelay = relay;
   process.env[ROOT_PROMPT_SOCKET_ENV] = relay.socket;
   process.env[ROOT_PROMPT_TOKEN_ENV] = relay.token;
   process.once("exit", stopRootPromptRelay);
@@ -185,10 +184,9 @@ export function startRootPromptRelay(presenter: RootPromptPresenter): void {
 
 /** Stop the relay and remove its socket directory. */
 export function stopRootPromptRelay(): void {
-  const globals = globalThis as Record<string, unknown>;
-  const relay = globals[RELAY_KEY] as Relay | undefined;
+  const relay = activeRelay;
   if (!relay) return;
-  delete globals[RELAY_KEY];
+  activeRelay = undefined;
   delete process.env[ROOT_PROMPT_SOCKET_ENV];
   delete process.env[ROOT_PROMPT_TOKEN_ENV];
   relay.server.close();

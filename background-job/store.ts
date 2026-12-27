@@ -11,6 +11,7 @@ import {
 import { ownerIsDead, type OwnerProof } from "./owned-lock-machine.ts";
 import { sweepWatchedOutput } from "./watch-output.mjs";
 import { createHash, randomBytes } from "node:crypto";
+const deliveryToken = randomBytes(16).toString("hex");
 import { processStartToken } from "./tmux.ts";
 import { validatePaneIdentity } from "./external-pane.ts";
 import {
@@ -766,8 +767,7 @@ export class JobStore {
     sessionId: string,
     sessionFile: string | undefined,
   ): Promise<"send" | "retry later" | "already delivered"> {
-    const root = globalThis as { __paeJobDeliveryTokenV1?: string };
-    const token = (root.__paeJobDeliveryTokenV1 ??= randomBytes(16).toString("hex"));
+    const token = deliveryToken;
     const owner = await this.createLockOwner();
     owner.token = token;
     return await this.withJobLock(id, async (assertOwned) => {
