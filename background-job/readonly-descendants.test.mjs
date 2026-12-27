@@ -128,6 +128,8 @@ try {
   );
   for (let n = 10; n < 66; n++) await job(n, "owner-3");
   const boundedManager = new BackgroundJobManager(store, {});
+  assert.equal((await boundedManager.listReadOnly("owner-3", 1)).length, 1);
+  assert.equal((await boundedManager.sessionInventory("owner-3")).length, 58);
   await assert.rejects(boundedManager.listReadOnlyOwners([{ sessionId: "owner-0" }], 1));
   extension({
     registerTool() {},
