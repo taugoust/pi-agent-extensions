@@ -411,12 +411,15 @@ export function step(state: State, event: Event): Result {
     });
   }
   if (event.type === "retained-root") {
+    const target = state.targets.get(key(event.record));
     if (
-      !state.request.root ||
-      !same(event.record, state.request.root) ||
+      !(
+        same(event.record, state.request.root) ||
+        (target?.mergedRootPolicy && same(event.record, target))
+      ) ||
       !state.records.some((record) => sameIdentity(record, event.record))
     )
-      return reject("Only the authenticated root record may be retained by merged reap policy");
+      return reject("Only authenticated cleanup policy targets may retain worktrees");
     if (state.retainedRecords.some((record) => sameIdentity(record, event.record)))
       return { ok: true, state };
     report.retainedWorktrees ??= [];

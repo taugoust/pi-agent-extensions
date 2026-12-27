@@ -7,6 +7,7 @@ import {
 } from "./worktree-provision-machine.ts";
 export { sameWorktreeIdentity } from "./worktree-provision-machine.ts";
 import { worktreeLock } from "./worktree-lock.ts";
+import { withDeadline } from "./deadline.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, promises as fs, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -395,6 +396,42 @@ export async function ownedWorktrees(
   return records;
 }
 
+export async function worktreesNeedingCleanup(
+  records: OwnedWorktree[],
+  root?: WorktreeIdentity,
+  signal?: AbortSignal,
+): Promise<OwnedWorktree[]> {
+  const branches = new Map<string, Set<string>>(),
+    pending: OwnedWorktree[] = [];
+  for (const record of records) {
+    if (
+      record.reap?.phase !== "cleaned" ||
+      sameWorktreeTask(record, root) ||
+      record.borrowers?.some((borrower) => sameWorktreeTask(borrower, root))
+    ) {
+      pending.push(record);
+      continue;
+    }
+    let refs = branches.get(record.commonDir);
+    if (!refs) {
+      refs = new Set(
+        (
+          await worktreeGit(
+            ["for-each-ref", "--format=%(refname)", "refs/heads"],
+            record.commonDir,
+            signal,
+          )
+        )
+          .trim()
+          .split("\n"),
+      );
+      branches.set(record.commonDir, refs);
+    }
+    if (refs.has(`refs/heads/${record.branch}`)) pending.push(record);
+  }
+  return pending;
+}
+
 async function readOwnedWorktree(path: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   let record: OwnedWorktree;
@@ -584,26 +621,29 @@ export async function serialized<T>(
   action: () => Promise<T>,
 ): Promise<T> {
   const key = recordFile(owner, taskId),
-    previous = queues.get(key) ?? Promise.resolve();
-  const next = previous
-    .catch(() => undefined)
-    .then(async () => {
-      await privateRegistry();
-      const lock = `${key}.lock`;
-      const release = await worktreeLock(lock);
-      if (!release) throw new Error(`Worktree ownership mutation is locked. Inspect ${lock}`);
-      try {
-        return await action();
-      } finally {
-        await release();
-      }
-    });
+    previous = (queues.get(key) ?? Promise.resolve()).catch(() => undefined);
+  const admitted = withDeadline(previous, 60_000, {
+    what: `Waiting to update worktree ownership for ${owner}/${taskId}`,
+  });
+  const next = previous.then(async () => {
+    await admitted;
+    await privateRegistry();
+    const lock = `${key}.lock`;
+    const release = await worktreeLock(lock);
+    if (!release) throw new Error(`Worktree ownership mutation is locked. Inspect ${lock}`);
+    try {
+      return await action();
+    } finally {
+      await release();
+    }
+  });
   queues.set(key, next);
-  try {
-    return await next;
-  } finally {
+  const clear = () => {
     if (queues.get(key) === next) queues.delete(key);
-  }
+  };
+  void next.then(clear, clear);
+  await admitted;
+  return await next;
 }
 function validateBorrowers(value: OwnedWorktree["borrowers"]) {
   const valid = (id: WorktreeIdentity) =>

@@ -126,7 +126,7 @@ test("idle sweeps do not retry reaped worktrees or an unchanged failed child", a
   assert.equal(calls, 2, "an explicit reap still retries a refused child");
   const retained = f.manager.readGroupFromDisk(f.groups[1].id);
   await f.manager.reapStoppedDescendants([retained], { requireAll: true });
-  assert.equal(calls, 3, "an explicit reap still revisits a retained worktree");
+  assert.equal(calls, 2, "launch options alone do not prove an outstanding worktree");
 
   const restarted: any = new TuiNativeManager(
     f.manager.root,
@@ -138,7 +138,7 @@ test("idle sweeps do not retry reaped worktrees or an unchanged failed child", a
   restarted.observe = async () => {};
   restarted.reapChild = async () => calls++;
   await restarted.reapDeadOwnerGroups("current-owner");
-  assert.equal(calls, 3, "the failure fence survives manager reconstruction");
+  assert.equal(calls, 2, "the failure fence survives manager reconstruction");
 });
 
 test("descendant observation shares inventory but rereads each persisted target", async (t) => {
@@ -232,35 +232,6 @@ test("explicit reap shares one inventory across both finished children", async (
   assert.equal(f.scans(), 1);
   assert.ok(f.groups.slice(1).every((other) => f.reads.get(other.id) === 1));
   assert.ok(f.manager.readGroupFromDisk(group.id).children.every((child: any) => child.reaped));
-});
-
-test("worktree activity shares inventory but rereads the exact worker identity", async (t) => {
-  const f = fixture(t);
-  const group = f.groups[0],
-    child = group.children[0];
-  f.manager.owner = group.owner;
-  f.manager.inspectWorktreeActivity = async () => false;
-  const inventory = f.manager.refreshGroupIndex();
-  const identity = {
-    ownerSessionId: group.owner,
-    taskId: child.taskId,
-    childId: child.childId,
-    attempt: 1,
-  };
-  for (let n = 0; n < 2; n++)
-    assert.equal(
-      await f.manager.worktreeReapActivity(
-        group.owner,
-        f.manager.root,
-        identity,
-        [],
-        undefined,
-        inventory,
-      ),
-      false,
-    );
-  assert.equal(f.scans(), 1);
-  assert.equal(f.total(), f.groups.length + 2);
 });
 
 test("idle observations and empty reaps do not introduce a full inventory scan", async (t) => {

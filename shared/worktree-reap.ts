@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import {
   ownedWorktree,
   ownedWorktrees,
+  worktreesNeedingCleanup,
   saveOwnedWorktree,
   serialized,
   type OwnedWorktree,
@@ -33,6 +34,7 @@ export type ReapTarget = {
   childId: string;
   reaped: boolean;
   attempt?: number;
+  mergedRootPolicy?: boolean;
 };
 export type WorktreeReapRequest = {
   actorSessionId: string;
@@ -137,9 +139,22 @@ export async function reapOwnedWorktrees(
     plan = result.state;
     return result;
   }
+  const inventory = async () => {
+    const records = (await ownedWorktrees()).filter(
+      (record) =>
+        supplied.ownedSessionIds.includes(record.ownerSessionId) ||
+        (supplied.root &&
+          [record, ...(record.borrowers ?? [])].some(
+            (identity) =>
+              identity.ownerSessionId === supplied.root!.ownerSessionId &&
+              identity.taskId === supplied.root!.taskId,
+          )),
+    );
+    return worktreesNeedingCleanup(records, supplied.root);
+  };
   dispatch({
     type: "inventory",
-    inventory: await ownedWorktrees(),
+    inventory: await inventory(),
     managedActivityAvailable: !!supplied.context.managedWorktreeActivity,
   });
   if (plan.phase !== "planned") throw new Error("Reap inventory is required");
@@ -152,7 +167,10 @@ export async function reapOwnedWorktrees(
     dispatch({ type: "remaining", observations: await observePaths(records) });
   }
   async function reconcile(auditOnly: boolean) {
-    const scope = dispatch({ type: "reconcile-scope", inventory: await ownedWorktrees() }).scope!;
+    const scope = dispatch({
+      type: "reconcile-scope",
+      inventory: await inventory(),
+    }).scope!;
     dispatch({
       type: "reconcile",
       observations: await observePaths(scope),
@@ -382,7 +400,14 @@ export async function reapOwnedWorktrees(
         const root = dispatch({ type: "validate-record", record, latest, auditOnly: false }).root!;
         const inspection = await inspectRecord(record, root);
         const mergedDecision =
-          request.mergedRootPolicy && root
+          (request.mergedRootPolicy && root) ||
+          request.descendants.some(
+            (target) =>
+              target.ownerSessionId === record.ownerSessionId &&
+              target.taskId === record.taskId &&
+              target.childId === record.childId &&
+              target.mergedRootPolicy,
+          )
             ? await decideMergedWorktreeReap(
                 host,
                 latest!,
@@ -397,7 +422,7 @@ export async function reapOwnedWorktrees(
             throw new Error(automatic.reason ?? "Unmerged worktree is kept for follow-up");
         }
         let machine = initial(latest!, root, {
-          ...(rootAbsenceOnly ||
+          ...((root && rootAbsenceOnly) ||
           mergedDecision?.decision === "reconcile-root" ||
           mergedDecision?.decision === "retry-branch" ||
           mergedDecision?.decision === "done"

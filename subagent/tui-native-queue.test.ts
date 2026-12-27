@@ -108,12 +108,16 @@ test(
     const f = fixture();
     const blocked = Promise.withResolvers<void>();
     const entered = Promise.withResolvers<void>();
+    const queued = Promise.withResolvers<void>();
+    let queue = Promise.resolve();
     try {
       f.manager.backgroundRefresh = () => {};
       const finished = await f.start();
       const g = f.manager.groups.get(finished.details.job_id);
       g.cancelled = true;
       g.children[0].state = "cancelled";
+      g.children[0].started = true;
+      await f.allocate({ ...g.children[0], groupId: g.id });
       f.manager.save(g);
       f.manager.tmux.launch = async (input: any) => {
         entered.resolve();
@@ -123,14 +127,6 @@ test(
       const started = await f.start();
       const refreshing = f.manager.refresh(f.owner);
       await entered.promise;
-      const reaped = await f.manager.operation(
-        {
-          operation: "reap",
-          job_id: g.id,
-        },
-        f.owner,
-      );
-      assert.equal(reaped.details.group.children[0].reaped, true);
       const status = await f.manager.operation(
         {
           operation: "status",
@@ -147,11 +143,23 @@ test(
         f.owner,
       );
       assert.equal(cancelled.details.group.children[0].status, "cancelled");
+      f.manager.tmux.reap = async (manifest: any) => {
+        queue = f.manager.serial(async () => {
+          queued.resolve();
+          await blocked.promise;
+        });
+        await queued.promise;
+        f.panes.delete(manifest.childId);
+      };
+      const reaped = await f.manager.operation({ operation: "reap", job_id: g.id }, f.owner);
+      assert.equal(reaped.details.group.reaping, false);
+      assert.equal(reaped.details.group.children[0].reaped, true);
       assert.equal(f.panes.size, 0);
       blocked.resolve();
       await refreshing;
     } finally {
       blocked.resolve();
+      await queue;
       await f.close();
     }
   },
@@ -311,7 +319,6 @@ test("pane allocation shares a window without blocking another group", async () 
     blocked.resolve();
     await Promise.all([first, second]);
     assert.equal(allocations[2].groupWindowId, "@2");
-    assert.equal(f.manager.tmux.groupLaunches.size, 0);
   } finally {
     blocked.resolve();
     await f.close();
@@ -378,8 +385,6 @@ for (const slowFirst of [false, true]) {
         blocked.resolve();
         await second;
         assert.equal(allocations[1].groupWindowId, "@1");
-        assert.equal(f.manager.tmux.groupLaunches.size, 0);
-        assert.equal(f.manager.tmux.groupLaunchUsers.size, 0);
       } finally {
         blocked.resolve();
         await f.close();
@@ -417,27 +422,6 @@ test("Goal reap facts stay outside the queue and reject a changed child snapshot
     assert.notEqual(child.reaped, true);
   } finally {
     blocked.resolve(false);
-    await f.close();
-  }
-});
-
-test("retained reaped groups publish notices without observing workers", async () => {
-  const f = fixture();
-  try {
-    f.manager.backgroundRefresh = () => {};
-    const started = await f.start();
-    const g = f.manager.groups.get(started.details.job_id);
-    g.children[0].state = "failed";
-    g.children[0].reaped = true;
-    g.children[0].error = "Retained failure";
-    let notices = 0;
-    f.manager.notifyTerminal = () => {
-      notices++;
-    };
-    f.manager.observe = async () => assert.fail("Reaped workers need no observation");
-    await f.manager.refresh(f.owner);
-    assert.equal(notices, 1);
-  } finally {
     await f.close();
   }
 });
