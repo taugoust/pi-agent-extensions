@@ -11,12 +11,13 @@ import {
   sanitizeSubagentParentText,
 } from "./subagent-result.js";
 import {
-  parseSubagentPiJsonStdout,
+  latestSubagentAssistantText,
   truncateByBytes,
   usageNumber,
   usageZero,
   type SubagentStreamState,
-} from "./subagent-stream.js";
+} from "./stream-data.js";
+import { parseSubagentPiJsonStdout } from "./subagent-stream.js";
 import { normalizeSubagentTerminal, subagentTerminalFailed } from "./subagent-terminal.js";
 import { textFromResult } from "./tool-result-presentation.js";
 
@@ -57,61 +58,6 @@ export function contextWindowForModel(ctx: ExtensionContext | undefined, model?:
       return contextWindow;
   }
   return 0;
-}
-
-export function latestSubagentAssistantMessage(state: SubagentStreamState) {
-  return [...state.messages].reverse().find((message) => message.role === "assistant");
-}
-
-export function latestSubagentAssistantText(state: SubagentStreamState): string {
-  const latestAssistant = latestSubagentAssistantMessage(state);
-  return (
-    latestAssistant?.content
-      .filter((part) => part.type === "text")
-      .map((part) => String(part.text || ""))
-      .join("")
-      .trim() || ""
-  );
-}
-
-export function piProtocolFailure(
-  state: SubagentStreamState,
-): { failureKind: "model" | "protocol"; message: string; retryable: boolean } | undefined {
-  const hasProtocolEvidence =
-    state.sawPiJsonStdout || state.protocolSettled || Boolean(state.modelStopReason);
-  if (!hasProtocolEvidence) return undefined;
-  const latestAssistant = latestSubagentAssistantMessage(state);
-  const modelStopReason = String(state.modelStopReason || latestAssistant?.stopReason || "").trim();
-  const normalizedStopReason = modelStopReason.toLowerCase().replace(/[_-]/g, "");
-  if (["error", "aborted", "cancelled", "canceled"].includes(normalizedStopReason)) {
-    return {
-      failureKind: "model",
-      message:
-        latestAssistant?.errorMessage || `child model stopped: ${modelStopReason || "error"}`,
-      retryable: false,
-    };
-  }
-  if (!state.protocolSettled)
-    return {
-      failureKind: "protocol",
-      message: "child Pi stream ended before agent_settled",
-      retryable: true,
-    };
-  if (normalizedStopReason === "tooluse") {
-    return {
-      failureKind: "protocol",
-      message: "child Pi settled after a tool-use turn without a final assistant response",
-      retryable: true,
-    };
-  }
-  if (!state.final?.trim() && !latestSubagentAssistantText(state)) {
-    return {
-      failureKind: "protocol",
-      message: "child Pi settled without visible final assistant text",
-      retryable: true,
-    };
-  }
-  return undefined;
 }
 
 function authoritativeChildOrdinal(value: any): number | undefined {

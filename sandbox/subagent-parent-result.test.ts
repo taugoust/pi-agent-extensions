@@ -2,12 +2,11 @@ import assert from "node:assert/strict";
 import {
   boundedSubagentParentOutput,
   contextWindowForModel,
-  latestSubagentAssistantText,
-  piProtocolFailure,
   subagentParentDetails,
   trustedRetainedSubagentReports,
 } from "./subagent-parent-result.js";
 import { createSubagentStreamState } from "./subagent-stream.js";
+import { latestSubagentAssistantText, piProtocolFailure } from "./stream-data.js";
 
 function line(event: unknown): string {
   return `${JSON.stringify(event)}\n`;

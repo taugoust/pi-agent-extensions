@@ -2,12 +2,12 @@ import { homedir } from "node:os";
 import { getMarkdownTheme } from "@mariozechner/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@mariozechner/pi-tui";
 import {
-  subagentLiveToolStatus,
   truncateByBytes,
   usageNumber,
   usageZero,
   type SubagentStreamState,
-} from "./subagent-stream.js";
+} from "./stream-data.js";
+import { subagentLiveToolStatus } from "./subagent-stream.js";
 import { normalizeSubagentTerminal, subagentTerminalFailed } from "./subagent-terminal.js";
 
 export function renderSubagentStream(state: SubagentStreamState) {
