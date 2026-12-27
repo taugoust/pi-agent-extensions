@@ -9,6 +9,7 @@ registerHooks({
       specifier !== "./worktree-completion.ts" &&
       specifier !== "./worktree-physical-identity.ts" &&
       specifier !== "./worktree-lock.ts" &&
+      specifier !== "./worktree-ownership-store.ts" &&
       specifier !== "./deadline.ts" &&
       specifier !== "./worktree-provision-machine.ts" &&
       specifier !== "../workflows/worktree/git.ts" &&
