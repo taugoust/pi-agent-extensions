@@ -66,8 +66,9 @@ it is.
 | first prompt  | Starting                               | Running      | gate released, a coordinator's Goal holds it                                                                           |
 | launch fails  | Starting                               | Stopped      | parent up. Outcome is NoEffect if the gate never opened                                                                |
 | abandon       | Pending                                | Stopped      | controllable                                                                                                           |
-| settle        | Running                                | Idle         | no open request                                                                                                        |
-| prompt        | Idle                                   | Running      | owner can act, current, no open request, not a coordinator                                                             |
+| settle        | Running                                | Idle         | report/checkpoint, no open request                                                                                     |
+| complete      | Running                                | Stopped      | plain finished worker, parent receives completion, Pi exits                                                            |
+| prompt        | Idle, Stopped or Reaped                | Running      | current, no open request, not a coordinator. A stopped worker starts the next attempt                                  |
 | cancel        | Running, or Idle with an idle decision | Idle         | controllable                                                                                                           |
 | request exit  | Idle                                   | Stopping     | no open request                                                                                                        |
 | seal          | Stopping                               | process gone | every child stopped, none of its jobs or watches still going                                                           |
@@ -253,10 +254,9 @@ issue that explains it, or with `bug` for a bug that has no issue yet, or with `
 deliberate difference. An unlisted rule fails the run, and so does a listed rule that no trace hits
 any more, which usually means the code was fixed.
 
-A trace goes on past a listed mismatch, so a frequent known bug doesn't hide what comes after it.
-The adapter resyncs the part that diverged or masks it for the rest of the trace, and keeps
-comparing everything else. An unlisted mismatch still ends the trace. The report says, per rule, how
-many traces hit it and how many steps were replayed after it.
+Other adapters can continue past a listed mismatch and report how many later steps they checked. The
+native attempts adapter has no expected differences. It stops on every mismatch without masking
+attempts or notifications.
 
 Random traces are shallow, so each adapter uses a focused step from `lifecycle.qnt`, such as
 `goalFocus` or `jobStepCalm`. Those leave out moves the adapter can't replay and spend the trace on
@@ -306,9 +306,17 @@ replay.
 The attempts adapter uses native background workers. It needs a systemd user manager and Pi, so
 sandbox runs skip it. Each trace starts its own tmux server with an explicit private socket. Parent
 crashes leave background workers running. Restart reads the same native records, and completion
-checks count received notification identities rather than foreground call results. The model's
-cancel boundary maps to the native worker cancel RPC, which ends the run but keeps Pi alive. Public
-manager cancel also exits Pi and is covered by the finite lifecycle envelope.
+checks count received notification identities rather than foreground call results. The model's plain
+completion boundary follows settlement or the worker cancel RPC through parent publication and Pi
+exit. A later prompt records the returned successor IDs as the next attempt. It never rebinds the
+completed attempt or seals an already finished worker.
+
+These check-free focused workers have no Idle-alive completion path. The broader models retain
+`doSettle` for unfinished reports and checkpoints. Active or waiting Goal coordinators, workers
+waiting on active jobs, and verification-waiting workers remain live while their native status is
+waiting. Configured verification alone does not retain a terminal worker after its checks finish.
+Attention, pending prompts, reap reservations and Goal-attempt ownership still gate native exit.
+Scope leftovers do not mean Pi is alive and are stopped after its lifetime flock is released.
 
 Seed `0x039cf5293e0b` exposed an attempts adapter mistake, `cancelled-status-sticks`. A refresh
 after a prompt can still read the previous cancelled report. Settlement waits for a new worker

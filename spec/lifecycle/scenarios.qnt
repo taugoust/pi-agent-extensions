@@ -130,6 +130,18 @@ module scenarios {
       .then(move("autoReap", canAutoReap(s, p1), doAutoReap(s, p1)))
       .expect(phaseOf(s, p1) == Reaped and not(att(s, p1).proc) and safety)
 
+  run plainCompletionStartsSuccessorTest =
+    cancelledWorkerExitsAndAutoReapsTest
+      .then(move("prompt", canPrompt(s, p1), doPrompt(s, p1)))
+      .expect(phaseOf(s, p1) == Reaped and phaseOf(s, p2) == Running and att(s, p2).runNo == 1)
+      .then(move("settle", canSettleWith(s, p2), doPlainComplete(s, p2, Delivered)))
+      .expect(phaseOf(s, p2) == Stopped and not(att(s, p2).proc)
+        and att(s, p2).notified == 1 and not(att(s, p2).sealed)
+        and not(canRequestExit(s, p2)) and not(canSeal(s, p2)))
+      .then(move("prompt", canPrompt(s, p2), doPrompt(s, p2)))
+      .expect(phaseOf(s, p2) == Stopped and phaseOf(s, ("t3", 3)) == Running
+        and att(s, ("t3", 3)).runNo == 1 and safety)
+
   // ---------------------------------------------------------------- Nested workers
   // The coordinator's worker borrows its tree. The Goal can't complete while it exists,
   // and the tree can't be removed under it (#369). The coordinator stops and reaps it.

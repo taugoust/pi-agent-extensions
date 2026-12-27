@@ -169,17 +169,34 @@ module attempts {
   pure def doSettle(s: S, a: AttemptId, o: Outcome): S =
     setAttempt(s, a, att(s, a).with("phase", Idle).with("outcome", o))
 
-  // A plain prompt. Coordinators are prompted only through their Goal (goals.qnt).
+  // The native plain-worker boundary includes parent publication and process exit. Goal,
+  // job-waiting and verification-waiting reports still use doSettle, not this completion.
+  pure def doPlainComplete(s: S, a: AttemptId, o: Outcome): S =
+    setAttempt(s, a, att(s, a).with("phase", Stopped).with("proc", false)
+      .with("outcome", o).with("notified", att(s, a).runNo))
+
+  // A live waiter can receive another run. A finished plain worker resumes its saved session
+  // in the next attempt. Coordinators are prompted only through their Goal (goals.qnt).
   pure def canPrompt(s: S, a: AttemptId): bool = and {
     not(isCoordinator(a._1)),
-    phaseOf(s, a) == Idle,
-    att(s, a).proc,
     requestsOf(s, a) == Set(),
-    canAct(s, att(s, a).owner),
     isCurrent(s, a),
+    if (att(s, a).proc)
+      phaseOf(s, a) == Idle and canAct(s, att(s, a).owner)
+    else and {
+      isStopped(s, a),
+      canLaunch(s, a._1, att(s, a).owner),
+      tree(s, treeOf(a._1)).phase == Ready,
+    },
   }
 
-  pure def doPrompt(s: S, a: AttemptId): S = setAttempt(s, a, startRun(att(s, a)))
+  pure def doPrompt(s: S, a: AttemptId): S =
+    if (att(s, a).proc) setAttempt(s, a, startRun(att(s, a)))
+    else {
+      val successor = (a._1, latest(s, a._1) + 1)
+      val launched = doLaunch(s, a._1, att(s, a).owner)
+      doFirstPrompt(doReleaseGate(doCommit(launched, successor), successor), successor)
+    }
 
   // The worker cancel RPC ends the run, its open requests and its running jobs. Pi is still
   // alive at this boundary. The finite public-manager envelope follows it with an exit RPC.
