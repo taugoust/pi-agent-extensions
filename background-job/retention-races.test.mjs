@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { fork } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { once } from "node:events";
-import { JobStore } from "./store.js";
+import { JobStore, migrateBackgroundJobMembership } from "./store.js";
 import { BackgroundJobManager } from "./manager.js";
-import { OUTPUT_RETENTION_MS } from "./retention.js";
+import { maintainBackgroundJobs, OUTPUT_RETENTION_MS } from "./retention.js";
 
 const nativeFs = createRequire(import.meta.url)("node:fs/promises");
 const nativeReadFile = nativeFs.readFile;
@@ -340,14 +340,15 @@ try {
 
   const concurrentSweepId = await fixture();
   const concurrentIntentPath = join(store.jobsRoot, `.${concurrentSweepId}.removal.json`);
+  const concurrentTombstone = `${store.jobDir(concurrentSweepId)}.removing-99999-${"a".repeat(16)}`;
   const concurrentIntent = {
+    tombstones: [concurrentTombstone.slice(store.jobsRoot.length + 1)],
     metadata: await store.readMetadata(concurrentSweepId),
     launch: await store.readLaunch(concurrentSweepId),
     result: await store.readResult(concurrentSweepId),
     reapVerified: true,
   };
   await writeFile(concurrentIntentPath, `${JSON.stringify(concurrentIntent)}\n`, { mode: 0o600 });
-  const concurrentTombstone = `${store.jobDir(concurrentSweepId)}.removing-99999-${"a".repeat(16)}`;
   const sourceObserved = gate(),
     continueSweep = gate();
   const originalExists = restartedStore.exists;
@@ -449,6 +450,7 @@ try {
   assert.equal(await store.readRemovalIntent(deferredRemovalId), undefined);
 
   const pendingRemovalId = await fixture();
+  const secondPendingId = await fixture();
   const unrelatedId = await fixture();
   store.removeOnce = async function () {
     const error = new Error("cleanup temporarily lacks permission");
@@ -456,13 +458,40 @@ try {
     throw error;
   };
   await assert.rejects(store.remove(pendingRemovalId), { code: "EACCES" });
+  await assert.rejects(store.remove(secondPendingId), { code: "EACCES" });
   await store.initialize();
   assert.ok(await store.readRemovalIntent(pendingRemovalId));
   assert.equal((await store.readMetadata(unrelatedId)).id, unrelatedId);
   store.removeOnce = originalRemoveOnce;
-  await store.initialize();
+  const readDirectory = nativeFs.readdir;
+  let hostScans = 0;
+  nativeFs.readdir = async (path, ...args) => {
+    if (path === store.jobsRoot) hostScans++;
+    return await readDirectory(path, ...args);
+  };
+  syncBuiltinESMExports();
+  await maintainBackgroundJobs(new BackgroundJobManager(store, { async reap() {} }));
+  nativeFs.readdir = readDirectory;
+  syncBuiltinESMExports();
+  assert.equal(hostScans, 1);
+  assert.equal(await store.readRemovalIntent(secondPendingId), undefined);
+  console.log(JSON.stringify({ pendingRemovals: 2, hostScans }));
   assert.equal(await store.readRemovalIntent(pendingRemovalId), undefined);
   await store.remove(unrelatedId);
+
+  const legacy = await fixture();
+  await rm(store.ownersRoot, { recursive: true });
+  await assert.rejects(
+    new BackgroundJobManager(store, {}).listReadOnlyOwners([{ sessionId: "owner" }]),
+  );
+  await assert.rejects(store.initialize(false));
+  await migrateBackgroundJobMembership(root);
+  assert.ok((await store.listOwnerIds("owner")).includes(legacy));
+  await store.replaceMetadata({ ...(await store.readMetadata(legacy)), sessionId: "transferred" });
+  assert.ok(!(await store.listOwnerIds("owner")).includes(legacy));
+  assert.deepEqual(await store.listOwnerIds("transferred"), [legacy]);
+  await store.remove(legacy);
+  assert.deepEqual(await store.listOwnerIds("transferred"), []);
 
   await assert.rejects(store.readRemovalIntent("not-a-job-id"));
   const corruptIntentId = await fixture();
