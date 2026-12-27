@@ -461,6 +461,22 @@ export class JobStore {
     if (await this.exists(marker)) return;
     await this.withOwnedLock(".membership-lock", "membership", async () => {
       if (await this.exists(marker)) return;
+      if ((await readdir(this.jobsRoot)).length || (await this.exists(this.ownersRoot)))
+        throw new Error("Retained background jobs require the shared upgrade floor migration");
+      await mkdir(this.ownersRoot, { mode: 0o700 });
+      await writeAtomic(marker, true);
+    });
+  }
+
+  /** The shared upgrade floor establishes quiescence before calling this migration. */
+  async migrateMembership(): Promise<void> {
+    await mkdir(this.jobsRoot, { recursive: true, mode: 0o700 });
+    await this.assertPrivateDirectory(this.root);
+    await this.assertPrivateDirectory(this.jobsRoot);
+    const marker = join(this.ownersRoot, "ready.json");
+    if (await this.exists(marker)) return;
+    await this.withOwnedLock(".membership-lock", "membership", async () => {
+      if (await this.exists(marker)) return;
       await mkdir(this.ownersRoot, { recursive: true, mode: 0o700 });
       await this.assertPrivateDirectory(this.ownersRoot);
       const inventory = await this.inventory();
@@ -1257,7 +1273,15 @@ export class JobStore {
 
   private async withOwnedLockAt<T>(
     lock: string,
-    label: "state" | "retention" | "runtime" | "membership" | "session" | "job" | "pane" | "removal",
+    label:
+      | "state"
+      | "retention"
+      | "runtime"
+      | "membership"
+      | "session"
+      | "job"
+      | "pane"
+      | "removal",
     operation: (assertOwned: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
     await mkdir(dirname(lock), { recursive: true, mode: 0o700 });
@@ -1352,4 +1376,8 @@ export class JobStore {
       return false;
     }
   }
+}
+
+export async function migrateBackgroundJobMembership(root: string): Promise<void> {
+  await new JobStore(root).migrateMembership();
 }

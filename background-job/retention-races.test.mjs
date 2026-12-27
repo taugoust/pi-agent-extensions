@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fork } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { once } from "node:events";
-import { JobStore } from "./store.js";
+import { JobStore, migrateBackgroundJobMembership } from "./store.js";
 import { BackgroundJobManager } from "./manager.js";
 import { maintainBackgroundJobs, OUTPUT_RETENTION_MS } from "./retention.js";
 
@@ -484,7 +484,8 @@ try {
   await assert.rejects(
     new BackgroundJobManager(store, {}).listReadOnlyOwners([{ sessionId: "owner" }]),
   );
-  await store.initialize(false);
+  await assert.rejects(store.initialize(false));
+  await migrateBackgroundJobMembership(root);
   assert.ok((await store.listOwnerIds("owner")).includes(legacy));
   await store.replaceMetadata({ ...(await store.readMetadata(legacy)), sessionId: "transferred" });
   assert.ok(!(await store.listOwnerIds("owner")).includes(legacy));

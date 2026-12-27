@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { JobStore } from "./store.ts";
+import { JobStore, migrateBackgroundJobMembership } from "./store.ts";
 import { BackgroundJobManager } from "./manager.ts";
 
 const completed = {
@@ -34,6 +34,22 @@ async function metadataFixture() {
   await writeFile(path, JSON.stringify(metadata), { mode: 0o600 });
   return { root, store, id, path };
 }
+
+test("retained jobs require explicit upgrade floor migration before writable open", async () => {
+  const f = await metadataFixture();
+  try {
+    await assert.rejects(f.store.initialize(false));
+    await assert.rejects(f.store.listOwnerIds("owner"));
+    await migrateBackgroundJobMembership(f.root);
+    await f.store.initialize(false);
+    assert.deepEqual(await f.store.listOwnerIds("owner"), [f.id]);
+    const fresh = new JobStore(join(f.root, "fresh"));
+    await fresh.initialize(false);
+    assert.deepEqual(await fresh.listOwnerIds("owner"), []);
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
 
 test("job JSON rejects oversize, growth, truncation and permission changes", async (t) => {
   const open = fs.open;
