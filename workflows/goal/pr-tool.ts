@@ -94,7 +94,7 @@ export async function unmergedPrs(
       url: pr.url,
       verdict: check.verdict,
       state: check.state,
-      ci: check.ci ?? undefined,
+      ci: check.ci,
     })),
   });
   return result.type === "pr_gate_result" ? result.rejection : undefined;
