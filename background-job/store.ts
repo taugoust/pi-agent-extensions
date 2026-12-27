@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
 import { worktreeLock } from "../shared/worktree-lock.ts";
+import { privateEvidenceDirectory } from "../shared/readonly-job-ancestry.ts";
 import { step as completionStep } from "./completion-removal-machine.mjs";
 import {
   initialState as initialReaderGate,
@@ -97,11 +98,6 @@ type RemovalVerification = {
   launch?: JobLaunch;
   result?: JobResult;
 };
-
-/** True for a `<id>.removing-<pid>-<nonce>` directory left by an interrupted removal. */
-function isTombstoneOf(id: string, name: string): boolean {
-  return TOMBSTONE.exec(name)?.[1] === id;
-}
 
 function matchesRemovalVerification(
   current: RemovalVerification,
@@ -434,9 +430,82 @@ export class JobStore {
       this.assertPrivateDirectory(this.root),
       this.assertPrivateDirectory(this.jobsRoot),
     ]);
+    await this.initializeMembership();
     if (maintenance) {
-      await this.cleanupPendingRemovals();
+      await this.cleanupPendingRemovals(await this.inventory());
       await this.sweepWatchedOutput();
+    }
+  }
+
+  get ownersRoot(): string {
+    return join(this.root, "owners");
+  }
+
+  ownerDirectory(sessionId: string): string {
+    return join(this.ownersRoot, createHash("sha256").update(sessionId).digest("hex"));
+  }
+
+  private async addMembership(metadata: JobMetadata): Promise<void> {
+    const directory = this.ownerDirectory(metadata.sessionId ?? "");
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    privateEvidenceDirectory(directory);
+    await writeAtomic(join(directory, metadata.id), true);
+  }
+
+  private async removeMembership(metadata: JobMetadata): Promise<void> {
+    await rm(join(this.ownerDirectory(metadata.sessionId ?? ""), metadata.id), { force: true });
+  }
+
+  private async initializeMembership(): Promise<void> {
+    const marker = join(this.ownersRoot, "ready.json");
+    if (await this.exists(marker)) return;
+    await this.withOwnedLock(".membership-lock", "membership", async () => {
+      if (await this.exists(marker)) return;
+      await mkdir(this.ownersRoot, { recursive: true, mode: 0o700 });
+      await this.assertPrivateDirectory(this.ownersRoot);
+      const inventory = await this.inventory();
+      for (const id of inventory.ids) {
+        try {
+          const metadata = await this.readMetadata(id);
+          if (metadata.id !== id) throw new Error("Job membership identity changed");
+          await this.addMembership(metadata);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          if (
+            (await this.readLaunch(id)) ||
+            (await this.readProcess(id)) ||
+            (await this.readResult(id))
+          )
+            throw error;
+        }
+      }
+      for (const [id, tombstones] of inventory.removals) {
+        const intent = await this.readRemovalIntent(id);
+        if (!intent) continue;
+        await this.addMembership(intent.metadata);
+        await writeAtomic(this.removalIntentPath(id), {
+          ...intent,
+          tombstones: [...new Set([...(intent.tombstones ?? []), ...tombstones])],
+        });
+      }
+      await writeAtomic(marker, true);
+    });
+  }
+
+  /** A committed namespace certifies completeness. Reads never build or repair membership. */
+  async listOwnerIds(sessionId: string, proofs?: Set<string>): Promise<string[]> {
+    const marker = join(this.ownersRoot, "ready.json");
+    proofs?.add(this.ownersRoot).add(marker);
+    privateEvidenceDirectory(this.ownersRoot);
+    if ((await readJson(marker)) !== true) throw new Error("Job membership is unavailable");
+    const directory = this.ownerDirectory(sessionId);
+    proofs?.add(directory);
+    try {
+      privateEvidenceDirectory(directory);
+      return (await readdir(directory)).filter((id) => JOB_ID_PATTERN.test(id));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
     }
   }
 
@@ -485,6 +554,7 @@ export class JobStore {
     supervisedRequest?: Record<string, unknown>,
   ): Promise<void> {
     const dir = this.jobDir(metadata.id);
+    await this.addMembership(metadata);
     await mkdir(dir, { mode: 0o700 });
     try {
       await writeFile(this.path(metadata.id, "command"), command, { mode: 0o600, flag: "wx" });
@@ -501,6 +571,7 @@ export class JobStore {
       await writeAtomic(this.path(metadata.id, "metadata.json"), metadata);
     } catch (error) {
       await rm(dir, { recursive: true, force: true });
+      await this.removeMembership(metadata);
       throw error;
     }
   }
@@ -905,63 +976,73 @@ export class JobStore {
     return join(this.jobsRoot, `.${id}.removal.json`);
   }
 
-  private async cleanupPendingRemovals(): Promise<void> {
-    const entries = await readdir(this.jobsRoot);
-    for (const name of entries) {
-      const match = /^\.(job-[0-9a-f]{24})\.removal\.json$/.exec(name);
-      if (!match) continue;
-      const id = match[1];
-      let intent: Awaited<ReturnType<JobStore["readRemovalIntent"]>>;
-      try {
-        intent = await this.readRemovalIntent(id);
-      } catch {
-        continue;
-      }
-      if (!intent) continue;
-      try {
-        // If the source vanished, its rename has completed; list tombstones afterward.
-        const sourceExistsBeforeListing = await this.exists(this.jobDir(id));
-        const entriesAfterSourceCheck = await readdir(this.jobsRoot);
-        const currentEntries = sourceExistsBeforeListing
-          ? entriesAfterSourceCheck
-          : await readdir(this.jobsRoot);
-        const leftovers = currentEntries.filter((entry) => isTombstoneOf(id, entry));
-        let complete = true;
-        for (const leftover of leftovers) {
-          try {
-            complete = (await this.removeTree(join(this.jobsRoot, leftover))) && complete;
-          } catch {
-            complete = false;
-          }
-        }
-        const sourceRemains = await this.exists(this.jobDir(id));
-        const remainingEntries = sourceRemains ? [] : await readdir(this.jobsRoot);
-        const tombstoneRemains = remainingEntries.some((entry) => isTombstoneOf(id, entry));
-        // Read again after deletion. Another reaper may have completed meanwhile.
-        const current = await this.readRemovalIntent(id);
-        if (!current) continue;
-        const recovery = completionStep(
-          { kind: "removal", phase: "decided" },
-          {
-            type: "recovery",
-            complete,
-            sourceRemains,
-            tombstoneRemains,
-            cleanedAt: current.cleanedAt,
-            now: Date.now(),
-            receiptTtl: REMOVAL_RECEIPT_TTL_MS,
-            reapVerified: !!current.reapVerified,
-          },
-        );
-        for (const effect of recovery.effects) {
-          if (effect === "write-receipt")
-            await writeAtomic(this.removalIntentPath(id), { ...current, cleanedAt: Date.now() });
-          if (effect === "remove-intent") await rm(this.removalIntentPath(id), { force: true });
-        }
-      } catch {
-        /* Keep this intent and tombstone for a later cleanup attempt. */
+  /** One complete host discovery. Recovery below only opens known paths. */
+  async inventory(): Promise<{ ids: string[]; removals: Map<string, string[]> }> {
+    const ids: string[] = [];
+    const removals = new Map<string, string[]>();
+    const entries = await readdir(this.jobsRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory() && JOB_ID_PATTERN.test(entry.name)) ids.push(entry.name);
+      const intent = /^\.(job-[0-9a-f]{24})\.removal\.json$/.exec(entry.name);
+      const tombstone = TOMBSTONE.exec(entry.name);
+      const id = intent?.[1] ?? tombstone?.[1];
+      if (id) {
+        const paths = removals.get(id) ?? [];
+        if (tombstone) paths.push(entry.name);
+        removals.set(id, paths);
       }
     }
+    return { ids, removals };
+  }
+
+  async cleanupPendingRemovals(
+    inventory: Awaited<ReturnType<JobStore["inventory"]>>,
+  ): Promise<void> {
+    for (const [id, tombstones] of inventory.removals) {
+      try {
+        await this.withRemovalLock(id, async () => {
+          const intent = await this.readRemovalIntent(id);
+          if (!intent) return;
+          // Observe the source before opening the durable rename targets.
+          const sourceRemains = await this.exists(this.jobDir(id));
+          const paths = [...new Set([...(intent.tombstones ?? []), ...tombstones])];
+          let complete = true;
+          for (const path of paths)
+            complete = (await this.removeTree(join(this.jobsRoot, path))) && complete;
+          const recovery = completionStep(
+            { kind: "removal", phase: "decided" },
+            {
+              type: "recovery",
+              complete,
+              sourceRemains,
+              tombstoneRemains: !complete,
+              cleanedAt: intent.cleanedAt,
+              now: Date.now(),
+              receiptTtl: REMOVAL_RECEIPT_TTL_MS,
+              reapVerified: !!intent.reapVerified,
+            },
+          );
+          for (const effect of recovery.effects) {
+            if (effect === "write-receipt")
+              await writeAtomic(this.removalIntentPath(id), { ...intent, cleanedAt: Date.now() });
+            if (effect === "remove-intent") {
+              await this.removeMembership(intent.metadata);
+              await rm(this.removalIntentPath(id), { force: true });
+            }
+          }
+        });
+      } catch {
+        /* Keep the durable intent and its exact targets for the next maintenance pass. */
+      }
+    }
+  }
+
+  private async withRemovalLock<T>(id: string, operation: () => Promise<T>): Promise<T> {
+    return await this.withOwnedLockAt(
+      join(this.jobsRoot, `.removal-lock-${id}`),
+      "removal",
+      operation,
+    );
   }
 
   isRemovalReceiptExpired(intent: { cleanedAt?: number }): boolean {
@@ -989,12 +1070,20 @@ export class JobStore {
         result?: JobResult;
         reapVerified?: true;
         cleanedAt?: number;
+        tombstones?: string[];
       }
     | undefined
   > {
     try {
       const raw = object(await readJson(this.removalIntentPath(id)), "job removal intent");
-      exactKeys(raw, ["metadata"], ["launch", "result", "reapVerified", "cleanedAt"]);
+      exactKeys(raw, ["metadata"], ["launch", "result", "reapVerified", "cleanedAt", "tombstones"]);
+      const tombstones = raw.tombstones;
+      if (
+        tombstones !== undefined &&
+        (!Array.isArray(tombstones) ||
+          tombstones.some((name) => typeof name !== "string" || TOMBSTONE.exec(name)?.[1] !== id))
+      )
+        throw new Error("Invalid job removal targets");
       const metadata = parseMetadata(raw.metadata);
       const result = raw.result === undefined ? undefined : parseResult(raw.result);
       const launch = raw.launch === undefined ? undefined : parseLaunch(raw.launch);
@@ -1009,6 +1098,7 @@ export class JobStore {
         ...(result ? { result } : {}),
         ...(raw.reapVerified === true ? { reapVerified: true as const } : {}),
         ...(cleanedAt === undefined ? {} : { cleanedAt }),
+        ...(tombstones === undefined ? {} : { tombstones: tombstones as string[] }),
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
@@ -1017,7 +1107,9 @@ export class JobStore {
   }
 
   async remove(id: string, verification?: RemovalVerification): Promise<void> {
-    await this.withRemovalGate(id, () => this.removeLocked(id, verification));
+    await this.withRemovalGate(id, () =>
+      this.withRemovalLock(id, () => this.removeLocked(id, verification)),
+    );
   }
 
   private async removeLocked(id: string, verification?: RemovalVerification): Promise<void> {
@@ -1034,6 +1126,7 @@ export class JobStore {
         },
       );
       if (inspection.effects.includes("remove-intent")) {
+        if (inspection.state.phase === "done") await this.removeMembership(intent.metadata);
         await rm(intentPath, { force: true });
         if (inspection.state.phase === "done") return;
         intent = undefined;
@@ -1084,15 +1177,18 @@ export class JobStore {
       await writeAtomic(intentPath, intent);
     }
 
-    const target = `${source}.removing-${process.pid}-${randomBytes(8).toString("hex")}`;
     const renameDecision = completionStep(
       { kind: "store", phase: "intent-written" },
       { type: "rename-source", sourceExists: await this.exists(source) },
     );
-    if (renameDecision.effects.includes("rename-source")) await rename(source, target);
-    const leftovers = (await readdir(this.jobsRoot)).filter((name) => isTombstoneOf(id, name));
+    if (renameDecision.effects.includes("rename-source")) {
+      const target = `${id}.removing-${process.pid}-${randomBytes(8).toString("hex")}`;
+      intent = { ...intent!, tombstones: [...(intent?.tombstones ?? []), target] };
+      await writeAtomic(intentPath, intent);
+      await rename(source, join(this.jobsRoot, target));
+    }
     let complete = true;
-    for (const name of leftovers) {
+    for (const name of intent!.tombstones ?? []) {
       if (!(await this.removeTree(join(this.jobsRoot, name)))) {
         complete = false;
         break;
@@ -1102,7 +1198,10 @@ export class JobStore {
       { kind: "store", phase: "renamed" },
       { type: "delete-tombstones", complete },
     );
-    if (deleted.effects.includes("remove-intent")) await rm(intentPath, { force: true });
+    if (deleted.effects.includes("remove-intent")) {
+      await this.removeMembership(intent!.metadata);
+      await rm(intentPath, { force: true });
+    }
   }
 
   protected async removeOnce(path: string): Promise<void> {
@@ -1130,7 +1229,10 @@ export class JobStore {
 
   async replaceMetadata(metadata: JobMetadata): Promise<void> {
     const valid = parseMetadata(metadata);
+    const prior = await this.readMetadata(valid.id);
+    await this.addMembership(valid);
     await writeAtomic(this.path(valid.id, "metadata.json"), valid);
+    if (prior.sessionId !== valid.sessionId) await this.removeMembership(prior);
   }
 
   async withLock<T>(operation: (assertOwned: () => Promise<void>) => Promise<T>): Promise<T> {
@@ -1147,7 +1249,7 @@ export class JobStore {
 
   private async withOwnedLock<T>(
     lockName: string,
-    label: "state" | "retention" | "runtime",
+    label: "state" | "retention" | "runtime" | "membership",
     operation: (assertOwned: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
     return await this.withOwnedLockAt(join(this.root, lockName), label, operation);
@@ -1155,7 +1257,7 @@ export class JobStore {
 
   private async withOwnedLockAt<T>(
     lock: string,
-    label: "state" | "retention" | "runtime" | "session" | "job" | "pane",
+    label: "state" | "retention" | "runtime" | "membership" | "session" | "job" | "pane" | "removal",
     operation: (assertOwned: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
     await mkdir(dirname(lock), { recursive: true, mode: 0o700 });

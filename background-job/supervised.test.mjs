@@ -29,25 +29,7 @@ assert.ok(tmux && runner, "TEST_TMUX and TEST_RUNNER are required");
 const work = await mkdtemp(join(tmpdir(), "background-job-supervised-"));
 const ownerSession = "owned-watch-session";
 const currentControllerToken = await processStartToken(process.pid);
-const foreignJobIds = [];
 const metadataById = new Map();
-for (let index = 0; index < 256; index++) {
-  const id = `job-${index.toString(16).padStart(24, "0")}`;
-  foreignJobIds.push(id);
-  metadataById.set(id, {
-    schemaVersion: 1,
-    id,
-    name: "Persistent log watch service",
-    command: "sleep 60",
-    cwd: "/tmp",
-    shell: "/bin/sh",
-    createdAt: new Date().toISOString(),
-    ownerPid: process.pid,
-    ownerToken: currentControllerToken,
-    sessionId: `foreign-session-${index}`,
-    infrastructure: true,
-  });
-}
 const currentWatchId = "job-eeeeeeeeeeeeeeeeeeeeeeee";
 const staleWatchId = "job-dddddddddddddddddddddddd";
 const watchMetadata = (id, ownerPid, ownerToken) => ({
@@ -72,11 +54,11 @@ metadataById.set(
   watchMetadata(staleWatchId, Number.MAX_SAFE_INTEGER, "linux-proc:1"),
 );
 const observedBackendJobs = [];
-const inventory = [...foreignJobIds, currentWatchId, staleWatchId];
 const inventoryService = {
   store: {
-    async listIdsReadOnly() {
-      return inventory;
+    async listOwnerIds(owner) {
+      assert.equal(owner, ownerSession);
+      return [currentWatchId, staleWatchId];
     },
     async readMetadata(id) {
       const metadata = metadataById.get(id);
@@ -104,7 +86,7 @@ const getRaceMetadata = watchMetadata(getRaceId, process.pid, currentControllerT
 let getRaceCurrentMetadata = getRaceMetadata;
 const typedGoneService = {
   store: {
-    async listIdsReadOnly() {
+    async listOwnerIds() {
       return [getRaceId];
     },
     async readMetadata() {
@@ -126,7 +108,7 @@ assert.deepEqual(
 getRaceCurrentMetadata = getRaceMetadata;
 const backendGoneService = {
   store: {
-    async listIdsReadOnly() {
+    async listOwnerIds() {
       return [getRaceId];
     },
     async readMetadata() {
@@ -153,23 +135,9 @@ getRaceCurrentMetadata = getRaceMetadata;
 await assert.rejects(
   readOwnedWatchRunners(changedMetadataService, ownerSession, currentControllerToken),
 );
-const absentInventory = {
-  store: {
-    async listIdsReadOnly() {
-      throw Object.assign(new Error("inventory absent"), { code: "ENOENT" });
-    },
-  },
-  async get() {
-    assert.fail("absent inventory must not observe or recreate jobs");
-  },
-};
-assert.deepEqual(
-  await readOwnedWatchRunners(absentInventory, ownerSession, currentControllerToken),
-  [],
-);
 const uncertainInventory = {
   store: {
-    async listIdsReadOnly() {
+    async listOwnerIds() {
       return [currentWatchId];
     },
     async readMetadata() {

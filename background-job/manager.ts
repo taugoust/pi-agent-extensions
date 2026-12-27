@@ -1593,11 +1593,11 @@ export class BackgroundJobManager {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
       throw new Error("List limit must be between 1 and 1000");
     const owned: Array<{ id: string; createdAt: string }> = [];
-    for (const id of await this.store.listIds()) {
+    for (const id of await this.store.listOwnerIds(sessionId)) {
       if (signal?.aborted) return [];
       try {
         const metadata = await this.store.readMetadata(id);
-        if (metadata.sessionId === sessionId && !metadata.infrastructure)
+        if (metadata.id === id && metadata.sessionId === sessionId && !metadata.infrastructure)
           owned.push({ id, createdAt: metadata.createdAt });
       } catch {
         /* Unreadable records belong to no session here. */
@@ -1608,8 +1608,11 @@ export class BackgroundJobManager {
     for (const { id } of owned.slice(0, limit)) {
       if (signal?.aborted) break;
       try {
-        const record = await this.get(id);
-        if (record.metadata.sessionId === sessionId) records.push(record);
+        const record = await this.get(id, true, (metadata) => {
+          if (metadata.id !== id || metadata.sessionId !== sessionId || metadata.infrastructure)
+            throw new Error("Job ownership changed");
+        });
+        records.push(record);
       } catch {
         /* Removed or unreadable jobs drop out, as in list(). */
       }
@@ -1620,13 +1623,18 @@ export class BackgroundJobManager {
   async listReadOnly(sessionId: string, limit = 50): Promise<JobRecord[]> {
     if (!sessionId || !Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
       throw new Error("Invalid read-only list scope or limit");
-    const ids = await this.store.listIdsReadOnly();
+    const ids = await this.store.listOwnerIds(sessionId);
     // Establish ownership from metadata before any pane/process observation.
     const owned: Array<{ id: string; createdAt: string }> = [];
     for (const id of ids) {
       try {
         const metadata = await this.store.readMetadata(id);
-        if (metadata.sessionId === sessionId && !metadata.childId && !metadata.infrastructure)
+        if (
+          metadata.id === id &&
+          metadata.sessionId === sessionId &&
+          !metadata.childId &&
+          !metadata.infrastructure
+        )
           owned.push({ id, createdAt: metadata.createdAt });
       } catch {
         /* Invalid retained records cannot authorize observation. */
@@ -1641,7 +1649,16 @@ export class BackgroundJobManager {
         while (next < ownedIds.length) {
           const index = next++;
           try {
-            scanned[index] = await this.get(ownedIds[index], false);
+            const id = ownedIds[index];
+            scanned[index] = await this.get(id, false, (metadata) => {
+              if (
+                metadata.id !== id ||
+                metadata.sessionId !== sessionId ||
+                metadata.childId ||
+                metadata.infrastructure
+              )
+                throw new Error("Read-only job ownership changed");
+            });
           } catch {}
         }
       }),
@@ -1665,15 +1682,24 @@ export class BackgroundJobManager {
   ): Promise<JobRecord[]> {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_READONLY_SNAPSHOT_BYTES)
       throw new Error("Invalid read-only jobs byte bound");
-    let ids: string[];
     try {
       proofs?.add(this.store.jobsRoot);
       privateDirectory(this.store.jobsRoot);
-      ids = await this.store.listIdsReadOnly();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
     }
+    const ids = [
+      ...new Set(
+        (
+          await Promise.all(
+            [...new Set(owners.map((owner) => owner.sessionId))].map((sessionId) =>
+              this.store.listOwnerIds(sessionId, proofs),
+            ),
+          )
+        ).flat(),
+      ),
+    ];
     if (ids.length > 20000) throw new Error("Read-only jobs capacity exceeded");
     const records: JobRecord[] = [];
     const scope = new Set(
@@ -2170,14 +2196,13 @@ export class BackgroundJobManager {
     }
   }
 
-  /** Fail closed even on unreadable foreign metadata: ownership cannot safely
-   * be established then. Unlike list(), never truncate or silently skip errors. */
+  /** Complete owner inventory. Unreadable member metadata fails closed. */
   async sessionInventory(
     sessionId: string,
     assertAvailable: () => void = () => {},
   ): Promise<JobRecord[]> {
     const records: JobRecord[] = [];
-    for (const id of await this.store.listIds()) {
+    for (const id of await this.store.listOwnerIds(sessionId)) {
       assertAvailable();
       const record = await this.sessionRecord(id, sessionId);
       if (record) records.push(record);
@@ -2196,11 +2221,15 @@ export class BackgroundJobManager {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
     }
+    if (metadata.id !== id) throw new Error("Job cleanup identity changed");
     const cleanup = cleanupInitial("session", sessionId);
     if (cleanupStep(cleanup, { type: "metadata", metadata }).effect === "skip") return undefined;
     let record: JobRecord;
     try {
-      record = await this.get(id);
+      record = await this.get(id, true, (metadata) => {
+        if (metadata.id !== id || metadata.sessionId !== sessionId)
+          throw new Error("Job cleanup ownership changed");
+      });
     } catch (error) {
       if (await this.removedMeanwhile(id, error)) return undefined;
       throw error;

@@ -191,6 +191,12 @@ try {
     assert.equal(all.find((item) => item.jobId === id).fromSubagent, true);
     assert.match((await api.output({ sessionId: "owner-0", jobId: id })).item.text, /owned-output/);
   }
+  const newlyOwned = await job(66, "owner-2");
+  const published = await api.list({ sessionId: "owner-0", previousRevision: first.revision });
+  assert.ok(published.items.some((item) => item.jobId === newlyOwned));
+  await store.remove(newlyOwned);
+  const removed = await api.list({ sessionId: "owner-0", previousRevision: published.revision });
+  assert.ok(!removed.items.some((item) => item.jobId === newlyOwned));
   for (const id of [foreign, infra, forged, aliased]) {
     assert.ok(!all.some((item) => item.jobId === id));
     await assert.rejects(api.output({ sessionId: "owner-0", jobId: id }));
@@ -305,11 +311,11 @@ try {
   assert.equal((await recheck(warm)).unchanged, true);
   await pollPass();
   assert.notEqual((await recheck(warm)).unchanged, true, "an uncovered job is read again");
-  // A foreign job rewritten in place into this session is listed by the next poll.
+  // An ownership transfer is listed by the next poll.
   const settled = await reloaded.list({ sessionId: "owner-0" });
   assert.equal((await recheck(settled)).unchanged, true);
   const adopted = { ...(await store.readMetadata(foreign)), sessionId: "owner-0" };
-  await writeFile(store.path(foreign, "metadata.json"), JSON.stringify(adopted));
+  await store.replaceMetadata(adopted);
   assert.ok((await recheck(settled)).items.some((item) => item.jobId === foreign));
   // A worker that had not started yet is read again once its manifest appears.
   const unstarted = join(tree, "groups", `${manifests[2].groupId}.json`);
