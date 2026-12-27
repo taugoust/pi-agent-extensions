@@ -2,12 +2,10 @@ import { createHash } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { RuntimeLifetime } from "../shared/runtime-lifetime.ts";
 import {
-  validateDelegatedGoals,
   type DelegatedGoalEntry,
   type DelegatedGoalExecutor,
   type DelegatedGoalRegistry,
 } from "./delegated-goals.ts";
-import type { TaskwarriorGoalBackend } from "./taskwarrior-goal-backend.ts";
 import { savedGoalPrNotificationToolCallId } from "./saved-goal-notifications.ts";
 import { verifyHostPrCompletion } from "./goal/host-publication-gate.ts";
 import {
@@ -31,19 +29,15 @@ function truncateServiceTextUtf8(text: string, maxBytes: number): string {
   return result;
 }
 
-type SavedEntry = DelegatedGoalEntry;
 export function createWorkflowPrTracking(
   pi: ExtensionAPI,
   context: () => ExtensionContext,
   lifetime: RuntimeLifetime,
-  sessionId: string,
-  serviceEpoch: string,
   delegated: DelegatedGoalRegistry,
-  delegatedStore: TaskwarriorGoalBackend,
   childExecutor: () => DelegatedGoalExecutor,
   current: () => void,
+  notice: { value: string | null },
 ) {
-  let notice: string | null = null;
   const savedPrOwners = new Map<string, Set<string>>();
   const savedPrWatchers = new PrWatchers(
     (ref, event) => processSavedPrEvent(ref, event, 0),
@@ -112,10 +106,15 @@ export function createWorkflowPrTracking(
           900,
         );
         const { notifyParent } = await import("../shared/quiet-state.ts");
-        const notification = notifyParent(sessionId, entry.child.childId, notificationId, {
-          message: parentMessage,
-          requires_guidance: true,
-        });
+        const notification = notifyParent(
+          delegated.sessionId,
+          entry.child.childId,
+          notificationId,
+          {
+            message: parentMessage,
+            requires_guidance: true,
+          },
+        );
         if ((notification.details as any)?.accepted !== true)
           throw new Error("Parent wake was not durably accepted");
         pi.events.emit("workflows:saved-goal-pr-event", {
@@ -139,11 +138,14 @@ export function createWorkflowPrTracking(
     } catch (error) {
       if (lifetime.closed) return;
       const reason = error instanceof Error ? error.message : String(error);
-      notice = `Saved Goal PR watch retained for retry: ${reason.slice(0, 800)}`;
+      notice.value = `Saved Goal PR watch retained for retry: ${reason.slice(0, 800)}`;
       try {
         await delegated.recordHostPrFailure(ref, event.event, reason, attempt + 1, eventId);
       } catch (persistError) {
-        notice += `; failure receipt could not be persisted: ${String(persistError).slice(0, 300)}`;
+        notice.value += `; failure receipt could not be persisted: ${String(persistError).slice(
+          0,
+          300,
+        )}`;
       }
       scheduleSavedPrRetry(ref, event, attempt + 1);
     }
@@ -172,70 +174,6 @@ export function createWorkflowPrTracking(
     }
     savedPrWatchers.sync([...refs]);
   }
-  async function verifyCompletion(entry: Readonly<DelegatedGoalEntry>) {
-    const executor = childExecutor();
-    // Backend choice is pinned to the exact retained child identity at launch. Never
-    // consult the mutable experimental selector here: toggling it cannot erase a gate.
-    const verification = await executor.verifyCompletion?.(entry);
-    if (entry.child?.backend !== "pi-auto") return;
-    if (!verification) throw new Error("Pi cannot check the Draft's Apply and cleanup receipt");
-    const hostPrs = entry.hostPrs ?? [];
-    if (verification.requiresPrs && !hostPrs.length)
-      throw new Error("Main host has not registered any published PRs for this Pi Auto Goal");
-    const fresh = await verifyHostPrCompletion(
-      verification.requiredPrs ?? [],
-      hostPrs,
-      entry.initialHostPrRefs ?? [],
-      async (previous) => {
-        const parsed = parsePrRef(previous.ref);
-        const check = await checkPr(parsed.ref, true, lifetime.signal);
-        return {
-          pr: prFromCheck(parsed.ref, check, previous),
-          check: gateResult(parsed.ref, check),
-        };
-      },
-      async (pr) => {
-        if (!executor.verifyPublishedPr) throw new Error("Host PR commit binding is unavailable");
-        await executor.verifyPublishedPr(entry, pr);
-      },
-    );
-    return {
-      requiresPrs: verification.requiresPrs,
-      requiredPrs: verification.requiredPrs,
-      hostChecks: fresh.checks,
-      hostPrs: fresh.prs,
-    };
-  }
-  async function registerPr(entry: Readonly<DelegatedGoalEntry>, ref: string) {
-    if (entry.child?.backend !== "pi-auto")
-      throw new Error("Only Pi Auto saved Goals accept host PR registration");
-    const parsed = parsePrRef(ref);
-    const check = await checkPr(parsed.ref, true, lifetime.signal);
-    const headSha = check.head ?? check.headSha ?? check.head_sha;
-    if (!headSha)
-      throw new Error(`Host forge check did not report the source commit for ${parsed.ref}`);
-    const pr = { ...prFromCheck(parsed.ref, check), headSha };
-    const executor = childExecutor();
-    if (!executor.verifyPublishedPr)
-      throw new Error("Wrapper-published PR verification is unavailable");
-    await executor.verifyPublishedPr(entry, pr);
-    return { pr, check: gateResult(parsed.ref, check) };
-  }
-  /** The merge gate's checks for completing a saved goal with recorded PRs. */
-  async function completionPrChecks(entry: SavedEntry, signal?: AbortSignal) {
-    // An active goal is refused before its PRs matter, so don't wait on forge-pr.
-    if (!entry.prs?.length || entry.status === "active") return undefined;
-    try {
-      return await checkedSavedPrs(
-        entry.prs.map((pr) => pr.ref),
-        signal,
-        entry.prs,
-      );
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new Error(`Goal completion rejected: its PRs could not be checked.\n${reason}`);
-    }
-  }
   async function checkedSavedPrs(refs: string[], signal?: AbortSignal, previous?: GoalPr[]) {
     const prs: GoalPr[] = [];
     const checks: GoalCheck[] = [];
@@ -254,57 +192,72 @@ export function createWorkflowPrTracking(
     }
     return { prs, checks };
   }
-  /** Internal read-only PR provenance. Not an RPC action or physical cleanup proof. */
-  async function savedGoalPrCleanupRevision(binding: {
-    sessionId: string;
-    serviceEpoch: string;
-    entryId: string;
-    ref: string;
-    expectedRevision?: number;
-  }): Promise<number | undefined> {
-    try {
-      if (binding.sessionId !== sessionId || binding.serviceEpoch !== serviceEpoch) return;
-      if (parsePrRef(binding.ref).ref !== binding.ref) return;
-      const { state, intents, pending } = await delegatedStore.inspection(binding.entryId);
-      current();
-      validateDelegatedGoals(state);
-      if (!Array.isArray(intents) || !Array.isArray(pending)) return;
-      const entry = state.entries.find((candidate) => candidate.id === binding.entryId);
-      const local = delegated
-        .snapshot()
-        .entries.find((candidate) => candidate.id === binding.entryId);
-      if (
-        !entry ||
-        !local ||
-        entry.revision !== local.revision ||
-        (binding.expectedRevision !== undefined && binding.expectedRevision !== entry.revision) ||
-        entry.child?.backend !== "pi-auto" ||
-        !["active", "paused", "complete"].includes(entry.status) ||
-        intents.some((intent) => !intent || typeof intent.entryId !== "string") ||
-        intents.some((intent) => intent.entryId === entry.id) ||
-        pending.includes(entry.id) ||
-        !entry.hostPrs?.some(
-          (pr) => pr.ref === binding.ref && pr.state === "merged" && pr.ci === "green",
-        )
-      )
-        return;
-      return entry.revision;
-    } catch {
-      return undefined;
-    }
-  }
   return {
     sync: syncSavedPrWatchers,
-    verifyCompletion,
-    registerPr,
-    completionPrChecks,
+    async verifyCompletion(entry: Readonly<DelegatedGoalEntry>) {
+      const executor = childExecutor();
+      // Backend choice is pinned to the exact retained child identity at launch. Never
+      // consult the mutable experimental selector here: toggling it cannot erase a gate.
+      const verification = await executor.verifyCompletion?.(entry);
+      if (entry.child?.backend !== "pi-auto") return;
+      if (!verification) throw new Error("Pi cannot check the Draft's Apply and cleanup receipt");
+      const hostPrs = entry.hostPrs ?? [];
+      if (verification.requiresPrs && !hostPrs.length)
+        throw new Error("Main host has not registered any published PRs for this Pi Auto Goal");
+      const fresh = await verifyHostPrCompletion(
+        verification.requiredPrs ?? [],
+        hostPrs,
+        entry.initialHostPrRefs ?? [],
+        async (previous) => {
+          const parsed = parsePrRef(previous.ref);
+          const check = await checkPr(parsed.ref, true, lifetime.signal);
+          return {
+            pr: prFromCheck(parsed.ref, check, previous),
+            check: gateResult(parsed.ref, check),
+          };
+        },
+        async (pr) => {
+          if (!executor.verifyPublishedPr) throw new Error("Host PR commit binding is unavailable");
+          await executor.verifyPublishedPr(entry, pr);
+        },
+      );
+      return {
+        requiresPrs: verification.requiresPrs,
+        requiredPrs: verification.requiredPrs,
+        hostChecks: fresh.checks,
+        hostPrs: fresh.prs,
+      };
+    },
+    async registerPr(entry: Readonly<DelegatedGoalEntry>, ref: string) {
+      if (entry.child?.backend !== "pi-auto")
+        throw new Error("Only Pi Auto saved Goals accept host PR registration");
+      const parsed = parsePrRef(ref);
+      const check = await checkPr(parsed.ref, true, lifetime.signal);
+      const headSha = check.head ?? check.headSha ?? check.head_sha;
+      if (!headSha)
+        throw new Error(`Host forge check did not report the source commit for ${parsed.ref}`);
+      const pr = { ...prFromCheck(parsed.ref, check), headSha };
+      const executor = childExecutor();
+      if (!executor.verifyPublishedPr)
+        throw new Error("Wrapper-published PR verification is unavailable");
+      await executor.verifyPublishedPr(entry, pr);
+      return { pr, check: gateResult(parsed.ref, check) };
+    },
+    /** The merge gate's checks for completing a saved goal with recorded PRs. */
+    async completionPrChecks(entry: DelegatedGoalEntry, signal?: AbortSignal) {
+      // An active goal is refused before its PRs matter, so don't wait on forge-pr.
+      if (!entry.prs?.length || entry.status === "active") return undefined;
+      try {
+        return await checkedSavedPrs(
+          entry.prs.map((pr) => pr.ref),
+          signal,
+          entry.prs,
+        );
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error(`Goal completion rejected: its PRs could not be checked.\n${reason}`);
+      }
+    },
     checkedSavedPrs,
-    savedGoalPrCleanupRevision,
-    get notice() {
-      return notice;
-    },
-    clearNotice() {
-      notice = null;
-    },
   };
 }

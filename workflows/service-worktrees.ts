@@ -85,33 +85,6 @@ export function createWorkflowWorktrees(
     repositoryCache = { cwd, at: Date.now(), value };
     return value;
   }
-  async function worktreeRepository(path: string, signal: AbortSignal) {
-    const mine = await ownedWorktrees(sessionId);
-    const tracked = await allSessionCreatedRecords();
-    const owned = mine.find((record) => pathsEqual(record.path, path));
-    const trackedHere = tracked.some(
-      (record) => record.ownerSessionId === sessionId && pathsEqual(record.path, path),
-    );
-    if (trackedHere && !owned) {
-      const found = await locateTrackedWorktree(path, tracked, signal);
-      if (found) return found;
-    }
-    if (owned) return owned.commonDir;
-    const roots = new Set(mine.map((record) => record.commonDir));
-    const lookup = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-    const discovered = await workspaceRepositories(pi, context().cwd, lookup);
-    current();
-    for (const root of discovered.roots) roots.add(root);
-    for (const root of roots) {
-      try {
-        if ((await listWorktrees(pi, root, lookup)).some((record) => pathsEqual(record.path, path)))
-          return root;
-      } catch {
-        lookup.throwIfAborted();
-      }
-    }
-    throw new Error("Worktree is no longer available in this session's repositories");
-  }
   function sessionCreatedRecords() {
     const entries =
       context().sessionManager.getEntries?.() ?? context().sessionManager.getBranch?.() ?? [];
@@ -175,14 +148,6 @@ export function createWorkflowWorktrees(
       } catch {}
     }
     return undefined;
-  }
-  function scheduleWorktrees() {
-    if (scheduled || reading || worktreeCacheFresh()) return;
-    // Serve the foreground reply before any cold filesystem/Git work starts.
-    scheduled = lifetime.after("schedule-worktrees", 0, () => {
-      scheduled = undefined;
-      return refreshWorktrees();
-    });
   }
   let ancestryCache: { at: number; key: string; value: JobAncestry | undefined } | undefined;
   // Same session and same state directories: reuse the last result for a while.
@@ -466,9 +431,43 @@ export function createWorkflowWorktrees(
     const retained = record.retain === true || record.state === "failed" || !!record.error;
     return [{ ...record.completion, path: record.path, branch: record.branch, retained }];
   }
+  async function worktreeRepository(path: string, signal: AbortSignal) {
+    const mine = await ownedWorktrees(sessionId);
+    const tracked = await allSessionCreatedRecords();
+    const owned = mine.find((record) => pathsEqual(record.path, path));
+    const trackedHere = tracked.some(
+      (record) => record.ownerSessionId === sessionId && pathsEqual(record.path, path),
+    );
+    if (trackedHere && !owned) {
+      const found = await locateTrackedWorktree(path, tracked, signal);
+      if (found) return found;
+    }
+    if (owned) return owned.commonDir;
+    const roots = new Set(mine.map((record) => record.commonDir));
+    const lookup = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+    const discovered = await workspaceRepositories(pi, context().cwd, lookup);
+    current();
+    for (const root of discovered.roots) roots.add(root);
+    for (const root of roots) {
+      try {
+        if ((await listWorktrees(pi, root, lookup)).some((record) => pathsEqual(record.path, path)))
+          return root;
+      } catch {
+        lookup.throwIfAborted();
+      }
+    }
+    throw new Error("Worktree is no longer available in this session's repositories");
+  }
 
   return {
-    schedule: scheduleWorktrees,
+    schedule() {
+      if (scheduled || reading || worktreeCacheFresh()) return;
+      // Serve the foreground reply before any cold filesystem/Git work starts.
+      scheduled = lifetime.after("schedule-worktrees", 0, () => {
+        scheduled = undefined;
+        return refreshWorktrees();
+      });
+    },
     repositoryFor: worktreeRepository,
     invalidate() {
       worktreeCache = undefined;

@@ -10,6 +10,13 @@ import { randomUUID } from "node:crypto";
 // Real service and registry; narrow dependency seams isolate filesystem inventories,
 // legacy goal commands and SDK types. No Pi process, provider or child is launched.
 const seams = {
+  "./goal/prs.ts":
+    `import * as actual from '${new URL("./goal/prs.ts", import.meta.url).href}';` +
+    `export * from '${new URL("./goal/prs.ts", import.meta.url).href}';` +
+    "export const checkPr=(...args)=>" +
+    "(globalThis.__testSavedPrs?.checkPr??actual.checkPr)(...args);" +
+    "export class PrWatchers { constructor(...args){return new " +
+    "(globalThis.__testSavedPrs?.PrWatchers??actual.PrWatchers)(...args)} }",
   "./worktree/repositories.js":
     "export async function workspaceRepositories(...args){return " +
     "globalThis.__testRepositoryDiscovery ? globalThis.__testRepositoryDiscovery(...args) : " +
@@ -919,6 +926,91 @@ test("saved PR cleanup reads exact Taskwarrior provenance without changing it", 
   assert.equal(await service.savedGoalPrCleanupRevision(binding), undefined);
   service.dispose();
   assert.equal(await service.savedGoalPrCleanupRevision(binding), undefined);
+});
+
+test("a later PR failure replaces an earlier UI cancellation notice", async (t) => {
+  const f = await discoveryFixture(t, false);
+  for (const objective of ["Track a host PR", "Start a native Goal"])
+    await f.send({ action: "goals.create", expectedGoalId: null, objective });
+  await f.service.dispose();
+  const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+  const state = await store.load();
+  const [host, native] = state.entries;
+  host.revision++;
+  state.revision++;
+  host.repos = [f.root];
+  host.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/fixture/bin/pi-auto-worker",
+    repos: host.repos,
+    taskId: "task:pr",
+    childId: "child:pr",
+    jobId: "job:pr",
+    attempt: 1,
+  };
+  const ref = "github.com/acme/demo#42";
+  host.hostPrs = [
+    { ref, url: "https://github.com/acme/demo/pull/42", state: "open", ci: null, checkedAt: 1 },
+  ];
+  await store.save(state);
+  const watching = deferred();
+  const failure = new Error(randomUUID());
+  let onEvent;
+  globalThis.__testSavedPrs = {
+    PrWatchers: class {
+      constructor(callback) {
+        onEvent = callback;
+      }
+      sync(refs) {
+        if (refs.includes(ref)) watching.resolve();
+      }
+    },
+    async checkPr() {
+      throw failure;
+    },
+  };
+  t.after(() => delete globalThis.__testSavedPrs);
+  f.runtime.lifetime = createLifetime();
+  t.mock.method(f.runtime.lifetime, "after", () => async () => {});
+  const service = await createWorkflowService({}, f.ctx, f.runtime, {}, { get: () => ({}) });
+  t.after(() => service.dispose());
+  const request = (data) =>
+    service.handle({
+      sessionId: f.sessionId,
+      serviceEpoch: service.serviceEpoch,
+      requestId: randomUUID(),
+      ...data,
+    });
+  await bounded(watching.promise);
+  const started = await request({
+    operation: "start",
+    action: "goals.start",
+    expectedGoalId: native.id,
+    expectedEntryRevision: native.revision,
+  });
+  assert.equal(started.dialog.kind, "confirm");
+  const cancelled = await request({ operation: "cancel", operationId: started.operationId });
+  const event = { event: "comment", pr: ref, watchEventId: randomUUID() };
+  await onEvent(ref, event);
+  const visible = await service.handle({
+    sessionId: f.sessionId,
+    serviceEpoch: service.serviceEpoch,
+    operation: "snapshot",
+  });
+  const receipt = (await store.load()).entries.find(({ id }) => id === host.id).hostPrFailures[0];
+  assert.deepEqual(
+    {
+      ref: receipt.ref,
+      event: receipt.event,
+      eventId: receipt.eventId,
+      attempts: receipt.attempts,
+      reason: receipt.reason,
+    },
+    { ref, event: event.event, eventId: event.watchEventId, attempts: 1, reason: failure.message },
+  );
+  assert.notEqual(visible.notice, cancelled.notice);
+  assert.ok(visible.notice.includes(failure.message));
+  assert.equal(f.starts(), 0);
 });
 
 test("Taskwarrior question history is read-only in status and bridge snapshots", async (t) => {

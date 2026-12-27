@@ -15,6 +15,7 @@ import { controlFingerprint } from "./delegated-goal-transitions.ts";
 import {
   DelegatedGoalRegistry,
   DelegatedGoalRevisionError,
+  validateDelegatedGoals,
   type DelegatedGoals,
   type DelegatedGoalEntry,
   type DelegatedGoalExecutor,
@@ -26,7 +27,6 @@ import { confirmHumanLegacyForget } from "./human-goal-forget.ts";
 import { defaultSavedGoalRepository, validateSavedGoalRepositories } from "./goal/repositories.ts";
 import { TaskwarriorGoalBackend, type GoalManagement } from "./taskwarrior-goal-backend.ts";
 import {
-  validateGoalManagement,
   validateSavedGoalControl,
   savedGoalBudgetUpdate,
   type SavedGoalControl,
@@ -34,7 +34,7 @@ import {
 import { readGoalHistory } from "./goal/history.js";
 import type { GoalRuntime } from "./goal/runtime.js";
 import type { GoalCommandController } from "./goal/commands.js";
-import type { GoalPr, GoalCheck } from "./goal/prs.ts";
+import { parsePrRef, type GoalPr, type GoalCheck } from "./goal/prs.ts";
 import type { Operation } from "./service.ts";
 import { createWorkflowPrTracking } from "./service-prs.ts";
 
@@ -53,7 +53,23 @@ const METADATA_GOAL_ACTIONS = [
   "goals.blocker.add",
   "goals.blocker.clear",
 ];
-const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+export const GOAL_ACTIONS = [
+  "goals.create",
+  "goals.start",
+  "goals.pause",
+  "goals.resume",
+  ...METADATA_GOAL_ACTIONS,
+  "goal.start",
+  "goal.create_paused",
+  "goal.edit",
+  "goal.limits",
+  "goal.pause",
+  "goal.resume",
+  "goal.clear",
+  "goal.complete",
+  "goal.add_task",
+];
+export const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const REVIEW_FIELDS = [
   "operation",
   "sessionId",
@@ -150,10 +166,10 @@ export async function createWorkflowGoals(
   sessionCurrent: (op?: Operation) => void,
   uiBusy: () => boolean,
   externalBusy: () => boolean,
+  notice: { value: string | null },
 ) {
   const lifetime = runtime.lifetime;
   let toolMutation: { check(): void } | undefined;
-  let notice: string | null = null;
   function current(op?: Operation) {
     sessionCurrent(op);
     toolMutation?.check();
@@ -368,12 +384,10 @@ export async function createWorkflowGoals(
     pi,
     context,
     lifetime,
-    sessionId,
-    serviceEpoch,
     delegated,
-    delegatedStore,
     childExecutor,
     current,
+    notice,
   );
   let readyGoals: Promise<void> | undefined;
   function startReadyGoals() {
@@ -412,13 +426,13 @@ export async function createWorkflowGoals(
               await delegated.mutate(sessionId, queued.request);
             } catch (error) {
               await delegatedStore.cancel(entry.id);
-              notice = error instanceof Error ? error.message : String(error);
+              notice.value = error instanceof Error ? error.message : String(error);
             } finally {
               if (toolMutation === fence) toolMutation = undefined;
             }
           }
         } catch (error) {
-          notice = error instanceof Error ? error.message : String(error);
+          notice.value = error instanceof Error ? error.message : String(error);
         }
       })
       .finally(() => {
@@ -489,7 +503,7 @@ export async function createWorkflowGoals(
           current();
           if (initial) prTracking.sync();
         } catch (error) {
-          if (initial) notice = `Saved Goal refresh failed: ${String(error).slice(0, 1000)}`;
+          if (initial) notice.value = `Saved Goal refresh failed: ${String(error).slice(0, 1000)}`;
         }
       })
       .finally(() => {
@@ -502,119 +516,6 @@ export async function createWorkflowGoals(
     } catch {
       return false;
     }
-  }
-  function snapshot() {
-    current();
-    refreshDelegatedGoalsInBackground();
-    const goal = runtime.activeGoal,
-      terminal = runtime.snapshotSettingsApplicationState().terminalDetails;
-    const catalog = delegated.snapshot();
-    return {
-      capabilities: {
-        goalPlanning: true,
-        goalReview: goalReviewAvailable(),
-        goalLimitEditing: true,
-        createPausedGoal: false,
-        delegatedGoals: true,
-        delegatedGoalExecution: executionUnavailableReason() === null,
-      },
-      delegatedGoals: bridgeGoals(catalog),
-      busy: !!toolMutation || !!readyGoals,
-      notice:
-        prTracking.notice ?? notice ?? delegated.blockedReason() ?? executionUnavailableReason(),
-      goal: goal
-        ? {
-            id: goal.id,
-            activationId: goal.activationId ?? goal.id,
-            revision: goal.revision,
-            policyRevision: runtime.policyRevision,
-            continuationLimits: goal.continuationLimits,
-            effectiveLimits: runtime.continuationLimits,
-            text: goal.text,
-            status: goal.status,
-            tasks: readGoalTasks(context(), goal),
-            prs: goal.prs ?? [],
-            checks: goal.checks ?? [],
-            waiting: goal.waiting?.reason ?? null,
-            waitDeadline: goal.waiting?.resumeAt ?? null,
-            lastWake: goal.lastWake ?? null,
-            lastBlocker: goal.lastBlocker ?? null,
-            lastTaskUpdateAt: goal.lastTaskUpdateAt ?? null,
-            iteration: goal.iteration,
-            tokensUsed: goal.tokensUsed,
-            tokenBudget: goal.tokenBudget ?? null,
-            automaticTurns: goal.automaticModelTurns,
-            noProgressTurns: goal.toolFreeRepeatCount,
-            safetyPauseCause: goal.safetyPauseCause ?? null,
-            summary:
-              terminal?.goalId === goal.id ? (terminal.summary ?? terminal.reason ?? null) : null,
-          }
-        : null,
-      lastCompletion: completion(),
-      completedGoals: completedGoals(goal?.id ?? null),
-      limits: {
-        automaticTurns: runtime.settings.continuationLimits.automaticTurns,
-        noProgressTurns: runtime.settings.continuationLimits.noProgressTurns,
-      },
-    };
-  }
-  /** Dedicated-goal actions. Start and Resume ask the user to confirm first. */
-  async function runDelegatedGoalAction(
-    op: Operation,
-    r: any,
-    commandCtx: ExtensionCommandContext,
-  ) {
-    const entry = delegated.snapshot().entries.find((e) => e.id === r.expectedGoalId);
-    if (r.action === "goals.pause") {
-      if (entry && delegatedStore.loadedDetails[entry.id]?.startState.state === "queued") {
-        await mutateGoal(r);
-        return;
-      }
-      childExecutor();
-    }
-    if (["goals.start", "goals.resume"].includes(r.action)) {
-      const piAuto = entry?.child
-        ? entry.child.backend === "pi-auto"
-        : runtime.settings.experimental?.piAutoCoordinator === true;
-      if (piAuto) piAutoWorkerExecutable(entry);
-      const unavailable = executionUnavailableReason(entry);
-      if (unavailable) throw new Error(unavailable);
-      if (!entry) throw new Error("Saved Goal not found");
-      const workspace = context().cwd;
-      const resolvedLimits = () =>
-        resolveGoalLimits(entry.continuationLimits, runtime.settings.continuationLimits);
-      const limits = resolvedLimits();
-      const approvedLimits = JSON.stringify(limits);
-      op.policyCheck = () =>
-        context().cwd === workspace && JSON.stringify(resolvedLimits()) === approvedLimits;
-      const title =
-        r.action === "goals.start" ? "Start dedicated Goal child?" : "Resume dedicated Goal child?";
-      const message = dedicatedLaunchMessage(entry, workspace, limits);
-      if (!(await commandCtx.ui.confirm(title, message))) return;
-      current(op);
-      const changedAvailability = executionUnavailableReason(entry);
-      if (changedAvailability) throw new Error(changedAvailability);
-    }
-    let goalRequest = r;
-    if (["goals.start", "goals.resume"].includes(r.action)) {
-      const piAuto = entry?.child
-        ? entry.child.backend === "pi-auto"
-        : runtime.settings.experimental?.piAutoCoordinator === true;
-      if (piAuto) {
-        piAutoWorkerExecutable(entry);
-        let repos = entry?.repos;
-        if (!repos && r.action === "goals.start") {
-          const root = await defaultSavedGoalRepository(context().cwd, op.controller.signal);
-          if (!root)
-            throw new Error("This owner cwd is a repository container; explicitly select repos");
-          repos = [root];
-        }
-        if (!repos) throw new Error("This Pi Auto Goal has no recorded repositories");
-        goalRequest = { ...r, repos };
-      }
-    }
-    await mutateGoal(goalRequest);
-    prTracking.sync();
   }
   /** Confirmation text for the read-only legacy parent goal flow. */
   function legacyGoalLaunchMessage(r: any) {
@@ -632,107 +533,11 @@ export async function createWorkflowGoals(
       `Token budget: ${budget}. The final request can exceed it.`
     );
   }
-  async function runCurrentGoalAction(op: Operation, r: any, commandCtx: ExtensionCommandContext) {
-    const expected = r.expectedGoalId;
-    const checkGoal = () => {
-      current(op);
-      if ((runtime.activeGoal?.id ?? null) !== expected)
-        throw new Error("Goal changed. Refresh before acting");
-    };
-    checkGoal();
-    if (["goal.edit", "goal.resume"].includes(r.action)) {
-      if (
-        !context().model ||
-        context().model.provider === "unknown" ||
-        !context().modelRegistry.find(context().model.provider, context().model.id)
-      )
-        throw new Error("Select a configured Pi model before starting Goal");
-      const policy = () =>
-        JSON.stringify([
-          context().cwd,
-          context().model?.provider,
-          context().model?.id,
-          context().thinkingLevel,
-          pi.getActiveTools?.() ?? [],
-          runtime.settings.continuationLimits,
-        ]);
-      const approvedPolicy = policy();
-      op.policyCheck = () => policy() === approvedPolicy;
-      if (
-        !(await commandCtx.ui.confirm(
-          r.action === "goal.resume" ? "Resume Goal?" : "Update Goal?",
-          legacyGoalLaunchMessage(r),
-        ))
-      )
-        return;
-      checkGoal();
-      if (policy() !== approvedPolicy)
-        throw new Error("The model, thinking, tools or limits changed. Review the goal again.");
-    }
-    if (r.action === "goal.edit") await commands.editGoal(r.objective, r.tokenBudget, commandCtx);
-    else if (r.action === "goal.pause") commands.pauseGoal(commandCtx);
-    else if (r.action === "goal.resume") await commands.resumeGoal(commandCtx);
-    else if (r.action === "goal.complete") {
-      // The user's override: completes with open tasks or PRs.
-      if (
-        await commandCtx.ui.confirm(
-          "Mark Goal complete?",
-          "Mark this goal complete now, even if tasks or completion conditions are still open?",
-        )
-      ) {
-        checkGoal();
-        const { completeVerifiedGoal } = await import("./goal/completion.ts");
-        if (runtime.activeGoal!.status === "active") commands.pauseGoal(commandCtx);
-        completeVerifiedGoal(runtime, context(), runtime.activeGoal!, r.summary.trim(), true);
-        runtime.ensureInactiveGoalContextContract(context());
-        runtime.markGoalSeen();
-      }
-    } else if (r.action === "goal.clear") {
-      if (
-        await commandCtx.ui.confirm("Clear Goal?", "Clear this goal and its pending continuation?")
-      ) {
-        checkGoal();
-        commands.clearGoal(commandCtx);
-      }
-    }
-  }
   function findDelegatedEntry(id: unknown) {
     return delegated.snapshot().entries.find((entry) => entry.id === id);
   }
   function activeActivationId() {
     return runtime.activeGoal?.activationId ?? runtime.activeGoal?.id;
-  }
-  /** Read-only preview of one review reference of a delegated goal. */
-  async function reviewPreview(r: any) {
-    if (Object.keys(r).some((key) => !REVIEW_FIELDS.includes(key))) {
-      throw new Error("Unknown review fields");
-    }
-    const entry = findDelegatedEntry(r.expectedGoalId);
-    if (!entry || typeof r.referenceId !== "string")
-      throw new Error("Goal review target not found");
-    const executor = childExecutor();
-    if (!executor.reviewRoot) throw new Error("Goal review requires a newer runtime");
-    const root = await executor.reviewRoot(entry);
-    const preview = await previewGoalReview(root, entry, r.referenceId, r.question);
-    current();
-    return { sessionId, serviceEpoch, preview };
-  }
-  /** Edits the current Goal's limits. */
-  function updateParentGoalLimits(r: any) {
-    const validRequest =
-      Object.keys(r).every((key) => GOAL_LIMIT_FIELDS.includes(key)) &&
-      typeof r.expectedGoalId === "string" &&
-      Number.isSafeInteger(r.expectedPolicyRevision);
-    if (!validRequest) throw new Error("Invalid goal limit request");
-    if (r.expectedActivationId !== activeActivationId()) throw new Error("Goal activation changed");
-    runtime.updateGoalLimits(
-      context(),
-      r.expectedGoalId,
-      r.expectedPolicyRevision,
-      r.tokenBudget,
-      r.continuationLimits,
-    );
-    notice = null;
   }
   type SavedEntry = ReturnType<typeof delegated.snapshot>["entries"][number];
   function savedGoalView(entry: SavedEntry, tasks = true) {
@@ -765,123 +570,6 @@ export async function createWorkflowGoals(
       checks: entry.child?.backend === "pi-auto" ? (entry.hostChecks ?? []) : (entry.checks ?? []),
       ...(entry.hostPrFailures?.length ? { host_pr_failures: entry.hostPrFailures } : {}),
     };
-  }
-  /** UI command only: no saved-tool action or generic workflow mutation exposes this. */
-  async function forgetLegacyGoalFromHumanUi(id: string, caller: ExtensionContext) {
-    current();
-    if (
-      !caller.hasUI ||
-      !caller.isIdle() ||
-      caller.sessionManager.getSessionId() !== sessionId ||
-      caller.cwd !== context().cwd ||
-      runtime.activeGoal?.status === "active"
-    )
-      throw new Error("Open legacy recovery in the owning human UI with the current Goal paused");
-    if (uiBusy() || toolMutation)
-      throw new Error("Finish the current workflow operation before legacy recovery");
-    const cwd = context().cwd;
-    const leaf = caller.sessionManager.getLeafId();
-    const menuGeneration = runtime.menuGeneration;
-    const menuController = runtime.menuController;
-    const fence = {
-      check() {
-        if (
-          lifetime.closed ||
-          caller.sessionManager.getSessionId() !== sessionId ||
-          caller.cwd !== cwd ||
-          context().cwd !== cwd ||
-          caller.sessionManager.getLeafId() !== leaf ||
-          runtime.menuGeneration !== menuGeneration ||
-          runtime.menuController !== menuController ||
-          menuController.signal.aborted ||
-          !caller.isIdle()
-        )
-          throw new Error("Legacy recovery owner or UI context changed");
-      },
-    };
-    toolMutation = fence;
-    try {
-      const binding = await delegated.previewLegacyForget(sessionId, id);
-      current();
-      const backend = childExecutor();
-      if (!backend.humanForgetReport)
-        throw new Error("Resource check UI is unavailable; reload the updated parent runtime");
-      const entry = findDelegatedEntry(id);
-      if (!entry) throw new Error("Goal changed before the recovery checklist");
-      const report = await backend.humanForgetReport(entry);
-      current();
-      const reportKey = (value: typeof report) =>
-        JSON.stringify([
-          value.state,
-          value.recordPath,
-          value.recordSha256,
-          value.entries.map((item) => [
-            item.sequence,
-            item.kind,
-            item.key,
-            item.resource,
-            item.status,
-            item.detail,
-          ]),
-          value.unverifiedRows ?? [],
-          value.cleanupCommands,
-          value.note,
-        ]);
-      const originalReport = reportKey(report);
-      const authorization = await confirmHumanLegacyForget(binding, caller, {
-        delegatedChild: false,
-        report,
-        prepareCleanup(commands) {
-          fence.check();
-          caller.ui.setEditorText(
-            "Run these cleanup commands with normal permissions. " +
-              "Stop if a command cannot confirm that it owns the resource.\n" +
-              commands.join("\n"),
-          );
-          caller.ui.notify("Cleanup is ready to submit. No Goal records were changed.", "info");
-        },
-        isCurrent: () =>
-          !lifetime.closed &&
-          toolMutation === fence &&
-          context().cwd === cwd &&
-          caller.sessionManager.getLeafId() === leaf &&
-          runtime.menuGeneration === menuGeneration &&
-          runtime.menuController === menuController &&
-          !menuController.signal.aborted,
-      });
-      if (!authorization) return;
-      current();
-      const freshEntry = findDelegatedEntry(id);
-      if (!freshEntry) throw new Error("Goal changed during recovery confirmation");
-      const freshReport = await backend.humanForgetReport(freshEntry);
-      current();
-      if (reportKey(freshReport) !== originalReport)
-        throw new Error("Resource checks changed. Review the updated checklist before forgetting.");
-      await delegated.forgetLegacyHuman(sessionId, id, binding.expectedRevision, authorization);
-      current();
-      prTracking.sync();
-      caller.ui.notify(
-        "Forgot the Goal records only. No resources were stopped or removed.",
-        "info",
-      );
-    } finally {
-      if (toolMutation === fence) toolMutation = undefined;
-    }
-  }
-  async function manageSavedGoal(
-    params: SavedGoalControl,
-    caller: ExtensionContext,
-    signal?: AbortSignal,
-  ) {
-    current();
-    signal?.throwIfAborted();
-    validateSavedGoalControl(params);
-    const sameOwner =
-      caller.sessionManager.getSessionId() === sessionId && caller.cwd === context().cwd;
-    if (!sameOwner) throw new Error("Saved-Goal owner session/workspace changed");
-    if (params.action === "list" || params.action === "status")
-      return readSavedGoals(params, signal);
-    return mutateSavedGoal(params, caller, signal);
   }
   async function readSavedGoals(params: SavedGoalControl, signal?: AbortSignal) {
     await delegated.refresh();
@@ -1145,8 +833,246 @@ export async function createWorkflowGoals(
       ...launchScope,
     };
   }
-  function validateCurrentAction(r: any) {
-    if (r.action.startsWith("goal.")) {
+  async function runCurrentGoalAction(op: Operation, r: any, commandCtx: ExtensionCommandContext) {
+    const expected = r.expectedGoalId;
+    const checkGoal = () => {
+      current(op);
+      if ((runtime.activeGoal?.id ?? null) !== expected)
+        throw new Error("Goal changed. Refresh before acting");
+    };
+    checkGoal();
+    if (["goal.edit", "goal.resume"].includes(r.action)) {
+      if (
+        !context().model ||
+        context().model.provider === "unknown" ||
+        !context().modelRegistry.find(context().model.provider, context().model.id)
+      )
+        throw new Error("Select a configured Pi model before starting Goal");
+      const policy = () =>
+        JSON.stringify([
+          context().cwd,
+          context().model?.provider,
+          context().model?.id,
+          context().thinkingLevel,
+          pi.getActiveTools?.() ?? [],
+          runtime.settings.continuationLimits,
+        ]);
+      const approvedPolicy = policy();
+      op.policyCheck = () => policy() === approvedPolicy;
+      if (
+        !(await commandCtx.ui.confirm(
+          r.action === "goal.resume" ? "Resume Goal?" : "Update Goal?",
+          legacyGoalLaunchMessage(r),
+        ))
+      )
+        return;
+      checkGoal();
+      if (policy() !== approvedPolicy)
+        throw new Error("The model, thinking, tools or limits changed. Review the goal again.");
+    }
+    if (r.action === "goal.edit") await commands.editGoal(r.objective, r.tokenBudget, commandCtx);
+    else if (r.action === "goal.pause") commands.pauseGoal(commandCtx);
+    else if (r.action === "goal.resume") await commands.resumeGoal(commandCtx);
+    else if (r.action === "goal.complete") {
+      // The user's override: completes with open tasks or PRs.
+      if (
+        await commandCtx.ui.confirm(
+          "Mark Goal complete?",
+          "Mark this goal complete now, even if tasks or completion conditions are still open?",
+        )
+      ) {
+        checkGoal();
+        const { completeVerifiedGoal } = await import("./goal/completion.ts");
+        if (runtime.activeGoal!.status === "active") commands.pauseGoal(commandCtx);
+        completeVerifiedGoal(runtime, context(), runtime.activeGoal!, r.summary.trim(), true);
+        runtime.ensureInactiveGoalContextContract(context());
+        runtime.markGoalSeen();
+      }
+    } else if (r.action === "goal.clear") {
+      if (
+        await commandCtx.ui.confirm("Clear Goal?", "Clear this goal and its pending continuation?")
+      ) {
+        checkGoal();
+        commands.clearGoal(commandCtx);
+      }
+    }
+  }
+
+  /** UI command only: no saved-tool action or generic workflow mutation exposes this. */
+  async function forgetLegacyGoalFromHumanUi(id: string, caller: ExtensionContext) {
+    current();
+    if (
+      !caller.hasUI ||
+      !caller.isIdle() ||
+      caller.sessionManager.getSessionId() !== sessionId ||
+      caller.cwd !== context().cwd ||
+      runtime.activeGoal?.status === "active"
+    )
+      throw new Error("Open legacy recovery in the owning human UI with the current Goal paused");
+    if (uiBusy() || toolMutation)
+      throw new Error("Finish the current workflow operation before legacy recovery");
+    const cwd = context().cwd;
+    const leaf = caller.sessionManager.getLeafId();
+    const menuGeneration = runtime.menuGeneration;
+    const menuController = runtime.menuController;
+    const fence = {
+      check() {
+        if (
+          lifetime.closed ||
+          caller.sessionManager.getSessionId() !== sessionId ||
+          caller.cwd !== cwd ||
+          context().cwd !== cwd ||
+          caller.sessionManager.getLeafId() !== leaf ||
+          runtime.menuGeneration !== menuGeneration ||
+          runtime.menuController !== menuController ||
+          menuController.signal.aborted ||
+          !caller.isIdle()
+        )
+          throw new Error("Legacy recovery owner or UI context changed");
+      },
+    };
+    toolMutation = fence;
+    try {
+      const binding = await delegated.previewLegacyForget(sessionId, id);
+      current();
+      const backend = childExecutor();
+      if (!backend.humanForgetReport)
+        throw new Error("Resource check UI is unavailable; reload the updated parent runtime");
+      const entry = findDelegatedEntry(id);
+      if (!entry) throw new Error("Goal changed before the recovery checklist");
+      const report = await backend.humanForgetReport(entry);
+      current();
+      const reportKey = (value: typeof report) =>
+        JSON.stringify([
+          value.state,
+          value.recordPath,
+          value.recordSha256,
+          value.entries.map((item) => [
+            item.sequence,
+            item.kind,
+            item.key,
+            item.resource,
+            item.status,
+            item.detail,
+          ]),
+          value.unverifiedRows ?? [],
+          value.cleanupCommands,
+          value.note,
+        ]);
+      const originalReport = reportKey(report);
+      const authorization = await confirmHumanLegacyForget(binding, caller, {
+        delegatedChild: false,
+        report,
+        prepareCleanup(commands) {
+          fence.check();
+          caller.ui.setEditorText(
+            "Run these cleanup commands with normal permissions. " +
+              "Stop if a command cannot confirm that it owns the resource.\n" +
+              commands.join("\n"),
+          );
+          caller.ui.notify("Cleanup is ready to submit. No Goal records were changed.", "info");
+        },
+        isCurrent: () =>
+          !lifetime.closed &&
+          toolMutation === fence &&
+          context().cwd === cwd &&
+          caller.sessionManager.getLeafId() === leaf &&
+          runtime.menuGeneration === menuGeneration &&
+          runtime.menuController === menuController &&
+          !menuController.signal.aborted,
+      });
+      if (!authorization) return;
+      current();
+      const freshEntry = findDelegatedEntry(id);
+      if (!freshEntry) throw new Error("Goal changed during recovery confirmation");
+      const freshReport = await backend.humanForgetReport(freshEntry);
+      current();
+      if (reportKey(freshReport) !== originalReport)
+        throw new Error("Resource checks changed. Review the updated checklist before forgetting.");
+      await delegated.forgetLegacyHuman(sessionId, id, binding.expectedRevision, authorization);
+      current();
+      prTracking.sync();
+      caller.ui.notify(
+        "Forgot the Goal records only. No resources were stopped or removed.",
+        "info",
+      );
+    } finally {
+      if (toolMutation === fence) toolMutation = undefined;
+    }
+  }
+
+  refreshDelegatedGoalsInBackground(true);
+  return {
+    snapshot() {
+      current();
+      refreshDelegatedGoalsInBackground();
+      const goal = runtime.activeGoal,
+        terminal = runtime.snapshotSettingsApplicationState().terminalDetails;
+      const catalog = delegated.snapshot();
+      return {
+        capabilities: {
+          goalPlanning: true,
+          goalReview: goalReviewAvailable(),
+          goalLimitEditing: true,
+          createPausedGoal: false,
+          delegatedGoals: true,
+          delegatedGoalExecution: executionUnavailableReason() === null,
+        },
+        delegatedGoals: bridgeGoals(catalog),
+        notice: delegated.blockedReason() ?? executionUnavailableReason(),
+        goal: goal
+          ? {
+              id: goal.id,
+              activationId: goal.activationId ?? goal.id,
+              revision: goal.revision,
+              policyRevision: runtime.policyRevision,
+              continuationLimits: goal.continuationLimits,
+              effectiveLimits: runtime.continuationLimits,
+              text: goal.text,
+              status: goal.status,
+              tasks: readGoalTasks(context(), goal),
+              prs: goal.prs ?? [],
+              checks: goal.checks ?? [],
+              waiting: goal.waiting?.reason ?? null,
+              waitDeadline: goal.waiting?.resumeAt ?? null,
+              lastWake: goal.lastWake ?? null,
+              lastBlocker: goal.lastBlocker ?? null,
+              lastTaskUpdateAt: goal.lastTaskUpdateAt ?? null,
+              iteration: goal.iteration,
+              tokensUsed: goal.tokensUsed,
+              tokenBudget: goal.tokenBudget ?? null,
+              automaticTurns: goal.automaticModelTurns,
+              noProgressTurns: goal.toolFreeRepeatCount,
+              safetyPauseCause: goal.safetyPauseCause ?? null,
+              summary:
+                terminal?.goalId === goal.id ? (terminal.summary ?? terminal.reason ?? null) : null,
+            }
+          : null,
+        lastCompletion: completion(),
+        completedGoals: completedGoals(goal?.id ?? null),
+        limits: {
+          automaticTurns: runtime.settings.continuationLimits.automaticTurns,
+          noProgressTurns: runtime.settings.continuationLimits.noProgressTurns,
+        },
+      };
+    },
+    async inspectGoal(id: unknown) {
+      if (id !== undefined) {
+        if (typeof id !== "string" || !uuid.test(id)) throw new Error("Invalid Goal inspection ID");
+        if (!findDelegatedEntry(id)) throw new Error("Saved Goal not found in this owner session");
+        await delegated.refreshPiAutoGoalView(id);
+        current();
+      }
+    },
+    entries: () => delegated.snapshot().entries,
+    current,
+    get busy() {
+      return !!toolMutation || !!readyGoals;
+    },
+    stageManagement,
+    releaseManagement: (requestId: string) => managementEdits.delete(requestId),
+    managementDetails: () => delegatedStore.loadedDetails,
+    validateCurrentAction(r: any) {
       const goal = runtime.activeGoal;
       const sameGoal = (goal?.id ?? null) === r.expectedGoalId;
       const sameActivation = !goal || r.expectedActivationId === activeActivationId();
@@ -1182,73 +1108,182 @@ export async function createWorkflowGoals(
           `Provide an objective of at most ${MAX_GOAL_OBJECTIVE_LENGTH} characters and an ` +
             "optional token budget between 1 and 1000000",
         );
-    }
-  }
-  function mutateMetadata(r: any) {
-    if (r.action === "goals.create") return mutateGoal(r);
-    const expectedRevision =
-      r.action === "goals.limits" ? r.expectedPolicyRevision : r.expectedEntryRevision;
-    const validIdentity =
-      typeof r.expectedGoalId === "string" &&
-      uuid.test(r.expectedGoalId) &&
-      Number.isSafeInteger(expectedRevision) &&
-      expectedRevision >= 1;
-    if (!validIdentity) throw new Error("Expected delegated goal identity and revision");
-    if (r.action === "goals.complete") {
-      // The Work tab's Mark complete is the user's own override: no task
-      // evidence, blockers, questions or PR conditions are required.
-      const {
-        taskEvidence: _evidence,
-        user_authorized: _authorized,
-        checkedPrs: _checked,
-        ...request
-      } = r;
-      r = { ...request, user_authorized: true, userOverride: true };
-    }
-    if (METADATA_GOAL_ACTIONS.includes(r.action)) {
-      // Definitive metadata result: rejected edits retain the caller's draft.
-      // Cache at service level only AFTER success; failed retries must reach
-      // the registry's retained rejection instead of looking applied.
-      return mutateGoal(r).then(() => prTracking.sync());
-    }
-  }
-  async function inspectGoal(id: unknown) {
-    if (id !== undefined) {
-      if (typeof id !== "string" || !uuid.test(id)) throw new Error("Invalid Goal inspection ID");
-      if (!findDelegatedEntry(id)) throw new Error("Saved Goal not found in this owner session");
-      await delegated.refreshPiAutoGoalView(id);
-      current();
-    }
-  }
-  refreshDelegatedGoalsInBackground(true);
-  return {
-    snapshot,
-    inspectGoal,
-    entries: () => delegated.snapshot().entries,
-    checkMutation: () => toolMutation?.check(),
-    get busy() {
-      return !!toolMutation || !!readyGoals;
     },
-    clearNotice() {
-      notice = null;
-      prTracking.clearNotice();
+    mutateMetadata(r: any) {
+      if (r.action === "goals.create") return mutateGoal(r);
+      const expectedRevision =
+        r.action === "goals.limits" ? r.expectedPolicyRevision : r.expectedEntryRevision;
+      const validIdentity =
+        typeof r.expectedGoalId === "string" &&
+        uuid.test(r.expectedGoalId) &&
+        Number.isSafeInteger(expectedRevision) &&
+        expectedRevision >= 1;
+      if (!validIdentity) throw new Error("Expected delegated goal identity and revision");
+      if (r.action === "goals.complete") {
+        // The Work tab's Mark complete is the user's own override: no task
+        // evidence, blockers, questions or PR conditions are required.
+        const {
+          taskEvidence: _evidence,
+          user_authorized: _authorized,
+          checkedPrs: _checked,
+          ...request
+        } = r;
+        r = { ...request, user_authorized: true, userOverride: true };
+      }
+      if (METADATA_GOAL_ACTIONS.includes(r.action)) {
+        // Definitive metadata result: rejected edits retain the caller's draft.
+        // Cache at service level only AFTER success; failed retries must reach
+        // the registry's retained rejection instead of looking applied.
+        return mutateGoal(r).then(() => prTracking.sync());
+      }
     },
-    stageManagement,
-    releaseManagement: (requestId: string) => managementEdits.delete(requestId),
-    managementDetails: () => delegatedStore.loadedDetails,
-    validateGoalManagement,
-    validateCurrentAction,
-    mutateMetadata,
-    runDelegatedGoalAction,
+    /** Dedicated-goal actions. Start and Resume ask the user to confirm first. */
+    async runDelegatedGoalAction(op: Operation, r: any, commandCtx: ExtensionCommandContext) {
+      const entry = delegated.snapshot().entries.find((e) => e.id === r.expectedGoalId);
+      if (r.action === "goals.pause") {
+        if (entry && delegatedStore.loadedDetails[entry.id]?.startState.state === "queued") {
+          await mutateGoal(r);
+          return;
+        }
+        childExecutor();
+      }
+      if (["goals.start", "goals.resume"].includes(r.action)) {
+        const piAuto = entry?.child
+          ? entry.child.backend === "pi-auto"
+          : runtime.settings.experimental?.piAutoCoordinator === true;
+        if (piAuto) piAutoWorkerExecutable(entry);
+        const unavailable = executionUnavailableReason(entry);
+        if (unavailable) throw new Error(unavailable);
+        if (!entry) throw new Error("Saved Goal not found");
+        const workspace = context().cwd;
+        const resolvedLimits = () =>
+          resolveGoalLimits(entry.continuationLimits, runtime.settings.continuationLimits);
+        const limits = resolvedLimits();
+        const approvedLimits = JSON.stringify(limits);
+        op.policyCheck = () =>
+          context().cwd === workspace && JSON.stringify(resolvedLimits()) === approvedLimits;
+        const title =
+          r.action === "goals.start"
+            ? "Start dedicated Goal child?"
+            : "Resume dedicated Goal child?";
+        const message = dedicatedLaunchMessage(entry, workspace, limits);
+        if (!(await commandCtx.ui.confirm(title, message))) return;
+        current(op);
+        const changedAvailability = executionUnavailableReason(entry);
+        if (changedAvailability) throw new Error(changedAvailability);
+      }
+      let goalRequest = r;
+      if (["goals.start", "goals.resume"].includes(r.action)) {
+        const piAuto = entry?.child
+          ? entry.child.backend === "pi-auto"
+          : runtime.settings.experimental?.piAutoCoordinator === true;
+        if (piAuto) {
+          piAutoWorkerExecutable(entry);
+          let repos = entry?.repos;
+          if (!repos && r.action === "goals.start") {
+            const root = await defaultSavedGoalRepository(context().cwd, op.controller.signal);
+            if (!root)
+              throw new Error("This owner cwd is a repository container; explicitly select repos");
+            repos = [root];
+          }
+          if (!repos) throw new Error("This Pi Auto Goal has no recorded repositories");
+          goalRequest = { ...r, repos };
+        }
+      }
+      await mutateGoal(goalRequest);
+      prTracking.sync();
+    },
     runCurrentGoalAction,
-    reviewPreview,
-    updateParentGoalLimits,
+    /** Read-only preview of one review reference of a delegated goal. */
+    async reviewPreview(r: any) {
+      if (Object.keys(r).some((key) => !REVIEW_FIELDS.includes(key))) {
+        throw new Error("Unknown review fields");
+      }
+      const entry = findDelegatedEntry(r.expectedGoalId);
+      if (!entry || typeof r.referenceId !== "string")
+        throw new Error("Goal review target not found");
+      const executor = childExecutor();
+      if (!executor.reviewRoot) throw new Error("Goal review requires a newer runtime");
+      const root = await executor.reviewRoot(entry);
+      const preview = await previewGoalReview(root, entry, r.referenceId, r.question);
+      current();
+      return { sessionId, serviceEpoch, preview };
+    },
+    /** Edits the current Goal's limits. */
+    updateParentGoalLimits(r: any) {
+      const validRequest =
+        Object.keys(r).every((key) => GOAL_LIMIT_FIELDS.includes(key)) &&
+        typeof r.expectedGoalId === "string" &&
+        Number.isSafeInteger(r.expectedPolicyRevision);
+      if (!validRequest) throw new Error("Invalid goal limit request");
+      if (r.expectedActivationId !== activeActivationId())
+        throw new Error("Goal activation changed");
+      runtime.updateGoalLimits(
+        context(),
+        r.expectedGoalId,
+        r.expectedPolicyRevision,
+        r.tokenBudget,
+        r.continuationLimits,
+      );
+    },
     addTask(r: any) {
       addGoalTask(pi, context(), runtime.activeGoal!, r.expectedGoalId, r.text);
     },
-    manageSavedGoal,
+    async manageSavedGoal(
+      params: SavedGoalControl,
+      caller: ExtensionContext,
+      signal?: AbortSignal,
+    ) {
+      current();
+      signal?.throwIfAborted();
+      validateSavedGoalControl(params);
+      const sameOwner =
+        caller.sessionManager.getSessionId() === sessionId && caller.cwd === context().cwd;
+      if (!sameOwner) throw new Error("Saved-Goal owner session/workspace changed");
+      if (params.action === "list" || params.action === "status")
+        return readSavedGoals(params, signal);
+      return mutateSavedGoal(params, caller, signal);
+    },
     forgetLegacyGoalFromHumanUi,
-    savedGoalPrCleanupRevision: prTracking.savedGoalPrCleanupRevision,
+    /** Internal read-only PR provenance. Not an RPC action or physical cleanup proof. */
+    async savedGoalPrCleanupRevision(binding: {
+      sessionId: string;
+      serviceEpoch: string;
+      entryId: string;
+      ref: string;
+      expectedRevision?: number;
+    }): Promise<number | undefined> {
+      try {
+        if (binding.sessionId !== sessionId || binding.serviceEpoch !== serviceEpoch) return;
+        if (parsePrRef(binding.ref).ref !== binding.ref) return;
+        const { state, intents, pending } = await delegatedStore.inspection(binding.entryId);
+        current();
+        validateDelegatedGoals(state);
+        if (!Array.isArray(intents) || !Array.isArray(pending)) return;
+        const entry = state.entries.find((candidate) => candidate.id === binding.entryId);
+        const local = delegated
+          .snapshot()
+          .entries.find((candidate) => candidate.id === binding.entryId);
+        if (
+          !entry ||
+          !local ||
+          entry.revision !== local.revision ||
+          (binding.expectedRevision !== undefined && binding.expectedRevision !== entry.revision) ||
+          entry.child?.backend !== "pi-auto" ||
+          !["active", "paused", "complete"].includes(entry.status) ||
+          intents.some((intent) => !intent || typeof intent.entryId !== "string") ||
+          intents.some((intent) => intent.entryId === entry.id) ||
+          pending.includes(entry.id) ||
+          !entry.hostPrs?.some(
+            (pr) => pr.ref === binding.ref && pr.state === "merged" && pr.ci === "green",
+          )
+        )
+          return;
+        return entry.revision;
+      } catch {
+        return undefined;
+      }
+    },
     reconcileVerifiedStoppedGoal(
       identity: {
         entryId: string;
@@ -1264,7 +1299,6 @@ export async function createWorkflowGoals(
         delegated.reconcileVerifiedStoppedChild(sessionId, identity, proof),
       );
     },
-    piAutoCoordinatorEnabled: () => runtime.settings.experimental?.piAutoCoordinator === true,
     startReadyGoals,
   };
 }

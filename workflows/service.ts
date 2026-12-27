@@ -19,7 +19,8 @@ import type { WorktreeSettingsRuntime } from "./worktree/settings.js";
 import type { GoalRuntime } from "./goal/runtime.js";
 import type { GoalCommandController } from "./goal/commands.js";
 import type { DelegatedGoalEntry } from "./delegated-goals.ts";
-import { createWorkflowGoals } from "./service-goals.ts";
+import { createWorkflowGoals, GOAL_ACTIONS, uuid } from "./service-goals.ts";
+import { validateGoalManagement } from "./saved-goal-control.ts";
 import { createWorkflowWorktrees } from "./service-worktrees.ts";
 
 type Dialog = {
@@ -46,39 +47,14 @@ export type Operation = {
   reject?: (error: Error) => void;
 };
 const actions = [
-  "goals.create",
-  "goals.start",
-  "goals.pause",
-  "goals.resume",
-  "goals.edit",
-  "goals.limits",
-  "goals.clear",
-  "goals.complete",
-  "goals.add_task",
-  "goals.tasks",
-  "goals.answer",
-  "goals.reference",
-  "goals.pr",
-  "goals.dependencies",
-  "goals.blocker.add",
-  "goals.blocker.clear",
+  ...GOAL_ACTIONS,
   "worktree.add",
   "worktree.remove",
   "worktree.prune",
   "worktree.open",
   "worktree.complete",
   "worktree.cleanup",
-  "goal.start",
-  "goal.create_paused",
-  "goal.edit",
-  "goal.limits",
-  "goal.pause",
-  "goal.resume",
-  "goal.clear",
-  "goal.complete",
-  "goal.add_task",
 ];
-const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const MAX_REQUESTS = 2048;
 /** Owned worktree tasks are completed or cleaned up by task ID only. */
 function validateWorktreeCompletionRequest(r: any) {
@@ -105,8 +81,8 @@ export async function createWorkflowService(
 ) {
   const lifetime = runtime.lifetime;
   let ctx = initialContext,
-    operation: Operation | undefined,
-    notice: string | null = null;
+    operation: Operation | undefined;
+  const notice: { value: string | null } = { value: null };
   const sessionId = ctx.sessionManager.getSessionId(),
     serviceEpoch = randomUUID();
   const requests = new Map<string, string>();
@@ -128,11 +104,9 @@ export async function createWorkflowService(
     sessionCurrent,
     () => !!operation,
     externalBusy,
+    notice,
   );
-  function current(op?: Operation) {
-    sessionCurrent(op);
-    catalog.checkMutation();
-  }
+  const { current } = catalog;
   const inventory = createWorkflowWorktrees(
     pi,
     () => ctx,
@@ -153,9 +127,9 @@ export async function createWorkflowService(
       cwd: ctx.cwd,
       model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
       capabilities: { ...goals.capabilities, ownedWorktreeCompletion: true },
-      busy: !!operation || goals.busy || externalBusy(),
+      busy: !!operation || catalog.busy || externalBusy(),
       idle: ctx.isIdle() && !ctx.hasPendingMessages(),
-      notice: notice ?? goals.notice,
+      notice: notice.value ?? goals.notice,
       operationId: operation?.id ?? null,
       operationAction: operation?.action ?? null,
       protectedPaths: operation?.protectedPaths ?? [],
@@ -228,7 +202,7 @@ export async function createWorkflowService(
         (await ask(op, "confirm", title, message)) === true,
       notify: (message: string) => {
         if (!lifetime.closed && operation === op)
-          notice = stripTerminalControls(message).slice(0, 6000);
+          notice.value = stripTerminalControls(message).slice(0, 6000);
       },
       setStatus: ctx.ui.setStatus.bind(ctx.ui),
     };
@@ -353,7 +327,7 @@ export async function createWorkflowService(
       }
     } catch (error) {
       if (!lifetime.closed && !op.controller.signal.aborted)
-        notice = stripTerminalControls(
+        notice.value = stripTerminalControls(
           error instanceof Error ? error.message : "Workflow failed",
         ).slice(0, 6000);
     } finally {
@@ -442,7 +416,7 @@ export async function createWorkflowService(
       if (!operation || r.operationId !== operation.id) throw new Error("Operation changed");
       requests.set(r.requestId, fingerprint);
       cancel();
-      notice =
+      notice.value =
         "Operation cancelled. Refresh and inspect the current state before retrying. " +
         "An applied change is retained.";
       return snapshot();
@@ -485,26 +459,23 @@ export async function createWorkflowService(
     if (r.action === "goal.limits") {
       catalog.updateParentGoalLimits(r);
       requests.set(r.requestId, fingerprint);
-      notice = null;
-      catalog.clearNotice();
+      notice.value = null;
       return snapshot();
     }
-    catalog.validateCurrentAction(r);
+    if (r.action.startsWith("goal.")) catalog.validateCurrentAction(r);
     if (r.action.startsWith("goals.")) {
       const metadata = catalog.mutateMetadata(r);
       if (metadata) {
         await metadata;
         requests.set(r.requestId, fingerprint);
-        notice = null;
-        catalog.clearNotice();
+        notice.value = null;
         return snapshot();
       }
     }
     requests.set(r.requestId, fingerprint);
     if (r.action === "goal.add_task") {
       catalog.addTask(r);
-      notice = null;
-      catalog.clearNotice();
+      notice.value = null;
       return snapshot();
     }
     if (r.action === "worktree.open") {
@@ -528,8 +499,7 @@ export async function createWorkflowService(
       controller: new AbortController(),
     };
     operation = op;
-    notice = null;
-    catalog.clearNotice();
+    notice.value = null;
     void lifetime.run("workflow-action", () => run(op, r));
     return snapshot();
   }
@@ -547,7 +517,7 @@ export async function createWorkflowService(
         if (management !== undefined) {
           if (!understands || !["goals.create", "goals.edit"].includes(request.action))
             throw new Error("Goal management editing is unavailable");
-          catalog.validateGoalManagement(management);
+          validateGoalManagement(management);
           catalog.stageManagement(request.requestId, {
             id: request.expectedGoalId ?? undefined,
             change: management,
@@ -580,7 +550,7 @@ export async function createWorkflowService(
     forgetLegacyGoalFromHumanUi: (
       ...args: Parameters<typeof catalog.forgetLegacyGoalFromHumanUi>
     ) => lifetime.run("forget-goal", () => catalog.forgetLegacyGoalFromHumanUi(...args)),
-    piAutoCoordinatorEnabled: catalog.piAutoCoordinatorEnabled,
+    piAutoCoordinatorEnabled: () => runtime.settings.experimental?.piAutoCoordinator === true,
     startReadyGoals: catalog.startReadyGoals,
     hasOperation: () => !!operation || catalog.busy,
     refreshContext(next: ExtensionContext) {
