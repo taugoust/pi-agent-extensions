@@ -31,7 +31,7 @@ test(
       state: "completed",
       started: true,
       reaped: true,
-      spec: { task: "retained" },
+      spec: { cwd: root, task: "retained" },
       notifiedSequence: 0,
     };
     const group: any = {
@@ -163,7 +163,7 @@ test(
       directory,
       attempt: 2,
       state: "waiting",
-      spec: { task: "check" },
+      spec: { cwd: root, task: "check" },
       reportOutcome: {
         state: "partial",
         summary: "Final-head checks are running",
@@ -338,9 +338,11 @@ async function settledGroupFixture() {
     state,
     exited: true,
     reaped: false,
-    spec: { task: "fixture" },
+    operatorCapability: "c".repeat(64),
+    spec: { cwd: root, task: "fixture" },
   }));
   const group: any = {
+    version: 1,
     id: `subagent-job-${"a".repeat(24)}`,
     owner: "parent",
     background: true,
@@ -648,8 +650,6 @@ test("#437 enqueue alone cannot reap a child before its saved delivery receipt",
 
 test("#699 direct reap reloads a target evicted during its target refresh", async () => {
   const f = await settledGroupFixture();
-  f.group.version = 1;
-  for (const child of f.group.children) child.operatorCapability = "c".repeat(64);
   f.manager.save(f.group);
   f.manager.canEvictRetainedGroup = () => true;
   let releaseObservation!: () => void;
@@ -682,11 +682,7 @@ test("#699 direct reap reloads a target evicted during its target refresh", asyn
 });
 test("a reap retry reattaches the record evicted by its own refresh", async () => {
   const f = await settledGroupFixture();
-  f.group.version = 1;
-  for (const child of f.children) {
-    child.reaped = true;
-    (child as any).operatorCapability = "c".repeat(64);
-  }
+  for (const child of f.children) child.reaped = true;
   f.manager.save(f.group);
   f.manager.refresh = async () => f.manager.evictRetainedGroups(f.group.owner);
   f.manager.reapGroup = async (group: any) => {
@@ -845,7 +841,7 @@ test("a coordinator waiting under an active Goal is not reported finished", asyn
     directory: join(root, "workers", name.repeat(24)),
     state,
     report: `report-1-${name.repeat(16)}.json`,
-    spec: { task: "fixture", ...spec },
+    spec: { cwd: root, task: "fixture", ...spec },
   });
   const groupOf = (child: any) => ({
     id: `subagent-job-${child.childId.slice(-24)}`,
