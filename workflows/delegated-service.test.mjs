@@ -69,6 +69,7 @@ const { createWorkflowService } = await import("./service.ts");
 const { goalSummary, goalManagePresentation, normalizeGoalManageDisplay } =
   await import("./goal/presentation.ts");
 const { createDelegatedGoalExecutor } = await import("../subagent/goal-executor.ts");
+const { launching } = await import("../tests/goal-launch-fixture.ts");
 const { DelegatedGoalRegistry } = await import("./delegated-goals.ts");
 const { configureGoalBackend, goalBackendSettings } =
   await import("../shared/goal-backend-settings.ts");
@@ -380,7 +381,7 @@ for (const refusal of ["missing", "refused"]) {
         approved = { entry: structuredClone(entry), receipt };
         return receipt;
       },
-      async launch(entry, previous, selectedBackend, preparation, receipt) {
+      ...launching(async (entry, previous, selectedBackend, preparation, receipt) => {
         stages.push("launch");
         assert.deepEqual(entry, approved.entry);
         assert.equal(receipt, approved.receipt);
@@ -434,7 +435,7 @@ for (const refusal of ["missing", "refused"]) {
           },
           async stop() {},
         };
-      },
+      }),
     });
     // Instrument, but do not replace, the real executor's receipt and launch checks.
     for (const method of ["preflight", "prepareStart", "start", "prepareResume", "resume"]) {

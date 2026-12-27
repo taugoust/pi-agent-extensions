@@ -20,6 +20,7 @@ import {
 } from "../shared/subagent-worktrees.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { createDelegatedGoalExecutor } from "./goal-executor.ts";
+import { launching } from "../tests/goal-launch-fixture.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 import { goalStoreFixture, savedGoalStore } from "../tests/taskwarrior-store-fixture.ts";
 import { openRetainedSession } from "./retained-session.ts";
@@ -620,7 +621,7 @@ test("reaped native Goal pauses and completes with retained worker identity", as
     const running = createDelegatedGoalExecutor({
       sessionId: group.owner,
       runtimeId: "runtime-0",
-      async launch() {
+      ...launching(async () => {
         return {
           identity: childIdentity,
           model: "fixture",
@@ -643,7 +644,7 @@ test("reaped native Goal pauses and completes with retained worker identity", as
           },
           async stop() {},
         };
-      },
+      }),
     });
     const registry = new DelegatedGoalRegistry(group.owner, running, () => {});
     let state = await registry.mutate(group.owner, {

@@ -1065,7 +1065,7 @@ operation with launch options (`task`, `tasks`, `chain`, `model`, `tools`, `cwd`
 | `profiles`                   | `agentScope?` (`user`, `project`, `both`)                                                                                                |
 | `resume`                     | `task_id`, `message?`, `compact?`                                                                                                        |
 | `recover_initial`            | `action` (`inspect` or `reconcile`), `child_id`, `attempt`, `worker_epoch`, `job_id?`                                                    |
-| `prompt`                     | `child_id`, `message`, `job_id?`, `control_mode?`, `wait_for_response?`                                                                  |
+| `prompt`                     | `child_id`, `message`, `job_id?`, `control_mode?`                                                                                        |
 | `list`, `tasks`              | `limit?` (1–50)                                                                                                                          |
 | `status`, `output`, `cancel` | `job_id`                                                                                                                                 |
 | `verify`                     | `job_id?`, `child_id?`; require a worker or group target                                                                                 |
@@ -1249,17 +1249,14 @@ prompt). Lost dispatch/persistence remains ambiguous, not a side-effect-free bus
 status/output/result or `yield` snapshots to supervise subsequent work. Snapshots return immediately
 and leave workers running.
 
-Set `wait_for_response: true` only for a deliberately synchronous conversation: that waits through
-the child's next logical `agent_settled` boundary, potentially its entire long-running task, with a
-24-hour hard deadline. It reports `handled` when a command/input extension handles the prompt
-without starting an agent run. Non-blocking prompts return `busy` without dispatching if another
-control request still owns the channel, rather than blocking behind it. Cancelling a dispatched wait
-does not retract the message. Children retained from an older implementation return an explicit
-capability error for non-blocking prompts; they are not silently treated as supporting the new
-behavior or automatically relaunched. Once a child completes, its ID remains terminal and cannot be
-used to restart it. AgentSH launches keep the same ID metadata, but control requests fail explicitly
-as unsupported because AgentSH owns those children and currently exposes no conversation-control
-capability.
+A prompt returns once the worker accepts it. The child's completion arrives as a notification, and
+there is no blocking wait for its response. A prompt returns `busy` without dispatching if another
+control request still owns the channel, rather than blocking behind it. Children retained from an
+older implementation return an explicit capability error for prompts; they are not silently treated
+as supporting the new behavior or automatically relaunched. Once a child completes, its ID remains
+terminal and cannot be used to restart it. AgentSH launches keep the same ID metadata, but control
+requests fail explicitly as unsupported because AgentSH owns those children and currently exposes no
+conversation-control capability.
 
 A job adopted directly from a pre-child-tracking extension build has aggregate-only progress until
 it terminates; exact per-child wakeups begin with jobs launched by this build. Artifact identity and

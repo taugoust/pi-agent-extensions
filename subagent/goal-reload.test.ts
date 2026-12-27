@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDelegatedGoalExecutor } from "./goal-executor.ts";
+import { attached, launching } from "../tests/goal-launch-fixture.ts";
 import type { DelegatedGoalEntry } from "../workflows/delegated-goals.ts";
 
 test(
@@ -20,7 +21,7 @@ test(
         assert.deepEqual(e.child, entry.child);
         if (!canVerify) throw new Error("owned child process still alive");
       },
-      async launch(e, previous) {
+      ...launching(async (e, previous) => {
         launches++;
         assert.equal(previous?.taskId, "task");
         return {
@@ -66,7 +67,7 @@ test(
           },
           async stop() {},
         };
-      },
+      }),
     });
     assert.equal(await executor.observe(entry), null);
     assert.equal(executor.executionAvailable(), true);
@@ -113,7 +114,7 @@ test(
         retainedLookups++;
         return null;
       },
-      async launch() {
+      ...launching(async () => {
         launches++;
         return {
           model: "gpt-6.1-sol",
@@ -143,9 +144,10 @@ test(
             stops++;
           },
         };
-      },
+      }),
     });
     entry.child = await executor.start(entry);
+    await attached(executor);
     failure = true;
     assert.equal(await executor.observe(entry), null);
     assert.equal(executor.executionAvailable(), true);

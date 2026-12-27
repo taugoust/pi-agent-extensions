@@ -8,6 +8,7 @@ import {
   type ChildGoalSnapshot,
   type GoalChildHandle,
 } from "../subagent/goal-executor.ts";
+import { launching } from "../tests/goal-launch-fixture.ts";
 const entry = (): DelegatedGoalEntry => ({
   id: randomUUID(),
   revision: 3,
@@ -302,10 +303,10 @@ test(
     const executor = createDelegatedGoalExecutor({
       sessionId: "s",
       runtimeId: "r",
-      launch: async () => {
+      ...launching(() => {
         launches++;
         return handle;
-      },
+      }),
     });
     original.child = await executor.start(original);
     original.status = "active";

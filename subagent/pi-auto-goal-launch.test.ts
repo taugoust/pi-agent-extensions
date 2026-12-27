@@ -265,7 +265,7 @@ test("oversized sockets refuse Goal Start before assignment and allow clear", as
       async launch(entry, previousChild, backend) {
         assert.equal(previousChild, undefined);
         assert.equal(backend, "pi-auto");
-        await manager.launchGoal(
+        return await manager.launchGoal(
           "owner",
           repository,
           { task: entry.text, model: "provider/model", tools: assignment.goalTools },
@@ -274,8 +274,8 @@ test("oversized sockets refuse Goal Start before assignment and allow clear", as
           undefined,
           entry.originBindings,
         );
-        assert.fail("An unsupported socket must not produce a Goal child");
       },
+      attach: () => assert.fail("An unsupported socket must not produce a Goal child"),
       async verifyStopped() {
         assert.fail("No assigned child needs cancellation");
       },

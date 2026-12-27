@@ -223,11 +223,6 @@ assert.throws(
     }),
   Error,
 );
-assert.throws(
-  () =>
-    validateBackgroundOperation({ operation: "status", job_id: jobId, wait_for_response: false }),
-  Error,
-);
 assert.throws(() => validateBackgroundOperation({ operation: 42 }), Error);
 assert.throws(
   () =>

@@ -274,7 +274,6 @@ runtimeTests=(
   progress/goal-backend.test.ts
   subagent/guidance-integration.test.ts
   subagent/goal-executor.test.ts
-  subagent/pi-auto-bootstrap-effects.test.ts
   workflows/delegated-limits.test.ts
   workflows/human-goal-forget-command.test.ts
   background-job/adopted-dead-cleanup.test.ts

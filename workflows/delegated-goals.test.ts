@@ -16,6 +16,7 @@ import {
   DelegatedGoalNoEffectError,
 } from "../shared/delegated-goal-errors.ts";
 import { createDelegatedGoalExecutor } from "../subagent/goal-executor.ts";
+import { launching } from "../tests/goal-launch-fixture.ts";
 import { normalizeGoalPrs } from "./goal/prs.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -1666,9 +1667,7 @@ test("stale start intent uses the real executor coordinator inventory", async ()
   const executor = createDelegatedGoalExecutor({
     sessionId: "parent",
     runtimeId: "runtime",
-    async launch() {
-      return handle;
-    },
+    ...launching(() => handle),
     async findLaunch(observed) {
       assert.equal(observed.id, entry.id);
       verified++;

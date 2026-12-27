@@ -292,7 +292,6 @@ test(
       await assert.rejects(operation("cancel", undefined, { task_id: sibling.taskId }));
       const prompted = await operation("prompt", sibling.childId, {
         message: "steer the live sibling",
-        wait_for_response: false,
       });
       assert.equal(prompted.details.child_id, sibling.childId);
       // Observe the authenticated enqueue acknowledgement before cancelling the worker.
