@@ -174,7 +174,6 @@ async function concurrentCleanupProtocol(state) {
       paneId: "%1",
       ownershipNonce: "d".repeat(64),
     },
-    presentation: "background",
   };
   const store = new TuiWorkerStore(directory);
   store.writeManifest(manifest);
