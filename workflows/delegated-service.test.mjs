@@ -960,6 +960,7 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   await store.save(state);
   const watching = deferred();
   const failure = new Error(randomUUID());
+  let checkPrCalls = 0;
   let onEvent;
   globalThis.__testSavedPrs = {
     PrWatchers: class {
@@ -971,6 +972,7 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
       }
     },
     async checkPr() {
+      checkPrCalls++;
       throw failure;
     },
   };
@@ -1001,6 +1003,7 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   const cancelled = await request({ operation: "cancel", operationId: started.operationId });
   const event = { event: "comment", pr: ref, watchEventId: randomUUID() };
   await onEvent(ref, event);
+  assert.equal(checkPrCalls, 1);
   const visible = await service.handle({
     sessionId: f.sessionId,
     serviceEpoch: service.serviceEpoch,
@@ -1020,6 +1023,14 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   assert.ok(visible.notice.includes(failure.message));
   assert.equal(f.starts(), 0);
   assert.equal(retryTimers, 0);
+  await service.manageSavedGoal({ scope: "saved", action: "list" }, f.ctx);
+  assert.equal(checkPrCalls, 2);
+  const reconsidered = (await store.load()).entries.find(({ id }) => id === host.id)
+    .hostPrFailures[0];
+  assert.equal(reconsidered.eventId, event.watchEventId);
+  assert.equal(reconsidered.reason, failure.message);
+  assert.equal(retryTimers, 0);
+  assert.equal(f.starts(), 0);
 });
 
 test("Taskwarrior question history is read-only in status and bridge snapshots", async (t) => {

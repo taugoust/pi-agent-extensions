@@ -582,6 +582,9 @@ export async function createWorkflowGoals(
     current();
     prTracking.sync();
     signal?.throwIfAborted();
+    await prTracking.recover();
+    current();
+    signal?.throwIfAborted();
     if (params.action === "status") {
       await delegated.refreshPiAutoGoalView(params.goal_id!);
       current();
