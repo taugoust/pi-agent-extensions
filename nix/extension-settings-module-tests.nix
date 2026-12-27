@@ -226,8 +226,10 @@ assert
 assert idle.idleMinutes == 12;
 assert !(idle ? guardedModels);
 assert subagent.defaultModel == "raw-model";
-assert memoryDefaults.home.file ? ".pi/agent/extensions/memory";
-assert memoryDefaults.home.file ? ".pi/agent/extensions/shared";
+assert memoryDefaults.home.file ? ".pi/agent/extensions/index.ts";
+assert
+  lib.filter (lib.hasPrefix ".pi/agent/extensions/") (builtins.attrNames allLocal.home.file)
+  == [ ".pi/agent/extensions/index.ts" ];
 assert memoryNamedFalseJSON.autoLearn == false;
 assert
   memoryOverrideJSON == {
@@ -243,19 +245,19 @@ assert valid sandboxPolicy && valid sandboxPolicyOverride;
 assert !(sandboxPolicySettings ? classifierPromptFile);
 assert sandboxPolicyOverrideSettings.classifierEnvironmentFile == "/fixture/custom-environment.md";
 assert issueDefault.programs.pi.extensions.issue.enable;
-assert issueDefault.home.file ? ".pi/agent/extensions/issue";
-assert issueDefault.home.file ? ".pi/agent/extensions/questionnaire";
+assert issueDefault.home.file ? ".pi/agent/extensions/index.ts";
+assert lib.elem "questionnaire" (registry.resolveExtensions [ "issue" ]);
 assert !(precedence.home.file ? ".pi/agent/defaults/model-tiers.json");
 assert
   builtins.fromJSON tiers.home.file.".pi/agent/defaults/model-tiers.json".text == {
     claude-bridge.cheap = "claude-sonnet-5-5";
   };
-assert lib.all (name: sandbox.home.file ? ${".pi/agent/extensions/${name}"}) [
+assert sandbox.home.file ? ".pi/agent/extensions/index.ts";
+assert lib.all (name: lib.elem name (registry.resolveExtensions [ "sandbox" ])) [
   "sandbox"
   "subagent"
   "subagent-finalizer"
   "background-job"
-  "shared"
 ];
 assert lib.all (name: builtins.elem name (map lib.getName sandbox.home.packages)) [
   "nodejs"

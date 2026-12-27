@@ -57,5 +57,5 @@ env -i \
 
 test -f "$EXTENSION_BUNDLE/memory/index.ts"
 test -f "$EXTENSION_BUNDLE/shared/extension-defaults.ts"
-grep -q '"memory"' "$EXTENSION_BUNDLE/package.json"
+test -f "$EXTENSION_BUNDLE/index.ts"
 touch "$out"

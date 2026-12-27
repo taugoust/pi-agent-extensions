@@ -377,12 +377,7 @@ if [[ "$tier" = fast ]]; then
     "$workdir/out/shared/subagent-permission.js" \
     "$workdir/out/subagent/permission-proxy.js"
   for bundle in "$sandboxOnlyBundle" "$subagentOnlyBundle"; do
-    test "$(jq '[.pi.extensions[] | select(. == "subagent")] | length' \
-      "$bundle/package.json")" -eq 1
-    test "$(jq '[.pi.extensions[] | select(. == "subagent-finalizer")] | length' \
-      "$bundle/package.json")" -eq 1
-    test "$(jq '[.pi.extensions[] | select(. == "background-job")] | length' \
-      "$bundle/package.json")" -eq 1
+    test "$(jq -c '.pi.extensions' "$bundle/package.json")" = '["index.ts"]'
     test -f "$bundle/background-job/index.ts"
     test -f "$bundle/subagent/index.ts"
     test -f "$bundle/subagent/background.ts"
@@ -395,10 +390,11 @@ if [[ "$tier" = fast ]]; then
     test -f "$bundle/workflows/worktree/git.ts"
     test -f "$bundle/workflows/worktree/settings.ts"
     test -f "$bundle/workflows/worktree/worktree.ts"
-    test "$(jq '[.pi.extensions[] | select(. == "workflows")] | length' \
-      "$bundle/package.json")" -eq 0
-    test "$(jq '[.pi.extensions[] | select(. == "progress")] | length' \
-      "$bundle/package.json")" -eq 0
+    sandbox_command='!sandbox'
+    if [[ "$bundle" == "$sandboxOnlyBundle" ]]; then sandbox_command=sandbox; fi
+    timeout 150s node "$srcRoot/tests/package-load.mjs" "$piBin" \
+      "$bundle/index.ts" --expect tasks background-jobs !goal !worktree !background \
+      "$sandbox_command"
   done
   # The Pi Auto host runs the goal worker, which loads workflows and progress at runtime.
   test -f "$piAutoBundle/workflows/index.ts"
@@ -408,13 +404,7 @@ if [[ "$tier" = fast ]]; then
   test -d "$piAutoBundle/openai-accounts/node_modules/proper-lockfile"
   test -d "$piAutoBundle/openai-accounts/node_modules/graceful-fs"
   test -d "$piAutoBundle/openai-accounts/node_modules/signal-exit"
-  test "$(jq '[.pi.extensions[] | select(. == "workflows")] | length' \
-    "$piAutoBundle/package.json")" -eq 0
-  test "$(jq '[.pi.extensions[] | select(. == "progress")] | length' \
-    "$piAutoBundle/package.json")" -eq 0
-  test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
-    "$sandboxOnlyBundle/package.json")" -eq 1
-  test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
-    "$subagentOnlyBundle/package.json")" -eq 0
+  timeout 150s node "$srcRoot/tests/package-load.mjs" "$piBin" \
+    "$piAutoBundle/index.ts" --expect sandbox tasks background-jobs !goal !worktree
 fi
 touch "$out"

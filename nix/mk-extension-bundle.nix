@@ -20,6 +20,37 @@
 
 let
   registry = import ./extension-registry.nix { inherit self pi-mcp-adapter pi-openai-fast-mode; };
+  sdk = (self.packages.${pkgs.stdenv.hostPlatform.system}.pi.override { useBun = false; });
+  sdkRoot = "${sdk}/lib/node_modules/@earendil-works/pi-coding-agent";
+  typeDependencies = import ./production-type-dependencies.nix { inherit pkgs; };
+  checkTools = pkgs.runCommand "pi-production-check" { } ''
+    mkdir -p "$out"
+    cp ${./production-check.mjs} "$out/production-check.mjs"
+    cp ${./import-closure.mjs} "$out/import-closure.mjs"
+  '';
+  terminal = import ./btw-terminal.nix {
+    inherit
+      pkgs
+      sdkRoot
+      typeDependencies
+      checkTools
+      ;
+    src = "${self}/btw";
+    sharedSource = "${self}/shared";
+  };
+  initializers = lib.imap0 (index: entry: {
+    binding = "extension${toString index}";
+    path = "./${entry.manifestPath}/${entry.entrypoint or "index.ts"}";
+  }) extensionEntries;
+  entrySource = ''
+    import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+    ${lib.concatMapStringsSep "\n" (
+      entry: "import ${entry.binding} from ${builtins.toJSON entry.path};"
+    ) initializers}
+    export default async function extensions(pi: ExtensionAPI) {
+      ${lib.concatMapStringsSep "\n" (entry: "await ${entry.binding}(pi);") initializers}
+    }
+  '';
 
   extensionRegistry = registry.extensions;
   skillRegistry = registry.skills;
@@ -88,9 +119,7 @@ let
     type = "module";
     keywords = [ "pi-package" ];
     pi = lib.filterAttrs (_: value: value != [ ]) {
-      extensions = map (
-        entry: entry.manifestPath + lib.optionalString (entry ? entrypoint) "/${entry.entrypoint}"
-      ) extensionEntries;
+      extensions = lib.optional (extensionEntries != [ ]) "index.ts";
       skills = map (entry: entry.manifestPath) skillEntries;
       inherit prompts themes;
     };
@@ -104,7 +133,7 @@ else
   pkgs.runCommand name
     {
       nativeBuildInputs = [
-        pkgs.nodejs
+        pkgs.nodejs_24
         pkgs.typescript
       ];
     }
@@ -123,9 +152,23 @@ else
           cp "${self}/$file" "$out/$file"
         done < closure.files
       ''}
+      ${lib.optionalString (builtins.elem "btw" selectedExtensions) ''
+        rm "$out/btw/candidate-runtime.ts"
+        cp ${terminal}/candidate-runtime.js ${terminal}/candidate-runtime.d.ts "$out/btw/"
+        cp -R ${terminal}/candidate "$out/btw/"
+      ''}
       ${copySkillCommands}
 
+      cat > "$out/index.ts" <<'EOF'
+      ${entrySource}
+      EOF
+      ${lib.optionalString (initializers != [ ]) ''
+        substituteInPlace "$out/index.ts" --replace-fail '"./' '"'"$out"'/'
+      ''}
       cat > "$out/package.json" <<'EOF'
       ${builtins.toJSON manifest}
       EOF
+      export NODE_PATH=${pkgs.typescript}/lib/node_modules
+      node --preserve-symlinks ${checkTools}/production-check.mjs \
+        "$out" ${sdkRoot} ${typeDependencies}
     ''

@@ -6,6 +6,7 @@ let
   moduleFiles =
     assert valid moduleConfig;
     moduleConfig.home.file;
+  moduleBundle = builtins.dirOf (toString moduleFiles.".pi/agent/extensions/index.ts".source);
   modulePackages = moduleConfig.home.packages;
   maintenance = moduleConfig.systemd.user.services.pi-host-maintenance.Service;
   flockPackage = if pkgs.stdenv.hostPlatform.isDarwin then pkgs.flock else pkgs.util-linux;
@@ -16,8 +17,8 @@ pkgs.runCommand "background-job-extension-check"
     SOURCE_ROOT = self;
     FIXTURES = ./background-job-check;
     EXTENSION_PACKAGE = package;
-    MODULE_EXTENSION = moduleFiles.".pi/agent/extensions/background-job".source;
-    MODULE_SHARED = moduleFiles.".pi/agent/extensions/shared".source;
+    MODULE_EXTENSION = "${moduleBundle}/background-job";
+    MODULE_SHARED = "${moduleBundle}/shared";
     HAS_TMUX = toString (builtins.elem pkgs.tmux modulePackages);
     HAS_NODE = toString (builtins.elem pkgs.nodejs modulePackages);
     HAS_FLOCK = toString (builtins.elem flockPackage modulePackages);

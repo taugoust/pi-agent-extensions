@@ -15,8 +15,8 @@ let
   neither = make false false;
   files = config: config.home.file;
   root = ".config/fixture-pi";
-  accountPath = "${root}/extensions/openai-accounts";
-  usagePath = "${root}/extensions/openai-usage";
+  entryPath = "${root}/extensions/index.ts";
+  bundle = config: builtins.dirOf (toString (files config).${entryPath}.source);
   registry = import ./extension-registry.nix { inherit self; };
 in
 # Package and module selections share the same compatibility dependency closure.
@@ -28,16 +28,19 @@ assert lib.all valid [
   usageOnly
   neither
 ];
-assert lib.all (config: (files config) ? ${"${root}/extensions/shared"}) [
+assert lib.all (config: (files config) ? ${entryPath}) [
   both
   accountsOnly
   usageOnly
 ];
-assert (files both) ? ${accountPath} && (files both) ? ${usagePath};
-assert (files accountsOnly) ? ${accountPath} && !((files accountsOnly) ? ${usagePath});
+assert (files both) ? ${"${root}/defaults/openai-accounts.json"};
+assert (files both) ? ${"${root}/defaults/openai-usage.json"};
+assert (files accountsOnly) ? ${"${root}/defaults/openai-accounts.json"};
+assert !((files accountsOnly) ? ${"${root}/defaults/openai-usage.json"});
 # The legacy usage option now installs the account UI, without a /usage command.
-assert (files usageOnly) ? ${usagePath} && (files usageOnly) ? ${accountPath};
-assert !((files neither) ? ${accountPath}) && !((files neither) ? ${usagePath});
+assert (files usageOnly) ? ${"${root}/defaults/openai-accounts.json"};
+assert !((files neither) ? ${"${root}/defaults/openai-accounts.json"});
+assert !((files neither) ? ${"${root}/defaults/openai-usage.json"});
 # Enabling account controls must never declare credentials or an account store,
 # nor silently take over the user's native settings/models files.
 assert lib.all
@@ -65,11 +68,12 @@ assert lib.all
     neither
   ];
 pkgs.runCommand "openai-accounts-module-contract" { } ''
-  test -f ${(files both).${accountPath}.source}/index.ts
-  test -f ${(files both).${usagePath}.source}/index.ts
-  test -f ${(files both).${"${root}/extensions/shared"}.source}/account-controls.ts
-  test -f ${(files both).${accountPath}.source}/node_modules/proper-lockfile/package.json
-  test -f ${(files both).${accountPath}.source}/node_modules/proper-lockfile/LICENSE
+  test -f ${bundle both}/openai-accounts/index.ts
+  test -f ${bundle both}/openai-usage/index.ts
+  test -f ${bundle both}/shared/account-controls.ts
+  test -f ${bundle both}/openai-accounts/node_modules/proper-lockfile/package.json
+  test -f ${bundle both}/openai-accounts/node_modules/proper-lockfile/LICENSE
+  test ! -f ${bundle accountsOnly}/openai-usage/index.ts
   printf '%s\n' \
     'opt-in composition, canonical aliases, agentDir and credential non-ownership verified' \
     > "$out"

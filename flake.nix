@@ -252,7 +252,7 @@
           };
           observability = import ./nix/observability-check.nix { inherit self pkgs; };
           subagent-fast = import ./nix/subagent-check.nix {
-            inherit self pkgs;
+            inherit self pkgs piPackage;
             tier = "fast";
           };
           subagent-finalizer = import ./nix/subagent-finalizer-check.nix { inherit self pkgs; };

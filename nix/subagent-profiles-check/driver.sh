@@ -7,7 +7,7 @@ pi=$2
 bundle=$3
 result=0
 node "$source_root/tests/subagent-profiles-native.mjs" \
-  "$pi" "$bundle/subagent/index.ts" \
+  "$pi" "$bundle/index.ts" \
   "$source_root/tests/subagent-profiles-native-fixture.ts" >"$PROFILE_TEST_LOG" 2>&1 || result=$?
 printf '%s\n' "$result" >"$PROFILE_TEST_RESULT"
 tmux -S "$PROFILE_TMUX_SOCKET" wait-for -S profiles-done
