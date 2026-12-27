@@ -124,8 +124,6 @@ type Hub = {
   basePollMs?: number;
   /** Dispatch delay of the installQuietState instance that owns this session. */
   delayMs?: number;
-  /** Dispatch intents whose 'queued' receipt could not be written yet. */
-  unsent?: Map<string, Item>;
   brokerUpdates?: Map<string, QuietUpdate>;
   brokerReady?: boolean;
   brokerPending?: number;
@@ -450,7 +448,6 @@ function machineState(hub: Hub): MachineState {
     pending: hub.pending,
     receipts: hub.receipts,
     activityRetries: hub.activityRetries,
-    unsent: hub.unsent,
     inFlight: hub.inFlight,
     brokerUpdates: hub.brokerUpdates,
     brokerReady: hub.brokerReady,
@@ -542,6 +539,7 @@ function observeReceipt(hub: Hub, item: Item, state: QuietStateReceiptState): tr
 function markDelivered(hub: Hub, item: Item, key = item.key): void {
   if (!appendReceipt(hub, item, "delivered"))
     transition(hub, { type: "receipt-observed", receipt: deliveredReceipt(key, item, Date.now()) });
+  transition(hub, { type: "journal-delivered", item });
   acknowledgeProducer(hub, key);
 }
 /** A failed producer write is retried when it offers the saved delivery again. */
@@ -562,15 +560,6 @@ function acknowledgeProducer(hub: Hub, key: string): void {
       .catch(() => {});
   }
 }
-/** Return a not-yet-sent item to the queue, or remember it for a later retry. */
-function requeueUnsent(hub: Hub, item: Item): void {
-  const success = appendReceipt(hub, item, "queued");
-  transition(hub, { type: "requeue-written", item, success });
-}
-function retryUnsent(hub: Hub): void {
-  for (const item of hub.unsent?.values() ?? []) requeueUnsent(hub, item);
-}
-
 // ---------------------------------------------------------------------------
 // Worker activity: a new worker generation makes older completions stale
 // ---------------------------------------------------------------------------
@@ -629,12 +618,11 @@ function restore(hub: Hub, ctx: any, restarting = false) {
   }
   transition(hub, { type: "restore-history", entries: history });
   for (const receipt of hub.receipts.values()) {
-    const restored = transition(hub, {
+    transition(hub, {
       type: "restore-open",
       receipt,
       item: toItem(receipt.update, receipt.at),
     });
-    for (const effect of restored.effects) requeueUnsent(hub, effect.item);
     const callback = transition(hub, { type: "receipt-callback", state: receipt.state });
     if (callback.acknowledge) acknowledgeProducer(hub, receipt.key);
     if (callback.retire) hub.onDelivered?.delete(receipt.key);
@@ -991,6 +979,7 @@ function selectBatch(hub: Hub) {
   return transition(hub, {
     type: "guidance-batch",
     admission: !!hub.wakeAdmission,
+    offered: new Map([...hub.inFlight].map(([key, item]) => [key, item.revision])),
     after: hub.lastGuidanceChild,
     prefixBytes: { structured: bytes(GUIDANCE_PREFIX), legacy: bytes(NOTICE_GUIDANCE_PREFIX) },
   }).items!;
@@ -1002,7 +991,6 @@ function guidanceTimerBlocked(hub: Hub): boolean {
       type: "guidance-timer-blocked",
       gate: {
         timer: !!hub.timer,
-        dispatching: false,
         compacting: hub.compacting,
         pi: !!hub.pi,
         context: !!hub.ctx,
@@ -1130,7 +1118,7 @@ async function runGuidanceTimer(hub: Hub, delayMs: number) {
 }
 /** Offer one batch. A live offer is not retried until the session is restored. */
 function dispatch(hub: Hub, kind: "guidance" | "completion", items: Item[], delayMs: number): void {
-  items = items.filter((item) => !hub.inFlight.has(item.key));
+  items = items.filter((item) => hub.inFlight.get(item.key)?.revision !== item.revision);
   if (!items.length) {
     if (kind === "completion") scheduleCompletions(hub, delayMs);
     else schedule(hub, delayMs);
@@ -1289,7 +1277,7 @@ async function runCompletionTimer(hub: Hub, delayMs: number) {
     return;
   }
   if (settled.decision === "idle") return;
-  const items = fitCompletionBatch(latest);
+  const items = fitCompletionBatch(hub, latest);
   if (transition(hub, { type: "completion-batch-work", items }).decision === "idle") return;
   consumeOlderWakeRevisions(hub, latest);
   const current = transition(hub, { type: "completion-filter", items });
@@ -1397,8 +1385,10 @@ function collectLatestWakes(hub: Hub): Map<string, Item> {
   return new Map(result.items!.map((item) => [completionIdentity(item.data), item]));
 }
 /** As many wakes as fit in one message. */
-function fitCompletionBatch(latest: Map<string, Item>): Item[] {
-  const items = [...latest.values()];
+function fitCompletionBatch(hub: Hub, latest: Map<string, Item>): Item[] {
+  const items = [...latest.values()].filter(
+    (item) => hub.inFlight.get(item.key)?.revision !== item.revision,
+  );
   return step(
     { pending: new Map(), receipts: new Map() },
     {
@@ -1431,13 +1421,11 @@ function schedule(hub: Hub, delayMs: number) {
   if (
     transition(hub, {
       type: "schedule-reconcile",
-      dispatching: false,
       retryAt: hub.retryAt ?? 0,
       now: Date.now(),
     }).predicate
   )
     reconcileGuidance(hub);
-  retryUnsent(hub);
   retryActivity(hub);
   scheduleCompletions(hub, delayMs);
   refreshStatus(hub);

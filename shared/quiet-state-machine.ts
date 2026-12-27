@@ -108,7 +108,6 @@ export type State = {
   pending: Map<string, Item>;
   receipts: Map<string, QuietStateReceipt>;
   activityRetries?: Map<string, Item>;
-  unsent?: Map<string, Item>;
 };
 export type Effect = {
   type: "write";
@@ -128,7 +127,6 @@ export type ReceiptEvent =
   | { type: "supersede" }
   | { type: "consume-written"; item: Item; success: boolean; supersede: boolean }
   | { type: "delivery-observed"; item: Item }
-  | { type: "requeue-written"; item: Item; success: boolean }
   | { type: "restore-begin"; reason: "reload" | "restart" | "branch-move" }
   | { type: "restore-open"; item: Item; receipt: QuietStateReceipt }
   | { type: "collect-wakes" }
@@ -137,6 +135,7 @@ export type ReceiptEvent =
   | {
       type: "guidance-batch";
       admission: boolean;
+      offered: Map<string, string>;
       after?: string;
       prefixBytes: { structured: number; legacy: number };
     };
@@ -195,8 +194,7 @@ export function activityInvalidatesOpenCompletion(state: State, item: Item): boo
     sequence = item.data.through_sequence!;
   const stale = (data: QuietUpdate) =>
     completionIdentity(data) === identity && hasSequence(data) && data.through_sequence! < sequence;
-  for (const open of [...state.pending.values(), ...(state.unsent?.values() ?? [])])
-    if (stale(open.data)) return true;
+  for (const open of state.pending.values()) if (stale(open.data)) return true;
   for (const receipt of state.receipts.values())
     if (receipt.state === "queued" && stale(receipt.update)) return true;
   return false;
@@ -280,10 +278,6 @@ function receiptStep(previous: State, event: ReceiptEvent): Result {
       ["activity", "activity-written"].includes(event.type) && previous.activityRetries
         ? new Map(previous.activityRetries)
         : previous.activityRetries,
-    unsent:
-      event.type === "requeue-written" && previous.unsent
-        ? new Map(previous.unsent)
-        : previous.unsent,
   };
   const result: Result = { state, effects: [] };
   switch (event.type) {
@@ -362,10 +356,6 @@ function receiptStep(previous: State, event: ReceiptEvent): Result {
     case "delivery-observed":
       state.pending.delete(event.item.key);
       return result;
-    case "requeue-written":
-      if (event.success) state.unsent?.delete(event.item.key);
-      else (state.unsent ??= new Map()).set(event.item.key, event.item);
-      return result;
     case "restore-begin":
       state.receipts.clear();
       state.pending.clear();
@@ -415,6 +405,7 @@ function receiptStep(previous: State, event: ReceiptEvent): Result {
           (item) =>
             item.data.requires_guidance &&
             !isCompletion(item.data) &&
+            event.offered.get(item.key) !== item.revision &&
             (controls ? isControlRequest(item.data) : !event.admission),
         )
         .sort((a, b) => a.queuedAt - b.queuedAt);

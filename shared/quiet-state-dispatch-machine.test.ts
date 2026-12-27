@@ -58,14 +58,7 @@ assert.equal(
   true,
 );
 assert.equal(run({ type: "trusted-updates", items: [untrusted] }).predicate, false);
-assert.equal(
-  run({ type: "schedule-reconcile", dispatching: false, retryAt: 4, now: 5 }).predicate,
-  true,
-);
-assert.equal(
-  run({ type: "schedule-reconcile", dispatching: true, retryAt: 4, now: 5 }).predicate,
-  false,
-);
+assert.equal(run({ type: "schedule-reconcile", retryAt: 4, now: 5 }).predicate, true);
 assert.equal(run({ type: "dispatch-mode", idle: true }).deliverAs, "followUp");
 assert.equal(run({ type: "dispatch-mode", idle: false }).deliverAs, "steer");
 assert.deepEqual(run({ type: "dispatch-tail", kind: "completion", items: [item], delayMs: 200 }), {
@@ -88,7 +81,15 @@ assert.equal(
   ).state.pending.has(untrusted.key),
   false,
 );
-const tracked: State = { ...state, stats: { guidanceBytes: 4, schedulingAttempts: 2 } };
+const tracked: State = {
+  ...state,
+  stats: { guidanceBytes: 4, schedulingAttempts: 2, guidanceDelivered: 0 },
+};
+assert.equal(
+  step(tracked, { type: "journal-delivered", item: untrusted }).state.stats?.guidanceDelivered,
+  1,
+);
+assert.equal(step(tracked, { type: "journal-delivered", item }).state.stats?.guidanceDelivered, 0);
 assert.equal(
   step(tracked, { type: "dispatch-start", kind: "guidance", at: 50, child: "child-a", bytes: 6 })
     .state.lastGuidanceAt,
@@ -186,7 +187,7 @@ assert.equal(
 
 const guidanceBase = {
   type: "guidance-timer-blocked" as const,
-  gate: { ...gate, timer: false, dispatching: false, guidanceDisabled: false },
+  gate: { ...gate, timer: false, guidanceDisabled: false },
   controls: false,
   guidancePending: true,
   retryAt: 0,
@@ -194,7 +195,6 @@ const guidanceBase = {
 assert.equal(run(guidanceBase).decision, "ready");
 for (const patch of [
   { timer: true },
-  { dispatching: true },
   { compacting: true },
   { pi: false },
   { context: false },

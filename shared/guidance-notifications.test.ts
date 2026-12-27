@@ -21,6 +21,7 @@ function fixture(t: any, retained: any[] = []) {
   let idle = true,
     pending = false,
     live: QuietUpdate[] | undefined = [],
+    receiptFailure = false,
     transport: "persist" | "unlogged" = "persist";
   const id = `guidance-deterministic-${++serial}`;
   const ctx: any = {
@@ -49,6 +50,12 @@ function fixture(t: any, retained: any[] = []) {
       commands.set(name, def);
     },
     appendEntry(customType: string, data: any) {
+      if (
+        customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE &&
+        receiptFailure &&
+        data.state === "queued"
+      )
+        throw Error("receipt unavailable");
       entries.push({ type: "custom", customType, data: structuredClone(data) });
     },
     sendMessage(message: any, options: any) {
@@ -124,6 +131,9 @@ function fixture(t: any, retained: any[] = []) {
     },
     transport(v: typeof transport) {
       transport = v;
+    },
+    failQueuedReceipt(v: boolean) {
+      receiptFailure = v;
     },
   };
 }
@@ -453,6 +463,25 @@ test(
     }
   },
 );
+test("a failed queued receipt remains retryable on producer reoffer", async (t) => {
+  const f = fixture(t),
+    update = f.request(40);
+  await f.emit("session_start");
+  f.failQueuedReceipt(true);
+  assert.equal(f.quiet.enqueue(f.ctx, update), false);
+  f.failQueuedReceipt(false);
+  assert.equal(f.quiet.enqueue(f.ctx, update), true);
+  assert.ok(
+    f.entries.some(
+      (entry) =>
+        entry.customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE &&
+        entry.data.state === "queued" &&
+        entry.data.update.id === update.id,
+    ),
+  );
+  await f.stop();
+});
+
 test("restore reoffers the original ID and payload when the journal has no match", async (t) => {
   const f = fixture(t);
   const original = f.request(41);
@@ -484,23 +513,29 @@ test("only a journal entry with the same ID and payload suppresses restore deliv
   });
 
   await f.emit("session_start");
-  await f.advance(5);
+  await f.advance(30000);
   assert.equal(f.messages.length, 2);
   assert.deepEqual(f.messages[1].message.details.updates, [unmatched]);
   await f.stop();
 });
 
-test("repeated producer offers and scheduling ticks do not resend a live offer", async (t) => {
+test("offered guidance does not starve fresh requests", async (t) => {
   const f = fixture(t),
-    update = f.request(44);
+    old = Array.from({ length: 5 }, (_, n) => f.request(n, 1)),
+    fresh = f.request(44, 2);
   f.transport("unlogged");
-  f.setLive([update]);
+  f.setLive(old);
   await f.emit("session_start");
   await f.advance(5);
-  f.quiet.enqueue(f.ctx, update);
+  assert.equal(f.messages[0].message.details.updates.length, 5);
+
+  f.setLive([...old, fresh]);
+  f.quiet.enqueue(f.ctx, fresh);
   f.quiet.reconcile(f.ctx);
-  await f.advance(60000);
-  assert.equal(f.messages.length, 1);
+  await f.advance(30000);
+  assert.deepEqual(f.messages[1].message.details.updates, [fresh]);
+  await f.advance(30000);
+  assert.equal(f.messages.length, 2);
   await f.stop();
 });
 

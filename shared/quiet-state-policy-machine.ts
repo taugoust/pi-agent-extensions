@@ -18,7 +18,6 @@ export type Diagnostic = {
 export type State = {
   pending: Map<string, Item>;
   receipts: Map<string, QuietStateReceipt>;
-  unsent?: Map<string, Item>;
   brokerUpdates?: Map<string, QuietUpdate>;
   brokerReady?: boolean;
   brokerPending?: number;
