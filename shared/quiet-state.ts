@@ -83,12 +83,7 @@ export type QuietUpdate = {
   overflow?: boolean;
 };
 
-export type QuietStateReceiptState =
-  | "recorded"
-  | "queued"
-  | "dispatching"
-  | "delivered"
-  | "consumed";
+export type QuietStateReceiptState = "recorded" | "queued" | "delivered" | "consumed";
 
 export type QuietStateReceipt = {
   v: 1;
@@ -135,14 +130,10 @@ type Hub = {
   brokerReady?: boolean;
   brokerPending?: number;
   lastGuidanceChild?: string;
-  ackTimer?: () => Promise<void>;
   runtime?: RuntimeLifetime;
-  /** Automatic resends of uncertain wakes, per receipt key (#660). */
-  redeliveries?: Map<string, number>;
   guidanceSource?: (ctx: any) => QuietUpdate[] | undefined;
   diagnostic?: Diagnostic;
   retryAt?: number;
-  dispatching?: boolean;
   wakeAdmission?: AbortController;
   wakeItems?: Map<string, string>;
   /** Cause and keys of the last reported admission failure, so a poll retry reports once. */
@@ -155,7 +146,6 @@ type Hub = {
   receipts: Map<string, QuietStateReceipt>;
   /** Activity receipts that failed to persist and must be retried. */
   activityRetries?: Map<string, Item>;
-  activityTimer?: () => Promise<void>;
   pi?: ExtensionAPI;
   ctx?: ExtensionContext;
   timer?: () => Promise<void>;
@@ -191,9 +181,6 @@ const MAX_BATCH_ITEMS = 16;
 // Timing.
 const MIN_GUIDANCE_INTERVAL_MS = 30_000;
 const MAX_RETRY_MS = 300_000;
-const ACK_TIMEOUT_MS = 10_000;
-/** How often an uncertain wake is resent before the operator is asked to step in. */
-const MAX_AUTO_REDELIVERIES = 3;
 
 /** Receipt states that mean an update needs no further delivery. */
 
@@ -429,7 +416,7 @@ function hubFor(ctx: any): Hub {
 function active(hub: Hub, owner = hub.runtime): owner is RuntimeLifetime {
   return !!owner && hub.runtime === owner && !owner.closed;
 }
-type TimerField = "activityTimer" | "timer" | "completionTimer" | "ackTimer";
+type TimerField = "timer" | "completionTimer";
 /** One timer per field. It belongs to the hub's lifetime, so it never fires after shutdown. */
 function arm(hub: Hub, field: TimerField, ms: number, work: () => unknown) {
   void hub[field]?.();
@@ -439,11 +426,9 @@ function arm(hub: Hub, field: TimerField, ms: number, work: () => unknown) {
   });
 }
 function clearTimers(hub: Hub) {
-  void hub.activityTimer?.();
   void hub.timer?.();
   void hub.completionTimer?.();
-  void hub.ackTimer?.();
-  hub.activityTimer = hub.timer = hub.completionTimer = hub.ackTimer = undefined;
+  hub.timer = hub.completionTimer = undefined;
 }
 function guidancePending(hub: Hub): boolean {
   return !!transition(hub, { type: "guidance-predicate", query: "pending" }).predicate;
@@ -477,7 +462,6 @@ function machineState(hub: Hub): MachineState {
     lastGuidanceChild: hub.lastGuidanceChild,
     localDisabled: hub.localDisabled,
     guidanceDisabled: hub.guidanceDisabled,
-    dispatching: hub.dispatching,
     ui: hub.ui,
     compacting: hub.compacting,
     started: hub.started,
@@ -497,7 +481,7 @@ function receiptFrom(entry: any): QuietStateReceipt | undefined {
     d?.v !== 1 ||
     typeof d.key !== "string" ||
     typeof d.revision !== "string" ||
-    !["recorded", "queued", "dispatching", "delivered", "consumed"].includes(d.state) ||
+    !["recorded", "queued", "delivered", "consumed"].includes(d.state) ||
     typeof d.at !== "number" ||
     !validUpdate(d.update)
   )
@@ -581,33 +565,22 @@ function acknowledgeProducer(hub: Hub, key: string): void {
 /** Return a not-yet-sent item to the queue, or remember it for a later retry. */
 function requeueUnsent(hub: Hub, item: Item): void {
   const success = appendReceipt(hub, item, "queued");
-  transition(hub, { type: "ack-requeue-written", item, success });
+  transition(hub, { type: "requeue-written", item, success });
+}
+function retryUnsent(hub: Hub): void {
+  for (const item of hub.unsent?.values() ?? []) requeueUnsent(hub, item);
 }
 
 // ---------------------------------------------------------------------------
 // Worker activity: a new worker generation makes older completions stale
 // ---------------------------------------------------------------------------
 
-/** An activity receipt at or past this item's sequence is already persisted. */
+/** Keep known activity-write failures on the existing scheduler. */
 function retryActivity(hub: Hub): void {
-  const planned = transition(hub, { type: "ack-retry-activity" });
-  for (const item of planned.retryRecorded ?? []) {
+  for (const item of hub.activityRetries?.values() ?? []) {
     const success = appendReceipt(hub, item, "recorded");
     transition(hub, { type: "ack-activity-retry-written", item, success });
   }
-}
-function scheduleActivity(hub: Hub, delayMs: number): void {
-  const planned = transition(hub, {
-    type: "ack-schedule-activity",
-    timerExists: !!hub.activityTimer,
-    retryCount: hub.activityRetries?.size ?? 0,
-    available: !!hub.pi && !!hub.ctx,
-  });
-  if (!planned.schedule) return;
-  arm(hub, "activityTimer", delayMs, () => {
-    retryActivity(hub);
-    schedule(hub, nextPollMs(hub, delayMs));
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -640,7 +613,6 @@ function restore(hub: Hub, ctx: any, restarting = false) {
   const entries = sessionEntries(ctx);
   resetForRestore(hub, restarting ? "restart" : "reload");
   const history: HistoryEntry[] = [];
-  const persisted = new Map<string, QuietStateReceiptState>();
   for (const entry of entries) {
     if (isCustomEntry(entry, DIAGNOSTIC_CUSTOM)) restoreDiagnostic(hub, entry.data);
     if (isCustomEntry(entry, CONTROL_CUSTOM) && entry.data?.v === 1)
@@ -648,7 +620,6 @@ function restore(hub: Hub, ctx: any, restarting = false) {
     const receipt = receiptFrom(entry);
     if (receipt) {
       history.push({ type: "receipt", receipt });
-      persisted.set(receipt.key, receipt.state);
     } else
       history.push({
         type: "message",
@@ -657,17 +628,11 @@ function restore(hub: Hub, ctx: any, restarting = false) {
       });
   }
   transition(hub, { type: "restore-history", entries: history });
-  // A logged message proves a dispatched update arrived. Save that, so readers of the
-  // session (such as subagent auto-reap) see the delivery and not a stuck dispatch (#751).
-  for (const receipt of hub.receipts.values())
-    if (receipt.state === "delivered" && persisted.get(receipt.key) === "dispatching")
-      appendReceipt(hub, toItem(receipt.update, receipt.at), "delivered");
   for (const receipt of hub.receipts.values()) {
     const restored = transition(hub, {
       type: "restore-open",
       receipt,
       item: toItem(receipt.update, receipt.at),
-      restarting,
     });
     for (const effect of restored.effects) requeueUnsent(hub, effect.item);
     const callback = transition(hub, { type: "receipt-callback", state: receipt.state });
@@ -684,13 +649,6 @@ function restore(hub: Hub, ctx: any, restarting = false) {
       .map(([key]) => key),
   });
   requeueRetainedGuidance(hub, entries);
-  reportUncertainDispatch(
-    hub,
-    "Uncertain guidance dispatch retained across restore. Inspect actual message history",
-    // Pi keeps its own queue across a reload, so a wake sent moments ago may still land.
-    // Only resend once the acknowledgement window has passed.
-    redeliverUncertain(hub, true),
-  );
 }
 function resetForRestore(hub: Hub, reason: "reload" | "restart" | "branch-move"): void {
   transition(hub, { type: "restore-reset", disabled: defaultDisabled() });
@@ -758,8 +716,7 @@ function notifyFailure(hub: Hub, diagnostic: Diagnostic, retry: boolean): void {
   if (!hub.ctx?.hasUI) return;
   const recovery = retry
     ? "Automatic bounded backoff."
-    : "Inspect guidance list and answer/dismiss, or retry-guidance with the exact key (may " +
-      "duplicate).";
+    : "Inspect the retained guidance and status.";
   try {
     hub.ctx.ui.notify(
       `${deliveryLabel(retry)}: ${diagnostic.cause}. ${hub.pending.size} pending. Inspect ` +
@@ -780,64 +737,14 @@ function clearFailure(hub: Hub): void {
     reportFailure(hub, "Recovery diagnostic persistence failed", []);
   }
 }
-/** Pending items with a 'dispatching' receipt that are not waiting for a requeue. Those
- * may or may not have been sent. With `expiredOnly`, only those past the ack timeout. */
-function uncertainDispatchKeys(hub: Hub, expiredOnly: boolean): string[] {
-  return transition(hub, {
-    type: "policy-uncertain-dispatch-keys",
-    expiredOnly,
-    now: Date.now(),
-    ackTimeoutMs: ACK_TIMEOUT_MS,
-    maxBatchItems: MAX_BATCH_ITEMS,
-  }).decision as string[];
-}
-/**
- * Resend wakes whose dispatch is uncertain, once the parent is idle. A duplicate wake costs
- * one guidance list call. A lost one leaves a worker blocked for hours (#660). Returns the
- * keys that are still uncertain: the parent is busy, or the resend limit is used up.
- */
-function redeliverUncertain(hub: Hub, expiredOnly: boolean): string[] {
-  const keys = uncertainDispatchKeys(hub, expiredOnly);
-  if (!keys.length) return keys;
-  let idle = false;
-  try {
-    idle = !!hub.ctx?.isIdle?.();
-  } catch {}
-  if (!idle) return [];
-  hub.redeliveries ??= new Map();
-  const left: string[] = [];
-  for (const key of keys) {
-    const item = hub.pending.get(key);
-    const tries = hub.redeliveries.get(key) ?? 0;
-    if (!item || tries >= MAX_AUTO_REDELIVERIES || !appendReceipt(hub, item, "queued")) {
-      left.push(key);
-      continue;
-    }
-    hub.redeliveries.set(key, tries + 1);
-  }
-  if (left.length < keys.length) queueMicrotask(() => schedule(hub, 0));
-  if (!left.length && hub.diagnostic?.cause.startsWith("Uncertain guidance dispatch"))
-    clearFailure(hub);
-  return left;
-}
-/** Report uncertain dispatches once; repeat only when the set of keys changes. */
-function reportUncertainDispatch(hub: Hub, cause: string, keys: string[]): void {
-  const result = transition(hub, { type: "policy-report-uncertain-dispatch", cause, keys });
-  for (const effect of result.effects)
-    if (effect.type === "report-failure")
-      reportFailure(hub, effect.cause, effect.keys, effect.retry);
-}
 function statusBarText(hub: Hub): string | undefined {
   const guidance = transition(hub, { type: "hub-state" }).pendingGuidance!;
   if (disabled(hub)) return "quiet off";
   if (hub.guidanceDisabled) return "quiet guidance paused";
   if (hub.diagnostic) {
-    const retrying = (hub.retryAt ?? 0) > Date.now();
-    const text = `${deliveryLabel(retrying)} (${guidance} pending): ${hub.diagnostic.cause}`;
+    const text = `Harness delivery error (${guidance} pending): ${hub.diagnostic.cause}`;
     try {
-      return hub.ctx?.ui?.theme?.fg
-        ? hub.ctx.ui.theme.fg(retrying ? "warning" : "error", text)
-        : text;
+      return hub.ctx?.ui?.theme?.fg ? hub.ctx.ui.theme.fg("error", text) : text;
     } catch {
       return text;
     }
@@ -942,35 +849,9 @@ function loggedJournalItems(hub: Hub): Item[] {
     (messageUpdates(entry) ?? []).filter(validUpdate).map((data) => toItem(data)),
   );
 }
-/** Settle wakes whose messages are persisted, and report stuck sends. */
+/** Only a matching ID and payload in the session journal settles delivery. */
 function acknowledge(hub: Hub): void {
-  retryUnsent(hub);
   acknowledgeLoggedDispatches(hub);
-  // Modal admission may cancel the acknowledgement timer. On the next safe
-  // boundary, still surface expired intents instead of silently stranding them.
-  const planned = transition(hub, {
-    type: "ack-check",
-    now: Date.now(),
-    retryAt: hub.retryAt ?? 0,
-    safeBoundary: !hub.ui && !hub.compacting && !hub.dispatching,
-    diagnosticKeys: hub.diagnostic?.keys ?? [],
-  });
-  if (planned.effects?.some((effect) => effect.type === "clear-failure")) clearFailure(hub);
-  if (planned.uncertainKeys?.length)
-    reportUncertainDispatch(
-      hub,
-      "Uncertain guidance dispatch: no persisted message acknowledgement",
-      redeliverUncertain(hub, true),
-    );
-}
-/** After the backoff, retry writing 'queued' receipts that failed earlier. */
-function retryUnsent(hub: Hub): void {
-  const planned = transition(hub, {
-    type: "ack-retry-unsent",
-    now: Date.now(),
-    retryAt: hub.retryAt ?? 0,
-  });
-  for (const item of planned.requeue ?? []) requeueUnsent(hub, item);
 }
 function acknowledgeLoggedDispatches(hub: Hub): void {
   const planned = transition(hub, {
@@ -981,7 +862,7 @@ function acknowledgeLoggedDispatches(hub: Hub): void {
     // The message journal is independent delivery evidence if the receipt write fails.
     markDelivered(hub, item, item.key);
     transition(hub, { type: "delivery-observed", item });
-    transition(hub, { type: "ack-delivery-observed", item });
+    hub.inFlight.delete(item.key);
   }
 }
 
@@ -1121,7 +1002,7 @@ function guidanceTimerBlocked(hub: Hub): boolean {
       type: "guidance-timer-blocked",
       gate: {
         timer: !!hub.timer,
-        dispatching: !!hub.dispatching,
+        dispatching: false,
         compacting: hub.compacting,
         pi: !!hub.pi,
         context: !!hub.ctx,
@@ -1247,17 +1128,19 @@ async function runGuidanceTimer(hub: Hub, delayMs: number) {
   }
   dispatch(hub, "guidance", afterAdmission.items!, delayMs);
 }
-/** Send one batch. Only its persisted message can acknowledge it. */
+/** Offer one batch. A live offer is not retried until the session is restored. */
 function dispatch(hub: Hub, kind: "guidance" | "completion", items: Item[], delayMs: number): void {
+  items = items.filter((item) => !hub.inFlight.has(item.key));
+  if (!items.length) {
+    if (kind === "completion") scheduleCompletions(hub, delayMs);
+    else schedule(hub, delayMs);
+    return;
+  }
   const updates = items.map((item) => item.data);
   const content =
     kind === "guidance"
       ? guidanceContent(updates)
       : completionPrefix(updates) + JSON.stringify(updates);
-  if (!markDispatching(hub, items)) {
-    schedule(hub, 1000);
-    return;
-  }
   transition(hub, {
     type: "dispatch-start",
     kind,
@@ -1265,9 +1148,8 @@ function dispatch(hub: Hub, kind: "guidance" | "completion", items: Item[], dela
     child: kind === "guidance" ? guidanceGroup(items.at(-1)!.data) : undefined,
     bytes: kind === "guidance" ? guidanceBatchBytes(updates) : 0,
   });
-  transition(hub, { type: "dispatch-state", dispatching: true });
+  for (const item of items) hub.inFlight.set(item.key, item);
   try {
-    // A successful send is not proof that Pi persisted the message.
     hub.pi!.sendMessage(
       { customType: MESSAGE_CUSTOM, display: false, content, details: { updates } },
       {
@@ -1279,71 +1161,16 @@ function dispatch(hub: Hub, kind: "guidance" | "completion", items: Item[], dela
       },
     );
   } catch (error) {
-    handleSendError(hub, items, error);
-  } finally {
-    transition(hub, { type: "dispatch-state", dispatching: false });
+    reportFailure(
+      hub,
+      `Wake send failed: ${String(error)}`,
+      items.map((item) => item.key),
+    );
   }
   acknowledge(hub);
   const tail = transition(hub, { type: "dispatch-tail", kind, items, delayMs });
-  if (tail.startAckTimer) startAckTimer(hub, items, delayMs);
   if (tail.scheduleKind === "completion") scheduleCompletions(hub, tail.scheduleDelayMs!);
   else schedule(hub, tail.scheduleDelayMs!);
-}
-/** Write 'dispatching' receipts for every item. If one fails, requeue the ones already
- * written and return false; nothing has been sent yet. */
-function markDispatching(hub: Hub, items: Item[]): boolean {
-  let failedAt: number | undefined;
-  for (const [index, item] of items.entries()) {
-    if (!appendReceipt(hub, item, "dispatching")) {
-      failedAt = index;
-      break;
-    }
-  }
-  const planned = transition(hub, { type: "ack-mark-dispatching", items, failedAt });
-  if (!planned.prepared) {
-    // No send has occurred. These intents can safely return to the queue.
-    for (const prior of planned.requeue ?? []) requeueUnsent(hub, prior);
-  }
-  return planned.prepared === true;
-}
-function handleSendError(hub: Hub, items: Item[], error: unknown): void {
-  acknowledge(hub);
-  // Only an explicitly documented pre-acceptance rejection is retryable.
-  const safe = (error as any)?.deliveryNotAccepted === true;
-  const planned = transition(hub, { type: "ack-send-error", items, safe });
-  for (const item of planned.requeue ?? []) requeueUnsent(hub, item);
-  const report = planned.effects?.find((effect) => effect.type === "report-send-error");
-  if (report?.type !== "report-send-error") return;
-  const affected = report.items;
-  reportFailure(
-    hub,
-    `${
-      safe ? "Transport rejected before acceptance" : "Uncertain guidance " + "dispatch"
-    }: ${String(error)}`,
-    affected.map((item) => item.key),
-    safe,
-  );
-}
-/** If no logged message acknowledges the batch in time, report it as uncertain. */
-function startAckTimer(hub: Hub, items: Item[], delayMs: number): void {
-  const planned = transition(hub, { type: "ack-start-timer", items });
-  const timer = planned.effects?.find((effect) => effect.type === "arm-ack-timer");
-  if (timer?.type !== "arm-ack-timer") return;
-  arm(hub, "ackTimer", ACK_TIMEOUT_MS, () => {
-    acknowledge(hub);
-    const expired = transition(hub, { type: "ack-timer-expired", items: timer.items });
-    // A busy parent persists the wake at its next turn boundary, and agent_settled checks
-    // again then. An idle parent that still has no acknowledgement gets the wake resent.
-    const left = expired.uncertainKeys?.length ? redeliverUncertain(hub, true) : [];
-    if (left.length)
-      reportFailure(
-        hub,
-        "Uncertain guidance dispatch: no persisted message acknowledgement",
-        left,
-        false,
-      );
-    schedule(hub, delayMs);
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1604,13 +1431,14 @@ function schedule(hub: Hub, delayMs: number) {
   if (
     transition(hub, {
       type: "schedule-reconcile",
-      dispatching: !!hub.dispatching,
+      dispatching: false,
       retryAt: hub.retryAt ?? 0,
       now: Date.now(),
     }).predicate
   )
     reconcileGuidance(hub);
-  scheduleActivity(hub, delayMs);
+  retryUnsent(hub);
+  retryActivity(hub);
   scheduleCompletions(hub, delayMs);
   refreshStatus(hub);
   const blocked = guidanceTimerBlocked(hub);
@@ -1675,8 +1503,6 @@ function installCommands(pi: any) {
           return dismissGuidance(hub, ctx, parts);
         case "disable":
           return disableQuietState(pi, hub, ctx);
-        case "retry-guidance":
-          return retryGuidance(hub, ctx, parts);
         case "enable":
           return enableQuietState(pi, hub, ctx);
         default:
@@ -1739,31 +1565,11 @@ function disableQuietState(pi: any, hub: Hub, ctx: any): void {
   );
   refreshStatus(hub);
 }
-/** `retry-guidance <key>`: requeue one uncertain dispatch. May send it twice. */
-function retryGuidance(hub: Hub, ctx: any, parts: string[]): void {
-  const planned = transition(hub, { type: "retry-guidance-target", parts });
-  if (planned.rejected) {
-    ctx.ui.notify(
-      "Usage: /harness-state retry-guidance <exact uncertain receipt key>. Inspect status and " +
-        "message history first (may duplicate a wake).",
-      "warning",
-    );
-    return;
-  }
-  if (appendReceipt(hub, planned.items![0], "queued")) {
-    clearFailure(hub);
-    schedule(hub, 0);
-  }
-}
 /** `enable` / `on`: resume quiet wakeups for this session. */
 function enableQuietState(pi: any, hub: Hub, ctx: any): void {
   transition(hub, { type: "set-enabled", enabled: true });
   pi.appendEntry(CONTROL_CUSTOM, { v: 1, disabled: false, at: Date.now() });
-  ctx.ui.notify(
-    "harness-state completion/guidance wakeups enabled for this session. Uncertain dispatches " +
-      "still require explicit recovery.",
-    "info",
-  );
+  ctx.ui.notify("harness-state completion/guidance wakeups enabled for this session.", "info");
   refreshStatus(hub);
   schedule(hub, 0);
 }
@@ -1779,14 +1585,11 @@ function statusReason(hub: Hub): string {
 }
 function statusLine(hub: Hub): string {
   const projection = transition(hub, { type: "hub-state" });
-  const uncertain = projection.uncertain;
   const { stats } = hub;
   const fields = [
     `status=${statusName(hub)}`,
     `reason=${statusReason(hub)}`,
     `diagnostic=${JSON.stringify(hub.diagnostic ?? null)}`,
-    `uncertain=${JSON.stringify(uncertain)}`,
-    "recovery=inspect-guidance-list/answer-or-dismiss;retry-guidance-exact-key-may-duplicate",
     `pendingBroker=${hub.brokerPending ?? "unavailable"}`,
     `pendingCompletions=${projection.pendingCompletions}`,
     `pendingGuidance=${projection.pendingGuidance}`,

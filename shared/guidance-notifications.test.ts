@@ -21,8 +21,7 @@ function fixture(t: any, retained: any[] = []) {
   let idle = true,
     pending = false,
     live: QuietUpdate[] | undefined = [],
-    receiptFailure: boolean | ((data: any) => boolean) = false,
-    transport: "ok" | "reject" | "ambiguous" | "unacknowledged" = "ok";
+    transport: "persist" | "unlogged" = "persist";
   const id = `guidance-deterministic-${++serial}`;
   const ctx: any = {
     hasUI: true,
@@ -50,19 +49,11 @@ function fixture(t: any, retained: any[] = []) {
       commands.set(name, def);
     },
     appendEntry(customType: string, data: any) {
-      if (
-        customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE &&
-        (typeof receiptFailure === "function" ? receiptFailure(data) : receiptFailure)
-      )
-        throw Error("receipt unavailable");
       entries.push({ type: "custom", customType, data: structuredClone(data) });
     },
     sendMessage(message: any, options: any) {
-      if (transport === "reject")
-        throw Object.assign(Error("not accepted"), { deliveryNotAccepted: true });
-      if (transport === "ambiguous") throw Error("unknown acceptance");
       messages.push({ message: structuredClone(message), options, at: Date.now() });
-      if (transport === "ok") persist(message);
+      if (transport === "persist") persist(message);
     },
   };
   const quiet = installQuietState(pi, 5, () => "send");
@@ -130,9 +121,6 @@ function fixture(t: any, retained: any[] = []) {
     },
     setPending(v: boolean) {
       pending = v;
-    },
-    failReceipts(v: boolean | ((data: any) => boolean)) {
-      receiptFailure = v;
     },
     transport(v: typeof transport) {
       transport = v;
@@ -465,124 +453,56 @@ test(
     }
   },
 );
-test(
-  "certified pre-acceptance rejection retries with backoff and receipt persistence recovers " +
-    "without losing broker waiters",
-  async (t) => {
-    const f = fixture(t);
-    f.transport("reject");
-    f.setLive([f.request(1)]);
-    await f.emit("session_start");
-    await f.advance(5);
-    assert.equal(f.messages.length, 0);
-    f.transport("ok");
-    await f.advance(30000);
-    assert.equal(f.messages.length, 1);
-    f.failReceipts(true);
-    f.setLive([f.request(2)]);
-    f.quiet.reconcile(f.ctx);
-    await f.advance(30000);
-    assert.equal(f.messages.length, 1);
-    f.failReceipts(false);
-    await f.advance(300000);
-    assert.equal(f.messages.length, 2);
-    await f.stop();
-  },
-);
-
-test(
-  "partial batch preparation and failed rollback recover automatically while known " + "unsent",
-  async (t) => {
-    const f = fixture(t);
-    f.setLive([f.request(1), f.request(2)]);
-    await f.emit("session_start");
-    let prepared = 0,
-      blocked = false;
-    f.failReceipts((data) => {
-      if (data.state === "dispatching" && ++prepared === 2) blocked = true;
-      return blocked;
-    });
-    await f.advance(5);
-    assert.equal(f.messages.length, 0);
-    f.failReceipts(false);
-    await f.advance(300000);
-    assert.equal(f.messages.flatMap((m) => m.message.details.updates).length, 2);
-    await f.stop();
-  },
-);
-
-test("unknown acceptance is resent once the restarted parent is idle (#660)", async (t) => {
+test("restore reoffers the original ID and payload when the journal has no match", async (t) => {
   const f = fixture(t);
-  f.transport("ambiguous");
-  f.setLive([f.request(1)]);
+  const original = f.request(41);
+  f.transport("unlogged");
+  f.setLive([original]);
   await f.emit("session_start");
   await f.advance(5);
-  assert.equal(f.messages.length, 0);
-  f.transport("ok");
+  assert.deepEqual(f.messages[0].message.details.updates, [original]);
+
+  f.setLive([{ ...original, message: "A changed producer presentation" }]);
   await f.emit("session_start");
-  await f.advance(300000);
-  assert.equal(f.messages.length, 1, "the uncertain wake was resent exactly once");
+  await f.advance(5);
+  assert.equal(f.messages.length, 2);
+  assert.deepEqual(f.messages[1].message.details.updates, [original]);
   await f.stop();
 });
-test(
-  "uncertain dispatch pacing survives restart without muting unrelated new " + "requests",
-  async (t) => {
-    const f = fixture(t);
-    f.transport("ambiguous");
-    f.setLive([f.request(1)]);
-    await f.emit("session_start");
-    await f.advance(5);
-    f.transport("ok");
-    f.setLive([f.request(1), f.request(2)]);
-    await f.emit("session_start");
-    await f.advance(5);
-    assert.equal(f.messages.length, 0);
-    await f.advance(29995);
-    assert.deepEqual(
-      f.messages
-        .flatMap((m) => m.message.details.updates)
-        .map((u) => u.id)
-        .sort(),
-      [f.request(1).id, f.request(2).id],
-    );
-    await f.stop();
-  },
-);
 
-test("a busy parent gets a missing wake again after its turn (#660)", async (t) => {
+test("only a journal entry with the same ID and payload suppresses restore delivery", async (t) => {
   const f = fixture(t);
-  f.transport("unacknowledged");
-  f.setLive([f.request(1)]);
+  const matched = f.request(42),
+    unmatched = f.request(43);
+  f.transport("unlogged");
+  f.setLive([matched, unmatched]);
   await f.emit("session_start");
   await f.advance(5);
-  assert.equal(f.messages.length, 1);
-  f.setBusy(true);
-  await f.advance(120000);
-  assert.equal(f.messages.length, 1, "no resend while the parent is mid-turn");
-  f.setBusy(false);
-  f.transport("ok");
-  await f.emit("agent_settled");
+  f.persist({
+    customType: "harness-state",
+    details: { updates: [matched, { ...unmatched, message: "Not the original payload" }] },
+  });
+
+  await f.emit("session_start");
+  await f.advance(5);
+  assert.equal(f.messages.length, 2);
+  assert.deepEqual(f.messages[1].message.details.updates, [unmatched]);
+  await f.stop();
+});
+
+test("repeated producer offers and scheduling ticks do not resend a live offer", async (t) => {
+  const f = fixture(t),
+    update = f.request(44);
+  f.transport("unlogged");
+  f.setLive([update]);
+  await f.emit("session_start");
+  await f.advance(5);
+  f.quiet.enqueue(f.ctx, update);
+  f.quiet.reconcile(f.ctx);
   await f.advance(60000);
-  assert.equal(f.messages.length, 2, "resent at the turn boundary");
+  assert.equal(f.messages.length, 1);
   await f.stop();
 });
-test(
-  "modal cancellation of the acknowledgement timer cannot silently strand an uncertain " +
-    "dispatch",
-  async (t) => {
-    const f = fixture(t);
-    f.transport("unacknowledged");
-    f.setLive([f.request(1)]);
-    await f.emit("session_start");
-    await f.advance(5);
-    await f.emit("ui_prompt_start");
-    await f.advance(20000);
-    await f.emit("ui_prompt_end");
-    await f.advance(60000);
-    assert.ok(f.messages.length > 1, "the wake is resent after the modal closes");
-    await f.stop();
-  },
-);
 
 test(
   "bounded queue retains overflow in broker, admits multiple children fairly and eventually " +
