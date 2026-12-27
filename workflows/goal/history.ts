@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readGoalTasks } from "../../shared/goal-progress.ts";
-import type { ActiveGoal } from "./persistence.js";
+import type { ActiveGoal } from "../../shared/goal-state.ts";
 import type { ProgressStep } from "../../progress/progress-state.js";
 import { goalSessionBranch } from "../../shared/goal-session-state.ts";
 

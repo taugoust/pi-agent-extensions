@@ -51,7 +51,7 @@ export async function validateSavedGoalRepositories(
 ): Promise<string[]> {
   if (!Array.isArray(roots) || roots.length === 0 || roots.length > MAX_SAVED_GOAL_REPOSITORIES)
     throw new Error(`Specify between 1 and ${MAX_SAVED_GOAL_REPOSITORIES} repository roots`);
-  const canonical = [];
+  const canonical: string[] = [];
   for (const root of roots) {
     if (typeof root !== "string") throw new Error("Repository roots must be path strings");
     canonical.push(await canonicalGitRoot(root, signal));

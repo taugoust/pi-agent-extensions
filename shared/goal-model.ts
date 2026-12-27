@@ -2,71 +2,7 @@ import { randomUUID } from "node:crypto";
 import { step } from "./goal-lifecycle-machine.ts";
 import { validateProgressArguments, type ProgressStep } from "./goal-checklist.ts";
 
-/** Canonical execution record shared by the session engine and saved-goal registry adapters.
- * Catalog/ownership metadata is intentionally not part of this execution record; adapters map
- * catalog revisions and ownership fences separately rather than treating projections as
- * execution state.
- */
-export type GoalStatus =
-  | "active"
-  | "paused"
-  | "blocked"
-  | "usage_limited"
-  | "budget_limited"
-  | "complete"
-  | "cleared";
-
-export interface GoalRecord {
-  id: string;
-  activationId?: string;
-  revision?: number;
-  tasks?: ProgressStep[];
-  requests?: Record<
-    string,
-    {
-      fingerprint: string;
-      result: {
-        goalId: string;
-        activationId: string;
-        revision: number;
-        status: string;
-        steps: ProgressStep[];
-      };
-    }
-  >;
-  progressId?: string;
-  text: string;
-  brief?: string;
-  status: GoalStatus;
-  startedAt: number;
-  updatedAt: number;
-  lastTaskUpdateAt?: number;
-  iteration: number;
-  tokenBudget?: number;
-  continuationLimits?: { automaticTurns?: number | null; noProgressTurns?: number | null };
-  tokenBudgetExplicit?: boolean;
-  tokensUsed: number;
-  timeUsedSeconds: number;
-  baselineTokens: number;
-  activeStartedAt?: number;
-  automaticModelTurns: number;
-  toolFreeRepeatCount: number;
-  lastToolFreeOutputFingerprint?: string;
-  safetyPauseCause?: "continuation_limit" | "no_progress";
-  safetyResetPending?: boolean;
-  waiting?: { reason: string; resumeAt?: number };
-  lastWake?: unknown;
-  lastBlocker?: { at: number; reason: string; evidence: string; repeatedTurns: number };
-}
-
-export interface GoalAccountingRecord {
-  status: string;
-  baselineTokens: number;
-  tokensUsed: number;
-  timeUsedSeconds: number;
-  activeStartedAt?: number;
-  updatedAt: number;
-}
+import type { GoalAccountingRecord, GoalRecord, GoalStatus } from "./goal-state.ts";
 
 /** Construct a fresh canonical Goal. IDs and timestamps may be injected by adapters/tests. */
 export function createGoalRecord(input: {
@@ -155,33 +91,6 @@ export function checkpointGoalRecordTime<T extends GoalAccountingRecord>(
   continueClock: boolean,
 ): T {
   return step(goal, { type: "checkpoint", now, continueClock });
-}
-
-/**
- * Control-plane fingerprint: intentionally excludes usage, clocks, iteration, and safety counters.
- * Both session and saved adapters should increment/fence their control revision only when this
- * fingerprint changes, not when an accounting observation refreshes the Goal projection.
- */
-export function goalControlFingerprint(
-  goal: Pick<GoalRecord, "id" | "text" | "status" | "tokensUsed"> & Partial<GoalRecord>,
-): string {
-  return JSON.stringify([
-    goal.id,
-    goal.activationId ?? goal.id,
-    goal.progressId ?? goal.id,
-    goal.text,
-    goal.brief,
-    goal.status,
-    goal.tasks?.map((task) => [task.id, task.text, task.status]),
-    goal.tokenBudget,
-    goal.tokenBudgetExplicit,
-    goal.continuationLimits?.automaticTurns,
-    goal.continuationLimits?.noProgressTurns,
-    goal.waiting ? [goal.waiting.reason, goal.waiting.resumeAt] : undefined,
-    goal.safetyPauseCause,
-    goal.safetyResetPending,
-    Object.entries(goal.requests ?? {}).map(([id, receipt]) => [id, receipt.fingerprint]),
-  ]);
 }
 
 /** Goal lifetime and execution lifetime are different: a paused Goal is retained. */

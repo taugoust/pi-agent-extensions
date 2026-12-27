@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { OwnedWorktree } from "../../shared/subagent-worktrees.ts";
 import { findMergedPrWorktree } from "./merged-pr-worktree.ts";
-import type { GoalPr } from "./prs.ts";
+import type { GoalPr } from "../../shared/goal-state.ts";
 
 const pr: GoalPr = {
   ref: "github.com/team/project#42",

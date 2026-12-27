@@ -1,18 +1,7 @@
 import { MAX_GOAL_WAIT_REASON_LENGTH } from "../../shared/goal-text-limits.ts";
 import type { RuntimeLifetime } from "../../shared/runtime-lifetime.ts";
 
-export interface GoalWait {
-  reason: string;
-  resumeAt?: number;
-}
-
-export type GoalWakeReason = "deadline" | "custom_message" | "user_input" | "explicit_resume";
-export interface GoalWake {
-  at: number;
-  reason: GoalWakeReason;
-  /** Message type only, never message content or an inferred worker association. */
-  customType?: string;
-}
+import type { GoalWait, GoalWake, GoalWakeReason } from "../../shared/goal-state.ts";
 
 export const GOAL_WAIT_WAKE_SEMANTICS = {
   subscription: "none",

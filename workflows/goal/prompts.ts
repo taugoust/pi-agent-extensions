@@ -1,16 +1,14 @@
 import { formatTokenCount } from "./accounting.js";
 import { MIN_GOAL_WAIT_DELAY_MS } from "./wait.js";
 
-import type { GoalStatus as CanonicalGoalStatus } from "../../shared/goal-model.ts";
-/** Cleared records are retained by storage/history, never active session state. */
-export type GoalStatus = Exclude<CanonicalGoalStatus, "cleared">;
+import type { ActiveGoalStatus } from "../../shared/goal-state.ts";
 
 export interface GoalPromptContext {
   id: string;
   activationId?: string;
   text: string;
   brief?: string;
-  status: GoalStatus;
+  status: ActiveGoalStatus;
   iteration: number;
   tokenBudget?: number;
   tokensUsed: number;
@@ -43,7 +41,7 @@ export function buildObjectiveUpdatedPrompt(goal: GoalPromptContext) {
   );
 }
 
-export function buildResumePrompt(goal: GoalPromptContext, stoppedStatus: GoalStatus) {
+export function buildResumePrompt(goal: GoalPromptContext, stoppedStatus: ActiveGoalStatus) {
   const budgetLine =
     goal.tokenBudget === undefined ? "" : `\nToken budget: ${formatBudget(goal)} used.`;
   return (
@@ -180,7 +178,7 @@ function formatBudget(goal: GoalPromptContext) {
   return `${formatTokenCount(goal.tokensUsed)}/${formatTokenCount(goal.tokenBudget ?? 0)}`;
 }
 
-function stoppedStatusLabel(status: GoalStatus) {
+function stoppedStatusLabel(status: ActiveGoalStatus) {
   if (status === "usage_limited") return "usage-limited";
   if (status === "budget_limited") return "budget-limited";
   return status;

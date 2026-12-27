@@ -1,4 +1,4 @@
-import type { GoalPr } from "./prs.ts";
+import type { GoalPr } from "../../shared/goal-state.ts";
 import type { OwnedWorktree } from "../../shared/subagent-worktrees.ts";
 
 import {

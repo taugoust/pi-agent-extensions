@@ -32,15 +32,24 @@ import {
 } from "./goal-contract.js";
 import { appendGoalPromptMarker } from "./markers.js";
 import {
-  type ActiveGoal,
   GOAL_ACCOUNTING_ENTRY_TYPE,
   latestPersistedGoal,
-  type SafetyPauseCause,
   serializeGoalState,
 } from "./persistence.js";
 import { archiveGoal } from "./history.js";
 import { appendGoalCheckpoint, goalSessionBranch } from "../../shared/goal-session-state.ts";
-import { buildContinuePrompt, type GoalPromptContext, type GoalStatus } from "./prompts.js";
+import { buildContinuePrompt, type GoalPromptContext } from "./prompts.js";
+import type {
+  ActiveGoal,
+  ActiveGoalStatus,
+  GoalStatus,
+  GoalStopRequest,
+  SafetyPauseCause,
+  GoalWait,
+  GoalWake,
+  GoalPr,
+  PrEvent,
+} from "../../shared/goal-state.ts";
 import { resetGoalSafetyEpoch } from "./safety.js";
 import { step as stepGoalPolicy } from "./goal-policy-machine.ts";
 import {
@@ -82,17 +91,10 @@ import {
   type GoalSettingsLoadIssue,
 } from "./settings.js";
 import { assertGoalToolsAvailable, goalToolsAvailable } from "./tool-policy.js";
-import { type GoalWait, type GoalWake, GoalWaitTimer } from "./wait.js";
+import { GoalWaitTimer } from "./wait.js";
 import { step as stepGoalWait, type State as GoalWaitState } from "./goal-wait-machine.ts";
 import { WorkflowMutex, type WorkflowMutexOwner } from "./workflow-mutex.js";
-import {
-  applyPrEvent,
-  isWakeEvent,
-  openPrRefs,
-  PrWatchers,
-  type GoalPr,
-  type PrEvent,
-} from "./prs.ts";
+import { applyPrEvent, isWakeEvent, openPrRefs, PrWatchers } from "./prs.ts";
 
 export {
   GOAL_BLOCKED_TOOL,
@@ -100,43 +102,6 @@ export {
   GOAL_TOOL_NAMES,
   GOAL_WAIT_TOOL,
 } from "./tool-policy.js";
-
-export type GoalStopRequest =
-  | { kind: "explicit_pause"; expectedGoalId: string }
-  | { kind: "budget_limit"; expectedGoalId: string; reason: string }
-  | {
-      kind: "safety_pause";
-      expectedGoalId: string;
-      cause: SafetyPauseCause;
-      abortTurn: boolean;
-      reason: string;
-    }
-  | { kind: "retry_exhausted"; expectedGoalId: string; reason: string }
-  | {
-      kind: "tools_unavailable";
-      expectedGoalId: string;
-      abortTurn: boolean;
-      recordUsage: boolean;
-    }
-  | {
-      kind: "blocker_report";
-      expectedGoalId: string;
-      reason: string;
-      evidence?: string;
-      repeatedTurns?: number;
-    }
-  | {
-      kind: "agent_interruption";
-      expectedGoalId: string;
-      status: "paused" | "blocked" | "usage_limited";
-      reason: string;
-    }
-  | {
-      kind: "activation_rollback";
-      expectedGoalId: string;
-      restoreGoal: ActiveGoal;
-      abortTurn: boolean;
-    };
 
 export interface StatusContext {
   cwd: string;
@@ -158,7 +123,7 @@ export const GOAL_STATE_ENTRY_TYPE = "goal-state";
 export const MAX_GOAL_ID_LENGTH = 128;
 
 /** Canonical Goal state passed to the in-process managed-run publisher. */
-export type GoalStateSnapshotStatus = GoalStatus | "cleared";
+export type GoalStateSnapshotStatus = ActiveGoalStatus | "cleared";
 
 export interface GoalStateSnapshot {
   goalId: string;
@@ -397,7 +362,9 @@ export class GoalRuntime {
     return true;
   }
 
-  ownsWorkflow(goal: ActiveGoal | undefined = this.activeGoal) {
+  ownsWorkflow(
+    goal: ActiveGoal | undefined = this.activeGoal,
+  ): goal is ActiveGoal & { status: "active" } {
     return stepGoalLifecycle(undefined, {
       type: "owns_workflow",
       goal,
@@ -542,7 +509,10 @@ export class GoalRuntime {
     return this.goalRunDecision({ type: "clear_guard_for_active_goal" }).value === true;
   }
 
-  isCurrentOwnedGoalPrompt(goalId: string, workflowOwned: boolean) {
+  isCurrentOwnedGoalPrompt(
+    goalId: string,
+    workflowOwned: boolean,
+  ): this is this & { activeGoal: ActiveGoal } {
     return (
       this.goalRunDecision({ type: "owned_goal_prompt_current", goalId, workflowOwned }).value ===
       true
@@ -1758,10 +1728,10 @@ export function createGoal(
   status: "active" | "paused" = "active",
 ): ActiveGoal {
   const record = createGoalRecord({ text, tokenBudget, baselineTokens, now: Date.now(), status });
-  return record as ActiveGoal;
+  return { ...record, status };
 }
 
-export function transitionGoal(goal: ActiveGoal, requestedStatus: GoalStatus): ActiveGoal {
+export function transitionGoal(goal: ActiveGoal, requestedStatus: ActiveGoalStatus): ActiveGoal {
   return transitionGoalRecord(goal, requestedStatus, Date.now());
 }
 
@@ -1790,7 +1760,7 @@ export function nextGoalInstance(goal: ActiveGoal): ActiveGoal {
   });
 }
 
-export function editedGoalStatus(status: GoalStatus): GoalStatus {
+export function editedGoalStatus(status: ActiveGoalStatus): ActiveGoalStatus {
   const result = stepGoalLifecycle({ status, tokensUsed: 0 }, { type: "edit" });
   if (!result.accepted) throw new Error("Goal edit rejected");
   return result.status;

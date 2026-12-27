@@ -10,7 +10,8 @@ import {
   reconcileInactiveGoalContextContract,
 } from "./goal-contract.js";
 import { extractContinuationMarker, extractGoalPromptMarker } from "./markers.js";
-import { type ActiveGoal, loadGoalStateFromSession } from "./persistence.js";
+import { loadGoalStateFromSession } from "./persistence.js";
+import type { ActiveGoal } from "../../shared/goal-state.ts";
 import { step as lifecycleStep } from "../../shared/goal-lifecycle-machine.ts";
 import type { GoalRunController } from "./run-protocol.js";
 import {
@@ -24,6 +25,7 @@ import {
   isRetryableGoalInterruption,
   isUsageLimitedGoalInterruption,
   resetGoalSafetyEpoch,
+  sameGoalActivation,
   STATUS_KEY,
   type StatusContext,
   truncateNotification,
@@ -342,15 +344,10 @@ export function registerGoalLifecycle(
     }
 
     const restoredState = loadGoalStateFromSession(ctx);
-    if (
-      lifecycleStep(undefined, {
-        type: "same_activation",
-        left: restoredState.goal,
-        right: runtime.activeGoal,
-      })
-    ) {
-      runtime.activeGoal = restoredState.goal;
-    }
+    const restoredGoal = sameGoalActivation(restoredState.goal, runtime.activeGoal)
+      ? restoredState.goal
+      : undefined;
+    if (restoredGoal) runtime.activeGoal = restoredGoal;
     const usageRecorded = runtime.recordGoalUsage(runtime.activeGoal, ctx);
     if (usageRecorded) {
       runtime.persistGoal(runtime.activeGoal);

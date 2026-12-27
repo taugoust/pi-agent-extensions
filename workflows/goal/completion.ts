@@ -6,7 +6,7 @@ import type {
   CompletionQueryResultFor,
 } from "../../shared/goal-completion-policy.ts";
 import { notifyTerminal } from "./errors.js";
-import type { ActiveGoal } from "./persistence.js";
+import type { ActiveGoal } from "../../shared/goal-state.ts";
 import { formatFooterStatus, STATUS_KEY, transitionGoal, type GoalRuntime } from "./runtime.js";
 
 import { completionSummaryRejection } from "./completion-summary.ts";

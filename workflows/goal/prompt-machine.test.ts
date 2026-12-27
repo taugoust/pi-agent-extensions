@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { step, type Event, type State } from "./prompt-machine.ts";
-import type { ActiveGoal } from "./persistence.js";
+import type { ActiveGoal } from "../../shared/goal-state.ts";
 import type { ContinuationTicket } from "./runtime.js";
 
 const goal = (overrides: Partial<ActiveGoal> = {}): ActiveGoal =>

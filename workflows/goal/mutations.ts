@@ -18,7 +18,7 @@ import {
 } from "../../progress/progress-state.js";
 import { currentTokenTotal } from "./accounting.js";
 import { createGoal, type GoalRuntime } from "./runtime.js";
-import type { ActiveGoal } from "./persistence.js";
+import type { ActiveGoal } from "../../shared/goal-state.ts";
 
 function createAdmissionMessage(decision: Exclude<GoalAdmissionDecision, { accepted: true }>) {
   const messages = {
@@ -211,12 +211,13 @@ export function bindGoalMutations(
       });
       if (!workflow.accepted) throw new Error("Another workflow currently owns this session");
     } else {
+      if (!previous) throw new Error("No current goal. Create one with action:create");
       const decision = step(undefined, {
         type: "admission",
         event: {
           type: "mutation.update",
-          currentGoalExists: previous !== undefined,
-          currentStatus: previous?.status,
+          currentGoalExists: true,
+          currentStatus: previous.status,
           goal: previous,
           seen: runtime.modelSeenGoal,
           child: options.child,
@@ -225,12 +226,11 @@ export function bindGoalMutations(
       });
       if (!decision.accepted) {
         const messages = {
-          "no-current-goal": "No current goal. Create one with action:create",
           "stale-goal": `Task update rejected: ${decision.detail}`,
           "child-removal-forbidden":
             "Dedicated child scope removal is owned by its authenticated parent",
         } as const;
-        if (decision.reason === "stale-goal" && previous) runtime.markGoalSeen(previous);
+        if (decision.reason === "stale-goal") runtime.markGoalSeen(previous);
         throw new Error(messages[decision.reason] ?? "Goal task update rejected");
       }
       const previousTasks = readGoalTasks(ctx, previous);

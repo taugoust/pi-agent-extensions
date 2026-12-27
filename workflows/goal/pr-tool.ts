@@ -1,18 +1,9 @@
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { goalSessionBranch } from "../../shared/goal-session-state.ts";
-import {
-  checkPr,
-  gateResult,
-  MAX_GOAL_PRS,
-  parsePrRef,
-  prFromCheck,
-  type GoalPr,
-  type PrCheck,
-  type PrEvent,
-  withHead,
-} from "./prs.ts";
+import { checkPr, gateResult, MAX_GOAL_PRS, parsePrRef, prFromCheck, withHead } from "./prs.ts";
 import { step } from "./pr-record-machine.ts";
+import type { GoalPr, PrCheck, PrEvent } from "../../shared/goal-state.ts";
 import { step as lifecycleStep } from "../../shared/goal-lifecycle-machine.ts";
 import type {
   CompletionQueryEvent,
@@ -103,7 +94,7 @@ export async function unmergedPrs(
       url: pr.url,
       verdict: check.verdict,
       state: check.state,
-      ci: check.ci,
+      ci: check.ci ?? undefined,
     })),
   });
   return result.type === "pr_gate_result" ? result.rejection : undefined;

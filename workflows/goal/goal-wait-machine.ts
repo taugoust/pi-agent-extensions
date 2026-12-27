@@ -1,5 +1,5 @@
 import { step as stepGoalLifecycle } from "../../shared/goal-lifecycle-machine.ts";
-import type { GoalWait, GoalWake } from "./wait.ts";
+import type { GoalWait, GoalWake } from "../../shared/goal-state.ts";
 
 export interface Retry {
   goalId: string;
@@ -99,18 +99,26 @@ export type Rejection =
   | "pending_messages"
   | "no_wake_attempt";
 
-export interface Result {
+export type Result = (
+  | { accepted: false; rejection: Rejection }
+  | { accepted: true; rejection?: never }
+) & {
   state: State;
-  accepted: boolean;
   changed?: boolean;
   retryAttempt?: boolean;
-  rejection?: Rejection;
   detail?: string;
   resumeAt?: number;
   watching?: boolean;
   goalPatch?: GoalPatch;
-}
+};
 
+type PatchedResult = Result & ({ accepted: false } | { accepted: true; goalPatch: GoalPatch });
+
+export function step(
+  state: State,
+  event: Extract<Event, { type: "consume_wait" | "restore_after_failure" }>,
+): PatchedResult;
+export function step(state: State, event: Event): Result;
 export function step(state: State, event: Event): Result {
   switch (event.type) {
     case "tool_admission": {
