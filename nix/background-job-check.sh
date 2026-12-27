@@ -1,6 +1,7 @@
 # Inputs: SOURCE_ROOT (source tree), FIXTURES (JavaScript fixtures).
 # EXTENSION_PACKAGE, MODULE_EXTENSION, MODULE_SHARED: installed trees.
 # HAS_TMUX, HAS_NODE, HAS_FLOCK: module package membership; TEST_TMUX: tmux executable.
+# MAINTENANCE_PATH, MAINTENANCE_EXEC, HAS_MAINTENANCE_TIMER, GIT_BIN: host maintenance units.
 set -euo pipefail
 
 workdir="$TMPDIR/background-job-check"
@@ -262,6 +263,12 @@ test -f "$MODULE_SHARED/agentsh-mode.ts"
 test "$HAS_TMUX" = 1
 test "$HAS_NODE" = 1
 test "$HAS_FLOCK" = 1
+# Host maintenance is on by default and runs the shipped entrypoint with git on PATH.
+test "$HAS_MAINTENANCE_TIMER" = 1
+[[ ":${MAINTENANCE_PATH#PATH=}:" == *":$GIT_BIN:"* ]]
+test "$(dirname "${MAINTENANCE_EXEC##* }")" = "$MODULE_SHARED"
+test -f "$MODULE_SHARED/host-maintenance.ts"
+test -f "$MODULE_SHARED/upgrade-floor.ts"
 
 test -f "$EXTENSION_PACKAGE/background-job/index.ts"
 test -f "$EXTENSION_PACKAGE/shared/process-identity.mjs"

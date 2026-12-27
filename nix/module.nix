@@ -36,20 +36,12 @@ let
         inherit pkgs;
         extensions = selectedExtensions;
         skills = selectedSkills;
-      };
-  maintenance = cfg.hostMaintenance;
-  maintenanceBundle =
-    (import ./mk-extension-bundle.nix {
-      inherit self lib;
-    })
-      {
-        inherit pkgs;
-        name = "pi-host-maintenance";
         entries = [
-          "shared/standalone.mjs"
+          "shared/upgrade-floor.ts"
           "shared/host-maintenance.ts"
         ];
       };
+  maintenance = cfg.hostMaintenance;
   needsSharedRuntime = lib.any (
     name: builtins.elem name registry.sharedRuntimeExtensionNames
   ) selectedExtensions;
@@ -289,15 +281,12 @@ in
         + "used as a model resolves to that tier's model on the session's provider.";
     };
     hostMaintenance = {
-      enable = lib.mkEnableOption (
-        "the one host-wide maintenance timer for retained native worker groups and background jobs"
-      );
-      sdk = lib.mkOption {
-        type = lib.types.str;
-        example = lib.literalExpression ''"''${pi-coding-agent}/lib/node_modules/pi-monorepo"'';
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
         description =
-          "Installed Node package directory of @earendil-works/pi-coding-agent. "
-          + "The maintainer imports this SDK. The compiled Pi binary does not provide one.";
+          "Whether to declare the one host-wide maintenance timer for retained native worker "
+          + "groups and background jobs.";
       };
       interval = lib.mkOption {
         type = lib.types.str;
@@ -804,6 +793,7 @@ in
             PI_CODING_AGENT_DIR = "${config.home.homeDirectory}/${cfg.agentDir}";
             PATH = lib.makeBinPath [
               pkgs.nodejs_24
+              pkgs.git
               pkgs.tmux
               pkgs.util-linux
               pkgs.systemd
@@ -814,9 +804,7 @@ in
         ExecStart = lib.escapeShellArgs [
           "${pkgs.nodejs_24}/bin/node"
           "--experimental-transform-types"
-          "${maintenanceBundle}/shared/standalone.mjs"
-          maintenance.sdk
-          "${maintenanceBundle}/shared/host-maintenance.ts"
+          "${bundle}/shared/host-maintenance.ts"
         ];
       };
     };
