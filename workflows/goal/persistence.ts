@@ -23,8 +23,8 @@ export type GoalAccountingCheckpoint = Pick<
 interface SessionContext {
   sessionManager?: {
     getSessionId?: () => string;
-    getBranch?: () => readonly RestoreEntry[];
-    getEntries?: () => readonly RestoreEntry[];
+    getBranch?: () => RestoreEntry[];
+    getEntries?: () => RestoreEntry[];
   };
 }
 

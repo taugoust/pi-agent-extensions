@@ -177,7 +177,10 @@ export function step<E extends RuntimeEvent>(state: unknown, event: E): RuntimeR
 export function step(
   state: Pick<State, "status" | "tokensUsed" | "tokenBudget">,
   event: Extract<ExecutionEvent, { type: "edit" }>,
-): Result<Exclude<GoalStatus, "complete" | "cleared" | "budget_limited">>;
+): Extract<
+  Result<Exclude<GoalStatus, "complete" | "cleared" | "budget_limited">>,
+  { accepted: true }
+>;
 export function step(
   state: Pick<State, "status" | "tokensUsed" | "tokenBudget">,
   event: ExecutionEvent,

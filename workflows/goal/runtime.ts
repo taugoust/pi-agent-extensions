@@ -1761,9 +1761,7 @@ export function nextGoalInstance(goal: ActiveGoal): ActiveGoal {
 }
 
 export function editedGoalStatus(status: ActiveGoalStatus): ActiveGoalStatus {
-  const result = stepGoalLifecycle({ status, tokensUsed: 0 }, { type: "edit" });
-  if (!result.accepted) throw new Error("Goal edit rejected");
-  return result.status;
+  return stepGoalLifecycle({ status, tokensUsed: 0 }, { type: "edit" }).status;
 }
 
 export function incrementGoal(goal: ActiveGoal): ActiveGoal {
