@@ -1025,6 +1025,17 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   assert.equal(retryTimers, 0);
   await service.manageSavedGoal({ scope: "saved", action: "list" }, f.ctx);
   assert.equal(checkPrCalls, 2);
+  await service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "update",
+      goal_id: host.id,
+      objective: "Keep tracking the host PR",
+      request_id: "update-host-goal-after-pr-failure",
+    },
+    f.ctx,
+  );
+  assert.equal(checkPrCalls, 3);
   const reconsidered = (await store.load()).entries.find(({ id }) => id === host.id)
     .hostPrFailures[0];
   assert.equal(reconsidered.eventId, event.watchEventId);

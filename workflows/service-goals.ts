@@ -1251,7 +1251,12 @@ export async function createWorkflowGoals(
       if (!sameOwner) throw new Error("Saved-Goal owner session/workspace changed");
       if (params.action === "list" || params.action === "status")
         return readSavedGoals(params, signal);
-      return mutateSavedGoal(params, caller, signal);
+      const result = await mutateSavedGoal(params, caller, signal);
+      current();
+      await prTracking.recover();
+      current();
+      signal?.throwIfAborted();
+      return result;
     },
     forgetLegacyGoalFromHumanUi,
     /** Internal read-only PR provenance. Not an RPC action or physical cleanup proof. */
