@@ -662,7 +662,6 @@ test("#699 direct reap reloads a target evicted during its target refresh", asyn
     assert.equal(target, f.group);
     observationStarted();
     await gate;
-    f.manager.indexRetainedGroup(f.group);
     f.manager.groups.delete(f.group.id);
   };
   f.manager.reapGroup = async () => {
