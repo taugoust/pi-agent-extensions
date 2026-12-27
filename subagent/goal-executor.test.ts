@@ -475,93 +475,117 @@ test(
   },
 );
 
-test("a Goal worker that never starts blocks its saved Goal and notifies the parent", async () => {
-  const cwd = await mkdtemp(join(tmpdir(), "goal-never-ready-"));
+test("a Goal worker that never starts is blocked, notified and cleared after reload", async () => {
+  const root = await mkdtemp(join(tmpdir(), "goal-never-started-"));
+  const env = {
+    launcher: process.env.PI_TUI_WORKER_LAUNCHER,
+    mode: process.env.PI_TUI_WORKER_LAUNCH_MODE,
+  };
+  process.env.PI_TUI_WORKER_LAUNCHER = "/nix/store/fixture/bin/pi";
+  process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
   const store = goalRegistryFixture();
   const notices: any[] = [];
   let launches = 0;
-  let group: any;
-  const manager: any = Object.create(TuiNativeManager.prototype);
-  manager.ready = () => true;
-  manager.disposition = () => "native";
-  manager.save = () => {};
-  manager.loadRetainedGoal = () => {};
-  manager.manifest = () => undefined;
-  manager.tmux = { resolveCaller: async () => {} };
-  manager.owned = (_owner: string, jobId: string) => (group?.id === jobId ? group : undefined);
-  manager.notify = (notice: unknown) => notices.push(notice) > 0;
-  manager.launch = async (spec: any) => {
-    launches++;
-    group = {
-      id: "job",
-      owner: "owner",
-      children: [{ taskId: "task", childId: "child", attempt: 1, state: "launching", spec }],
+  // A real manager and executor over the same state. Only tmux and the parent are fixtures.
+  const runtime = () => {
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => true,
+      16,
+    );
+    manager.tmux.resolveCaller = async () => ({
+      socketPath: join(root, "tmux.sock"),
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "1".repeat(64),
+    });
+    manager.tmux.launch = async () => {
+      launches++;
+      throw new Error("The tmux launcher failed");
     };
-    return { details: { job_id: group.id } };
+    manager.tmux.stopUncommittedStartup = async () => {};
+    manager.activate("owner", (notice: unknown) => notices.push(notice) > 0);
+    const executor = createDelegatedGoalExecutor({
+      sessionId: "owner",
+      runtimeId: "runtime",
+      launch: (goal) =>
+        manager.launchGoal(
+          "owner",
+          root,
+          { task: goal.text, model: "host/model" },
+          {
+            entryId: goal.id,
+            policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+            goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+          },
+        ),
+      async attach(_goal, child) {
+        await manager.awaitGoalReady("owner", child);
+        return assert.fail("a worker that never started has no Goal handle");
+      },
+      launchFailure: (goal) => manager.goalLaunchFailure("owner", goal.child!, goal.id),
+      recover: async (goal) =>
+        (await manager.goalIsLive("owner", goal.child!, goal.id))
+          ? assert.fail("a worker that never started is not live")
+          : null,
+      verifyStopped: (goal) => manager.verifyGoalStopped("owner", goal.child!, goal.id),
+    });
+    const registry = new DelegatedGoalRegistry("owner", executor, store.save, store.load(), {
+      initial: store.loadIntent(),
+      save: store.saveIntent,
+    });
+    return { manager, registry };
   };
-  // The scheduled launch of this attempt fails before its worker is ready.
-  manager.refresh = async (_owner: string, target: any) => {
-    const child = target.children[0];
-    child.state = "failed";
-    child.error = "The worker exited before it was ready";
-    manager.notifyTerminal(target, child);
-  };
-  const executor = createDelegatedGoalExecutor({
-    sessionId: "owner",
-    runtimeId: "runtime",
-    launch: (goal) =>
-      manager.launchGoal(
-        "owner",
-        cwd,
-        { task: goal.text, model: "host/model" },
-        {
-          entryId: goal.id,
-          policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
-          goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
-        },
-      ),
-    async attach(_goal, child) {
-      await manager.awaitGoalReady("owner", child);
-      return assert.fail("a worker that never started has no Goal handle");
-    },
-    async verifyStopped() {},
-  });
-  const registry = new DelegatedGoalRegistry("owner", executor, store.save, store.load(), {
-    initial: store.loadIntent(),
-    save: store.saveIntent,
-  });
-  const start = (requestId: string) => {
+  const act = (registry: DelegatedGoalRegistry, action: string, requestId: string) => {
     const goal = registry.snapshot().entries[0];
     return registry.mutate("owner", {
-      action: "goals.start",
+      action,
       requestId,
       expectedGoalId: goal.id,
       expectedEntryRevision: goal.revision,
-    });
+    } as any);
   };
+  let first: ReturnType<typeof runtime> | undefined;
+  let second: ReturnType<typeof runtime> | undefined;
   try {
-    await registry.mutate("owner", {
+    first = runtime();
+    await first.registry.mutate("owner", {
       action: "goals.create",
       requestId: "create",
       expectedGoalId: null,
-      objective: "never ready",
+      objective: "never started",
     });
-    const started = await start("start");
+    const started = await act(first.registry, "goals.start", "start");
     assert.equal(started.entries[0].status, "active");
-    assert.equal(started.entries[0].child?.childId, "child");
-    await registry.refresh();
-    const saved = store.load().entries[0];
-    assert.equal(saved.status, "blocked");
-    assert.ok(saved.summary);
-    assert.equal(saved.child?.childId, "child");
+    const child = started.entries[0].child;
+    await first.registry.refresh();
+    assert.equal(store.load().entries[0].status, "blocked");
+    assert.deepEqual(store.load().entries[0].child, child);
     assert.deepEqual(store.loadIntent(), []);
-    assert.equal(notices.length, 1);
-    assert.equal(notices[0].child_id, "child");
-    assert.equal(notices[0].state, "failed");
-    await assert.rejects(start("retry"));
-    assert.equal(launches, 1, "the failed attempt is never launched again by Start");
+    assert.deepEqual(
+      notices.map((notice) => [notice.child_id, notice.state]),
+      [[child?.childId, "failed"]],
+    );
+    await assert.rejects(act(first.registry, "goals.start", "retry"));
+    await first.manager.shutdown();
+    second = runtime();
+    const cleared = await act(second.registry, "goals.clear", "clear");
+    assert.equal(cleared.entries[0].status, "cleared");
+    assert.equal(launches, 1, "the failed attempt is never launched again");
   } finally {
-    await rm(cwd, { recursive: true, force: true });
+    await first?.manager.shutdown();
+    await second?.manager.shutdown();
+    for (const [key, value] of [
+      ["PI_TUI_WORKER_LAUNCHER", env.launcher],
+      ["PI_TUI_WORKER_LAUNCH_MODE", env.mode],
+    ] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(root, { recursive: true, force: true });
   }
 });
 

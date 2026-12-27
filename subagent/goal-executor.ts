@@ -112,6 +112,8 @@ export function createDelegatedGoalExecutor(options: {
     action: "goals.start" | "goals.resume",
   ): Promise<unknown>;
   recover?(entry: Readonly<DelegatedGoalEntry>): Promise<GoalChildHandle | null>;
+  /** Why the linked attempt's worker never started, from its durable launch record. */
+  launchFailure?(entry: Readonly<DelegatedGoalEntry>): Promise<string | null>;
   verifyStopped?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
   findLaunch?(entry: Readonly<DelegatedGoalEntry>): Promise<DelegatedGoalChild | null>;
   verifyClearable?(context: DelegatedGoalClearVerification): Promise<void>;
@@ -148,7 +150,7 @@ export function createDelegatedGoalExecutor(options: {
     }
   >();
   const restorationFailures = new Map<string, string>();
-  /** Why a launched attempt never ran its Goal, reported once its stop is proven. */
+  /** Why a ready worker of this runtime refused to run its Goal. */
   const startFailures = new Map<string, string>();
   const freeze = <T>(value: T): T => {
     if (value && typeof value === "object" && !Object.isFrozen(value)) {
@@ -786,6 +788,27 @@ export function createDelegatedGoalExecutor(options: {
       }),
     observe: (entry: Readonly<DelegatedGoalEntry>) =>
       serialize(async () => {
+        // An attempt whose Goal never started is blocked. Its stop counts only when proven.
+        const failure =
+          entry.child && !bindings.has(entry.id)
+            ? (startFailures.get(entry.id) ?? (await options.launchFailure?.(entry)))
+            : undefined;
+        if (failure) {
+          let stopped = true;
+          try {
+            await verifyStopped(entry);
+            startFailures.delete(entry.id);
+          } catch {
+            stopped = false;
+          }
+          return {
+            status: "blocked" as const,
+            executionStopped: stopped,
+            waiting: null,
+            summary: failure,
+            goalId: undefined,
+          };
+        }
         await recover(entry);
         // A missing in-memory binding is not stop evidence. Reconcile only from
         // the exact durable task/attempt process proof, never by relaunching.
@@ -796,8 +819,6 @@ export function createDelegatedGoalExecutor(options: {
           } catch {
             return null;
           }
-          const failure = startFailures.get(entry.id);
-          startFailures.delete(entry.id);
           const completed = await options.retainedCompletion?.(entry);
           if (completed) {
             validate(completed);
@@ -806,13 +827,12 @@ export function createDelegatedGoalExecutor(options: {
             return completed;
           }
           return {
-            status: failure ? ("blocked" as const) : ("paused" as const),
+            status: "paused" as const,
             executionStopped: true,
             waiting: null,
             summary:
-              failure ??
               "Dedicated child execution stopped during parent reload. " +
-                "Explicit Resume is required.",
+              "Explicit Resume is required.",
             goalId: undefined,
           };
         }

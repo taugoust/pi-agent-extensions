@@ -2487,6 +2487,10 @@ export default function (pi: ExtensionAPI) {
               return null;
             return await managedHandle(entry, entry.child);
           },
+          async launchFailure(entry) {
+            if (!nativeTui(ctx)?.ownsGoalGroup(sessionId, entry.child!)) return null;
+            return await nativeTui(ctx)!.goalLaunchFailure(sessionId, entry.child!, entry.id);
+          },
           async verifyCleanup(entry) {
             if (!entry.child || entry.child.backend !== "pi-auto")
               throw new Error("Only a started Pi Auto Goal has cleanup to check");

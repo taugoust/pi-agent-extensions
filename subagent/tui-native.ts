@@ -6955,6 +6955,18 @@ export class TuiNativeManager {
     };
   }
   async goalManifest(owner: string, child: DelegatedGoalChild, entryId: string, retained = false) {
+    const { g, c, m } = await this.goalAttempt(owner, child, entryId, retained);
+    if (!m) throw new Error("Managed Goal assignment or repository scope changed");
+    return { g, c, m };
+  }
+  /** The exact owned current Goal attempt. Only an attempt whose launch failed may lack a
+   * manifest. Its parent group record then names the Goal. */
+  private async goalAttempt(
+    owner: string,
+    child: DelegatedGoalChild,
+    entryId: string,
+    retained: boolean,
+  ) {
     try {
       this.loadRetainedGoal(owner, child);
       const g = this.owned(owner, child.jobId),
@@ -6973,12 +6985,13 @@ export class TuiNativeManager {
       if (!this.isCurrentTaskAttempt(owner, g, c, true, recorded))
         throw new Error("Managed Goal has a successor attempt");
       const m = this.manifest(c);
+      const assignment = m ? m.assignedGoal : c.launch?.rec === "failed" && c.spec.assignedGoal;
       if (
-        !m?.assignedGoal ||
-        m.assignedGoal.entryId !== entryId ||
-        (child.backend ?? "native") !== (m.assignedGoal.backend ?? "native") ||
-        child.piAutoWorkerBin !== m.assignedGoal.piAutoWorkerBin ||
-        JSON.stringify(child.repos ?? []) !== JSON.stringify(m.assignedGoal.repos ?? [])
+        !assignment ||
+        assignment.entryId !== entryId ||
+        (child.backend ?? "native") !== (assignment.backend ?? "native") ||
+        child.piAutoWorkerBin !== assignment.piAutoWorkerBin ||
+        JSON.stringify(child.repos ?? []) !== JSON.stringify(assignment.repos ?? [])
       )
         throw new Error("Managed Goal assignment or repository scope changed");
       return { g, c, m };
@@ -6987,8 +7000,13 @@ export class TuiNativeManager {
     }
   }
   async goalIsLive(owner: string, child: DelegatedGoalChild, entryId: string) {
-    const { c, m } = await this.goalManifest(owner, child, entryId, true);
-    return !c.reaped && !(await this.tmux.inspect(m)).dead;
+    const { c, m } = await this.goalAttempt(owner, child, entryId, true);
+    return !!m && !c.reaped && !(await this.tmux.inspect(m)).dead;
+  }
+  /** Why the exact attempt's worker never started, from its durable launch record. */
+  async goalLaunchFailure(owner: string, child: DelegatedGoalChild, entryId: string) {
+    const { c } = await this.goalAttempt(owner, child, entryId, true);
+    return c.launch?.rec === "failed" ? (c.error ?? "The Goal worker did not start") : null;
   }
   /** The newest coordinator attempt assigned to this Goal, recorded or not. Reaped attempts
    * and launches that never ran a Pi are left out. */
@@ -7085,7 +7103,11 @@ export class TuiNativeManager {
     return managedGoalBinding((await this.goalManifest(owner, child, entryId)).m).identity;
   }
   async verifyGoalStopped(owner: string, child: DelegatedGoalChild, entryId: string) {
-    const { c, m } = await this.goalManifest(owner, child, entryId, true);
+    const { c, m } = await this.goalAttempt(owner, child, entryId, true);
+    // A native launch that durably did nothing never ran a Pi.
+    if (!m && this.launchHadNoEffect(c)) return;
+    if (!m)
+      throw new Error("This Goal worker's launch may have had an effect. Its stop is unproven");
     if (child.backend === "pi-auto") await this.piAuto.verifyVmStopped(owner, child, entryId, m);
     await this.verifyGoalHostStopped(owner, child, entryId, c, m);
   }
