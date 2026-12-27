@@ -5,6 +5,10 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
+import { publishNativeGroupMembership } from "./native-group-store.ts";
+import { atomicPrivateJson } from "./tui-worker-store.ts";
+import { saveOwnedWorktree } from "../shared/subagent-worktrees.ts";
+import { recordFile } from "../shared/worktree-ownership-store.ts";
 import { isDelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 
 const child = {
@@ -653,11 +657,13 @@ test("rotated child retains native, foreground and borrower cleanup obligations"
   const root = await mkdtemp(join(tmpdir(), "pi-auto-rotated-cleanup-"));
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-  const manager: any = Object.create(TuiNativeManager.prototype);
-  manager.root = join(root, "native");
-  manager.disposition = () => "native";
-  manager.groupLimit = 16;
-  manager.inventoryErrors = [];
+  const native = join(root, "native");
+  const manager: any = new TuiNativeManager(
+    native,
+    () => "native",
+    () => false,
+    16,
+  );
   manager.tmux = { inspect: async () => ({ dead: true }) };
   const stableSession = "retained-coordinator-session";
   const current: any = {
@@ -670,19 +676,22 @@ test("rotated child retains native, foreground and borrower cleanup obligations"
   const older: any = {
     taskId: `subagent-task-${"d".repeat(24)}`,
     childId: `subagent-child-${"e".repeat(24)}`,
-    directory: join(root, "older-native"),
+    directory: join(native, "workers", "e".repeat(24)),
     attempt: 1,
     started: true,
     reaped: false,
     state: "completed",
+    operatorCapability: "f".repeat(64),
     spec: { cwd: root },
   };
-  const group = { id: "current-job", owner: "owner", children: [current] };
-  const nested = { id: "older-job", owner: stableSession, children: [older] };
+  const group = { id: `subagent-job-${"1".repeat(24)}`, owner: "owner", children: [current] };
+  const nested = { version: 1, id: `subagent-job-${"2".repeat(24)}`, owner: stableSession };
+  const publish = () => {
+    const retained = { ...nested, children: [older] };
+    publishNativeGroupMembership(native, retained);
+    atomicPrivateJson(join(native, "groups", `${nested.id}.json`), retained);
+  };
   manager.goalManifest = () => ({ g: group, c: current, m: {} });
-  manager.refreshGroupIndex = () => {};
-  manager.groupIndex = new Map([[nested.id, stableSession]]);
-  manager.readGroupFromDisk = () => nested;
   manager.manifest = (value: any) => ({
     ownerSessionId: value === current ? "owner" : stableSession,
     groupId: value === current ? group.id : nested.id,
@@ -702,12 +711,12 @@ test("rotated child retains native, foreground and borrower cleanup obligations"
         { mode: 0o600 },
       );
     }
+    publish();
     await assert.rejects(verify());
     older.reaped = true;
+    publish();
     await verify();
-    const directory = join(process.env.PI_CODING_AGENT_DIR, "state", "subagent-worktrees-v1");
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    const record = {
+    const record: any = {
       version: 1,
       ownerSessionId: "unrelated-owner",
       taskId: older.taskId,
@@ -726,15 +735,10 @@ test("rotated child retains native, foreground and borrower cleanup obligations"
         },
       ],
     };
-    const recordPath = join(
-      directory,
-      `${createHash("sha256")
-        .update(`${record.ownerSessionId}\0${record.taskId}`)
-        .digest("hex")}.json`,
-    );
-    await writeFile(recordPath, JSON.stringify(record), { mode: 0o600 });
+    await saveOwnedWorktree(record);
     await assert.rejects(verify());
-    await rm(recordPath);
+    const registry = join(process.env.PI_CODING_AGENT_DIR, "state", "subagent-worktrees-v1");
+    await rm(recordFile(record.ownerSessionId, record.taskId, registry));
     await verify();
   } finally {
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
