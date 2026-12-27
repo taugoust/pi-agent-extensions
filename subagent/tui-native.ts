@@ -173,7 +173,6 @@ import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
 import {
   managedGoalBinding,
   validateManagedGoalAssignment,
-  type ManagedGoalAssignment,
 } from "./managed-goal.ts";
 import { requestGoalWorker } from "./goal-rpc.ts";
 import { isPiAutoDraftId, piAutoGoalStatusEnvironment } from "./pi-auto-goal-environment.ts";
@@ -216,8 +215,8 @@ import {
   WorktreeReapError,
   reapOwnedWorktrees,
   keptWorktreeReapReport,
-  type ReapReport,
 } from "../shared/worktree-reap.ts";
+import type { ReapReport } from "../shared/worktree-contract.ts";
 import { worktreeHasActiveUsers } from "../shared/worktree-completion-host.ts";
 import { permissionGateOperator } from "../shared/command-authority.ts";
 import { workflowService } from "../workflows/service-contract.ts";
@@ -230,7 +229,9 @@ import {
   validateToolPresentationArguments,
 } from "../shared/tool-presentation.ts";
 import { randomBytes, createHash, createHmac } from "node:crypto";
-import { workerWorktreeContext, type WorktreeIdentity } from "../shared/worker-worktree-context.ts";
+import { workerWorktreeContext } from "../shared/worker-worktree-context.ts";
+import type { WorktreeIdentity } from "../shared/worktree-contract.ts";
+import type { ManagedGoalAssignment } from "../shared/tui-worker-protocol.ts";
 import { auditMissingWorktreeCleanup } from "./retained-worktree-audit.ts";
 import {
   provisionWorktrees,
@@ -242,10 +243,9 @@ import {
   verifyOwnedIntegrationWorktree,
   worktreeOption,
   worktreeGit,
-  type WorktreeOption,
-  type WorktreeInfo,
   type WorktreeConflict,
 } from "../shared/subagent-worktrees.ts";
+import type { WorktreeOption, WorktreeInfo } from "../shared/worktree-contract.ts";
 import {
   readdirSync,
   existsSync,
@@ -270,8 +270,8 @@ import {
   verificationSummary,
   verificationContract,
   workspaceIdentity,
-  type VerificationGate,
 } from "./acceptance.ts";
+import type { VerificationGate } from "../shared/verification-contract.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { TUI_WORKER_CANCEL_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import { deadlineSignal, settlesWithin, withDeadline } from "../shared/deadline.ts";
@@ -320,7 +320,8 @@ import {
   validateRetainedConversationFile,
 } from "./retained-conversation.ts";
 import { validateLiveEvents, validateLiveStatus } from "./live-conversation.ts";
-import { QUIET_STATE_RECEIPT_CUSTOM_TYPE, type QuietUpdate } from "../shared/quiet-state.ts";
+import { QUIET_STATE_RECEIPT_CUSTOM_TYPE } from "../shared/quiet-state.ts";
+import type { QuietUpdate } from "../shared/quiet-state-contract.ts";
 import type {
   TuiWorkerManifest,
   TuiWorkerPlacement,
@@ -952,9 +953,9 @@ export class TuiNativeManager {
   onInventoryChange?: () => void;
   private answering = new WeakSet<Child>();
   readonly tmux = new TuiWorkerTmux();
-  private piAutoBackend?: PiAutoGoalBackend;
+  private piAutoBackend?: PiAutoGoalBackend<Child, Group>;
   /** Pi Auto Goal status, cleanup and recovery checks. */
-  get piAuto(): PiAutoGoalBackend {
+  get piAuto(): PiAutoGoalBackend<Child, Group> {
     return (this.piAutoBackend ??= new PiAutoGoalBackend(this));
   }
   goalStopTimeoutMs = GOAL_STOP_TIMEOUT_MS;

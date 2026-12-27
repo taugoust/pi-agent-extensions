@@ -1,4 +1,4 @@
-import type { QuietStateReceipt, QuietUpdate } from "./quiet-state.js";
+import type { QuietStateReceipt, QuietUpdate } from "./quiet-state-contract.ts";
 import {
   MAX_PARENT_NOTIFICATION_BYTES,
   MAX_QUIET_STATE_BATCH_BYTES,

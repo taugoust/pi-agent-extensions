@@ -4,6 +4,18 @@
  * child-hosted control socket and durable receipts.
  */
 import type { GuidanceBinding } from "./guidance-contract.ts";
+import type { DedicatedGoalPolicy } from "../subagent/goal-policy.ts";
+
+export type ManagedGoalAssignment = {
+  entryId: string;
+  backend?: "native" | "pi-auto";
+  piAutoWorkerBin?: string;
+  repos?: string[];
+  policy: DedicatedGoalPolicy;
+  goalTools: string[];
+  questionnaireEnabled?: boolean;
+  reviewEnabled?: boolean;
+};
 
 export const TUI_WORKER_PROTOCOL = 1 as const;
 export const TUI_WORKER_MAX_FRAME_BYTES = 128 * 1024;
@@ -46,18 +58,18 @@ type TuiWorkerManifestBase = {
   operatorCapabilityHash?: string;
   launchMode?: "guard-only" | "none" | "pi-auto-controller";
   acceptance?: string[];
-  verification?: import("../subagent/acceptance.ts").VerificationGate[];
+  verification?: import("./verification-contract.ts").VerificationGate[];
   tools?: string[];
   /** Trusted profile policy; absent in legacy manifests and therefore false. */
   cleanupWorktreesOnReap?: boolean;
   /** Trusted policy for launches made BY this worker, independently of Goals. */
   automaticWorktrees?: boolean;
-  worktreeIdentity?: import("./worker-worktree-context.ts").WorktreeIdentity;
+  worktreeIdentity?: import("./worktree-contract.ts").WorktreeIdentity;
   /** Physical launch-time effective checkout identity; absent only in legacy manifests. */
   activityCwd?: string;
   sessionFile: string;
   /** Private optional Goal binding on an otherwise ordinary managed worker. */
-  assignedGoal?: import("../subagent/managed-goal.ts").ManagedGoalAssignment;
+  assignedGoal?: ManagedGoalAssignment;
   /** Immutable host wrapper and repository snapshot for a retained pi-auto Goal. */
   piAutoGoal?: {
     workerExecutable: string;

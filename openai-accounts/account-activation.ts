@@ -1,5 +1,5 @@
 import { type AccountStore, getOwnCredential, parseAccountName } from "./account-store.js";
-import type { PersistSelection, SessionSelectionOwner, SyncProvider } from "./accounts.js";
+import type { PersistSelection, SessionSelectionOwner, SyncProvider } from "./session-owner.ts";
 import type {
   AccountActivationErrorCode,
   AccountActivationResult,

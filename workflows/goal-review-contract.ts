@@ -1,4 +1,20 @@
-import type { GoalReviewReference } from "./goal-review.ts";
+export type GoalReviewReference = {
+  id: string;
+  goalId: string;
+  taskId: string;
+  childId: string;
+  attempt: number;
+  title: string;
+  role: "source" | "deliverable";
+  kind: "text" | "image" | "link";
+  at: number;
+  target: string;
+  sha256?: string;
+  bytes?: number;
+  mime?: string;
+  workerEpoch?: string;
+  questionId?: string;
+};
 
 export type GoalReferenceRequest = {
   request_id: string;

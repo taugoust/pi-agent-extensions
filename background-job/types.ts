@@ -1,4 +1,16 @@
-import type { PaneIdentity } from "./external-pane.ts";
+export type PaneIdentity = {
+  socket: string;
+  sessionId: string;
+  windowId: string;
+  serverPid: number;
+  serverToken: string;
+  paneId: string;
+  panePid: number;
+  paneToken?: string;
+  created: string;
+  controlToken?: string;
+  job?: { pid: number; token: string };
+};
 
 export const JOB_SCHEMA_VERSION = 1 as const;
 export const JOB_ID_PATTERN = /^job-[0-9a-f]{24}$/;

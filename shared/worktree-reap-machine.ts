@@ -1,5 +1,5 @@
-import type { OwnedWorktree } from "./subagent-worktrees.ts";
-import type { CompletionInspection } from "./worktree-completion.ts";
+import type { OwnedWorktree } from "./worktree-contract.ts";
+import type { CompletionInspection } from "./worktree-contract.ts";
 import { formatRemainingPaths } from "./worktree-completion-machine.ts";
 import { sameWorktreeBranchIdentity } from "./worktree-physical-identity.ts";
 

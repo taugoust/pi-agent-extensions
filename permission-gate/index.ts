@@ -48,10 +48,10 @@ import {
   installSubagentPermissionSelection,
   createReloadableSubagentPermissionAuthority,
   type ReloadableSubagentPermissionAuthority,
-  type SubagentPermissionRequest,
 } from "../shared/subagent-permission.js";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 
+import type { SubagentPermissionRequest } from "../shared/subagent-permission-contract.ts";
 import { agentSH } from "../sandbox/api.js";
 import {
   commandAuthority as installedCommandAuthority,
@@ -253,7 +253,7 @@ function gateClient(claim: GateClaim): AgentSHPermissionGateClient {
 
 function gateSubagentAuthority(claim: GateClaim): ReloadableSubagentPermissionAuthority {
   const existing = claim.subagentAuthority;
-  if (existing?.authorityAbi === 2 && existing.protocol === PROTOCOL_VERSION) {
+  if (existing) {
     const phase = existing.phase();
     if (phase === "unbound" || phase === "reloading") return existing;
     if (phase === "active" || phase === "draining") {

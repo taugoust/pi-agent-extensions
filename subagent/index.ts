@@ -101,13 +101,15 @@ import {
   sharedBackgroundSubagentNotificationState,
   applyBackgroundNotificationEvent,
   backgroundNotificationNeedsMarker,
-  type BackgroundSubagentChild,
-  type BackgroundSubagentChildDescriptor,
-  type BackgroundSubagentChildProgress,
-  type BackgroundSubagentChildStatus,
   type BackgroundSubagentManager,
-  type BackgroundSubagentRecord,
 } from "./background.js";
+import type {
+  BackgroundSubagentChild,
+  BackgroundSubagentChildDescriptor,
+  BackgroundSubagentChildProgress,
+  BackgroundSubagentChildStatus,
+  BackgroundSubagentRecord,
+} from "./background-contract.ts";
 import {
   MAX_SUBAGENT_CONTROL_MESSAGE_BYTES,
   SUBAGENT_CHILD_ID_PATTERN,

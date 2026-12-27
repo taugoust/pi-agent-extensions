@@ -5,7 +5,7 @@ import type {
   BackgroundSubagentChildDescriptor,
   BackgroundSubagentNotificationState,
   BackgroundSubagentChildProgress,
-} from "./background.js";
+} from "./background-contract.ts";
 
 export type ChildGroup = { sessionId: string; children: Map<number, Child>; updatedAt: string };
 export type State = {

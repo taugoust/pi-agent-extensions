@@ -11,16 +11,15 @@ import { createHash } from "node:crypto";
 import { admitHarnessWake, reportWakeAdmissionFailure } from "./idle-admission.js";
 import type { BrokerCandidate, Diagnostic } from "./quiet-state-policy-machine.js";
 import {
-  step,
-  type Event as QuietEvent,
   type Item,
   type HistoryEntry,
-  type MachineState,
   activityInvalidatesOpenCompletion,
   completionIdentity,
   hasSequence,
   isWakeNotice,
 } from "./quiet-state-machine.js";
+import { step, type Event as QuietEvent, type MachineState } from "./quiet-state-transition.ts";
+import type { QuietStateReceipt, QuietStateReceiptState, QuietUpdate } from "./quiet-state-contract.ts";
 
 // Quiet harness state.
 //
@@ -38,61 +37,6 @@ import {
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
-
-export type QuietUpdate = {
-  kind: "job" | "subagent" | "watch" | "notification";
-  id: string;
-  state?: string;
-  child_id?: string;
-  job_id?: string;
-  displayName?: string;
-  message?: string;
-  requires_guidance?: boolean;
-  /** Wakes the parent without entering guidance. Set on a worker's turn-end report, or by the
-   * producer for a note the parent must act on. */
-  wake_parent?: boolean;
-  stall?: import("../background-job/progress.ts").JobStall;
-  stalled_jobs?: import("../background-job/progress.ts").JobProgress[];
-  /** Authenticated broker identity; supplied only by the owning launch adapter. */
-  guidance?: {
-    ownerSessionId: string;
-    ownerRuntimeEpoch: string;
-    taskId: string;
-    childId: string;
-    attempt: number;
-    workerEpoch: string;
-    workerRuntimeEpoch: string;
-    requestId: string;
-    goalId?: string;
-  };
-  /** Producer-confirmed background execution terminal state, not task delivery. */
-  completion?: boolean;
-  /** The finished worker is reaped on its own after it exits; others need an explicit reap. */
-  auto_reap?: boolean;
-  /** Owning-controller generated idle-decision request only, never model input. */
-  admission_control?: {
-    kind: "idle-decision" | "idle-decision-resolved";
-    request_id: string;
-    worker_epoch: string;
-  };
-  /** New running generation, scoped by job_id + child_id (worker attempt). */
-  activity?: boolean;
-  outcomes?: Array<{ child: number; task_id?: string; attempt?: number; state: string }>;
-  through_sequence?: number;
-  count?: number;
-  overflow?: boolean;
-};
-
-export type QuietStateReceiptState = "recorded" | "queued" | "delivered" | "consumed";
-
-export type QuietStateReceipt = {
-  v: 1;
-  key: string;
-  revision: string;
-  state: QuietStateReceiptState;
-  at: number;
-  update: QuietUpdate;
-};
 
 type DeliveryCallback = () => void | Promise<void>;
 type DeliveryDecision = "send" | "retry later" | "already delivered";

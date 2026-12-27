@@ -1,4 +1,4 @@
-import type { VerificationGate } from "./acceptance.ts";
+import type { VerificationGate } from "../shared/verification-contract.ts";
 
 /** Parent-local evidence is not a worker receipt. All physical observations come from the shell. */
 export type Observation = { digest: string; manifest: string; contract: string; accepted: boolean };

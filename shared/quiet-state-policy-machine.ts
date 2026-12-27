@@ -1,4 +1,4 @@
-import type { QuietStateReceipt, QuietStateReceiptState, QuietUpdate } from "./quiet-state.js";
+import type { QuietStateReceipt, QuietStateReceiptState, QuietUpdate } from "./quiet-state-contract.ts";
 import { alreadyHandled as handled, type Item } from "./quiet-state-machine.js";
 
 export type Diagnostic = {

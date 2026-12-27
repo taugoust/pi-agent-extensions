@@ -1,10 +1,10 @@
-import type { OwnedWorktree } from "./subagent-worktrees.ts";
+import type { OwnedWorktree } from "./worktree-contract.ts";
 import type {
   HarnessReadOnlySubagents,
   ReadonlyPage,
   ReadonlySubagentTask,
 } from "./harness-readonly.ts";
-import type { CompletionInspection } from "./worktree-completion.ts";
+import type { CompletionInspection } from "./worktree-contract.ts";
 import { sameWorktreeIdentity } from "./worktree-provision-machine.ts";
 import {
   sameWorktreeDirectoryIdentity,

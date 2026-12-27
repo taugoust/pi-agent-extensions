@@ -1,4 +1,4 @@
-import type { ReapTarget } from "./worktree-reap.ts";
+import type { ReapTarget } from "./worktree-contract.ts";
 
 export type LocalSubagentController = {
   sessionId: string;

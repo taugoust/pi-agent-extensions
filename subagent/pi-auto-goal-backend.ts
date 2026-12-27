@@ -39,7 +39,7 @@ import { callTuiWorker } from "./tui-worker-client.ts";
 import { readPrivateJson } from "./tui-worker-store.ts";
 import { buildPiAutoRepositoryBindings } from "./tui-worker-tmux.ts";
 import { ManagedGoalStopPendingError, waitForGoalStop } from "./goal-stop.ts";
-import type { TuiNativeManager } from "./tui-native.ts";
+import type { PiAutoGoalController } from "./pi-auto-goal-controller.ts";
 
 const PI_AUTO_STATUS_TIMEOUT_MS = 30_000;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -153,9 +153,12 @@ function runPiAutoGoalResourceInspect(
 }
 
 /** Pi Auto Goal checks. They read the manager's retained worker state but never change it. */
-export class PiAutoGoalBackend {
-  private readonly manager: TuiNativeManager;
-  constructor(manager: TuiNativeManager) {
+export class PiAutoGoalBackend<
+  C extends Pick<DelegatedGoalChild, "taskId" | "childId"> & { reaped?: boolean },
+  G extends { children: C[] },
+> {
+  private readonly manager: PiAutoGoalController<C, G>;
+  constructor(manager: PiAutoGoalController<C, G>) {
     this.manager = manager;
   }
   async preparePiAutoGoalOrigins(

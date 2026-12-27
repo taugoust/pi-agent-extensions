@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { TuiWorkerRequest, TuiWorkerResponse } from "../shared/tui-worker-protocol.ts";
-import type { WorkerState } from "./tui-worker-store.ts";
+import type { WorkerState } from "./worker-state.ts";
 import { step as stepParentInterrupt } from "../shared/worker-interrupt-machine.ts";
 import { stepContinuationBudget } from "./continuation-budget-machine.ts";
 import {

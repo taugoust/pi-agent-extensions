@@ -1,6 +1,6 @@
 import type { BackgroundJobManager } from "./manager.ts";
 import type { JobRecord } from "./types.ts";
-import type { QuietUpdate } from "../shared/quiet-state.ts";
+import type { QuietUpdate } from "../shared/quiet-state-contract.ts";
 
 /** A durable quiet-state receipt must exist before suppressing later polls or reloads. */
 export async function deliverJobStall(

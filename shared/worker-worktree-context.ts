@@ -1,12 +1,6 @@
 import type { TuiWorkerManifest } from "./tui-worker-protocol.ts";
 
-export type WorktreeIdentity = { ownerSessionId: string; taskId: string; childId: string };
-export type WorkerWorktreeContext = {
-  sessionId: string;
-  automaticWorktrees: boolean;
-  self: WorktreeIdentity;
-  worktree?: WorktreeIdentity;
-};
+import type { WorkerWorktreeContext } from "./worktree-contract.ts";
 let installedContext: WorkerWorktreeContext | undefined;
 /** Installed only after the worker extension verifies its private manifest/session binding. */
 export function installWorkerWorktreeContext(

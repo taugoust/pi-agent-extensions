@@ -43,74 +43,17 @@ const TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_TERMINAL_RECORDS = 100;
 const SCHEMA_VERSION = 3;
 
-export type BackgroundSubagentStatus =
-  | "running"
-  | "cancelling"
-  | "completed"
-  | "failed"
-  | "cancelled"
-  | "lost";
-export type BackgroundSubagentBackend = "native" | "agentsh";
-export type BackgroundSubagentChildStatus =
-  | "pending"
-  | "running"
-  | "completed"
-  | "failed"
-  | "cancelled"
-  | "skipped"
-  | "lost";
-
-export type BackgroundSubagentChildDescriptor = {
-  /** Optional only for records created before per-child identities existed. */
-  childId?: string;
-  taskId?: string;
-  label: string;
-  task?: string;
-  /** Trusted profile policy captured before the legacy child is launched. */
-  cleanupWorktreesOnReap?: boolean;
-};
-
-export type BackgroundSubagentChildProgress = Omit<BackgroundSubagentChildDescriptor, "childId"> & {
-  /** Optional for update producers loaded before child identities were added. */
-  childId?: string;
-  child: number;
-  status: BackgroundSubagentChildStatus;
-};
-
-export type BackgroundSubagentChild = BackgroundSubagentChildProgress & {
-  updatedAt: string;
-};
-
-export type BackgroundSubagentArtifact = {
-  child: number;
-  /** Optional only for artifacts retained before per-child identities existed. */
-  childId?: string;
-  label: string;
-  bytes: number;
-  totalBytes: number;
-  complete: boolean;
-  sha256: string;
-};
-
-export type BackgroundSubagentRecord = {
-  schemaVersion: 3;
-  id: string;
-  sessionId: string;
-  backend: BackgroundSubagentBackend;
-  mode: "single" | "parallel" | "chain";
-  summary: string;
-  children?: BackgroundSubagentChildDescriptor[];
-  createdAt: string;
-  updatedAt: string;
-  ownerPid: number;
-  ownerStartToken: string;
-  status: BackgroundSubagentStatus;
-  latest: string;
-  result?: string;
-  artifacts?: BackgroundSubagentArtifact[];
-  taskOutcomes?: TaskOutcomeSummary[];
-  error?: string;
-};
+import type {
+  BackgroundSubagentStatus,
+  BackgroundSubagentBackend,
+  BackgroundSubagentChildStatus,
+  BackgroundSubagentChildDescriptor,
+  BackgroundSubagentChildProgress,
+  BackgroundSubagentChild,
+  BackgroundSubagentArtifact,
+  BackgroundSubagentRecord,
+  BackgroundSubagentNotificationState,
+} from "./background-contract.ts";
 
 export type BackgroundSubagentOutcome = {
   text: string;
@@ -1440,14 +1383,6 @@ export function backgroundSubagentsSurviveShutdown(reason: unknown): boolean {
   const next = step({}, { type: "shutdown-policy", reason });
   return next.accepted && next.state.survivesShutdown!;
 }
-
-export type BackgroundSubagentNotificationState = {
-  idlePending: Set<string>;
-  idleInFlight: Set<string>;
-  deliveryClaims: Map<string, symbol>;
-  consumed: Set<string>;
-  consumptionPending: Set<string>;
-};
 
 export function backgroundNotificationNeedsMarker(
   notifications: BackgroundSubagentNotificationState,

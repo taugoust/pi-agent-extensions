@@ -1,5 +1,5 @@
 import { formatRemainingPaths } from "./worktree-completion-machine.ts";
-import type { OwnedWorktree } from "./subagent-worktrees.ts";
+import type { OwnedWorktree } from "./worktree-contract.ts";
 
 /** The PR the root's completion recorded, as the reducer compares it. */
 export function recordedPrFact(record: OwnedWorktree) {

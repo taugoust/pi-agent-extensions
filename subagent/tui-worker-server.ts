@@ -50,10 +50,10 @@ import {
   runVerification,
   recoverVerification,
   verificationSummary,
-  type VerificationIdentity,
   type VerificationJobs,
 } from "./acceptance.ts";
-import type { WorkerState } from "./tui-worker-store.ts";
+import type { WorkerState } from "./worker-state.ts";
+import type { VerificationIdentity } from "../shared/verification-contract.ts";
 import {
   step as stepVerification,
   type Event as VerificationEvent,

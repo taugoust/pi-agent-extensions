@@ -287,57 +287,7 @@ export type AccountsDependencies = {
   };
 };
 
-type SessionEntryWriter = {
-  appendCustomEntry(customType: string, data?: unknown): string;
-};
-
-export type SessionSelectionOwner = {
-  context: ExtensionContext;
-  sessionManager: ExtensionContext["sessionManager"] & SessionEntryWriter;
-  sessionId: string;
-  /** Covers queued account-control operations; UI state only, also checked by admission. */
-  switchReserved: number;
-  openAIRequestCount: number;
-  selections: ProviderAccountSelections;
-  selectionRevisions: Map<AccountProviderId, number>;
-  activationRequests: Map<AccountProviderId, number>;
-  error?: string;
-  controller: AbortController;
-  signal: AbortSignal;
-  ready: Promise<void>;
-  coordinators: Map<AccountProviderId, RuntimeAuthCoordinator>;
-  results: Map<AccountProviderId, EnsureActiveProviderAuthResult>;
-  appliedIdentities: Map<AccountProviderId, string>;
-  abortProviders: Set<AccountProviderId>;
-  syncTasks: Map<AccountProviderId, Promise<EnsureActiveProviderAuthResult>>;
-  pendingSyncTasks: Map<AccountProviderId, Promise<EnsureActiveProviderAuthResult>>;
-  startupTask: Promise<void>;
-  startupTasks: Map<AccountProviderId, Promise<EnsureActiveProviderAuthResult>>;
-  startupCompletedProviders: Set<AccountProviderId>;
-  routingProfile?: RoutingProfile;
-  routingRevisionFloor?: number;
-  parentRouting?: Record<string, string>;
-  routingProviderId?: string;
-  routingPublicationFailed?: boolean;
-  disposeFollower?: () => void;
-  unregisterRouting?: () => void;
-  routingFile: string;
-};
-
-export type SyncProvider = (
-  providerId: AccountProviderId,
-  ctx: ExtensionContext,
-  owner: SessionSelectionOwner,
-  ownerSignal?: AbortSignal,
-  model?: ExtensionContext["model"],
-) => Promise<EnsureActiveProviderAuthResult>;
-
-export type PersistSelection = (
-  owner: SessionSelectionOwner,
-  providerId: AccountProviderId,
-  accountName: string | null,
-  isCurrent: () => boolean,
-) => boolean;
+import type { SessionEntryWriter, SessionSelectionOwner, SyncProvider, PersistSelection } from "./session-owner.ts";
 
 export default function accountsExtension(
   pi: ExtensionAPI,

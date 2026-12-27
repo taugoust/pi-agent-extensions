@@ -396,7 +396,7 @@ export type TuiWorkerLaunch = {
   directory: string;
   /** Trusted reservation fence. Rechecked before allocation and before releasing Pi. */
   launchAllowed?: () => boolean;
-  assignedGoal?: import("./managed-goal.ts").ManagedGoalAssignment;
+  assignedGoal?: import("../shared/tui-worker-protocol.ts").ManagedGoalAssignment;
   piAutoRepositories?: string[];
   piAutoStateDirectory?: string;
   piAutoResumeDraftId?: string;
@@ -431,10 +431,10 @@ export type TuiWorkerLaunch = {
   routingEnvironment?: Record<string, string>;
   systemPrompt?: string;
   acceptance?: string[];
-  verification?: import("./acceptance.ts").VerificationGate[];
+  verification?: import("../shared/verification-contract.ts").VerificationGate[];
   cleanupWorktreesOnReap?: boolean;
   automaticWorktrees?: boolean;
-  worktreeIdentity?: import("../shared/worker-worktree-context.ts").WorktreeIdentity;
+  worktreeIdentity?: import("../shared/worktree-contract.ts").WorktreeIdentity;
   resumeSessionFile?: string;
   tools?: string[];
   operatorCapabilityHash?: string;
@@ -463,7 +463,7 @@ export function tuiWorkerLaunchContract(
 
 export function piAutoControllerLaunchContract(
   parentDisposition: TuiWorkerLaunch["parentDisposition"],
-  assignedGoal: import("./managed-goal.ts").ManagedGoalAssignment | undefined,
+  assignedGoal: import("../shared/tui-worker-protocol.ts").ManagedGoalAssignment | undefined,
   authenticatedFullBridge: boolean,
   env: NodeJS.ProcessEnv = process.env,
 ): { launcher: string; launchMode: "pi-auto-controller" } {

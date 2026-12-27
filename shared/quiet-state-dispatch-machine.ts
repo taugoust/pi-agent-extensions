@@ -1,5 +1,5 @@
 import type { State as ReceiptState, Item } from "./quiet-state-machine.js";
-import type { QuietUpdate } from "./quiet-state.js";
+import type { QuietUpdate } from "./quiet-state-contract.ts";
 import {
   completionIdentity,
   completionSuperseded,

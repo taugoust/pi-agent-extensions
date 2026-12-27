@@ -86,8 +86,8 @@ export type LocalJobController = {
     jobId?: string,
   ): Promise<string | null | undefined>;
   attestVerification?(
-    run: import("../subagent/acceptance.ts").VerificationRun,
-    identity: import("../subagent/acceptance.ts").VerificationIdentity,
+    run: import("./verification-contract.ts").VerificationRun,
+    identity: import("./verification-contract.ts").VerificationIdentity,
   ): Promise<boolean>;
   prepareReap?(preserve: (records: unknown) => Promise<void>): Promise<() => void>;
 };
