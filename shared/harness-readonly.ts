@@ -1,4 +1,5 @@
 import type { ToolPresentation, ToolPresentationArguments } from "./tool-presentation.ts";
+import type { ReadUnchanged } from "./read-revision.ts";
 /**
  * Cross-extension contract for the Paseo read-only harness dashboard.
  * This surface is observation only: no control, reconciliation, adoption,
@@ -10,6 +11,7 @@ export const HARNESS_READONLY_PROTOCOL = 1 as const;
 export type ReadonlyState = "available" | "unavailable" | "unsupported";
 export type ReadonlyPage<T> = {
   protocol: typeof HARNESS_READONLY_PROTOCOL;
+  revision: string;
   state: ReadonlyState;
   /** Exact Pi session that owns this snapshot. */
   sessionId: string;
@@ -122,15 +124,22 @@ export type ReadonlyTaskReport = {
   stale: boolean;
 };
 
+type ReadonlyListInput = {
+  sessionId: string;
+  limit?: number;
+  cursor?: string;
+  previousRevision?: string;
+};
+type ReadonlyList<T> = {
+  (input: ReadonlyListInput & { previousRevision?: never }): Promise<ReadonlyPage<T>>;
+  (input: ReadonlyListInput): Promise<ReadonlyPage<T> | ReadUnchanged>;
+};
+
 /** Explicit owner-session scoped read methods. Limits: 1..50; output/report <= 48 KiB. */
 export type HarnessReadOnlyJobs = {
   protocol: typeof HARNESS_READONLY_PROTOCOL;
   sessionId: string;
-  list(input: {
-    sessionId: string;
-    limit?: number;
-    cursor?: string;
-  }): Promise<ReadonlyPage<ReadonlyJob>>;
+  list: ReadonlyList<ReadonlyJob>;
   output(input: {
     sessionId: string;
     jobId: string;
@@ -141,11 +150,7 @@ export type HarnessReadOnlyJobs = {
 export type HarnessReadOnlySubagents = {
   protocol: typeof HARNESS_READONLY_PROTOCOL;
   sessionId: string;
-  list(input: {
-    sessionId: string;
-    limit?: number;
-    cursor?: string;
-  }): Promise<ReadonlyPage<ReadonlySubagentTask>>;
+  list: ReadonlyList<ReadonlySubagentTask>;
   report(input: {
     sessionId: string;
     taskId: string;

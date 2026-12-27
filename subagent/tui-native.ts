@@ -908,6 +908,10 @@ function unfinishedWorktree(c: Child): boolean {
 }
 export class TuiNativeManager {
   readonly root: string;
+  /** Called when the read-only inventory changes: a group save or removal, or a worker's
+   * authenticated status starting or stopping to answer. */
+  onInventoryChange?: () => void;
+  private answering = new WeakSet<Child>();
   readonly tmux = new TuiWorkerTmux();
   private piAutoBackend?: PiAutoGoalBackend;
   /** Pi Auto Goal status, cleanup and recovery checks. */
@@ -1181,6 +1185,7 @@ export class TuiNativeManager {
         return;
       }
       this.persistenceWriter(file, g);
+      this.onInventoryChange?.();
       this.savedGroups.set(g.id, text);
       this.groupDiskSnapshots.set(g, text);
       this.groupIndex.set(g.id, g.owner);
@@ -1199,6 +1204,7 @@ export class TuiNativeManager {
     }
     this.refuseStaleOwnWrite(g, expectedSnapshot);
     this.persistenceWriter(file, g);
+    this.onInventoryChange?.();
     this.savedGroups.set(g.id, text);
     this.groupDiskSnapshots.set(g, text);
     this.groupIndex.set(g.id, g.owner);
@@ -2902,6 +2908,7 @@ export class TuiNativeManager {
             for (const worker of pending.workers)
               this.removeRetainedWorkerDirectory(worker.directory, worker);
             unlinkSync(join(groupsDirectory, name));
+            this.onInventoryChange?.();
             kept.delete(group.id);
             removed.push(group.id);
             this.forgetGroup(group.id);
@@ -4289,6 +4296,20 @@ export class TuiNativeManager {
       ? `GOAL_COMPACT_BLOCKED:${c.childId}:${c.attempt ?? 1}:${head.id} `
       : undefined;
   }
+  /** Read-only rows are fresh only while the worker answers, which no group save records. */
+  private async answer(c: Child, status: Promise<TuiWorkerResponse>) {
+    let reply: TuiWorkerResponse | undefined;
+    try {
+      return (reply = await status);
+    } finally {
+      const ok = !!reply?.ok && !isRetainedWorkerStatus(reply);
+      if (this.answering.has(c) !== ok) {
+        if (ok) this.answering.add(c);
+        else this.answering.delete(c);
+        this.onInventoryChange?.();
+      }
+    }
+  }
   private recordObservationError(c: Child, error?: string): void {
     const code = this.goalPromptCompactionBlockCode(c);
     // This native-generated delivery gate survives refresh and Main restart.
@@ -4428,11 +4449,13 @@ export class TuiNativeManager {
       }
       // A finished worker that exited keeps its saved report and state; nothing is left to ask.
       if (c.exited) return;
-      const result = await callTuiWorker(
+      const status = callTuiWorker(
         m,
         { operation: "status" },
         { timeoutMs: OBSERVATION_TIMEOUT_MS },
       );
+      // Only this owner's own workers are read-only inventory rows.
+      const result = await (observationOnly ? status : this.answer(c, status));
       if (await this.consumeOwnForceStopProof(g, c, m)) return;
       if (cancellationSuperseded()) return;
       if (!result.ok) {
@@ -8305,7 +8328,10 @@ export class TuiNativeManager {
           )
             return row;
           const status = validateLiveStatus(
-            await callTuiWorker(pinned, { operation: "status" }, { timeoutMs: 200 }),
+            await this.answer(
+              child,
+              callTuiWorker(pinned, { operation: "status" }, { timeoutMs: 200 }),
+            ),
             pinned,
           );
           if (!status || status.phase === "closing") return row;

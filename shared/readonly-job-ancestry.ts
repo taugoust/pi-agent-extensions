@@ -62,6 +62,9 @@ export type JobAncestry = {
   edges: JobAncestryEdge[];
   fingerprint: string;
   unavailable?: boolean;
+  /** Every private path this read checked: the root, every group file, and each reachable
+   * worker directory, manifest and session. */
+  evidence: string[];
 };
 const MAX_GROUPS = 10000,
   MAX_WORKERS = 20000;
@@ -161,15 +164,17 @@ export function readJobAncestry(
   const budget = { remaining: maxBytes };
   const hash = createHash("sha256").update(owner);
   const owners: JobOwner[] = [{ sessionId: owner }],
-    edges: JobAncestryEdge[] = [];
+    edges: JobAncestryEdge[] = [],
+    evidence: string[] = [];
   try {
     lstatSync(root);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
-      return { owners, edges, fingerprint: hash.digest("hex") };
+      return { owners, edges, fingerprint: hash.digest("hex"), evidence: [root] };
     throw error;
   }
   root = privateEvidenceDirectory(root);
+  evidence.push(root, join(root, "groups"));
   const byOwner = new Map<string, any[]>();
   const present = new Set<string>();
   let unavailable = false;
@@ -188,6 +193,7 @@ export function readJobAncestry(
   for (const file of files) {
     const path = join(groupsDir!, file);
     present.add(path);
+    evidence.push(path);
     try {
       const group = readGroupEvidence(path, budget, retained);
       // Attribute readable records before validating their schema: legacy or
@@ -240,6 +246,12 @@ export function readJobAncestry(
             child.directory !== join(root, "workers", child.directory.split("/").pop())
           )
             throw new Error("Invalid retained job ancestry child");
+          // Recorded before reading, so a worker that starts later changes them.
+          evidence.push(
+            child.directory,
+            join(child.directory, "manifest.json"),
+            join(child.directory, "session.jsonl"),
+          );
           let manifest;
           try {
             manifest = validateWorkerManifest(
@@ -350,6 +362,7 @@ export function readJobAncestry(
     edges,
     fingerprint: hash.digest("hex"),
     ...(unavailable ? { unavailable: true } : {}),
+    evidence,
   };
 }
 export function ownsJob(

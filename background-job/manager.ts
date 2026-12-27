@@ -1333,21 +1333,30 @@ export class BackgroundJobManager {
     return await adoption.finally(() => this.giveBackReadLease(lease));
   }
 
+  /** `proofs` collects every path this read attempts, for a caller that caches the result. */
   async get(
     id: string,
     reconcile = true,
     authorize?: (metadata: JobMetadata) => void,
+    proofs?: Set<string>,
   ): Promise<JobRecord> {
     try {
       let readLiveMetadata = false;
-      const record = await this.inspect(id, reconcile, authorize, () => {
-        readLiveMetadata = true;
-      });
+      const record = await this.inspect(
+        id,
+        reconcile,
+        authorize,
+        () => {
+          readLiveMetadata = true;
+        },
+        proofs,
+      );
       try {
         await this.store.readMetadata(id);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         if (readLiveMetadata) throw new BackgroundJobNotFoundError();
+        proofs?.add(this.store.removalIntentPath(id));
         const intent = await this.store.readRemovalIntent(id);
         if (
           !intent?.result ||
@@ -1358,7 +1367,10 @@ export class BackgroundJobManager {
       }
       // An adopted log's read lease ends with its job: finished, lost or cancelled.
       if (reconcile && record.result && record.metadata.observed) await this.endReadLease(id);
-      if (record.status === "running") record.stall = (await this.store.readProgress(id))?.stall;
+      if (record.status === "running") {
+        proofs?.add(this.store.path(id, "progress.json"));
+        record.stall = (await this.store.readProgress(id))?.stall;
+      }
       return record;
     } catch (error) {
       return await this.rethrowUnlessGone(id, error);
@@ -1402,12 +1414,15 @@ export class BackgroundJobManager {
     reconcile: boolean,
     authorize?: (metadata: JobMetadata) => void,
     onLiveMetadata?: () => void,
+    proofs?: Set<string>,
   ): Promise<JobRecord> {
     let metadata: JobMetadata;
     try {
+      proofs?.add(this.store.path(id, "metadata.json"));
       metadata = await this.store.readMetadata(id);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      proofs?.add(this.store.removalIntentPath(id));
       const intent = await this.store.readRemovalIntent(id);
       if (!intent || this.store.isRemovalReceiptExpired(intent))
         throw new BackgroundJobNotFoundError();
@@ -1422,6 +1437,7 @@ export class BackgroundJobManager {
     }
     onLiveMetadata?.();
     authorize?.(metadata);
+    proofs?.add(this.store.path(id, "result.json")).add(this.store.path(id, "launch.json"));
     const terminal = await this.store.readResult(id);
     const launch = await this.store.readLaunch(id);
     let decision = executionStep(
@@ -1541,6 +1557,7 @@ export class BackgroundJobManager {
         continue;
       }
       if (decision.effect === "command-process") {
+        proofs?.add(this.store.path(id, "process.json"));
         advance({ type: "command-process", alive: !!(await this.commandProcess(id)) });
         continue;
       }
@@ -1644,11 +1661,13 @@ export class BackgroundJobManager {
     owners: JobOwner[],
     maxBytes = MAX_READONLY_SNAPSHOT_BYTES,
     strict = false,
+    proofs?: Set<string>,
   ): Promise<JobRecord[]> {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_READONLY_SNAPSHOT_BYTES)
       throw new Error("Invalid read-only jobs byte bound");
     let ids: string[];
     try {
+      proofs?.add(this.store.jobsRoot);
       privateDirectory(this.store.jobsRoot);
       ids = await this.store.listIdsReadOnly();
     } catch (error) {
@@ -1671,7 +1690,9 @@ export class BackgroundJobManager {
         while (next < ids.length && !capacityExceeded) {
           const id = ids[next++]!;
           try {
+            proofs?.add(this.store.jobDir(id));
             privateDirectory(this.store.jobDir(id));
+            proofs?.add(this.store.path(id, "metadata.json"));
             const metadata = await this.store.readMetadata(id);
             if (strict && metadata.id !== id) throw new Error("Job progress identity changed");
             if (metadata.id !== id || !owned(metadata)) continue;
@@ -1680,10 +1701,15 @@ export class BackgroundJobManager {
               capacityExceeded = true;
               continue;
             }
-            const record = await this.get(id, false, (current) => {
-              if (current.id !== id || !owned(current))
-                throw new Error("Read-only job belongs to another owner");
-            });
+            const record = await this.get(
+              id,
+              false,
+              (current) => {
+                if (current.id !== id || !owned(current))
+                  throw new Error("Read-only job belongs to another owner");
+              },
+              proofs,
+            );
             if (owned(record.metadata)) {
               bytes += Buffer.byteLength(
                 JSON.stringify([record.result ?? null, record.stall ?? null]),

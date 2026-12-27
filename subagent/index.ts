@@ -7,6 +7,7 @@
  */
 
 import { setStatusIfChanged } from "../shared/status-line.ts";
+import { createReadRevision } from "../shared/read-revision.ts";
 
 import * as fs from "node:fs";
 
@@ -2992,6 +2993,8 @@ export default function (pi: ExtensionAPI) {
         });
       }
       const native = nativeTui(ctx);
+      const revision = createReadRevision();
+      if (native) native.onInventoryChange = revision.bump;
       if (extensionShutDown || generation !== sessionGeneration || lifecycleClosing) return;
       (globalThis as any).__paeLocalSubagentControllerV1 = {
         protocol: 1,
@@ -3077,7 +3080,7 @@ export default function (pi: ExtensionAPI) {
         )
           throw new Error("Read-only subagents service is stale or unavailable");
       };
-      const readonlySubagents: HarnessReadOnlySubagents = {
+      const readonlySubagents = {
         protocol: HARNESS_READONLY_PROTOCOL,
         sessionId,
         async list(input) {
@@ -3095,8 +3098,18 @@ export default function (pi: ExtensionAPI) {
             (input.cursor !== undefined && !/^(0|[1-9]\d*)$/.test(input.cursor))
           )
             throw new Error("Invalid read-only subagent page");
+          revision.observe("disposition", nativeDisposition());
+          const first =
+            input.cursor === undefined
+              ? { previous: input.previousRevision, signature: "" }
+              : undefined;
+          const unchanged = first && revision.unchanged(first.previous);
+          if (unchanged) return unchanged;
+          const started = revision.current();
+          const finish = (page: any, view: unknown = page) =>
+            revision.stamp("list", page, view, started, first);
           if (!native || nativeDisposition() === "full" || nativeDisposition() === "unavailable")
-            return {
+            return finish({
               protocol: HARNESS_READONLY_PROTOCOL,
               state: "unsupported",
               sessionId,
@@ -3104,7 +3117,7 @@ export default function (pi: ExtensionAPI) {
               lastUpdated: null,
               stale: true,
               message: "Native subagent snapshots are unavailable in the selected backend.",
-            };
+            });
           const rows = native.readonlyTaskList(sessionId);
           rows.sort((a: any, b: any) => Number(a.reaped === true) - Number(b.reaped === true));
           // The bridge rejects frames over 64 KiB, and long summaries fill that before 50 rows.
@@ -3116,19 +3129,24 @@ export default function (pi: ExtensionAPI) {
           if (over > 0) page.length = over;
           const items = await native.readonlyTaskInventory(sessionId, page);
           assertReadonlyOwner();
-          return {
-            protocol: HARNESS_READONLY_PROTOCOL,
-            state: "available",
-            sessionId,
-            items,
-            ...(offset + items.length < rows.length
-              ? { nextCursor: String(offset + items.length) }
-              : {}),
-            // The owner collection was enumerated in this request; only rows
-            // authenticated against a live worker lose their retained stale flag.
-            lastUpdated: items.find((row) => !row.stale)?.lastUpdated ?? null,
-            stale: false,
-          };
+          // The inventory changes through group saves and the refresh's status observations,
+          // which bump the revision, so every page and limit shares it.
+          return finish(
+            {
+              protocol: HARNESS_READONLY_PROTOCOL,
+              state: "available",
+              sessionId,
+              items,
+              ...(offset + items.length < rows.length
+                ? { nextCursor: String(offset + items.length) }
+                : {}),
+              // The owner collection was enumerated in this request; only rows
+              // authenticated against a live worker lose their retained stale flag.
+              lastUpdated: items.find((row) => !row.stale)?.lastUpdated ?? null,
+              stale: false,
+            },
+            rows,
+          );
         },
         async sessionSource(input) {
           assertReadonlyOwner();
@@ -3253,7 +3271,7 @@ export default function (pi: ExtensionAPI) {
                 message: "Task not found in this Pi session.",
               };
         },
-      };
+      } as HarnessReadOnlySubagents;
       const registry = ((globalThis as any)[HARNESS_READONLY_KEY] ?? {
         protocol: HARNESS_READONLY_PROTOCOL,
       }) as HarnessReadOnlyRegistry;
