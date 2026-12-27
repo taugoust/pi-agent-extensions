@@ -567,8 +567,6 @@ function validateEntry(e: DelegatedGoalEntry, ids: Set<string>, childTasks: Set<
           typeof failure.eventId !== "string" ||
           failure.eventId.length > 256 ||
           !Number.isFinite(failure.at) ||
-          !Number.isSafeInteger(failure.attempts) ||
-          failure.attempts < 1 ||
           typeof failure.reason !== "string" ||
           failure.reason.length > 1000,
       ))

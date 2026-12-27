@@ -504,7 +504,10 @@ export async function createWorkflowGoals(
         try {
           await delegated.refresh();
           current();
-          if (initial) prTracking.sync();
+          if (initial) {
+            prTracking.sync();
+            await prTracking.recover();
+          }
         } catch (error) {
           if (initial) notice.value = `Saved Goal refresh failed: ${String(error).slice(0, 1000)}`;
         }
@@ -578,6 +581,8 @@ export async function createWorkflowGoals(
     await delegated.refresh();
     current();
     prTracking.sync();
+    await prTracking.recover();
+    current();
     signal?.throwIfAborted();
     if (params.action === "status") {
       await delegated.refreshPiAutoGoalView(params.goal_id!);
@@ -1245,7 +1250,11 @@ export async function createWorkflowGoals(
       if (!sameOwner) throw new Error("Saved-Goal owner session/workspace changed");
       if (params.action === "list" || params.action === "status")
         return readSavedGoals(params, signal);
-      return mutateSavedGoal(params, caller, signal);
+      const result = await mutateSavedGoal(params, caller, signal);
+      current();
+      await prTracking.recover();
+      current();
+      return result;
     },
     forgetLegacyGoalFromHumanUi,
     /** Internal read-only PR provenance. Not an RPC action or physical cleanup proof. */
