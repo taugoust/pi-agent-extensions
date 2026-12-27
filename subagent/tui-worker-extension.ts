@@ -37,6 +37,12 @@ import {
 } from "./outcome.ts";
 import { ModelInactivityWatch } from "./model-inactivity.ts";
 import { localJobController, type LocalJobController } from "../shared/background-job.ts";
+import { delegatedChildGoal } from "../workflows/delegated-child.ts";
+import { permissionGateOperator } from "../shared/command-authority.ts";
+import { localSubagents } from "../shared/local-subagents.ts";
+import { installParentIdleAdmission } from "../idle-context-warning/admission.ts";
+import { installGoalParentNotifier } from "./goal-parent-notification.ts";
+let taskNameOwner: object | undefined;
 import { readExtensionDefaults } from "../shared/extension-defaults.ts";
 import { configureGoalBackend, type GoalBackendSettings } from "../shared/goal-backend-settings.ts";
 
@@ -62,8 +68,7 @@ export async function cancelWorkerOwnedJobs(
 ): Promise<number> {
   if (manifest.tools && !manifest.tools.includes("background_job")) return 0;
   if (
-    controller?.protocol !== 1 ||
-    controller.sessionId !== sessionId ||
+    controller?.sessionId !== sessionId ||
     !controller.cancelOwnedActiveJobs
   )
     throw new Error("Child-local job cancellation controller unavailable for this session");
@@ -231,14 +236,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   });
   let lastAssistant: unknown;
   let liveAssistantText = "";
-  let parentIdleCapability:
-    | {
-        request: (
-          details: { model: string; idleMinutes: number; contextPercent: number },
-          signal?: AbortSignal,
-        ) => Promise<"ignore" | "compact" | "cancel">;
-      }
-    | undefined;
+  let releaseParentIdle: (() => void) | undefined;
+  let releaseParentNotifier: (() => void) | undefined;
   let announcedReap = false;
   let notificationTimes: number[] = [];
   const clearModelInactivityStatus = () => {
@@ -437,7 +436,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           rename: (name: string, revision: number, source: "pi" | "paseo") =>
             applyName(name, source, revision),
         };
-        (globalThis as any).__paeCanonicalTaskNameV1 = nameOperator;
+        taskNameOwner = nameOperator;
+        Object.assign(globalThis, { __paeCanonicalTaskNameV1: nameOperator });
         if (ctx.sessionManager.getSessionName() !== record.displayName)
           pi.setSessionName(record.displayName);
       } else if (displayName && !ctx.sessionManager.getSessionName()) {
@@ -446,13 +446,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       worker = new TuiWorkerServer(store, {
         isIdle: () => context?.isIdle() === true && context?.hasPendingMessages() !== true,
         goalState: () => {
-          const snapshot = (globalThis as any).__paeDelegatedChildGoalV1?.snapshot();
+          const snapshot = delegatedChildGoal?.snapshot();
           return { entryId: snapshot?.entryId ?? null, status: snapshot?.goal?.status ?? null };
         },
         canRun: () => allowed(),
         permissionMode: () => {
           try {
-            return (globalThis as any).__PAE_PERMISSION_GATE_OPERATOR_V1__?.status(
+            return permissionGateOperator?.status(
               ctx.sessionManager.getSessionId(),
             ).enabled;
           } catch {
@@ -461,13 +461,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         },
         verificationCwd: () => context?.cwd ?? ctx.cwd,
         verificationJobs: () => {
-          const controller = (globalThis as any).__paeLocalJobControllerV1 as
-            | LocalJobController
-            | undefined;
+          const controller = context && localJobController(context.sessionManager.getSessionId());
           if (
             !context ||
-            controller?.protocol !== 1 ||
-            controller.sessionId !== context.sessionManager.getSessionId() ||
+            !controller ||
             !controller.startVerification ||
             (manifest.tools && !manifest.tools.includes("bash"))
           )
@@ -491,26 +488,16 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         },
         activeJobs: async () => {
           const session = context;
-          const controller = (globalThis as any).__paeLocalJobControllerV1 as
-            | LocalJobController
-            | undefined;
+          const controller = session && localJobController(session.sessionManager.getSessionId());
           if (
-            !session ||
-            controller?.protocol !== 1 ||
-            controller.sessionId !== session.sessionManager.getSessionId() ||
-            !controller.activeJobs
+            !controller?.activeJobs
           )
             return 0;
           return await controller.activeJobs();
         },
         jobs: async (params, requestId) => {
-          const controller = (globalThis as any).__paeLocalJobControllerV1;
-          if (
-            !context ||
-            controller?.protocol !== 1 ||
-            controller.sessionId !== context.sessionManager.getSessionId() ||
-            typeof controller.execute !== "function"
-          )
+          const controller = context && localJobController(context.sessionManager.getSessionId());
+          if (!controller)
             throw new Error("Child-local job controller unavailable for this session");
           return await controller.execute(
             `tui:${worker!.manifest.workerEpoch}:${requestId}`,
@@ -518,9 +505,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           );
         },
         cancelOwnedJobs: async () => {
-          const controller = (globalThis as any).__paeLocalJobControllerV1 as
-            | LocalJobController
-            | undefined;
+          const controller = context && localJobController(context.sessionManager.getSessionId());
           if (!context) throw new Error("Child-local job cancellation context unavailable");
           return await cancelWorkerOwnedJobs(
             manifest,
@@ -531,25 +516,14 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         recursiveCleanup: true,
         prepareJobReap: async (preserve, options = {}) => {
           const session = context;
-          const controller = (globalThis as any).__paeLocalJobControllerV1 as
-            | LocalJobController
-            | undefined;
-          if (
-            !session ||
-            controller?.protocol !== 1 ||
-            controller.sessionId !== session.sessionManager.getSessionId() ||
-            !controller.prepareReap
-          )
+          const controller = session && localJobController(session.sessionManager.getSessionId());
+          if (!session || !controller?.prepareReap)
             throw new Error(
               "Child-local job cleanup controller unavailable for this session. Reload/recover " +
                 "the child before reaping",
             );
-          const subagents = (globalThis as any).__paeLocalSubagentControllerV1;
-          if (
-            subagents?.protocol !== 1 ||
-            subagents.sessionId !== session.sessionManager.getSessionId() ||
-            typeof subagents.prepareReap !== "function"
-          )
+          const subagents = localSubagents;
+          if (subagents?.sessionId !== session.sessionManager.getSessionId())
             throw new Error(
               `Child-local subagent cleanup controller unavailable ` +
                 `(${
@@ -587,12 +561,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           )
             throw new Error("Worktree cleanup reservation/session identity changed");
           const actorSessionId = session.sessionManager.getSessionId();
-          const subagents = (globalThis as any).__paeLocalSubagentControllerV1;
-          if (
-            subagents?.sessionId !== actorSessionId ||
-            typeof subagents.worktreeReapTargets !== "function" ||
-            typeof subagents.worktreeReapActivity !== "function"
-          )
+          const subagents = localSubagents;
+          if (subagents?.sessionId !== actorSessionId)
             throw new Error(
               "Authenticated managed-worker activity inventory unavailable. Recover the child " +
                 "controller",
@@ -717,11 +687,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           );
         },
         applyOperatorMode: async (enabled) => {
-          const service = (globalThis as Record<string, any>).__PAE_PERMISSION_GATE_OPERATOR_V1__;
-          if (
-            worker?.manifest.launchMode !== "guard-only" ||
-            typeof service?.applyMode !== "function"
-          )
+          const service = permissionGateOperator;
+          if (worker?.manifest.launchMode !== "guard-only" || !service)
             throw new Error("Child operator authority unavailable");
           return await service.applyMode(ctx.sessionManager.getSessionId(), enabled);
         },
@@ -735,7 +702,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       );
       if (launchManifest?.assignedGoal) {
         const notifyParent = createGoalParentNotificationService(() => worker, allowed);
-        (globalThis as any).__paeGoalParentNotifyV1 = notifyParent;
+        releaseParentNotifier = installGoalParentNotifier(notifyParent);
       }
       if (nameStore && appliedName) await applyName(appliedName, "pi");
       if (nameStore) {
@@ -756,8 +723,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         nameWatch.unref?.();
       }
       if (process.env.PI_SUBAGENT_ID) {
-        const globals = globalThis as Record<string, any>;
-        parentIdleCapability = {
+        releaseParentIdle = installParentIdleAdmission({
           request: (
             details: { model: string; idleMinutes: number; contextPercent: number },
             decisionSignal?: AbortSignal,
@@ -765,8 +731,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
             !worker?.sealed
               ? worker.requestIdleDecision(details, decisionSignal)
               : Promise.reject(new Error("Parent idle-decision channel unavailable")),
-        };
-        globals["__piIdleContextParentV1"] = parentIdleCapability;
+        });
         pi.events.emit("idle-context:decision-channel-ready", {});
       }
     } catch (error) {
@@ -1012,16 +977,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     modelInactivity.end();
     if (!worker || failed || worker.sealed) return;
     try {
-      const controller = (globalThis as any).__paeLocalJobControllerV1 as
-        | LocalJobController
-        | undefined;
-      const activeJobs =
-        context &&
-        controller?.protocol === 1 &&
-        controller.sessionId === ctx.sessionManager.getSessionId() &&
-        controller.activeJobs
-          ? await controller.activeJobs()
-          : 0;
+      const controller = context && localJobController(ctx.sessionManager.getSessionId());
+      const activeJobs = (await controller?.activeJobs?.()) ?? 0;
       worker.settled({
         activeJobs,
         sessionFile: ctx.sessionManager.getSessionFile(),
@@ -1038,7 +995,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     if (pendingGoalCompletion && worker && !worker.sealed && !failed) {
       pendingGoalCompletion = false;
       try {
-        const proof = (globalThis as any).__paeDelegatedChildGoalV1?.snapshot();
+        const proof = delegatedChildGoal?.snapshot();
         if (
           proof?.entryId !== launchManifest?.assignedGoal?.entryId ||
           proof?.goal?.status !== "complete" ||
@@ -1241,7 +1198,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       if (
         worker.manifest.assignedGoal &&
         params.state === "delivered" &&
-        (globalThis as any).__paeDelegatedChildGoalV1?.snapshot()?.goal?.status !== "complete"
+        delegatedChildGoal?.snapshot().goal?.status !== "complete"
       )
         throw new Error("Assigned Goal delivery requires its verified goal_complete receipt");
       const report = normalizeOutcomeReport(params);
@@ -1289,8 +1246,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     }
   });
   pi.on("session_shutdown", async () => {
-    if ((globalThis as any).__paeCanonicalTaskNameV1 === nameOperator)
-      delete (globalThis as any).__paeCanonicalTaskNameV1;
+    if (taskNameOwner === nameOperator) {
+      taskNameOwner = undefined;
+      Reflect.deleteProperty(globalThis, "__paeCanonicalTaskNameV1");
+    }
     if (nameWatch) clearInterval(nameWatch);
     nameWatch = undefined;
     aliasProjection?.stop();
@@ -1299,10 +1258,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     nameOperator = undefined;
     modelInactivity.shutdown();
     context = undefined;
-    if ((globalThis as any).__piIdleContextParentV1 === parentIdleCapability)
-      delete (globalThis as any).__piIdleContextParentV1;
-    parentIdleCapability = undefined;
-    delete (globalThis as any).__paeGoalParentNotifyV1;
+    releaseParentIdle?.();
+    releaseParentNotifier?.();
     disposeWakeFailure?.();
     disposeWakeFailure = undefined;
     await worker?.close();

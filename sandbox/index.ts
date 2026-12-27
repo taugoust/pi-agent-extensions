@@ -383,7 +383,7 @@ type SpawnSubagentOptions = {
   [SESSION_ROUTING_REQUEST]?: { agentDir: string; environment: Record<string, string> };
 };
 type ApprovalClient = {
-  listApprovals(): Promise<ApprovalRequest[]>;
+  listApprovals?(): Promise<ApprovalRequest[]>;
   resolveApproval(approvalId: string, resolution: ApprovalResolution): Promise<unknown>;
 };
 type SupervisorClient = MockSupervisorClient | RestSupervisorClient | LegacyApprovalUIClient;
@@ -3517,7 +3517,7 @@ class RestApprovalWatcher {
   #timer?: ReturnType<typeof setTimeout>;
 
   constructor(
-    private readonly client: ApprovalClient,
+    private readonly client: Required<ApprovalClient>,
     private readonly onApprovals: (approvals: ApprovalRequest[]) => void,
     private readonly onError: (error: Error) => void,
     private readonly onConnected: () => void,
@@ -3662,7 +3662,7 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
       session: resolution.scope === "session",
     });
     if (resolved.rejection) return;
-    if (resolved.route === "reconcile") {
+    if (resolved.route === "reconcile" && approvalClient.listApprovals) {
       try {
         syncPendingApprovals(state, await approvalClient.listApprovals());
       } catch {

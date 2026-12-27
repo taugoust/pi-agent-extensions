@@ -147,20 +147,24 @@ export type RuntimeRegistry = {
   sessions: Map<string, { phase: BackgroundSessionPhase; generation: number }>;
 };
 
-const RUNTIME_KEY = "__paeBackgroundSubagentRuntimeV3";
-const NOTIFICATION_STATE_KEY = "__paeBackgroundSubagentNotificationV1";
-const MANAGERS_KEY = "__paeBackgroundSubagentManagersV4";
-const CHILD_TRACKER_KEY = "__paeBackgroundSubagentChildrenV1";
 const MAX_TRACKED_CHILD_GROUPS = 256;
-
+const runtime: RuntimeRegistry = {
+  controllers: new Map(),
+  flushTimers: new Map(),
+  pendingLaunches: new Map(),
+  sessions: new Map(),
+};
+const managers = new Map<string, BackgroundSubagentManager>();
+let childTracker: BackgroundSubagentChildTracker | undefined;
+const notifications: BackgroundSubagentNotificationState = {
+  idlePending: new Set(),
+  idleInFlight: new Set(),
+  deliveryClaims: new Map(),
+  consumed: new Set(),
+  consumptionPending: new Set(),
+};
 function runtimeRegistry(): RuntimeRegistry {
-  const root = globalThis as Record<string, unknown>;
-  const existing = root[RUNTIME_KEY] as Partial<RuntimeRegistry> | undefined;
-  const next = step({ registry: existing }, { type: "registry-initialize" });
-  if (!next.accepted) throw new Error(next.reason);
-  const registry = Object.assign(existing ?? {}, next.state.registry) as RuntimeRegistry;
-  root[RUNTIME_KEY] = registry;
-  return registry;
+  return runtime;
 }
 
 function runtimeStep(
@@ -458,7 +462,6 @@ async function exists(path: string): Promise<boolean> {
 }
 
 export class BackgroundSubagentManager {
-  readonly managerAbiVersion = 4;
   private readonly records = new Map<string, BackgroundSubagentRecord>();
   private readonly runtime = runtimeRegistry();
   private readonly writeChains = new Map<string, Promise<void>>();
@@ -1258,59 +1261,12 @@ export class BackgroundSubagentManager {
   }
 }
 
-function managerAbiEvent(value: unknown, root: string) {
-  const candidate = value as Record<string, unknown> | undefined;
-  const methods = [
-    "initialize",
-    "start",
-    "get",
-    "list",
-    "wait",
-    "cancel",
-    "readResult",
-    "beginReloadAdoption",
-    "activateSession",
-    "adoptReload",
-    "requestCancelSession",
-    "isNotified",
-    "markNotified",
-  ].filter((method) => typeof candidate?.[method] === "function");
-  return {
-    type: "abi-manager" as const,
-    candidate: value,
-    version: candidate?.managerAbiVersion,
-    expectedVersion: 4,
-    root: candidate?.root,
-    expectedRoot: root,
-    methods,
-  };
-}
-
 export function sharedBackgroundSubagentManager(root: string): BackgroundSubagentManager {
-  const globals = globalThis as Record<string, unknown>;
-  const registry = step(
-    {},
-    {
-      type: "abi-manager-registry",
-      managers: globals[MANAGERS_KEY],
-      root,
-    },
-  );
-  if (!registry.accepted) throw new Error(registry.reason);
-  const managerMap = registry.state.abi!.candidate as Map<string, BackgroundSubagentManager>;
-  if (registry.state.abi!.selection === "create") globals[MANAGERS_KEY] = managerMap;
-  let manager = managerMap.get(root);
-  const selected = step({}, managerAbiEvent(manager, root));
-  if (!selected.accepted) throw new Error(selected.reason);
-  const abi = selected.state.abi!;
-  if (abi.selection === "keep") manager = abi.candidate as BackgroundSubagentManager;
-  else {
+  let manager = managers.get(root);
+  if (!manager) {
     manager = new BackgroundSubagentManager(root);
-    managerMap.set(root, manager);
+    managers.set(root, manager);
   }
-  // ABI-compatible reader refresh: keep live runners and their manager intact,
-  // but do not retain the old presentation behavior across extension reload.
-  manager.readResult = BackgroundSubagentManager.prototype.readResult;
   return manager;
 }
 
@@ -1326,7 +1282,6 @@ type TrackedChildGroup = {
 
 /** Process-owned child progress, independent of the hot-reloadable manager class ABI. */
 export class BackgroundSubagentChildTracker {
-  readonly childIdentityVersion = 2;
   private groups = new Map<string, TrackedChildGroup>();
 
   private apply(event: Event): void {
@@ -1372,25 +1327,7 @@ export class BackgroundSubagentChildTracker {
 }
 
 export function sharedBackgroundSubagentChildTracker(): BackgroundSubagentChildTracker {
-  const root = globalThis as Record<string, unknown>;
-  const existing = root[CHILD_TRACKER_KEY] as BackgroundSubagentChildTracker | undefined;
-  const candidate = existing as unknown as Record<string, unknown> | undefined;
-  const event: Event = {
-    type: "abi-child-tracker",
-    candidate: existing,
-    identityVersion: candidate?.childIdentityVersion,
-    expectedVersion: 2,
-    methods: ["register", "update", "reconcile", "removeSession"].filter(
-      (method) => typeof candidate?.[method] === "function",
-    ),
-  };
-  const selected = step({}, event);
-  if (!selected.accepted) throw new Error(selected.reason);
-  if (selected.state.abi?.selection === "keep")
-    return selected.state.abi.candidate as BackgroundSubagentChildTracker;
-  const created = new BackgroundSubagentChildTracker();
-  root[CHILD_TRACKER_KEY] = created;
-  return created;
+  return (childTracker ??= new BackgroundSubagentChildTracker());
 }
 
 async function waitPollDelay(delayMs: number, signal?: AbortSignal): Promise<void> {
@@ -1540,17 +1477,7 @@ export function applyBackgroundNotificationEvent(
 }
 
 export function sharedBackgroundSubagentNotificationState(): BackgroundSubagentNotificationState {
-  const root = globalThis as Record<string, unknown>;
-  const existing = root[NOTIFICATION_STATE_KEY] as
-    | Partial<BackgroundSubagentNotificationState>
-    | undefined;
-  const event: Event = { type: "abi-notifications", candidate: existing };
-  const selected = step({}, event);
-  if (!selected.accepted) throw new Error(selected.reason);
-  const abi = selected.state.abi!;
-  const state = abi.value as BackgroundSubagentNotificationState;
-  if (abi.selection !== "keep") root[NOTIFICATION_STATE_KEY] = state;
-  return state;
+  return notifications;
 }
 
 export function backgroundSubagentLine(record: BackgroundSubagentRecord): string {

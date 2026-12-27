@@ -6,14 +6,12 @@ import {
   adoptGuidanceAfterReload,
   retainGuidanceForReload,
   GuidanceBroker,
-  type GuidanceHistory,
   GUIDANCE_HISTORY_CUSTOM,
   guidanceHandle,
   guidanceListPage,
   handleTarget,
-  type GuidanceRecord,
-  type GuidanceTarget,
 } from "./guidance.ts";
+import type { GuidanceHistory, GuidanceRecord, GuidanceTarget } from "../shared/guidance-contract.ts";
 import { upstreamGuidance } from "./guidance-worker.ts";
 import { recordGuidanceQuestion } from "../shared/goal-question-journal.ts";
 

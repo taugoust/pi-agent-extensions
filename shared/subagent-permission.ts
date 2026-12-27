@@ -4,13 +4,10 @@ import {
   type AuthorityState,
 } from "./subagent-permission-machine.ts";
 
-export const SUBAGENT_PERMISSION_AUTHORITY_KEY = "__paeSubagentPermissionAuthorityV1";
-export const SUBAGENT_PERMISSION_SELECTION_KEY = "__paeSubagentPermissionSelectionV1";
 export const SUBAGENT_PERMISSION_SOCKET_ENV = "PI_SUBAGENT_PERMISSION_SOCKET";
 export const SUBAGENT_PERMISSION_TOKEN_ENV = "PI_SUBAGENT_PERMISSION_TOKEN";
 
 export const SUBAGENT_PERMISSION_PROTOCOL_VERSION = 1;
-export const SUBAGENT_PERMISSION_AUTHORITY_ABI = 2;
 export const SUBAGENT_PERMISSION_MAX_FRAME_BYTES = 64 * 1024;
 export const SUBAGENT_PERMISSION_MAX_COMMAND_BYTES = 32 * 1024;
 export const SUBAGENT_PERMISSION_MAX_CWD_BYTES = 4 * 1024;
@@ -29,19 +26,7 @@ export type SubagentPermissionSelection = {
   conflict: boolean;
 };
 
-export type SubagentPermissionRequest = {
-  subagentId: string;
-  label: string;
-  task: string;
-  toolCallId: string;
-  command: string;
-  cwd: string;
-};
-
-export type SubagentPermissionResult = {
-  allowed: boolean;
-  reason: string;
-};
+import type { SubagentPermissionRequest, SubagentPermissionResult } from "./subagent-permission-contract.ts";
 
 /** Parent-process authority published by the launcher-bound Permission Gate. */
 export type SubagentPermissionTicket = Readonly<object>;
@@ -52,8 +37,6 @@ export type PreparedSubagentPermission = {
 };
 
 export type SubagentPermissionAuthority = {
-  authorityAbi: 2;
-  protocol: 1;
   selected: true;
   /** True only while a newly launched child can safely capture this authority. */
   active: boolean;
@@ -90,8 +73,6 @@ export type SubagentPermissionAuthorityDelegate = (
 ) => Promise<SubagentPermissionResult>;
 
 export type ReloadableSubagentPermissionAuthority = {
-  authorityAbi: 2;
-  protocol: 1;
   authority: SubagentPermissionAuthority;
   phase(): SubagentPermissionAuthorityPhase;
   bind(
@@ -370,8 +351,6 @@ export function createReloadableSubagentPermissionAuthority(
   };
 
   const authority: SubagentPermissionAuthority = Object.freeze({
-    authorityAbi: 2 as const,
-    protocol: SUBAGENT_PERMISSION_PROTOCOL_VERSION as 1,
     selected: true as const,
     get active() {
       return policyState.phase === "active";
@@ -391,8 +370,6 @@ export function createReloadableSubagentPermissionAuthority(
   });
 
   return {
-    authorityAbi: 2 as const,
-    protocol: SUBAGENT_PERMISSION_PROTOCOL_VERSION as 1,
     authority,
     phase: () => policyState.phase,
     bind(owner, sessionId, delegate, validateCommit = () => undefined) {

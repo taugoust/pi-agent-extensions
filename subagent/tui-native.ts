@@ -219,6 +219,8 @@ import {
   type ReapReport,
 } from "../shared/worktree-reap.ts";
 import { worktreeHasActiveUsers } from "../shared/worktree-completion-host.ts";
+import { permissionGateOperator } from "../shared/command-authority.ts";
+import { workflowService } from "../workflows/service-contract.ts";
 import { guidanceRebinding, guidanceChildScope } from "./guidance.ts";
 import { stopWorkerScope } from "./worker-scope.ts";
 import { recordLegacyAnswer } from "../shared/goal-question-journal.ts";
@@ -1524,8 +1526,8 @@ export class TuiNativeManager {
     }
   }
   private liveOperatorMode(owner: string): boolean {
-    const service = (globalThis as any).__PAE_PERMISSION_GATE_OPERATOR_V1__;
-    if (service?.version !== 1 || typeof service.status !== "function")
+    const service = permissionGateOperator;
+    if (!service)
       throw new Error("Live parent operator authority unavailable");
     const status = service.status(owner);
     if (status?.sessionId !== owner || typeof status.enabled !== "boolean")
@@ -6946,8 +6948,8 @@ export class TuiNativeManager {
       manifest.placement?.paneId !== proof.paneId
     )
       throw new Error("Verified Goal stop proof does not match the retained worker identity");
-    const service = (globalThis as any).__paeWorkflowsV1;
-    if (typeof service?.reconcileVerifiedStoppedGoal !== "function")
+    const service = workflowService;
+    if (!service)
       throw new Error("Parent Goal reducer is unavailable. Verified stop is retained for retry");
     await service.reconcileVerifiedStoppedGoal(
       {

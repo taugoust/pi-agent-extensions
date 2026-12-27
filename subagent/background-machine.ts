@@ -4,7 +4,6 @@ import type {
   BackgroundSubagentChildStatus,
   BackgroundSubagentChildDescriptor,
   BackgroundSubagentNotificationState,
-  RuntimeRegistry,
   BackgroundSubagentChildProgress,
 } from "./background.js";
 
@@ -13,7 +12,6 @@ export type State = {
   discovery?: { candidate: boolean };
   activeCount?: number;
   survivesShutdown?: boolean;
-  registry?: Partial<RuntimeRegistry>;
   handles?: Map<string, unknown>;
   removedHandle?: unknown;
   idle?: boolean;
@@ -27,12 +25,6 @@ export type State = {
   session?: { phase: "active" | "reloading" | "closed"; generation: number };
   child?: Child;
   notifications?: BackgroundSubagentNotificationState;
-  abi?: {
-    kind: "manager" | "manager-registry" | "child-tracker" | "notifications";
-    selection: "keep" | "replace" | "migrate" | "create";
-    candidate?: unknown;
-    value?: unknown;
-  };
   resultPage?: {
     artifact?: NonNullable<Record["artifacts"]>[number];
     child?: number;
@@ -83,25 +75,6 @@ export type Event =
   | { type: "discovery-record"; name: string }
   | { type: "capacity-project"; records: Record[] }
   | { type: "shutdown-policy"; reason: unknown }
-  | { type: "abi-manager-registry"; managers: unknown; root: string }
-  | {
-      type: "abi-manager";
-      candidate: unknown;
-      version: unknown;
-      expectedVersion: unknown;
-      root: unknown;
-      expectedRoot: unknown;
-      methods: string[];
-    }
-  | {
-      type: "abi-child-tracker";
-      candidate: unknown;
-      identityVersion: unknown;
-      expectedVersion: unknown;
-      methods: string[];
-    }
-  | { type: "abi-notifications"; candidate: unknown }
-  | { type: "registry-initialize" }
   | { type: "handle"; action: "replace" | "remove" | "coalesce"; id: string; token?: unknown }
   | { type: "session-idle"; records: Record[]; sessionId: string }
   | { type: "session-initialize" }
@@ -227,114 +200,6 @@ export function step(state: State, event: Event): Result {
   const record = state.record;
   const session = state.session;
   switch (event.type) {
-    case "abi-manager-registry": {
-      const managers = event.managers instanceof Map ? event.managers : new Map();
-      return accept({
-        ...state,
-        abi: {
-          kind: "manager-registry",
-          selection: event.managers instanceof Map ? "keep" : "create",
-          candidate: managers,
-        },
-      });
-    }
-    case "abi-manager": {
-      const methods = [
-        "initialize",
-        "start",
-        "get",
-        "list",
-        "wait",
-        "cancel",
-        "readResult",
-        "beginReloadAdoption",
-        "activateSession",
-        "adoptReload",
-        "requestCancelSession",
-        "isNotified",
-        "markNotified",
-      ];
-      const compatible =
-        event.version === event.expectedVersion &&
-        event.root === event.expectedRoot &&
-        methods.every((method) => event.methods.includes(method));
-      return accept({
-        ...state,
-        abi: {
-          kind: "manager",
-          selection: compatible ? "keep" : "replace",
-          candidate: compatible ? event.candidate : undefined,
-        },
-      });
-    }
-    case "abi-child-tracker": {
-      const methods = ["register", "update", "reconcile", "removeSession"];
-      const compatible =
-        event.identityVersion === event.expectedVersion &&
-        methods.every((method) => event.methods.includes(method));
-      return accept({
-        ...state,
-        abi: {
-          kind: "child-tracker",
-          selection: compatible ? "keep" : "replace",
-          candidate: compatible ? event.candidate : undefined,
-        },
-      });
-    }
-    case "abi-notifications": {
-      const existing = event.candidate as Partial<BackgroundSubagentNotificationState> | undefined;
-      const fullShape =
-        existing?.idlePending instanceof Set &&
-        existing.idleInFlight instanceof Set &&
-        existing.deliveryClaims instanceof Map &&
-        existing.consumed instanceof Set &&
-        existing.consumptionPending instanceof Set;
-      const legacyShape =
-        existing?.idlePending instanceof Set && existing.idleInFlight instanceof Set;
-      if (fullShape)
-        return accept({
-          ...state,
-          abi: {
-            kind: "notifications",
-            selection: "keep",
-            candidate: event.candidate,
-            value: event.candidate,
-          },
-        });
-      if (legacyShape) {
-        const value: BackgroundSubagentNotificationState = {
-          idlePending: existing.idlePending,
-          idleInFlight: existing.idleInFlight,
-          deliveryClaims:
-            existing.deliveryClaims instanceof Map
-              ? existing.deliveryClaims
-              : new Map<string, symbol>(),
-          consumed:
-            existing.consumptionPending instanceof Set && existing.consumed instanceof Set
-              ? existing.consumed
-              : new Set<string>(),
-          consumptionPending:
-            existing.consumptionPending instanceof Set
-              ? existing.consumptionPending
-              : new Set<string>(),
-        };
-        return accept({
-          ...state,
-          abi: { kind: "notifications", selection: "migrate", candidate: event.candidate, value },
-        });
-      }
-      const value: BackgroundSubagentNotificationState = {
-        idlePending: new Set<string>(),
-        idleInFlight: new Set<string>(),
-        deliveryClaims: new Map<string, symbol>(),
-        consumed: new Set<string>(),
-        consumptionPending: new Set<string>(),
-      };
-      return accept({
-        ...state,
-        abi: { kind: "notifications", selection: "create", value },
-      });
-    }
     case "result-page-select": {
       if (!state.resultPage) return reject("Result page was not admitted");
       const artifacts = event.record.artifacts ?? [];
@@ -432,18 +297,6 @@ export function step(state: State, event: Event): Result {
       return accept({ ...state, survivesShutdown: event.reason === "reload" });
     case "capacity-project":
       return accept({ ...state, activeCount: event.records.filter(active).length });
-    case "registry-initialize": {
-      const existing = state.registry ?? {};
-      return accept({
-        ...state,
-        registry: {
-          controllers: existing.controllers ?? new Map(),
-          flushTimers: existing.flushTimers ?? new Map(),
-          pendingLaunches: existing.pendingLaunches ?? new Map(),
-          sessions: existing.sessions ?? new Map(),
-        },
-      });
-    }
     case "handle": {
       const handles = new Map(state.handles);
       if (event.action === "coalesce" && handles.has(event.id)) return accept(state, false);

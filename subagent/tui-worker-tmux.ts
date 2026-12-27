@@ -198,13 +198,7 @@ const pathWithin = (root: string, path: string) => {
   const part = relative(root, path);
   return !part || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
 };
-// Reloaded extension factories and separate backend instances must share ordering.
-const aliasQueueKey = Symbol.for("pi-agent-extensions.worker-tmux-alias-queue.v1");
-const aliasGlobals = globalThis as unknown as Record<
-  symbol,
-  Map<string, Promise<void>> | undefined
->;
-const aliasQueues = (aliasGlobals[aliasQueueKey] ??= new Map<string, Promise<void>>());
+const aliasQueues = new Map<string, Promise<void>>();
 
 /** Best-effort presentation: coalesce edits, retry unchanged desired aliases, stop on reload. */
 /** Running background jobs a worker session started. Workers share the parent's

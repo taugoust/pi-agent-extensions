@@ -3,7 +3,7 @@
  * remains a trusted-launcher responsibility, while this protocol provides the
  * child-hosted control socket and durable receipts.
  */
-import type { GuidanceBinding } from "../subagent/guidance.ts";
+import type { GuidanceBinding } from "./guidance-contract.ts";
 
 export const TUI_WORKER_PROTOCOL = 1 as const;
 export const TUI_WORKER_MAX_FRAME_BYTES = 128 * 1024;

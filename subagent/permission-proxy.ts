@@ -16,7 +16,7 @@ import {
   SUBAGENT_PERMISSION_TOKEN_ENV,
 } from "../shared/subagent-permission.js";
 
-const CLAIM_KEY = "__paeNativeSubagentPermissionProxyClaimV1";
+let permissionClaim: Claim | undefined;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -59,15 +59,14 @@ function ownEnvironment(name: string): boolean {
 }
 
 function claimEnvironment(): Claim | undefined {
-  const root = globalThis as Record<string, unknown>;
-  const existing = root[CLAIM_KEY] as Claim | undefined;
+  const existing = permissionClaim;
   const socketPresent = ownEnvironment(SUBAGENT_PERMISSION_SOCKET_ENV);
   const tokenPresent = ownEnvironment(SUBAGENT_PERMISSION_TOKEN_ENV);
   const socketPath = process.env[SUBAGENT_PERMISSION_SOCKET_ENV] ?? "";
   const token = process.env[SUBAGENT_PERMISSION_TOKEN_ENV] ?? "";
   if (socketPresent) delete process.env[SUBAGENT_PERMISSION_SOCKET_ENV];
   if (tokenPresent) delete process.env[SUBAGENT_PERMISSION_TOKEN_ENV];
-  if (existing?.protocol === SUBAGENT_PERMISSION_PROTOCOL_VERSION) return existing;
+  if (existing) return existing;
   if (!socketPresent && !tokenPresent) return undefined;
   const claim: Claim = {
     protocol: SUBAGENT_PERMISSION_PROTOCOL_VERSION,
@@ -75,7 +74,7 @@ function claimEnvironment(): Claim | undefined {
     token,
     subagentId: process.env.PI_SUBAGENT_ID ?? "",
   };
-  root[CLAIM_KEY] = claim;
+  permissionClaim = claim;
   return claim;
 }
 

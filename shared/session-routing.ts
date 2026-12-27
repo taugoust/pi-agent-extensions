@@ -125,9 +125,9 @@ export function inheritedSessionRoutingEnvironment(
 }
 export const SESSION_ROUTING_FILE_ENV = "PI_SESSION_ROUTING_FILE";
 export const SESSION_ROUTING_OWNER_ENV = "PI_SESSION_ROUTING_OWNER_SESSION";
-const requestProfileKey = Symbol.for("pi-agent-extensions.session-routing.request.v1");
+const requestProfileKey = Symbol("session-routing-request");
 
-/** Symbols survive internal model copies but are never serialized to a provider or transcript. */
+/** The request profile survives model copies but is never serialized to a provider. */
 export function bindSessionModelRequest<T extends object>(model: T, profile: RoutingProfile): T {
   return { ...model, [requestProfileKey]: validateRoutingProfile(profile) };
 }

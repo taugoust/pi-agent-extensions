@@ -5,7 +5,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { initialPermissionRelayState, stepPermissionRelay } from "./permission-relay-machine.ts";
 import {
-  SUBAGENT_PERMISSION_AUTHORITY_ABI,
   SUBAGENT_PERMISSION_MAX_COMMAND_BYTES,
   SUBAGENT_PERMISSION_MAX_CWD_BYTES,
   SUBAGENT_PERMISSION_MAX_FRAME_BYTES,
@@ -241,9 +240,6 @@ export class NativeSubagentPermissionRelay {
   }): Promise<NativeSubagentPermissionRelay> {
     if (options.signal?.aborted)
       throw asError(options.signal.reason ?? new Error("parent subagent execution was aborted"));
-    if (options.authority.authorityAbi !== SUBAGENT_PERMISSION_AUTHORITY_ABI) {
-      throw new Error("parent AgentSH Permission Gate authority is incompatible");
-    }
     // A reload can begin after a waiter resolves but before its continuation
     // runs. Re-enter the abortable wait rather than treating that handoff race
     // as terminal authority loss.

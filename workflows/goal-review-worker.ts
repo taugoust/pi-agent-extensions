@@ -13,22 +13,7 @@ import type { DelegatedGoalEntry } from "./delegated-goals.ts";
 import type { TaskInteractionInput } from "../shared/foreground-tasks.ts";
 
 export const GOAL_REVIEW_ENTRY = "delegated-goal-review-v1";
-export const GOAL_REVIEW_WORKER_KEY = "__paeGoalReviewWorkerV1";
-
-/** A reference the model asked to register. `request_id` is the tool call ID. */
-export type GoalReferenceRequest = {
-  request_id: string;
-  title: string;
-  target: string;
-  role: "source" | "deliverable";
-};
-export type WorkerReviewState = {
-  entryId: string | null;
-  childGoalId: string | null;
-  childActivationId: string | null;
-  revision: number | null;
-  goal: { status: string } | null;
-};
+import type { GoalReferenceRequest, WorkerReviewState } from "./goal-review-contract.ts";
 
 const MAX_REFERENCES = 16;
 const MAX_RECEIPTS = 256;
