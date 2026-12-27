@@ -24,7 +24,7 @@ import {
   transitionGoalRecordPolicy,
   goalStaleReason,
   type GoalAdmissionEvent,
-  type GoalAdmissionDecision,
+  type GoalAdmissionDecisionFor,
   type GoalRecordCreationInput,
   type GoalAccountingRecordPolicy,
 } from "./goal-admission-policy.ts";
@@ -149,10 +149,10 @@ export function step<E extends CompletionQueryEvent>(
   state: unknown,
   event: { type: "completion_query"; event: E },
 ): CompletionQueryResultFor<E>;
-export function step(
+export function step<E extends GoalAdmissionEvent>(
   state: unknown,
-  event: Extract<AdditionalEvent, { type: "admission" }>,
-): GoalAdmissionDecision;
+  event: { type: "admission"; event: E },
+): GoalAdmissionDecisionFor<E>;
 export function step(
   state: unknown,
   event: Extract<AdditionalEvent, { type: "create" }>,

@@ -1,7 +1,7 @@
 import { realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, relative, resolve, sep } from "node:path";
-import { moduleSpecifier } from "./import-closure.mjs";
+import { forEachSourceChild, moduleSpecifier } from "./import-closure.mjs";
 
 const ts = createRequire(import.meta.url)("typescript");
 const [rootArg, sdk, dependencies, ...entries] = process.argv.slice(2);
@@ -126,7 +126,7 @@ for (const source of program.getSourceFiles()) {
       ).resolvedModule;
       if (target && own(target.resolvedFileName)) edges.add(moduleKey(target.resolvedFileName));
     }
-    ts.forEachChild(node, visit);
+    forEachSourceChild(node, visit);
   };
   visit(source);
   graph.set(key, edges);

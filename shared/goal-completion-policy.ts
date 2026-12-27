@@ -1,3 +1,5 @@
+import type { GoalPr } from "./goal-state.ts";
+
 /** Pure policy queries for local Goal completion. Shells supply observed facts. */
 export const MAX_COMPLETION_SUMMARY_LENGTH = 4_000;
 
@@ -32,7 +34,7 @@ export interface PrGateObservation {
   url: string;
   verdict: string;
   state: string;
-  ci?: string;
+  ci?: GoalPr["ci"];
 }
 
 export type CompletionAdmissionRejection =

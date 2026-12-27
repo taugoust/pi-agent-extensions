@@ -159,7 +159,7 @@ test("PR gate query distinguishes closed, waiting, and green checks", () => {
           url: "https://forge/repo/pull/1",
           verdict: "pending",
           state: "open",
-          ci: "unknown",
+          ci: null,
         },
       ],
     }).rejection,

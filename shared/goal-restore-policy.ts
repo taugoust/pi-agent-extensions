@@ -1,51 +1,18 @@
-import type { GoalRecord, GoalStatus } from "./goal-model.ts";
+import type {
+  ActiveGoal,
+  GoalStatus,
+  LoadedGoalState,
+  RestoreSessionEntry,
+  SafetyPauseCause,
+} from "./goal-state.ts";
 
 import { MAX_SAVED_GOAL_BRIEF_LENGTH } from "./goal-text-limits.ts";
 
-import {
-  validateGoalLimitOverrides,
-  type GoalContinuationLimits,
-} from "./delegated-goal-policy.ts";
+import { validateGoalLimitOverrides } from "./delegated-goal-policy.ts";
 
 import { validateProgressArguments } from "./goal-checklist.ts";
-import {
-  normalizeGoalWait,
-  normalizeGoalWake,
-  type GoalWait,
-  type GoalWake,
-} from "../workflows/goal/wait.ts";
-
-import {
-  normalizeGoalChecks,
-  normalizeGoalPrs,
-  type GoalCheck,
-  type GoalPr,
-} from "../workflows/goal/prs.ts";
-
-export type SafetyPauseCause = "continuation_limit" | "no_progress";
-
-export type ActiveGoal = GoalRecord & {
-  status: GoalStatus;
-  continuationLimits?: Partial<GoalContinuationLimits>;
-  waiting?: GoalWait;
-  lastWake?: GoalWake;
-  prs?: GoalPr[];
-  checks?: GoalCheck[];
-};
-
-export interface LoadedGoalState {
-  goal: ActiveGoal | undefined;
-}
-
-export interface RestoreEntry {
-  type?: string;
-  customType?: string;
-  data?: unknown;
-}
-
-export interface RestoreSessionEntry extends RestoreEntry {
-  [key: string]: unknown;
-}
+import { normalizeGoalWait, normalizeGoalWake } from "../workflows/goal/wait.ts";
+import { normalizeGoalChecks, normalizeGoalPrs } from "../workflows/goal/prs.ts";
 
 export type StartupRestoreEvent =
   | {

@@ -5,7 +5,7 @@ const ts = createRequire(import.meta.url)("typescript");
 
 export function moduleSpecifier(node, source) {
   if (
-    (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+    (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isJSDocImportTag(node)) &&
     node.moduleSpecifier &&
     ts.isStringLiteralLike(node.moduleSpecifier)
   )
@@ -31,6 +31,11 @@ export function moduleSpecifier(node, source) {
     ts.isStringLiteralLike(node.arguments[0])
   )
     return node.arguments[0];
+}
+
+export function forEachSourceChild(node, visit) {
+  ts.forEachChild(node, visit);
+  for (const comment of node.jsDoc ?? []) visit(comment);
 }
 
 export function importClosure(rootArg, entryArgs) {
@@ -138,7 +143,7 @@ export function importClosure(rootArg, entryArgs) {
           }
         }
       }
-      ts.forEachChild(node, visit);
+      forEachSourceChild(node, visit);
     };
     visit(source);
   }
