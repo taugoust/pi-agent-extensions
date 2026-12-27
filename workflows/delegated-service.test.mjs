@@ -32,10 +32,6 @@ const seams = {
     "globalThis.__testWorktreeRows ? globalThis.__testWorktreeRows(...args) : []};" +
     "export function runGit(){};export const pathsEqual=(a,b)=>a===b;export const " +
     "pathIdentity=x=>x;export const stripTerminalControls=x=>x",
-  "./goal/runtime.js":
-    "export function createGoal(){throw Error('parent execution forbidden')};export function " +
-    "transitionGoal(){throw Error('parent execution forbidden')}",
-  "./goal/accounting.js": "export function currentTokenTotal(){return 0}",
 };
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -51,7 +47,10 @@ registerHooks({
         )}`,
         shortCircuit: true,
       };
-    if (context.parentURL?.endsWith("/workflows/service.ts") && seams[specifier])
+    if (
+      /\/workflows\/service(?:-goals|-worktrees|-prs)?\.ts$/.test(context.parentURL) &&
+      seams[specifier]
+    )
       return {
         url: `data:text/javascript,${encodeURIComponent(seams[specifier])}`,
         shortCircuit: true,
@@ -178,7 +177,8 @@ async function discoveryFixture(t, busy = true) {
     starts: () => starts,
     startedEntries,
     settled,
-    snapshot: () => bounded(service.handle({ ...identity, operation: "snapshot" })),
+    snapshot: (includeWorktrees) =>
+      bounded(service.handle({ ...identity, operation: "snapshot", includeWorktrees })),
     send: (r) =>
       bounded(service.handle({ ...identity, operation: "start", requestId: randomUUID(), ...r })),
     reply: (r) =>
@@ -316,6 +316,7 @@ test("saved Goal views and requested snapshots expose selected host VM diagnosti
   );
   assert.ok((await store.load()).entries.every((goal) => !Object.hasOwn(goal, "piAuto")));
   for (const fields of [
+    { includeWorktrees: "true" },
     { inspectGoalId: null },
     { inspectGoalId: 1 },
     { inspectGoalId: "" },
@@ -2180,37 +2181,48 @@ test(
   },
 );
 
-test(
-  "direct saved-Goal reads reject pagination/identity confusion and a stale launch revision " +
-    "never changes either goal",
-  async (t) => {
-    const f = await discoveryFixture(t, false);
-    let s = await f.send({
-        action: "goals.create",
-        expectedGoalId: null,
-        objective: "First saved",
-      }),
-      e = s.delegatedGoals.entries[0];
-    await assert.rejects(
-      f.service.manageSavedGoal({ scope: "saved", action: "list", goal_id: e.id }, f.ctx),
-    );
-    await assert.rejects(
-      f.service.manageSavedGoal(
-        { scope: "saved", action: "status", goal_id: e.id, offset: 1 },
-        f.ctx,
-      ),
-    );
-    await assert.rejects(
-      f.service.manageSavedGoal({ scope: "saved", action: "status", goal_id: "foreign" }, f.ctx),
-    );
-    const page = await f.service.manageSavedGoal(
-      { scope: "saved", action: "list", offset: 50 },
+test("saved lists hide terminal Goals before paging and retain explicit lookup", async (t) => {
+  const f = await discoveryFixture(t, false);
+  let s = await f.send({
+      action: "goals.create",
+      expectedGoalId: null,
+      objective: "First saved",
+    }),
+    e = s.delegatedGoals.entries[0];
+  for (const invalid of [
+    { action: "list", goal_id: e.id },
+    { action: "status", goal_id: e.id, offset: 1 },
+    { action: "status", goal_id: "foreign" },
+  ])
+    await assert.rejects(f.service.manageSavedGoal({ scope: "saved", ...invalid }, f.ctx));
+  const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+  const state = await store.load();
+  state.revision++;
+  state.entries = Array.from({ length: 54 }, (_, i) => ({
+    ...e,
+    id: i === 0 ? e.id : randomUUID(),
+    status: i === 0 || i === 49 ? "complete" : i === 1 ? "cleared" : "paused",
+  }));
+  await store.save(state);
+  const liveIds = state.entries.filter((entry) => entry.status === "paused").map(({ id }) => id);
+  const list = (offset = 0) =>
+    f.service.manageSavedGoal({ scope: "saved", action: "list", offset }, f.ctx);
+  const ids = (goals) => goals.map(({ id }) => id);
+  const first = await list();
+  assert.deepEqual(ids(first.goals), liveIds.slice(0, 50));
+  assert.equal(first.next_offset, 50);
+  const last = await list(first.next_offset);
+  assert.deepEqual(ids(last.goals), liveIds.slice(50));
+  assert.equal(last.next_offset, null);
+  for (const terminal of state.entries.filter((entry) => entry.status !== "paused")) {
+    const result = await f.service.manageSavedGoal(
+      { scope: "saved", action: "status", goal_id: terminal.id },
       f.ctx,
     );
-    assert.deepEqual(page.goals, []);
-    assert.equal(page.next_offset, null);
-  },
-);
+    assert.equal(result.goal.status, terminal.status);
+  }
+  assert.equal((await f.snapshot()).delegatedGoals.entries.length, 54);
+});
 
 test("late child observation after disposal cannot publish or reject", async (t) => {
   const f = await discoveryFixture(t, false);
@@ -2266,74 +2278,71 @@ test("late child observation after disposal cannot publish or reject", async (t)
   assert.equal(restored.delegatedGoals.entries[0].summary, null);
 });
 
-test(
-  "cold stalled ownership never delays Goal snapshots or confirmed child startup; reads are " +
-    "single-flight",
-  async (t) => {
-    const f = await discoveryFixture(t),
-      gate = deferred(),
-      entered = deferred();
-    let reads = 0;
-    globalThis.__testOwnershipDiscovery = () => {
-      reads++;
-      entered.resolve();
-      return gate.promise;
-    };
-    const initial = await f.snapshot();
-    assert.equal(reads, 0, "No inventory work on the foreground snapshot");
-    assert.equal(initial.worktreeLoading, true);
-    await bounded(entered.promise);
-    assert.equal(reads, 1);
-    let s = await f.send({
-        action: "goals.create",
-        expectedGoalId: null,
-        objective: "Independent Goal",
-      }),
-      e = s.delegatedGoals.entries[0];
-    s = await f.send({
-      action: "goals.start",
-      expectedGoalId: e.id,
-      expectedEntryRevision: e.revision,
-    });
-    assert.equal(s.dialog.kind, "confirm");
-    await f.reply({ operationId: s.operationId, dialogId: s.dialog.id, value: true });
-    await f.settled();
-    s = await f.snapshot();
-    assert.equal(f.starts(), 1);
-    assert.equal(s.delegatedGoals.entries[0].status, "active");
-    assert.equal(reads, 1);
-    f.service.dispose();
-    gate.resolve([]);
-    await turn();
-  },
-);
-
-test(
-  "cold repository discovery leaves cached status responsive and publishes only after it " +
-    "finishes",
-  async (t) => {
-    const f = await discoveryFixture(t),
-      entered = deferred(),
-      gate = deferred();
-    let scans = 0;
-    globalThis.__testRepositoryDiscovery = () => {
-      scans++;
-      entered.resolve();
-      return gate.promise;
-    };
-    const first = await f.snapshot();
-    assert.equal(scans, 0);
-    assert.equal(first.worktreeLoading, true);
-    await bounded(entered.promise);
-    for (let i = 0; i < 10; i++) assert.equal((await f.snapshot()).worktreeLoading, true);
-    assert.equal(scans, 1);
-    gate.resolve({ roots: [], active: null, warnings: [], limited: false });
-    await turn();
-    await turn();
-    assert.equal((await f.snapshot()).worktreeLoading, false);
-    assert.equal(scans, 1);
-  },
-);
+test("Goal snapshots skip inventory and Work requests share one pass", async (t) => {
+  const f = await discoveryFixture(t),
+    gate = deferred(),
+    entered = deferred();
+  let reads = 0;
+  globalThis.__testOwnershipDiscovery = () => {
+    reads++;
+    entered.resolve();
+    return gate.promise;
+  };
+  const after = f.runtime.lifetime.after;
+  const scheduled = [];
+  t.mock.method(f.runtime.lifetime, "after", (name, ...args) => {
+    scheduled.push(name);
+    return after(name, ...args);
+  });
+  for (let i = 0; i < 100; i++) await f.snapshot(i % 2 ? false : undefined);
+  assert.equal(reads, 0);
+  assert.deepEqual(scheduled, []);
+  await Promise.all(Array.from({ length: 100 }, () => f.snapshot(true)));
+  assert.equal(scheduled.length, 1);
+  await bounded(entered.promise);
+  assert.equal(reads, 1);
+  let s = await f.send({
+      action: "goals.create",
+      expectedGoalId: null,
+      objective: "Independent Goal",
+    }),
+    e = s.delegatedGoals.entries[0];
+  s = await f.send({
+    action: "goals.start",
+    expectedGoalId: e.id,
+    expectedEntryRevision: e.revision,
+  });
+  assert.equal(s.dialog.kind, "confirm");
+  await f.reply({ operationId: s.operationId, dialogId: s.dialog.id, value: true });
+  await f.settled();
+  s = await f.snapshot();
+  assert.equal(f.starts(), 1);
+  assert.equal(s.delegatedGoals.entries[0].status, "active");
+  assert.equal(reads, 1);
+  const repository = deferred(),
+    discovered = deferred();
+  let scans = 0,
+    lists = 0;
+  globalThis.__testRepositoryDiscovery = () => {
+    scans++;
+    discovered.resolve();
+    return repository.promise;
+  };
+  globalThis.__testWorktreeRows = () => {
+    lists++;
+    return [];
+  };
+  gate.resolve([]);
+  await bounded(discovered.promise);
+  await Promise.all(Array.from({ length: 100 }, () => f.snapshot(true)));
+  assert.equal(reads, 2);
+  assert.equal(scans, 1);
+  const stopped = f.service.dispose();
+  repository.resolve({ roots: [f.root], active: null, warnings: [], limited: false });
+  await stopped;
+  assert.equal(lists, 0);
+  await assert.rejects(f.snapshot(true));
+});
 
 test("slow worktree discovery survives refreshes and publishes rows incrementally", async (t) => {
   const { workspaceRepositories } = await import("./worktree/repositories.ts");
@@ -2386,7 +2395,7 @@ test("slow worktree discovery survives refreshes and publishes rows incrementall
     }
     return "";
   };
-  await f.snapshot();
+  await f.snapshot(true);
   const probeSignal = await bounded(probing.promise);
   advance(2001);
   await turn();
@@ -2437,13 +2446,13 @@ test(
       }
       return { roots: [], active: null, warnings: [], limited: false };
     };
-    await f.snapshot();
+    await f.snapshot(true);
     const signal = await bounded(entered.promise);
     f.service.refreshContext({ ...f.ctx, cwd: join(f.root, "new-workspace") });
     assert.equal(signal.aborted, true);
     gate.resolve({ roots: ["/old-workspace"], active: null, warnings: [], limited: false });
     await turn();
-    await f.snapshot();
+    await f.snapshot(true);
     await turn();
     await turn();
     const s = await f.snapshot();
