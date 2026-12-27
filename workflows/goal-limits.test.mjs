@@ -492,6 +492,18 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
     assert.equal(resumed.status, "active");
     assert.deepEqual(resumed.limits, after.limits);
     assert.deepEqual((await request({ operation: "observe" })).limits, after.limits);
+    // This attempt pauses itself for safety, and Pi reloads in the same worker. A repeated
+    // Resume is acknowledged, and nothing resumes the Goal or writes its progress again.
+    restoredRuntime.activeGoal.status = "paused";
+    await reloadWorker();
+    const repeated = await request({
+      operation: "resume",
+      expectedGoalId: resumed.goalId,
+      expectedActivationId: resumed.activationId,
+      entry: update.entry,
+    });
+    assert.equal(repeated.status, "paused");
+    assert.equal(globalThis.__goalLimitProgressWrites, 1);
 
     await reloadWorker();
     globalThis.__paeDedicatedGoalPolicyV1.sessionId = "other-session";
