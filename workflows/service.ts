@@ -42,6 +42,7 @@ import {
 } from "../shared/subagent-worktrees.ts";
 import { withinDiscoveryBudget, yieldDiscovery } from "./worktree/discovery-budget.ts";
 import { harnessReadOnlyRegistry } from "../shared/harness-readonly.ts";
+import { createReadRevision } from "../shared/read-revision.ts";
 import { savedGoalPrNotificationToolCallId } from "./saved-goal-notifications.ts";
 import { readGoalTasks, addGoalTask } from "../shared/goal-progress.ts";
 import { readGoalHistory } from "./goal/history.js";
@@ -285,6 +286,7 @@ export async function createWorkflowService(
   let toolMutation: { check(): void } | undefined;
   const sessionId = ctx.sessionManager.getSessionId(),
     serviceEpoch = randomUUID();
+  const readRevision = createReadRevision(serviceEpoch);
   const requests = new Map<string, string>();
   function childExecutor(): DelegatedGoalExecutor {
     current();
@@ -332,6 +334,8 @@ export async function createWorkflowService(
   }
   const initialCatalog = await delegatedStore.initialize();
   current();
+  delegatedStore.changed = () => readRevision.observe("taskDetails", delegatedStore.loadedDetails);
+  delegatedStore.changed();
   const delegated = new DelegatedGoalRegistry(
     sessionId,
     {
@@ -508,6 +512,9 @@ export async function createWorkflowService(
     () => delegatedStore.load(),
     current,
   );
+  delegated.changed = () =>
+    readRevision.observe("catalog", [bridgeGoals(delegated.snapshot()), delegated.blockedReason()]);
+  delegated.changed();
   const launches = new Map<
     string,
     { fingerprint: string; result: ReturnType<typeof delegated.mutate> }
@@ -732,6 +739,31 @@ export async function createWorkflowService(
   let reading: Promise<void> | undefined;
   let scheduled: (() => Promise<void>) | undefined;
   let completionInventory: { records: OwnedWorktree[]; error: string | null } | undefined;
+  function worktreeLoading() {
+    return !worktreeCache || !!scheduled || !!reading;
+  }
+  function publishWorktreeLoading() {
+    readRevision.observe("worktreeLoading", worktreeLoading());
+  }
+  function publishWorktrees(value: typeof worktreeCache) {
+    worktreeCache = value;
+    readRevision.observe("worktrees", [
+      value?.rows ?? [],
+      value?.error ?? null,
+      value?.repositoryCount ?? 0,
+      value?.container ?? false,
+    ]);
+    publishWorktreeLoading();
+  }
+  function publishCompletions(value: typeof completionInventory) {
+    completionInventory = value;
+    readRevision.observe("completions", [
+      value?.records.flatMap(worktreeCompletionView) ?? [],
+      value?.error ?? null,
+    ]);
+  }
+  publishWorktrees(undefined);
+  publishCompletions(undefined);
   let repositoryCache:
     | {
         cwd: string;
@@ -827,6 +859,7 @@ export async function createWorkflowService(
         try {
           await delegated.refresh();
           current();
+          refreshCapabilities();
           if (initial) syncSavedPrWatchers();
         } catch (error) {
           if (initial) notice = `Saved Goal refresh failed: ${String(error).slice(0, 1000)}`;
@@ -951,6 +984,7 @@ export async function createWorkflowService(
       scheduled = undefined;
       return refreshWorktrees();
     });
+    publishWorktreeLoading();
   }
   let ancestryCache: { at: number; key: string; value: JobAncestry | undefined } | undefined;
   // Same session and same state directories: reuse the last result for a while.
@@ -1008,13 +1042,13 @@ export async function createWorkflowService(
     const timedOut = () => {
       if (!valid()) return;
       const message = WORKTREE_TIMEOUT_MESSAGE;
-      completionInventory = { records: completionInventory?.records ?? [], error: message };
-      worktreeCache = {
+      publishCompletions({ records: completionInventory?.records ?? [], error: message });
+      publishWorktrees({
         ...worktreeCache,
         at: Date.now(),
         rows: mergePartialRows(),
         error: message,
-      };
+      });
     };
     inventorySignal.addEventListener("abort", timedOut, { once: true });
     const discover = async () => {
@@ -1022,7 +1056,7 @@ export async function createWorkflowService(
         const ownership = await read(() => ownedWorktrees(undefined, inventorySignal));
         if (valid() && !inventorySignal.aborted) {
           const records = ownership.filter((record) => record.ownerSessionId === sessionId);
-          completionInventory = { records, error: null };
+          publishCompletions({ records, error: null });
         }
         const mine = ownership.filter((record) => record.ownerSessionId === sessionId);
         const ancestry = cachedAncestry();
@@ -1185,13 +1219,13 @@ export async function createWorkflowService(
             });
             // Publish completed rows without ending the single-flight background pass.
             if (valid() && !inventorySignal.aborted)
-              worktreeCache = {
+              publishWorktrees({
                 at: Date.now(),
                 rows: mergePartialRows(),
                 error: null,
                 repositoryCount: repositoryPaths.size,
                 container: !active,
-              };
+              });
           }
         }
         current();
@@ -1211,29 +1245,34 @@ export async function createWorkflowService(
             a.path.localeCompare(b.path),
         );
         if (!valid() || inventorySignal.aborted) return;
-        worktreeCache = {
+        publishWorktrees({
           at: Date.now(),
           error: warnings.length ? stripTerminalControls(warnings.join("\n")).slice(0, 2000) : null,
           rows: rows.slice(0, 100),
           repositoryCount: repositoryPaths.size,
           container: !active,
-        };
+        });
       } catch (error) {
         if (inventorySignal.aborted) timedOut();
         else if (valid()) {
           const reason = error instanceof Error ? error.message : "Git unavailable";
           const message = stripTerminalControls(reason).slice(0, 2000);
-          completionInventory = { records: completionInventory?.records ?? [], error: message };
+          publishCompletions({ records: completionInventory?.records ?? [], error: message });
           const partialRows = rows.length ? rows : (worktreeCache?.rows ?? []);
-          worktreeCache = { at: Date.now(), rows: partialRows, error: message };
+          publishWorktrees({ at: Date.now(), rows: partialRows, error: message });
         }
       } finally {
         inventorySignal.removeEventListener("abort", timedOut);
       }
     };
-    return (reading = lifetime.run("worktrees", discover).finally(() => {
-      if (inventory === pass) reading = undefined;
-    }));
+    reading = lifetime.run("worktrees", discover).finally(() => {
+      if (inventory === pass) {
+        reading = undefined;
+        publishWorktreeLoading();
+      }
+    });
+    publishWorktreeLoading();
+    return reading;
   }
   function worktreeCompletionView(record: OwnedWorktree) {
     if (!record.completion) return [];
@@ -1247,27 +1286,88 @@ export async function createWorkflowService(
       return false;
     }
   }
+  let executionReason = executionUnavailableReason();
+  let reviewAvailable = goalReviewAvailable();
+  function refreshCapabilities() {
+    executionReason = executionUnavailableReason();
+    reviewAvailable = goalReviewAvailable();
+    readRevision.observe("capabilities", [executionReason, reviewAvailable]);
+  }
+  function observeContext() {
+    readRevision.observe("context", [
+      ctx.sessionManager.getLeafId(),
+      ctx.cwd,
+      ctx.model?.provider,
+      ctx.model?.id,
+      !!operation || !!toolMutation || !!readyGoals || externalBusy(),
+      ctx.isIdle() && !ctx.hasPendingMessages(),
+      notice,
+      operation?.id,
+      operation?.action,
+      operation?.dialog?.id,
+      runtime.activeGoal?.id,
+      runtime.policyRevision,
+      runtime.settings.continuationLimits.automaticTurns,
+      runtime.settings.continuationLimits.noProgressTurns,
+    ]);
+  }
+  function goalView() {
+    const goal = runtime.activeGoal,
+      terminal = runtime.snapshotSettingsApplicationState().terminalDetails;
+    return goal
+      ? {
+          id: goal.id,
+          activationId: goal.activationId ?? goal.id,
+          revision: goal.revision,
+          policyRevision: runtime.policyRevision,
+          continuationLimits: goal.continuationLimits,
+          effectiveLimits: runtime.continuationLimits,
+          text: goal.text,
+          status: goal.status,
+          tasks: readGoalTasks(ctx, goal),
+          prs: goal.prs ?? [],
+          checks: goal.checks ?? [],
+          waiting: goal.waiting?.reason ?? null,
+          waitDeadline: goal.waiting?.resumeAt ?? null,
+          lastWake: goal.lastWake ?? null,
+          lastBlocker: goal.lastBlocker ?? null,
+          lastTaskUpdateAt: goal.lastTaskUpdateAt ?? null,
+          iteration: goal.iteration,
+          tokensUsed: goal.tokensUsed,
+          tokenBudget: goal.tokenBudget ?? null,
+          automaticTurns: goal.automaticModelTurns,
+          noProgressTurns: goal.toolFreeRepeatCount,
+          safetyPauseCause: goal.safetyPauseCause ?? null,
+          summary:
+            terminal?.goalId === goal.id ? (terminal.summary ?? terminal.reason ?? null) : null,
+        }
+      : null;
+  }
+  function refreshGoalView() {
+    readRevision.observe("goal", goalView());
+  }
   async function snapshot() {
     current();
     refreshDelegatedGoalsInBackground();
     scheduleWorktrees();
+    refreshCapabilities();
+    observeContext();
     // Presentation cache only: destructive actions retain their fresh checks.
     const completionRecords = completionInventory?.records ?? [];
     const worktreeCompletionError = completionInventory?.error ?? null;
     current();
-    const goal = runtime.activeGoal,
-      terminal = runtime.snapshotSettingsApplicationState().terminalDetails;
     const catalog = delegated.snapshot();
     return {
       protocol: 1,
+      revision: readRevision.current(),
       capabilities: {
         goalPlanning: true,
-        goalReview: goalReviewAvailable(),
+        goalReview: reviewAvailable,
         goalLimitEditing: true,
         ownedWorktreeCompletion: true,
         createPausedGoal: false,
         delegatedGoals: true,
-        delegatedGoalExecution: executionUnavailableReason() === null,
+        delegatedGoalExecution: executionReason === null,
       },
       delegatedGoals: bridgeGoals(catalog),
       sessionId,
@@ -1276,7 +1376,7 @@ export async function createWorkflowService(
       model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
       busy: !!operation || !!toolMutation || !!readyGoals || externalBusy(),
       idle: ctx.isIdle() && !ctx.hasPendingMessages(),
-      notice: notice ?? delegated.blockedReason() ?? executionUnavailableReason(),
+      notice: notice ?? delegated.blockedReason() ?? executionReason,
       operationId: operation?.id ?? null,
       operationAction: operation?.action ?? null,
       protectedPaths: operation?.protectedPaths ?? [],
@@ -1288,39 +1388,12 @@ export async function createWorkflowService(
       worktrees: worktreeCache?.rows ?? [],
       worktreeError: worktreeCache?.error ?? null,
       // Keep cached rows usable while clients show background progress separately.
-      worktreeLoading: !worktreeCache || !!scheduled || !!reading,
+      worktreeLoading: worktreeLoading(),
       worktreeRepositoryCount: worktreeCache?.repositoryCount ?? 0,
       worktreeContainer: worktreeCache?.container ?? false,
-      goal: goal
-        ? {
-            id: goal.id,
-            activationId: goal.activationId ?? goal.id,
-            revision: goal.revision,
-            policyRevision: runtime.policyRevision,
-            continuationLimits: goal.continuationLimits,
-            effectiveLimits: runtime.continuationLimits,
-            text: goal.text,
-            status: goal.status,
-            tasks: readGoalTasks(ctx, goal),
-            prs: goal.prs ?? [],
-            checks: goal.checks ?? [],
-            waiting: goal.waiting?.reason ?? null,
-            waitDeadline: goal.waiting?.resumeAt ?? null,
-            lastWake: goal.lastWake ?? null,
-            lastBlocker: goal.lastBlocker ?? null,
-            lastTaskUpdateAt: goal.lastTaskUpdateAt ?? null,
-            iteration: goal.iteration,
-            tokensUsed: goal.tokensUsed,
-            tokenBudget: goal.tokenBudget ?? null,
-            automaticTurns: goal.automaticModelTurns,
-            noProgressTurns: goal.toolFreeRepeatCount,
-            safetyPauseCause: goal.safetyPauseCause ?? null,
-            summary:
-              terminal?.goalId === goal.id ? (terminal.summary ?? terminal.reason ?? null) : null,
-          }
-        : null,
+      goal: goalView(),
       lastCompletion: completion(),
-      completedGoals: completedGoals(goal?.id ?? null),
+      completedGoals: completedGoals(runtime.activeGoal?.id ?? null),
       limits: {
         automaticTurns: runtime.settings.continuationLimits.automaticTurns,
         noProgressTurns: runtime.settings.continuationLimits.noProgressTurns,
@@ -1548,6 +1621,7 @@ export async function createWorkflowService(
             (path) => {
               current(op);
               op.protectedPaths = [path];
+              readRevision.observe("protectedPaths", [op.id, op.protectedPaths]);
             },
             r.path,
             {
@@ -1655,7 +1729,7 @@ export async function createWorkflowService(
         ).slice(0, 6000);
     } finally {
       if (operation === op) operation = undefined;
-      worktreeCache = undefined;
+      publishWorktrees(undefined);
       op.controller.abort();
     }
   }
@@ -1709,7 +1783,7 @@ export async function createWorkflowService(
     if (r.operation === "review") return reviewPreview(r);
     const allowed =
       r.operation === "snapshot"
-        ? ["operation", "sessionId", "serviceEpoch", "inspectGoalId"]
+        ? ["operation", "sessionId", "serviceEpoch", "inspectGoalId", "previousRevision"]
         : [
             "operation",
             "sessionId",
@@ -1758,6 +1832,14 @@ export async function createWorkflowService(
     if (Object.keys(r).some((key) => !allowed.includes(key)))
       throw new Error("Unknown workflow fields");
     if (r.operation === "snapshot") {
+      observeContext();
+      const unchanged = r.inspectGoalId === undefined && readRevision.unchanged(r.previousRevision);
+      if (unchanged) {
+        // The existing refreshes report what changed outside Pi to the next poll.
+        refreshDelegatedGoalsInBackground();
+        scheduleWorktrees();
+        return unchanged;
+      }
       if (r.inspectGoalId !== undefined) {
         if (typeof r.inspectGoalId !== "string" || !uuid.test(r.inspectGoalId))
           throw new Error("Invalid Goal inspection ID");
@@ -2374,6 +2456,7 @@ export async function createWorkflowService(
       ...launchScope,
     };
   }
+  refreshGoalView();
   refreshDelegatedGoalsInBackground(true);
   lifetime.defer("workflow-operation", cancel);
   return {
@@ -2395,6 +2478,7 @@ export async function createWorkflowService(
       );
     },
     serviceEpoch,
+    refreshGoalView,
     handle(input: any, negotiated?: { goalManagementV1?: boolean }) {
       return lifetime.run("request", async () => {
         const { clientCapabilities, management, ...request } = input ?? {};
@@ -2410,21 +2494,32 @@ export async function createWorkflowService(
           });
         }
         try {
-          const result = await handle(request);
-          if (!understands || result?.protocol !== 1) return result;
-          const details = delegatedStore.loadedDetails;
-          return {
-            ...result,
-            goalBackend: "taskwarrior",
-            capabilities: { ...result.capabilities, goalManagementV1: true },
-            delegatedGoals: {
-              ...result.delegatedGoals,
-              entries: result.delegatedGoals.entries.map((entry: DelegatedGoalEntry) => ({
-                ...entry,
-                ...details[entry.id],
-              })),
-            },
-          };
+          let result = await handle(request);
+          if (result?.protocol !== 1) return result;
+          if (understands) {
+            const details = delegatedStore.loadedDetails;
+            result = {
+              ...result,
+              goalBackend: "taskwarrior",
+              capabilities: { ...result.capabilities, goalManagementV1: true },
+              delegatedGoals: {
+                ...result.delegatedGoals,
+                entries: result.delegatedGoals.entries.map((entry: DelegatedGoalEntry) => ({
+                  ...entry,
+                  ...details[entry.id],
+                })),
+              },
+            };
+          }
+          const { revision: started, ...view } = result;
+          const first = request.operation === "snapshot" && request.inspectGoalId === undefined;
+          return readRevision.stamp(
+            understands ? "management" : "snapshot",
+            view,
+            view,
+            started,
+            first ? { previous: request.previousRevision, signature: "" } : undefined,
+          );
         } finally {
           if (management !== undefined) managementEdits.delete(request.requestId);
         }
@@ -2484,11 +2579,12 @@ export async function createWorkflowService(
           reading = undefined;
           void scheduled?.();
           scheduled = undefined;
-          worktreeCache = undefined;
-          completionInventory = undefined;
+          publishWorktrees(undefined);
+          publishCompletions(undefined);
           repositoryCache = undefined;
         }
         ctx = next;
+        refreshCapabilities();
       }
     },
     dispose: () => lifetime.stop(),

@@ -36,6 +36,7 @@ export class TaskwarriorGoalBackend {
   private queuedGoals = false;
   private lane: Promise<void> = Promise.resolve();
   loadedDetails: GoalDetails = {};
+  changed: () => void = () => {};
   private owner = processOwnerIdentity();
   constructor(
     readonly sessionId: string,
@@ -94,6 +95,7 @@ export class TaskwarriorGoalBackend {
       this.loadedDetails = result.ownerRead
         ? result.details
         : { ...this.loadedDetails, ...result.details };
+      this.changed();
       if (action === "load") this.revision = result.value.revision;
       if (action === "initialize") {
         this.revision = result.value.state.revision;

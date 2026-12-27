@@ -1,4 +1,5 @@
 import { setStatusIfChanged } from "../shared/status-line.ts";
+import { createReadRevision } from "../shared/read-revision.ts";
 import { DeadlineError, withDeadline } from "../shared/deadline.ts";
 import { deliverJobStall } from "./progress-notification.ts";
 import { createHash } from "node:crypto";
@@ -19,7 +20,7 @@ import {
 } from "../shared/readonly-job-ancestry.ts";
 import { pinRuntimePath } from "./runtime-path.ts";
 import { isAbsolute, join, dirname, resolve } from "node:path";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { completionMessage, quietRunningHint, selectLines } from "./output-hints.ts";
 import { sessionLifetime, type RuntimeLifetime } from "../shared/runtime-lifetime.ts";
 import { readNativeVerificationManifest } from "../shared/verification-worker.ts";
@@ -811,6 +812,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
   const reapReservation = new ReapReservation();
   const watchNotified = new Map<string, number>();
   const reapedJobNames = new Map<string, string>();
+  // The jobs this session's poll reconciles, which publishes a lost result for a dead one.
+  let reconciled = new Set<string>();
+  let readRevision = createReadRevision();
   // Advisory UI state only. The poll refreshes it. Never rescan history after a single-job call.
   const runningJobs = new Map<string, string>();
 
@@ -974,6 +978,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
       if (!current()) return;
       const records = await service.listSession(ownerSessionId, 1000, signal);
       if (!current()) return;
+      const covered = new Set(records.map((record) => record.metadata.id));
+      // A job that leaves this poll's coverage loses the trust that coverage gave it.
+      if ([...reconciled].some((id) => !covered.has(id))) readRevision.bump();
+      reconciled = covered;
       for (const record of records)
         reapedJobNames.set(
           record.metadata.id,
@@ -1047,7 +1055,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
     runningJobs.clear();
     for (const [id, sequence] of watchDeliveryCursors(ctx.sessionManager.getBranch?.() ?? []))
       watchNotified.set(id, sequence);
-    const readAncestry = createJobAncestryReader(nativeTuiStateRoot(process.env, homedir()), owner);
+    const ancestryRoot = nativeTuiStateRoot(process.env, homedir());
+    const readAncestry = createJobAncestryReader(ancestryRoot, owner);
     let readonlyJobs!: HarnessReadOnlyJobs;
     const assertReadonlyOwner = () => {
       if (
@@ -1061,6 +1070,31 @@ export default function backgroundJob(pi: ExtensionAPI) {
     let listSnapshot:
       | { at: number; fingerprint: string; ancestryFingerprint: string; all: any[] }
       | undefined;
+    const revision = (readRevision = createReadRevision());
+    // Every path the last full read checked. A write, chmod, rename or replacement moves a private
+    // proof's inode or ctime. The plain directories above them need only stay the same real
+    // directories, since their ctime moves with unrelated entries. Output appends move neither.
+    let proofs: { private: Set<string>; shared: string[] } | undefined;
+    const signature = () => {
+      if (!proofs) return undefined;
+      const stat = (path: string, shared: boolean) => {
+        try {
+          const found = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+          if (!found) return "";
+          return shared
+            ? `${found.dev}:${found.ino}:${found.isDirectory()}`
+            : `${found.ino}:${found.ctimeNs}`;
+        } catch (error) {
+          // A proof below a directory that can no longer be searched. The full read decides.
+          if (!["EACCES", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code!)) throw error;
+          return "unreachable";
+        }
+      };
+      return [
+        ...proofs.shared.map((path) => stat(path, true)),
+        ...[...proofs.private].map((path) => stat(path, false)),
+      ].join();
+    };
     readonlyJobs = {
       protocol: HARNESS_READONLY_PROTOCOL,
       sessionId: owner,
@@ -1071,6 +1105,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
         const limit = input.limit ?? 50;
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
           throw new Error("Invalid read-only jobs page");
+        const before = input.cursor === undefined ? signature() : undefined;
+        const unchanged =
+          input.cursor === undefined && revision.unchanged(input.previousRevision, before);
+        if (unchanged) return unchanged;
+        const started = revision.current();
         const service = await readonlyManager();
         assertReadonlyOwner();
         let cursorFingerprint: string | undefined;
@@ -1091,7 +1130,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
             : undefined;
         // A worker that starts or ends meanwhile changes the ancestry. The listing still holds
         // only jobs these owners had, so it is answered as is.
-        const all = reused ? reused.all : await service.listReadOnlyOwners(ancestry.owners);
+        const checked = new Set(ancestry.evidence);
+        const all = reused
+          ? reused.all
+          : await service.listReadOnlyOwners(ancestry.owners, undefined, false, checked);
         assertReadonlyOwner();
         const fingerprint = createHash("sha256")
           .update(ancestry.fingerprint)
@@ -1136,7 +1178,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
           (record) => record.status === "running" || record.status === "starting",
         );
         const lastUpdated = observedLiveState ? new Date().toISOString() : null;
-        return {
+        const page = {
           protocol: HARNESS_READONLY_PROTOCOL,
           state: "available" as const,
           sessionId: owner,
@@ -1162,6 +1204,38 @@ export default function backgroundJob(pi: ExtensionAPI) {
           lastUpdated,
           stale: !observedLiveState || records.some((record) => record.status === "unavailable"),
         };
+        let first;
+        if (input.cursor === undefined) {
+          // Read again while a subagent's job runs, since its owner may be gone with nobody to
+          // publish its loss, for a job this session's poll does not reconcile, or after an unknown
+          // observation or unverifiable ancestry.
+          const settled =
+            !ancestry.unavailable &&
+            all.every(
+              (record) =>
+                record.result ||
+                (record.metadata.sessionId === owner &&
+                  !record.metadata.childId &&
+                  record.status !== "unavailable" &&
+                  reconciled.has(record.metadata.id)),
+            );
+          // Proofs this scan read for the first time are missing from `before`. Read again then.
+          const proven = [...checked].every((path) => proofs?.private.has(path));
+          const shared = new Set<string>();
+          for (const path of checked)
+            for (let up = dirname(path); !checked.has(up) && !shared.has(up); up = dirname(up)) {
+              shared.add(up);
+              if (dirname(up) === up) break;
+            }
+          // Parallel reads add paths in any order.
+          proofs = { private: new Set([...checked].sort()), shared: [...shared].sort() };
+          first = {
+            previous: input.previousRevision,
+            signature: settled && proven ? before : undefined,
+          };
+        }
+        const view = [all, fingerprint, ancestry.unavailable];
+        return revision.stamp("list", page, view, started, first);
       },
       async output(input) {
         if (input.sessionId !== owner)
@@ -1212,7 +1286,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
           stale: !record.result,
         };
       },
-    };
+    } as HarnessReadOnlyJobs;
     const registry = ((globalThis as any)[HARNESS_READONLY_KEY] ?? {
       protocol: HARNESS_READONLY_PROTOCOL,
     }) as HarnessReadOnlyRegistry;

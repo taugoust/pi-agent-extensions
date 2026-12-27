@@ -393,8 +393,17 @@ export class DelegatedGoalRevisionError extends Error {
  * outcomes before retrying with a new request ID.
  */
 export class DelegatedGoalRegistry {
+  changed: () => void = () => {};
   private state: DelegatedGoals;
-  private machine: State = initialState();
+  private control: State = initialState();
+  private get machine() {
+    return this.control;
+  }
+  private set machine(value: State) {
+    if (value === this.control) return;
+    this.control = value;
+    this.changed();
+  }
   private decide(event: Event): void {
     const result = step(this.machine, event);
     if (!result.ok) {
@@ -576,6 +585,7 @@ export class DelegatedGoalRegistry {
     validateDelegatedGoals(state);
     for (const entry of state.entries) delete entry.piAuto;
     this.state = state;
+    this.changed();
   }
 
   validateLaunch(request: DelegatedGoalRequest): Promise<void> {
@@ -604,6 +614,7 @@ export class DelegatedGoalRegistry {
   /** Inspect only the requested Goal. Never scan history or occupy the mutation lane. */
   async refreshPiAutoGoalView(entryId: string): Promise<void> {
     this.piAutoViews.delete(entryId);
+    this.changed();
     const entry = this.state.entries.find((candidate) => candidate.id === entryId);
     if (entry?.child?.backend !== "pi-auto") return;
     const child = JSON.stringify(entry.child);
@@ -614,6 +625,8 @@ export class DelegatedGoalRegistry {
         this.piAutoViews.set(entryId, { child, view: copy(view) });
     } catch {
       // Refused or unavailable exact bindings remain explicitly unknown.
+    } finally {
+      this.changed();
     }
   }
 
@@ -808,10 +821,12 @@ export class DelegatedGoalRegistry {
     }
     const promise = this.enqueue(async () => {
       this.activeRequestId = r.requestId;
+      this.changed();
       try {
         return await this.apply(r);
       } finally {
         this.activeRequestId = undefined;
+        this.changed();
       }
     });
     this.requests.set(r.requestId, { fingerprint: key, promise });
@@ -823,6 +838,7 @@ export class DelegatedGoalRegistry {
     await this.persist(copy(next), request);
     this.state = next;
     this.admit();
+    this.changed();
   }
 
   private async observeActiveChildren(only?: string): Promise<void> {
@@ -1252,6 +1268,7 @@ export class DelegatedGoalRegistry {
       this.decide({ type: "effect", entryId: intent.entryId, phase: "in_flight" });
       onEffect();
       this.activeIntents.add(intent.entryId);
+      this.changed();
       try {
         return await call();
       } catch (error) {
@@ -1272,6 +1289,7 @@ export class DelegatedGoalRegistry {
         throw error;
       } finally {
         this.activeIntents.delete(intent.entryId);
+        this.changed();
       }
     };
   }

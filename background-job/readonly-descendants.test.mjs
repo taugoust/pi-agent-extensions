@@ -1,12 +1,24 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm, access, symlink, rename } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  writeFile,
+  readFile,
+  rm,
+  access,
+  symlink,
+  rename,
+  chmod,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
+import { mock } from "node:test";
 import { JobStore } from "./store.js";
 import { BackgroundJobManager } from "./manager.js";
 import { TuiWorkerStore, atomicPrivateJson } from "../subagent/tui-worker-store.js";
 import extension from "./index.js";
+import { sessionLifetime } from "../shared/runtime-lifetime.js";
 const root = await mkdtemp(join(tmpdir(), "rj-"));
 const oldAgent = process.env.PI_CODING_AGENT_DIR,
   oldRoot = process.env.PI_TUI_WORKER_STATE_ROOT;
@@ -73,7 +85,7 @@ try {
   }
   const store = new JobStore(join(process.env.PI_CODING_AGENT_DIR, "state", "background-jobs-v1"));
   await store.initialize();
-  async function job(n, sessionId, extra = {}) {
+  async function job(n, sessionId, extra = {}, finished = true) {
     const id = `job-${n.toString(16).padStart(24, "0")}`;
     await store.create(
       {
@@ -91,12 +103,13 @@ try {
       ":",
       Buffer.alloc(0),
     );
-    await store.publishResult(id, {
-      schemaVersion: 1,
-      status: "completed",
-      exitCode: 0,
-      finishedAt: new Date().toISOString(),
-    });
+    if (finished)
+      await store.publishResult(id, {
+        schemaVersion: 1,
+        status: "completed",
+        exitCode: 0,
+        finishedAt: new Date().toISOString(),
+      });
     await writeFile(store.path(id, "output.log"), `owned-output-${n}\n`, { mode: 0o600 });
     return id;
   }
@@ -140,6 +153,8 @@ try {
     isIdle: () => true,
     sessionManager: { getSessionId: () => "owner-0", getBranch: () => [] },
   };
+  // Polls then run only at session start, so each reconciles exactly the jobs existing then.
+  mock.timers.enable({ apis: ["setInterval"] });
   await handlers.get("session_start")({}, ctx);
   const api = globalThis.__paeHarnessReadOnlyV1.jobs;
   const runtime = join(
@@ -159,9 +174,15 @@ try {
   await assert.rejects(access(join(runtime, "tmux.conf")), { code: "ENOENT" });
   assert.equal(first.items.length, 50);
   assert.ok(first.nextCursor);
+  // The first read learns which ancestry proofs to watch. Only the next poll reads again.
+  const poll = () => api.list({ sessionId: "owner-0", previousRevision: first.revision });
+  for (let i = 0; i < 3; i++)
+    assert.deepEqual(await poll(), { unchanged: true, revision: first.revision });
+  await assert.rejects(api.list({ sessionId: "foreign", previousRevision: first.revision }));
   const second = await api.list({ sessionId: "owner-0", limit: 50, cursor: first.nextCursor });
   // A later page of an unchanged listing does not scan the whole job inventory again (#671).
-  assert.equal(inventoryScans, 1, "the second page rescanned every job");
+  assert.equal(inventoryScans, 2, "the second page rescanned every job");
+  assert.equal(second.revision, first.revision);
   BackgroundJobManager.prototype.listReadOnlyOwners = originalListOwners;
   const all = [...first.items, ...second.items];
   assert.equal(all.length, 60);
@@ -193,12 +214,31 @@ try {
   await assert.rejects(api.output({ sessionId: "owner-0", jobId: grandchild }), { code: "ELOOP" });
   await rm(store.path(grandchild, "output.log"));
   await writeFile(store.path(grandchild, "output.log"), "restored-owned-output", { mode: 0o600 });
-  await rename(store.jobsRoot, store.jobsRoot + "-retained");
-  await symlink(store.jobsRoot + "-retained", store.jobsRoot);
-  await assert.rejects(api.list({ sessionId: "owner-0" }));
+  // A symlinked ancestor is refused, even to a poll that was answered unchanged.
+  const trusted = await api.list({ sessionId: "owner-0" });
+  await rename(store.root, store.root + "-retained");
+  await symlink(store.root + "-retained", store.root);
+  await assert.rejects(api.list({ sessionId: "owner-0", previousRevision: trusted.revision }));
   await assert.rejects(api.output({ sessionId: "owner-0", jobId: grandchild }));
-  await rm(store.jobsRoot);
-  await rename(store.jobsRoot + "-retained", store.jobsRoot);
+  await rm(store.root);
+  await rename(store.root + "-retained", store.root);
+  // So is a job whose result became readable by others or whose directory became unreadable.
+  for (const [name, broken, fixed] of [
+    ["result.json", 0o644, 0o600],
+    [undefined, 0o000, 0o700],
+  ]) {
+    const restored = await api.list({ sessionId: "owner-0" });
+    const exposed = restored.items[0].jobId;
+    const target = name ? store.path(exposed, name) : store.jobDir(exposed);
+    await chmod(target, broken);
+    const relisted = await api.list({ sessionId: "owner-0", previousRevision: restored.revision });
+    assert.ok(!relisted.items.some((item) => item.jobId === exposed));
+    // The page that left it out is trusted until the job is private and readable again.
+    const smaller = await api.list({ sessionId: "owner-0", previousRevision: relisted.revision });
+    await chmod(target, fixed);
+    const repaired = await api.list({ sessionId: "owner-0", previousRevision: smaller.revision });
+    assert.ok(repaired.items.some((item) => item.jobId === exposed));
+  }
   await assert.rejects(api.output({ sessionId: "foreign", jobId: direct }));
   const originalReadMetadata = JobStore.prototype.readMetadata;
   const originalReadResult = JobStore.prototype.readResult;
@@ -226,15 +266,69 @@ try {
   JobStore.prototype.readMetadata = originalReadMetadata;
   JobStore.prototype.readResult = originalReadResult;
   // An ancestry change during a read no longer fails it. The read was authorized when it began.
+  const proof = await api.list({ sessionId: "owner-0" });
   await writeFile(manifests[2].sessionFile, '{"type":"session","id":"replacement"}\n');
+  const reproof = await api.list({ sessionId: "owner-0", previousRevision: proof.revision });
+  assert.notEqual(reproof.unchanged, true, "a replaced proof is read again");
   await assert.rejects(api.list({ sessionId: "owner-0", cursor: first.nextCursor }));
   await assert.rejects(api.output({ sessionId: "owner-0", jobId: grandchild }));
+  await handlers.get("session_shutdown")({ reason: "reload" }, ctx);
+  // Run one whole poll pass on demand through the session's own lifetime.
+  const start = {},
+    lifetime = sessionLifetime(start),
+    every = lifetime.every;
+  let pollPass;
+  lifetime.every = (name, ms, work) => {
+    if (name === "background-job/poll") pollPass = () => lifetime.background(name, work);
+    return every(name, ms, work);
+  };
+  await handlers.get("session_start")(start, ctx);
+  const reloaded = globalThis.__paeHarnessReadOnlyV1.jobs;
+  const fresh = await reloaded.list({ sessionId: "owner-0", previousRevision: first.revision });
+  const later = await job(70, "owner-1");
+  const changed = await reloaded.list({ sessionId: "owner-0", previousRevision: fresh.revision });
+  assert.deepEqual([fresh.items.length > 0, changed.items[0].jobId], [true, later]);
+  // A job this session's poll has not reconciled yet is read in full.
+  const pending = await job(71, "owner-0", {}, false);
+  const listed = await reloaded.list({ sessionId: "owner-0" });
+  const again = await reloaded.list({ sessionId: "owner-0", previousRevision: listed.revision });
+  assert.equal(again.items[0].jobId, pending);
+  // A poll that stops covering a job revokes the trust its coverage gave.
+  await pollPass();
+  const metadata = await store.readMetadata(pending);
+  await writeFile(
+    store.path(pending, "metadata.json"),
+    JSON.stringify({ ...metadata, infrastructure: true }),
+  );
+  const warm = await reloaded.list({ sessionId: "owner-0" });
+  const recheck = (page) =>
+    reloaded.list({ sessionId: "owner-0", previousRevision: page.revision });
+  assert.equal((await recheck(warm)).unchanged, true);
+  await pollPass();
+  assert.notEqual((await recheck(warm)).unchanged, true, "an uncovered job is read again");
+  // A foreign job rewritten in place into this session is listed by the next poll.
+  const settled = await reloaded.list({ sessionId: "owner-0" });
+  assert.equal((await recheck(settled)).unchanged, true);
+  const adopted = { ...(await store.readMetadata(foreign)), sessionId: "owner-0" };
+  await writeFile(store.path(foreign, "metadata.json"), JSON.stringify(adopted));
+  assert.ok((await recheck(settled)).items.some((item) => item.jobId === foreign));
+  // A worker that had not started yet is read again once its manifest appears.
+  const unstarted = join(tree, "groups", `${manifests[2].groupId}.json`);
+  const group = JSON.parse(await readFile(unstarted, "utf8"));
+  atomicPrivateJson(unstarted, { ...group, children: [{ ...group.children[0], started: false }] });
+  await rm(join(dirname(manifests[2].sessionFile), "manifest.json"));
+  await reloaded.list({ sessionId: "owner-0" });
+  const waiting = await reloaded.list({ sessionId: "owner-0" });
+  assert.equal((await recheck(waiting)).unchanged, true);
+  new TuiWorkerStore(dirname(manifests[2].sessionFile), true).writeManifest(manifests[2]);
+  assert.notEqual((await recheck(waiting)).unchanged, true, "a started worker is read again");
   console.log(
     "compiled readonly descendants: direct/nested/grandchild/delegated, unrelated/infra/forged, " +
       "paging/dedup, stale ancestry, bounded authorized output passed",
   );
 } finally {
   if (ctx) await handlers.get("session_shutdown")?.({ reason: "quit" }, ctx);
+  mock.timers.reset();
   if (oldAgent === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = oldAgent;
   if (oldRoot === undefined) delete process.env.PI_TUI_WORKER_STATE_ROOT;
