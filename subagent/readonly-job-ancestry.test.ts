@@ -8,12 +8,13 @@ import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { atomicPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
+import { initializeNativeGroupStore, publishNativeGroupMembership } from "./native-group-store.ts";
 import {
   readJobAncestry,
   createJobAncestryReader,
   ownsJob,
 } from "../shared/readonly-job-ancestry.ts";
-function fixture(depth = 3) {
+function fixture(depth = 3, groupOwner?: (i: number) => string) {
   const root = mkdtempSync(join(tmpdir(), "job-ancestry-"));
   mkdirSync(join(root, "groups"), { mode: 0o700 });
   const manifests: any[] = [],
@@ -56,7 +57,7 @@ function fixture(depth = 3) {
     const group = {
       version: 1,
       id: manifest.groupId,
-      owner,
+      owner: groupOwner?.(i) ?? owner,
       children: [
         {
           taskId: manifest.taskId,
@@ -66,6 +67,7 @@ function fixture(depth = 3) {
           started: true,
           reaped: i % 2 === 0,
           operatorCapability: nonce,
+          spec: { cwd: root },
         },
       ],
     };
@@ -73,6 +75,7 @@ function fixture(depth = 3) {
     manifests.push(manifest);
     groups.push(group);
   }
+  initializeNativeGroupStore(root);
   return { root, manifests, groups, close: () => rmSync(root, { recursive: true, force: true }) };
 }
 test(
@@ -133,34 +136,14 @@ test(
     }
   },
 );
-test(
-  "unattributable malformed records retain a conservative notice without granting " + "authority",
-  () => {
-    const f = fixture();
-    try {
-      const path = join(f.root, "groups", `${f.groups[3].id}.json`);
-      for (const value of [null, { version: 1, children: [] }]) {
-        atomicPrivateJson(path, value);
-        const proof = readJobAncestry(f.root, "session-0");
-        assert.equal(proof.unavailable, true);
-        assert.equal(ownsJob(proof.owners, { sessionId: "session-4" }), false);
-      }
-      writeFileSync(path, "{broken", { mode: 0o600 });
-      assert.equal(readJobAncestry(f.root, "session-0").unavailable, true);
-    } finally {
-      f.close();
-    }
-  },
-);
 test("repeated polls read live evidence, not unchanged settled group history", () => {
-  const f = fixture(256);
+  const f = fixture(256, (i) => (i === 0 ? "session-0" : "unrelated"));
   const readSync = fs.readSync;
   const alloc = Buffer.alloc;
   let reads = 0;
   let allocated = 0;
   try {
     for (const [index, group] of f.groups.entries()) {
-      group.owner = index === 0 ? "session-0" : "unrelated";
       group.children[0].state = index === 0 ? "running" : "completed";
       group.children[0].reaped = index !== 0;
       atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
@@ -176,15 +159,17 @@ test("repeated polls read live evidence, not unchanged settled group history", (
     syncBuiltinESMExports();
     const poll = createJobAncestryReader(f.root, "session-0");
     const first = poll();
-    assert.ok(reads > 256);
+    const reachable = reads;
+    assert.ok(reachable < 16, "another owner's 256 groups are not read");
     for (let attempt = 0; attempt < 3; attempt++) {
       reads = allocated = 0;
       assert.deepEqual(poll(), first);
-      assert.ok(reads <= 3, `Poll performed ${reads} evidence reads`);
+      assert.ok(reads <= reachable, `Poll performed ${reads} evidence reads`);
       assert.ok(allocated < 20 * 1024, `Poll allocated ${allocated} buffer bytes`);
     }
     // A changed retained record must be revalidated before it grants another branch.
     f.groups[1].owner = "session-1";
+    publishNativeGroupMembership(f.root, f.groups[1]);
     atomicPrivateJson(join(f.root, "groups", `${f.groups[1].id}.json`), f.groups[1]);
     const changed = poll();
     assert.ok(ownsJob(changed.owners, { sessionId: "session-2" }));
@@ -286,8 +271,11 @@ test("evidence allocations match opened sizes and ancestry results stay unchange
       return allocate(size, ...args);
     });
     assert.deepEqual(readJobAncestry(f.root, "session-0"), before);
+    // Each reachable owner's membership read checks the complete marker.
+    const marker = join(f.root, "group-membership-v1", "complete.json");
     const evidence = [
-      ...f.groups.map((group) => join(f.root, "groups", `${group.id}.json`)),
+      ...[marker, marker, marker, marker],
+      ...f.groups.slice(0, 3).map((group) => join(f.root, "groups", `${group.id}.json`)),
       ...f.manifests
         .slice(0, 3)
         .map((manifest) => join(dirname(manifest.sessionFile), "manifest.json")),

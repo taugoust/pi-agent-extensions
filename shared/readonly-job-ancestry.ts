@@ -1,15 +1,8 @@
-import {
-  constants,
-  readdirSync,
-  openSync,
-  closeSync,
-  fstatSync,
-  readSync,
-  lstatSync,
-} from "node:fs";
+import { constants, openSync, closeSync, fstatSync, readSync, lstatSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { parseTuiWorkerRequest } from "./tui-worker-protocol.ts";
+import { readNativeOwnerGroups } from "../subagent/native-group-store.ts";
 export function ancestryStateRoot(env: NodeJS.ProcessEnv, home: string): string {
   return (
     env.PI_TUI_WORKER_STATE_ROOT ??
@@ -62,8 +55,7 @@ export type JobAncestry = {
   edges: JobAncestryEdge[];
   fingerprint: string;
   unavailable?: boolean;
-  /** Every private path this read checked: the root, every group file, and each reachable
-   * worker directory, manifest and session. */
+  /** The root, each reachable owner's membership, and its group, manifest and session evidence. */
   evidence: string[];
 };
 const MAX_GROUPS = 10000,
@@ -165,7 +157,7 @@ export function readJobAncestry(
   const hash = createHash("sha256").update(owner);
   const owners: JobOwner[] = [{ sessionId: owner }],
     edges: JobAncestryEdge[] = [],
-    evidence: string[] = [];
+    evidence = new Set<string>();
   try {
     lstatSync(root);
   } catch (error) {
@@ -174,62 +166,50 @@ export function readJobAncestry(
     throw error;
   }
   root = privateEvidenceDirectory(root);
-  evidence.push(root, join(root, "groups"));
-  const byOwner = new Map<string, any[]>();
+  evidence.add(root);
+  const groupsDir = join(root, "groups");
   const present = new Set<string>();
-  let unavailable = false;
-  let groupsDir: string | undefined;
-  try {
-    groupsDir = privateEvidenceDirectory(join(root, "groups"));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  const files = groupsDir
-    ? readdirSync(groupsDir)
-        .filter((name) => /^subagent-job-[a-f0-9]{24}\.json$/.test(name))
-        .sort()
-    : [];
-  if (files.length > MAX_GROUPS) throw new Error("Read-only job ancestry group capacity exceeded");
-  for (const file of files) {
-    const path = join(groupsDir!, file);
-    present.add(path);
-    evidence.push(path);
-    try {
-      const group = readGroupEvidence(path, budget, retained);
-      // Attribute readable records before validating their schema: legacy or
-      // malformed records from unrelated sessions must not taint this scope.
-      // The owner field alone never grants authority; validation still happens
-      // before any children can be traversed.
-      if (!group || typeof group.owner !== "string")
-        throw new Error("Unattributable retained job ancestry group");
-      const valid =
-        group.version === 1 &&
-        `${group.id}.json` === file &&
-        Array.isArray(group.children) &&
-        group.children.length <= 8;
-      const groups = byOwner.get(group.owner) ?? [];
-      groups.push({ group, valid, file });
-      byOwner.set(group.owner, groups);
-    } catch (error) {
-      if (error instanceof AncestryCapacityError) throw error;
-      unavailable = true;
-      hash.update(JSON.stringify(["unavailable-group", file]));
-    }
-  }
-  if (retained) for (const path of retained.keys()) if (!present.has(path)) retained.delete(path);
   const queue = [owner],
     seen = new Set(queue),
     identities = new Set<string>();
-  let workers = 0;
+  let unavailable = false,
+    groups = 0,
+    workers = 0;
   for (let i = 0; i < queue.length; i++) {
     const session = queue[i]!;
-    for (const record of byOwner.get(session) ?? []) {
-      if (!record.valid) {
+    let candidates: string[];
+    try {
+      candidates = readNativeOwnerGroups(root, session, evidence).sort();
+    } catch {
+      unavailable = true;
+      hash.update(JSON.stringify(["unavailable-owner", session]));
+      continue;
+    }
+    groups += candidates.length;
+    if (groups > MAX_GROUPS) throw new Error("Read-only job ancestry group capacity exceeded");
+    if (candidates.length) privateEvidenceDirectory(groupsDir);
+    for (const id of candidates) {
+      const path = join(groupsDir, `${id}.json`);
+      evidence.add(path);
+      let group;
+      try {
+        group = readGroupEvidence(path, budget, retained);
+        present.add(path);
+        if (
+          group?.version !== 1 ||
+          group.id !== id ||
+          group.owner !== session ||
+          !Array.isArray(group.children) ||
+          group.children.length > 8
+        )
+          throw new Error("Invalid reachable job ancestry group");
+      } catch (error) {
+        if (error instanceof AncestryCapacityError) throw error;
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
         unavailable = true;
-        hash.update(JSON.stringify(["unavailable-group", record.file]));
+        hash.update(JSON.stringify(["unavailable-group", id]));
         continue;
       }
-      const group = record.group;
       // Hash only identity evidence, not unrelated task status or notification writes.
       for (const child of group.children) {
         if (++workers > MAX_WORKERS)
@@ -247,11 +227,10 @@ export function readJobAncestry(
           )
             throw new Error("Invalid retained job ancestry child");
           // Recorded before reading, so a worker that starts later changes them.
-          evidence.push(
-            child.directory,
-            join(child.directory, "manifest.json"),
-            join(child.directory, "session.jsonl"),
-          );
+          evidence
+            .add(child.directory)
+            .add(join(child.directory, "manifest.json"))
+            .add(join(child.directory, "session.jsonl"));
           let manifest;
           try {
             manifest = validateWorkerManifest(
@@ -357,12 +336,13 @@ export function readJobAncestry(
       }
     }
   }
+  if (retained) for (const path of retained.keys()) if (!present.has(path)) retained.delete(path);
   return {
     owners,
     edges,
     fingerprint: hash.digest("hex"),
     ...(unavailable ? { unavailable: true } : {}),
-    evidence,
+    evidence: [...evidence],
   };
 }
 export function ownsJob(

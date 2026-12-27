@@ -17,6 +17,7 @@ import { mock } from "node:test";
 import { JobStore } from "./store.js";
 import { BackgroundJobManager } from "./manager.js";
 import { TuiWorkerStore, atomicPrivateJson } from "../subagent/tui-worker-store.js";
+import { initializeNativeGroupStore } from "../subagent/native-group-store.js";
 import extension from "./index.js";
 import { sessionLifetime } from "../shared/runtime-lifetime.js";
 const root = await mkdtemp(join(tmpdir(), "rj-"));
@@ -77,11 +78,13 @@ try {
           operatorCapability: nonce,
           started: true,
           reaped: i === 0,
+          spec: { cwd: root },
         },
       ],
     });
     manifests.push(manifest);
   }
+  initializeNativeGroupStore(tree);
   const store = new JobStore(join(process.env.PI_CODING_AGENT_DIR, "state", "background-jobs-v1"));
   await store.initialize();
   async function job(n, sessionId, extra = {}, finished = true) {
