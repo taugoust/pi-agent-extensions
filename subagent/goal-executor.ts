@@ -41,19 +41,6 @@ export type ChildGoalSnapshot = {
   tokenBudget?: number | null;
   limits?: DelegatedGoalEntry["continuationLimits"];
 };
-export async function resumeRestoredGoal(
-  observe: () => Promise<ChildGoalSnapshot>,
-  resume: () => Promise<ChildGoalSnapshot>,
-): Promise<ChildGoalSnapshot> {
-  const restored = await observe();
-  if (
-    !["paused", "blocked", "usage_limited", "budget_limited"].includes(restored.status) ||
-    !restored.executionStopped
-  )
-    throw new Error("Dedicated goal restore must be resumable and idle before explicit Resume");
-  return await resume();
-}
-
 export type GoalChildHandle = {
   /** Identity is verified by the ordinary manager, not a separate parent RPC run. */
   managed?: true;
@@ -112,6 +99,11 @@ export function createDelegatedGoalExecutor(options: {
     action: "goals.start" | "goals.resume",
   ): Promise<unknown>;
   recover?(entry: Readonly<DelegatedGoalEntry>): Promise<GoalChildHandle | null>;
+  /** Whether the linked attempt's worker is pending or live, and the Goal status it last
+   * reported, from the durable native record. */
+  attemptStatus?(
+    entry: Readonly<DelegatedGoalEntry>,
+  ): Promise<{ live: boolean; goal: string | null }>;
   /** Why the linked attempt's worker never started, from its durable launch record. */
   launchFailure?(entry: Readonly<DelegatedGoalEntry>): Promise<string | null>;
   verifyStopped?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
@@ -350,6 +342,7 @@ export function createDelegatedGoalExecutor(options: {
     child: DelegatedGoalChild,
     resume: boolean,
     previous: ReturnType<typeof binding> | undefined,
+    restore = false,
   ): Promise<void> {
     let handle: GoalChildHandle | undefined;
     try {
@@ -378,6 +371,18 @@ export function createDelegatedGoalExecutor(options: {
         )
           throw new Error("Dedicated child execution is already bound to another goal");
       }
+      // A restore repeats the saved intent. The worker acknowledges it if this attempt already
+      // started or resumed the Goal, so its observed state is not paused or resumed here.
+      if (restore) {
+        const current = resume ? validate(await handle.observe()) : undefined;
+        const snapshot = validate(
+          await (current
+            ? handle.resume(current.goalId, current.activationId)
+            : handle.start(structuredClone(entry))),
+        );
+        await bind(entry, handle, id, snapshot);
+        return;
+      }
       let restored = resume
         ? validate(await handle.observe(), previous?.goalId, previous?.last.activationId)
         : undefined;
@@ -395,7 +400,7 @@ export function createDelegatedGoalExecutor(options: {
         throw new Error("Goal Resume requires verified stopped execution");
       // Goal identity is stable. Bind the new activation separately; the native
       // worker epoch still fences this exact process/attempt.
-      let snapshot = validate(
+      const snapshot = validate(
         await (resume
           ? handle.resume(restored!.goalId, restored!.activationId)
           : handle.start(structuredClone(entry))),
@@ -409,22 +414,7 @@ export function createDelegatedGoalExecutor(options: {
         throw new Error("Dedicated goal activation did not change on Resume");
       if (snapshot.status === "paused")
         throw new Error("Dedicated child goal did not become active");
-      const bound = {
-        handle,
-        identity: id,
-        goalId: snapshot.goalId,
-        stopped: false,
-        last: structuredClone(snapshot),
-      };
-      bindings.set(entry.id, bound);
-      startFailures.delete(entry.id);
-      if (snapshot.status !== "active") {
-        snapshot = await settle(handle, snapshot);
-        bound.last = structuredClone(snapshot);
-        await handle.stop(snapshot);
-        bound.stopped = true;
-        bound.last.executionStopped = true;
-      }
+      await bind(entry, handle, id, snapshot);
     } catch (error) {
       bindings.delete(entry.id);
       let reason = errorText(error);
@@ -434,6 +424,30 @@ export function createDelegatedGoalExecutor(options: {
         reason += `. Its worker cleanup is uncertain. ${errorText(cleanupError)}`;
       }
       startFailures.set(entry.id, reason);
+    }
+  }
+  /** Binds the handle. A Goal that already stopped is settled and its worker stopped. */
+  async function bind(
+    entry: Readonly<DelegatedGoalEntry>,
+    handle: GoalChildHandle,
+    id: GoalWorkerIdentity,
+    snapshot: ChildGoalSnapshot,
+  ) {
+    const bound = {
+      handle,
+      identity: id,
+      goalId: snapshot.goalId,
+      stopped: false,
+      last: structuredClone(snapshot),
+    };
+    bindings.set(entry.id, bound);
+    startFailures.delete(entry.id);
+    if (snapshot.status !== "active") {
+      snapshot = await settle(handle, snapshot);
+      bound.last = structuredClone(snapshot);
+      await handle.stop(snapshot);
+      bound.stopped = true;
+      bound.last.executionStopped = true;
     }
   }
   async function verifyStopped(entry: Readonly<DelegatedGoalEntry>): Promise<void> {
@@ -718,18 +732,26 @@ export function createDelegatedGoalExecutor(options: {
       prepared.startPreparation = { backend, originBindings };
       return { backend, originBindings: structuredClone(originBindings) };
     },
-    // The registry calls this once it durably names the launched attempt. The Goal then starts
-    // or resumes in that worker when it is ready. A worker that never gets there is blocked.
-    activate: (entry: Readonly<DelegatedGoalEntry>, action: "goals.start" | "goals.resume") => {
+    // The registry calls this once it durably names the launched attempt, and again for an
+    // active Goal it restored. The Goal then starts or resumes in that worker when it is ready.
+    // A worker that never gets there is blocked.
+    activate: (entry: Readonly<DelegatedGoalEntry>, how: "start" | "resume" | "restore") => {
       const exact = structuredClone(entry);
-      void serialize(() =>
-        attach(
-          exact,
-          structuredClone(exact.child!),
-          action === "goals.resume",
-          action === "goals.resume" ? bindings.get(exact.id) : undefined,
-        ),
-      );
+      const child = structuredClone(exact.child!);
+      void serialize(async () => {
+        if (how !== "restore")
+          return attach(
+            exact,
+            child,
+            how === "resume",
+            how === "resume" ? bindings.get(exact.id) : undefined,
+          );
+        if (bindings.has(exact.id) || !options.attemptStatus) return;
+        const status = await options.attemptStatus(exact);
+        // A first attempt that never reported a Goal still has to start it.
+        if (status.live)
+          await attach(exact, child, status.goal !== null || child.attempt > 1, undefined, true);
+      }).catch((error) => restorationFailures.set(exact.id, errorText(error)));
     },
     start: (entry: Readonly<DelegatedGoalEntry>, preparation?: DelegatedGoalStartPreparation) =>
       serialize(() => launch(entry, false, preparation?.backend)),

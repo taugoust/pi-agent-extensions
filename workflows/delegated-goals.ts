@@ -301,8 +301,9 @@ export interface DelegatedGoalExecutor {
     entry: ReadonlyEntry,
     preparation?: DelegatedGoalResumePreparation,
   ): Promise<DelegatedGoalChild>;
-  /** Runs the Goal in the attempt Start or Resume returned, once the registry saved it. */
-  activate?(entry: ReadonlyEntry, action: "goals.start" | "goals.resume"): void;
+  /** Runs the Goal in the attempt Start or Resume returned, once the registry saved it. A restore
+   * repeats that for a saved active Goal whose attempt may not have started or resumed it yet. */
+  activate?(entry: ReadonlyEntry, how: "start" | "resume" | "restore"): void;
   pause(entry: ReadonlyEntry): Promise<void | DelegatedGoalObservation>;
   updateLimits?(entry: ReadonlyEntry): Promise<void>;
   steer?(entry: ReadonlyEntry, message: string): Promise<void>;
@@ -836,6 +837,7 @@ export class DelegatedGoalRegistry {
     const retryable: string[] = [];
     for (const { entry: observedEntry, pause } of candidates) {
       const entry = next.entries.find((candidate) => candidate.id === observedEntry.id)!;
+      if (entry.status === "active" && !pause) this.executor.activate?.(copy(entry), "restore");
       let observed: DelegatedGoalObservation | null;
       try {
         observed = await this.executor.observe(copy(entry));
@@ -1128,7 +1130,7 @@ export class DelegatedGoalRegistry {
     }
     await this.commit(next, r);
     if (performedEffect && (r.action === "goals.start" || r.action === "goals.resume"))
-      this.executor.activate?.(copy(changed), r.action);
+      this.executor.activate?.(copy(changed), r.action === "goals.start" ? "start" : "resume");
     if (clearRecovery) await this.retireClearRecovery(clearRecovery);
     if (previousEntry && changed.status === "active") {
       const message = savedGoalContractUpdate(previousEntry, changed);

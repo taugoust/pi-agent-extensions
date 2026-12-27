@@ -132,6 +132,9 @@ export default async function goalWorker(pi: ExtensionAPI) {
   });
 
   let current = false;
+  // This process is the exact attempt. Once it started or resumed the Goal, a repeated start or
+  // resume is acknowledged without new Goal work. Only an explicit parent pause clears it.
+  let activated = false;
   let questions: Questions | undefined;
   let reviews: Reviews | undefined;
   let server: Awaited<ReturnType<typeof serveGoalWorker>> | undefined;
@@ -256,6 +259,8 @@ export default async function goalWorker(pi: ExtensionAPI) {
         if (!r.entry) break;
         if (r.entry.id !== binding.entryId)
           throw new Error("Dedicated parent goal identity changed");
+        if (activated) return snapshot;
+        activated = true;
         return service.bootstrap(r.entry);
     }
     if (r.entry !== undefined && r.operation !== "resume")
@@ -272,15 +277,40 @@ export default async function goalWorker(pi: ExtensionAPI) {
         return service.snapshot();
       }
       case "resume":
-      case "pause":
+      case "pause": {
         if (r.operation === "resume" && r.entry?.id !== binding.entryId)
           throw new Error("Dedicated Resume requires matching parent metadata");
         if (!snapshot.entryId || !snapshot.childGoalId)
           throw new Error("Dedicated child binding is missing");
+        if (r.operation === "resume" && activated) return snapshot;
         if (!sameActivation) throw new Error("Dedicated child goal identity or activation changed");
-        return r.operation === "resume"
-          ? service.resume(snapshot.entryId, r.expectedGoalId!, r.entry!, r.expectedActivationId!)
-          : service.pause(snapshot.entryId, r.expectedGoalId!, r.expectedActivationId!);
+        if (r.operation === "pause") {
+          const paused = await service.pause(
+            snapshot.entryId,
+            r.expectedGoalId!,
+            r.expectedActivationId!,
+          );
+          activated = false;
+          return paused;
+        }
+        if (
+          !["paused", "blocked", "usage_limited", "budget_limited"].includes(
+            snapshot.goal?.status ?? "",
+          ) ||
+          !ctx.isIdle() ||
+          ctx.hasPendingMessages()
+        )
+          throw new Error(
+            "Dedicated goal restore must be resumable and idle before explicit Resume",
+          );
+        activated = true;
+        return service.resume(
+          snapshot.entryId,
+          r.expectedGoalId!,
+          r.entry!,
+          r.expectedActivationId!,
+        );
+      }
       case "pr-event": {
         if (!sameActivation || typeof r.ref !== "string" || !r.event)
           throw new Error("PR event identity changed");

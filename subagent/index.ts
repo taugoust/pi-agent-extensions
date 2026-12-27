@@ -173,11 +173,7 @@ const INTERNAL_CHILD_IDENTITIES = Symbol("subagent-internal-child-identities");
 
 import { validateVerification } from "./acceptance.ts";
 import { randomUUID } from "node:crypto";
-import {
-  createDelegatedGoalExecutor,
-  resumeRestoredGoal,
-  type GoalChildHandle,
-} from "./goal-executor.ts";
+import { createDelegatedGoalExecutor, type GoalChildHandle } from "./goal-executor.ts";
 import { dedicatedGoalTools, dedicatedGoalToolsForBackend } from "./goal-tools.ts";
 
 import { guardedPiInvocation, trustedNixStoreFile } from "./pi-invocation.ts";
@@ -2246,10 +2242,12 @@ export default function (pi: ExtensionAPI) {
                   expectedActivationId,
                   expectedPolicyRevision: before.policyRevision,
                 });
-              const resumed = await resumeRestoredGoal(
-                () => request("observe"),
-                () => request("resume", { entry, expectedGoalId, expectedActivationId }),
-              );
+              // The worker checks that its Goal is stopped and resumable before it resumes.
+              const resumed = await request("resume", {
+                entry,
+                expectedGoalId,
+                expectedActivationId,
+              });
               await manager.goalResumed(sessionId, child, entry.id);
               return resumed;
             },
@@ -2486,6 +2484,22 @@ export default function (pi: ExtensionAPI) {
             )
               return null;
             return await managedHandle(entry, entry.child);
+          },
+          async attemptStatus(entry) {
+            const manager = nativeTui(ctx)!;
+            if (!manager.ownsGoalGroup(sessionId, entry.child!)) return { live: false, goal: null };
+            const { state, goal } = await manager.goalAttemptStatus(
+              sessionId,
+              entry.child!,
+              entry.id,
+            );
+            return {
+              live:
+                state === "pending" ||
+                state === "launching" ||
+                (await manager.goalIsLive(sessionId, entry.child!, entry.id)),
+              goal,
+            };
           },
           async launchFailure(entry) {
             if (!nativeTui(ctx)?.ownsGoalGroup(sessionId, entry.child!)) return null;

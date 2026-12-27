@@ -714,6 +714,152 @@ test("a launched attempt runs its Goal only after the registry saved it", async 
   assert.deepEqual(calls, ["save", "start", "save"], "a Resume that wasn't saved never runs");
 });
 
+test("a parent reload restores the saved intent of a pending start or resume once", async () => {
+  const store = goalRegistryFixture();
+  const calls: string[] = [];
+  /** A worker process of one attempt. It acknowledges a repeated start or resume once it ran
+   * one, as the real Goal worker does. */
+  const worker = (attempt: number, goal?: { status: string; activation: number }) => ({
+    attempt,
+    goal,
+    activated: false,
+    ready: Promise.withResolvers<void>(),
+    exited: false,
+  });
+  type Worker = ReturnType<typeof worker>;
+  const snapshot = (w: Worker) => ({
+    goalId: "goal",
+    activationId: `activation-${w.goal!.activation}`,
+    status: w.goal!.status as any,
+    executionStopped: w.goal!.status !== "active",
+    waiting: null,
+  });
+  const handle = (w: Worker): GoalChildHandle => ({
+    managed: true,
+    identity: {
+      sessionId: "owner",
+      runtimeId: "runtime",
+      taskId: "task",
+      childId: `child-${w.attempt}`,
+      jobId: `job-${w.attempt}`,
+      attempt: w.attempt,
+      workerEpoch: `epoch-${w.attempt}`,
+    },
+    async start() {
+      if (w.activated) return snapshot(w);
+      w.activated = true;
+      calls.push(`start-${w.attempt}`);
+      w.goal = { status: "active", activation: 1 };
+      return snapshot(w);
+    },
+    async resume() {
+      if (w.activated) return snapshot(w);
+      w.activated = true;
+      calls.push(`resume-${w.attempt}`);
+      w.goal = { status: "active", activation: w.goal!.activation + 1 };
+      return snapshot(w);
+    },
+    async pause() {
+      w.goal!.status = "paused";
+      w.activated = false;
+      return snapshot(w);
+    },
+    observe: async () => snapshot(w),
+    settle: async () => snapshot(w),
+    async stop() {
+      w.exited = true;
+    },
+  });
+  const workers: Worker[] = [worker(1)];
+  // Each runtime is one parent process. A dead one never gets past a pending readiness.
+  const runtime = () => {
+    let dead = false;
+    const executor = createDelegatedGoalExecutor({
+      sessionId: "owner",
+      runtimeId: "runtime",
+      async launch(_goal, previous) {
+        if (previous) workers.push(worker(2, workers[0].goal && { ...workers[0].goal }));
+        const { attempt } = workers.at(-1)!;
+        return {
+          taskId: "task",
+          childId: `child-${attempt}`,
+          jobId: `job-${attempt}`,
+          attempt,
+          backend: "native",
+        };
+      },
+      async attach(_goal, child) {
+        const w = workers[child.attempt - 1];
+        await w.ready.promise;
+        if (dead) await new Promise(() => {});
+        return handle(w);
+      },
+      async attemptStatus(goal) {
+        const w = workers[goal.child!.attempt - 1];
+        return { live: !w.exited, goal: w.activated ? (w.goal?.status ?? null) : null };
+      },
+      recover: async (goal) => {
+        const w = workers[goal.child!.attempt - 1];
+        return w.exited || !w.goal ? null : handle(w);
+      },
+      async verifyStopped() {},
+    });
+    const registry = new DelegatedGoalRegistry("owner", executor, store.save, store.load(), {
+      initial: store.loadIntent(),
+      save: store.saveIntent,
+    });
+    return { registry, die: () => (dead = true) };
+  };
+  const act = (registry: DelegatedGoalRegistry, action: string, requestId: string) => {
+    const goal = registry.snapshot().entries[0];
+    return registry.mutate("owner", {
+      action,
+      requestId,
+      expectedGoalId: goal.id,
+      expectedEntryRevision: goal.revision,
+    } as any);
+  };
+  const status = () => store.load().entries[0].status;
+  // The parent dies after saving Start, before the worker is ready.
+  const first = runtime();
+  await first.registry.mutate("owner", {
+    action: "goals.create",
+    requestId: "create",
+    expectedGoalId: null,
+    objective: "restore pending launches",
+  });
+  await act(first.registry, "goals.start", "start");
+  first.die();
+  const second = runtime();
+  const restoring = second.registry.refresh();
+  workers[0].ready.resolve();
+  await restoring;
+  await second.registry.refresh();
+  assert.deepEqual(calls, ["start-1"]);
+  assert.equal(status(), "active");
+  // A reload while the Goal runs acknowledges it without new Goal work.
+  second.die();
+  const third = runtime();
+  await third.registry.refresh();
+  assert.deepEqual(calls, ["start-1"]);
+  await act(third.registry, "goals.pause", "pause");
+  // The parent dies after saving Resume, before the new attempt's worker is ready.
+  await act(third.registry, "goals.resume", "resume");
+  third.die();
+  const fourth = runtime();
+  const resuming = fourth.registry.refresh();
+  workers[1].ready.resolve();
+  await resuming;
+  assert.deepEqual(calls, ["start-1", "resume-2"]);
+  assert.equal(status(), "active");
+  // The resumed attempt pauses itself for safety before the parent sees it. A reload keeps it.
+  workers[1].goal!.status = "paused";
+  fourth.die();
+  await runtime().registry.refresh();
+  assert.deepEqual(calls, ["start-1", "resume-2"]);
+  assert.equal(status(), "paused");
+});
+
 test(
   "backend selection affects new launches only and retained " + "attempts keep their verifier",
   async () => {

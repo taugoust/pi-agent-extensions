@@ -38,7 +38,7 @@ export async function launched(
   preparation?: any,
 ) {
   const child = await executor[action](entry, preparation);
-  executor.activate({ ...structuredClone(entry), child }, `goals.${action}`);
+  executor.activate({ ...structuredClone(entry), child }, action);
   return child;
 }
 

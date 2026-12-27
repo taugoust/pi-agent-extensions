@@ -7003,6 +7003,11 @@ export class TuiNativeManager {
     const { c, m } = await this.goalAttempt(owner, child, entryId, true);
     return !!m && !c.reaped && !(await this.tmux.inspect(m)).dead;
   }
+  /** The exact attempt's lifecycle state and the Goal status its worker last reported. */
+  async goalAttemptStatus(owner: string, child: DelegatedGoalChild, entryId: string) {
+    const { c } = await this.goalAttempt(owner, child, entryId, true);
+    return { state: c.state, goal: c.assignedGoalStatus ?? null };
+  }
   /** Why the exact attempt's worker never started. A pending attempt's launch record reads
    * failed too, so only a launch that failed and was stopped counts. */
   async goalLaunchFailure(owner: string, child: DelegatedGoalChild, entryId: string) {
