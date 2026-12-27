@@ -474,7 +474,7 @@ test("finished failed and cancelled workers may exit without retaining their gro
       child.exited = false;
       (child as any).report = "report-1-aaaaaaaaaaaaaaaa.json";
       (child as any).terminalNotification = (child as any).report;
-      assert.equal(f.manager.finishedWorkerCanExit(f.group, child), true);
+      assert.equal(await f.manager.finishedWorkerCanExit(f.group, child), true);
     }
   } finally {
     await f.manager.shutdown(false);

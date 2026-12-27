@@ -1170,7 +1170,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         ...(params.wake_parent === true ? { wake_parent: true } : {}),
       });
       if (requires_guidance)
-        recordLegacyQuestion(
+        await recordLegacyQuestion(
           currentGuidanceScope(),
           notification_id,
           params.message,

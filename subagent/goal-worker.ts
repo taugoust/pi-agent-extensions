@@ -180,8 +180,8 @@ export default async function goalWorker(pi: ExtensionAPI) {
       {
         lifetime,
         bindAttachments,
-        observe(question, kind) {
-          recordQuestionnaireQuestion(
+        async observe(question, kind) {
+          await recordQuestionnaireQuestion(
             binding.entryId,
             {
               kind: "agent",
@@ -304,7 +304,7 @@ export default async function goalWorker(pi: ExtensionAPI) {
       case "answer":
         if (!binding.questionnaireEnabled || !r.reply || !r.requestId)
           throw new Error("Goal question reply unavailable");
-        questions!.answer(r.reply, r.requestId);
+        await questions!.answer(r.reply, r.requestId);
         return service.snapshot();
       case "observe":
         return snapshot;

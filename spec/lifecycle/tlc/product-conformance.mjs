@@ -1549,8 +1549,8 @@ async function hungWatchProbe(m, root) {
           throw new Error("Resume dispatch must not reach a cleared Goal");
         },
       },
-      (state) => goals.save(state),
-      goals.load(),
+      async (state) => await goals.save(state),
+      await goals.load(),
     );
     await registry.mutate(group.owner, {
       action: "goals.create",
@@ -1718,7 +1718,7 @@ async function hungWatchProbe(m, root) {
       cleared.accepted &&
       !goalResume.accepted &&
       goalResumeDispatches === 0 &&
-      goals.load().entries.find((item) => item.id === entry.id)?.status === "cleared" &&
+      (await goals.load()).entries.find((item) => item.id === entry.id)?.status === "cleared" &&
       m.watchRunner.readWatch(watchFile).status === "stopped";
     Object.assign(trace.at(-1), {
       goalStatus: entry.status,

@@ -270,7 +270,7 @@ function bridgeGoals(snapshot: DelegatedGoals): DelegatedGoals {
   };
 }
 
-export function createWorkflowService(
+export async function createWorkflowService(
   pi: ExtensionAPI,
   initialContext: ExtensionContext,
   runtime: GoalRuntime,
@@ -330,6 +330,8 @@ export function createWorkflowService(
     managementFingerprints.set(requestId, fingerprint);
     managementEdits.set(requestId, edit);
   }
+  const initialCatalog = await delegatedStore.initialize();
+  current();
   const delegated = new DelegatedGoalRegistry(
     sessionId,
     {
@@ -493,11 +495,14 @@ export function createWorkflowService(
       },
     },
     (state, request) => {
-      delegatedStore.save(state, request ? managementEdits.get(request.requestId) : undefined);
+      return delegatedStore.save(
+        state,
+        request ? managementEdits.get(request.requestId) : undefined,
+      );
     },
-    delegatedStore.load(),
+    initialCatalog.state,
     {
-      initial: delegatedStore.loadIntent(),
+      initial: initialCatalog.intents,
       save: (intent) => delegatedStore.saveIntent(intent),
     },
     () => delegatedStore.load(),
@@ -522,7 +527,7 @@ export function createWorkflowService(
           .snapshot()
           .entries.find((entry) => entry.id === request.expectedGoalId)!;
         const limits = withResolvedLimits(entry).continuationLimits;
-        if (!delegatedStore.authorize(request, ctx.cwd, limits)) {
+        if (!(await delegatedStore.authorize(request, ctx.cwd, limits))) {
           await delegated.refresh();
           return delegated.snapshot();
         }
@@ -532,7 +537,7 @@ export function createWorkflowService(
       return result;
     }
     if (["goals.pause", "goals.clear", "goals.complete"].includes(request.action))
-      delegatedStore.cancel(request.expectedGoalId!);
+      await delegatedStore.cancel(request.expectedGoalId!);
     return delegated.mutate(sessionId, request);
   }
   const savedPrOwners = new Map<string, Set<string>>();
@@ -677,7 +682,7 @@ export function createWorkflowService(
     return (readyGoals = lifetime
       .run("ready-goals", async () => {
         try {
-          for (const queued of delegatedStore.ready()) {
+          for (const queued of await delegatedStore.ready()) {
             current();
             if (queued.cwd !== ctx.cwd || executionUnavailableReason()) continue;
             await delegated.refresh();
@@ -699,7 +704,7 @@ export function createWorkflowService(
               fence.check();
               await delegated.mutate(sessionId, queued.request);
             } catch (error) {
-              delegatedStore.cancel(entry.id);
+              await delegatedStore.cancel(entry.id);
               notice = error instanceof Error ? error.message : String(error);
             } finally {
               if (toolMutation === fence) toolMutation = undefined;
@@ -1387,7 +1392,7 @@ export function createWorkflowService(
   async function runDelegatedGoalAction(op: Operation, r: any, commandCtx: CommandContext) {
     const entry = delegated.snapshot().entries.find((e) => e.id === r.expectedGoalId);
     if (r.action === "goals.pause") {
-      if (entry && delegatedStore.details()[entry.id]?.startState.state === "queued") {
+      if (entry && delegatedStore.loadedDetails[entry.id]?.startState.state === "queued") {
         await mutateGoal(r);
         return;
       }
@@ -1945,7 +1950,7 @@ export function createWorkflowService(
     return {
       ...brief,
       tasks: entry.tasks,
-      management: delegatedStore.management(entry.id),
+      management: delegatedStore.loadedDetails[entry.id].management,
       ...(entry.brief === undefined ? {} : { brief: entry.brief }),
       waiting: entry.waiting,
       summary: entry.summary,
@@ -2407,7 +2412,7 @@ export function createWorkflowService(
         try {
           const result = await handle(request);
           if (!understands || result?.protocol !== 1) return result;
-          const details = delegatedStore.details();
+          const details = delegatedStore.loadedDetails;
           return {
             ...result,
             goalBackend: "taskwarrior",
@@ -2428,18 +2433,18 @@ export function createWorkflowService(
     manageSavedGoal: (...args: Parameters<typeof manageSavedGoal>) =>
       lifetime.run("saved-goal-control", () => manageSavedGoal(...args)),
     /** Internal read-only PR provenance. Not an RPC action or physical cleanup proof. */
-    savedGoalPrCleanupRevision(binding: {
+    async savedGoalPrCleanupRevision(binding: {
       sessionId: string;
       serviceEpoch: string;
       entryId: string;
       ref: string;
       expectedRevision?: number;
-    }): number | undefined {
+    }): Promise<number | undefined> {
       try {
-        current();
         if (binding.sessionId !== sessionId || binding.serviceEpoch !== serviceEpoch) return;
         if (parsePrRef(binding.ref).ref !== binding.ref) return;
-        const { state, intents, pending } = delegatedStore.inspection();
+        const { state, intents, pending } = await delegatedStore.inspection(binding.entryId);
+        current();
         validateDelegatedGoals(state);
         if (!Array.isArray(intents) || !Array.isArray(pending)) return;
         const entry = state.entries.find((candidate) => candidate.id === binding.entryId);

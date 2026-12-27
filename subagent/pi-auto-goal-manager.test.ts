@@ -414,7 +414,7 @@ test("Pi Auto Resume uses only the exact authenticated prior journal context", a
   );
 });
 
-test("Pi Auto Resume cannot substitute a retained worker or manifest pin", () => {
+test("Pi Auto Resume cannot substitute a retained worker or manifest pin", async () => {
   const manager: any = Object.create(TuiNativeManager.prototype);
   const entryId = "12345678-1234-4234-9234-123456789abc";
   const workerExecutable = "/nix/store/pinned-worker/bin/pi-auto-worker";
@@ -455,9 +455,9 @@ test("Pi Auto Resume cannot substitute a retained worker or manifest pin", () =>
     piAutoWorkerBin: workerExecutable,
     repos: [repository.repository],
   };
-  assert.throws(
-    () =>
-      manager.piAuto.piAutoGoalState(
+  await assert.rejects(
+    async () =>
+      await manager.piAuto.piAutoGoalState(
         "owner",
         {
           ...childWithPin,
@@ -468,8 +468,8 @@ test("Pi Auto Resume cannot substitute a retained worker or manifest pin", () =>
     /Pinned Pi Auto executable or repository bindings changed/,
   );
   m.piAutoGoal.manifestPath = "/state/worker/retargeted-manifest.json";
-  assert.throws(
-    () => manager.piAuto.piAutoGoalState("owner", childWithPin, entryId),
+  await assert.rejects(
+    async () => await manager.piAuto.piAutoGoalState("owner", childWithPin, entryId),
     /Pinned Pi Auto executable or repository bindings changed/,
   );
 });
@@ -857,7 +857,7 @@ test("human Forget legacy classification never proves cleanup", async () => {
   );
 });
 
-test("pi-auto lifecycle references keep backend scope and validation", () => {
+test("pi-auto lifecycle references keep backend scope and validation", async () => {
   const manager: any = Object.create(TuiNativeManager.prototype);
   const assignment = {
     entryId: "12345678-1234-4234-9234-123456789abc",
@@ -872,7 +872,7 @@ test("pi-auto lifecycle references keep backend scope and validation", () => {
   const group = { id: child.jobId, children: [retained] };
   const manifest = { assignedGoal: assignment };
   manager.lifecycleContext = () => true;
-  manager.retainedView = (_owner: string, read: () => unknown) => read();
+  manager.evictRetainedGroups = () => {};
   manager.loadRetainedGoal = () => {};
   manager.owned = () => group;
   manager.isCurrentTaskAttempt = () => true;
@@ -882,15 +882,15 @@ test("pi-auto lifecycle references keep backend scope and validation", () => {
   assert.equal(ref.backend, "pi-auto");
   assert.equal(ref.piAutoWorkerBin, assignment.piAutoWorkerBin);
   assert.deepEqual(ref.repos, assignment.repos);
-  assert.equal(manager.goalManifest("owner", ref, assignment.entryId).m, manifest);
+  assert.equal((await manager.goalManifest("owner", ref, assignment.entryId)).m, manifest);
   for (const changed of [
     { ...child },
     { ...ref, backend: "native" },
     { ...ref, piAutoWorkerBin: "/nix/store/other/bin/pi-auto-worker" },
     { ...ref, repos: ["/different/repository"] },
   ]) {
-    assert.throws(
-      () => manager.goalManifest("owner", changed, assignment.entryId),
+    await assert.rejects(
+      manager.goalManifest("owner", changed, assignment.entryId),
       /Managed Goal assignment or repository scope changed/,
     );
   }

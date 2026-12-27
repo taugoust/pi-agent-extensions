@@ -391,28 +391,30 @@ test(
         },
       ],
     };
-    let resolve!: (value: any) => void;
+    const forwarded = Promise.withResolvers<(value: any) => void>();
     const pending = questions.request(input, undefined, async (request) => {
       assert.deepEqual(request, input);
       assert.equal(branch.at(-1).data.questions[0].status, "pending");
-      return new Promise((done) => (resolve = done));
+      return new Promise(forwarded.resolve);
     });
     const answer = {
       kind: "questionnaire" as const,
       cancelled: false,
       answers: [{ id: "q", value: "yes", wasCustom: false }],
     };
-    resolve(answer);
+    (await forwarded.promise)(answer);
     assert.deepEqual(await pending, answer);
     assert.equal(branch.at(-1).data.questions[0].status, "answered");
     assert.equal(branch.at(-1).data.receipts[0][0], `forward:${questions.snapshot()[0].id}`);
-    let late!: (value: any) => void, lateSignal: AbortSignal | undefined;
+    const raced = Promise.withResolvers<(value: any) => void>();
+    let lateSignal: AbortSignal | undefined;
     const race = questions.request(input, undefined, async (_request, signal) => {
       lateSignal = signal;
-      return new Promise((done) => (late = done));
+      return new Promise(raced.resolve);
     });
+    const late = await raced.promise;
     const q = questions.snapshot().at(-1)!;
-    questions.answer(
+    await questions.answer(
       { questionId: q.id, questionRevision: 1, workerEpoch: "epoch", answer },
       "authenticated-human",
     );
@@ -486,7 +488,7 @@ test(
       assert.deepEqual(questions.snapshot()[0].request.questions[0].attachmentIds, [ref.id]);
       assert.equal(questions.snapshot()[0].status, "pending");
       assert.ok(questions.snapshot()[0].attachmentIds?.length);
-      assert.throws(() =>
+      await assert.rejects(() =>
         broker.reply(guidanceTarget(record), "model", {
           kind: "guidance",
           guidance: "choose yes",

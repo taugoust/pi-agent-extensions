@@ -432,7 +432,7 @@ type SupervisorState = ApprovalState<ApprovalClient, AbortController> &
     subagentHistories: Map<string, SubagentStreamState>;
     autoRecent: AutoDecisionRecord[];
     /** Stops a standalone unattended worker after an unrelayed egress denial. */
-    failUnattendedWorker?: (ctx: ExtensionContext, reason: string) => void;
+    failUnattendedWorker?: (ctx: ExtensionContext, reason: string) => Promise<void>;
   };
 
 const PROTOCOL_VERSION = 1;
@@ -3900,7 +3900,7 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
           `Draft egress denial could not be relayed. Request remains blocked. ` +
           `${decision.reason} (${asError(resolutionError).message})`;
         notify(ctx, failure, "error");
-        if (audited.standalone && ctx) state.failUnattendedWorker?.(ctx, failure);
+        if (audited.standalone && ctx) await state.failUnattendedWorker?.(ctx, failure);
         break;
       }
     }
@@ -5200,7 +5200,7 @@ export default function sandbox(pi: ExtensionAPI) {
       // The owning worker may already be shutting down.
     }
   };
-  const persistUnattendedDenialState = () => {
+  const persistUnattendedDenialState = async () => {
     if (!unattendedDenialState) return;
     try {
       pi.appendEntry(UNATTENDED_STATE_ENTRY, { ...unattendedDenialState });
@@ -5220,14 +5220,14 @@ export default function sandbox(pi: ExtensionAPI) {
         consecutive: unattendedDenialState.consecutiveDenials,
         stopped: unattendedDenialState.stopped || savedGoalBudget?.stopped === true,
       };
-      savedGoalBackend.updateDenialBudget(savedGoalId, next);
+      await savedGoalBackend.updateDenialBudget(savedGoalId, next);
       savedGoalBudget = next;
     }
   };
-  state.failUnattendedWorker = (ctx, reason) => {
+  state.failUnattendedWorker = async (ctx, reason) => {
     if (!unattendedDenialState) return;
     unattendedDenialState.stopped = true;
-    persistUnattendedDenialState();
+    await persistUnattendedDenialState();
     stopUnattendedWorker(ctx, reason);
   };
   const transitionDenials = (event: DenialEvent) => {
@@ -5237,14 +5237,14 @@ export default function sandbox(pi: ExtensionAPI) {
     if (result.rejection) throw new Error(result.rejection);
     return result;
   };
-  const applyDenialEffects = (
+  const applyDenialEffects = async (
     ctx: ExtensionContext,
     result: ReturnType<typeof denialStep>,
     reason?: string,
     denialReasons: string[] = [],
   ) => {
     for (const effect of result.effects) {
-      if (effect.type === "persist") persistUnattendedDenialState();
+      if (effect.type === "persist") await persistUnattendedDenialState();
       if (effect.type === "stop")
         stopUnattendedWorker(
           ctx,
@@ -5253,10 +5253,10 @@ export default function sandbox(pi: ExtensionAPI) {
         );
     }
   };
-  const readUnattendedAudit = (ctx: ExtensionContext, initial: boolean) => {
+  const readUnattendedAudit = async (ctx: ExtensionContext, initial: boolean) => {
     const before = structuredClone(unattendedDenialState!);
     const polled = pollHostEgressAudit(unattendedDenialState!);
-    applyDenialEffects(
+    await applyDenialEffects(
       ctx,
       transitionDenials({
         type: "audit-result",
@@ -5267,20 +5267,20 @@ export default function sandbox(pi: ExtensionAPI) {
       }),
     );
   };
-  const pollUnattendedAudit = (ctx: ExtensionContext) => {
+  const pollUnattendedAudit = async (ctx: ExtensionContext) => {
     const request = transitionDenials({ type: "poll" });
     if (!request.effects.some((effect) => effect.type === "poll")) return;
     try {
-      readUnattendedAudit(ctx, false);
+      await readUnattendedAudit(ctx, false);
     } catch (error) {
-      applyDenialEffects(
+      await applyDenialEffects(
         ctx,
         transitionDenials({ type: "unavailable" }),
         `Unattended AgentSH audit unavailable: ${asError(error).message}`,
       );
     }
   };
-  const initializeUnattendedDenials = (ctx: ExtensionContext) => {
+  const initializeUnattendedDenials = async (ctx: ExtensionContext) => {
     const auditFile = env(EGRESS_EVENTS_FILE_ENV);
     const sessionId = env(EGRESS_SESSION_ID_ENV);
     const binding = transitionDenials({
@@ -5314,7 +5314,7 @@ export default function sandbox(pi: ExtensionAPI) {
           ...(readExtensionDefaults("workflows").goals as Partial<GoalBackendSettings> | undefined),
         });
         savedGoalId = goalId;
-        goalBudget = savedGoalBackend.denialBudget(goalId);
+        goalBudget = await savedGoalBackend.denialBudget(goalId);
         savedGoalBudget = goalBudget;
       }
     }
@@ -5330,7 +5330,7 @@ export default function sandbox(pi: ExtensionAPI) {
       stopUnattendedWorker(ctx, escalationMessage(unattendedDenialState));
       return;
     }
-    readUnattendedAudit(ctx, true);
+    await readUnattendedAudit(ctx, true);
   };
   const connectStandaloneEgressApprovals = async (ctx: ExtensionContext) => {
     const parentSession = env("AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID");
@@ -5355,8 +5355,15 @@ export default function sandbox(pi: ExtensionAPI) {
       (error) => {
         if (unattended && unattendedDenialState) {
           unattendedDenialState.stopped = true;
-          persistUnattendedDenialState();
-          stopUnattendedWorker(ctx, `Unattended Draft approval relay failed: ${error.message}`);
+          void persistUnattendedDenialState().then(
+            () =>
+              stopUnattendedWorker(ctx, `Unattended Draft approval relay failed: ${error.message}`),
+            (failure) =>
+              stopUnattendedWorker(
+                ctx,
+                `Goal audit could not be saved. ${asError(failure).message}`,
+              ),
+          );
         } else {
           notify(ctx, `AgentSH Draft approval relay failed: ${error.message}`, "warning");
         }
@@ -5370,10 +5377,14 @@ export default function sandbox(pi: ExtensionAPI) {
     approvalStep(state, { type: "start" });
     resetAutoApprovals();
     try {
-      initializeUnattendedDenials(ctx);
+      await initializeUnattendedDenials(ctx);
       if (unattendedDenialState?.stopped) return;
       if (unattended && unattendedDenialState && !unattendedAuditTimer) {
-        unattendedAuditTimer = setInterval(() => pollUnattendedAudit(ctx), 200);
+        unattendedAuditTimer = setInterval(() => {
+          void pollUnattendedAudit(ctx).catch((error) =>
+            stopUnattendedWorker(ctx, `Goal audit could not be saved. ${asError(error).message}`),
+          );
+        }, 200);
       }
     } catch (error) {
       if (unattended) {
@@ -5399,7 +5410,7 @@ export default function sandbox(pi: ExtensionAPI) {
     } catch (error) {
       if (unattended && unattendedDenialState) {
         unattendedDenialState.stopped = true;
-        persistUnattendedDenialState();
+        await persistUnattendedDenialState();
         stopUnattendedWorker(
           ctx,
           `Unattended Draft egress approval binding failed: ${asError(error).message}`,
@@ -5928,12 +5939,12 @@ export default function sandbox(pi: ExtensionAPI) {
   };
   if (globalThis.__AGENTSH_PI__) globalThis.__AGENTSH_PI__.subagentAdapter = agentSHSubagentAdapter;
 
-  pi.on("tool_result", (event, ctx) => {
+  pi.on("tool_result", async (event, ctx) => {
     let content = event.content;
     let isError = event.isError;
     let changed = false;
     if (unattendedDenialState) {
-      pollUnattendedAudit(ctx);
+      await pollUnattendedAudit(ctx);
       const localReason = event.isError
         ? localDenialReason(event.toolName, event.details)
         : undefined;
@@ -5942,7 +5953,7 @@ export default function sandbox(pi: ExtensionAPI) {
         toolCallId: event.toolCallId,
         localReason,
       });
-      applyDenialEffects(ctx, result);
+      await applyDenialEffects(ctx, result);
       const hostReport = result.effects.find((effect) => effect.type === "host-denials");
       const hostDenials = hostReport?.denials ?? [];
       if (hostReport) {
@@ -5979,7 +5990,7 @@ export default function sandbox(pi: ExtensionAPI) {
     return changed || isError !== event.isError ? { content, isError } : undefined;
   });
 
-  pi.on("tool_execution_end", (event, ctx) => {
+  pi.on("tool_execution_end", async (event, ctx) => {
     const reason = localDenialReason(event.toolName, (event.result as any)?.details);
     const result = transitionDenials({
       type: "tool-end",
@@ -5988,6 +5999,6 @@ export default function sandbox(pi: ExtensionAPI) {
       isError: event.isError,
       localReason: reason,
     });
-    applyDenialEffects(ctx, result, undefined, reason ? [reason] : []);
+    await applyDenialEffects(ctx, result, undefined, reason ? [reason] : []);
   });
 }

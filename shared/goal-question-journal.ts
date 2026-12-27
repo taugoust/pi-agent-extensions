@@ -4,22 +4,22 @@ import type { GoalQuestionHistoryEvent, GoalQuestionActor } from "./goal-questio
 import type { GuidanceRecord, GuidanceScope } from "../subagent/guidance.ts";
 import type { GoalQuestion } from "../workflows/goal-story.ts";
 
-export function currentGoalQuestionHistory(sessionId: string) {
+export async function currentGoalQuestionHistory(sessionId: string) {
   const service = (globalThis as any).__paeDelegatedChildGoalV1;
   if (service?.sessionId !== sessionId) return undefined;
   const { entryId } = service.snapshot();
   return entryId
-    ? new TaskwarriorGoalBackend("", goalBackendSettings()).questionHistory(entryId)
+    ? await new TaskwarriorGoalBackend("", goalBackendSettings()).questionHistory(entryId)
     : undefined;
 }
 
-export function recordQuestionnaireQuestion(
+export async function recordQuestionnaireQuestion(
   goalId: string,
   actor: GoalQuestionActor,
   question: GoalQuestion,
   kind: "asked" | "answered",
 ) {
-  recordGoalQuestionEvent(goalId, {
+  await recordGoalQuestionEvent(goalId, {
     id: `${question.id}:${kind}`,
     questionId: question.id,
     path: "questionnaire",
@@ -35,14 +35,14 @@ export function recordQuestionnaireQuestion(
 }
 
 /** Observational writes must not turn a successfully routed question into a failed tool call. */
-export function recordGoalQuestionEvent(
+export async function recordGoalQuestionEvent(
   goalId: string | undefined,
   event: GoalQuestionHistoryEvent,
   legacyTarget?: { childId: string; workerEpoch: string },
 ) {
   if (!goalId) return;
   try {
-    new TaskwarriorGoalBackend("", goalBackendSettings()).appendQuestionEvent(
+    await new TaskwarriorGoalBackend("", goalBackendSettings()).appendQuestionEvent(
       goalId,
       event,
       legacyTarget,
@@ -52,7 +52,7 @@ export function recordGoalQuestionEvent(
   }
 }
 
-export function recordGuidanceQuestion(record: GuidanceRecord) {
+export async function recordGuidanceQuestion(record: GuidanceRecord) {
   const { goalId, requestId } = record;
   const actor: GoalQuestionActor = {
     kind: "agent",
@@ -61,7 +61,7 @@ export function recordGuidanceQuestion(record: GuidanceRecord) {
   };
   const human = record.input.kind === "human";
   const base = { path: "guidance" as const, questionId: requestId };
-  recordGoalQuestionEvent(goalId, {
+  await recordGoalQuestionEvent(goalId, {
     ...base,
     id: `${requestId}:asked`,
     kind: "asked",
@@ -73,7 +73,7 @@ export function recordGuidanceQuestion(record: GuidanceRecord) {
       : [record.input.prompt, record.input.context].filter(Boolean).join("\n\n"),
   });
   if (record.forwarded)
-    recordGoalQuestionEvent(goalId, {
+    await recordGoalQuestionEvent(goalId, {
       ...base,
       id: `${record.forwarded.requestId}:routed`,
       kind: "routed",
@@ -89,7 +89,7 @@ export function recordGuidanceQuestion(record: GuidanceRecord) {
       (record.receipt.answer.kind === "human"
         ? { kind: "user" as const }
         : { kind: "unattributed" as const });
-    recordGoalQuestionEvent(goalId, {
+    await recordGoalQuestionEvent(goalId, {
       ...base,
       id: `${requestId}:answered`,
       kind: "answered",
@@ -104,13 +104,13 @@ export function recordGuidanceQuestion(record: GuidanceRecord) {
   }
 }
 
-export function recordLegacyQuestion(
+export async function recordLegacyQuestion(
   scope: GuidanceScope | undefined,
   id: string,
   text: string,
   sessionId?: string,
 ) {
-  recordGoalQuestionEvent(scope?.goalId, {
+  await recordGoalQuestionEvent(scope?.goalId, {
     id: `${id}:asked`,
     questionId: id,
     path: "legacy",
@@ -122,13 +122,13 @@ export function recordLegacyQuestion(
   });
 }
 
-export function recordLegacyAnswer(
+export async function recordLegacyAnswer(
   scope: GuidanceScope | undefined,
   id: string,
   text: string,
   sessionId: string,
 ) {
-  recordGoalQuestionEvent(
+  await recordGoalQuestionEvent(
     scope?.goalId,
     {
       id: `${scope?.workerEpoch}:${id}:answered`,

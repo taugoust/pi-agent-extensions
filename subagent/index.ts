@@ -2392,13 +2392,13 @@ export default function (pi: ExtensionAPI) {
           child: DelegatedGoalChild,
           entryId: string,
         ) => manager.exitGoalWorker(sessionId, child, entryId);
-        const managedHandle = (
+        const managedHandle = async (
           entry: Readonly<DelegatedGoalEntry>,
           child: DelegatedGoalChild,
-        ): GoalChildHandle => {
+        ): Promise<GoalChildHandle> => {
           const manager = nativeTui(ctx);
           if (!manager) throw new Error("Ordinary subagent manager unavailable");
-          const details = manager.goalDetails(sessionId, child, entry.id);
+          const details = await manager.goalDetails(sessionId, child, entry.id);
           const request = (operation: string, fields: Record<string, unknown> = {}) => {
             assertCurrentParent("Goal parent context changed");
             return manager.goalRequest(sessionId, child, entry.id, { operation, ...fields });
@@ -2412,7 +2412,7 @@ export default function (pi: ExtensionAPI) {
             backend: child.backend ?? "native",
             piAutoWorkerBin: child.piAutoWorkerBin,
             repos: child.repos,
-            identity: manager.goalIdentity(sessionId, child, entry.id),
+            identity: await manager.goalIdentity(sessionId, child, entry.id),
             model: details.spec.model!,
             start: (value) => request("start", { entry: value }),
             resume: async (expectedGoalId, expectedActivationId) => {
@@ -2428,7 +2428,7 @@ export default function (pi: ExtensionAPI) {
                 () => request("observe"),
                 () => request("resume", { entry, expectedGoalId, expectedActivationId }),
               );
-              manager.goalResumed(sessionId, child, entry.id);
+              await manager.goalResumed(sessionId, child, entry.id);
               return resumed;
             },
             pause: async (expectedGoalId, expectedActivationId) => {
@@ -2513,7 +2513,7 @@ export default function (pi: ExtensionAPI) {
               throw new Error(
                 "This Goal's retained attempt predates the upgrade floor. Start it again",
               );
-            const retained = previous && manager.goalDetails(sessionId, previous, entry.id);
+            const retained = previous && (await manager.goalDetails(sessionId, previous, entry.id));
             if (
               previous &&
               (retained!.attempt !== previous.attempt || retained!.childId !== previous.childId)
@@ -2663,7 +2663,7 @@ export default function (pi: ExtensionAPI) {
               !(await nativeTui(ctx)!.goalIsLive(sessionId, entry.child, entry.id))
             )
               return null;
-            return managedHandle(entry, entry.child);
+            return await managedHandle(entry, entry.child);
           },
           async verifyCleanup(entry) {
             if (!entry.child || entry.child.backend !== "pi-auto")
@@ -2812,7 +2812,7 @@ export default function (pi: ExtensionAPI) {
               throw new Error("Pi Auto Draft paths are not host Goal review roots");
             if (!entry.child || !pi.getActiveTools().includes("read"))
               throw new Error("Goal review read access unavailable");
-            const record = nativeTui(ctx)!.goalDetails(sessionId, entry.child, entry.id);
+            const record = await nativeTui(ctx)!.goalDetails(sessionId, entry.child, entry.id);
             const { goalReviewRoot } = await import("../workflows/goal-review.ts");
             return goalReviewRoot(sessionId, entry, record, pi.getActiveTools().includes("read"));
           },
@@ -2820,7 +2820,7 @@ export default function (pi: ExtensionAPI) {
             if (!entry.child) return null;
             if (!nativeTui(ctx)?.ownsGoalGroup(sessionId, entry.child)) return null;
             await nativeTui(ctx)!.verifyGoalStopped(sessionId, entry.child, entry.id);
-            const record = nativeTui(ctx)!.goalDetails(sessionId, entry.child, entry.id);
+            const record = await nativeTui(ctx)!.goalDetails(sessionId, entry.child, entry.id);
             const manager = await openRetainedSession(
               (record as any).sessionFile,
               record.sessionId,
@@ -2979,7 +2979,7 @@ export default function (pi: ExtensionAPI) {
               resumePreparation,
             );
             try {
-              return managedHandle(entry, child);
+              return await managedHandle(entry, child);
             } catch (error) {
               // The exact attempt already exists even if it ended before handle setup.
               throw new DelegatedGoalLaunchFailure(

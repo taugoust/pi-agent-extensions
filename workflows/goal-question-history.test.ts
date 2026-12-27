@@ -49,6 +49,7 @@ const answer = {
   answers: [{ id: "choice", value: "a", wasCustom: false }],
 };
 
+const guidanceAnswer = { kind: "guidance" as const, guidance: "Actual answer" };
 async function fixture() {
   const root = mkdtempSync(join(tmpdir(), "goal-question-history-"));
   const previous = goalBackendSettings();
@@ -57,7 +58,7 @@ async function fixture() {
     owner = randomUUID(),
     events = new EventEmitter();
   const store = new TaskwarriorGoalBackend(owner, goalBackendSettings());
-  store.load();
+  await store.load();
   const state = {
     version: 1 as const,
     revision: 1,
@@ -78,7 +79,7 @@ async function fixture() {
       },
     ],
   };
-  store.save(state);
+  await store.save(state);
   const brokers: GuidanceBroker[] = [];
   async function broker(
     sessionId: string,
@@ -91,8 +92,8 @@ async function fixture() {
       (record) => events.emit(sessionId, record),
       upstream,
       {
-        observe(record) {
-          recordGuidanceQuestion(record);
+        async observe(record) {
+          await recordGuidanceQuestion(record);
           observed(record);
         },
         archive() {},
@@ -130,9 +131,7 @@ async function fixture() {
     bind,
     upstream,
     next: async (owner: string) => (await once(events, owner))[0] as GuidanceRecord,
-    history: () =>
-      new TaskwarriorGoalBackend(owner, goalBackendSettings()).load().entries[0].story!
-        .questionHistory!,
+    history: () => new TaskwarriorGoalBackend(owner, goalBackendSettings()).questionHistory(id),
     async close() {
       for (const broker of brokers.reverse()) await broker.close();
       configureGoalBackend(previous);
@@ -156,11 +155,12 @@ test("questionnaires append actual ask and answer before promise resolution", as
     });
     const pending = service.request(input);
     const q = service.snapshot()[0];
-    assert.deepEqual(f.history()[0].actor, actor);
-    assert.equal(f.history()[0].kind, "asked");
-    service.answer({ questionId: q.id, questionRevision: 1, workerEpoch: "e", answer }, "receipt");
+    assert.deepEqual((await f.history())[0].actor, actor);
+    assert.equal((await f.history())[0].kind, "asked");
+    const reply = { questionId: q.id, questionRevision: 1, workerEpoch: "e", answer };
+    await service.answer(reply, "receipt");
     assert.deepEqual(await pending, answer);
-    const retained = f.history();
+    const retained = await f.history();
     assert.deepEqual(
       retained.map((event) => event.kind),
       ["asked", "answered"],
@@ -168,12 +168,12 @@ test("questionnaires append actual ask and answer before promise resolution", as
     assert.equal(retained[1].actor.kind, "user");
     assert.equal(retained[1].text, JSON.stringify(answer));
     assert.ok(retained[1].at >= retained[0].at);
-    service.answer({ questionId: q.id, questionRevision: 1, workerEpoch: "e", answer }, "receipt");
-    assert.deepEqual(f.history(), retained);
+    await service.answer(reply, "receipt");
+    assert.deepEqual(await f.history(), retained);
     // A later catalog save based on a snapshot from before the ask cannot erase history.
     f.state.revision++;
-    f.store.save(f.state);
-    assert.deepEqual(f.history(), retained);
+    await f.store.save(f.state);
+    assert.deepEqual(await f.history(), retained);
     service.dispose();
   } finally {
     await f.close();
@@ -186,14 +186,14 @@ test("current history uses the initial child binding before any policy edits", a
   try {
     const broker = await f.broker(f.owner);
     const binding = f.bind(broker, "coord", f.id);
-    recordLegacyQuestion(binding.scope, "question", "Actual initial question");
+    await recordLegacyQuestion(binding.scope, "question", "Actual initial question");
     assert.equal(globals.__paeDedicatedGoalPolicyV1, undefined);
     globals.__paeDelegatedChildGoalV1 = {
       sessionId: "coordinator",
       snapshot: () => ({ entryId: f.id }),
     };
-    assert.deepEqual(currentGoalQuestionHistory("coordinator"), f.history());
-    assert.equal(currentGoalQuestionHistory("unrelated-session"), undefined);
+    assert.deepEqual(await currentGoalQuestionHistory("coordinator"), await f.history());
+    assert.equal(await currentGoalQuestionHistory("unrelated-session"), undefined);
   } finally {
     delete globals.__paeDelegatedChildGoalV1;
     await f.close();
@@ -220,7 +220,7 @@ test("actual human cancellation records an answer, not abort or restored waiters
     );
     const cancelled = service.request(input);
     const question = service.snapshot()[0];
-    service.answer(
+    await service.answer(
       {
         questionId: question.id,
         questionRevision: 1,
@@ -230,18 +230,18 @@ test("actual human cancellation records an answer, not abort or restored waiters
       "human-cancel",
     );
     assert.equal((await cancelled).cancelled, true);
-    assert.equal(f.history().at(-1)?.actor.kind, "user");
+    assert.equal((await f.history()).at(-1)?.actor.kind, "user");
     const abort = new AbortController();
     const aborted = assert.rejects(service.request(input, abort.signal));
     abort.abort();
     await aborted;
-    const before = f.history();
+    const before = await f.history();
     assert.equal(before.at(-1)?.kind, "asked");
     const restored = createGoalQuestions(f.id, "replacement", branch, () => {}, {
       observe,
       lifetime: createLifetime(),
     });
-    assert.deepEqual(f.history(), before);
+    assert.deepEqual(await f.history(), before);
     service.dispose();
     restored.dispose();
   } finally {
@@ -264,10 +264,10 @@ test("history observer failure cannot change guidance acceptance or replies", as
     const notice = f.next(f.owner);
     const pending = requestGuidance(binding, "runtime", { kind: "guidance", prompt: "Decision" });
     const record = await notice;
-    broker.reply(guidanceTarget(record), "reply", { kind: "guidance", guidance: "Actual answer" });
-    assert.deepEqual(await pending, { kind: "guidance", guidance: "Actual answer" });
+    await broker.reply(guidanceTarget(record), "reply", guidanceAnswer);
+    assert.deepEqual(await pending, guidanceAnswer);
     assert.equal(errors.length, 2);
-    assert.equal(f.history().at(-1)?.kind, "answered");
+    assert.equal((await f.history()).at(-1)?.kind, "answered");
   } finally {
     console.error = original;
     await f.close();
@@ -300,13 +300,13 @@ test("deep guidance retains membership, routes and the ultimate answering agent"
       flights.push(chain[depth].forward(guidanceTarget(record)));
       record = await notice;
     }
-    root.reply(guidanceTarget(record), "root-answer", {
+    await root.reply(guidanceTarget(record), "root-answer", {
       kind: "guidance",
       guidance: "Use the existing design",
     });
     await Promise.all(flights);
     assert.deepEqual(await pending, { kind: "guidance", guidance: "Use the existing design" });
-    const history = f.history();
+    const history = await f.history();
     const asks = history.filter((event) => event.kind === "asked");
     const replies = history.filter((event) => event.kind === "answered");
     assert.equal(asks.length, 4);
@@ -325,7 +325,7 @@ test("deep guidance retains membership, routes and the ultimate answering agent"
     const restarted = new GuidanceBroker(f.owner, join(f.root, "guidance"));
     await restarted.start();
     assert.equal(restarted.list()[0].receipt?.answer.kind, "guidance");
-    assert.deepEqual(f.history(), history);
+    assert.deepEqual(await f.history(), history);
     await restarted.close();
   } finally {
     await f.close();
@@ -342,7 +342,7 @@ test("human guidance traverses coordinators and retains only actual human answer
     const notice = f.next(f.owner);
     const pending = requestGuidance(child, "runtime", { kind: "human", questionnaire: input });
     const record = await notice;
-    assert.throws(() =>
+    await assert.rejects(() =>
       root.reply(guidanceTarget(record), "model", { kind: "guidance", guidance: "a" }),
     );
     await root.askHuman(guidanceTarget(record), async (actual) => {
@@ -350,7 +350,7 @@ test("human guidance traverses coordinators and retains only actual human answer
       return answer;
     });
     assert.deepEqual(await pending, { kind: "human", answer });
-    const replies = f.history().filter((event) => event.kind === "answered");
+    const replies = (await f.history()).filter((event) => event.kind === "answered");
     assert.equal(replies.length, 2);
     assert.ok(replies.every((event) => event.actor.kind === "user" && event.route === "user"));
   } finally {
@@ -364,28 +364,28 @@ test("legacy replies correlate one exact child epoch and retain ambiguity", asyn
     const root = await f.broker(f.owner);
     const binding = f.bind(root, "coordinator", f.id);
     const { scope } = binding;
-    recordLegacyQuestion(scope, "one", "First question", "worker-session");
-    recordLegacyAnswer(scope, "reply-one", "First answer", f.owner);
-    assert.equal(f.history().at(-1)?.questionId, "one");
-    recordLegacyQuestion(scope, "two", "Second question");
-    recordLegacyQuestion(scope, "three", "Third question");
-    recordLegacyAnswer(scope, "ambiguous", "A steer without a request identity", f.owner);
-    const ambiguous = f.history().at(-1)!;
+    await recordLegacyQuestion(scope, "one", "First question", "worker-session");
+    await recordLegacyAnswer(scope, "reply-one", "First answer", f.owner);
+    assert.equal((await f.history()).at(-1)?.questionId, "one");
+    await recordLegacyQuestion(scope, "two", "Second question");
+    await recordLegacyQuestion(scope, "three", "Third question");
+    await recordLegacyAnswer(scope, "ambiguous", "A steer without a request identity", f.owner);
+    const ambiguous = (await f.history()).at(-1)!;
     assert.equal(ambiguous.questionId, undefined);
     assert.equal(ambiguous.route, "unattributed");
     assert.deepEqual(ambiguous.actor, { kind: "agent", sessionId: f.owner });
-    const before = f.history();
-    recordLegacyAnswer(
+    const before = await f.history();
+    await recordLegacyAnswer(
       { ...scope, workerEpoch: "replacement" },
       "other-epoch",
       "Other answer",
       f.owner,
     );
-    assert.deepEqual(f.history(), before);
-    recordLegacyQuestion(undefined, "unrelated", "Not a Goal");
-    assert.deepEqual(f.history(), before);
-    recordLegacyQuestion(scope, "two", "Second question");
-    assert.deepEqual(f.history(), before);
+    assert.deepEqual(await f.history(), before);
+    await recordLegacyQuestion(undefined, "unrelated", "Not a Goal");
+    assert.deepEqual(await f.history(), before);
+    await recordLegacyQuestion(scope, "two", "Second question");
+    assert.deepEqual(await f.history(), before);
   } finally {
     await f.close();
   }
@@ -411,7 +411,7 @@ function event(
 test("provenance survives history eviction without adding model answer fields", async () => {
   const f = await fixture();
   try {
-    const state = f.store.load();
+    const state = await f.store.load();
     state.entries[0].story = {
       ...emptyGoalStory(),
       questionHistory: Array.from({ length: 301 }, (_, i) =>
@@ -419,11 +419,13 @@ test("provenance survives history eviction without adding model answer fields", 
       ),
     };
     state.revision++;
-    f.store.save(state);
+    await f.store.save(state);
     let upstreamEvicted = false;
-    const root = await f.broker(f.owner, undefined, (record) => {
+    const root = await f.broker(f.owner, undefined, async (record) => {
       if (record.receipt)
-        upstreamEvicted = !f.history().some((event) => event.questionId === record.requestId);
+        upstreamEvicted = !(await f.history()).some(
+          (event) => event.questionId === record.requestId,
+        );
     });
     const binding = f.bind(root, "coord", f.id);
     const middle = await f.broker("middle", f.upstream(binding));
@@ -434,14 +436,14 @@ test("provenance survives history eviction without adding model answer fields", 
     notice = f.next(f.owner);
     const forwarded = middle.forward(guidanceTarget(record));
     const top = await notice;
-    assert.throws(() =>
+    await assert.rejects(() =>
       root.reply(guidanceTarget(top), "fake-human", {
         kind: "guidance",
         guidance: "fake",
         answeredBy: { kind: "user" },
       } as any),
     );
-    root.reply(guidanceTarget(top), "actual", { kind: "guidance", guidance: "Actual answer" });
+    await root.reply(guidanceTarget(top), "actual", guidanceAnswer);
     await forwarded;
     const actual = await pending;
     assert.equal(upstreamEvicted, true);
@@ -470,7 +472,7 @@ test("owner rebind and child replacement retain only exact Goal lineage", async 
       prompt: "After restart",
     });
     const record = await notice;
-    root.reply(guidanceTarget(record), "reply", { kind: "guidance", guidance: "Retained" });
+    await root.reply(guidanceTarget(record), "reply", { kind: "guidance", guidance: "Retained" });
     await pending;
     const replacement = root.bind({
       ...rebound.scope,

@@ -80,7 +80,7 @@ test(
       snapshotSettingsApplicationState: () => ({}),
       settings: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
     };
-    const service = createWorkflowService({}, ctx, runtime, {}, { get: () => ({}) }, () => false);
+    const service = await createWorkflowService({}, ctx, runtime, {}, { get: () => ({}) });
     const request = (data) =>
       service.handle({
         sessionId: owner,

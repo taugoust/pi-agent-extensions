@@ -16,16 +16,16 @@ export function goalStoreFixture(root: string) {
   return () => configureGoalBackend(previous);
 }
 
-export function savedGoalStore(sessionId: string) {
+export async function savedGoalStore(sessionId: string) {
   const store = new TaskwarriorGoalBackend(sessionId, goalBackendSettings());
-  store.load();
-  store.loadIntent();
+  await store.load();
+  await store.loadIntent();
   return store;
 }
 
 /** Native fixtures could journal absent entries. Taskwarrior journals belong to tasks. */
-export function seedGoalIntents(store: TaskwarriorGoalBackend, intents: any[]) {
-  const state = store.load();
+export async function seedGoalIntents(store: TaskwarriorGoalBackend, intents: any[]) {
+  const state = await store.load();
   for (const intent of intents) {
     if (state.entries.some((entry) => entry.id === intent.entryId)) continue;
     state.entries.push({
@@ -44,6 +44,6 @@ export function seedGoalIntents(store: TaskwarriorGoalBackend, intents: any[]) {
     });
   }
   state.revision++;
-  store.save(state);
-  store.saveIntent(intents);
+  await store.save(state);
+  await store.saveIntent(intents);
 }
