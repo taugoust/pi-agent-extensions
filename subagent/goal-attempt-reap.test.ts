@@ -159,8 +159,6 @@ for (const mode of ["active-manual", "paused-auto"] as const)
         owner,
         repo,
         undefined,
-        undefined,
-        undefined,
         assignment,
       );
       const group = manager.groups.get(started.details.job_id);
