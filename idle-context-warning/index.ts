@@ -5,6 +5,7 @@ import {
   getAgentDir,
   type ExtensionAPI,
   type ExtensionContext,
+  type CustomEntry,
   type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import {
@@ -569,7 +570,8 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
         const failed = ctx.sessionManager
           .getBranch()
           .filter(
-            (entry) => entry.type === "custom" && entry.customType === "idle-context-submission",
+            (entry): entry is CustomEntry =>
+              entry.type === "custom" && entry.customType === "idle-context-submission",
           )
           .map((entry) => entry.data as Submission & { state?: string })
           .findLast((item) =>
@@ -721,8 +723,7 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
                     `Prompt was not admitted (${receipt?.disposition ?? "invalid receipt"})`,
                   );
               } else {
-                const delivery = pi.sendUserMessage(content, options);
-                if (delivery && typeof delivery.then === "function") await delivery;
+                await pi.sendUserMessage(content, options);
               }
             } catch (error) {
               if (replay?.epoch === epoch && replay.text === item.text) replay = undefined;

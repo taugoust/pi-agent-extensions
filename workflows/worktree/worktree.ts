@@ -34,5 +34,7 @@ export default function worktreeExtension(
       ctx.ui.notify(loaded.warning, "warning");
     });
   });
-  pi.on("session_shutdown", (event) => lifetime.stop({ reason: event.reason }));
+  pi.on("session_shutdown", async (event) => {
+    await lifetime.stop({ reason: event.reason });
+  });
 }

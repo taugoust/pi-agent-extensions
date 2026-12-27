@@ -200,8 +200,8 @@ const SHIFT_TEXT = " ".repeat(SHIFT_WIDTH);
 // System clipboard helpers
 // ---------------------------------------------------------------------------
 
-type TerminalInputHandler = (data: string) => { consume?: boolean; data?: string } | void;
-type OnTerminalInput = (handler: TerminalInputHandler) => () => void;
+type OnTerminalInput =
+  import("@mariozechner/pi-coding-agent").ExtensionUIContext["onTerminalInput"];
 
 const OSC52_QUERY = "\x1b]52;c;?\x07";
 const OSC52_RESPONSE = /\x1b\]52;[^;]*;([^\x07\x1b]*)(?:\x07|\x1b\\)/;

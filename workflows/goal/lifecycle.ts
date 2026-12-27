@@ -316,7 +316,9 @@ export function registerGoalLifecycle(
     runtime.releaseWorkflow();
     runtime.unbindWorkflowSession(shutdownSession);
   }
-  pi.on("session_shutdown", (event) => runtime.lifetime.stop({ reason: event.reason }));
+  pi.on("session_shutdown", async (event) => {
+    await runtime.lifetime.stop({ reason: event.reason });
+  });
 
   pi.on("session_before_compact", (event, ctx) => {
     if (runtime.isBudgetLimitedGoal()) {
@@ -559,13 +561,11 @@ export function registerGoalLifecycle(
   });
 
   pi.on("before_agent_start", (event, ctx) => {
-    // Custom runs use message_start to establish non-goal ownership.
-    // Pi 1.0 emits this hook only for user prompts; older runtimes tagged custom runs.
     const message = runtime.goalPromptBoundary({
       type: "message",
       messageType: Reflect.get(event, "messageType"),
       message: Reflect.get(event, "message"),
-      prompt: event.prompt,
+      prompt: event.messageType === "user" ? event.prompt : "",
     });
     if (message.action === "skip") return;
     const prompt = message.prompt!;

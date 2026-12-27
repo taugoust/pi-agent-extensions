@@ -95,7 +95,12 @@ export function normalizeApprovalRequest(request: {
     }
     if (!Object.keys(actor).length) actor = undefined;
   }
-  const body = { kind: request.kind, summary, subject, ...(actor ? { actor } : {}) };
+  const body: ApprovalRequestBody = {
+    kind: request.kind,
+    summary,
+    subject,
+    ...(actor ? { actor } : {}),
+  };
   if (bytes(body) > BODY_BYTES) throw new Error("The approval request is too large");
   return body;
 }
