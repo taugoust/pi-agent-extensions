@@ -249,11 +249,10 @@ test("restored receipts and legacy messages preserve chronological delivery evid
     type: "restore-history",
     entries: [
       { type: "receipt", receipt: receipt(value, "queued") },
-      { type: "receipt", receipt: receipt(value, "dispatching") },
       { type: "message", items: [old] },
     ],
   });
-  assert.equal(restored.state.receipts.get(value.key)?.state, "dispatching");
+  assert.equal(restored.state.receipts.get(value.key)?.state, "queued");
   const delivered = step(restored.state, {
     type: "restore-history",
     entries: [
@@ -275,7 +274,7 @@ test("restored receipts and legacy messages preserve chronological delivery evid
   assert.equal(consumed.state.receipts.get(value.key)?.state, "consumed");
   assert.equal(consumed.state.receipts.get("legacy")?.at, 0);
   assertPriorUnchanged(prior, before);
-  assert.equal(restored.state.receipts.get(value.key)?.state, "dispatching");
+  assert.equal(restored.state.receipts.get(value.key)?.state, "queued");
 });
 
 test("receipt observation replaces by key without mutating prior maps", () => {
@@ -452,28 +451,17 @@ test("restore clears queues for reload, restart and branch moves", () => {
     assert.equal(result.state.pending.size, 0);
     assert.equal(result.state.receipts.size, 0);
   }
-  const dispatching = receipt(queued, "dispatching");
-  const restart = step(state(), {
+  const restored = step(state(), {
     type: "restore-open",
     item: queued,
-    receipt: dispatching,
-    restarting: true,
+    receipt: receipt(queued, "queued"),
   });
-  assert.deepEqual(restart.effects, [{ type: "write", item: queued, state: "queued" }]);
-  assert.equal(restart.state.pending.get(queued.key), queued);
-  const reload = step(state(), {
-    type: "restore-open",
-    item: queued,
-    receipt: dispatching,
-    restarting: false,
-  });
-  assert.deepEqual(reload.effects, []);
-  assert.equal(reload.state.pending.get(queued.key), queued);
+  assert.deepEqual(restored.effects, []);
+  assert.equal(restored.state.pending.get(queued.key), queued);
   const closed = step(state(), {
     type: "restore-open",
     item: queued,
     receipt: receipt(queued, "delivered"),
-    restarting: true,
   });
   assert.equal(closed.state.pending.size, 0);
   const routine = item("routine", { kind: "job", id: "routine" });
@@ -481,7 +469,6 @@ test("restore clears queues for reload, restart and branch moves", () => {
     type: "restore-open",
     item: routine,
     receipt: receipt(routine, "queued"),
-    restarting: true,
   });
   assert.equal(notWake.state.pending.size, 0);
   assert.equal(notWake.effects.length, 0);
@@ -512,10 +499,9 @@ test(
       activity: true,
       through_sequence: 2,
     });
-    const dispatching = item("dispatching", { ...old.data, child_id: "dispatch" });
     const prior = state(
-      [old, latest, other, waiting, superseded, dispatching],
-      [receipt(dispatching, "dispatching"), receipt(activity, "recorded")],
+      [old, latest, other, waiting, superseded],
+      [receipt(activity, "recorded")],
       [retry],
     );
     const before = snapshot(prior);
@@ -523,7 +509,6 @@ test(
     assert.deepEqual(result.items?.map((value) => value.key).sort(), ["latest", "other"]);
     assert.equal(result.state.pending.has("superseded"), false);
     assert.equal(result.state.pending.has("waiting"), true);
-    assert.equal(result.state.pending.has("dispatching"), true);
     assertPriorUnchanged(prior, before);
   },
 );
@@ -623,15 +608,15 @@ test("guidance batches rotate fairly and honor admission and control gates", () 
     prefixBytes: { structured: 0, legacy: 0 },
   });
   assert.deepEqual(admitted.items, []);
-  const dispatching = state([a1, b1], [receipt(a1, "dispatching")]);
-  const dispatchedBatch = step(dispatching, {
+  const pendingBatch = state([a1, b1], [receipt(a1, "queued")]);
+  const dispatchedBatch = step(pendingBatch, {
     type: "guidance-batch",
     admission: false,
     prefixBytes: { structured: 0, legacy: 0 },
   });
   assert.deepEqual(
     dispatchedBatch.items?.map((value) => value.key),
-    ["b1"],
+    ["a1", "b1"],
   );
 
   const control = item("control", {

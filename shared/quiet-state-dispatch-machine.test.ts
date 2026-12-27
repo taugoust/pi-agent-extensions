@@ -68,32 +68,12 @@ assert.equal(
 );
 assert.equal(run({ type: "dispatch-mode", idle: true }).deliverAs, "followUp");
 assert.equal(run({ type: "dispatch-mode", idle: false }).deliverAs, "steer");
-const dispatchingState: State = {
-  ...state,
-  receipts: new Map([
-    [
-      item.key,
-      {
-        v: 1,
-        key: item.key,
-        revision: item.revision,
-        state: "dispatching",
-        at: 1,
-        update: item.data,
-      },
-    ],
-  ]),
-};
-assert.deepEqual(
-  run({ type: "dispatch-tail", kind: "completion", items: [item], delayMs: 200 }, dispatchingState),
-  {
-    state: dispatchingState,
-    effects: [],
-    startAckTimer: true,
-    scheduleKind: "completion",
-    scheduleDelayMs: 1000,
-  },
-);
+assert.deepEqual(run({ type: "dispatch-tail", kind: "completion", items: [item], delayMs: 200 }), {
+  state,
+  effects: [],
+  scheduleKind: "completion",
+  scheduleDelayMs: 1000,
+});
 assert.equal(
   run({ type: "dispatch-tail", kind: "guidance", items: [item], delayMs: 200 }).scheduleDelayMs,
   200,
@@ -122,7 +102,6 @@ const sent = step(tracked, {
   bytes: 6,
 });
 assert.equal(sent.state.lastGuidanceChild, "child-a");
-assert.equal(step(state, { type: "dispatch-state", dispatching: true }).state.dispatching, true);
 assert.equal(
   step(
     { ...state, retryAt: 4 },

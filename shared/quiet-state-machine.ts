@@ -77,7 +77,6 @@ export function step<E extends Event>(previous: State, event: E): ResultFor<E> {
     "restore-pacing",
     "retain-wake",
     "guidance-targets",
-    "retry-guidance-target",
     "set-enabled",
     "control-resolution-targets",
     "routine-written",
@@ -131,7 +130,7 @@ export type ReceiptEvent =
   | { type: "delivery-observed"; item: Item }
   | { type: "requeue-written"; item: Item; success: boolean }
   | { type: "restore-begin"; reason: "reload" | "restart" | "branch-move" }
-  | { type: "restore-open"; item: Item; receipt: QuietStateReceipt; restarting: boolean }
+  | { type: "restore-open"; item: Item; receipt: QuietStateReceipt }
   | { type: "collect-wakes" }
   | { type: "settle-delay"; items: Item[]; pollMs: number; now: number }
   | { type: "fit-batch"; items: Item[]; batchBytes: number[] }
@@ -199,8 +198,7 @@ export function activityInvalidatesOpenCompletion(state: State, item: Item): boo
   for (const open of [...state.pending.values(), ...(state.unsent?.values() ?? [])])
     if (stale(open.data)) return true;
   for (const receipt of state.receipts.values())
-    if ((receipt.state === "queued" || receipt.state === "dispatching") && stale(receipt.update))
-      return true;
+    if (receipt.state === "queued" && stale(receipt.update)) return true;
   return false;
 }
 export function hasActivityRetry(state: State, identity: string): boolean {
@@ -316,9 +314,7 @@ function receiptStep(previous: State, event: ReceiptEvent): Result {
         for (const item of entry.items) {
           const prior = state.receipts.get(item.key);
           const priorStillOpen =
-            !!prior &&
-            ["queued", "dispatching"].includes(prior.state) &&
-            prior.revision === item.revision;
+            !!prior && prior.state === "queued" && prior.revision === item.revision;
           if (prior && !priorStillOpen) continue;
           state.receipts.set(item.key, {
             v: 1,
@@ -376,17 +372,14 @@ function receiptStep(previous: State, event: ReceiptEvent): Result {
       return result;
     case "restore-open": {
       const { receipt, item } = event;
-      if (event.restarting && receipt.state === "dispatching" && isIdleWake(receipt.update))
-        result.effects.push({ type: "write", item, state: "queued" });
-      const open = receipt.state === "queued" || receipt.state === "dispatching";
       const wakesModel = receipt.update.requires_guidance === true || isIdleWake(receipt.update);
-      if (open && wakesModel) state.pending.set(receipt.key, item);
+      if (receipt.state === "queued" && wakesModel) state.pending.set(receipt.key, item);
       return result;
     }
     case "collect-wakes": {
       const latest = new Map<string, Item>();
       for (const [key, item] of state.pending) {
-        if (!isIdleWake(item.data) || state.receipts.get(key)?.state === "dispatching") continue;
+        if (!isIdleWake(item.data)) continue;
         if (completionSuperseded(state, item.data)) {
           state.pending.delete(key);
           continue;
@@ -422,7 +415,6 @@ function receiptStep(previous: State, event: ReceiptEvent): Result {
           (item) =>
             item.data.requires_guidance &&
             !isCompletion(item.data) &&
-            state.receipts.get(item.key)?.state !== "dispatching" &&
             (controls ? isControlRequest(item.data) : !event.admission),
         )
         .sort((a, b) => a.queuedAt - b.queuedAt);

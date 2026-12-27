@@ -15,7 +15,6 @@ export type State = ReceiptState & {
   lastGuidanceAt?: number;
   lastGuidanceChild?: string;
   retryAt?: number;
-  dispatching?: boolean;
   stats?: { guidanceBytes: number; schedulingAttempts: number; [key: string]: number };
 };
 
@@ -39,7 +38,6 @@ export type Event =
       child?: string;
       bytes: number;
     }
-  | { type: "dispatch-state"; dispatching: boolean }
   | { type: "dispatch-mode"; idle: boolean }
   | { type: "dispatch-tail"; kind: "guidance" | "completion"; items: Item[]; delayMs: number }
   | { type: "admission-consume-written"; item: Item; success: boolean }
@@ -164,7 +162,6 @@ type FlatResult = State & {
     | "check";
   effects?: DispatchEffect[];
   deliverAs?: "followUp" | "steer";
-  startAckTimer?: boolean;
   scheduleKind?: "guidance" | "completion";
   scheduleDelayMs?: number;
   abortAdmission?: boolean;
@@ -186,7 +183,6 @@ export type Result = {
   predicate?: boolean;
   items?: Item[];
   deliverAs?: "followUp" | "steer";
-  startAckTimer?: boolean;
   scheduleKind?: "guidance" | "completion";
   scheduleDelayMs?: number;
 };
@@ -258,16 +254,11 @@ function reduce(previous: State, event: Event): FlatResult {
             }
           : {}),
       };
-    case "dispatch-state":
-      return { ...state, dispatching: event.dispatching };
     case "dispatch-mode":
       return { ...state, deliverAs: event.idle ? "followUp" : "steer" };
     case "dispatch-tail":
       return {
         ...state,
-        startAckTimer: event.items.some(
-          (item) => state.receipts.get(item.key)?.state === "dispatching",
-        ),
         scheduleKind: event.kind,
         scheduleDelayMs:
           event.kind === "completion" ? Math.max(event.delayMs, 1000) : event.delayMs,
@@ -495,7 +486,6 @@ export function step(previous: State, event: Event): Result {
     ...(flat.lastGuidanceAt !== undefined ? { lastGuidanceAt: flat.lastGuidanceAt } : {}),
     ...(flat.lastGuidanceChild !== undefined ? { lastGuidanceChild: flat.lastGuidanceChild } : {}),
     ...(flat.retryAt !== undefined ? { retryAt: flat.retryAt } : {}),
-    ...(flat.dispatching !== undefined ? { dispatching: flat.dispatching } : {}),
     ...(flat.stats ? { stats: flat.stats } : {}),
   };
   const {
@@ -506,7 +496,6 @@ export function step(previous: State, event: Event): Result {
     lastGuidanceAt: _lastGuidanceAt,
     lastGuidanceChild: _lastGuidanceChild,
     retryAt: _retryAt,
-    dispatching: _dispatching,
     stats: _stats,
     ...outputs
   } = flat;
@@ -543,7 +532,6 @@ function trustedAutonomousUpdate(data: QuietUpdate): boolean {
 const EVENT_TYPES = [
   "guidance-scheduling-attempt",
   "dispatch-start",
-  "dispatch-state",
   "dispatch-mode",
   "dispatch-tail",
   "admission-consume-written",

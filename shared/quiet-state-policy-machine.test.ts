@@ -102,75 +102,6 @@ test("diagnostic restore, failure backoff, clearing, and settled-key policy", ()
   );
 });
 
-test("uncertain dispatch excludes unsent and suppresses duplicate reports", () => {
-  const first = item(guidance);
-  const second = item({ ...guidance, id: "second" }, "guidance:second");
-  const source = state({
-    pending: new Map([
-      [first.key, first],
-      [second.key, second],
-    ]),
-    receipts: new Map([
-      [first.key, receipt(first, "dispatching", 1)],
-      [second.key, receipt(second, "dispatching", 1)],
-    ]),
-    unsent: new Map([[second.key, second]]),
-  });
-  assert.deepEqual(
-    run(source, {
-      type: "policy-uncertain-dispatch-keys",
-      expiredOnly: false,
-      now: 5,
-      ackTimeoutMs: 10,
-      maxBatchItems: 16,
-    }).decision,
-    [first.key],
-  );
-  assert.deepEqual(
-    run(source, {
-      type: "policy-uncertain-dispatch-keys",
-      expiredOnly: true,
-      now: 10,
-      ackTimeoutMs: 10,
-      maxBatchItems: 16,
-    }).decision,
-    [],
-  );
-  assert.deepEqual(
-    run(source, {
-      type: "policy-uncertain-dispatch-keys",
-      expiredOnly: true,
-      now: 11,
-      ackTimeoutMs: 10,
-      maxBatchItems: 16,
-    }).decision,
-    [first.key],
-  );
-  const priorDiagnostic = {
-    cause: "Uncertain guidance dispatch retained",
-    keys: [first.key],
-    at: 1,
-    nextRetryAt: 0,
-    attempt: 1,
-  };
-  const duplicate = run(state({ diagnostic: priorDiagnostic }), {
-    type: "policy-report-uncertain-dispatch",
-    cause: "uncertain",
-    keys: [first.key],
-  });
-  assert.equal(duplicate.decision, true);
-  assert.deepEqual(duplicate.effects, []);
-  const newReport = run(state(), {
-    type: "policy-report-uncertain-dispatch",
-    cause: "uncertain",
-    keys: [first.key],
-  });
-  assert.equal(newReport.decision, false);
-  assert.deepEqual(newReport.effects, [
-    { type: "report-failure", cause: "uncertain", keys: [first.key], retry: false },
-  ]);
-});
-
 test("broker snapshot keeps unavailable distinct from an available empty snapshot", () => {
   const previous = state({
     brokerReady: true,
@@ -283,7 +214,7 @@ test("legacy migration preserves replacement-before-retirement and full identity
   const candidate: BrokerCandidate = { data: replacement, item: item(replacement), batchBytes: 40 };
   const source = state({
     pending: new Map([[old.key, old]]),
-    receipts: new Map([[old.key, receipt(old, "dispatching")]]),
+    receipts: new Map([[old.key, receipt(old, "queued")]]),
   });
   const plan = run(source, {
     type: "policy-retire-stale-guidance",
@@ -294,12 +225,12 @@ test("legacy migration preserves replacement-before-retirement and full identity
     plan.effects.map((effect) => effect.type),
     ["broker-replace"],
   );
-  assert.equal(plan.effects[0]?.type === "broker-replace" && plan.effects[0].state, "dispatching");
+  assert.equal(plan.effects[0]?.type === "broker-replace" && plan.effects[0].state, "queued");
   assert.equal(plan.effects[0]?.type === "broker-replace" && plan.effects[0].retiring, old);
   const failed = run(plan.state, {
     type: "policy-broker-replacement-written",
     item: plan.effects[0]!.type === "broker-replace" ? plan.effects[0]!.item : old,
-    state: "dispatching",
+    state: "queued",
     success: false,
     retiring: old,
   });
@@ -308,7 +239,7 @@ test("legacy migration preserves replacement-before-retirement and full identity
   const completed = run(plan.state, {
     type: "policy-broker-replacement-written",
     item: plan.effects[0]!.type === "broker-replace" ? plan.effects[0]!.item : old,
-    state: "dispatching",
+    state: "queued",
     success: true,
     retiring: old,
   });

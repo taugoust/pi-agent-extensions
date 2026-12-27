@@ -43,7 +43,7 @@ test("receipt transitions preserve orthogonal control state through the root ste
     true,
   );
 });
-test("commands select exact actions and reconcile only after retry deadline", () => {
+test("commands select supported actions and reconcile only after failure deadline", () => {
   const state = initial();
   state.retryAt = 10;
   for (const [args, action] of [
@@ -51,7 +51,6 @@ test("commands select exact actions and reconcile only after retry deadline", ()
     ["dismiss-guidance all", "dismiss-guidance"],
     ["disable", "disable"],
     ["off", "disable"],
-    ["retry-guidance key", "retry-guidance"],
     ["enable", "enable"],
     ["on", "enable"],
     ["unknown", "status"],
@@ -112,11 +111,9 @@ test("classification, service admission and hub projections use observed facts",
     step(state, { type: "pending-revision", item: { ...item, revision: "other" } }).stillPending,
     false,
   );
-  state.receipts.set(item.key, receipt("dispatching"));
   const projection = step(state, { type: "hub-state" });
   assert.equal(projection.pendingGuidance, 1);
   assert.equal(projection.pendingCompletions, 0);
-  assert.deepEqual(projection.uncertain, [{ key: item.key, identity: item.data.id }]);
   const service = {
     type: "notification-service" as const,
     writerAvailable: true,
@@ -142,7 +139,7 @@ test("classification, service admission and hub projections use observed facts",
     step(state, { type: "notification-previous", id: "missing", entries: [item.data] }).update,
     undefined,
   );
-  for (const status of ["recorded", "queued", "dispatching", "consumed", "delivered"] as const) {
+  for (const status of ["recorded", "queued", "consumed", "delivered"] as const) {
     const result = step(state, { type: "receipt-callback", state: status });
     assert.equal(result.acknowledge, status === "delivered");
     assert.equal(result.retire, status === "consumed");
@@ -437,7 +434,7 @@ test("runtime observations, resets and receipt persistence are pure transitions"
   assert.equal(step(state, { type: "runtime-start" }).restarting, true);
   assert.equal(step({ ...state, started: true }, { type: "runtime-start" }).restarting, false);
   assert.equal(step(state, { type: "message-observed" }).schedule, true);
-  assert.equal(step({ ...state, dispatching: true }, { type: "message-observed" }).schedule, false);
+  assert.equal(step(state, { type: "message-observed" }).schedule, true);
   for (const active of [true, false]) {
     assert.equal(step(state, { type: "ui-observed", active }).state.ui, active);
     assert.equal(step(state, { type: "compaction-observed", active }).state.compacting, active);
@@ -496,39 +493,16 @@ test("restored controls retain operator intent and ignore obsolete quota control
     false,
   );
 });
-test("pacing counts only delivered guidance and preserves uncertain dispatch pacing", () => {
-  for (const kind of ["queued", "recorded", "consumed", "dispatching", "delivered"] as const) {
-    const state = step(initial(), {
-      type: "restore-pacing",
-      receipt: receipt(kind),
-      now: 5,
-      bytes: 7,
-    }).state;
-    assert.equal(state.lastGuidanceAt, ["delivered", "dispatching"].includes(kind) ? 5 : 0);
-    assert.equal(state.stats.guidanceDelivered, kind === "delivered" ? 1 : 0);
-    assert.equal(state.stats.guidanceBytes, kind === "delivered" ? 7 : 0);
-  }
-  const state = initial();
-  state.lastGuidanceAt = 20;
-  assert.equal(
-    step(state, { type: "restore-pacing", receipt: receipt("delivered"), now: 30, bytes: 7 }).state
-      .lastGuidanceAt,
-    20,
-  );
-  for (const update of [
-    { ...item.data, requires_guidance: false },
-    { ...item.data, kind: "job" as const, completion: true },
-  ]) {
-    assert.equal(
-      step(initial(), {
-        type: "restore-pacing",
-        receipt: { ...receipt("delivered"), update },
-        now: 30,
-        bytes: 7,
-      }).state.lastGuidanceAt,
-      0,
-    );
-  }
+test("restored pacing uses only journal-delivered guidance", () => {
+  const state = step(initial(), {
+    type: "restore-pacing",
+    receipt: receipt("delivered"),
+    now: 5,
+    bytes: 7,
+  }).state;
+  assert.equal(state.lastGuidanceAt, 5);
+  assert.equal(state.stats.guidanceDelivered, 1);
+  assert.equal(state.stats.guidanceBytes, 7);
 });
 test("retained wakes reject settled, duplicate and full queues and ignore routine records", () => {
   assert.equal(step(initial(), { type: "retain-wake", item }).state.pending.size, 1);
@@ -565,7 +539,7 @@ test("retained wakes reject settled, duplicate and full queues and ignore routin
     1,
   );
 });
-test("guidance selection validates exact scope and retry requires uncertain receipt", () => {
+test("guidance dismissal selection validates exact scope", () => {
   const state = initial();
   state.pending.set(item.key, item);
   for (const parts of [[], ["dismiss"], ["dismiss", "partial"], ["dismiss", "all", "extra"]])
@@ -578,13 +552,6 @@ test("guidance selection validates exact scope and retry requires uncertain rece
   state.pending.set(item.key, { ...item, data: { ...item.data, child_id: child } });
   assert.equal(
     step(state, { type: "guidance-targets", parts: ["dismiss", child] }).items?.length,
-    1,
-  );
-  for (const parts of [[], ["retry", item.key], ["retry", "missing"]])
-    assert.equal(step(state, { type: "retry-guidance-target", parts }).rejected, "not-uncertain");
-  state.receipts.set(item.key, receipt("dispatching"));
-  assert.equal(
-    step(state, { type: "retry-guidance-target", parts: ["retry", item.key] }).items?.length,
     1,
   );
 });
