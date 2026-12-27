@@ -236,8 +236,8 @@ module attempts {
   }
 
   // ---------------------------------------------------------------- Exit
-  // An idle worker is asked to exit: after its grace period, on reap, or because its owner is
-  // gone. From here it accepts no prompts, so a prompt can't race the exit.
+  // A live checkpoint worker can be asked to exit on reap or owner loss. From here it accepts
+  // no prompts, so a prompt can't race the exit. Plain completion uses doPlainComplete instead.
   pure def canRequestExit(s: S, a: AttemptId): bool = and {
     phaseOf(s, a) == Idle,
     att(s, a).proc,
