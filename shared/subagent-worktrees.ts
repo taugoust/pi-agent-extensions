@@ -396,6 +396,42 @@ export async function ownedWorktrees(
   return records;
 }
 
+export async function worktreesNeedingCleanup(
+  records: OwnedWorktree[],
+  root?: WorktreeIdentity,
+  signal?: AbortSignal,
+): Promise<OwnedWorktree[]> {
+  const branches = new Map<string, Set<string>>(),
+    pending: OwnedWorktree[] = [];
+  for (const record of records) {
+    if (
+      record.reap?.phase !== "cleaned" ||
+      sameWorktreeTask(record, root) ||
+      record.borrowers?.some((borrower) => sameWorktreeTask(borrower, root))
+    ) {
+      pending.push(record);
+      continue;
+    }
+    let refs = branches.get(record.commonDir);
+    if (!refs) {
+      refs = new Set(
+        (
+          await worktreeGit(
+            ["for-each-ref", "--format=%(refname)", "refs/heads"],
+            record.commonDir,
+            signal,
+          )
+        )
+          .trim()
+          .split("\n"),
+      );
+      branches.set(record.commonDir, refs);
+    }
+    if (refs.has(`refs/heads/${record.branch}`)) pending.push(record);
+  }
+  return pending;
+}
+
 async function readOwnedWorktree(path: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   let record: OwnedWorktree;

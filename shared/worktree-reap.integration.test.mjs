@@ -658,6 +658,30 @@ test("authenticated absent root reconciles without removing an unmerged branch",
   }
 });
 
+test("ancestor cleanup retries a descendant branch after checkout removal", async () =>
+  fixture(async (_root, records) => {
+    const target = records[1];
+    await git(["update-ref", "refs/remotes/origin/main", target.unmergedOid], target.repo);
+    await git(
+      ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+      target.repo,
+    );
+    const request = req(records, {
+      root: undefined,
+      ownedSessionIds: [target.ownerSessionId],
+      descendants: [{ ...req(records).descendants[0], mergedRootPolicy: true }],
+    });
+    const lock = join(target.commonDir, "refs", "heads", `${target.branch}.lock`);
+    await fs.writeFile(lock, "");
+    await assert.rejects(reapOwnedWorktrees(request), WorktreeReapError);
+    assert.equal(await exists(target.path), false);
+    assert.equal((await ownedWorktrees(target.ownerSessionId))[0].reap.phase, "cleaned");
+    await fs.unlink(lock);
+    const report = await reapOwnedWorktrees(request);
+    assert.equal(report.blocked.length, 0);
+    await assert.rejects(git(["show-ref", "--verify", `refs/heads/${target.branch}`], target.repo));
+  }));
+
 test("fully absent owned root reconciles twice without filesystem removal", async () =>
   fixture(async (_root, records) => {
     const target = records[0];

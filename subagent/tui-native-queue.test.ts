@@ -388,6 +388,49 @@ for (const slowFirst of [false, true]) {
   );
 }
 
+test(
+  "an admitted reap finalizes while another operation holds the queue",
+  { timeout: 5000 },
+  async () => {
+    const f = fixture(),
+      cleanup = Promise.withResolvers<void>(),
+      entered = Promise.withResolvers<void>();
+    const blocked = Promise.withResolvers<void>(),
+      queued = Promise.withResolvers<void>();
+    let queue = Promise.resolve();
+    try {
+      f.manager.backgroundRefresh = () => {};
+      const started = await f.start(),
+        group = f.manager.groups.get(started.details.job_id);
+      const child = group.children[0];
+      await f.allocate({ ...child, groupId: group.id });
+      child.state = "cancelled";
+      child.started = true;
+      f.manager.save(group);
+      f.manager.tmux.reap = async () => {
+        entered.resolve();
+        await cleanup.promise;
+      };
+      const reap = f.manager.operation({ operation: "reap", job_id: group.id }, f.owner);
+      await entered.promise;
+      queue = f.manager.serial(async () => {
+        queued.resolve();
+        await blocked.promise;
+      });
+      await queued.promise;
+      cleanup.resolve();
+      const result = await reap;
+      assert.equal(result.details.group.reaping, false);
+      assert.equal(result.details.group.children[0].reaped, true);
+    } finally {
+      blocked.resolve();
+      cleanup.resolve();
+      await queue;
+      await f.close();
+    }
+  },
+);
+
 test("Goal reap facts stay outside the queue and reject a changed child snapshot", async () => {
   const f = fixture();
   const blocked = Promise.withResolvers<boolean>();

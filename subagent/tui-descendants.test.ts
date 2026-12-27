@@ -253,6 +253,7 @@ test(
     const f = await fixture(),
       previous = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = join(f.root, "agent");
+    execFileSync("git", ["init", "--quiet", "-b", "main", f.root]);
     const resume = Promise.withResolvers<void>(),
       entered = Promise.withResolvers<void>();
     let mutation = Promise.resolve();

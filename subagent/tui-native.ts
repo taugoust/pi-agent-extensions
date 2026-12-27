@@ -224,6 +224,7 @@ import {
   releaseWorktree,
   ownedWorktree,
   ownedWorktrees,
+  worktreesNeedingCleanup,
   pruneOwnedWorktrees,
   verifyOwnedIntegrationWorktree,
   worktreeOption,
@@ -3296,10 +3297,19 @@ export class TuiNativeManager {
         completion: record.completion,
         retain: record.retain,
       });
-    const worktreesAtStart = await ownedWorktrees();
+    const worktrees = await ownedWorktrees();
+    const relatedPaths = new Set(worktrees.filter(relatedRecord).map((record) => record.path));
+    const worktreesAtStart = worktrees.filter((record) => relatedPaths.has(record.path));
+    const pending = new Set(
+      await worktreesNeedingCleanup(worktreesAtStart, {
+        ownerSessionId: g.owner,
+        taskId: c.taskId,
+        childId: c.childId,
+      }),
+    );
     const cleanedAtStart = new Set(
       worktreesAtStart
-        .filter((record) => record.reap?.phase === "cleaned")
+        .filter((record) => !pending.has(record))
         .map((record) => `${record.ownerSessionId}\0${record.taskId}\0${record.childId}`),
     );
     const relevantRecords = (records: Awaited<ReturnType<typeof ownedWorktrees>>) => {
@@ -3481,7 +3491,7 @@ export class TuiNativeManager {
         cleanupBorrowedRoot: c.cleanupWorktreeRequested === true,
         mergedRootPolicy: options.mergedRootPolicy === true,
         root: { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
-        descendants: this.worktreeTargets(nested),
+        descendants: this.worktreeTargets(nested, true),
         ownedSessionIds: [...owners],
         context: {
           cwd: process.cwd(),
@@ -3686,15 +3696,30 @@ export class TuiNativeManager {
     inventory?: GroupInventory,
   ): Promise<boolean> {
     const ordered = [...groups].reverse();
+    const targetIds = new Set(
+      ordered.flatMap((group) =>
+        group.children.map((child) => `${group.owner}\0${child.taskId}\0${child.childId}`),
+      ),
+    );
     const worktrees =
       options.automatic || options.deferWorktrees || !ordered.length
         ? []
-        : await withDeadline((signal) => ownedWorktrees(undefined, signal), BOUNDED_REFRESH_MS, {
-            what: "Reading outstanding descendant worktrees",
-          });
+        : await withDeadline(
+            async (signal) => {
+              const records = (await ownedWorktrees(undefined, signal)).filter((record) =>
+                [record, ...(record.borrowers ?? [])].some((identity) =>
+                  targetIds.has(
+                    `${identity.ownerSessionId}\0${identity.taskId}\0${identity.childId}`,
+                  ),
+                ),
+              );
+              return worktreesNeedingCleanup(records, undefined, signal);
+            },
+            BOUNDED_REFRESH_MS,
+            { what: "Reading outstanding descendant worktrees" },
+          );
     const outstanding = new Set(
       worktrees
-        .filter((record) => record.reap?.phase !== "cleaned")
         .flatMap((record) => [record, ...(record.borrowers ?? [])])
         .map((record) => `${record.ownerSessionId}\0${record.taskId}\0${record.childId}`),
     );
@@ -9079,10 +9104,17 @@ export class TuiNativeManager {
     if (!/^[a-f0-9]{40,64}$/.test(head)) throw new Error(`Worktree HEAD is invalid for ${path}`);
     return head;
   }
-  worktreeTargets(all: Group[]) {
+  worktreeTargets(all: Group[], includeCleanupPolicy = false) {
     const latest = new Map<
       string,
-      { ownerSessionId: string; taskId: string; childId: string; reaped: boolean; attempt: number }
+      {
+        ownerSessionId: string;
+        taskId: string;
+        childId: string;
+        reaped: boolean;
+        attempt: number;
+        mergedRootPolicy?: boolean;
+      }
     >();
     for (const g of all)
       for (const c of g.children) {
@@ -9095,6 +9127,9 @@ export class TuiNativeManager {
             childId: c.childId,
             reaped: c.reaped === true && !active(c),
             attempt: c.attempt ?? 1,
+            ...(includeCleanupPolicy
+              ? { mergedRootPolicy: this.worktreeReapPolicy(g, c).mergedRootPolicy }
+              : {}),
           });
       }
     return [...latest.values()];
@@ -9365,26 +9400,18 @@ export class TuiNativeManager {
           },
           inventory,
         );
-      await this.serial(async () => {
-        for (const child of g.children)
-          if (child.reaped && (child.verification as any)?.status === "checking")
-            this.invalidateVerification(
-              child,
-              "interrupted",
-              "Worker reaped before verification completed. Retained evidence is historical",
-            );
+      for (const child of g.children)
+        if (child.reaped && (child.verification as any)?.status === "checking")
+          this.invalidateVerification(
+            child,
+            "interrupted",
+            "Worker reaped before verification completed. Retained evidence is historical",
+          );
+    } finally {
+      if (ownsReapFlight) {
         this.finishGroupReap(g);
         this.save(g);
-      }, "Finishing the reap");
-      ownsReapFlight = false;
-    } catch (error) {
-      if (ownsReapFlight) {
-        await this.serial(async () => {
-          this.finishGroupReap(g);
-          this.save(g);
-        }, "Releasing the refused reap");
       }
-      throw error;
     }
   }
   async operation(params: any, owner: string, signal?: AbortSignal): Promise<any | undefined> {
