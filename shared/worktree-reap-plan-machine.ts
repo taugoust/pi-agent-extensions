@@ -121,6 +121,7 @@ function reconciliationScope(
   const owners = new Set(state.request.ownedSessionIds);
   return inventory.filter(
     (row) =>
+      row.reap?.phase !== "cleaned" &&
       (owners.has(row.ownerSessionId) ||
         (!!state.request.root && key(row) === key(state.request.root))) &&
       !state.report.retainedParentWorktrees.some((retained) => same(retained, row)) &&
@@ -163,7 +164,7 @@ export function step(state: State, event: Event): Result {
   if (event.type === "inventory") {
     if (state.phase !== "inventory") return reject("Unexpected reap inventory");
     const { supplied } = state;
-    const { inventory } = event;
+    const inventory = event.inventory.filter((record) => record.reap?.phase !== "cleaned");
     const borrowed =
       supplied.root && !inventory.some((row) => key(row) === key(supplied.root!))
         ? inventory.filter((row) => row.borrowers?.some((b) => same(b, supplied.root)))
