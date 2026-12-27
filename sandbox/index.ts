@@ -156,8 +156,6 @@ import { attachRetainedReports } from "../subagent/result-artifact.js";
 import {
   boundedSubagentParentOutput,
   contextWindowForModel,
-  latestSubagentAssistantText,
-  piProtocolFailure,
   subagentParentDetails,
   trustedRetainedSubagentReports,
 } from "./subagent-parent-result.js";
@@ -171,14 +169,18 @@ import { boundSubagentProgressCapsules, createSubagentProgressCapsule } from "./
 import {
   appendSubagentPrefix,
   appendSubagentRawText,
-  appendSubagentStdoutChunk,
-  createSubagentStreamState,
-  flushSubagentStdout,
+  latestSubagentAssistantText,
+  piProtocolFailure,
   tailByBytes,
   truncateByBytes,
   usageNumber,
   usageZero,
   type SubagentStreamState,
+} from "./stream-data.js";
+import {
+  appendSubagentStdoutChunk,
+  createSubagentStreamState,
+  flushSubagentStdout,
 } from "./subagent-stream.js";
 import { normalizeSubagentTerminal } from "./subagent-terminal.js";
 import type {

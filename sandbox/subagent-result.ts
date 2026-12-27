@@ -15,7 +15,7 @@ import {
   type SubagentProtocolDiagnostic,
   type SubagentStreamState,
   type SubagentUsage,
-} from "./subagent-stream.js";
+} from "./stream-data.js";
 import { stripSubagentTerminalControls } from "./subagent-text.js";
 
 export const MAX_SUBAGENT_CAPSULE_BYTES = 12 * 1024;
