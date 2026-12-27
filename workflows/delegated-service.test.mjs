@@ -960,8 +960,7 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   await store.save(state);
   const watching = deferred();
   const failure = new Error(randomUUID());
-  let checkPrCalls = 0,
-    retryTimers = 0;
+  let checkPrCalls = 0;
   let onEvent;
   globalThis.__testSavedPrs = {
     PrWatchers: class {
@@ -979,10 +978,7 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   };
   t.after(() => delete globalThis.__testSavedPrs);
   f.runtime.lifetime = createLifetime();
-  t.mock.method(f.runtime.lifetime, "after", () => {
-    retryTimers++;
-    return async () => {};
-  });
+  t.mock.method(f.runtime.lifetime, "after", () => assert.fail());
   const service = await createWorkflowService({}, f.ctx, f.runtime, {}, { get: () => ({}) });
   t.after(() => service.dispose());
   const request = (data) =>
@@ -1036,7 +1032,7 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   assert.equal(checkPrCalls, 3);
   const reconsidered = (await store.load()).entries.find(({ id }) => id === host.id)
     .hostPrFailures[0];
-  assert.deepEqual([reconsidered.eventId, retryTimers, f.starts()], [event.watchEventId, 0, 0]);
+  assert.deepEqual([reconsidered.eventId, f.starts()], [event.watchEventId, 0]);
 });
 
 test("Taskwarrior question history is read-only in status and bridge snapshots", async (t) => {
