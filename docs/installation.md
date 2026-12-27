@@ -108,10 +108,14 @@ a discovery directory when a package already provides it.
 ## Upgrade floor
 
 Older controllers, workers and their records are not supported after the upgrade floor (#1033).
-Deploy, stop every Pi and Paseo, run the migration once, then start them again.
+Deploy, stop every Pi and Paseo, run the migration once, then start them again. The host maintenance
+timer starts Pi, so stop it and its service first and start the timer again after the migration
+succeeds.
 
 ```sh
-node "$PI_CODING_AGENT_DIR/extensions/shared/upgrade-floor.ts"
+systemctl --user stop pi-host-maintenance.timer pi-host-maintenance.service
+node "$PI_CODING_AGENT_DIR/extensions/shared/upgrade-floor.ts" &&
+  systemctl --user start pi-host-maintenance.timer
 ```
 
 It needs `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `PI_TUI_WORKER_STATE_ROOT` and
@@ -123,7 +127,8 @@ their workers and owner locks, file-shaped owner locks, old RPC tasks and child 
 old background groups, the old saved Goal catalog and the old global Goal file. It converts old
 current-Goal checkpoints (ordered queues are cleared, budgets without the explicit flag get it) in
 session files and Goal run files. It prints each retired record, and whether its result was unread.
-Worktrees are never touched.
+Last it publishes the memberships of retained worker groups, background jobs and worktree records.
+Pi refuses to open retained records without them. Worktrees are never touched.
 
 ## Configuration
 

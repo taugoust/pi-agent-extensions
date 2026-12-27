@@ -3,7 +3,14 @@ import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TuiNativeManager } from "./tui-native.ts";
+import { TuiNativeManager, maintainNativeGroups } from "./tui-native.ts";
+import {
+  initializeNativeGroupStore,
+  cleanupNativeGroupMembership,
+  publishNativeGroupMembership,
+  readNativeOwnerGroups,
+  readNativeTaskGroups,
+} from "./native-group-store.ts";
 import { ownerLockPath, takeOwnerLock } from "./owner-lock.ts";
 
 function fixture(t: any, alive = false) {
@@ -54,6 +61,7 @@ function fixture(t: any, alive = false) {
   const directories = Number(process.env.PI_MAINTENANCE_WORKERS ?? 0);
   for (let n = 1; n <= directories; n++)
     mkdirSync(join(root, "workers", n.toString(16).padStart(24, "0")), { mode: 0o700 });
+  initializeNativeGroupStore(root);
   const manager: any = new TuiNativeManager(
     root,
     () => "native",
@@ -68,8 +76,8 @@ function fixture(t: any, alive = false) {
     return read(id);
   };
   let scans = 0;
-  const refresh = manager.refreshGroupIndex.bind(manager);
-  manager.refreshGroupIndex = () => {
+  const refresh = manager.hostGroupInventory.bind(manager);
+  manager.hostGroupInventory = () => {
     scans++;
     return refresh();
   };
@@ -144,17 +152,17 @@ test("idle sweeps do not retry reaped worktrees or an unchanged failed child", a
 test("descendant observation shares inventory but rereads each persisted target", async (t) => {
   const f = fixture(t);
   await f.manager.observeDescendants("current-owner", true, f.groups);
-  assert.equal(f.scans(), 1);
+  assert.equal(f.scans(), 0);
   // Exact target comparison and the independent compare-before-write guard both stay fresh.
-  assert.equal(f.total(), 3 * f.groups.length);
-  assert.ok([...f.reads.values()].every((count) => count === 3));
+  assert.equal(f.total(), 2 * f.groups.length);
+  assert.ok([...f.reads.values()].every((count) => count === 2));
 });
 
 test("descendant reap shares inventory and retains exact target fences", async (t) => {
   const f = fixture(t);
   assert.equal(await f.manager.reapStoppedDescendants(f.groups, { requireAll: true }), true);
-  assert.equal(f.scans(), 1);
-  // One inventory plus the existing reads and compare-before-write guards at three fences.
+  assert.equal(f.scans(), 0);
+  // Existing reads and compare-before-write guards at three fences remain exact.
   assert.equal(f.total(), 7 * f.groups.length);
   assert.ok([...f.reads.values()].every((count) => count === 7));
 });
@@ -178,11 +186,12 @@ function worktreeFixture(t: any) {
 test("worktree cleanup rereads only the relevant owner at each activity fence", async (t) => {
   const f = worktreeFixture(t);
   await f.manager.reconcileWorktrees(f.groups[0], f.groups[0].children[0], {});
-  assert.equal(f.scans(), 1);
-  assert.equal(f.total(), f.groups.length + 4);
-  assert.equal(f.reads.get(f.groups[0].id), 2);
+  assert.equal(f.scans(), 0);
+  t.diagnostic(`Worktree fence point reads ${JSON.stringify([...f.reads])}`);
+  assert.equal(f.total(), 7);
+  assert.equal(f.reads.get(f.groups[0].id), 3);
   assert.equal(f.reads.get(f.groups[1].id), 4);
-  assert.ok(f.groups.slice(2).every((group) => f.reads.get(group.id) === 1));
+  assert.ok(f.groups.slice(2).every((group) => !f.reads.has(group.id)));
 });
 
 test("worktree fences discover a new group published after the inventory scan", async (t) => {
@@ -196,6 +205,7 @@ test("worktree fences discover a new group published after the inventory scan", 
   };
   const lease = f.manager.observerLease.bind(f.manager);
   f.manager.observerLease = (owner: string) => {
+    publishNativeGroupMembership(f.manager.root, group);
     writeFileSync(join(f.manager.root, "groups", `${group.id}.json`), JSON.stringify(group), {
       mode: 0o600,
     });
@@ -207,7 +217,7 @@ test("worktree fences discover a new group published after the inventory scan", 
 
 test("explicit reap shares one inventory across both finished children", async (t) => {
   const f = fixture(t);
-  const group = f.manager.groups.get(f.groups[0].id);
+  const group = f.manager.loadRetainedGroup(f.groups[0].id);
   f.manager.owner = group.owner;
   group.mode = "parallel";
   group.children.push({
@@ -229,15 +239,88 @@ test("explicit reap shares one inventory across both finished children", async (
   f.reset();
   const result = await f.manager.operation({ operation: "reap", job_id: group.id }, group.owner);
   assert.notEqual(result?.isError, true);
-  assert.equal(f.scans(), 1);
-  assert.ok(f.groups.slice(1).every((other) => f.reads.get(other.id) === 1));
+  assert.equal(f.scans(), 0);
+  assert.ok(f.groups.slice(1).every((other) => !f.reads.has(other.id)));
   assert.ok(f.manager.readGroupFromDisk(group.id).children.every((child: any) => child.reaped));
 });
 
-test("idle observations and empty reaps do not introduce a full inventory scan", async (t) => {
+test("owner, job, child and task reads ignore unrelated retained owners", async (t) => {
   const f = fixture(t);
+  const group = f.groups[0];
+  const evidence = new Set<string>();
+  assert.deepEqual(readNativeOwnerGroups(f.manager.root, group.owner, evidence), [group.id]);
+  assert.ok([...evidence].some((path) => path.endsWith("complete.json")));
+  assert.equal(evidence.size, 5);
+  const fresh: any = new TuiNativeManager(
+    f.manager.root,
+    () => "native",
+    () => true,
+    4,
+  );
+  t.after(() => fresh.shutdown());
+  for (const params of [
+    { job_id: group.id },
+    { child_id: group.children[0].childId },
+    { task_id: group.children[0].taskId },
+  ]) {
+    f.manager.loadRetainedTarget(group.owner, params);
+    assert.equal(f.manager.groups.size, 1);
+  }
+  assert.deepEqual(readNativeTaskGroups(f.manager.root, group.children[0].taskId), [group.id]);
   assert.deepEqual(await f.manager.observeDescendants("current-owner", false, []), []);
   assert.equal(await f.manager.reapStoppedDescendants([]), true);
   assert.equal(f.scans(), 0);
-  assert.equal(f.total(), 0);
+  assert.equal(f.total(), 1);
+  t.diagnostic(`Keyed lookups with ${f.groups.length} retained owners read ${f.total()} group`);
+});
+
+test("membership publication and retained transition never hide a published group", async (t) => {
+  const f = fixture(t);
+  const group = { ...f.groups[0], id: `subagent-job-${"e".repeat(24)}` };
+  publishNativeGroupMembership(f.manager.root, group);
+  assert.equal(f.manager.loadRetainedGroup(group.id), undefined);
+  writeFileSync(join(f.manager.root, "groups", `${group.id}.json`), JSON.stringify(group), {
+    mode: 0o600,
+  });
+  const marker = join(f.manager.root, "group-membership-v1", "complete.json");
+  rmSync(marker);
+  assert.throws(() => readNativeOwnerGroups(f.manager.root, group.owner));
+  assert.throws(
+    () =>
+      new TuiNativeManager(
+        f.manager.root,
+        () => "native",
+        () => false,
+        4,
+      ),
+  );
+  initializeNativeGroupStore(f.manager.root);
+  assert.deepEqual(
+    new Set(readNativeOwnerGroups(f.manager.root, group.owner)),
+    new Set([f.groups[0].id, group.id]),
+  );
+  rmSync(join(f.manager.root, "groups", `${group.id}.json`));
+  assert.equal(f.manager.loadRetainedGroup(group.id), undefined);
+  const release = takeOwnerLock(ownerLockPath(f.manager.root, group.owner))!;
+  try {
+    cleanupNativeGroupMembership(f.manager.root);
+    assert.equal(readNativeOwnerGroups(f.manager.root, group.owner).length, 2);
+  } finally {
+    release();
+  }
+  cleanupNativeGroupMembership(f.manager.root);
+  assert.deepEqual(readNativeOwnerGroups(f.manager.root, group.owner), [f.groups[0].id]);
+});
+
+test("standalone maintenance reads complete retained inventory", async (t) => {
+  const f = fixture(t, true);
+  const seen = new Set<string>();
+  const prototype = TuiNativeManager.prototype as any;
+  const read = prototype.readGroupFromDisk;
+  t.mock.method(prototype, "readGroupFromDisk", function (this: any, id: string) {
+    seen.add(id);
+    return read.call(this, id);
+  });
+  assert.deepEqual(await maintainNativeGroups(f.manager.root), []);
+  assert.deepEqual(seen, new Set(f.groups.map((group) => group.id)));
 });

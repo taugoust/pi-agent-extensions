@@ -22,7 +22,8 @@ const seams = {
     "globalThis.__testRepositoryDiscovery ? globalThis.__testRepositoryDiscovery(...args) : " +
     "{roots:[],active:null,container:true}}",
   "../shared/subagent-worktrees.ts":
-    "export function recordedWorktreeOwner(){}; export async function " +
+    "export function recordedWorktreeOwner(){}; export async function ownedWorktreesAtPath(){" +
+    "return []}; export async function " +
     "ownedWorktrees(...args){return globalThis.__testOwnershipDiscovery ? " +
     "globalThis.__testOwnershipDiscovery(...args) : []}; export async function " +
     "worktreeGit(...args){return globalThis.__testWorktreeGit ? " +

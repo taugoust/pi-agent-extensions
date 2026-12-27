@@ -18,6 +18,7 @@ import {
   defaultWorktreePath,
   listWorktrees,
   pathEntryExists,
+  pathIdentity,
   resolveCommit,
   unresolvableSymlinkAncestor,
   validateBranch,
@@ -50,6 +51,21 @@ export type WorktreeBorrower = WorktreeIdentity & {
 const sameWorktreeTask = (a: WorktreeIdentity | undefined, b: WorktreeIdentity | undefined) =>
   !!a && !!b && a.ownerSessionId === b.ownerSessionId && a.taskId === b.taskId;
 import { validateWorktreeCompletion, type WorktreeCompletion } from "./worktree-completion.ts";
+import {
+  openPathMembership,
+  pathMembership,
+  privateDirectory,
+  privateRecord,
+  privateRegistry,
+  publishPathMembership,
+  readOwnedWorktree,
+  recordFile,
+  syncRegistry,
+  validateBorrowers,
+  validateReap,
+  validDirectoryIdentity,
+  validPhysicalIdentity,
+} from "./worktree-ownership-store.ts";
 export type WorktreeReap = {
   version: 1;
   phase: "intent" | "worktree-removed" | "cleaned";
@@ -101,77 +117,8 @@ export type OwnedWorktree = {
   error?: string;
 };
 const registry = () => join(getAgentDir(), "state", "subagent-worktrees-v1");
+const ensurePathMembership = () => openPathMembership(getAgentDir(), false);
 let warnedRegistryBacklog = false;
-function validateReap(
-  value: WorktreeReap | undefined,
-  record: Pick<
-    OwnedWorktree,
-    "ownerSessionId" | "taskId" | "path" | "physicalIdentity" | "reapAudits"
-  >,
-) {
-  const validIdentity = (identity: unknown) =>
-    !!identity &&
-    typeof identity === "object" &&
-    ["dev", "ino", "birthtimeMs"].every((key) => typeof (identity as any)[key] === "string");
-  const validTuple = (tuple: unknown) =>
-    !!tuple &&
-    typeof tuple === "object" &&
-    ["ownerSessionId", "taskId", "childId"].every(
-      (key) => typeof (tuple as any)[key] === "string" && !!(tuple as any)[key],
-    );
-  if (
-    record.reapAudits !== undefined &&
-    (!Array.isArray(record.reapAudits) ||
-      record.reapAudits.length > 32 ||
-      record.reapAudits.some(
-        (audit) =>
-          !audit ||
-          typeof audit.actorSessionId !== "string" ||
-          !audit.actorSessionId ||
-          typeof audit.reason !== "string" ||
-          !audit.reason.trim() ||
-          Buffer.byteLength(audit.reason) > 1000 ||
-          audit.path !== record.path ||
-          !Number.isFinite(Date.parse(audit.at)) ||
-          !["verified", "uncertain", "missing"].includes(audit.provenance) ||
-          (audit.recordedPhysicalIdentity !== undefined &&
-            !validIdentity(audit.recordedPhysicalIdentity)) ||
-          (audit.observedPathIdentity !== undefined &&
-            !validIdentity(audit.observedPathIdentity)) ||
-          (audit.uncertainty !== undefined &&
-            (typeof audit.uncertainty !== "string" || audit.uncertainty.length > 2000)) ||
-          !validTuple(audit.recordedIdentity) ||
-          (audit.root !== undefined && !validTuple(audit.root)) ||
-          (audit.requestedRoot !== undefined && !validTuple(audit.requestedRoot)),
-      ))
-  )
-    throw new Error("Invalid worktree reap audit");
-  if (!value) return;
-  if (
-    value.version !== 1 ||
-    !["intent", "worktree-removed", "cleaned"].includes(value.phase) ||
-    !Number.isFinite(Date.parse(value.requestedAt)) ||
-    !/^[a-f0-9]{40,64}$/.test(value.branchOid) ||
-    (value.branchIdentity !== undefined && !/^[a-f0-9]{64}$/.test(value.branchIdentity)) ||
-    (value.branchName !== undefined &&
-      (typeof value.branchName !== "string" || !value.branchName)) ||
-    (value.branchFsType !== undefined && typeof value.branchFsType !== "string")
-  )
-    throw new Error("Invalid worktree reap record");
-}
-const recordFile = (owner: string, task: string) =>
-  join(registry(), `${createHash("sha256").update(`${owner}\0${task}`).digest("hex")}.json`);
-const validDirectoryIdentity = (identity: unknown) =>
-  !!identity &&
-  typeof identity === "object" &&
-  ["dev", "ino", "birthtimeMs"].every(
-    (key) => typeof (identity as any)[key] === "string" && !!(identity as any)[key],
-  ) &&
-  ((identity as any).fsType === undefined || typeof (identity as any).fsType === "string");
-const validPhysicalIdentity = (identity: unknown) =>
-  validDirectoryIdentity(identity) &&
-  ((identity as any).gitDir === undefined ||
-    (typeof (identity as any).gitDir === "string" && isAbsolute((identity as any).gitDir)));
 export function worktreeOption(value: unknown): WorktreeOption | undefined {
   if (value === undefined) return;
   if (typeof value === "boolean") return value;
@@ -336,8 +283,9 @@ export async function saveOwnedWorktree(record: OwnedWorktree) {
       "Worktree ownership record exceeds the 16 KiB durable inventory limit. Audit history was " +
         "not dropped, so operator archival/review is required before retrying",
     );
-  await privateRegistry();
-  const file = recordFile(record.ownerSessionId, record.taskId),
+  await ensurePathMembership();
+  await publishPathMembership(record, registry());
+  const file = recordFile(record.ownerSessionId, record.taskId, registry()),
     temporary = `${file}.${randomUUID()}.tmp`;
   const handle = await fs.open(temporary, "wx", 0o600);
   try {
@@ -347,24 +295,7 @@ export async function saveOwnedWorktree(record: OwnedWorktree) {
     await handle.close();
   }
   await fs.rename(temporary, file);
-  await syncRegistry();
-}
-async function syncRegistry() {
-  const directory = await fs.open(registry(), "r");
-  try {
-    await directory.sync();
-  } finally {
-    await directory.close();
-  }
-}
-function privateRecord(stat: Awaited<ReturnType<typeof fs.lstat>>) {
-  return (
-    stat.isFile() &&
-    !stat.isSymbolicLink() &&
-    stat.uid === process.getuid?.() &&
-    (stat.mode & 0o777) === 0o600 &&
-    stat.size <= 16384
-  );
+  await syncRegistry(registry());
 }
 export async function ownedWorktrees(
   owner?: string,
@@ -390,7 +321,7 @@ export async function ownedWorktrees(
     warnedRegistryBacklog = true;
   }
   for (const file of names) {
-    const record = await readOwnedWorktree(join(registry(), file), signal);
+    const record = await readOwnedWorktree(join(registry(), file), registry(), signal);
     if (record && (!owner || record.ownerSessionId === owner)) records.push(record);
   }
   return records;
@@ -432,45 +363,35 @@ export async function worktreesNeedingCleanup(
   return pending;
 }
 
-async function readOwnedWorktree(path: string, signal?: AbortSignal) {
-  signal?.throwIfAborted();
-  let record: OwnedWorktree;
-  try {
-    if (!privateRecord(await fs.lstat(path))) throw new Error("Invalid worktree ownership record");
-    record = JSON.parse(await fs.readFile(path, { encoding: "utf8", signal })) as OwnedWorktree;
-  } catch (error) {
-    // Finished records may be pruned after the directory inventory was read.
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
-  }
-  if (
-    record.version !== 1 ||
-    !/^subagent-task-[a-f0-9]{24}$/.test(record.taskId) ||
-    typeof record.ownerSessionId !== "string" ||
-    !/^subagent-child-[a-f0-9]{24}$/.test(record.childId) ||
-    typeof record.released !== "boolean" ||
-    (record.branchCreatedByChild !== undefined && record.branchCreatedByChild !== true) ||
-    ![record.path, record.repo, record.cwd, record.commonDir].every(
-      (p) => typeof p === "string" && isAbsolute(p),
-    ) ||
-    (record.physicalIdentity !== undefined && !validPhysicalIdentity(record.physicalIdentity)) ||
-    (record.checkoutIdentity !== undefined && !validDirectoryIdentity(record.checkoutIdentity)) ||
-    recordFile(record.ownerSessionId, record.taskId) !== path
-  )
-    throw new Error("Invalid worktree ownership identity");
-  if (record.completion)
-    validateWorktreeCompletion(record.completion, record.ownerSessionId, record.taskId);
-  validateReap(record.reap, record);
-  if (record.retain !== undefined && typeof record.retain !== "boolean")
-    throw new Error("Invalid worktree retention marker");
-  validateBorrowers(record.borrowers);
-  return record;
-}
-
 /** One task's record, freshly read and validated by its registry key. */
 export async function ownedWorktree(owner: string, taskId: string, signal?: AbortSignal) {
-  const record = await readOwnedWorktree(recordFile(owner, taskId), signal);
+  const record = await readOwnedWorktree(recordFile(owner, taskId, registry()), registry(), signal);
   return record?.ownerSessionId === owner && record.taskId === taskId ? record : undefined;
+}
+
+/** Complete cross-owner path membership. Exact records, not membership hints, grant ownership. */
+export async function ownedWorktreesAtPath(path: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  await ensurePathMembership();
+  const directory = pathMembership(path, registry());
+  let files: string[];
+  try {
+    await privateDirectory(directory);
+    files = await fs.readdir(directory);
+  } catch (error: any) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+  if (files.length > 10000) throw new Error("Worktree path membership capacity exceeded");
+  const records: OwnedWorktree[] = [];
+  for (const file of files) {
+    if (!/^[a-f0-9]{64}\.json$/.test(file)) throw new Error("Invalid worktree path member");
+    if (!privateRecord(await fs.lstat(join(directory, file))))
+      throw new Error("Unsafe worktree path membership");
+    const record = await readOwnedWorktree(join(registry(), file), registry(), signal);
+    if (record && pathIdentity(record.path) === pathIdentity(path)) records.push(record);
+  }
+  return records;
 }
 
 /** A checkout's administrative directory and the physical identities of both, in this order. */
@@ -515,13 +436,14 @@ export async function pruneOwnedWorktrees(
   canForget: (record: OwnedWorktree) => Promise<boolean>,
   owner?: string,
 ): Promise<number> {
+  await ensurePathMembership();
   const candidates = await ownedWorktrees(owner);
   let removed = 0;
   for (const record of candidates) {
     // Probe retention policy before expensive observations. No deletion is authorized yet.
     if (!prunable(record)) continue;
     await serialized(record.ownerSessionId, record.taskId, async () => {
-      const file = recordFile(record.ownerSessionId, record.taskId);
+      const file = recordFile(record.ownerSessionId, record.taskId, registry());
       let stat;
       try {
         stat = await fs.lstat(file);
@@ -549,8 +471,11 @@ export async function pruneOwnedWorktrees(
       }
       if (!prunable(record)) return;
       await fs.unlink(file);
+      await syncRegistry(registry());
+      const membership = pathMembership(record.path, registry());
+      await fs.rm(join(membership, basename(file)), { force: true });
+      await syncRegistry(membership);
       await fs.unlink(`${file}.lock`);
-      await syncRegistry();
       removed++;
     });
   }
@@ -582,24 +507,13 @@ export function recordedWorktreeOwner(record: OwnedWorktree) {
 const save = saveOwnedWorktree;
 const queues: Map<string, Promise<unknown>> = ((globalThis as any).__piWorktreeRegistryWritesV1 ??=
   new Map());
-async function privateRegistry() {
-  await fs.mkdir(registry(), { recursive: true, mode: 0o700 });
-  const stat = await fs.lstat(registry());
-  if (
-    !stat.isDirectory() ||
-    stat.isSymbolicLink() ||
-    (stat.mode & 0o777) !== 0o700 ||
-    stat.uid !== process.getuid?.()
-  )
-    throw new Error("Worktree ownership registry unavailable");
-}
 /** Hold every repository's allocation lock, taken in sorted order, while `action` runs. */
 export async function withRepositoryAllocations<T>(
   repositories: string[],
   signal: AbortSignal | undefined,
   action: () => Promise<T>,
 ): Promise<T> {
-  await privateRegistry();
+  await privateRegistry(registry());
   const releases: (() => Promise<void>)[] = [];
   try {
     for (const repository of [...new Set(repositories)].sort()) {
@@ -620,14 +534,14 @@ export async function serialized<T>(
   taskId: string,
   action: () => Promise<T>,
 ): Promise<T> {
-  const key = recordFile(owner, taskId),
+  const key = recordFile(owner, taskId, registry()),
     previous = (queues.get(key) ?? Promise.resolve()).catch(() => undefined);
   const admitted = withDeadline(previous, 60_000, {
     what: `Waiting to update worktree ownership for ${owner}/${taskId}`,
   });
   const next = previous.then(async () => {
     await admitted;
-    await privateRegistry();
+    await privateRegistry(registry());
     const lock = `${key}.lock`;
     const release = await worktreeLock(lock);
     if (!release) throw new Error(`Worktree ownership mutation is locked. Inspect ${lock}`);
@@ -644,27 +558,6 @@ export async function serialized<T>(
   void next.then(clear, clear);
   await admitted;
   return await next;
-}
-function validateBorrowers(value: OwnedWorktree["borrowers"]) {
-  const valid = (id: WorktreeIdentity) =>
-    id &&
-    typeof id.ownerSessionId === "string" &&
-    !!id.ownerSessionId &&
-    /^subagent-task-[a-f0-9]{24}$/.test(id.taskId) &&
-    /^subagent-child-[a-f0-9]{24}$/.test(id.childId);
-  if (
-    value !== undefined &&
-    (!Array.isArray(value) ||
-      value.length > 32 ||
-      value.some(
-        (row) =>
-          !valid(row) ||
-          typeof row.released !== "boolean" ||
-          (row.supervisor !== undefined && !valid(row.supervisor)),
-      ) ||
-      new Set(value.map((row) => `${row.ownerSessionId}\0${row.taskId}`)).size !== value.length)
-  )
-    throw new Error("Invalid worktree borrower inventory");
 }
 export async function releaseWorktree(owner: string, taskId: string, childId: string) {
   const identity = { ownerSessionId: owner, taskId, childId };

@@ -1,5 +1,6 @@
 import { registerHooks } from "node:module";
-import { promises as fs } from "node:fs";
+import { createHash } from "node:crypto";
+import { constants, promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,14 +13,6 @@ registerHooks({
         url: "data:text/javascript,export const getAgentDir=()=>process.env.REGISTRY_TEST_ROOT",
       };
     if (context.parentURL?.endsWith("/shared/subagent-worktrees.ts")) {
-      if (specifier.includes("/git.ts"))
-        return {
-          shortCircuit: true,
-          url:
-            "data:text/javascript,export const addWorktree=0,currentWorktreePath=0," +
-            "defaultWorktreePath=0,listWorktrees=0,pathEntryExists=0,resolveCommit=0," +
-            "unresolvableSymlinkAncestor=0,validateBranch=0",
-        };
       if (specifier.includes("settings"))
         return {
           shortCircuit: true,
@@ -30,6 +23,7 @@ registerHooks({
   },
 });
 const worktrees = await import("./subagent-worktrees.ts");
+const { initializeWorktreePathMembership } = await import("./worktree-ownership-store.ts");
 async function fixture(action) {
   const root = await fs.mkdtemp(join(tmpdir(), "worktree-registry-"));
   process.env.REGISTRY_TEST_ROOT = root;
@@ -65,34 +59,86 @@ function record(root, n = 1) {
     },
   };
 }
-test("single-record idle lookups read one fresh record per pass", async (t) => {
+test("task and cross-owner path reads stay fresh and skip unrelated records", async (t) => {
   await fixture(async (root) => {
-    for (let n = 1; n <= 784; n++) await worktrees.saveOwnedWorktree(record(root, n));
-    const target = await worktrees.ownedWorktree("parent", record(root).taskId);
-    const readFile = fs.readFile,
+    const directory = join(root, "state", "subagent-worktrees-v1");
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    const target = record(root);
+    // Retained records require the explicit quiescent upgrade-floor transition.
+    const key = createHash("sha256").update(`parent\0${target.taskId}`).digest("hex");
+    await fs.writeFile(join(directory, `${key}.json`), JSON.stringify(target), { mode: 0o600 });
+    await assert.rejects(worktrees.ownedWorktreesAtPath(target.path));
+    await initializeWorktreePathMembership(root);
+    assert.deepEqual(await worktrees.ownedWorktreesAtPath(target.path), [target]);
+    for (let n = 2; n <= 784; n++) await worktrees.saveOwnedWorktree(record(root, n));
+    const foreign = { ...record(root, 785), path: target.path, ownerSessionId: "foreign" };
+    await worktrees.saveOwnedWorktree(foreign);
+    await fs.mkdir(target.path);
+    const alias = join(root, "alias");
+    await fs.symlink(target.path, alias);
+    assert.equal((await worktrees.ownedWorktreesAtPath(alias)).length, 2);
+    await fs.unlink(alias);
+    await fs.rmdir(target.path);
+    const unpublished = record(root, 786),
+      rename = fs.rename;
+    try {
+      fs.rename = async () => {
+        throw new Error("fixture publication interrupted");
+      };
+      await assert.rejects(worktrees.saveOwnedWorktree(unpublished));
+    } finally {
+      fs.rename = rename;
+    }
+    assert.deepEqual(await worktrees.ownedWorktreesAtPath(unpublished.path), []);
+    const open = fs.open,
       readdir = fs.readdir;
     let reads = 0,
       scans = 0;
-    fs.readFile = (...args) => {
-      reads++;
-      return readFile(...args);
+    fs.open = (...args) => {
+      if (args[1] === (constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)) reads++;
+      return open(...args);
     };
     fs.readdir = (...args) => {
       scans++;
       return readdir(...args);
     };
     try {
-      for (let pass = 0; pass < 60; pass++)
+      assert.equal((await worktrees.ownedWorktrees()).length, 785);
+      assert.equal(reads, 785);
+      assert.equal(scans, 1);
+      reads = scans = 0;
+      for (let pass = 0; pass < 60; pass++) {
         assert.deepEqual(await worktrees.ownedWorktree("parent", target.taskId), target);
-      t.diagnostic(`60 idle passes with 784 records. Reads = ${reads}, scans = ${scans}`);
-      assert.equal(reads, 60);
-      assert.equal(scans, 0);
+        assert.deepEqual(
+          (await worktrees.ownedWorktreesAtPath(target.path)).sort((a, b) =>
+            a.ownerSessionId.localeCompare(b.ownerSessionId),
+          ),
+          [foreign, target],
+        );
+      }
+      t.diagnostic(`60 passes, 785 records. Task + path reads = ${reads}, path scans = ${scans}`);
+      assert.equal(reads, 180);
+      assert.equal(scans, 60);
       const changed = { ...record(root), released: false };
       await worktrees.saveOwnedWorktree(changed);
       assert.deepEqual(await worktrees.ownedWorktree("parent", changed.taskId), changed);
       assert.equal(await worktrees.ownedWorktree("missing-owner", changed.taskId), undefined);
+      assert.equal(
+        (await worktrees.ownedWorktreesAtPath(target.path)).some((r) => !r.released),
+        true,
+      );
+      const rm = fs.rm;
+      try {
+        fs.rm = async () => {
+          throw new Error("fixture removal interrupted");
+        };
+        await assert.rejects(worktrees.pruneOwnedWorktrees(async () => true, "foreign"));
+      } finally {
+        fs.rm = rm;
+      }
+      assert.deepEqual(await worktrees.ownedWorktreesAtPath(target.path), [changed]);
     } finally {
-      fs.readFile = readFile;
+      fs.open = open;
       fs.readdir = readdir;
     }
   });

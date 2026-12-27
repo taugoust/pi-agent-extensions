@@ -449,15 +449,6 @@ async function controllerOwner(metadata: JobMetadata): Promise<CleanupOwner> {
   }
 }
 
-export async function listJobIdsIfPresent(store: JobStore): Promise<string[] | undefined> {
-  try {
-    return await store.listIdsReadOnly();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-}
-
 async function readJobMetadataIfPresent(
   store: JobStore,
   id: string,
@@ -476,8 +467,7 @@ export async function readOwnedWatchRunners(
   currentControllerToken: string,
   assertAvailable: () => void | Promise<void> = () => {},
 ): Promise<JobRecord[]> {
-  const ids = await listJobIdsIfPresent(service.store);
-  if (!ids) return [];
+  const ids = await service.store.listOwnerIds(owner);
   const candidates: JobMetadata[] = [];
   let next = 0;
   await Promise.all(
@@ -802,8 +792,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
   const startup = classifyAgentSHStartup(process.env);
   let managerPromise: Promise<BackgroundJobManager> | undefined;
   let lifetime: RuntimeLifetime | undefined;
-  let polling = false,
-    expiring = false;
+  let polling = false;
   let sessionContext: ExtensionContext | undefined;
   let runningReminderArmed = false;
   let broker: ParentJobBroker | undefined;
@@ -944,28 +933,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
     );
   };
 
-  // Host-wide expiry runs outside the cleanup reservation and the poll, so a slow job
-  // elsewhere never holds up this session's reap. Shutdown aborts it between steps.
-  const expireRetrievedJobs = async (signal: AbortSignal) => {
-    expiring = true;
-    try {
-      const service = await manager();
-      await service.store.initialize();
-      signal.throwIfAborted();
-      const records = await service.list(1000, false);
-      await service.prune(records, async () => signal.throwIfAborted());
-      await reapExpiredRetrieved(service, service.store, Date.now(), signal);
-    } catch {
-      /* Expiry retries on the next poll. */
-    } finally {
-      expiring = false;
-    }
-  };
-
   const poll = async (ctx: ExtensionContext, owner: RuntimeLifetime) => {
     if (polling) return;
     polling = true;
     let releasePoll: (() => void) | undefined;
+    let cleanupRetrieved: (() => Promise<void>) | undefined;
     // Cleanup stops the poll between steps instead of waiting for all of it.
     const interrupted = new AbortController();
     const signal = AbortSignal.any([owner.signal, interrupted.signal]);
@@ -977,6 +949,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
       // Only this session's jobs: probing other sessions' jobs here held up worker reap.
       if (!current()) return;
       const records = await service.listSession(ownerSessionId, 1000, signal);
+      cleanupRetrieved = () =>
+        reapExpiredRetrieved(
+          service,
+          service.store,
+          Date.now(),
+          signal,
+          records.map((record) => record.metadata.id),
+        );
       if (!current()) return;
       const covered = new Set(records.map((record) => record.metadata.id));
       // A job that leaves this poll's coverage loses the trust that coverage gave it.
@@ -1037,9 +1017,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
         setStatusIfChanged(ctx.ui, "background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
     } finally {
       releasePoll?.();
-      polling = false;
-      if (current() && reapReservation.available && !expiring)
-        owner.background("background-job/expiry", expireRetrievedJobs);
+      try {
+        if (current() && reapReservation.available) await cleanupRetrieved?.();
+      } finally {
+        polling = false;
+      }
     }
   };
 

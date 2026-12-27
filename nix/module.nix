@@ -36,7 +36,12 @@ let
         inherit pkgs;
         extensions = selectedExtensions;
         skills = selectedSkills;
+        entries = [
+          "shared/upgrade-floor.ts"
+          "shared/host-maintenance.ts"
+        ];
       };
+  maintenance = cfg.hostMaintenance;
   needsSharedRuntime = lib.any (
     name: builtins.elem name registry.sharedRuntimeExtensionNames
   ) selectedExtensions;
@@ -274,6 +279,30 @@ in
         "Per-provider model tiers, merged over the built-in openai-codex and "
         + "claude-bridge tables. A tier name (cheap, expensive, superintelligence) "
         + "used as a model resolves to that tier's model on the session's provider.";
+    };
+    hostMaintenance = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description =
+          "Whether to declare the one host-wide maintenance timer for retained native worker "
+          + "groups and background jobs.";
+      };
+      interval = lib.mkOption {
+        type = lib.types.str;
+        default = "15min";
+        description = "Time between the end of one maintenance pass and the start of the next.";
+      };
+      environment = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = { };
+        example = {
+          PI_TUI_WORKER_STATE_ROOT = "/var/lib/pi-tui";
+        };
+        description =
+          "Extra environment for the pass. Set the same worker state root that Pi uses "
+          + "when it is not the default.";
+      };
     };
     quietState.enable = lib.mkOption {
       type = lib.types.bool;
@@ -642,6 +671,12 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
+        assertion = !maintenance.enable || cfg.package != null;
+        message =
+          "programs.pi.hostMaintenance runs programs.pi.package. "
+          + "Set the package or set programs.pi.hostMaintenance.enable = false.";
+      }
+      {
         assertion = !(builtins.elem ".." (lib.splitString "/" cfg.agentDir));
         message = "programs.pi.agentDir must be relative to home without parent traversal.";
       }
@@ -755,6 +790,43 @@ in
           text = builtins.toJSON value;
         }
       ) nativeDocuments;
+    systemd.user.services.pi-host-maintenance = lib.mkIf maintenance.enable {
+      Unit.Description = "Pi native worker group and background job maintenance";
+      Service = {
+        Type = "oneshot";
+        TimeoutSec = "5min";
+        WorkingDirectory = "%h";
+        Environment = lib.mapAttrsToList (name: value: "${name}=${value}") (
+          {
+            PI_CODING_AGENT_DIR = "${config.home.homeDirectory}/${cfg.agentDir}";
+            PATH = lib.makeBinPath [
+              pkgs.nodejs_24
+              pkgs.git
+              pkgs.tmux
+              pkgs.util-linux
+              pkgs.systemd
+            ];
+          }
+          // maintenance.environment
+        );
+        ExecStart = lib.escapeShellArgs [
+          (lib.getExe cfg.package)
+          "--offline"
+          "--no-extensions"
+          "--no-session"
+          "--extension"
+          "${bundle}/shared/host-maintenance.ts"
+        ];
+      };
+    };
+    systemd.user.timers.pi-host-maintenance = lib.mkIf maintenance.enable {
+      Unit.Description = "Periodic Pi host maintenance";
+      Timer = {
+        OnStartupSec = maintenance.interval;
+        OnUnitInactiveSec = maintenance.interval;
+      };
+      Install.WantedBy = [ "timers.target" ];
+    };
     # HM's per-file collision check cannot recognize an old whole-directory
     # ancestor link. Archive only links proven by the old generation/history;
     # unknown/custom paths are left to the ordinary collision check (no force).

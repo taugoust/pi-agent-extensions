@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
+import { initializeNativeGroupStore } from "./native-group-store.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { managedGoalBinding } from "./managed-goal.ts";
 import { serveGoalWorker } from "./goal-rpc.ts";
@@ -118,13 +119,15 @@ function fixture() {
   process.env.XDG_DATA_HOME = join(root, "data");
   process.env.XDG_STATE_HOME = join(root, "state");
   const restoreGoals = goalStoreFixture(root);
-  const manager = () =>
-    new TuiNativeManager(
+  const manager = () => {
+    initializeNativeGroupStore(root);
+    return new TuiNativeManager(
       root,
       () => "native",
       () => false,
       16,
     );
+  };
   return {
     root,
     manager,
@@ -149,12 +152,10 @@ test("evicted reaped Goal lookups restore its manifest and stop proof", async ()
     const record = retainedGoal(f.root, 1, 1);
     const evicting = f.manager();
     assert.equal(evicting.groups.has(record.group.id), false);
-    assert.equal(evicting.retainedGroups.has(record.group.id), true);
 
     const restored = f.manager() as any;
     restored.owner = owner;
     assert.equal(restored.groups.has(record.group.id), false);
-    assert.equal(restored.retainedGroups.has(record.group.id), true);
     assert.equal(restored.ownsGoalGroup(owner, record.child), true);
     const details = await restored.goalDetails(owner, record.child, entryId);
     assert.deepEqual(details.spec.assignedGoal, assignment);

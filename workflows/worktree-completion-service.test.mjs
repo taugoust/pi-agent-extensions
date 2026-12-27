@@ -19,6 +19,7 @@ const seams = {
     "{roots:[],active:process.cwd(),container:true}}",
   "../shared/subagent-worktrees.ts":
     "export async function ownedWorktrees(){return []};export async function " +
+    "ownedWorktreesAtPath(){return []};export async function " +
     "worktreeGit(){return ''};export function recordedWorktreeOwner(){return undefined}",
   "../shared/harness-readonly.ts": "export function harnessReadOnlyRegistry(){return {}}",
   "../shared/goal-progress.ts":

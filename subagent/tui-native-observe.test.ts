@@ -12,6 +12,7 @@ import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { TuiNativeManager } from "./tui-native.ts";
+import { publishNativeGroupMembership } from "./native-group-store.ts";
 import { parentEpoch } from "./launch-record.ts";
 import { stopWorkerScope, workerUnit } from "./worker-scope.ts";
 import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
@@ -147,7 +148,7 @@ async function stopFixture(stopAfter: number, timeoutMs = 1000, hangCancel = fal
     started: true,
     state: "running",
     reaped: false,
-    spec: { task: "stop retry fixture" },
+    spec: { cwd: root, task: "stop retry fixture" },
   };
   const group: any = {
     version: 1,
@@ -782,7 +783,7 @@ test("hung Goal RPC force-stops, reconciles parent state, then reaps", async () 
     started: true,
     state: "completed",
     reaped: false,
-    spec: { task: "completed sibling" },
+    spec: { cwd: fixture.root, task: "completed sibling" },
     notifiedSequence: 0,
   };
   const siblingManifest: any = {
@@ -1135,6 +1136,7 @@ test("persisted pre-gate resume failure does not become the current task attempt
     16,
   ) as any;
   try {
+    restored.loadRetainedGroups(owner);
     const retainedOld = restored.groups.get(oldGroupId);
     const retainedChild = retainedOld.children[0];
     assert.equal(restored.isCurrentTaskAttempt(owner, retainedOld, retainedChild), true);
@@ -1308,6 +1310,7 @@ test("restored task ledger retries while an older refresh is blocked (#1009)", a
     return [];
   };
   try {
+    manager.loadRetainedGroups(owner);
     const restoredOld = manager.groups.get(oldGroupId);
     const restoredChild = restoredOld.children[0];
     assert.equal(manager.isCurrentTaskAttempt(owner, restoredOld, restoredChild), true);
@@ -1399,7 +1402,7 @@ test("a committed launch gate does not certify a failed resume as no effect", as
     directory: join(root, "old-worker"),
     state: "waiting",
     reaped: false,
-    spec: { task: "old goal coordinator", assignedGoal: { entryId } },
+    spec: { cwd: root, task: "old goal coordinator", assignedGoal: { entryId } },
   };
   const oldGroup: any = { id: previous.jobId, owner, children: [oldChild] };
   const oldManifest = { sessionFile: join(root, "retained-session.jsonl") };
@@ -1508,7 +1511,7 @@ test("unrelated pending intent does not revoke an active Goal prompt authority",
     state: "running",
     started: true,
     reaped: false,
-    spec: { task: "active unrelated Goal", assignedGoal: assignment },
+    spec: { cwd: root, task: "active unrelated Goal", assignedGoal: assignment },
   };
   const group: any = {
     id: groupId,
@@ -1599,7 +1602,7 @@ test("an unrelated pending intent preserves exact completed-goal observation", a
   const group: any = { id: linked.jobId, owner, children: [] };
   const child: any = {
     ...linked,
-    spec: { assignedGoal: { entryId: entry.id } },
+    spec: { cwd: root, assignedGoal: { entryId: entry.id } },
     reaped: false,
   };
   try {
@@ -1653,7 +1656,7 @@ test(
       directory: join(root, "worker"),
       state: "running",
       reaped: false,
-      spec: { task: "resume", assignedGoal: { entryId: "goal-entry" } },
+      spec: { cwd: root, task: "resume", assignedGoal: { entryId: "goal-entry" } },
     };
     const sibling: any = {
       ...child,
@@ -1727,15 +1730,12 @@ test(
           directory,
           operatorCapability: "a".repeat(64),
           state: "completed",
-          spec: { task: "Worktree UI" },
+          spec: { cwd: root, task: "Worktree UI" },
         };
         children.push(child);
-        atomicPrivateJson(join(root, "groups", `${groupId}.json`), {
-          version: 1,
-          id: groupId,
-          owner: "parent",
-          children: [child],
-        });
+        const group = { version: 1, id: groupId, owner: "parent", children: [child] };
+        publishNativeGroupMembership(root, group);
+        atomicPrivateJson(join(root, "groups", `${groupId}.json`), group);
       }
       const restored: any = new TuiNativeManager(
         root,
@@ -1743,6 +1743,7 @@ test(
         () => false,
         16,
       );
+      restored.loadRetainedGroups("parent");
       assert.equal(restored.byChild("parent", taskId).child.attempt, 3);
       assert.equal(
         restored.byChild("parent", children[2].childId).child.attempt,
@@ -1839,7 +1840,7 @@ test(
       attempt: 2,
       directory,
       report,
-      spec: { task: "Review feature" },
+      spec: { cwd: root, task: "Review feature" },
       state: "completed",
       lastOutcome: undefined,
     };
@@ -1955,7 +1956,7 @@ test(
       childId: manifest.childId,
       taskId: manifest.taskId,
       directory,
-      spec: { task: "first" },
+      spec: { cwd: root, task: "first" },
       state: "running",
       started: true,
       notifiedSequence: 0,
@@ -1964,7 +1965,7 @@ test(
       childId: `subagent-child-${"f".repeat(24)}`,
       taskId: "next",
       directory: join(root, "workers", "f".repeat(24)),
-      spec: { task: "next" },
+      spec: { cwd: root, task: "next" },
       state: "pending",
       launch: { rec: "failed", started: false, noEffect: false },
       started: false,
@@ -2126,7 +2127,7 @@ test(
       taskId: manifest.taskId,
       attempt: 1,
       directory,
-      spec: { task: "idle warning" },
+      spec: { cwd: root, task: "idle warning" },
       state: "running",
       started: true,
       notifiedSequence: 0,
@@ -2259,7 +2260,7 @@ test(
       directory,
       report: oldReport,
       state: "completed",
-      spec: { task: "work" },
+      spec: { cwd: root, task: "work" },
       started: true,
       notifiedSequence: 0,
       operatorCapability: "f".repeat(64),
@@ -2396,14 +2397,14 @@ test("native no-report results preserve terminal failure status", async () => {
     directory: join(root, "workers", "c".repeat(24)),
     state: "failed",
     error: "startup failed before report",
-    spec: { task: "failed launch" },
+    spec: { cwd: root, task: "failed launch" },
   };
   const pendingChild: any = {
     childId: `subagent-child-${"d".repeat(24)}`,
     taskId: `subagent-task-${"e".repeat(24)}`,
     directory: join(root, "workers", "f".repeat(24)),
     state: "pending",
-    spec: { task: "not launched yet" },
+    spec: { cwd: root, task: "not launched yet" },
   };
   const group: any = {
     id: `subagent-job-${"1".repeat(24)}`,
@@ -2545,6 +2546,7 @@ test("managed Goal prompts fence measured context with a compact receipt", async
   };
   manager.owner = "parent";
   manager.groups.set(group.id, group);
+  publishNativeGroupMembership(root, group);
   manager.tmux.inspect = async () => ({ dead: false });
   manager.goalRequest = async (owner: string, ref: any, entryId: string, request: any) => {
     assert.equal(owner, group.owner);
@@ -2653,7 +2655,7 @@ test("managed Goal prompts fence measured context with a compact receipt", async
     restored.tmux.inspect = manager.tmux.inspect;
     restored.goalRequest = manager.goalRequest;
     restored.persistenceWriter = () => {};
-    const retained = restored.groups.get(group.id);
+    const retained = restored.loadRetainedGroup(group.id);
     assert.ok(retained);
     const retainedChild = retained.children[0];
     restored.refresh = async () => restored.observe(retained, retainedChild);
@@ -2796,7 +2798,7 @@ test("native resume compacts only measured high context or an explicit request",
     taskId: manifest.taskId,
     directory,
     state: "completed",
-    spec: { task: "work" },
+    spec: { cwd: root, task: "work" },
     started: true,
     notifiedSequence: 0,
     operatorCapability: "f".repeat(64),
@@ -2955,7 +2957,7 @@ test("native resume reports an unsent prompt after the compact deadline", async 
     taskId: manifest.taskId,
     directory,
     state: "completed",
-    spec: { task: "work" },
+    spec: { cwd: root, task: "work" },
     started: true,
     notifiedSequence: 0,
     operatorCapability: "f".repeat(64),
@@ -3045,7 +3047,7 @@ test("native refresh coalesces callers behind one slow scan", async () => {
     owner: "parent",
     background: true,
     cancelled: true,
-    children: [{ state: "running", spec: {} }],
+    children: [{ state: "running", spec: { cwd: root } }],
   });
   manager.save = () => {};
   manager.observe = async () => {
@@ -3098,7 +3100,7 @@ test("list, tasks and status answer from the last known state behind a slow work
     taskId: `subagent-task-${"c".repeat(24)}`,
     directory: join(root, "workers", "a".repeat(24)),
     state: "running",
-    spec: { task: "work" },
+    spec: { cwd: root, task: "work" },
     started: true,
     notifiedSequence: 0,
     operatorCapability: "f".repeat(64),
@@ -3222,7 +3224,7 @@ test("managed Goal completion cancel preserves delivery and refuses job exit wak
     childId: manifest.childId,
     taskId: manifest.taskId,
     directory,
-    spec: { task: "complete the Goal", assignedGoal },
+    spec: { cwd: root, task: "complete the Goal", assignedGoal },
     state: "running",
     started: true,
     notifiedSequence: 0,
@@ -3320,7 +3322,7 @@ test("temporary prompt admission does not fail tool-only native reports", async 
     childId: manifest.childId,
     taskId: manifest.taskId,
     directory,
-    spec: { task: "work" },
+    spec: { cwd: root, task: "work" },
     state: "running",
     started: true,
     notifiedSequence: 0,
@@ -3480,7 +3482,7 @@ test(
       childId: manifest.childId,
       taskId: manifest.taskId,
       directory,
-      spec: { task: "work" },
+      spec: { cwd: root, task: "work" },
       state: "failed",
       error: launchFailure,
       started: false,
@@ -3560,7 +3562,7 @@ test("a stopped unrecorded attempt does not supersede the Goal's recorded attemp
   try {
     for (const g of [recorded, orphan]) {
       manager.groups.set(g.id, g);
-      manager.indexRetainedGroup(g);
+      publishNativeGroupMembership(root, g);
     }
     const recordedChild = recorded.children[0];
     assert.equal(manager.isCurrentTaskAttempt(owner, recorded, recordedChild, true), true);
@@ -3568,10 +3570,8 @@ test("a stopped unrecorded attempt does not supersede the Goal's recorded attemp
     assert.equal(manager.nextTaskAttempt(owner, recordedChild), 3);
     orphan.children[0].reaped = false;
     orphan.children[0].state = "cancelled";
-    manager.indexRetainedGroup(orphan);
     assert.equal(manager.isCurrentTaskAttempt(owner, recorded, recordedChild, true), true);
     orphan.children[0].state = "running";
-    manager.indexRetainedGroup(orphan);
     assert.equal(manager.isCurrentTaskAttempt(owner, recorded, recordedChild, true), false);
   } finally {
     await manager.shutdown(false);
@@ -3594,7 +3594,7 @@ test("a worker that settled before it ended counts as completed, not lost", asyn
     directory: join(root, `worker-${name}`),
     state: "running",
     reaped: false,
-    spec: { task: "fixture", acceptance: [] },
+    spec: { cwd: root, task: "fixture", acceptance: [] },
     active,
   });
   const settled: any = worker("a", false);
@@ -3673,7 +3673,7 @@ test("an unresponsive worker whose run ended in an error wakes the parent as fai
     directory: join(root, "worker"),
     state: "running",
     reaped: false,
-    spec: { task: "fixture", acceptance: [] },
+    spec: { cwd: root, task: "fixture", acceptance: [] },
   };
   const group: any = {
     id: `subagent-job-${"b".repeat(24)}`,
@@ -3872,6 +3872,7 @@ test("resume restarts an attempt that failed before writing its manifest", async
   };
   manager.owner = owner;
   manager.groups.set(group.id, group);
+  publishNativeGroupMembership(root, group);
   manager.refresh = async () => {};
   const launches: any[] = [];
   manager.launch = async (...args: any[]) => {

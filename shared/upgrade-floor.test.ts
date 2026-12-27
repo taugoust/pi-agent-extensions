@@ -4,8 +4,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { processStartToken } from "./process-identity.mjs";
-import { floorPaths, migrateUpgradeFloor } from "./upgrade-floor.ts";
 import { worktreeLock } from "./worktree-lock.ts";
+import { readNativeOwnerGroups } from "../subagent/native-group-store.ts";
+// Plain Node loads the floor without the Pi SDK. Every root is passed explicitly.
+import { JobStore } from "../background-job/store.ts";
+import { floorPaths, migrateUpgradeFloor } from "./upgrade-floor.ts";
 
 const id = (digit: string) => `job-${digit.repeat(24)}`;
 
@@ -19,18 +22,22 @@ function fixture() {
     goalTaskData: join(root, "taskwarrior"),
   };
   const file = (path: string, value: unknown = {}) => {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
+    mkdirSync(dirname(join(root, path)), { recursive: true, mode: 0o700 });
     writeFileSync(join(root, path), JSON.stringify(value), { mode: 0o600 });
   };
   const jobs = "agent/state/background-jobs-v1/jobs";
   file(`${jobs}/${id("a")}/launch.json`, { paneId: "%1", panePid: 999_999_999 });
   file(`${jobs}/${id("b")}/launch.json`, { unit: "pi-job.service" });
+  file(`${jobs}/${id("b")}/metadata.json`, {
+    ...{ schemaVersion: 1, id: id("b"), command: ":", cwd: root, shell: "/bin/sh" },
+    ...{ createdAt: new Date(0).toISOString(), ownerPid: 1, sessionId: "o" },
+  });
   file(`${jobs}/${id("c")}/metadata.json`, { pane: { paneId: "%2" } });
   mkdirSync(join(root, `${jobs}/.job-lock-${id("b")}/owner`), { recursive: true });
   mkdirSync(join(root, "agent/state/background-jobs-v1/watches/w/lock-state/.lock"), {
     recursive: true,
   });
-  mkdirSync(join(root, "tui"), { recursive: true });
+  mkdirSync(join(root, "tui"), { mode: 0o700 });
   file("goals/catalog.json");
   file("agent/pi-goal-state.json");
   const checkpoint = (data: unknown) =>
@@ -59,6 +66,18 @@ test("the migration retires only records old versions wrote", async () => {
     [goal.status, goal.tokenBudget, goal.tokenBudgetExplicit],
     ["paused", undefined, false],
   );
+});
+
+test("retained current records become readable by normal opens", async () => {
+  const { paths, file, proc } = fixture();
+  const group = { version: 1, id: `subagent-job-${"d".repeat(24)}`, owner: "o", children: [] };
+  file(`tui/groups/${group.id}.json`, group);
+  const store = new JobStore(join(paths.agentDir, "state", "background-jobs-v1"));
+  await assert.rejects(store.initialize(false));
+  await migrateUpgradeFloor(paths, proc);
+  await store.initialize(false);
+  assert.deepEqual(await store.listOwnerIds("o"), [id("b")]);
+  assert.deepEqual(readNativeOwnerGroups(paths.tuiRoot, "o"), [group.id]);
 });
 
 test("live adopted panes keep their records and output", async () => {

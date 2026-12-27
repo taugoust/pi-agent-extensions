@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
-import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { TuiWorkerStore, atomicPrivateJson } from "./tui-worker-store.ts";
+import { publishNativeGroupMembership } from "./native-group-store.ts";
 import type { TuiWorkerManifest, TuiWorkerResponse } from "../shared/tui-worker-protocol.ts";
 
 const owner = "recovery-parent";
@@ -50,12 +51,20 @@ async function fixture(kind: ReceiptKind, dead = false) {
     verification: [{ command: "fixture verify" }],
   };
   store.writeManifest(manifest);
+  await writeFile(manifest.sessionFile, '{"type":"session","id":"worker-session"}\n', {
+    mode: 0o600,
+  });
   const child: any = {
     childId,
     taskId,
     attempt: 2,
     directory,
-    spec: { task: "test", acceptance: ["criterion", "drop"], verification: manifest.verification },
+    spec: {
+      task: "test",
+      cwd: root,
+      acceptance: ["criterion", "drop"],
+      verification: manifest.verification,
+    },
     state: "failed",
     launch: { rec: "failed", started: false, noEffect: false },
     started: false,
@@ -73,6 +82,8 @@ async function fixture(kind: ReceiptKind, dead = false) {
     children: [child],
   };
   manager.groups.set(groupId, group);
+  publishNativeGroupMembership(manager.root, group);
+  atomicPrivateJson(join(manager.root, "groups", `${groupId}.json`), group);
   manager.lifecycleContext = () => true;
   manager.refresh = async () => {};
   manager.save = () => {};

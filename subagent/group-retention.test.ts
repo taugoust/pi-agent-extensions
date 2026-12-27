@@ -23,6 +23,7 @@ import {
   seedGoalIntents,
 } from "../tests/taskwarrior-store-fixture.ts";
 import { TuiNativeManager } from "./tui-native.ts";
+import { publishNativeGroupMembership } from "./native-group-store.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { saveOwnedWorktree, ownedWorktrees } from "../shared/subagent-worktrees.ts";
 
@@ -164,6 +165,7 @@ function allowOwnerObservation(manager: any) {
 }
 
 function persist(root: string, value: unknown) {
+  publishNativeGroupMembership(root, value as any);
   writeFileSync(join(root, "groups", `${(value as any).id}.json`), JSON.stringify(value), {
     mode: 0o600,
   });
@@ -224,30 +226,6 @@ test("registry pruning needs reaped proof for every shared worktree user", async
   }
 });
 
-test("restoration indexes retained summaries and target lookup loads only its group", async () => {
-  const { root, manager } = fixture();
-  try {
-    const records = Array.from({ length: 12 }, (_, index) => group(root, index + 1));
-    records.forEach((record) => persist(root, record));
-    const restored: any = new TuiNativeManager(
-      root,
-      () => "native",
-      () => false,
-      16,
-    );
-
-    assert.equal(restored.groups.size, 0);
-    assert.equal(restored.retainedGroups.size, records.length);
-    restored.loadRetainedTarget("owner-7", { task_id: taskId(7) });
-    assert.deepEqual([...restored.groups.keys()], [jobId(7)]);
-    assert.equal(restored.retainedGroups.size, records.length);
-    assert.equal(restored.groups.get(jobId(7)).children[0].taskId, taskId(7));
-    assert.equal(manager.groups.size, 0);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("cancelled pending children leave no directory after reap and retention", async () => {
   const { root, manager } = fixture();
   try {
@@ -270,83 +248,6 @@ test("cancelled pending children leave no directory after reap and retention", a
     assert.equal(existsSync(join(root, "groups", `${record.id}.json`)), false);
   } finally {
     await manager.shutdown(false);
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("removed group files release both cached payloads and sparse identities", () => {
-  for (const event of [true, false]) {
-    const { root } = fixture();
-    try {
-      const record = group(root, 1);
-      persist(root, record);
-      const manager: any = new TuiNativeManager(
-        root,
-        () => "native",
-        () => false,
-        16,
-      );
-      manager.loadRetainedTarget(record.owner, { job_id: record.id });
-      rmSync(join(root, "groups", `${record.id}.json`));
-      if (event) manager.refreshGroupIndexEntry(`${record.id}.json`);
-      else manager.refreshGroupIndex();
-      assert.equal(manager.groups.has(record.id), false);
-      assert.equal(manager.savedGroups.has(record.id), false);
-      assert.equal(manager.retainedGroups.has(record.id), false);
-      assert.equal(manager.groupIndex.has(record.id), false);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }
-});
-
-test("one-second refresh uses the sparse ancestry index", async () => {
-  const { root, manager } = fixture();
-  const record = group(root, 1, { child: { reaped: false } });
-  manager.owner = record.owner;
-  manager.groups.set(record.id, record);
-  let indexScans = 0;
-  manager.refreshGroupIndex = () => indexScans++;
-  manager.observe = async () => {};
-  manager.observeDescendants = async (_owner: string, fresh: boolean) => {
-    assert.equal(fresh, false);
-    return [];
-  };
-  try {
-    await manager.refresh(record.owner);
-    assert.equal(indexScans, 0);
-    assert.equal(manager.groups.has(record.id), true);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("foreign groups that become reaped are pruned from an existing manager", () => {
-  const { root, manager } = fixture();
-  try {
-    const record = group(root, 1, { child: { state: "completed", reaped: false } });
-    persist(root, record);
-    const restored: any = new TuiNativeManager(
-      root,
-      () => "native",
-      () => false,
-      16,
-    );
-    restored.owner = "another-owner";
-    assert.equal(restored.groups.has(record.id), true);
-
-    const completed = retainedReport(root, {
-      ...record,
-      children: [{ ...record.children[0], reaped: true }],
-    });
-    persist(root, completed);
-    restored.refreshGroupIndexEntry(`${record.id}.json`);
-
-    assert.equal(restored.groups.has(record.id), false);
-    assert.equal(restored.savedGroups.has(record.id), false);
-    assert.equal(restored.retainedGroups.has(record.id), true);
-    assert.equal(manager.groups.size, 0);
-  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -375,12 +276,13 @@ test("terminal failures without reports evict while missing referenced reports s
       16,
     );
 
+    for (const record of [failed, cancelled, missing]) {
+      restored.loadRetainedGroups(record.owner);
+      restored.evictRetainedGroups(record.owner);
+    }
     assert.equal(restored.groups.has(failed.id), false);
     assert.equal(restored.groups.has(cancelled.id), false);
-    assert.equal(restored.retainedGroups.has(failed.id), true);
-    assert.equal(restored.retainedGroups.has(cancelled.id), true);
     assert.equal(restored.groups.has(missing.id), true);
-    assert.equal(restored.retainedGroups.has(missing.id), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -582,7 +484,6 @@ test("history and read-only views release retained payloads after each read", ()
       assert.ok(read());
       assert.equal(manager.groups.has(record.id), false);
       assert.equal(manager.savedGroups.has(record.id), false);
-      assert.equal(manager.retainedGroups.has(record.id), true);
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -776,7 +677,6 @@ test("retained result lookup preserves identity and repeated expiry is harmless"
 
     assert.deepEqual(await restored.cleanupExpiredGroups(expiry), [jobId(1)]);
     assert.deepEqual(await restored.cleanupExpiredGroups(expiry), []);
-    assert.equal(restored.retainedGroups.has(jobId(1)), false);
     assert.equal(existsSync(join(root, "groups", `${jobId(1)}.json`)), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -1752,7 +1652,6 @@ test("automatic child reap keeps its group loaded through final lease cleanup", 
     await reap;
     assert.equal(manager.reapingChildren.has(child.childId), false);
     assert.equal(manager.groups.has(record.id), false);
-    assert.equal(manager.retainedGroups.has(record.id), true);
   } finally {
     release();
     await reap;

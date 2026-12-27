@@ -14,14 +14,6 @@ registerHooks({
         url: "data:text/javascript,export const getAgentDir=()=>process.env.LOCK_TEST_ROOT",
       };
     if (context.parentURL?.endsWith("/shared/subagent-worktrees.ts")) {
-      if (specifier.includes("/git.ts"))
-        return {
-          shortCircuit: true,
-          url:
-            "data:text/javascript,export const addWorktree=0,currentWorktreePath=0," +
-            "defaultWorktreePath=0,listWorktrees=0,pathEntryExists=0,resolveCommit=0," +
-            "unresolvableSymlinkAncestor=0,validateBranch=0",
-        };
       if (specifier.includes("settings"))
         return {
           shortCircuit: true,

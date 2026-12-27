@@ -13,6 +13,8 @@
   skills ? [ ],
   prompts ? [ ],
   themes ? [ ],
+  # Standalone source entrypoints bundled with their import closure.
+  entries ? [ ],
   packageName ? name,
 }:
 
@@ -71,7 +73,8 @@ let
           entry: !(entry ? package) && !(lib.hasPrefix "${self}/" (toString entry.source))
         ) extensionEntries
       );
-  entryRoots = map (entry: "${entry.manifestPath}/${entry.entrypoint or "index.ts"}") sourceEntries;
+  entryRoots =
+    map (entry: "${entry.manifestPath}/${entry.entrypoint or "index.ts"}") sourceEntries ++ entries;
 
   copySkillCommands = lib.concatMapStringsSep "\n" (entry: ''
     mkdir -p "$out/$(dirname ${lib.escapeShellArg entry.manifestPath})"

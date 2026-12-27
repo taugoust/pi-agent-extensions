@@ -130,6 +130,23 @@ policy, or credential files are rewritten by this module. The selected consumer 
 supplies the trusted child-launcher integration; public extension preferences cannot replace that
 launcher or relax its policy.
 
+## Host maintenance
+
+Pi sessions clean up only their own workers and jobs. Retained work of sessions that are gone is
+expired by one host-wide pass. The module declares the `pi-host-maintenance` user service and its
+timer by default. This needs `package`. Otherwise set `hostMaintenance.enable = false`. The service
+starts that Pi offline, without a session and with only the bundle's `shared/host-maintenance.ts`
+extension. It runs one pass and exits without a model turn. A pass that takes longer than five
+minutes is stopped.
+
+| Option                        | Default   | Meaning                                                                          |
+| ----------------------------- | --------- | -------------------------------------------------------------------------------- |
+| `hostMaintenance.enable`      | `true`    | Declare the service and timer.                                                   |
+| `hostMaintenance.interval`    | `"15min"` | Time between the end of one pass and the start of the next.                      |
+| `hostMaintenance.environment` | `{}`      | Extra environment, such as `PI_TUI_WORKER_STATE_ROOT` when Pi uses a custom one. |
+
+A pass holds `state/host-maintenance.lock` in the agent directory, so passes never overlap.
+
 ## Extension settings
 
 Every registry extension has `extensions.<option>.enable` (default `false`) and

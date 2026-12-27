@@ -17,6 +17,7 @@ import { mock } from "node:test";
 import { JobStore } from "./store.js";
 import { BackgroundJobManager } from "./manager.js";
 import { TuiWorkerStore, atomicPrivateJson } from "../subagent/tui-worker-store.js";
+import { initializeNativeGroupStore } from "../subagent/native-group-store.js";
 import extension from "./index.js";
 import { sessionLifetime } from "../shared/runtime-lifetime.js";
 const root = await mkdtemp(join(tmpdir(), "rj-"));
@@ -77,11 +78,13 @@ try {
           operatorCapability: nonce,
           started: true,
           reaped: i === 0,
+          spec: { cwd: root },
         },
       ],
     });
     manifests.push(manifest);
   }
+  initializeNativeGroupStore(tree);
   const store = new JobStore(join(process.env.PI_CODING_AGENT_DIR, "state", "background-jobs-v1"));
   await store.initialize();
   async function job(n, sessionId, extra = {}, finished = true) {
@@ -128,6 +131,8 @@ try {
   );
   for (let n = 10; n < 66; n++) await job(n, "owner-3");
   const boundedManager = new BackgroundJobManager(store, {});
+  assert.equal((await boundedManager.listReadOnly("owner-3", 1)).length, 1);
+  assert.equal((await boundedManager.sessionInventory("owner-3")).length, 58);
   await assert.rejects(boundedManager.listReadOnlyOwners([{ sessionId: "owner-0" }], 1));
   extension({
     registerTool() {},
@@ -191,6 +196,12 @@ try {
     assert.equal(all.find((item) => item.jobId === id).fromSubagent, true);
     assert.match((await api.output({ sessionId: "owner-0", jobId: id })).item.text, /owned-output/);
   }
+  const newlyOwned = await job(66, "owner-2");
+  const published = await api.list({ sessionId: "owner-0", previousRevision: first.revision });
+  assert.ok(published.items.some((item) => item.jobId === newlyOwned));
+  await store.remove(newlyOwned);
+  const removed = await api.list({ sessionId: "owner-0", previousRevision: published.revision });
+  assert.ok(!removed.items.some((item) => item.jobId === newlyOwned));
   for (const id of [foreign, infra, forged, aliased]) {
     assert.ok(!all.some((item) => item.jobId === id));
     await assert.rejects(api.output({ sessionId: "owner-0", jobId: id }));
@@ -305,11 +316,11 @@ try {
   assert.equal((await recheck(warm)).unchanged, true);
   await pollPass();
   assert.notEqual((await recheck(warm)).unchanged, true, "an uncovered job is read again");
-  // A foreign job rewritten in place into this session is listed by the next poll.
+  // An ownership transfer is listed by the next poll.
   const settled = await reloaded.list({ sessionId: "owner-0" });
   assert.equal((await recheck(settled)).unchanged, true);
   const adopted = { ...(await store.readMetadata(foreign)), sessionId: "owner-0" };
-  await writeFile(store.path(foreign, "metadata.json"), JSON.stringify(adopted));
+  await store.replaceMetadata(adopted);
   assert.ok((await recheck(settled)).items.some((item) => item.jobId === foreign));
   // A worker that had not started yet is read again once its manifest appears.
   const unstarted = join(tree, "groups", `${manifests[2].groupId}.json`);

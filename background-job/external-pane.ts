@@ -29,11 +29,10 @@ export type PaneObservation = {
 };
 export class PaneGoneError extends Error {}
 export class PaneAbsentError extends PaneGoneError {
-  constructor(
-    readonly scope: "socket" | "server" | "pane",
-    message: string,
-  ) {
+  readonly scope: "socket" | "server" | "pane";
+  constructor(scope: PaneAbsentError["scope"], message: string) {
     super(message);
+    this.scope = scope;
   }
 }
 export function validatePaneIdentity(v: any): PaneIdentity {

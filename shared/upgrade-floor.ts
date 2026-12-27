@@ -10,6 +10,9 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { processStartToken } from "./process-identity.mjs";
 import { worktreeLock } from "./worktree-lock.ts";
+import { initializeNativeGroupStore } from "../subagent/native-group-store.ts";
+import { migrateBackgroundJobMembership } from "../background-job/store.ts";
+import { initializeWorktreePathMembership } from "./worktree-ownership-store.ts";
 
 export type FloorPaths = {
   agentDir: string;
@@ -386,6 +389,10 @@ export async function migrateUpgradeFloor(
       if (text === undefined) await rm(path, { recursive: true, force: true });
       else await writeAtomic(path, text);
     }
+    // Normal opens refuse retained records without these memberships.
+    initializeNativeGroupStore(paths.tuiRoot);
+    await migrateBackgroundJobMembership(jobStore);
+    await initializeWorktreePathMembership(paths.agentDir);
     return retired;
   } finally {
     for (const release of releases.reverse()) await release();
