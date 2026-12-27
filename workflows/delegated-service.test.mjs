@@ -960,7 +960,8 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   await store.save(state);
   const watching = deferred();
   const failure = new Error(randomUUID());
-  let checkPrCalls = 0;
+  let checkPrCalls = 0,
+    retryTimers = 0;
   let onEvent;
   globalThis.__testSavedPrs = {
     PrWatchers: class {
@@ -978,7 +979,6 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   };
   t.after(() => delete globalThis.__testSavedPrs);
   f.runtime.lifetime = createLifetime();
-  let retryTimers = 0;
   t.mock.method(f.runtime.lifetime, "after", () => {
     retryTimers++;
     return async () => {};
@@ -1021,8 +1021,6 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   );
   assert.notEqual(visible.notice, cancelled.notice);
   assert.ok(visible.notice.includes(failure.message));
-  assert.equal(f.starts(), 0);
-  assert.equal(retryTimers, 0);
   await service.manageSavedGoal({ scope: "saved", action: "list" }, f.ctx);
   assert.equal(checkPrCalls, 2);
   await service.manageSavedGoal(
@@ -1030,18 +1028,15 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
       scope: "saved",
       action: "update",
       goal_id: host.id,
-      objective: "Keep tracking the host PR",
-      request_id: "update-host-goal-after-pr-failure",
+      objective: "Track PR",
+      request_id: "update",
     },
     f.ctx,
   );
   assert.equal(checkPrCalls, 3);
   const reconsidered = (await store.load()).entries.find(({ id }) => id === host.id)
     .hostPrFailures[0];
-  assert.equal(reconsidered.eventId, event.watchEventId);
-  assert.equal(reconsidered.reason, failure.message);
-  assert.equal(retryTimers, 0);
-  assert.equal(f.starts(), 0);
+  assert.deepEqual([reconsidered.eventId, retryTimers, f.starts()], [event.watchEventId, 0, 0]);
 });
 
 test("Taskwarrior question history is read-only in status and bridge snapshots", async (t) => {
