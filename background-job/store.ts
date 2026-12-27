@@ -376,12 +376,11 @@ async function savedCompletion(
 }
 
 export class JobStore {
+  readonly root: string;
   readonly runtimeRoot: string;
 
-  constructor(
-    readonly root: string,
-    runtimeRoot?: string,
-  ) {
+  constructor(root: string, runtimeRoot?: string) {
+    this.root = root;
     this.runtimeRoot = runtimeRoot ?? join(root, "runtime");
   }
 

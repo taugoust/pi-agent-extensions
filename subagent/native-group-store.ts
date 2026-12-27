@@ -160,7 +160,8 @@ export function initializeNativeGroupStore(root: string): void {
   try {
     if (existsSync(markerPath(root))) return;
     for (const kind of kinds) privateDirectory(join(directory, kind), true);
-    for (const name of readdirSync(join(root, "groups"))) {
+    const groups = join(root, "groups");
+    for (const name of sourceExists(groups) ? readdirSync(groups) : []) {
       if (!jobPattern.test(name.slice(0, -5)) || !name.endsWith(".json")) continue;
       const group = readPrivateJson(join(root, "groups", name)) as MembershipGroup;
       if (`${group.id}.json` !== name || typeof group.owner !== "string")
