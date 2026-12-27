@@ -133,13 +133,12 @@ launcher or relax its policy.
 ## Host maintenance
 
 Pi sessions clean up only their own workers and jobs. Retained work of sessions that are gone is
-expired by one host-wide pass. `hostMaintenance.enable = true` declares the `pi-host-maintenance`
-user service and its timer. Both are off by default.
+expired by one host-wide pass. The module declares the `pi-host-maintenance` user service and its
+timer by default. The service runs `shared/host-maintenance.ts` from the installed bundle with Node.
 
 | Option                        | Default   | Meaning                                                                          |
 | ----------------------------- | --------- | -------------------------------------------------------------------------------- |
-| `hostMaintenance.enable`      | `false`   | Declare the service and timer.                                                   |
-| `hostMaintenance.sdk`         | required  | Installed Node package directory of `@earendil-works/pi-coding-agent`.           |
+| `hostMaintenance.enable`      | `true`    | Declare the service and timer.                                                   |
 | `hostMaintenance.interval`    | `"15min"` | Time between the end of one pass and the start of the next.                      |
 | `hostMaintenance.environment` | `{}`      | Extra environment, such as `PI_TUI_WORKER_STATE_ROOT` when Pi uses a custom one. |
 
