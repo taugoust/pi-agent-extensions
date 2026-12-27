@@ -9,12 +9,9 @@
 //   commit                background launch for n = 1, operation=resume for later attempts
 //   releaseGate           observation. The launcher releases its own gate
 //   firstPrompt           observation. commit already waits for the initial prompt
-//   settle o              the provider ends the turn: task_outcome delivered, partial or
-//                         blocked, or a provider error for Failed
-//   prompt                operation=prompt
-//   cancel                worker cancel RPC, the model's run-only boundary (not public cancel)
-//   requestExit           observation. The explicit seal below ends the worker
-//   seal                  prepare_reap to the worker, which seals and exits
+//   settle o              the provider finishes, the parent gets completion and Pi exits
+//   prompt                operation=prompt returns the next attempt's native job/child IDs
+//   cancel                worker cancel RPC followed by published completion and Pi exit
 //   workerCrash           SIGKILL the worker's systemd scope
 //   observeDeath          a manager refresh
 //   reap                  operation=reap
@@ -27,11 +24,6 @@
 // After each step the adapter compares the real child with the model's attempt: whether its
 // process exists, its status against the phase and outcome, its reaped flag, its attempt
 // number and its open requests.
-//
-// After a mismatch listed in expected.json the trace goes on. A missed completion masks the
-// notifications of that attempt. Any other known mismatch masks the attempt: the rest of the
-// trace skips its moves and comparisons, and keeps checking later attempts of the task. An
-// unknown mismatch ends the trace.
 import {
   Driver,
   killAllWorkers,
@@ -98,19 +90,10 @@ class Mismatch extends Error {
     super(`${rule}: ${detail}`);
     this.rule = rule;
     this.detail = detail;
-    // The model attempt number the mismatch is about, when it is about one.
-    this.n = undefined;
   }
 }
 
-// Known rules that only mask an attempt's notifications.
-const NOTIFY_RULES = new Set([
-  "completion-not-notified",
-  "prompted-run-completion-not-notified",
-  "completion-lost-across-parent-restart",
-]);
-
-// Real launch bound (spawn, 45 s ready, 10 s prompt) plus a wide margin for a loaded host.
+// Bounds the actual native launch pipeline, including its initial prompt receipt.
 const LAUNCH_BOUND_MS = 150_000;
 
 async function waitFor(predicate, timeoutMs, interval = 100) {
@@ -133,19 +116,6 @@ class Trace {
     this.real = new Map();
     this.notifies = new Map();
     this.notifications = new Map();
-    // Attempt numbers whose moves and comparisons are masked, and those whose notifications are.
-    this.masked = new Set();
-    this.notifyMasked = new Set();
-  }
-
-  // A resume starts from the attempt before it, so masking an attempt masks every later one.
-  isMasked(n) {
-    return [...this.masked].some((m) => m <= n);
-  }
-
-  // The attempt number a step acts on, if any.
-  stepAttempt(step) {
-    return step.picks.a?.[1];
   }
 
   startDriver() {
@@ -160,7 +130,6 @@ class Trace {
     if (this.parentUp) await this.driver.stop();
     else await this.driver.exited;
     killAllWorkers(this.home);
-    await pause(100);
     removeHome(this.home);
   }
 
@@ -209,16 +178,7 @@ class Trace {
 
   // ---------------------------------------------------------------- Moves
   async apply(step) {
-    try {
-      return await this.applyMove(step);
-    } catch (error) {
-      if (error instanceof Mismatch) error.n ??= this.stepAttempt(step);
-      throw error;
-    }
-  }
-
-  async applyMove(step) {
-    const { move, picks, state } = step;
+    const { move, picks } = step;
     const a = picks.a;
     const n = a?.[1];
     const real = n === undefined ? undefined : this.real.get(n);
@@ -228,7 +188,6 @@ class Trace {
       case "prepareDone":
       case "releaseGate":
       case "firstPrompt":
-      case "requestExit":
         return;
       case "commit":
         return await this.commit(n);
@@ -236,13 +195,13 @@ class Trace {
         const previousReport = readWorkerState(real.directory).lastReport;
         real.commands++;
         writeCommand(real.directory, real.commands, { settle: picks.o });
-        // The worker settles on its own. Without a parent there is no belief to wait for.
-        if (!this.parentUp) return await pause(1_000);
-        // A prompt receipt sets running optimistically. A concurrent refresh can still read
-        // the cancelled run's report. Wait for this settlement's report, not any idle view.
+        // Completion needs this command's fresh report and the parent's matching observation.
         const observed = (c) =>
           observedNewReport(c, readWorkerState(real.directory), previousReport);
-        const child = await this.settleOn(n, (c) => observed(c) && !ACTIVE.includes(c.status));
+        const child = await this.settleOn(
+          n,
+          (c) => observed(c) && !ACTIVE.includes(c.status) && !c.workerAlive,
+        );
         if (child && ACTIVE.includes(child.status))
           throw new Mismatch("settled-run-still-active", `status ${child.status}`);
         if (!child || !observed(child))
@@ -254,7 +213,8 @@ class Trace {
       }
       case "prompt": {
         try {
-          await this.driver.request("prompt", { jobId: real.jobId });
+          const started = await this.driver.request("prompt", { jobId: real.jobId });
+          await this.recordStarted(n + 1, started);
         } catch (error) {
           const text = error.message;
           throw new Mismatch("prompt-refused", text);
@@ -264,19 +224,10 @@ class Trace {
       case "cancel": {
         try {
           await this.driver.request("cancel", { jobId: real.jobId });
-          await this.settleOn(n, (child) => !ACTIVE.includes(child.status));
+          await this.settleOn(n, (child) => !ACTIVE.includes(child.status) && !child.workerAlive);
         } catch (error) {
           throw new Mismatch("cancel-refused", error.message);
         }
-        return;
-      }
-      case "seal": {
-        try {
-          await this.driver.request("seal", { jobId: real.jobId });
-        } catch (error) {
-          throw new Mismatch("seal-refused", error.message);
-        }
-        await waitFor(() => !workerAlive(real.directory), 15_000);
         return;
       }
       case "workerCrash":
@@ -299,29 +250,11 @@ class Trace {
         }
         return;
       }
-      case "notify": {
-        if (this.notifyMasked.has(n)) return;
-        const count = (this.notifies.get(n) ?? 0) + 1;
-        this.notifies.set(n, count);
-        const got = await waitFor(async () => (await this.completions(n)) >= count, 3_000);
-        if (!got) {
-          const runNo = state.attempts[`t3#${n}`].runNo;
-          const rule = this.restartedSince(n)
-            ? "completion-lost-across-parent-restart"
-            : runNo > 1
-              ? "prompted-run-completion-not-notified"
-              : "completion-not-notified";
-          throw new Mismatch(
-            rule,
-            `run ${runNo}, ${await this.completions(n)} completions for ${count} notifications`,
-          );
-        }
+      case "notify":
         return;
-      }
       case "request": {
         real.commands++;
         writeCommand(real.directory, real.commands, { request: picks.k });
-        if (!this.parentUp) return await pause(1_000);
         const raised = await waitFor(async () => {
           const snap = await this.snapshot();
           return snap?.guidance.some(
@@ -378,9 +311,15 @@ class Trace {
     } catch (error) {
       throw new Mismatch(previous.length ? "resume-refused" : "launch-refused", error.message);
     }
+    await this.recordStarted(n, started);
+  }
+
+  async recordStarted(n, started) {
     if (!started.childId) throw new Mismatch("launch-recorded-nothing", JSON.stringify(started));
     const snap = await this.snapshot();
     const child = snap.children.find((c) => c.childId === started.childId);
+    if (n > 1 && child.taskId !== this.real.get(n - 1).taskId)
+      throw new Mismatch("task-identity-differs", `successor attempt ${n} changed its task`);
     this.real.set(n, {
       jobId: started.jobId,
       childId: started.childId,
@@ -388,10 +327,7 @@ class Trace {
       directory: child.directory,
       commands: 0,
     });
-    // The launch pipeline ends when the initial prompt is accepted. The real code bounds it by
-    // 45 s for the worker to answer status and 10 s for the prompt, after the spawn. Under load
-    // the whole pipeline can pass a minute while the runtime is still unauthenticated, so wait
-    // well past that bound before calling a still-launching child stuck.
+    // IDs return before allocation. Compare Running only after the actual initial prompt receipt.
     const ready = await waitFor(async () => {
       const view = await this.childOf(n);
       return view && (view.started || !ACTIVE.includes(view.status));
@@ -410,13 +346,7 @@ class Trace {
   async compare(step) {
     for (const key of Object.keys(step.state.attempts)) {
       const n = Number(key.split("#")[1]);
-      if (this.isMasked(n)) continue;
-      try {
-        await this.compareAttempt(step, key, n);
-      } catch (error) {
-        if (error instanceof Mismatch) error.n ??= n;
-        throw error;
-      }
+      await this.compareAttempt(step, key, n);
     }
   }
 
@@ -425,35 +355,36 @@ class Trace {
     const attempt = state.attempts[key];
     const real = this.real.get(n);
     if (!real) return;
-    // Ground truth first. Does the worker's scope still run?
+    // Ground truth first. Does the Pi lifetime flock remain held?
     let alive = workerAlive(real.directory);
     if (alive && !attempt.proc)
       alive = await waitFor(() => !workerAlive(real.directory), 5_000).then((gone) => !gone);
-    if (!alive && attempt.proc) {
-      // Give a just-started scope a moment, then believe systemd.
-      await pause(200);
-      alive = workerAlive(real.directory);
-    }
     if (attempt.proc && !alive)
       throw new Mismatch("worker-died-unexpectedly", `${key} ${attempt.phase} after ${move}`);
     if (!attempt.proc && alive)
       throw new Mismatch("worker-outlives-model", `${key} ${attempt.phase} after ${move}`);
     if (!this.parentUp) return;
-    let child = await this.childOf(n);
+    const child = await this.childOf(n);
     if (!child) throw new Mismatch("attempt-record-missing", key);
-    if (attempt.phase === "Running" && attempt.proc && !ACTIVE.includes(child.status))
-      child = await this.freshRunningView(n, child);
     if (child.attempt !== n)
       throw new Mismatch("attempt-number-differs", `${key} is real attempt ${child.attempt}`);
     this.comparePhase(key, attempt, child, move);
+    await this.compareNotifications(n, attempt);
     await this.compareRequests(key, real, state, move);
   }
 
-  // A refresh between a prompt and the start of its turn still reads the last run's report, so
-  // the parent may briefly see a prompted run as settled. The next refresh shows it active.
-  async freshRunningView(n, child) {
-    const fresh = await this.settleOn(n, (c) => ACTIVE.includes(c.status), 3_000);
-    return fresh ?? child;
+  async compareNotifications(n, attempt) {
+    const count = attempt.notified;
+    if (count <= (this.notifies.get(n) ?? 0)) return;
+    const got = await waitFor(async () => (await this.completions(n)) >= count, 3_000);
+    if (!got)
+      throw new Mismatch(
+        this.restartedSince(n)
+          ? "completion-lost-across-parent-restart"
+          : "completion-not-notified",
+        `run ${attempt.runNo}, ${await this.completions(n)} completions for ${count} notifications`,
+      );
+    this.notifies.set(n, count);
   }
 
   // Open requests: the model's against the parent broker's pending records for the child.
@@ -535,51 +466,33 @@ class Trace {
 }
 
 // ---------------------------------------------------------------- Contract
-export async function replay(steps, context, options = {}) {
-  const known = options.known ?? new Set();
+export async function replay(steps, context) {
   const trace = new Trace(context);
   const covered = [];
   const mismatches = [];
   let lastStep = 0;
   try {
     for (const step of steps) {
-      const n = trace.stepAttempt(step);
-      if (n !== undefined && trace.isMasked(n)) continue;
       log(`step ${step.index} ${step.move}`, JSON.stringify(step.picks));
       lastStep = step.index;
       covered.push(step.move);
-      let stop = false;
-      // Apply, then compare. A known mismatch masks its part and the comparison runs again.
-      for (let round = 0, applied = false; round < 4; round++) {
-        try {
-          if (!applied) {
-            applied = true;
-            await trace.apply(step);
-          }
-          await trace.compare(step);
-          break;
-        } catch (error) {
-          // Anything but a mismatch is an adapter failure. Say where it happened.
-          if (!(error instanceof Mismatch)) {
-            error.message = `step ${step.index} ${step.move}: ${error.message}`;
-            throw error;
-          }
-          mismatches.push({
-            rule: error.rule,
-            step: step.index,
-            move: step.move,
-            detail: error.detail,
-          });
-          log("mismatch", error.rule, error.detail);
-          if (!known.has(error.rule) || error.n === undefined) {
-            stop = true;
-            break;
-          }
-          if (NOTIFY_RULES.has(error.rule)) trace.notifyMasked.add(error.n);
-          else trace.masked.add(error.n);
+      try {
+        await trace.apply(step);
+        await trace.compare(step);
+      } catch (error) {
+        if (!(error instanceof Mismatch)) {
+          error.message = `step ${step.index} ${step.move}: ${error.message}`;
+          throw error;
         }
+        mismatches.push({
+          rule: error.rule,
+          step: step.index,
+          move: step.move,
+          detail: error.detail,
+        });
+        log("mismatch", error.rule, error.detail);
+        break;
       }
-      if (stop) break;
     }
   } finally {
     await trace.close();

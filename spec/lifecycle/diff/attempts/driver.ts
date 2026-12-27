@@ -51,10 +51,10 @@ async function view(group: any, child: any) {
   };
 }
 
-async function workerOperation(jobId: string, operation: "cancel" | "prepare_reap") {
+async function cancelWorker(jobId: string) {
   const group = manager.groups.get(jobId);
   const manifest = manager.manifest(group.children[0]);
-  const response = await callTuiWorker(manifest, { operation }, { timeoutMs: 30_000 });
+  const response = await callTuiWorker(manifest, { operation: "cancel" }, { timeoutMs: 30_000 });
   if (!response.ok) throw new Error(`${response.code}: ${response.message}`);
   return {};
 }
@@ -85,18 +85,19 @@ const commands: Record<string, (args: any) => Promise<any>> = {
     );
   },
   async prompt(args) {
-    await manager.operation(
-      {
-        operation: "prompt",
-        child_id: manager.groups.get(args.jobId).children[0].childId,
-        message: "Another scripted turn",
-      },
-      owner,
+    return started(
+      await manager.operation(
+        {
+          operation: "prompt",
+          child_id: manager.groups.get(args.jobId).children[0].childId,
+          message: "Another scripted turn",
+        },
+        owner,
+      ),
     );
-    return {};
   },
   async cancel(args) {
-    return await workerOperation(args.jobId, "cancel");
+    return await cancelWorker(args.jobId);
   },
   async reap(args) {
     await manager.operation({ operation: "reap", job_id: args.jobId }, owner);
@@ -142,9 +143,6 @@ const commands: Record<string, (args: any) => Promise<any>> = {
         guidance: "Scripted guidance",
       });
     return { kind: record.input.kind };
-  },
-  async seal(args) {
-    return await workerOperation(args.jobId, "prepare_reap");
   },
   async shutdown() {
     await manager.shutdown();
