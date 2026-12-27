@@ -1703,7 +1703,6 @@ export class GoalRuntime {
     this.staleGoalToolCallsBlocked = snapshot.staleGoalToolCallsBlocked;
     this.cancelledContinuationMarkers = new Map(snapshot.cancelledContinuationMarkers);
     this.terminalDetails = cloneIfSet(snapshot.terminalDetails);
-    this.pi.events.emit("pi:goal-progress", {});
   }
 
   pauseGoalForUnavailableTools(ctx: StatusContext, abortTurn = true, recordUsage = true) {

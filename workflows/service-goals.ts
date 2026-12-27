@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { createReadRevision } from "../shared/read-revision.ts";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -168,7 +167,6 @@ export async function createWorkflowGoals(
   uiBusy: () => boolean,
   externalBusy: () => boolean,
   notice: { value: string | null },
-  readRevision: ReturnType<typeof createReadRevision>,
 ) {
   const lifetime = runtime.lifetime;
   let toolMutation: { check(): void } | undefined;
@@ -222,8 +220,6 @@ export async function createWorkflowGoals(
   }
   const initialCatalog = await delegatedStore.initialize();
   current();
-  delegatedStore.changed = () => readRevision.observe("taskDetails", delegatedStore.loadedDetails);
-  delegatedStore.changed();
   const delegated = new DelegatedGoalRegistry(
     sessionId,
     {
@@ -352,9 +348,6 @@ export async function createWorkflowGoals(
     () => delegatedStore.load(),
     current,
   );
-  delegated.changed = () =>
-    readRevision.observe("catalog", [bridgeGoals(delegated.snapshot()), delegated.blockedReason()]);
-  delegated.changed();
   const launches = new Map<
     string,
     { fingerprint: string; result: ReturnType<typeof delegated.mutate> }
@@ -508,7 +501,6 @@ export async function createWorkflowGoals(
         try {
           await delegated.refresh();
           current();
-          refreshCapabilities();
           if (initial) prTracking.sync();
         } catch (error) {
           if (initial) notice.value = `Saved Goal refresh failed: ${String(error).slice(0, 1000)}`;
@@ -524,48 +516,6 @@ export async function createWorkflowGoals(
     } catch {
       return false;
     }
-  }
-  let executionReason = executionUnavailableReason();
-  let reviewAvailable = goalReviewAvailable();
-  function refreshCapabilities() {
-    executionReason = executionUnavailableReason();
-    reviewAvailable = goalReviewAvailable();
-    readRevision.observe("capabilities", [executionReason, reviewAvailable]);
-  }
-  function goalView() {
-    const goal = runtime.activeGoal,
-      terminal = runtime.snapshotSettingsApplicationState().terminalDetails;
-    return goal
-      ? {
-          id: goal.id,
-          activationId: goal.activationId ?? goal.id,
-          revision: goal.revision,
-          policyRevision: runtime.policyRevision,
-          continuationLimits: goal.continuationLimits,
-          effectiveLimits: runtime.continuationLimits,
-          text: goal.text,
-          status: goal.status,
-          tasks: readGoalTasks(context(), goal),
-          prs: goal.prs ?? [],
-          checks: goal.checks ?? [],
-          waiting: goal.waiting?.reason ?? null,
-          waitDeadline: goal.waiting?.resumeAt ?? null,
-          lastWake: goal.lastWake ?? null,
-          lastBlocker: goal.lastBlocker ?? null,
-          lastTaskUpdateAt: goal.lastTaskUpdateAt ?? null,
-          iteration: goal.iteration,
-          tokensUsed: goal.tokensUsed,
-          tokenBudget: goal.tokenBudget ?? null,
-          automaticTurns: goal.automaticModelTurns,
-          noProgressTurns: goal.toolFreeRepeatCount,
-          safetyPauseCause: goal.safetyPauseCause ?? null,
-          summary:
-            terminal?.goalId === goal.id ? (terminal.summary ?? terminal.reason ?? null) : null,
-        }
-      : null;
-  }
-  function refreshGoalView() {
-    readRevision.observe("goal", goalView());
   }
   /** Confirmation text for the read-only legacy parent goal flow. */
   function legacyGoalLaunchMessage(r: any) {
@@ -1051,31 +1001,55 @@ export async function createWorkflowGoals(
     }
   }
 
-  refreshGoalView();
   refreshDelegatedGoalsInBackground(true);
   return {
-    refresh: refreshDelegatedGoalsInBackground,
-    refreshGoalView,
-    refreshCapabilities,
     snapshot() {
       current();
       refreshDelegatedGoalsInBackground();
-      refreshCapabilities();
+      const goal = runtime.activeGoal,
+        terminal = runtime.snapshotSettingsApplicationState().terminalDetails;
       const catalog = delegated.snapshot();
       return {
         capabilities: {
           goalPlanning: true,
-          goalReview: reviewAvailable,
+          goalReview: goalReviewAvailable(),
           goalLimitEditing: true,
           createPausedGoal: false,
           delegatedGoals: true,
-          delegatedGoalExecution: executionReason === null,
+          delegatedGoalExecution: executionUnavailableReason() === null,
         },
         delegatedGoals: bridgeGoals(catalog),
-        notice: delegated.blockedReason() ?? executionReason,
-        goal: goalView(),
+        notice: delegated.blockedReason() ?? executionUnavailableReason(),
+        goal: goal
+          ? {
+              id: goal.id,
+              activationId: goal.activationId ?? goal.id,
+              revision: goal.revision,
+              policyRevision: runtime.policyRevision,
+              continuationLimits: goal.continuationLimits,
+              effectiveLimits: runtime.continuationLimits,
+              text: goal.text,
+              status: goal.status,
+              tasks: readGoalTasks(context(), goal),
+              prs: goal.prs ?? [],
+              checks: goal.checks ?? [],
+              waiting: goal.waiting?.reason ?? null,
+              waitDeadline: goal.waiting?.resumeAt ?? null,
+              lastWake: goal.lastWake ?? null,
+              lastBlocker: goal.lastBlocker ?? null,
+              lastTaskUpdateAt: goal.lastTaskUpdateAt ?? null,
+              iteration: goal.iteration,
+              tokensUsed: goal.tokensUsed,
+              tokenBudget: goal.tokenBudget ?? null,
+              automaticTurns: goal.automaticModelTurns,
+              noProgressTurns: goal.toolFreeRepeatCount,
+              safetyPauseCause: goal.safetyPauseCause ?? null,
+              summary:
+                terminal?.goalId === goal.id ? (terminal.summary ?? terminal.reason ?? null) : null,
+            }
+          : null,
         lastCompletion: completion(),
-        completedGoals: completedGoals(runtime.activeGoal?.id ?? null),
+        completedGoals: completedGoals(goal?.id ?? null),
         limits: {
           automaticTurns: runtime.settings.continuationLimits.automaticTurns,
           noProgressTurns: runtime.settings.continuationLimits.noProgressTurns,

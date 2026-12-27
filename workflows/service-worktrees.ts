@@ -4,7 +4,6 @@ import { statSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { RuntimeLifetime } from "../shared/runtime-lifetime.ts";
-import type { createReadRevision } from "../shared/read-revision.ts";
 import {
   ancestryStateRoot,
   readJobAncestry,
@@ -47,7 +46,6 @@ export function createWorkflowWorktrees(
   sessionId: string,
   current: () => void,
   entries: () => DelegatedGoalEntry[],
-  readRevision: ReturnType<typeof createReadRevision>,
 ) {
   let worktreeCache:
     | {
@@ -62,31 +60,6 @@ export function createWorkflowWorktrees(
   let reading: Promise<void> | undefined;
   let scheduled: (() => Promise<void>) | undefined;
   let completionInventory: { records: OwnedWorktree[]; error: string | null } | undefined;
-  function worktreeLoading() {
-    return !worktreeCache || !!scheduled || !!reading;
-  }
-  function publishWorktreeLoading() {
-    readRevision.observe("worktreeLoading", worktreeLoading());
-  }
-  function publishWorktrees(value: typeof worktreeCache) {
-    worktreeCache = value;
-    readRevision.observe("worktrees", [
-      value?.rows ?? [],
-      value?.error ?? null,
-      value?.repositoryCount ?? 0,
-      value?.container ?? false,
-    ]);
-    publishWorktreeLoading();
-  }
-  function publishCompletions(value: typeof completionInventory) {
-    completionInventory = value;
-    readRevision.observe("completions", [
-      value?.records.flatMap(worktreeCompletionView) ?? [],
-      value?.error ?? null,
-    ]);
-  }
-  publishWorktrees(undefined);
-  publishCompletions(undefined);
   let repositoryCache:
     | {
         cwd: string;
@@ -232,13 +205,13 @@ export function createWorkflowWorktrees(
     const timedOut = () => {
       if (!valid()) return;
       const message = WORKTREE_TIMEOUT_MESSAGE;
-      publishCompletions({ records: completionInventory?.records ?? [], error: message });
-      publishWorktrees({
+      completionInventory = { records: completionInventory?.records ?? [], error: message };
+      worktreeCache = {
         ...worktreeCache,
         at: Date.now(),
         rows: mergePartialRows(),
         error: message,
-      });
+      };
     };
     inventorySignal.addEventListener("abort", timedOut, { once: true });
     const discover = async () => {
@@ -246,7 +219,7 @@ export function createWorkflowWorktrees(
         const ownership = await read(() => ownedWorktrees(undefined, inventorySignal));
         if (valid() && !inventorySignal.aborted) {
           const records = ownership.filter((record) => record.ownerSessionId === sessionId);
-          publishCompletions({ records, error: null });
+          completionInventory = { records, error: null };
         }
         const mine = ownership.filter((record) => record.ownerSessionId === sessionId);
         const ancestry = cachedAncestry();
@@ -403,13 +376,13 @@ export function createWorkflowWorktrees(
             });
             // Publish completed rows without ending the single-flight background pass.
             if (valid() && !inventorySignal.aborted)
-              publishWorktrees({
+              worktreeCache = {
                 at: Date.now(),
                 rows: mergePartialRows(),
                 error: null,
                 repositoryCount: repositoryPaths.size,
                 container: !active,
-              });
+              };
           }
         }
         current();
@@ -429,34 +402,29 @@ export function createWorkflowWorktrees(
             a.path.localeCompare(b.path),
         );
         if (!valid() || inventorySignal.aborted) return;
-        publishWorktrees({
+        worktreeCache = {
           at: Date.now(),
           error: warnings.length ? stripTerminalControls(warnings.join("\n")).slice(0, 2000) : null,
           rows: rows.slice(0, 100),
           repositoryCount: repositoryPaths.size,
           container: !active,
-        });
+        };
       } catch (error) {
         if (inventorySignal.aborted) timedOut();
         else if (valid()) {
           const reason = error instanceof Error ? error.message : "Git unavailable";
           const message = stripTerminalControls(reason).slice(0, 2000);
-          publishCompletions({ records: completionInventory?.records ?? [], error: message });
+          completionInventory = { records: completionInventory?.records ?? [], error: message };
           const partialRows = rows.length ? rows : (worktreeCache?.rows ?? []);
-          publishWorktrees({ at: Date.now(), rows: partialRows, error: message });
+          worktreeCache = { at: Date.now(), rows: partialRows, error: message };
         }
       } finally {
         inventorySignal.removeEventListener("abort", timedOut);
       }
     };
-    reading = lifetime.run("worktrees", discover).finally(() => {
-      if (inventory === pass) {
-        reading = undefined;
-        publishWorktreeLoading();
-      }
-    });
-    publishWorktreeLoading();
-    return reading;
+    return (reading = lifetime.run("worktrees", discover).finally(() => {
+      if (inventory === pass) reading = undefined;
+    }));
   }
   function worktreeCompletionView(record: OwnedWorktree) {
     if (!record.completion) return [];
@@ -499,11 +467,10 @@ export function createWorkflowWorktrees(
         scheduled = undefined;
         return refreshWorktrees();
       });
-      publishWorktreeLoading();
     },
     repositoryFor: worktreeRepository,
     invalidate() {
-      publishWorktrees(undefined);
+      worktreeCache = undefined;
     },
     workspaceChanged() {
       inventory.abort();
@@ -511,8 +478,8 @@ export function createWorkflowWorktrees(
       reading = undefined;
       void scheduled?.();
       scheduled = undefined;
-      publishWorktrees(undefined);
-      publishCompletions(undefined);
+      worktreeCache = undefined;
+      completionInventory = undefined;
       repositoryCache = undefined;
     },
     snapshot() {
@@ -521,7 +488,7 @@ export function createWorkflowWorktrees(
         worktreeCompletionError: completionInventory?.error ?? null,
         worktrees: worktreeCache?.rows ?? [],
         worktreeError: worktreeCache?.error ?? null,
-        worktreeLoading: worktreeLoading(),
+        worktreeLoading: !worktreeCache || !!scheduled || !!reading,
         worktreeRepositoryCount: worktreeCache?.repositoryCount ?? 0,
         worktreeContainer: worktreeCache?.container ?? false,
       };

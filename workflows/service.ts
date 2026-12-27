@@ -6,7 +6,6 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { ownedWorktrees } from "../shared/subagent-worktrees.ts";
-import { createReadRevision } from "../shared/read-revision.ts";
 import { addFlow, removeFlow, pruneFlow } from "./worktree/command.js";
 import { workspaceRepositories } from "./worktree/repositories.js";
 import {
@@ -86,7 +85,6 @@ export async function createWorkflowService(
   const notice: { value: string | null } = { value: null };
   const sessionId = ctx.sessionManager.getSessionId(),
     serviceEpoch = randomUUID();
-  const readRevision = createReadRevision(serviceEpoch);
   const requests = new Map<string, string>();
   function sessionCurrent(op?: Operation) {
     if (
@@ -107,7 +105,6 @@ export async function createWorkflowService(
     () => !!operation,
     externalBusy,
     notice,
-    readRevision,
   );
   const { current } = catalog;
   const inventory = createWorkflowWorktrees(
@@ -117,34 +114,14 @@ export async function createWorkflowService(
     sessionId,
     current,
     catalog.entries,
-    readRevision,
   );
-  function observeContext() {
-    readRevision.observe("context", [
-      ctx.sessionManager.getLeafId(),
-      ctx.cwd,
-      ctx.model?.provider,
-      ctx.model?.id,
-      !!operation || catalog.busy || externalBusy(),
-      ctx.isIdle() && !ctx.hasPendingMessages(),
-      notice.value,
-      operation?.id,
-      operation?.action,
-      operation?.dialog?.id,
-      runtime.activeGoal?.id,
-      runtime.policyRevision,
-      runtime.settings.continuationLimits.automaticTurns,
-      runtime.settings.continuationLimits.noProgressTurns,
-    ]);
-  }
-  async function snapshot() {
+  async function snapshot(includeWorktrees = false) {
     current();
+    if (includeWorktrees) inventory.schedule();
     const goals = catalog.snapshot();
-    observeContext();
     return {
       ...goals,
       protocol: 1,
-      revision: readRevision.current(),
       sessionId,
       serviceEpoch,
       cwd: ctx.cwd,
@@ -333,7 +310,6 @@ export async function createWorkflowService(
             (path) => {
               current(op);
               op.protectedPaths = [path];
-              readRevision.observe("protectedPaths", [op.id, op.protectedPaths]);
             },
             r.path,
             {
@@ -370,14 +346,7 @@ export async function createWorkflowService(
     if (r.operation === "review") return catalog.reviewPreview(r);
     const allowed =
       r.operation === "snapshot"
-        ? [
-            "operation",
-            "sessionId",
-            "serviceEpoch",
-            "inspectGoalId",
-            "includeWorktrees",
-            "previousRevision",
-          ]
+        ? ["operation", "sessionId", "serviceEpoch", "inspectGoalId", "includeWorktrees"]
         : [
             "operation",
             "sessionId",
@@ -428,15 +397,8 @@ export async function createWorkflowService(
     if (r.operation === "snapshot") {
       if (r.includeWorktrees !== undefined && typeof r.includeWorktrees !== "boolean")
         throw new Error("Invalid worktree inventory request");
-      observeContext();
-      if (r.includeWorktrees === true) inventory.schedule();
-      const unchanged = r.inspectGoalId === undefined && readRevision.unchanged(r.previousRevision);
-      if (unchanged) {
-        catalog.refresh();
-        return unchanged;
-      }
       await catalog.inspectGoal(r.inspectGoalId);
-      return snapshot();
+      return snapshot(r.includeWorktrees === true);
     }
     if (!uuid.test(r.requestId ?? "") || !["start", "send", "cancel"].includes(r.operation))
       throw new Error("Invalid workflow mutation");
@@ -547,7 +509,6 @@ export async function createWorkflowService(
     sessionId,
     reconcileVerifiedStoppedGoal: catalog.reconcileVerifiedStoppedGoal,
     serviceEpoch,
-    refreshGoalView: catalog.refreshGoalView,
     handle(input: any, negotiated?: { goalManagementV1?: boolean }) {
       return lifetime.run("request", async () => {
         const { clientCapabilities, management, ...request } = input ?? {};
@@ -563,32 +524,21 @@ export async function createWorkflowService(
           });
         }
         try {
-          let result = await handle(request);
-          if (result?.protocol !== 1) return result;
-          if (understands) {
-            const details = catalog.managementDetails();
-            result = {
-              ...result,
-              goalBackend: "taskwarrior",
-              capabilities: { ...result.capabilities, goalManagementV1: true },
-              delegatedGoals: {
-                ...result.delegatedGoals,
-                entries: result.delegatedGoals.entries.map((entry: DelegatedGoalEntry) => ({
-                  ...entry,
-                  ...details[entry.id],
-                })),
-              },
-            };
-          }
-          const { revision: started, ...view } = result;
-          const first = request.operation === "snapshot" && request.inspectGoalId === undefined;
-          return readRevision.stamp(
-            understands ? "management" : "snapshot",
-            view,
-            view,
-            started,
-            first ? { previous: request.previousRevision, signature: "" } : undefined,
-          );
+          const result = await handle(request);
+          if (!understands || result?.protocol !== 1) return result;
+          const details = catalog.managementDetails();
+          return {
+            ...result,
+            goalBackend: "taskwarrior",
+            capabilities: { ...result.capabilities, goalManagementV1: true },
+            delegatedGoals: {
+              ...result.delegatedGoals,
+              entries: result.delegatedGoals.entries.map((entry: DelegatedGoalEntry) => ({
+                ...entry,
+                ...details[entry.id],
+              })),
+            },
+          };
         } finally {
           if (management !== undefined) catalog.releaseManagement(request.requestId);
         }
@@ -607,7 +557,6 @@ export async function createWorkflowService(
       if (!lifetime.closed && next.sessionManager.getSessionId() === sessionId) {
         if (next.cwd !== ctx.cwd) inventory.workspaceChanged();
         ctx = next;
-        catalog.refreshCapabilities();
       }
     },
     dispose: () => lifetime.stop(),

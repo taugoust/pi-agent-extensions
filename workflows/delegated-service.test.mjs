@@ -98,12 +98,12 @@ async function bounded(promise) {
     clearTimeout(timer);
   }
 }
-function workflowSettled(lifetime, task = "workflow-action") {
+function workflowSettled(lifetime) {
   const run = lifetime.run;
   let pending = Promise.resolve();
   lifetime.run = (name, ...args) => {
     const result = run(name, ...args);
-    if (name === task) pending = result;
+    if (name === "workflow-action") pending = result;
     return result;
   };
   return () => bounded(pending);
@@ -184,8 +184,8 @@ async function discoveryFixture(t, busy = true) {
     starts: () => starts,
     startedEntries,
     settled,
-    snapshot: (includeWorktrees, options = {}) =>
-      bounded(service.handle({ ...identity, operation: "snapshot", includeWorktrees, ...options })),
+    snapshot: (includeWorktrees) =>
+      bounded(service.handle({ ...identity, operation: "snapshot", includeWorktrees })),
     send: (r) =>
       bounded(service.handle({ ...identity, operation: "start", requestId: randomUUID(), ...r })),
     reply: (r) =>
@@ -841,29 +841,17 @@ test("saved PR cleanup reads exact Taskwarrior provenance without changing it", 
   const prFields = new Set(["ref", "url", "title", "branch", "state", "ci", "checkedAt"]);
   assert.ok(wire.prs.every((pr) => Object.keys(pr).every((key) => prFields.has(key))));
   assert.equal(wire.prs[0].ref, ref);
-  await service.savedGoalPrCleanupRevision(binding);
-  const read = (previousRevision) =>
-    service.handle(
-      {
-        sessionId: owner,
-        serviceEpoch: service.serviceEpoch,
-        operation: "snapshot",
-        previousRevision,
-      },
-      { goalManagementV1: true },
-    );
-  const aware = await read();
+  const aware = await service.handle(
+    {
+      sessionId: owner,
+      serviceEpoch: service.serviceEpoch,
+      operation: "snapshot",
+    },
+    { goalManagementV1: true },
+  );
   assert.deepEqual(aware.delegatedGoals.entries[0].management.repos, [f.root]);
   assert.equal("repos" in aware.delegatedGoals.entries[0], false);
   assert.equal("backend" in aware.delegatedGoals.entries[0].child, false);
-  await service.savedGoalPrCleanupRevision(binding);
-  await store.edit(entry.id, { priority: "H" });
-  assert.equal(await service.savedGoalPrCleanupRevision(binding), entry.revision);
-  const edited = await read(aware.revision);
-  assert.equal(edited.delegatedGoals.entries[0].management.priority, "H");
-  assert.notEqual(edited.revision, aware.revision);
-  await service.savedGoalPrCleanupRevision(binding);
-  assert.deepEqual(await read(edited.revision), { unchanged: true, revision: edited.revision });
   const direct = await service.manageSavedGoal(
     { scope: "saved", action: "status", goal_id: entry.id },
     f.ctx,
@@ -2381,60 +2369,6 @@ test("late child observation after disposal cannot publish or reject", async (t)
   assert.equal(restored.delegatedGoals.entries[0].status, "active");
   assert.equal(restored.delegatedGoals.entries[0].summary, null);
 });
-
-test(
-  "cold repository discovery leaves cached status responsive and publishes only after it " +
-    "finishes",
-  async (t) => {
-    const f = await discoveryFixture(t);
-    const settled = workflowSettled(f.runtime.lifetime, "worktrees");
-    let entered, gate, previous;
-    let scans = 0;
-    let now = Date.now();
-    t.mock.method(Date, "now", () => now);
-    globalThis.__testRepositoryDiscovery = () => {
-      scans++;
-      entered.resolve();
-      return gate.promise;
-    };
-    let snapshots = 0;
-    const snapshot = DelegatedGoalRegistry.prototype.snapshot;
-    DelegatedGoalRegistry.prototype.snapshot = function () {
-      snapshots++;
-      return snapshot.call(this);
-    };
-    t.after(() => (DelegatedGoalRegistry.prototype.snapshot = snapshot));
-    for (let cycle = 0; cycle < 2; cycle++) {
-      entered = deferred();
-      gate = deferred();
-      const pending = await f.snapshot(true, { previousRevision: previous?.revision });
-      assert.equal(pending.protocol, 1);
-      assert.equal(pending.worktreeLoading, true);
-      assert.equal(scans, cycle);
-      await bounded(entered.promise);
-      for (let i = 0; i < 20; i++) {
-        const before = snapshots;
-        const poll = f.snapshot(true, { previousRevision: pending.revision });
-        assert.equal(snapshots - before, 0);
-        assert.deepEqual(await poll, { unchanged: true, revision: pending.revision });
-      }
-      gate.resolve({ roots: [], active: null, warnings: [], limited: false });
-      await settled();
-      const finished = await f.snapshot(true, { previousRevision: pending.revision });
-      assert.equal(finished.worktreeLoading, false);
-      assert.deepEqual(finished.worktrees, []);
-      if (previous) assert.equal(finished.worktreeError, pending.worktreeError);
-      assert.notEqual(finished.revision, pending.revision);
-      assert.deepEqual(await f.snapshot(true, { previousRevision: finished.revision }), {
-        unchanged: true,
-        revision: finished.revision,
-      });
-      assert.equal(scans, cycle + 1);
-      previous = finished;
-      now += 30_001;
-    }
-  },
-);
 
 test("Goal snapshots skip inventory and Work requests share one pass", async (t) => {
   const f = await discoveryFixture(t),

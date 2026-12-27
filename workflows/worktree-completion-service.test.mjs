@@ -26,8 +26,6 @@ const seams = {
   "./goal/history.js": "export function readGoalHistory(){return []}",
   "./worktree/command.js":
     "export function addFlow(){};export async function removeFlow(...args){" +
-    "const phase=globalThis.__worktreeRemovalPhases;await phase.target.promise;" +
-    "args[5]('/linked');phase.targeted.resolve();await phase.preview.promise;" +
     "const consent=args[7];const preview={path:'/linked',changedFiles:['tracked']," +
     "untrackedFiles:['note'],unpushedCommits:[{sha:'abc',subject:'local'}]," +
     "activeWorkers:['worker'],lossFingerprint:'fingerprint'};consent.onPreview(preview);" +
@@ -82,13 +80,20 @@ test(
       settings: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
     };
     const service = await createWorkflowService({}, ctx, runtime, {}, { get: () => ({}) });
-    const identity = { sessionId: owner, serviceEpoch: service.serviceEpoch };
-    const read = (previousRevision) =>
-      service.handle({ ...identity, operation: "snapshot", previousRevision });
     const request = (data) =>
-      service.handle({ ...identity, requestId: randomUUID(), operation: "start", ...data });
+      service.handle({
+        sessionId: owner,
+        serviceEpoch: service.serviceEpoch,
+        requestId: randomUUID(),
+        operation: "start",
+        ...data,
+      });
     try {
-      const snapshot = await read();
+      const snapshot = await service.handle({
+        sessionId: owner,
+        serviceEpoch: service.serviceEpoch,
+        operation: "snapshot",
+      });
       assert.equal(snapshot.capabilities.ownedWorktreeCompletion, true);
       assert.deepEqual(snapshot.worktreeCompletions, []);
       assert.equal(snapshot.worktreeCompletionError, null);
@@ -116,40 +121,28 @@ test(
       );
       assert.equal(runtime.activeGoal, null);
       assert.equal(snapshot.worktreeRemovalPreview, null);
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const phase = (globalThis.__worktreeRemovalPhases = {
-          target: Promise.withResolvers(),
-          targeted: Promise.withResolvers(),
-          preview: Promise.withResolvers(),
-        });
-        await request({ action: "worktree.remove" });
-        const pending = await read();
-        assert.deepEqual(pending.protectedPaths, []);
-        phase.target.resolve();
-        await phase.targeted.promise;
-        const targeted = await read(pending.revision);
-        assert.deepEqual(targeted.protectedPaths, ["/linked"]);
-        assert.notEqual(targeted.revision, pending.revision);
-        phase.preview.resolve();
-        await new Promise((resolve) => setImmediate(resolve));
-        const preview = await read();
-        assert.equal(preview.worktreeRemovalPreview.lossFingerprint, "fingerprint");
-        assert.deepEqual(preview.worktreeRemovalPreview.activeWorkers, ["worker"]);
-        await request({
-          operation: "send",
-          operationId: preview.operationId,
-          dialogId: preview.dialog.id,
-          value: attempt === 1,
-          confirmedLoss: preview.worktreeRemovalPreview.lossFingerprint,
-        });
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      await request({ action: "worktree.remove" });
+      await new Promise((resolve) => setImmediate(resolve));
+      const preview = await service.handle({
+        sessionId: owner,
+        serviceEpoch: service.serviceEpoch,
+        operation: "snapshot",
+      });
+      assert.equal(preview.worktreeRemovalPreview.lossFingerprint, "fingerprint");
+      assert.deepEqual(preview.worktreeRemovalPreview.activeWorkers, ["worker"]);
+      await request({
+        operation: "send",
+        operationId: preview.operationId,
+        dialogId: preview.dialog.id,
+        value: true,
+        confirmedLoss: preview.worktreeRemovalPreview.lossFingerprint,
+      });
+      await new Promise((resolve) => setImmediate(resolve));
       assert.deepEqual(calls.at(-1), { confirmedLoss: "fingerprint" });
     } finally {
       service.dispose();
       configureGoalBackend(undefined);
       delete globalThis.__worktreeCompletionFixtureCalls;
-      delete globalThis.__worktreeRemovalPhases;
       rmSync(root, { recursive: true, force: true });
     }
   },

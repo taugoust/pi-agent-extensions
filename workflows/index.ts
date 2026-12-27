@@ -38,7 +38,6 @@ export default function workflows(
   };
   let goalState: ReturnType<typeof goal>;
   let pendingPermissions = 0;
-  pi.events.on("pi:goal-progress", () => service?.refreshGoalView());
   pi.events.on("permission-gate:waiting", () => {
     pendingPermissions++;
   });
