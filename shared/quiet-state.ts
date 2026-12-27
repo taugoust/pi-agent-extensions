@@ -602,6 +602,7 @@ function restore(hub: Hub, ctx: any, restarting = false) {
   const entries = sessionEntries(ctx);
   resetForRestore(hub, restarting ? "restart" : "reload");
   const history: HistoryEntry[] = [];
+  const savedReceipts = new Map<string, QuietStateReceipt>();
   for (const entry of entries) {
     if (isCustomEntry(entry, DIAGNOSTIC_CUSTOM)) restoreDiagnostic(hub, entry.data);
     if (isCustomEntry(entry, CONTROL_CUSTOM) && entry.data?.v === 1)
@@ -609,6 +610,7 @@ function restore(hub: Hub, ctx: any, restarting = false) {
     const receipt = receiptFrom(entry);
     if (receipt) {
       history.push({ type: "receipt", receipt });
+      savedReceipts.set(receipt.key, receipt);
     } else
       history.push({
         type: "message",
@@ -617,6 +619,14 @@ function restore(hub: Hub, ctx: any, restarting = false) {
       });
   }
   transition(hub, { type: "restore-history", entries: history });
+  for (const receipt of hub.receipts.values()) {
+    const saved = savedReceipts.get(receipt.key);
+    if (
+      receipt.state === "delivered" &&
+      (saved?.state !== "delivered" || saved.revision !== receipt.revision)
+    )
+      appendReceipt(hub, toItem(receipt.update, receipt.at), "delivered");
+  }
   for (const receipt of hub.receipts.values()) {
     transition(hub, {
       type: "restore-open",

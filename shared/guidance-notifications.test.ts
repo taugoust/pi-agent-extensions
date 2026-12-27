@@ -503,16 +503,37 @@ test("only a journal entry with the same ID and payload suppresses restore deliv
   const f = fixture(t);
   const matched = f.request(42),
     unmatched = f.request(43);
+  let callbacks = 0;
   f.transport("unlogged");
   f.setLive([matched, unmatched]);
   await f.emit("session_start");
+  f.quiet.enqueue(f.ctx, matched, () => callbacks++);
   await f.advance(5);
+  await f.emit("message_end", {
+    message: { role: "custom", customType: "harness-state" },
+  });
+  assert.equal(callbacks, 0);
+
   f.persist({
     customType: "harness-state",
     details: { updates: [matched, { ...unmatched, message: "Not the original payload" }] },
   });
+  await f.emit("agent_settled");
+  await f.advance(0);
+  const delivered = f.entries.filter(
+    (entry) =>
+      entry.customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE &&
+      entry.data.state === "delivered" &&
+      entry.data.update.id === matched.id,
+  );
+  assert.equal(delivered.length, 1);
+  assert.equal(callbacks, 1);
+  const savedEntries = f.entries.length;
 
-  await f.emit("session_start");
+  await f.emit("agent_settled");
+  await f.advance(0);
+  assert.equal(f.entries.length, savedEntries);
+  assert.equal(callbacks, 1);
   await f.advance(30000);
   assert.equal(f.messages.length, 2);
   assert.deepEqual(f.messages[1].message.details.updates, [unmatched]);
