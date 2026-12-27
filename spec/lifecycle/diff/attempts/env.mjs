@@ -1,6 +1,6 @@
 // The real harness behind the attempts adapter: an isolated Pi home, the driver process that
-// plays the parent Pi, and ground truth about worker processes read from /proc.
-import { spawn, spawnSync } from "node:child_process";
+// plays the parent Pi, and ground truth from each worker's systemd scope.
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -64,8 +64,6 @@ export function makeHome(pi) {
   writeFileSync(
     join(agent, "settings.json"),
     JSON.stringify({
-      // The empty job controller stands in for background-job, which needs tmux. Without a
-      // controller a worker refuses prepare_reap, so it could never seal.
       extensions: [
         join(here, "provider.ts"),
         join(repo, "questionnaire", "index.ts"),
@@ -86,6 +84,12 @@ export function makeHome(pi) {
     TMPDIR: root,
     XDG_CONFIG_HOME: join(home, "config"),
     XDG_CACHE_HOME: join(home, "cache"),
+    XDG_DATA_HOME: join(home, "data"),
+    XDG_STATE_HOME: join(home, "state"),
+    // Native scopes connect to the host user manager. All persisted fixture state is private.
+    XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+    DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+    PI_TUI_WORKER_STATE_ROOT: join(root, "p", "m"),
     PI_CODING_AGENT_DIR: agent,
     PI_OFFLINE: "1",
     PI_SKIP_VERSION_CHECK: "1",
@@ -95,10 +99,18 @@ export function makeHome(pi) {
     ...(modules ? { ATTEMPTS_PI_MODULES: modules } : {}),
     NODE_OPTIONS: "",
   };
-  return { root, cwd, env };
+  const socket = join(root, "tmux.sock");
+  env.TMUX_PANE = execFileSync(
+    "tmux",
+    ["-S", socket, "-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "sleep 86400"],
+    { env, encoding: "utf8", timeout: 10_000 },
+  ).trim();
+  env.TMUX = `${socket},0,0`;
+  return { root, cwd, env, socket };
 }
 
 export function removeHome(home) {
+  execFileSync("tmux", ["-S", home.socket, "kill-server"], { env: home.env, timeout: 10_000 });
   rmSync(home.root, { recursive: true, force: true });
 }
 
@@ -184,21 +196,14 @@ export class Driver {
 }
 
 // ---------------------------------------------------------------- Ground truth
-function stat(pid) {
-  try {
-    const text = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return text.slice(text.lastIndexOf(")") + 2).split(" ");
-  } catch {
-    return undefined;
-  }
+function systemctl(...args) {
+  return execFileSync("systemctl", ["--user", ...args], {
+    encoding: "utf8",
+    timeout: 15_000,
+  }).trim();
 }
 
-function alive(pid, token) {
-  if (!Number.isSafeInteger(pid)) return false;
-  const fields = stat(pid);
-  if (!fields || fields[0] === "Z" || fields[0] === "X") return false;
-  return token === undefined || `${pid}:${fields[19]}` === token;
-}
+const unit = (manifest) => `pi-worker-${manifest.workerEpoch}.scope`;
 
 export function readManifest(directory) {
   try {
@@ -223,41 +228,26 @@ export function observedNewReport(child, state, previousReport) {
   );
 }
 
-// Whether any process of the worker exists: the launcher or the Pi runtime it became.
+// The scope owns the whole native worker process tree.
 export function workerAlive(directory) {
   const manifest = readManifest(directory);
   if (!manifest) return false;
-  return (
-    alive(manifest.processPid, manifest.processToken) ||
-    alive(manifest.runtimePid, manifest.runtimeProcessToken)
+  return !["inactive", "failed"].includes(
+    systemctl("show", "--property=ActiveState", "--value", unit(manifest)),
   );
 }
 
-// SIGKILL the worker's process group. The launcher runs detached, so it leads its group.
 export function killWorker(directory) {
   const manifest = readManifest(directory);
-  if (!manifest) return false;
-  for (const pid of [manifest.processPid, manifest.runtimePid]) {
-    if (!Number.isSafeInteger(pid)) continue;
-    for (const target of [-pid, pid]) {
-      try {
-        process.kill(target, "SIGKILL");
-      } catch {}
-    }
-  }
+  if (!manifest || !workerAlive(directory)) return false;
+  systemctl("kill", "--signal=SIGKILL", unit(manifest));
   return true;
 }
 
-// Every worker process this home started, found by the manifest env variable in /proc.
 export function killAllWorkers(home) {
-  for (const entry of readdirSync("/proc")) {
-    if (!/^\d+$/.test(entry)) continue;
-    try {
-      const environ = readFileSync(`/proc/${entry}/environ`, "utf8");
-      if (environ.includes(`PI_TUI_WORKER_MANIFEST=${home.root}`))
-        process.kill(Number(entry), "SIGKILL");
-    } catch {}
-  }
+  const workers = join(home.root, "p", "m", "workers");
+  if (existsSync(workers))
+    for (const entry of readdirSync(workers)) killWorker(join(workers, entry));
 }
 
 // The provider reads the next numbered command file from the worker's directory.
