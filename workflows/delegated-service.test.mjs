@@ -976,7 +976,11 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   };
   t.after(() => delete globalThis.__testSavedPrs);
   f.runtime.lifetime = createLifetime();
-  t.mock.method(f.runtime.lifetime, "after", () => async () => {});
+  let retryTimers = 0;
+  t.mock.method(f.runtime.lifetime, "after", () => {
+    retryTimers++;
+    return async () => {};
+  });
   const service = await createWorkflowService({}, f.ctx, f.runtime, {}, { get: () => ({}) });
   t.after(() => service.dispose());
   const request = (data) =>
@@ -1008,14 +1012,14 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
       ref: receipt.ref,
       event: receipt.event,
       eventId: receipt.eventId,
-      attempts: receipt.attempts,
       reason: receipt.reason,
     },
-    { ref, event: event.event, eventId: event.watchEventId, attempts: 1, reason: failure.message },
+    { ref, event: event.event, eventId: event.watchEventId, reason: failure.message },
   );
   assert.notEqual(visible.notice, cancelled.notice);
   assert.ok(visible.notice.includes(failure.message));
   assert.equal(f.starts(), 0);
+  assert.equal(retryTimers, 0);
 });
 
 test("Taskwarrior question history is read-only in status and bridge snapshots", async (t) => {

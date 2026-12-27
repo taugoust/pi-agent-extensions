@@ -504,7 +504,10 @@ export async function createWorkflowGoals(
         try {
           await delegated.refresh();
           current();
-          if (initial) prTracking.sync();
+          if (initial) {
+            prTracking.sync();
+            await prTracking.recover();
+          }
         } catch (error) {
           if (initial) notice.value = `Saved Goal refresh failed: ${String(error).slice(0, 1000)}`;
         }

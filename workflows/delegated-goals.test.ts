@@ -510,10 +510,8 @@ test("only a stopped pi-auto saved Goal can accept host-checked PR registration"
     checkedPr.ref,
     "ci-green",
     "forge status temporarily unavailable",
-    1,
     "watch-id:1",
   );
-  assert.equal(failedWatch.entries[0].hostPrFailures?.[0].attempts, 1);
   const recoveredWatch = await registry.recordHostPr(
     checkedPr.ref,
     { ...checkedPr, ci: "green", checkedAt: 124 },

@@ -38,12 +38,13 @@ export function createWorkflowPrTracking(
   current: () => void,
   notice: { value: string | null },
 ) {
-  const savedPrOwners = new Map<string, Set<string>>();
   const savedPrWatchers = new PrWatchers(
-    (ref, event) => processSavedPrEvent(ref, event, 0),
+    async (ref, event) => {
+      await processSavedPrEvent(ref, event);
+      await recoverSavedPrFailures(ref, event.watchEventId);
+    },
     () => lifetime,
   );
-  const savedPrRetries = new Map<string, () => Promise<void>>();
   const SAVED_PR_EVENTS = new Set([
     "review",
     "comment",
@@ -54,17 +55,7 @@ export function createWorkflowPrTracking(
     "closed",
     "error",
   ]);
-  function scheduleSavedPrRetry(ref: string, event: PrEvent, attempt: number) {
-    if (attempt > 3 || savedPrRetries.has(ref)) return;
-    const delays = [1_000, 5_000, 15_000];
-    const delay = delays[Math.min(attempt - 1, delays.length - 1)];
-    const cancel = lifetime.after("saved-pr-retry", delay, () => {
-      savedPrRetries.delete(ref);
-      return processSavedPrEvent(ref, event, attempt);
-    });
-    savedPrRetries.set(ref, cancel);
-  }
-  async function processSavedPrEvent(ref: string, event: PrEvent, attempt: number) {
+  async function processSavedPrEvent(ref: string, event: PrEvent) {
     const eventId =
       event.watchEventId ?? createHash("sha256").update(JSON.stringify(event)).digest("hex");
     if (!SAVED_PR_EVENTS.has(event.event)) return;
@@ -137,18 +128,29 @@ export function createWorkflowPrTracking(
         }
       }
       await delegated.clearHostPrFailure(ref, eventId);
-      void savedPrRetries.get(ref)?.();
-      savedPrRetries.delete(ref);
     } catch (error) {
       if (lifetime.closed) return;
       const reason = error instanceof Error ? error.message : String(error);
-      notice.value = `Saved Goal PR watch retained for retry: ${reason.slice(0, 800)}`;
-      await delegated.recordHostPrFailure(ref, event.event, reason, attempt + 1, eventId);
-      scheduleSavedPrRetry(ref, event, attempt + 1);
+      notice.value = `Saved Goal PR watch retained for recovery: ${reason.slice(0, 800)}`;
+      await delegated.recordHostPrFailure(ref, event.event, reason, eventId);
     }
   }
+  async function recoverSavedPrFailures(excludeRef?: string, excludeEventId?: string) {
+    const failures = new Map<string, PrEvent>();
+    for (const entry of delegated.snapshot().entries) {
+      for (const failure of entry.hostPrFailures ?? []) {
+        if (failure.ref === excludeRef && failure.eventId === excludeEventId) continue;
+        const key = JSON.stringify([failure.ref, failure.eventId]);
+        failures.set(key, {
+          event: failure.event,
+          pr: failure.ref,
+          watchEventId: failure.eventId,
+        });
+      }
+    }
+    for (const event of failures.values()) await processSavedPrEvent(event.pr, event);
+  }
   function syncSavedPrWatchers() {
-    savedPrOwners.clear();
     const refs = new Set<string>();
     for (const entry of delegated.snapshot().entries) {
       if (
@@ -158,16 +160,7 @@ export function createWorkflowPrTracking(
         continue;
       for (const ref of openPrRefs(entry.hostPrs)) {
         refs.add(ref);
-        const owners = savedPrOwners.get(ref) ?? new Set<string>();
-        owners.add(entry.id);
-        savedPrOwners.set(ref, owners);
       }
-      for (const failure of entry.hostPrFailures ?? [])
-        scheduleSavedPrRetry(
-          failure.ref,
-          { event: failure.event, pr: failure.ref, watchEventId: failure.eventId },
-          failure.attempts,
-        );
     }
     savedPrWatchers.sync([...refs]);
   }
@@ -191,6 +184,7 @@ export function createWorkflowPrTracking(
   }
   return {
     sync: syncSavedPrWatchers,
+    recover: recoverSavedPrFailures,
     async verifyCompletion(entry: Readonly<DelegatedGoalEntry>) {
       const executor = childExecutor();
       // Backend choice is pinned to the exact retained child identity at launch. Never

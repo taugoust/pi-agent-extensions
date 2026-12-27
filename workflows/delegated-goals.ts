@@ -128,7 +128,6 @@ export type DelegatedGoalEntry = {
     event: string;
     eventId: string;
     at: number;
-    attempts: number;
     reason: string;
   }>;
   /** Projection only: not a lifecycle transition or authority to execute. */
@@ -1617,7 +1616,6 @@ export class DelegatedGoalRegistry {
     ref: string,
     event: string,
     reason: string,
-    attempts: number,
     eventId: string,
   ): Promise<DelegatedGoals> {
     return this.enqueue(async () => {
@@ -1633,7 +1631,6 @@ export class DelegatedGoalRegistry {
             event: event.slice(0, 64),
             eventId: eventId.slice(0, 256),
             at: Date.now(),
-            attempts: Math.max(1, Math.min(20, attempts)),
             reason: reason.slice(0, 1000),
           },
         ].slice(-MAX_PI_AUTO_GOAL_PRS);
