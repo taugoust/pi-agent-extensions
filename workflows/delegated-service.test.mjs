@@ -2407,11 +2407,11 @@ test(
     for (let cycle = 0; cycle < 2; cycle++) {
       entered = deferred();
       gate = deferred();
-      await f.snapshot(true, { previousRevision: previous?.revision });
+      const pending = await f.snapshot(true, { previousRevision: previous?.revision });
+      assert.equal(pending.protocol, 1);
+      assert.equal(pending.worktreeLoading, true);
       assert.equal(scans, cycle);
       await bounded(entered.promise);
-      const pending = await f.snapshot(true, { previousRevision: previous?.revision });
-      assert.equal(pending.worktreeLoading, true);
       for (let i = 0; i < 20; i++) {
         const before = snapshots;
         const poll = f.snapshot(true, { previousRevision: pending.revision });

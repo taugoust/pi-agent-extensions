@@ -137,9 +137,8 @@ export async function createWorkflowService(
       runtime.settings.continuationLimits.noProgressTurns,
     ]);
   }
-  async function snapshot(includeWorktrees = false) {
+  async function snapshot() {
     current();
-    if (includeWorktrees) inventory.schedule();
     const goals = catalog.snapshot();
     observeContext();
     return {
@@ -430,14 +429,14 @@ export async function createWorkflowService(
       if (r.includeWorktrees !== undefined && typeof r.includeWorktrees !== "boolean")
         throw new Error("Invalid worktree inventory request");
       observeContext();
+      if (r.includeWorktrees === true) inventory.schedule();
       const unchanged = r.inspectGoalId === undefined && readRevision.unchanged(r.previousRevision);
       if (unchanged) {
         catalog.refresh();
-        if (r.includeWorktrees === true) inventory.schedule();
         return unchanged;
       }
       await catalog.inspectGoal(r.inspectGoalId);
-      return snapshot(r.includeWorktrees === true);
+      return snapshot();
     }
     if (!uuid.test(r.requestId ?? "") || !["start", "send", "cancel"].includes(r.operation))
       throw new Error("Invalid workflow mutation");
