@@ -581,7 +581,6 @@ export async function createWorkflowGoals(
     await delegated.refresh();
     current();
     prTracking.sync();
-    signal?.throwIfAborted();
     await prTracking.recover();
     current();
     signal?.throwIfAborted();
@@ -1255,7 +1254,6 @@ export async function createWorkflowGoals(
       current();
       await prTracking.recover();
       current();
-      signal?.throwIfAborted();
       return result;
     },
     forgetLegacyGoalFromHumanUi,
