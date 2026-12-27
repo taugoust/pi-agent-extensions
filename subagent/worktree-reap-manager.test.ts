@@ -350,7 +350,6 @@ test("retained manifest/spec policy disagreement cannot silently opt out of clea
     controlSocket: join(c.directory, "control.sock"),
     sessionFile: join(c.directory, "session.jsonl"),
     cleanupWorktreesOnReap: true,
-    presentation: "background",
     placement: {
       socketPath: "/tmp/fixture",
       serverEpoch: "1:2",

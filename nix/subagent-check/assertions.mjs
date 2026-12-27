@@ -8,10 +8,9 @@ const imported = await import(pathToFileURL(process.argv[2]).href);
 const backend = await import(pathToFileURL(process.argv[3]).href);
 const mode = await import(pathToFileURL(process.argv[4]).href);
 const background = await import(pathToFileURL(process.argv[5]).href);
-const handoff = await import(pathToFileURL(process.argv[6]).href);
-const artifacts = await import(pathToFileURL(process.argv[7]).href);
-const permissions = await import(pathToFileURL(process.argv[8]).href);
-const permissionProtocol = await import(pathToFileURL(process.argv[9]).href);
+const artifacts = await import(pathToFileURL(process.argv[6]).href);
+const permissions = await import(pathToFileURL(process.argv[7]).href);
+const permissionProtocol = await import(pathToFileURL(process.argv[8]).href);
 assert.equal(background.backgroundSubagentsSurviveShutdown("reload"), true);
 for (const reason of ["quit", "new", "resume", "fork", undefined]) {
   assert.equal(background.backgroundSubagentsSurviveShutdown(reason), false);
@@ -733,7 +732,7 @@ if (process.platform === "linux") {
     proxyRelay.environment[permissionProtocol.SUBAGENT_PERMISSION_SOCKET_ENV];
   process.env[permissionProtocol.SUBAGENT_PERMISSION_TOKEN_ENV] =
     proxyRelay.environment[permissionProtocol.SUBAGENT_PERMISSION_TOKEN_ENV];
-  const proxyModule = await import(pathToFileURL(process.argv[10]).href + "?proxy-check");
+  const proxyModule = await import(pathToFileURL(process.argv[9]).href + "?proxy-check");
   const proxy = proxyModule.default?.default ?? proxyModule.default ?? proxyModule;
   const proxyHandlers = new Map();
   let proxyBash;
@@ -847,91 +846,6 @@ if (process.platform === "linux") {
   fatalSocket.destroy();
   fatalRelay.dispose();
 }
-
-const tick = () => new Promise((resolve) => setImmediate(resolve));
-let finishForeground;
-let updateForeground;
-const foregroundUpdates = [];
-const foreground = new handoff.DetachableForegroundExecution(
-  async (_signal, update) => {
-    updateForeground = update;
-    return await new Promise((resolve) => {
-      finishForeground = resolve;
-    });
-  },
-  (update) => foregroundUpdates.push(update),
-);
-await tick();
-updateForeground("working");
-finishForeground("foreground-result");
-assert.deepEqual(await foreground.waitForDecision(), {
-  kind: "completed",
-  result: "foreground-result",
-});
-assert.deepEqual(foregroundUpdates, ["working"]);
-assert.equal(await foreground.detach(async () => "too-late"), undefined);
-
-let finishDetached;
-let updateDetached;
-let unsubscribeDetached = () => {};
-const detachedForegroundUpdates = [];
-const detachedBackgroundUpdates = [];
-const detached = new handoff.DetachableForegroundExecution(
-  async (_signal, update) => {
-    updateDetached = update;
-    return await new Promise((resolve) => {
-      finishDetached = resolve;
-    });
-  },
-  (update) => detachedForegroundUpdates.push(update),
-);
-await tick();
-updateDetached("before handoff");
-const detachedValue = await detached.detach(async (execution) => {
-  unsubscribeDetached = execution.subscribe((update) => detachedBackgroundUpdates.push(update));
-  return "subagent-job-detached";
-});
-assert.equal(detachedValue, "subagent-job-detached");
-assert.deepEqual(await detached.waitForDecision(), {
-  kind: "detached",
-  value: "subagent-job-detached",
-});
-updateDetached("after handoff");
-assert.deepEqual(detachedForegroundUpdates, ["before handoff"]);
-assert.deepEqual(detachedBackgroundUpdates, ["before handoff", "after handoff"]);
-finishDetached("detached-result");
-assert.equal(await detached.completion, "detached-result");
-unsubscribeDetached();
-
-let finishDuringFailedAdoption;
-const failedAdoption = new handoff.DetachableForegroundExecution(
-  async () =>
-    await new Promise((resolve) => {
-      finishDuringFailedAdoption = resolve;
-    }),
-);
-await tick();
-await assert.rejects(
-  failedAdoption.detach(async () => {
-    finishDuringFailedAdoption("completed-during-adoption");
-    await tick();
-    throw new Error("adoption unavailable");
-  }),
-  Error,
-);
-assert.deepEqual(await failedAdoption.waitForDecision(), {
-  kind: "completed",
-  result: "completed-during-adoption",
-});
-
-const abortedForeground = new handoff.DetachableForegroundExecution(async (signal) => {
-  if (signal.aborted) throw signal.reason;
-  return await new Promise((_resolve, reject) => {
-    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-  });
-});
-abortedForeground.abort(new Error("foreground stopped"));
-await assert.rejects(abortedForeground.waitForDecision());
 
 const stateRoot = `${process.env.TMPDIR}/background-subagents`;
 const manager = new background.BackgroundSubagentManager(stateRoot);

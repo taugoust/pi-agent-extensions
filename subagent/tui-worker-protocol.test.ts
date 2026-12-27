@@ -110,11 +110,6 @@ test("placement requires exact server/session/window/pane identities", () => {
     { serverEpoch: "" },
   ])
     assert.throws(() => parseTuiWorkerPlacement({ ...placement, ...mutation }));
-  assert.deepEqual(parseTuiWorkerRequest({ ...identity, operation: "promote", placement }), {
-    ...identity,
-    operation: "promote",
-    placement,
-  });
 });
 
 test("panel user prompts have a separate authenticated origin from parent instructions", () => {
@@ -189,7 +184,6 @@ test("public discovery strips control capability and clones nested placement", (
     controlSocket: "/tmp/worker/control.sock",
     sessionFile: "/tmp/worker/session.jsonl",
     placement,
-    presentation: "background",
   };
   const exposed = publicTuiWorkerManifest(manifest);
   assert.equal(Object.hasOwn(exposed, "controlToken"), false);

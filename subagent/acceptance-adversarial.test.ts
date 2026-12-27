@@ -52,7 +52,6 @@ function manifestAt(directory: string, cwd: string, gates: any[]) {
       paneId: "%1",
       ownershipNonce: "e".repeat(64),
     },
-    presentation: "background" as const,
   };
 }
 

@@ -31,7 +31,6 @@ async function fixture(
     controlToken: "d".repeat(64),
     controlSocket: join(root, "control.sock"),
     sessionFile: join(root, "session.jsonl"),
-    presentation: "background",
     placement: {
       socketPath: "/tmp/tmux",
       serverEpoch: "1:2",

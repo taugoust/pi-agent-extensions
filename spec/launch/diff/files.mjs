@@ -91,7 +91,6 @@ function manifestOf(dir, n) {
     },
     panePid: 1,
     paneProcessToken: "1:1",
-    presentation: "background",
     execution: "tmux",
     launchMode: "none",
     acceptance: [],

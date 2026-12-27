@@ -11,7 +11,7 @@ import net from "node:net";
 import { AdmissionLane } from "../idle-context-warning/admission.ts";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { workerUnit } from "./worker-scope.ts";
+import { stopWorkerScope, workerLockPath, workerUnit } from "./worker-scope.ts";
 import { createHash } from "node:crypto";
 import { TuiWorkerStore, readPrivateJson, validateWorkerManifest } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
@@ -75,7 +75,6 @@ export function manifestAt(directory: string): TuiWorkerManifest {
       paneId: "%1",
       ownershipNonce: "e".repeat(64),
     },
-    presentation: "background",
     launchMode: "none",
   };
 }
@@ -389,12 +388,19 @@ test("stopped worker status reads its saved record after cancel", async () => {
   // The worker's Pi runs in its attempt's scope.
   const workerProcess = spawn(
     "systemd-run",
-    ["--user", "--scope", "--quiet", "--unit", workerUnit(manifest), "--"].concat(
-      process.execPath,
-      "-e",
-      "console.log('up'); setInterval(() => {}, 1000)",
-    ),
-    { stdio: ["ignore", "pipe", "ignore"] },
+    [
+      "--user",
+      "--scope",
+      "--quiet",
+      "--unit",
+      workerUnit(manifest),
+      "--",
+      "flock",
+      "--close",
+      "--nonblock",
+      workerLockPath(manifest),
+    ].concat(process.execPath, "-e", "console.log('up'); setInterval(() => {}, 1000)"),
+    { detached: true, stdio: ["ignore", "pipe", "ignore"] },
   );
   await once(workerProcess.stdout!, "data");
   store.writeManifest(manifest);
@@ -414,7 +420,7 @@ test("stopped worker status reads its saved record after cancel", async () => {
     await worker.close();
     await assert.rejects(callTuiWorker(manifest, { operation: "status" }), { code: "ENOENT" });
     const exited = once(workerProcess, "exit");
-    workerProcess.kill("SIGKILL");
+    await stopWorkerScope(manifest);
     await exited;
     const status = await callTuiWorker(manifest, { operation: "status" });
     assert.equal(status.ok, true);
@@ -452,11 +458,7 @@ test("stopped worker status reads its saved record after cancel", async () => {
     );
   } finally {
     await worker.close();
-    if (workerProcess.exitCode === null && workerProcess.signalCode === null) {
-      const exited = once(workerProcess, "exit");
-      workerProcess.kill("SIGKILL");
-      await exited;
-    }
+    await stopWorkerScope(manifest);
     await rm(directory, { recursive: true, force: true });
   }
 });

@@ -9,8 +9,9 @@
 // the scripted executor keeps it open until the model decides the fate of attempt (t1, n):
 //
 //   goalCommitLaunch                     the call returns the identity of (t1, n)
-//   (t1, n) stopped with outcome NoEffect the call throws DelegatedGoalNoEffectError
-//   (t1, n) stopped with another outcome  the call throws a plain Error (failed after its gate)
+//   (t1, n) stopped                      the call returns the identity of (t1, n), which the
+//                                        registry then observes stopped. The real launch
+//                                        returns once the attempt is created
 //   goalReconcile, (t1, n) never existed  the call throws DelegatedGoalNoEffectError. The model
 //                                        allows this only in a later epoch, so the call has
 //                                        usually died with its registry already
@@ -57,7 +58,7 @@ const { stepWorkerTurn, initialWorkerState, initialWorkerTurnControl } = await i
   new URL("subagent/worker-turn-machine.ts", root).href
 );
 const { goalRegistryFixture } = await import(new URL("tests/goal-registry-fixture.ts", root).href);
-const { DelegatedGoalLaunchFailure, DelegatedGoalNoEffectError } = await import(
+const { DelegatedGoalNoEffectError } = await import(
   new URL("shared/delegated-goal-errors.ts", root).href
 );
 
@@ -192,11 +193,13 @@ class Replay {
         return { status: status === "active" ? "paused" : status, executionStopped: true };
       },
       observe: async (entry) => this.observe(entry),
+      // The real inventory finds every unreaped attempt, since each is created before it runs.
       findLaunch: async () => {
-        const attempt = this.attempt(intentNumber(this.world.goal));
+        const n = intentNumber(this.world.goal);
+        const attempt = this.attempt(n);
         if (attempt && !["Stopped", "Reaped"].includes(attempt.phase))
           throw new Error("Unrecorded launch attempt may still be live");
-        return null;
+        return attempt?.phase === "Stopped" ? identity(n) : null;
       },
       verifyStopped: async (entry) => {
         if (!entry.child) return;
@@ -446,27 +449,29 @@ class Replay {
   async settleLaunch(stepInfo, how) {
     const call = this.inflight;
     this.inflight = null;
-    if (how === "commit") {
-      call.result.resolve(identity(call.n));
-    } else if (how === "no-effect") {
+    // A created attempt is committed. One that stopped is then observed, as the real executor
+    // observes a worker that never started. Only an attempt never created had no effect.
+    if (how === "no-effect") {
       call.result.reject(new DelegatedGoalNoEffectError(`Attempt ${call.n} never started`));
     } else {
-      call.result.reject(
-        new DelegatedGoalLaunchFailure(
-          `Attempt ${call.n} failed after its launch gate`,
-          identity(call.n),
-        ),
-      );
+      call.result.resolve(identity(call.n));
     }
     const result = await call.outcome;
-    if (how === "commit" && !result.ok) {
+    if (how === "failed") {
+      this.world = stepInfo.state;
+      const error = await this.refresh();
+      if (error)
+        return this.mismatch(stepInfo, "failed-launch-observation-failed", {
+          error: errorText(error),
+        });
+    }
+    if (how !== "no-effect" && !result.ok) {
       return this.mismatch(stepInfo, `${call.kind}-commit-refused`, {
         error: errorText(result.error).split("\n")[0],
       });
     }
     // Why an intent could still be pending after this launch. None after a commit.
-    const causes = { failed: "failed-launch", "no-effect": "no-effect-launch" };
-    this.intentCause = causes[how] ?? null;
+    this.intentCause = how === "no-effect" ? "no-effect-launch" : null;
     return true;
   }
 
@@ -535,7 +540,7 @@ class Replay {
       const was = this.attempt(this.inflight.n, before);
       if (a && a.phase === "Stopped" && was?.phase !== "Stopped") {
         this.covered.add(move);
-        return this.settleLaunch(stepInfo, a.outcome === "NoEffect" ? "no-effect" : "failed");
+        return this.settleLaunch(stepInfo, "failed");
       }
       return true;
     }

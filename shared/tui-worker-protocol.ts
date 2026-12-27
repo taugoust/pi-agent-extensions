@@ -45,7 +45,6 @@ type TuiWorkerManifestBase = {
   /** Separate operator channel verifies this hash; generic control never does. */
   operatorCapabilityHash?: string;
   launchMode?: "guard-only" | "none" | "pi-auto-controller";
-  foregroundOwner?: { pid: number; token: string };
   acceptance?: string[];
   verification?: import("../subagent/acceptance.ts").VerificationGate[];
   tools?: string[];
@@ -86,7 +85,6 @@ type TuiWorkerManifestBase = {
 };
 export type TuiWorkerManifest = TuiWorkerManifestBase & {
   execution?: "tmux";
-  presentation: "foreground-staged" | "background";
   placement: TuiWorkerPlacement;
   panePid?: number;
   paneProcessToken?: string;
@@ -172,7 +170,6 @@ export type TuiWorkerOperation =
   // owned terminal jobs, then seals the boundary before a launcher removes the
   // verified pane. It must reject a busy child; cancel is never implicit.
   | { operation: "prepare_reap"; force?: boolean; reason?: string; cleanupGeneration?: number }
-  | { operation: "promote"; placement: TuiWorkerPlacement }
   /** A restarted owner hands a live worker a fresh guidance socket and token. */
   | { operation: "rebind_guidance"; binding: GuidanceBinding }
   | {
@@ -319,7 +316,6 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
     exit: [],
     jobs: ["params"],
     prepare_reap: [],
-    promote: ["placement"],
     rebind_guidance: ["binding"],
     idle_decision: ["decisionRequestId", "choice"],
   };
@@ -394,8 +390,6 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
         ...(data.acknowledgment === undefined ? {} : { acknowledgment: "enqueue" as const }),
       };
     }
-    case "promote":
-      return { ...identity, operation, placement: parseTuiWorkerPlacement(data.placement) };
     case "rebind_guidance":
       return { ...identity, operation, binding: parseGuidanceBinding(data.binding) };
     case "idle_decision": {
@@ -491,7 +485,6 @@ export function publicTuiWorkerManifest(
     controlSocket: manifest.controlSocket,
     sessionFile: manifest.sessionFile,
     placement: manifest.placement,
-    presentation: manifest.presentation,
     execution: manifest.execution,
     launchMode: manifest.launchMode,
     panePid: manifest.panePid,

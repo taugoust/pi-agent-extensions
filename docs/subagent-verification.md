@@ -9,7 +9,6 @@ Optional `verification` supplies explicit command gates, separately from those c
 {
   "task": "Implement the requested change",
   "acceptance": ["The requested behavior is implemented and tested"],
-  "background": true,
   "verification": [
     { "command": "nix develop --command make test", "timeoutMs": 120000 },
     {

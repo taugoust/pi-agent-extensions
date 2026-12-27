@@ -45,7 +45,6 @@ function retainedGoal(root: string, number: number, attempt: number) {
     controlSocket: store.path("control.sock"),
     sessionFile,
     launchMode: "none" as const,
-    presentation: "background" as const,
     placement: {
       socketPath: "/tmp/137-private/tmux.sock",
       serverEpoch: "1:2",

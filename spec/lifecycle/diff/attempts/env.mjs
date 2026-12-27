@@ -1,5 +1,5 @@
 // The real harness behind the attempts adapter: an isolated Pi home, the driver process that
-// plays the parent Pi, and ground truth from each worker's systemd scope.
+// plays the parent Pi, and ground truth from each worker's lifetime flock.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -228,18 +228,26 @@ export function observedNewReport(child, state, previousReport) {
   );
 }
 
-// The scope owns the whole native worker process tree.
+// flock's holder is the Pi launcher, not jobs that survive Pi in the worker's scope.
 export function workerAlive(directory) {
-  const manifest = readManifest(directory);
-  if (!manifest) return false;
-  return !["inactive", "failed"].includes(
-    systemctl("show", "--property=ActiveState", "--value", unit(manifest)),
-  );
+  try {
+    execFileSync("flock", ["-n", join(directory, "pi.flock"), "true"], { timeout: 15_000 });
+    return false;
+  } catch (error) {
+    if (error.status !== 1) throw error;
+    return true;
+  }
 }
 
 export function killWorker(directory) {
   const manifest = readManifest(directory);
-  if (!manifest || !workerAlive(directory)) return false;
+  if (
+    !manifest ||
+    ["inactive", "failed"].includes(
+      systemctl("show", "--property=ActiveState", "--value", unit(manifest)),
+    )
+  )
+    return false;
   systemctl("kill", "--signal=SIGKILL", unit(manifest));
   return true;
 }

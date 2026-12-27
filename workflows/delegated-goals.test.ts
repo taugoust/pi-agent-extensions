@@ -11,11 +11,9 @@ import {
 import { validateSavedGoalControl } from "./saved-goal-control.ts";
 import { goalRegistryFixture } from "../tests/goal-registry-fixture.ts";
 import { resolveGoalLimits, DEDICATED_GOAL_LIMITS } from "../shared/delegated-goal-policy.ts";
-import {
-  DelegatedGoalLaunchFailure,
-  DelegatedGoalNoEffectError,
-} from "../shared/delegated-goal-errors.ts";
+import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import { createDelegatedGoalExecutor } from "../subagent/goal-executor.ts";
+import { launching } from "../tests/goal-launch-fixture.ts";
 import { normalizeGoalPrs } from "./goal/prs.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -1473,39 +1471,6 @@ test(
   },
 );
 
-test("failed pi-auto bootstrap preserves identity and recovery guidance", async () => {
-  const f = fixture();
-  await f.registry.mutate("parent", {
-    action: "goals.create",
-    requestId: "create-pi-auto",
-    expectedGoalId: null,
-    objective: "preserve a failed bootstrap",
-    repos: ["/workspace/project"],
-  });
-  const initial = f.registry.snapshot().entries[0];
-  const failed = {
-    taskId: "task-failed-vm",
-    childId: "child-failed-vm",
-    jobId: "job-failed-vm",
-    attempt: 1,
-    backend: "pi-auto" as const,
-    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
-    repos: ["/workspace/project"],
-  };
-  f.executor.start = async () => {
-    throw new DelegatedGoalLaunchFailure("bootstrap failed", failed);
-  };
-  await assert.rejects(f.act(initial, "goals.start"), /bootstrap failed/);
-  f.executor.observe = async () => {
-    throw new Error("Pi Auto stop is not proven: retained child session identity changed");
-  };
-  await assert.rejects(f.act(f.registry.snapshot().entries[0], "goals.pause"), /blocked/);
-  const reason = f.registry.blockedReason(initial.id)!;
-  // The backend's error reaches the user. Native cancel advice for the job does not apply.
-  assert.ok(!reason.includes(failed.jobId));
-  assert.deepEqual(f.registry.snapshot().entries[0].child, failed);
-});
-
 test("live action progress and retained recovery preserve the mutation fence", async () => {
   const f = fixture();
   const store = goalRegistryFixture();
@@ -1600,36 +1565,6 @@ test("uncertain failure after launch effect retains the intent", async () => {
   assert.equal(f.registry.snapshot().entries[0].status, "paused");
 });
 
-test("failed start records the exact launched attempt for intent reconciliation", async () => {
-  const f = fixture();
-  await f.create("start must reconcile its attempted child");
-  const initial = f.registry.snapshot().entries[0];
-  const failedChild = {
-    taskId: "task:failed-start",
-    childId: "child:failed-start:1",
-    jobId: "job:failed-start:1",
-    attempt: 1,
-    model: "fixture",
-  };
-  f.executor.start = async () => {
-    throw new DelegatedGoalLaunchFailure("Worker readiness timed out", failedChild);
-  };
-
-  await assert.rejects(f.act(initial, "goals.start"));
-  assert.deepEqual(f.registry.snapshot().entries[0].child, failedChild);
-  assert.ok(f.registry.blockedReason(initial.id));
-
-  f.executor.observe = async (entry) => {
-    assert.deepEqual(entry.child, failedChild);
-    return { status: "paused", executionStopped: true, waiting: null };
-  };
-  f.executor.start = async () => ({ ...failedChild, attempt: 2, childId: "child:retry" });
-  const retried = await f.act(f.registry.snapshot().entries[0], "goals.start");
-  assert.equal(retried.entries[0].status, "active");
-  assert.equal(retried.entries[0].child?.childId, "child:retry");
-  assert.equal(f.registry.blockedReason(initial.id), null);
-});
-
 test("stale start intent uses the real executor coordinator inventory", async () => {
   const f = fixture();
   await f.create("resume a parent-crashed launch");
@@ -1670,9 +1605,7 @@ test("stale start intent uses the real executor coordinator inventory", async ()
   const executor = createDelegatedGoalExecutor({
     sessionId: "parent",
     runtimeId: "runtime",
-    async launch() {
-      return handle;
-    },
+    ...launching(() => handle),
     async findLaunch(observed) {
       assert.equal(observed.id, entry.id);
       verified++;

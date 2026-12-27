@@ -576,7 +576,6 @@ function manifestAt(directory: string, gates?: VerificationGate[]): TuiWorkerMan
       paneId: "%1",
       ownershipNonce: "e".repeat(64),
     },
-    presentation: "background",
     launchMode: "none",
     acceptance: ["real check"],
     verification: gates,

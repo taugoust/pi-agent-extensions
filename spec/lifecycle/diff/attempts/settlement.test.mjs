@@ -1,6 +1,32 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { observedNewReport } from "./env.mjs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { observedNewReport, workerAlive } from "./env.mjs";
+
+test("Pi liveness follows its lifetime flock without a manifest or scope lookup", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "attempt-flock-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  assert.equal(workerAlive(directory), false);
+  const holder = spawn("flock", [
+    "-o",
+    "-n",
+    join(directory, "pi.flock"),
+    process.execPath,
+    "-e",
+    "process.stdout.write('ready'); process.stdin.resume();",
+  ]);
+  t.after(() => holder.kill());
+  await once(holder.stdout, "data");
+  assert.equal(workerAlive(directory), true);
+  const exited = once(holder, "exit");
+  holder.stdin.end();
+  assert.deepEqual(await exited, [0, null]);
+  assert.equal(workerAlive(directory), false);
+});
 
 test("a cancelled view of the previous run is not this run's settlement", () => {
   const child = { status: "cancelled", report: "cancelled-report" };

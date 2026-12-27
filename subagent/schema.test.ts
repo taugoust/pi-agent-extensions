@@ -11,19 +11,20 @@ process.env.PI_TUI_WORKER_STATE_ROOT = join(root, "tui-state");
 process.env.PI_CODING_AGENT_DIR = join(root, "agent");
 delete process.env[TUI_WORKER_MANIFEST_ENV];
 delete process.env.PI_DEDICATED_GOAL_CHILD;
-process.env.PI_SUPERVISED = "1";
-const { default: subagent } = await import("./index.ts");
+const { default: subagent, validateBackgroundOperation } = await import("./index.ts");
 
 test.after(() => rm(root, { recursive: true, force: true }));
 
-function subagentTool() {
+function subagentTool(commands = new Set<string>()) {
   const tools = new Map<string, any>();
   subagent({
     on() {},
     registerTool(tool: any) {
       tools.set(tool.name, tool);
     },
-    registerCommand() {},
+    registerCommand(name: string) {
+      commands.add(name);
+    },
     registerShortcut() {},
     registerMessageRenderer() {},
     sendMessage() {},
@@ -42,10 +43,12 @@ function subagentParameters() {
 
 test("publish uses the supervised adapter and exact Draft identity", async () => {
   const calls: unknown[] = [];
-  (globalThis as any).__AGENTSH_PI__ = {
+  const controller = new AbortController();
+  const bridge = {
     getSupervisorState: () => ({ configured: true, active: true, protocol: "rest" }),
     subagentAdapter: {
-      async execute(_id: string, params: unknown) {
+      async execute(_id: string, params: unknown, signal: AbortSignal) {
+        assert.equal(signal, controller.signal);
         calls.push(params);
         return { content: [{ type: "text", text: "Publication approval requested" }], details: {} };
       },
@@ -55,12 +58,15 @@ test("publish uses the supervised adapter and exact Draft identity", async () =>
     },
   };
   try {
+    process.env.PI_SUPERVISED = "1";
     const tool = subagentTool();
+    assert.ok(tool.parameters.properties.background);
+    (globalThis as any).__AGENTSH_PI__ = bridge;
     const draftId = "session-12345678-1234-4234-9234-123456789abc";
     await tool.execute(
       "public-publish-regression",
       { mode: "draft", action: "publish", draft_id: draftId },
-      undefined,
+      controller.signal,
       undefined,
       { sessionManager: { getSessionId: () => "public-publish-session" }, cwd: process.cwd() },
     );
@@ -74,8 +80,18 @@ test("publish uses the supervised adapter and exact Draft identity", async () =>
       },
     ]);
   } finally {
+    delete process.env.PI_SUPERVISED;
     delete (globalThis as any).__AGENTSH_PI__;
   }
+});
+
+test("native tools expose no launch selector or handoff", () => {
+  const commands = new Set<string>();
+  const tool = subagentTool(commands);
+  assert.equal(Object.hasOwn(tool.parameters.properties, "background"), false);
+  assert.equal(new RegExp(tool.parameters.properties.operation.pattern).test("promote"), false);
+  assert.throws(() => validateBackgroundOperation({ operation: "promote" }));
+  assert.equal(commands.has("background"), false);
 });
 
 test("tasks and chain items still require a task and acceptance criteria", () => {

@@ -57,7 +57,7 @@
       "        or (not(known(s, (\"t1\", n))) and s.goal.intentEpoch < s.epoch))"
     ],
     "replace": ["    | LaunchIntent(n) =>", "      s.up"],
-    "invariant": "noUntrackedCoordinator",
+    "invariant": "runningMeansActive",
     "step": "goalFocusCrash"
   },
   {

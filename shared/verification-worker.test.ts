@@ -20,7 +20,6 @@ function fixture() {
     controlToken: "d".repeat(64),
     sessionFile: join(directory, "session.jsonl"),
     controlSocket: join(directory, "control.sock"),
-    presentation: "background",
     launchMode: "none",
     placement: {
       socketPath: "/tmp/test-tmux",
@@ -65,7 +64,6 @@ test(
         { workerEpoch: "bad" },
         { ownerSessionId: "" },
         { execution: "rpc" },
-        { presentation: "hidden" },
         { sessionFile: "/tmp/foreign-session" },
         { controlSocket: "/tmp/foreign-control" },
         { placement: { ...f.manifest.placement, ownershipNonce: "bad" } },

@@ -15,7 +15,6 @@ const manifest = {
   controlToken: "d".repeat(64),
   controlSocket: "/private/worker.sock",
   sessionFile: "/private/session.jsonl",
-  presentation: "background",
   placement: {
     socketPath: "/tmp/tmux",
     serverEpoch: "1:2",

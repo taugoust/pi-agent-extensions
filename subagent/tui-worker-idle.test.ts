@@ -25,7 +25,6 @@ async function fixture(options: { admission?: boolean; percent?: number } = {}) 
     controlSocket: join(root, "control.sock"),
     sessionFile: join(root, "session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     placement: {
       socketPath: "/tmp/tmux",
       serverEpoch: "1:2",

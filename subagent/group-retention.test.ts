@@ -82,7 +82,6 @@ function durableWorker(root: string, value: any) {
     controlToken: "d".repeat(64),
     controlSocket: store.path("control.sock"),
     sessionFile: store.path("session.jsonl"),
-    presentation: "background" as const,
     placement: {
       socketPath: join(root, "tmux.sock"),
       serverEpoch: "1:2",

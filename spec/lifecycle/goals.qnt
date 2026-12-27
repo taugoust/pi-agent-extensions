@@ -79,9 +79,10 @@ module goals {
         .with("activation", s.goal.activation + 1).with("intent", NoIntent).with("waiting", false))
   }
 
-  // An intent whose attempt is proven stopped is cleared. So is one whose attempt was never
-  // created, once the epoch that wrote it is gone and so can't still be launching it. The Goal
-  // stays where it was, so Start or Resume can be tried again.
+  // An intent whose attempt is proven stopped is cleared. A created attempt stays recorded, so
+  // Resume follows, not Start. An intent whose attempt was never created is cleared once the
+  // epoch that wrote it is gone and so can't still be launching it. The Goal then stays where it
+  // was, so Start or Resume can be tried again.
   pure def canReconcile(s: S): bool = match s.goal.intent {
     | NoIntent => false
     | LaunchIntent(n) =>
@@ -89,8 +90,12 @@ module goals {
         or (not(known(s, ("t1", n))) and s.goal.intentEpoch < s.epoch))
   }
 
-  pure def doReconcile(s: S): S = setGoal(s, s.goal.with("intent", NoIntent)
-    .with("preflightNoEffect", false))
+  pure def doReconcile(s: S): S = match s.goal.intent {
+    | NoIntent => s
+    | LaunchIntent(n) => setGoal(s, s.goal.with("intent", NoIntent)
+        .with("recorded", if (known(s, ("t1", n))) n else s.goal.recorded)
+        .with("preflightNoEffect", false))
+  }
 
   // A launch preflight can positively prove that no coordinator attempt was created. Clear the
   // intent in the same writer epoch so a corrected role/model can be retried immediately.

@@ -20,9 +20,8 @@ import {
 } from "./tui-worker-store.ts";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
-import { processIdentity, TuiWorkerTmux } from "./tui-worker-tmux.ts";
+import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
 import { workerRunning } from "./worker-scope.ts";
-import { ownerLockHeld, ownerLockPath } from "./owner-lock.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { ownedWorktrees, worktreeGit } from "../shared/subagent-worktrees.ts";
@@ -1118,27 +1117,15 @@ export default function rootTest(pi: ExtensionAPI) {
     pi.setSessionName("tui-root-test");
     const gate = (globalThis as any).__PAE_PERMISSION_GATE_OPERATOR_V1__;
     gate?.applyMode(ctx.sessionManager.getSessionId(), false);
-    // A foreground launch runs on a native tmux worker and the parent waits for its result.
-    const foreground = await execute(ctx, {
+    const nativeWorker = await execute(ctx, {
       task: "REPORT_OUTCOME",
       model: "harness-test/mock:off",
       acceptance: ["fixture"],
     });
-    assert.equal(foreground.details.operation, "result", JSON.stringify(foreground));
-    assert.equal(foreground.details.group.status, "completed", JSON.stringify(foreground));
-    const foregroundChild = foreground.details.group.children[0];
-    const foregroundWorker = discoverTuiWorkers(
-      join(process.env.PI_TUI_WORKER_STATE_ROOT!, "workers"),
-      ctx.sessionManager.getSessionId(),
-    ).find((worker) => worker.taskId === foregroundChild.task_id)!;
-    assert.ok(foregroundWorker, "foreground launch did not commit a discoverable worker");
-    assert.equal(foregroundWorker.presentation, "foreground-staged");
-    assert.equal(
-      ownerLockHeld(
-        ownerLockPath(process.env.PI_TUI_WORKER_STATE_ROOT!, foregroundWorker.ownerSessionId),
-      ),
-      true,
-    );
+    assert.equal(nativeWorker.details.operation, "start");
+    assert.equal(nativeWorker.details.group.background, true);
+    await terminalSnapshot(ctx, nativeWorker.details.job_id);
+    const nativeChild = nativeWorker.details.group.children[0];
     // Public launch API must reject missing/empty requirements without a worker.
     const workersBeforeInvalid = discoverTuiWorkers(
       join(process.env.PI_TUI_WORKER_STATE_ROOT!, "workers"),
@@ -1333,7 +1320,7 @@ export default function rootTest(pi: ExtensionAPI) {
 
     const resultPage1 = await execute(ctx, {
       operation: "result",
-      job_id: foreground.details.job_id,
+      job_id: nativeWorker.details.job_id,
       child: 1,
       offset: 0,
       limit: 8,
@@ -1343,60 +1330,20 @@ export default function rootTest(pi: ExtensionAPI) {
     assert.equal(resultPage1.details.complete, false);
     const childOnlyResult = await execute(ctx, {
       operation: "result",
-      child_id: foregroundChild.child_id,
+      child_id: nativeChild.child_id,
       offset: 0,
       limit: 8,
     });
-    assert.equal(childOnlyResult.details.child_id, foregroundChild.child_id);
+    assert.equal(childOnlyResult.details.child_id, nativeChild.child_id);
     await assert.rejects(
       execute(ctx, {
         operation: "result",
-        job_id: foreground.details.job_id,
+        job_id: nativeWorker.details.job_id,
         child_id: `subagent-child-${"f".repeat(24)}`,
       }),
       Error,
     );
-    await execute(ctx, { operation: "reap", job_id: foreground.details.job_id });
-    // A foreground worker belongs to its parent process and seals itself when the parent dies.
-    let ownerLossJob: string | undefined;
-    const ownerLossTask = tool.execute(
-      `root-test-owner-loss-${Date.now()}`,
-      {
-        displayName: "Owner Loss",
-        task: "WAIT_FOR_PARENT OWNER_LOSS",
-        model: "harness-test/mock:off",
-        acceptance: ["Owner loss safely terminates the foreground worker"],
-      },
-      undefined,
-      (partial: any) => {
-        ownerLossJob = partial.details?.job_id ?? ownerLossJob;
-      },
-      ctx,
-    );
-    void ownerLossTask.catch(() => undefined);
-    let ownerLossManifest: TuiWorkerManifest | undefined;
-    let ownerLossStatus: any;
-    const ownerLossDeadline = Date.now() + 30_000;
-    while (Date.now() < ownerLossDeadline) {
-      if (ownerLossJob) {
-        const group = (await execute(ctx, { operation: "status", job_id: ownerLossJob })).details
-          .group;
-        if (group.children[0].runtime) {
-          ownerLossManifest = manifestFor(group);
-          ownerLossStatus = await callTuiWorker(ownerLossManifest, { operation: "status" }).catch(
-            () => undefined,
-          );
-          if (ownerLossStatus?.ok && ownerLossStatus.data.active) break;
-        }
-      }
-      await sleep(100);
-    }
-    assert.ok(
-      ownerLossManifest && ownerLossStatus?.data?.active,
-      `owner-loss worker was not active before parent termination: ` +
-        `${JSON.stringify({ ownerLossJob, ownerLossStatus })}`,
-    );
-    const ownerLossPid = ownerLossStatus.data.pid;
+    await execute(ctx, { operation: "reap", job_id: nativeWorker.details.job_id });
     const started = await execute(ctx, {
       task: "WAIT_FOR_PARENT",
       model: "harness-test/mock:off",
@@ -1419,9 +1366,6 @@ export default function rootTest(pi: ExtensionAPI) {
       job: started.details.job_id,
       childPid: (status.data as any).pid,
       sessionId: ctx.sessionManager.getSessionId(),
-      ownerLossPid,
-      ownerLossToken: await processIdentity(ownerLossPid),
-      ownerLossEpoch: ownerLossManifest.workerEpoch,
     };
     await writeFile(backgroundFile, JSON.stringify(saved));
     return saved;
@@ -1429,18 +1373,6 @@ export default function rootTest(pi: ExtensionAPI) {
   register("tui-root-check", async (ctx) => {
     const saved = JSON.parse(await readFile(backgroundFile, "utf8"));
     assert.equal(saved.sessionId, ctx.sessionManager.getSessionId());
-    const ownerLost = discoverTuiWorkers(
-      join(process.env.PI_TUI_WORKER_STATE_ROOT!, "workers"),
-      saved.sessionId,
-    ).find((worker) => worker.workerEpoch === saved.ownerLossEpoch);
-    assert.ok(ownerLost, "owner-loss worker manifest was not retained");
-    const ownerLostState = new TuiWorkerStore(dirname(ownerLost.sessionFile)).readState();
-    assert.equal(
-      ownerLostState.sealed,
-      true,
-      "owner-loss helper exited without a durable cleanup seal",
-    );
-    assert.equal(ownerLostState.jobCleanup?.workerEpoch, saved.ownerLossEpoch);
     let group = (await execute(ctx, { operation: "status", job_id: saved.job })).details.group;
     assert.notEqual(group.children[0].status, "lost");
     const survivor = manifestFor(group);

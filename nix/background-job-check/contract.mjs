@@ -215,7 +215,6 @@ workerStore.writeManifest({
   controlToken: "d".repeat(64),
   controlSocket: join(manifestDir, "control.sock"),
   sessionFile: join(manifestDir, "session.jsonl"),
-  presentation: "background",
   placement: {
     socketPath: "/tmp/fixture-tmux",
     serverEpoch: "1:2",

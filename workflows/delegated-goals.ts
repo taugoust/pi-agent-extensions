@@ -17,10 +17,7 @@ import type { GoalDiagnostics } from "./goal-diagnostics.ts";
 import type { GoalReviewReference } from "./goal-review.ts";
 import type { GoalContinuationLimits } from "../shared/delegated-goal-policy.ts";
 export { DEDICATED_GOAL_LIMITS } from "../shared/delegated-goal-policy.ts";
-import {
-  isDelegatedGoalLaunchFailure,
-  isDelegatedGoalNoEffectError,
-} from "../shared/delegated-goal-errors.ts";
+import { isDelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import {
   consumeHumanForgetAuthorization,
   type HumanForgetBinding,
@@ -304,6 +301,9 @@ export interface DelegatedGoalExecutor {
     entry: ReadonlyEntry,
     preparation?: DelegatedGoalResumePreparation,
   ): Promise<DelegatedGoalChild>;
+  /** Runs the Goal in the attempt Start or Resume returned, once the registry saved it. A restore
+   * repeats that for a saved active Goal whose attempt may not have started or resumed it yet. */
+  activate?(entry: ReadonlyEntry, how: "start" | "resume" | "restore"): void;
   pause(entry: ReadonlyEntry): Promise<void | DelegatedGoalObservation>;
   updateLimits?(entry: ReadonlyEntry): Promise<void>;
   steer?(entry: ReadonlyEntry, message: string): Promise<void>;
@@ -837,6 +837,7 @@ export class DelegatedGoalRegistry {
     const retryable: string[] = [];
     for (const { entry: observedEntry, pause } of candidates) {
       const entry = next.entries.find((candidate) => candidate.id === observedEntry.id)!;
+      if (entry.status === "active" && !pause) this.executor.activate?.(copy(entry), "restore");
       let observed: DelegatedGoalObservation | null;
       try {
         observed = await this.executor.observe(copy(entry));
@@ -1128,6 +1129,8 @@ export class DelegatedGoalRegistry {
       ];
     }
     await this.commit(next, r);
+    if (performedEffect && (r.action === "goals.start" || r.action === "goals.resume"))
+      this.executor.activate?.(copy(changed), r.action === "goals.start" ? "start" : "resume");
     if (clearRecovery) await this.retireClearRecovery(clearRecovery);
     if (previousEntry && changed.status === "active") {
       const message = savedGoalContractUpdate(previousEntry, changed);
@@ -1179,28 +1182,12 @@ export class DelegatedGoalRegistry {
     }
     if (gate.directive === "noop") return null;
     const previousBrief = entry.brief;
-    try {
-      if (r.action === "goals.start" || r.action === "goals.resume") {
-        const preflightEntry = copy(entry);
-        if (r.action === "goals.start" && r.repos !== undefined)
-          preflightEntry.repos = copy(r.repos);
-        await this.executor.preflight?.(preflightEntry, r.action);
-      }
-      await this.applyEntryAction(entry, r, this.effectFence(r, entry, onEffect));
-    } catch (error) {
-      const failure = this.transition({
-        type: "launch-failure-check",
-        action: r.action,
-        registry: next,
-        entryId: entry.id,
-        child: isDelegatedGoalLaunchFailure(error) ? error.child : undefined,
-      });
-      if (failure.persist) {
-        Object.assign(next, failure.registry!);
-        await this.commit(next);
-      }
-      throw error;
+    if (r.action === "goals.start" || r.action === "goals.resume") {
+      const preflightEntry = copy(entry);
+      if (r.action === "goals.start" && r.repos !== undefined) preflightEntry.repos = copy(r.repos);
+      await this.executor.preflight?.(preflightEntry, r.action);
     }
+    await this.applyEntryAction(entry, r, this.effectFence(r, entry, onEffect));
     Object.assign(
       entry,
       this.transition({

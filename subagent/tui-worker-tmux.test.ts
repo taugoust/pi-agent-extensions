@@ -51,7 +51,7 @@ const gateScript = (command: string) =>
   }).stdout;
 
 /** Runs `sleep` in an attempt's scope, as a worker's pane does. */
-async function scopedProcess(workerEpoch: string) {
+async function scopedProcess(workerEpoch: string, directory: string) {
   const child = spawn(
     "systemd-run",
     [
@@ -61,158 +61,154 @@ async function scopedProcess(workerEpoch: string) {
       "--unit",
       workerUnit({ workerEpoch }),
       "--",
+      "flock",
+      "--close",
+      "--nonblock",
+      join(directory, "pi.flock"),
       "sh",
       "-c",
     ].concat("echo started; exec sleep 60"),
-    { stdio: ["ignore", "pipe", "ignore"] },
+    { detached: true, stdio: ["ignore", "pipe", "ignore"] },
   );
   await once(child.stdout!, "data");
   return child;
 }
 
-for (const foreground of [false, true]) {
-  test(
-    `native launcher persists a real session header before tmux creation ` +
-      `(foreground=${foreground})`,
-    async () => {
-      const root = await mkdtemp(join(tmpdir(), "pi-routing-tmux-"));
-      const backend = new TuiWorkerTmux();
-      const calls: string[][] = [];
-      (backend as any).epoch = async () => "1:2";
-      (backend as any).scopeStarted = async () => {};
-      (backend as any).locate = async (_socket: string, pane: string, nonce: string) => ({
-        socketPath: "/tmp/fake",
-        serverEpoch: "1:2",
-        sessionId: "$1",
-        windowId: "@1",
-        paneId: pane,
-        ownershipNonce: nonce,
-      });
-      (backend as any).run = async (_socket: string, args: string[]) => {
-        calls.push(args);
-        if (args[0] === "new-window" || args[0] === "new-session") {
-          const intentPath = join(root, "launch-intent.json");
-          const intent = JSON.parse(await readFile(intentPath, "utf8"));
-          assert.equal(intent.schemaVersion, 1);
-          assert.equal(intent.presentation, foreground ? "foreground-staged" : "background");
-          assert.equal(intent.ownerToken, await processIdentity(process.pid));
-          assert.equal(intent.serverEpoch, "1:2");
-          assert.equal(intent.socketPath, "/tmp/fake");
-          const sessionHeader = JSON.parse(await readFile(join(root, "session.jsonl"), "utf8"));
-          assert.equal(sessionHeader.type, "session");
-          assert.equal(sessionHeader.cwd, root);
-          assert.ok(sessionHeader.id, "the SDK identity exists before the worker process starts");
-          const command = args.includes(";") ? args[args.indexOf(";") - 1] : args.at(-1);
-          assert.equal(intent.launchToken, intent.nonce);
-          assert.equal(
-            intent.command,
-            command,
-            "intent binds the entire shell command, not only its marker",
-          );
-          assert.ok(
-            command?.startsWith(
-              `PASEO_MANAGED_LAUNCH=${Buffer.from(intentPath).toString("base64url")}.` +
-                `${intent.nonce}; `,
-            ),
-            "initial tmux command carries the already-published launch identity",
-          );
-          await assert.rejects(readFile(join(root, "manifest.json")), { code: "ENOENT" });
-          const sessionFile = join(root, "session.jsonl");
-          const sessionBytes = await readFile(sessionFile, "utf8");
-          const header = JSON.parse(sessionBytes.split("\n", 1)[0]!);
-          assert.equal(header.type, "session");
-          assert.equal(typeof header.id, "string");
-          assert.equal(header.cwd, root);
-          assert.equal((await stat(sessionFile)).mode & 0o777, 0o600);
-          return `%42 ${process.pid}`;
-        }
-        if (args.at(-1) === "#{pane_pid}") return String(process.pid);
-        if (args.at(-1) === "#{pid}") return String(process.pid);
-        return "";
-      };
-      const base: any = {
-        directory: root,
-        ownerSessionId: "owner",
-        taskId: "task",
-        groupId: `subagent-job-${"1".repeat(24)}`,
-        childId: `subagent-child-${"2".repeat(24)}`,
-        attempt: 1,
-        cwd: root,
-        caller: {
-          socketPath: "/tmp/fake",
-          serverEpoch: "1:2",
-          sessionId: "$1",
-          windowId: "@1",
-          paneId: "%1",
-          ownershipNonce: "caller",
-        },
-        foreground,
-        parentDisposition: "native",
-        launcher: rawPi ?? "/nix/store/vjns3phzh830d4qyajb637z4fnk56n4n-pi-1.4.0/bin/pi",
-        launchMode: "none",
-        model: "provider/old-role",
-      };
-      const originalEnv = { ...process.env };
-      try {
-        process.env.PI_SESSION_ROUTING_FILE = "/stale/tmux/profile.json";
-        process.env.PI_SESSION_ROUTING_OWNER_SESSION = "stale-owner";
-        process.env.HOME = "/parent home/o'neil";
-        process.env.XDG_CONFIG_HOME = "";
-        delete process.env.XDG_STATE_HOME;
-        process.env.PI_TUI_WORKER_STATE_ROOT = "/parent/workers";
-        const manifest = await backend.launch({
-          ...base,
-          routingEnvironment: {
-            PI_SESSION_ROUTING_FILE: "/trusted/profile.json",
-            PI_SESSION_ROUTING_OWNER_SESSION: "trusted-owner",
-          },
-        });
-        const command = gateScript(
-          calls.flat().find((arg) => arg.startsWith("PASEO_MANAGED_LAUNCH="))!,
-        );
-        assert.match(command, /'-u' 'PI_SESSION_ROUTING_FILE'/);
-        assert.match(command, /'-u' 'PI_SESSION_ROUTING_OWNER_SESSION'/);
-        assert.match(command, /PI_SESSION_ROUTING_FILE=\/trusted\/profile\.json/);
-        assert.match(command, /PI_SESSION_ROUTING_OWNER_SESSION=trusted-owner/);
-        assert.ok(command.includes("'HOME=/parent home/o'\\''neil'"));
-        assert.match(command, /XDG_CONFIG_HOME=/);
-        assert.match(command, /'-u' 'XDG_STATE_HOME'/);
-        assert.match(command, /PI_TUI_WORKER_STATE_ROOT=\/parent\/workers/);
-        assert.doesNotMatch(command, /stale\/tmux|stale-owner/);
-        assert.equal(manifest.ownerSessionId, "owner");
-        const savedPane = JSON.parse(await readFile(join(root, "launch-pane.json"), "utf8"));
-        assert.equal(savedPane.paneId, manifest.placement!.paneId);
-        const before = calls.length;
-        await assert.rejects(
-          backend.launch({
-            ...base,
-            directory: join(root, "injected"),
-            routingEnvironment: {
-              PI_SESSION_ROUTING_FILE: "/trusted",
-              PI_SESSION_ROUTING_OWNER_SESSION: "owner",
-              PI_SUBAGENT_ID: "attacker",
-            },
-          }),
-          Error,
-        );
-        assert.equal(calls.length, before, "rejected model routing injection must not reach tmux");
-      } finally {
-        for (const key of [
-          "PI_SESSION_ROUTING_FILE",
-          "PI_SESSION_ROUTING_OWNER_SESSION",
-          "HOME",
-          "XDG_CONFIG_HOME",
-          "XDG_STATE_HOME",
-          "PI_TUI_WORKER_STATE_ROOT",
-        ]) {
-          if (originalEnv[key] === undefined) delete process.env[key];
-          else process.env[key] = originalEnv[key];
-        }
-        await rm(root, { recursive: true, force: true });
-      }
+test("native launcher persists a real session header before background tmux creation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-routing-tmux-"));
+  const backend = new TuiWorkerTmux();
+  const calls: string[][] = [];
+  (backend as any).epoch = async () => "1:2";
+  (backend as any).scopeStarted = async () => {};
+  (backend as any).locate = async (_socket: string, pane: string, nonce: string) => ({
+    socketPath: "/tmp/fake",
+    serverEpoch: "1:2",
+    sessionId: "$1",
+    windowId: "@1",
+    paneId: pane,
+    ownershipNonce: nonce,
+  });
+  (backend as any).run = async (_socket: string, args: string[]) => {
+    calls.push(args);
+    if (args[0] === "new-window" || args[0] === "new-session") {
+      const intentPath = join(root, "launch-intent.json");
+      const intent = JSON.parse(await readFile(intentPath, "utf8"));
+      assert.equal(intent.schemaVersion, 1);
+      assert.equal(intent.ownerToken, await processIdentity(process.pid));
+      assert.equal(intent.serverEpoch, "1:2");
+      assert.equal(intent.socketPath, "/tmp/fake");
+      const sessionHeader = JSON.parse(await readFile(join(root, "session.jsonl"), "utf8"));
+      assert.equal(sessionHeader.type, "session");
+      assert.equal(sessionHeader.cwd, root);
+      assert.ok(sessionHeader.id, "the SDK identity exists before the worker process starts");
+      const command = args.includes(";") ? args[args.indexOf(";") - 1] : args.at(-1);
+      assert.equal(intent.launchToken, intent.nonce);
+      assert.equal(
+        intent.command,
+        command,
+        "intent binds the entire shell command, not only its marker",
+      );
+      assert.ok(
+        command?.startsWith(
+          `PASEO_MANAGED_LAUNCH=${Buffer.from(intentPath).toString("base64url")}.` +
+            `${intent.nonce}; `,
+        ),
+        "initial tmux command carries the already-published launch identity",
+      );
+      await assert.rejects(readFile(join(root, "manifest.json")), { code: "ENOENT" });
+      const sessionFile = join(root, "session.jsonl");
+      const sessionBytes = await readFile(sessionFile, "utf8");
+      const header = JSON.parse(sessionBytes.split("\n", 1)[0]!);
+      assert.equal(header.type, "session");
+      assert.equal(typeof header.id, "string");
+      assert.equal(header.cwd, root);
+      assert.equal((await stat(sessionFile)).mode & 0o777, 0o600);
+      return `%42 ${process.pid}`;
+    }
+    if (args.at(-1) === "#{pane_pid}") return String(process.pid);
+    if (args.at(-1) === "#{pid}") return String(process.pid);
+    return "";
+  };
+  const base: any = {
+    directory: root,
+    ownerSessionId: "owner",
+    taskId: "task",
+    groupId: `subagent-job-${"1".repeat(24)}`,
+    childId: `subagent-child-${"2".repeat(24)}`,
+    attempt: 1,
+    cwd: root,
+    caller: {
+      socketPath: "/tmp/fake",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "caller",
     },
-  );
-}
+    parentDisposition: "native",
+    launcher: rawPi ?? "/nix/store/vjns3phzh830d4qyajb637z4fnk56n4n-pi-1.4.0/bin/pi",
+    launchMode: "none",
+    model: "provider/old-role",
+  };
+  const originalEnv = { ...process.env };
+  try {
+    process.env.PI_SESSION_ROUTING_FILE = "/stale/tmux/profile.json";
+    process.env.PI_SESSION_ROUTING_OWNER_SESSION = "stale-owner";
+    process.env.HOME = "/parent home/o'neil";
+    process.env.XDG_CONFIG_HOME = "";
+    delete process.env.XDG_STATE_HOME;
+    process.env.PI_TUI_WORKER_STATE_ROOT = "/parent/workers";
+    const manifest = await backend.launch({
+      ...base,
+      routingEnvironment: {
+        PI_SESSION_ROUTING_FILE: "/trusted/profile.json",
+        PI_SESSION_ROUTING_OWNER_SESSION: "trusted-owner",
+      },
+    });
+    const command = gateScript(
+      calls.flat().find((arg) => arg.startsWith("PASEO_MANAGED_LAUNCH="))!,
+    );
+    assert.match(command, /'-u' 'PI_SESSION_ROUTING_FILE'/);
+    assert.match(command, /'-u' 'PI_SESSION_ROUTING_OWNER_SESSION'/);
+    assert.match(command, /PI_SESSION_ROUTING_FILE=\/trusted\/profile\.json/);
+    assert.match(command, /PI_SESSION_ROUTING_OWNER_SESSION=trusted-owner/);
+    assert.ok(command.includes("'HOME=/parent home/o'\\''neil'"));
+    assert.match(command, /XDG_CONFIG_HOME=/);
+    assert.match(command, /'-u' 'XDG_STATE_HOME'/);
+    assert.match(command, /PI_TUI_WORKER_STATE_ROOT=\/parent\/workers/);
+    assert.doesNotMatch(command, /stale\/tmux|stale-owner/);
+    assert.equal(manifest.ownerSessionId, "owner");
+    const savedPane = JSON.parse(await readFile(join(root, "launch-pane.json"), "utf8"));
+    assert.equal(savedPane.paneId, manifest.placement!.paneId);
+    const before = calls.length;
+    await assert.rejects(
+      backend.launch({
+        ...base,
+        directory: join(root, "injected"),
+        routingEnvironment: {
+          PI_SESSION_ROUTING_FILE: "/trusted",
+          PI_SESSION_ROUTING_OWNER_SESSION: "owner",
+          PI_SUBAGENT_ID: "attacker",
+        },
+      }),
+      Error,
+    );
+    assert.equal(calls.length, before, "rejected model routing injection must not reach tmux");
+  } finally {
+    for (const key of [
+      "PI_SESSION_ROUTING_FILE",
+      "PI_SESSION_ROUTING_OWNER_SESSION",
+      "HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_STATE_HOME",
+      "PI_TUI_WORKER_STATE_ROOT",
+    ]) {
+      if (originalEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = originalEnv[key];
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test(
   "native launcher persists the physical checkout selected before a lexical alias is " +
@@ -265,7 +261,6 @@ test(
           paneId: "%1",
           ownershipNonce: "caller",
         },
-        foreground: false,
         parentDisposition: "native",
         launcher: rawPi ?? "/nix/store/vjns3phzh830d4qyajb637z4fnk56n4n-pi-1.4.0/bin/pi",
         launchMode: "none",
@@ -304,7 +299,6 @@ test("early worker exit retains bounded safe startup diagnostics", async () => {
       sessionFile: join(root, "session.jsonl"),
       workerEpoch: "epoch",
       execution: "tmux",
-      presentation: "background",
       launchMode: "guard-only",
       controlToken: "credential-must-not-be-retained",
     } as TuiWorkerManifest;
@@ -315,7 +309,6 @@ test("early worker exit retains bounded safe startup diagnostics", async () => {
     assert.equal(diagnostic.exitStatus, 17);
     assert.deepEqual(diagnostic.launch, {
       execution: "tmux",
-      presentation: "background",
       launchMode: "guard-only",
     });
     assert.doesNotMatch(text, /credential-must-not-be-retained/);
@@ -507,7 +500,7 @@ test("stopping a failed startup or forcing a stop ends the attempt's whole scope
   for (const stop of ["stopFailedStartup", "forceStop"] as const) {
     const root = await mkdtemp(join(tmpdir(), "worker-scope-stop-"));
     const workerEpoch = randomEpoch();
-    const child = await scopedProcess(workerEpoch);
+    const child = await scopedProcess(workerEpoch, root);
     const exited = once(child, "exit");
     const placement = {
       socketPath: "/fixture/tmux",
@@ -627,7 +620,6 @@ test("worker launch commands override stale roots and retain nested inheritance"
         paneId: "%1",
         ownershipNonce: "caller",
       },
-      foreground: false,
       parentDisposition: "native",
       launcher: process.execPath,
       launchMode: "none",
@@ -762,7 +754,7 @@ test("public reap retries after prepare_reap refusal and stops its exact group",
   const directory = root;
   const store = new TuiWorkerStore(directory, true);
   const workerEpoch = randomEpoch();
-  const child = await scopedProcess(workerEpoch);
+  const child = await scopedProcess(workerEpoch, root);
   const placement = {
     socketPath: join(root, "tmux.sock"),
     serverEpoch: "1:2",
@@ -785,7 +777,6 @@ test("public reap retries after prepare_reap refusal and stops its exact group",
     sessionFile: join(directory, "session.jsonl"),
     placement,
     launchMode: "none",
-    presentation: "background",
   };
   store.writeManifest(manifest);
   let refusedWhileIdle = true;
@@ -890,7 +881,7 @@ test(
     const root = await mkdtemp(join(tmpdir(), "worker-reap-retry-stop-"));
     const store = new TuiWorkerStore(root, true);
     const workerEpoch = randomEpoch();
-    await scopedProcess(workerEpoch);
+    await scopedProcess(workerEpoch, root);
     const placement = {
       socketPath: join(root, "tmux.sock"),
       serverEpoch: "1:2",
@@ -913,7 +904,6 @@ test(
       sessionFile: join(root, "session.jsonl"),
       placement,
       launchMode: "none",
-      presentation: "background",
     };
     store.writeManifest(manifest);
     let prepareCalls = 0;
@@ -1009,7 +999,7 @@ test(
     const workerDirectory = join(root, "workers", "a".repeat(24));
     const store = new TuiWorkerStore(workerDirectory, true);
     const workerEpoch = randomEpoch();
-    await scopedProcess(workerEpoch);
+    await scopedProcess(workerEpoch, workerDirectory);
     const owner = "retry-parent";
     const groupId = `subagent-job-${"b".repeat(24)}`;
     const childId = `subagent-child-${"c".repeat(24)}`;
@@ -1037,7 +1027,6 @@ test(
       sessionFile: join(workerDirectory, "session.jsonl"),
       placement,
       launchMode: "none",
-      presentation: "background",
     };
     store.writeManifest(manifest);
     let prepareCalls = 0;
@@ -1279,8 +1268,7 @@ test(
 );
 
 test(
-  "real Pi TUI: local keyboard, observer crash, same-process promotion, retained completion and " +
-    "idle-only reap",
+  "real Pi TUI: local keyboard, observer crash, retained completion and " + "idle-only reap",
   { skip: !rawPi, timeout: 90_000 },
   async () => {
     const root = await mkdtemp(join(tmpdir(), "pi-tui-"));
@@ -1335,7 +1323,7 @@ test(
       );
       await mkdir(join(root, "workers"), { mode: 0o700 });
       const workerDir = join(root, "workers", "worker");
-      // The foreground workers watch this lock, which their owning Pi holds.
+      // The launch gate checks this lock until the worker is committed.
       releaseOwner = takeOwnerLock(ownerLockPath(root, "parent-session"));
       // Launcher process is distinct and actually SIGKILLed after it reports the
       // committed manifest. Nothing in it owns Pi's terminal/control socket.
@@ -1349,7 +1337,6 @@ test(
         attempt: 1,
         cwd: root,
         caller,
-        foreground: true,
         parentDisposition: "native",
         launcher: rawPi,
         launchMode: "none",
@@ -1419,7 +1406,7 @@ test(
         "-t",
         manifest.placement.paneId,
       );
-      // A pre-existing local job/sibling stays in the same group window on promotion.
+      // A pre-existing local job/sibling stays in the same group window.
       const sibling = await tmux(
         "split-window",
         "-d",
@@ -1451,8 +1438,6 @@ test(
       assert.notEqual(second.placement.paneId, manifest.placement.paneId);
       const secondPid = ((await callTuiWorker(second, { operation: "status" })) as any).data.pid;
       const sessionFile = manifest.sessionFile;
-      const promoted = await backend.promote([manifest, second], caller);
-      manifest = promoted[0];
       assert.equal(
         await display(manifest.placement.paneId, "#{window_name}|#{pane_title}"),
         "agt-parser-review|agt-review-tests",
@@ -1464,7 +1449,7 @@ test(
         piPid,
       );
       assert.equal(
-        ((await callTuiWorker(promoted[1], { operation: "status" })) as any).data.pid,
+        ((await callTuiWorker(second, { operation: "status" })) as any).data.pid,
         secondPid,
       );
       assert.equal(manifest.placement.sessionId, caller.sessionId);
@@ -1478,10 +1463,6 @@ test(
         manifest.placement.windowId,
       );
       assert.equal(await tmux("display-message", "-p", "-t", sibling, "#{pane_pid}"), siblingPid);
-      assert.equal(
-        await tmux("show-option", "-wqv", "-t", manifest.placement.windowId, "@pi_infrastructure"),
-        "0",
-      );
       // Model control uses a custom message: slash-looking content cannot rename.
       const receipt = await callTuiWorker(manifest, {
         operation: "prompt",
@@ -1579,7 +1560,7 @@ test(
       assert.equal(await tmux("display-message", "-p", "-t", sibling, "#{pane_pid}"), siblingPid);
       assert.equal(await tmux("display-message", "-p", "-t", callerPane, "#{pane_id}"), callerPane);
       assert.match(await readFile(report, "utf8"), /Deterministic completed task/);
-      await backend.reap(promoted[1]);
+      await backend.reap(second);
       // A background single creates a fresh visible window in the caller session.
       const single = await backend.launch({
         ...input,
@@ -1589,7 +1570,6 @@ test(
         directory: join(root, "workers", "single"),
         childId: `subagent-child-${"4".repeat(24)}`,
         groupId: `subagent-job-${"5".repeat(24)}`,
-        foreground: false,
       });
       await backend.waitReady(single);
       assert.equal(single.placement.sessionId, caller.sessionId);
@@ -1627,6 +1607,7 @@ async function runGate(options: {
     ready,
     abort,
     ownerLock,
+    workerLock: join(dir, "pi.flock"),
     command: `touch '${ran}'`,
     maxPolls: options.maxPolls,
   });

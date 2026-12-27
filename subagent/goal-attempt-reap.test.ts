@@ -134,7 +134,6 @@ for (const mode of ["active-manual", "paused-auto"] as const)
         controlSocket: join(input.directory, "control.sock"),
         sessionFile: join(input.directory, "session.jsonl"),
         launchMode: "none",
-        presentation: "background",
         placement,
         activityCwd: input.activityCwd,
         cleanupWorktreesOnReap: input.cleanupWorktreesOnReap,
@@ -159,8 +158,6 @@ for (const mode of ["active-manual", "paused-auto"] as const)
         },
         owner,
         repo,
-        undefined,
-        undefined,
         undefined,
         assignment,
       );

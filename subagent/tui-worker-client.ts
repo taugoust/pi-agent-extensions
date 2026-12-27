@@ -169,7 +169,6 @@ async function retainedStatus(
       attempt: saved.attempt,
       workerEpoch: saved.workerEpoch,
       sessionFile: saved.sessionFile,
-      presentation: saved.presentation,
       sequence: state.sequence,
       retained: true,
       active: false,

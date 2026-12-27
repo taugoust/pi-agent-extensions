@@ -67,7 +67,6 @@ function fixture() {
       placement,
       activityCwd: root,
       launchMode: "none",
-      presentation: "background",
     };
     store.writeManifest(manifest as any);
     return manifest;
@@ -137,7 +136,6 @@ test(
       assert.equal(status.details.group.children[0].status, "launching");
       // New delegation and controls do not join another group's blocked allocation.
       const control = await f.start();
-      await f.manager.promote(f.owner, control.details.job_id);
       const cancelled = await f.manager.operation(
         { operation: "cancel", job_id: control.details.job_id },
         f.owner,
@@ -196,29 +194,38 @@ test(
   },
 );
 
-test("a foreground launch waits for its native worker and returns the result", async () => {
-  const f = fixture();
-  const running = Promise.withResolvers<any>();
-  try {
-    f.manager.startPrompt = async (_g: any, c: any) => {
-      c.started = true;
-      c.launch = { rec: "started", confirmedBy: "fixture" };
-      c.state = "running";
-      running.resolve(c);
-    };
-    let returned = false;
-    const launching = f.manager
-      .launch({ task: "Foreground task", worktree: false }, f.owner, f.root)
-      .finally(() => (returned = true));
-    const child = await running.promise;
-    assert.equal(f.launched[0].foreground, true);
-    assert.equal(returned, false, "the parent waits while its worker runs");
-    child.state = "completed";
-    const result = await launching;
-    assert.equal(result.details.operation, "result");
-    assert.equal(result.details.group.status, "completed");
-  } finally {
-    await f.close();
+test("single, parallel, chain and Goal launches return IDs before allocation", async () => {
+  for (const mode of ["single", "parallel", "chain", "goal"]) {
+    const f = fixture();
+    try {
+      f.manager.backgroundRefresh = () => {};
+      const spec = { task: "Task", worktree: false };
+      const result =
+        mode === "goal"
+          ? await f.manager.launchGoal(f.owner, f.root, spec, {
+              entryId: "11111111-1111-1111-1111-111111111111",
+              policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+              goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+            })
+          : await f.manager.launch(
+              mode === "parallel"
+                ? { tasks: [spec, spec] }
+                : mode === "chain"
+                  ? { chain: [spec, { ...spec, task: "Use {previous}" }] }
+                  : spec,
+              f.owner,
+              f.root,
+            );
+      assert.ok(mode === "goal" ? result.jobId : result.details.job_id);
+      assert.ok(mode === "goal" ? result.childId : result.details.group.children[0].child_id);
+      assert.equal(f.launched.length, 0);
+      if (mode === "goal") await f.manager.awaitGoalReady(f.owner, result);
+      else await f.manager.refresh(f.owner);
+      await f.manager.shutdown();
+      assert.ok(f.panes.size > 0);
+    } finally {
+      await f.close();
+    }
   }
 });
 
@@ -360,7 +367,6 @@ for (const slowFirst of [false, true]) {
           groupId: `subagent-job-${"a".repeat(24)}`,
           attempt: 1,
           cwd: f.root,
-          foreground: false,
           caller,
           parentDisposition: "native",
           launcher: process.execPath,

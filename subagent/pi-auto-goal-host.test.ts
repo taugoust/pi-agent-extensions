@@ -48,7 +48,6 @@ async function fixture() {
       paneId: "%1",
       ownershipNonce: "e".repeat(64),
     },
-    presentation: "background",
     launchMode: "guard-only",
     tools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
     assignedGoal: {

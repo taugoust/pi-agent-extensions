@@ -301,14 +301,6 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
     workerEpoch: m.workerEpoch,
     operation: "status",
   });
-  if (
-    m.foregroundOwner !== undefined &&
-    (!Number.isSafeInteger(m.foregroundOwner.pid) ||
-      m.foregroundOwner.pid < 1 ||
-      typeof m.foregroundOwner.token !== "string" ||
-      !/^[a-zA-Z0-9:._-]{1,256}$/.test(m.foregroundOwner.token))
-  )
-    throw new Error("Invalid foreground owner identity");
   if (m.execution !== undefined && m.execution !== "tmux")
     throw new Error("Invalid execution kind");
   if (!m.placement) throw new Error("TUI worker placement is required");
@@ -322,8 +314,6 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
       Buffer.byteLength(m.activityCwd) > 4096)
   )
     throw new Error("Invalid worker launch-time checkout identity");
-  if (m.presentation !== "foreground-staged" && m.presentation !== "background")
-    throw new Error("Invalid presentation");
   if (
     m.launchMode !== undefined &&
     m.launchMode !== "guard-only" &&
@@ -380,50 +370,6 @@ export class TuiWorkerStore {
       manifest,
       manifest.piAutoGoal ? MAX_PI_AUTO_GOAL_STATE_BYTES : MAX_WORKER_STATE_BYTES,
     );
-  }
-  readOwnerLossRequest(workerEpoch: string, logicalRequestId: string): string | undefined {
-    let value: any;
-    try {
-      value = readPrivateJson(this.path("owner-loss-request.json"));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      throw error;
-    }
-    const expectedHash = createHash("sha256")
-      .update(`prepare_reap\\0${logicalRequestId}`)
-      .digest("hex")
-      .slice(0, 24);
-    if (
-      !value ||
-      value.version !== 1 ||
-      value.workerEpoch !== workerEpoch ||
-      value.logicalRequestId !== logicalRequestId ||
-      typeof value.requestId !== "string" ||
-      (value.requestId !== logicalRequestId &&
-        !new RegExp(`^cleanup-prepare_reap-[1-9][0-9]*:${expectedHash}$`).test(value.requestId))
-    )
-      throw new Error("Owner-loss cleanup request identity changed");
-    return value.requestId;
-  }
-  writeOwnerLossRequest(workerEpoch: string, logicalRequestId: string, requestId: string): void {
-    const current = this.readOwnerLossRequest(workerEpoch, logicalRequestId);
-    if (current && current !== requestId && current !== logicalRequestId)
-      throw new Error("Owner-loss cleanup request cannot be rebound");
-    const expectedHash = createHash("sha256")
-      .update(`prepare_reap\\0${logicalRequestId}`)
-      .digest("hex")
-      .slice(0, 24);
-    if (
-      requestId !== logicalRequestId &&
-      !new RegExp(`^cleanup-prepare_reap-[1-9][0-9]*:${expectedHash}$`).test(requestId)
-    )
-      throw new Error("Invalid canonical owner-loss cleanup request ID");
-    atomicPrivateJson(this.path("owner-loss-request.json"), {
-      version: 1,
-      workerEpoch,
-      logicalRequestId,
-      requestId,
-    });
   }
   readState(): WorkerState {
     let s: WorkerState;

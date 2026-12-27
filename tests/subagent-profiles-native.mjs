@@ -131,8 +131,7 @@ async function startParent(
     PROFILE_FIXTURE_LOG: log,
     PROFILE_SCENARIO: JSON.stringify(scenario),
     PI_TUI_WORKER_LAUNCHER: launcher,
-    PI_SUBAGENT_BIN: launcher, // dedicated foreground executor uses the existing raw invocation
-    // seam
+    PI_SUBAGENT_BIN: launcher,
     PI_TUI_WORKER_LAUNCH_MODE: process.env.PI_TUI_WORKER_LAUNCH_MODE ?? "none",
     PI_TUI_WORKER_STATE_ROOT: stateRoot,
     ...(projectTrust ? { PROFILE_FIXTURE_UNTRUSTED_PROJECT: "1" } : {}),

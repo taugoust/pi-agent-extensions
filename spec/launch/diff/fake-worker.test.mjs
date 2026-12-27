@@ -33,7 +33,6 @@ test("the stand-in publishes receipts that the real offline reader can recover",
     controlToken: "e".repeat(64),
     controlSocket: store.path("control.sock"),
     sessionFile: store.path("session.jsonl"),
-    presentation: "background",
     placement: {
       socketPath: "/tmp/private-tmux",
       serverEpoch: "1:2",

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDelegatedGoalExecutor, type ChildGoalSnapshot } from "./goal-executor.ts";
+import { launched, launching } from "../tests/goal-launch-fixture.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -22,7 +23,7 @@ async function activeSavedGoal() {
   const executor = createDelegatedGoalExecutor({
     sessionId: "s",
     runtimeId: "r",
-    async launch() {
+    ...launching(async () => {
       return {
         identity,
         model: "fixture",
@@ -45,7 +46,7 @@ async function activeSavedGoal() {
         },
         async stop() {},
       };
-    },
+    }),
   });
   const registry = new DelegatedGoalRegistry("s", executor, () => {});
   let state = await registry.mutate("s", {
@@ -82,7 +83,7 @@ test(
     const executor = createDelegatedGoalExecutor({
       sessionId: "s",
       runtimeId: "r",
-      async launch() {
+      ...launching(async () => {
         return {
           model: "gpt-6.1-sol",
           identity: {
@@ -122,10 +123,10 @@ test(
             evidence = completed;
           },
         };
-      },
+      }),
     });
     const entry = { id: "parent", child: null } as DelegatedGoalEntry;
-    entry.child = await executor.start(entry);
+    entry.child = await launched(executor, "start", entry);
     await assert.rejects(executor.pause(entry));
     assert.equal(stops, 0);
     wrongId = false;
@@ -158,7 +159,7 @@ for (const status of ["blocked", "usage_limited", "budget_limited"] as const)
     const executor = createDelegatedGoalExecutor({
       sessionId: "s",
       runtimeId: "r",
-      async launch() {
+      ...launching(async () => {
         return {
           model: "gpt-6.1-sol",
           identity: {
@@ -187,7 +188,7 @@ for (const status of ["blocked", "usage_limited", "budget_limited"] as const)
             stopped = true;
           },
         };
-      },
+      }),
     });
     const registry = new DelegatedGoalRegistry("s", executor, () => {}, undefined, {
       save(value) {
@@ -371,7 +372,7 @@ test("live exited child uses its retained completion instead of pausing", async 
       retainedLookups++;
       return completion;
     },
-    async launch() {
+    ...launching(async () => {
       return {
         model: "fixture",
         identity: {
@@ -405,9 +406,9 @@ test("live exited child uses its retained completion instead of pausing", async 
           assert.equal(receipt?.status, "complete");
         },
       };
-    },
+    }),
   });
-  entry.child = await executor.start(entry);
+  entry.child = await launched(executor, "start", entry);
   const observed = await executor.observe(entry);
   assert.equal(observed?.status, "complete");
   assert.equal(observed?.goalId, "live-contract");
@@ -431,7 +432,7 @@ test("live exited child rejects a retained completion for another goal", async (
         waiting: null,
       };
     },
-    async launch() {
+    ...launching(async () => {
       return {
         model: "fixture",
         identity: {
@@ -464,9 +465,9 @@ test("live exited child rejects a retained completion for another goal", async (
           stops++;
         },
       };
-    },
+    }),
   });
-  entry.child = await executor.start(entry);
+  entry.child = await launched(executor, "start", entry);
   assert.equal(await executor.observe(entry), null);
   assert.equal(executor.executionAvailable(), true);
   assert.equal(stops, 0);

@@ -72,15 +72,23 @@ type RetainedPolicy = {
   entryId: string;
   identity: GoalWorkerIdentity;
   policy: DedicatedGoalPolicy;
+  /** This exact worker process started or resumed the Goal. It survives an SDK reload. */
+  activated?: true;
 };
 const childGoalService = () => globals.__paeDelegatedChildGoalV1 as ChildGoalService | undefined;
-function retainPolicy(binding: Binding, sessionId: string, policy: DedicatedGoalPolicy): void {
-  const retained = {
+function retainPolicy(
+  binding: Binding,
+  sessionId: string,
+  policy: DedicatedGoalPolicy,
+  activated = restoredPolicy(binding, sessionId)?.activated === true,
+): void {
+  const retained: RetainedPolicy = {
     sessionId,
     entryId: binding.entryId,
     identity: structuredClone(binding.identity),
     policy: structuredClone(policy),
-  } satisfies RetainedPolicy;
+    ...(activated ? { activated: true } : {}),
+  };
   globals.__paeDedicatedGoalPolicyV1 = retained;
 }
 function restoredPolicy(binding: Binding, sessionId: string): RetainedPolicy | undefined {
@@ -231,6 +239,10 @@ export default async function goalWorker(pi: ExtensionAPI) {
     const sameActivation =
       r.expectedGoalId === snapshot.childGoalId &&
       r.expectedActivationId === snapshot.childActivationId;
+    // This process is the exact attempt. Once it started or resumed the Goal, a repeated start or
+    // resume is acknowledged without new Goal work. Only an explicit parent pause clears that.
+    const sessionId = ctx.sessionManager.getSessionId();
+    const activated = restoredPolicy(binding, sessionId)?.activated === true;
     switch (r.operation) {
       case "limits": {
         if (
@@ -256,7 +268,11 @@ export default async function goalWorker(pi: ExtensionAPI) {
         if (!r.entry) break;
         if (r.entry.id !== binding.entryId)
           throw new Error("Dedicated parent goal identity changed");
-        return service.bootstrap(r.entry);
+        if (activated) return snapshot;
+        return service.bootstrap(r.entry).then((started) => {
+          retainPolicy(binding, sessionId, policy, true);
+          return started;
+        });
     }
     if (r.entry !== undefined && r.operation !== "resume")
       throw new Error("Entry is start/resume-only");
@@ -272,15 +288,41 @@ export default async function goalWorker(pi: ExtensionAPI) {
         return service.snapshot();
       }
       case "resume":
-      case "pause":
+      case "pause": {
         if (r.operation === "resume" && r.entry?.id !== binding.entryId)
           throw new Error("Dedicated Resume requires matching parent metadata");
         if (!snapshot.entryId || !snapshot.childGoalId)
           throw new Error("Dedicated child binding is missing");
+        if (r.operation === "resume" && activated) return snapshot;
         if (!sameActivation) throw new Error("Dedicated child goal identity or activation changed");
-        return r.operation === "resume"
-          ? service.resume(snapshot.entryId, r.expectedGoalId!, r.entry!, r.expectedActivationId!)
-          : service.pause(snapshot.entryId, r.expectedGoalId!, r.expectedActivationId!);
+        if (r.operation === "pause") {
+          const paused = await service.pause(
+            snapshot.entryId,
+            r.expectedGoalId!,
+            r.expectedActivationId!,
+          );
+          retainPolicy(binding, sessionId, policy, false);
+          return paused;
+        }
+        if (
+          !["paused", "blocked", "usage_limited", "budget_limited"].includes(
+            snapshot.goal?.status ?? "",
+          ) ||
+          !ctx.isIdle() ||
+          ctx.hasPendingMessages()
+        )
+          throw new Error(
+            "Dedicated goal restore must be resumable and idle before explicit Resume",
+          );
+        const resumed = await service.resume(
+          snapshot.entryId,
+          r.expectedGoalId!,
+          r.entry!,
+          r.expectedActivationId!,
+        );
+        retainPolicy(binding, sessionId, policy, true);
+        return resumed;
+      }
       case "pr-event": {
         if (!sameActivation || typeof r.ref !== "string" || !r.event)
           throw new Error("PR event identity changed");

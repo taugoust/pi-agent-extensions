@@ -13,7 +13,6 @@ export type Event =
       goalStatus: string;
       executionStopped: unknown;
     }
-  | { type: "goalLaunchProof"; groupPresent: boolean; childPresent: boolean; childStatus?: Status }
   | { type: "retryGoalSettle"; now: number; deadline: number }
   | { type: "finishedRun"; status: Status; hasReport: boolean; verificationStatus?: string }
   | { type: "finishedReport"; stopReason: unknown; hasOutcome: boolean }
@@ -73,13 +72,6 @@ export function step(state: State, event: Event): Result {
         event.workerActive === false &&
         event.goalStatus !== "active" &&
         event.executionStopped === true;
-      break;
-    case "goalLaunchProof":
-      decision =
-        event.groupPresent &&
-        event.childPresent &&
-        event.childStatus !== "failed" &&
-        event.childStatus !== "lost";
       break;
     case "retryGoalSettle":
       decision = event.now < event.deadline;

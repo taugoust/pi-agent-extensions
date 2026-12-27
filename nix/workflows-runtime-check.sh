@@ -103,7 +103,7 @@ node --experimental-transform-types \
   --import "$source_root/tests/taskwarrior-store-fixture.ts" --test "${tests[@]}"
 probe="$source_root/tests/package-load.mjs"
 timeout 150s node "$probe" "$pi_package/bin/pi" \
-  "$bundle/workflows" "$bundle/subagent" --expect goal worktree background
+  "$bundle/workflows" "$bundle/subagent" --expect goal worktree tasks !background
 test -f "$workflows_only/subagent/tui-names.ts"
 test ! -f "$workflows_only/subagent/index.ts"
 test -f "$workflows_only/progress/progress-state.ts"
@@ -111,7 +111,7 @@ test ! -f "$workflows_only/progress/index.ts"
 timeout 150s node "$probe" "$pi_package/bin/pi" \
   "$workflows_only/workflows" --expect goal worktree
 timeout 150s node "$probe" "$pi_package/bin/pi" \
-  "$subagent_only/subagent" --expect background
+  "$subagent_only/subagent" --expect tasks !background
 timeout 90s node "$source_root/tests/pi-auto-goal/guarded-host-runtime.mjs" \
   "$pi_package/bin/pi" "$bundle/permission-gate/index.ts" "$(command -v bash)"
 printf 'Worktree and Goal commands registered in the actual immutable Pi runtime.\n' >"$out"

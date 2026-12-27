@@ -34,7 +34,6 @@ test(
         paneId: "%1",
         ownershipNonce: "e".repeat(64),
       },
-      presentation: "background" as const,
       launchMode: "none" as const,
     };
     const store = new TuiWorkerStore(directory);

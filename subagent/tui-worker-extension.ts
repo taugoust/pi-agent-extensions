@@ -28,7 +28,6 @@ import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { TuiWorkerTmux, WorkerAliasProjection } from "./tui-worker-tmux.ts";
-import { ownerLockHeld, ownerLockPath } from "./owner-lock.ts";
 import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
 import {
   MAX_TASK_OUTCOME_ARTIFACTS,
@@ -232,7 +231,6 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   });
   let lastAssistant: unknown;
   let liveAssistantText = "";
-  let ownerWatch: ReturnType<typeof setInterval> | undefined;
   let parentIdleCapability:
     | {
         request: (
@@ -771,42 +769,6 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         globals["__piIdleContextParentV1"] = parentIdleCapability;
         pi.events.emit("idle-context:decision-channel-ready", {});
       }
-      let watching = false;
-      ownerWatch = setInterval(() => {
-        if (watching) return;
-        watching = true;
-        void (async () => {
-          const current = store.readManifest();
-          if (current.presentation !== "foreground-staged") return;
-          const root = resolve(store.directory, "..", "..");
-          const alive = ownerLockHeld(ownerLockPath(root, current.ownerSessionId));
-          if (!alive) {
-            await ctx.abort();
-            if (!ctx.isIdle()) return;
-            const operation = { operation: "prepare_reap" as const };
-            const logicalRequestId = `owner-loss:${current.workerEpoch}`;
-            const requestId =
-              store.readOwnerLossRequest(current.workerEpoch, logicalRequestId) ?? logicalRequestId;
-            const reap = await callTuiWorker(current, operation, {
-              requestId,
-              timeoutMs: 30_000,
-              onRequestId: (canonicalRequestId) =>
-                store.writeOwnerLossRequest(
-                  current.workerEpoch,
-                  logicalRequestId,
-                  canonicalRequestId,
-                ),
-            });
-            // Keep the child controller alive; never orphan unknown local jobs.
-            if (!reap.ok) return;
-          }
-        })()
-          .catch((error) => fail(ctx, error))
-          .finally(() => {
-            watching = false;
-          });
-      }, 500);
-      ownerWatch.unref?.();
     } catch (error) {
       fail(ctx, error);
     }
@@ -1336,7 +1298,6 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     nameStore = undefined;
     nameOperator = undefined;
     modelInactivity.shutdown();
-    if (ownerWatch) clearInterval(ownerWatch);
     context = undefined;
     if ((globalThis as any).__piIdleContextParentV1 === parentIdleCapability)
       delete (globalThis as any).__piIdleContextParentV1;

@@ -180,7 +180,9 @@ export async function createWorkflowGoals(
     if (
       executor?.protocol !== 1 ||
       executor.sessionId !== sessionId ||
-      !["start", "resume", "pause"].every((method) => typeof executor[method] === "function")
+      !["start", "resume", "activate", "pause"].every(
+        (method) => typeof executor[method] === "function",
+      )
     )
       throw new Error("Dedicated goal child execution is unavailable for this session");
     return executor;
@@ -245,6 +247,7 @@ export async function createWorkflowGoals(
       },
       resume: (entry, preparation) =>
         childExecutor().resume(withResolvedLimits(entry), preparation),
+      activate: (entry, action) => childExecutor().activate!(withResolvedLimits(entry), action),
       pause: (entry) => childExecutor().pause(entry),
       registerReview: async (entry, title, target, role) => {
         const executor = childExecutor();

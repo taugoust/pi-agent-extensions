@@ -69,6 +69,7 @@ const { createWorkflowService } = await import("./service.ts");
 const { goalSummary, goalManagePresentation, normalizeGoalManageDisplay } =
   await import("./goal/presentation.ts");
 const { createDelegatedGoalExecutor } = await import("../subagent/goal-executor.ts");
+const { launching } = await import("../tests/goal-launch-fixture.ts");
 const { DelegatedGoalRegistry } = await import("./delegated-goals.ts");
 const { configureGoalBackend, goalBackendSettings } =
   await import("../shared/goal-backend-settings.ts");
@@ -136,6 +137,7 @@ async function discoveryFixture(t, busy = true) {
   globalThis.__paeDelegatedGoalExecutorV1 = {
     protocol: 1,
     sessionId,
+    activate() {},
     executionAvailable: () => true,
     async preflight() {},
     async prepareStart() {
@@ -380,7 +382,7 @@ for (const refusal of ["missing", "refused"]) {
         approved = { entry: structuredClone(entry), receipt };
         return receipt;
       },
-      async launch(entry, previous, selectedBackend, preparation, receipt) {
+      ...launching(async (entry, previous, selectedBackend, preparation, receipt) => {
         stages.push("launch");
         assert.deepEqual(entry, approved.entry);
         assert.equal(receipt, approved.receipt);
@@ -417,7 +419,10 @@ for (const refusal of ["missing", "refused"]) {
             attempt,
           },
           async start(started) {
-            assert.deepEqual(started, entry);
+            // The Goal starts from the saved entry, which names this attempt.
+            assert.equal(started.id, entry.id);
+            assert.equal(started.child.childId, `child:${goalId}:${attempt}`);
+            assert.deepEqual(started.continuationLimits, limits);
             return activate();
           },
           async resume(expectedGoalId, expectedActivationId) {
@@ -434,7 +439,7 @@ for (const refusal of ["missing", "refused"]) {
           },
           async stop() {},
         };
-      },
+      }),
     });
     // Instrument, but do not replace, the real executor's receipt and launch checks.
     for (const method of ["preflight", "prepareStart", "start", "prepareResume", "resume"]) {
@@ -2583,6 +2588,7 @@ test(
       globalThis.__paeDelegatedGoalExecutorV1 = {
         protocol: 1,
         sessionId,
+        activate() {},
         executionAvailable: () => false,
         start() {
           throw Error("No child execution");
@@ -2679,6 +2685,7 @@ test(
       globalThis.__paeDelegatedGoalExecutorV1 = {
         protocol: 1,
         sessionId,
+        activate() {},
         executionAvailable: () => false,
         start() {
           throw Error("No child execution");
@@ -2791,6 +2798,7 @@ test(
       globalThis.__paeDelegatedGoalExecutorV1 = {
         protocol: 1,
         sessionId,
+        activate() {},
         executionAvailable: () => true,
         async preflight() {},
         async prepareStart() {

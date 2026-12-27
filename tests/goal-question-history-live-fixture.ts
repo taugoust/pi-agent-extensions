@@ -241,7 +241,6 @@ export default function proof(pi: ExtensionAPI) {
               operation: "prompt",
               child_id: child.childId,
               message: "legacy-live-answer",
-              wait_for_response: false,
             };
           }
         } else {

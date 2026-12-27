@@ -226,32 +226,30 @@ module lifecycle {
   // deep. The simulator picks uniformly among enabled moves, and in attemptStep a parent crash
   // is almost always enabled: it uses up every epoch early and the parent stays down. This step
   // acts only on the latest attempt of t3, the one task the attempt steps can launch. The parent
-  // crashes at most once, while the second attempt idles. Only the first attempt's worker
-  // crashes, and only after it was prompted again, so a trace still reaches prompts and resume.
-  // A run raises one request at a time, because a scripted turn blocks on its first one. Moves
-  // the headless harness has no counterpart for are left out: abandon and launch failure (a
-  // launch records and starts in one call), idle decisions (headless workers have no pane
-  // input), verification gates, and tree edits.
+  // crashes at most once, after the second attempt completes. Worker crashes target a
+  // successor, so a trace still reaches prompts and resume. Each plain-worker completion
+  // publishes its result and exits Pi. A prompt then starts the next attempt.
+  // A scripted turn blocks on one request. Launch failures, idle decisions, verification
+  // gates and tree edits are covered by other adapters, not these check-free workers.
   action attemptStepFocus = {
     nondet a = Set(("t3", latest(s, "t3"))).oneOf()
     nondet o = OUTCOMES.oneOf()
     nondet k = Set("guidance", "question").oneOf()
     any {
-      move("parentCrash", s.up and s.epoch == 1 and a._2 == 2 and phaseOf(s, a) == Idle,
+      move("parentCrash", s.up and s.epoch == 1 and a._2 == 2 and phaseOf(s, a) == Stopped,
         s.with("up", false)),
       move("parentRestart", not(s.up) and s.epoch < MAX_EPOCH,
         s.with("up", true).with("epoch", s.epoch + 1)),
-      move("workerCrash", canCrash(s, a) and a._2 == 1 and att(s, a).runNo >= 2, doCrash(s, a)),
+      move("workerCrash", canCrash(s, a) and a._2 >= 2 and phaseOf(s, a) == Running,
+        doCrash(s, a)),
       move("launch", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)),
       move("prepareDone", canPrepareDone(s, "w2"), doPrepareDone(s, "w2")),
       move("commit", canCommit(s, a), doCommit(s, a)),
       move("releaseGate", canReleaseGate(s, a), doReleaseGate(s, a)),
       move("firstPrompt", canFirstPrompt(s, a), doFirstPrompt(s, a)),
-      move("settle", canSettleWith(s, a), doSettle(s, a, o)),
+      move("settle", canSettleWith(s, a), doPlainComplete(s, a, o)),
       move("prompt", canPrompt(s, a), doPrompt(s, a)),
-      move("cancel", canCancel(s, a), doCancel(s, a)),
-      move("requestExit", canRequestExit(s, a), doRequestExit(s, a)),
-      move("seal", canSeal(s, a), doSeal(s, a)),
+      move("cancel", canCancel(s, a), doPlainComplete(doCancel(s, a), a, Cancelled)),
       move("observeDeath", canObserveDeath(s, a), doObserveDeath(s, a)),
       move("reap", canReapBy(s, a), doReap(s, a)),
       move("notify", canNotify(s, a), doNotify(s, a)),
@@ -272,17 +270,16 @@ module lifecycle {
       move("commit", canCommit(s, a), doCommit(s, a)),
       move("releaseGate", canReleaseGate(s, a), doReleaseGate(s, a)),
       move("firstPrompt", canFirstPrompt(s, a), doFirstPrompt(s, a)),
-      move("settle", canSettleWith(s, a), doSettle(s, a, o)),
+      move("settle", canSettleWith(s, a), doPlainComplete(s, a, o)),
       move("prompt", canPrompt(s, a), doPrompt(s, a)),
-      move("cancel", canCancel(s, a), doCancel(s, a)),
+      move("cancel", canCancel(s, a), doPlainComplete(doCancel(s, a), a, Cancelled)),
       move("notify", canNotify(s, a), doNotify(s, a)),
       move("request", canRequest(s, a, k) and requestsOf(s, a) == Set(), doRequest(s, a, k)),
     }
   }
 
-  // A run ended by a cancel, then a prompted run cut short by a crash. No settle, so only a
-  // cancel ends a run, and only the first run raises requests, so the crash can come right
-  // after the prompt. The crashed run must show as lost, not as the cancelled one (#380).
+  // A cancel completes one attempt. A later prompt starts a successor that crashes. Only
+  // the first attempt raises requests. The successor must be lost, not cancelled (#380).
   action attemptStepCancelCrash = {
     nondet a = Set(("t3", latest(s, "t3"))).oneOf()
     nondet k = Set("guidance", "question").oneOf()
@@ -293,10 +290,11 @@ module lifecycle {
       move("releaseGate", canReleaseGate(s, a), doReleaseGate(s, a)),
       move("firstPrompt", canFirstPrompt(s, a), doFirstPrompt(s, a)),
       move("prompt", canPrompt(s, a), doPrompt(s, a)),
-      move("cancel", canCancel(s, a), doCancel(s, a)),
-      move("request", canRequest(s, a, k) and att(s, a).runNo == 1 and requestsOf(s, a) == Set(),
+      move("cancel", canCancel(s, a), doPlainComplete(doCancel(s, a), a, Cancelled)),
+      move("request", canRequest(s, a, k) and a._2 == 1 and requestsOf(s, a) == Set(),
         doRequest(s, a, k)),
-      move("workerCrash", canCrash(s, a) and att(s, a).runNo >= 2, doCrash(s, a)),
+      move("workerCrash", canCrash(s, a) and a._2 >= 2 and phaseOf(s, a) == Running,
+        doCrash(s, a)),
       move("observeDeath", canObserveDeath(s, a), doObserveDeath(s, a)),
     }
   }
@@ -435,11 +433,12 @@ module lifecycle {
   val w_secondCoordinator = not(phaseOf(s, ("t1", 2)) == Running and s.goal.recorded == 2)
   val w_borrowerRunning = not(phaseOf(s, ("t2", 1)) == Running)
   val w_resumedWorker = not(phaseOf(s, ("t3", 2)) == Running)
-  // A run after the first one cut short by a crash. The worker settled an earlier run.
+  // A successor after a cancelled attempt is cut short by a crash.
   val w_laterRunLost =
-    not(s.attempts.keys().exists(a => att(s, a).outcome == Lost and att(s, a).runNo >= 2))
+    not(s.attempts.keys().exists(a => att(s, a).outcome == Lost and a._2 > 1
+      and att(s, (a._1, a._2 - 1)).outcome == Cancelled))
   val w_crashReaped =
-    not(s.attempts.keys().exists(a => phaseOf(s, a) == Reaped and not(att(s, a).sealed)))
+    not(s.attempts.keys().exists(a => phaseOf(s, a) == Reaped and att(s, a).outcome == Lost))
   val w_sealedReaped =
     not(s.attempts.keys().exists(a => phaseOf(s, a) == Reaped and att(s, a).sealed))
   val w_noEffect = not(s.attempts.keys().exists(a => att(s, a).outcome == NoEffect))

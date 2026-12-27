@@ -92,7 +92,6 @@ test("verification tools await final verdict and abort only a flight they starte
     acceptance: ["complete"],
     verification: [{ command: "echo fixture", timeoutMs: 5000 }],
     tools: ["bash"],
-    presentation: "background",
     placement: {
       socketPath: "/tmp/tmux",
       serverEpoch: "1:2",
@@ -314,7 +313,6 @@ test(
         controlSocket: join(root, "control.sock"),
         sessionFile: join(root, "session.jsonl"),
         launchMode: "none",
-        presentation: "background",
         placement: {
           socketPath: "/tmp/tmux",
           serverEpoch: "1:2",
@@ -475,7 +473,6 @@ test("Pi's exact too-small compaction error is an explicit idempotent no-op only
     controlSocket: join(root, "control.sock"),
     sessionFile: join(root, "session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     placement: {
       socketPath: "/tmp/tmux",
       serverEpoch: "1:2",
@@ -644,7 +641,6 @@ function profileToolsManifest(root: string, tools: string[] | undefined): TuiWor
     sessionFile: join(root, "session.jsonl"),
     launchMode: "none",
     tools,
-    presentation: "background",
     placement: {
       socketPath: "/tmp/tmux",
       serverEpoch: "1:2",
@@ -739,7 +735,6 @@ test(
       sessionFile: join(root, "session.jsonl"),
       launchMode: "guard-only",
       tools: ["read", "fetch", "background_job"],
-      presentation: "background",
       placement: {
         socketPath: "/tmp/tmux",
         serverEpoch: "1:2",

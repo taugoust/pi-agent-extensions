@@ -15,11 +15,7 @@ import {
 } from "../workflows/human-goal-forget.ts";
 import type { GoalWorkerIdentity } from "./goal-rpc.ts";
 import type { GoalQuestionReply } from "../workflows/goal-story.ts";
-import {
-  DelegatedGoalLaunchFailure,
-  DelegatedGoalNoEffectError,
-  isDelegatedGoalLaunchFailure,
-} from "../shared/delegated-goal-errors.ts";
+import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import type { GoalPr, PrEvent } from "../workflows/goal/prs.ts";
 import type { FinalRepositoryResult } from "./pi-auto-goal-receipt.ts";
 
@@ -45,19 +41,6 @@ export type ChildGoalSnapshot = {
   tokenBudget?: number | null;
   limits?: DelegatedGoalEntry["continuationLimits"];
 };
-export async function resumeRestoredGoal(
-  observe: () => Promise<ChildGoalSnapshot>,
-  resume: () => Promise<ChildGoalSnapshot>,
-): Promise<ChildGoalSnapshot> {
-  const restored = await observe();
-  if (
-    !["paused", "blocked", "usage_limited", "budget_limited"].includes(restored.status) ||
-    !restored.executionStopped
-  )
-    throw new Error("Dedicated goal restore must be resumable and idle before explicit Resume");
-  return await resume();
-}
-
 export type GoalChildHandle = {
   /** Identity is verified by the ordinary manager, not a separate parent RPC run. */
   managed?: true;
@@ -65,7 +48,6 @@ export type GoalChildHandle = {
   piAutoWorkerBin?: string;
   repos?: string[];
   identity: GoalWorkerIdentity;
-  model: string;
   start(entry: Readonly<DelegatedGoalEntry>): Promise<ChildGoalSnapshot>;
   resume(expectedGoalId?: string, expectedActivationId?: string): Promise<ChildGoalSnapshot>;
   pause(expectedGoalId?: string, expectedActivationId?: string): Promise<ChildGoalSnapshot>;
@@ -94,14 +76,16 @@ const errorText = (error: unknown) =>
 export function createDelegatedGoalExecutor(options: {
   sessionId: string;
   runtimeId: string;
-  /** Launch the resolved coordinator role without prompting before structured start/resume. */
+  /** Commit the resolved coordinator attempt. Resolves with its IDs before its worker runs. */
   launch(
     entry: Readonly<DelegatedGoalEntry>,
     previous?: DelegatedGoalChild,
     backend?: "native" | "pi-auto",
     resumePreparation?: DelegatedGoalResumePreparation,
     preflightPreparation?: unknown,
-  ): Promise<GoalChildHandle>;
+  ): Promise<DelegatedGoalChild>;
+  /** Wait until the launched attempt's worker is ready, then return its handle. */
+  attach(entry: Readonly<DelegatedGoalEntry>, child: DelegatedGoalChild): Promise<GoalChildHandle>;
   /** Selects only new attempts; Resume is pinned to the retained child discriminator. */
   selectBackend?(): "native" | "pi-auto";
   preparePiAutoStart?(entry: Readonly<DelegatedGoalEntry>): Promise<GoalOriginBinding[]>;
@@ -115,6 +99,13 @@ export function createDelegatedGoalExecutor(options: {
     action: "goals.start" | "goals.resume",
   ): Promise<unknown>;
   recover?(entry: Readonly<DelegatedGoalEntry>): Promise<GoalChildHandle | null>;
+  /** Whether the linked attempt's worker is pending or live, and the Goal status it last
+   * reported, from the durable native record. */
+  attemptStatus?(
+    entry: Readonly<DelegatedGoalEntry>,
+  ): Promise<{ live: boolean; goal: string | null }>;
+  /** Why the linked attempt's worker never started, from its durable launch record. */
+  launchFailure?(entry: Readonly<DelegatedGoalEntry>): Promise<string | null>;
   verifyStopped?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
   findLaunch?(entry: Readonly<DelegatedGoalEntry>): Promise<DelegatedGoalChild | null>;
   verifyClearable?(context: DelegatedGoalClearVerification): Promise<void>;
@@ -151,6 +142,8 @@ export function createDelegatedGoalExecutor(options: {
     }
   >();
   const restorationFailures = new Map<string, string>();
+  /** Why a ready worker of this runtime refused to run its Goal. */
+  const startFailures = new Map<string, string>();
   const freeze = <T>(value: T): T => {
     if (value && typeof value === "object" && !Object.isFrozen(value)) {
       Object.freeze(value);
@@ -158,12 +151,6 @@ export function createDelegatedGoalExecutor(options: {
     }
     return value;
   };
-  // Retain a spawned exact attempt when launch RPC/receipt fails before the saved
-  // registry can link it. A durable registry intent still blocks retry/replay.
-  const uncertainLaunches = new Map<
-    string,
-    { handle: GoalChildHandle; identity: GoalWorkerIdentity }
-  >();
   const completedPreflights = new Map<
     string,
     {
@@ -319,65 +306,62 @@ export function createDelegatedGoalExecutor(options: {
     if (preflight && preflight.backend !== backend)
       throw new DelegatedGoalNoEffectError("Goal launch backend changed after preflight");
     completedPreflights.delete(launchKey);
-    let handle: GoalChildHandle;
+    const child = await options.launch(
+      structuredClone(entry),
+      resume ? structuredClone(entry.child!) : undefined,
+      backend,
+      resumePreparation,
+      preflight?.result,
+    );
+    if (
+      !child.taskId ||
+      !child.childId ||
+      !child.jobId ||
+      !Number.isSafeInteger(child.attempt) ||
+      child.attempt < 1 ||
+      (child.backend ?? "native") !== backend ||
+      (backend === "pi-auto" &&
+        (!child.piAutoWorkerBin ||
+          JSON.stringify(child.repos ?? []) !== JSON.stringify(entry.repos ?? []))) ||
+      (resume &&
+        (child.taskId !== entry.child!.taskId ||
+          !(
+            (child.attempt === entry.child!.attempt &&
+              child.childId === entry.child!.childId &&
+              child.jobId === entry.child!.jobId) ||
+            // Later than the recorded attempt. Failed resumes can leave stopped
+            // attempts in between, so the number may skip.
+            (child.attempt > entry.child!.attempt && child.childId !== entry.child!.childId)
+          )))
+    )
+      throw new Error("Invalid dedicated goal launch identity");
+    return structuredClone(child);
+  }
+  async function attach(
+    entry: DelegatedGoalEntry,
+    child: DelegatedGoalChild,
+    resume: boolean,
+    previous: ReturnType<typeof binding> | undefined,
+    restore = false,
+  ): Promise<void> {
+    let handle: GoalChildHandle | undefined;
     try {
-      handle = await options.launch(
-        structuredClone(entry),
-        resume ? structuredClone(entry.child!) : undefined,
-        backend,
-        resumePreparation,
-        preflight?.result,
-      );
-    } catch (error) {
-      if (isDelegatedGoalLaunchFailure(error)) {
-        const child = error.child;
-        if (
-          !child.taskId ||
-          !child.childId ||
-          !child.jobId ||
-          !Number.isSafeInteger(child.attempt) ||
-          child.attempt < 1
-        )
-          throw new Error("Dedicated Goal launch failure has no valid attempt identity");
-        throw new DelegatedGoalLaunchFailure(error.message, child);
-      }
-      throw error;
-    }
-    const id = structuredClone(handle.identity);
-    // Set once the goal itself is started or resumed in the new worker.
-    let goalActivated = false;
-    if (!resume) uncertainLaunches.set(entry.id, { handle, identity: id });
-    try {
+      handle = await options.attach(structuredClone(entry), structuredClone(child));
+      const id = structuredClone(handle.identity);
       if (
-        typeof handle.model !== "string" ||
-        !handle.model.trim() ||
-        (handle.backend !== undefined && handle.backend !== backend) ||
-        (backend === "pi-auto" &&
-          (handle.backend !== "pi-auto" || !handle.piAutoWorkerBin || !handle.repos?.length)) ||
-        ((backend === "pi-auto" || handle.repos !== undefined) &&
-          JSON.stringify(handle.repos ?? []) !== JSON.stringify(entry.repos ?? [])) ||
-        handle.model.length > 512 ||
         id.sessionId !== options.sessionId ||
         (!handle.managed && id.runtimeId !== options.runtimeId) ||
-        !Number.isSafeInteger(id.attempt) ||
-        id.attempt < 1 ||
-        !id.taskId ||
-        !id.childId ||
-        !id.jobId ||
+        id.taskId !== child.taskId ||
+        id.childId !== child.childId ||
+        id.jobId !== child.jobId ||
+        id.attempt !== child.attempt ||
         !id.workerEpoch ||
-        (resume &&
-          (id.taskId !== entry.child!.taskId ||
-            !(
-              (handle.managed &&
-                id.attempt === entry.child!.attempt &&
-                id.childId === entry.child!.childId &&
-                id.jobId === entry.child!.jobId) ||
-              // Later than the recorded attempt. Failed resumes can leave stopped
-              // attempts in between, so the number may skip.
-              (id.attempt > entry.child!.attempt &&
-                id.childId !== entry.child!.childId &&
-                (!previous || id.workerEpoch !== previous.identity.workerEpoch))
-            )))
+        (handle.backend ?? "native") !== (child.backend ?? "native") ||
+        handle.piAutoWorkerBin !== child.piAutoWorkerBin ||
+        JSON.stringify(handle.repos ?? []) !== JSON.stringify(child.repos ?? []) ||
+        (previous &&
+          id.attempt !== previous.identity.attempt &&
+          id.workerEpoch === previous.identity.workerEpoch)
       )
         throw new Error("Invalid dedicated goal launch identity");
       for (const [entryId, owned] of bindings) {
@@ -387,14 +371,28 @@ export function createDelegatedGoalExecutor(options: {
         )
           throw new Error("Dedicated child execution is already bound to another goal");
       }
+      // A restore repeats the saved intent. The worker acknowledges it if this attempt already
+      // started or resumed the Goal, so its observed state is not paused or resumed here.
+      if (restore) {
+        const current = resume ? validate(await handle.observe()) : undefined;
+        const snapshot = validate(
+          await (current
+            ? handle.resume(current.goalId, current.activationId)
+            : handle.start(structuredClone(entry))),
+        );
+        await bind(entry, handle, id, snapshot);
+        return;
+      }
       let restored = resume
         ? validate(await handle.observe(), previous?.goalId, previous?.last.activationId)
         : undefined;
-      if (restored && restored.status !== "complete" && !restored.executionStopped) {
+      if (restored && restored.status !== "complete") {
         // The previous execution is verified stopped above. The fresh worker can
         // still be busy: a cancelled or lost coordinator never paused its goal,
         // or startup messages are running. Pausing stops that run in this fresh
-        // worker, and is a no-op on an already paused goal.
+        // worker, and is a no-op on an already paused goal. A reused worker that
+        // already ran this attempt acknowledges Resume until an explicit pause, so
+        // this explicit Resume pauses it first even when it is idle.
         restored = validate(
           await handle.pause(restored.goalId, restored.activationId),
           restored.goalId,
@@ -404,8 +402,7 @@ export function createDelegatedGoalExecutor(options: {
         throw new Error("Goal Resume requires verified stopped execution");
       // Goal identity is stable. Bind the new activation separately; the native
       // worker epoch still fences this exact process/attempt.
-      goalActivated = true;
-      let snapshot = validate(
+      const snapshot = validate(
         await (resume
           ? handle.resume(restored!.goalId, restored!.activationId)
           : handle.start(structuredClone(entry))),
@@ -419,63 +416,40 @@ export function createDelegatedGoalExecutor(options: {
         throw new Error("Dedicated goal activation did not change on Resume");
       if (snapshot.status === "paused")
         throw new Error("Dedicated child goal did not become active");
-      const bound = {
-        handle,
-        identity: id,
-        goalId: snapshot.goalId,
-        stopped: false,
-        last: structuredClone(snapshot),
-      };
-      bindings.set(entry.id, bound);
-      uncertainLaunches.delete(entry.id);
-      if (snapshot.status !== "active") {
-        snapshot = await settle(handle, snapshot);
-        bound.last = structuredClone(snapshot);
-        await handle.stop(snapshot);
-        bound.stopped = true;
-        bound.last.executionStopped = true;
-      }
-      return {
-        taskId: id.taskId,
-        childId: id.childId,
-        jobId: id.jobId,
-        attempt: id.attempt,
-        model: handle.model,
-        backend,
-        piAutoWorkerBin: handle.piAutoWorkerBin,
-        repos: handle.repos,
-      };
+      await bind(entry, handle, id, snapshot);
     } catch (error) {
-      const failedChild = {
-        taskId: id.taskId,
-        childId: id.childId,
-        jobId: id.jobId,
-        attempt: id.attempt,
-        ...(typeof handle.model === "string" && handle.model.trim() ? { model: handle.model } : {}),
-        backend,
-        piAutoWorkerBin: handle.piAutoWorkerBin,
-        repos: handle.repos,
-      };
+      bindings.delete(entry.id);
+      let reason = errorText(error);
       try {
-        await handle.stop();
-        uncertainLaunches.delete(entry.id);
+        await handle?.stop();
       } catch (cleanupError) {
-        const reason =
-          `Pi Auto launch/receipt failed and exact worker cleanup is uncertain: ` +
-          `${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`;
-        restorationFailures.set(entry.id, reason);
-        const message = `${errorText(error)}; ${reason}`;
-        if (backend === "pi-auto")
-          throw new DelegatedGoalLaunchFailure(message, failedChild, { cause: cleanupError });
-        throw new Error(message, { cause: cleanupError });
+        reason += `. Its worker cleanup is uncertain. ${errorText(cleanupError)}`;
       }
-      // A pi-auto handle may already own bootstrap resources before the Goal
-      // activates. Even successful teardown is not proof that nothing was allocated.
-      // Preserve its exact attempt so normal guarded reconciliation can stop/resume it.
-      if (backend === "pi-auto")
-        throw new DelegatedGoalLaunchFailure(errorText(error), failedChild);
-      if (!goalActivated) throw new DelegatedGoalNoEffectError(errorText(error));
-      throw error;
+      startFailures.set(entry.id, reason);
+    }
+  }
+  /** Binds the handle. A Goal that already stopped is settled and its worker stopped. */
+  async function bind(
+    entry: Readonly<DelegatedGoalEntry>,
+    handle: GoalChildHandle,
+    id: GoalWorkerIdentity,
+    snapshot: ChildGoalSnapshot,
+  ) {
+    const bound = {
+      handle,
+      identity: id,
+      goalId: snapshot.goalId,
+      stopped: false,
+      last: structuredClone(snapshot),
+    };
+    bindings.set(entry.id, bound);
+    startFailures.delete(entry.id);
+    if (snapshot.status !== "active") {
+      snapshot = await settle(handle, snapshot);
+      bound.last = structuredClone(snapshot);
+      await handle.stop(snapshot);
+      bound.stopped = true;
+      bound.last.executionStopped = true;
     }
   }
   async function verifyStopped(entry: Readonly<DelegatedGoalEntry>): Promise<void> {
@@ -504,8 +478,7 @@ export function createDelegatedGoalExecutor(options: {
     protocol: 1 as const,
     sessionId: options.sessionId,
     executionAvailable: (entry?: Readonly<DelegatedGoalEntry>) => {
-      if (entry && (restorationFailures.has(entry.id) || uncertainLaunches.has(entry.id)))
-        return false;
+      if (entry && restorationFailures.has(entry.id)) return false;
       return (
         options.executionAvailable?.(entry) !== false &&
         (options.executionUnavailableReason?.(entry) ?? null) === null
@@ -513,10 +486,6 @@ export function createDelegatedGoalExecutor(options: {
     },
     executionUnavailableReason: (entry?: Readonly<DelegatedGoalEntry>) =>
       (entry ? restorationFailures.get(entry.id) : undefined) ??
-      (entry && uncertainLaunches.has(entry.id)
-        ? "The last launch is kept for cleanup. Clear or reconcile this Goal before you start it " +
-          "again"
-        : undefined) ??
       (options.executionAvailable?.(entry) === false
         ? (options.executionUnavailableReason?.(entry) ?? "Dedicated goal execution is unavailable")
         : undefined) ??
@@ -765,6 +734,27 @@ export function createDelegatedGoalExecutor(options: {
       prepared.startPreparation = { backend, originBindings };
       return { backend, originBindings: structuredClone(originBindings) };
     },
+    // The registry calls this once it durably names the launched attempt, and again for an
+    // active Goal it restored. The Goal then starts or resumes in that worker when it is ready.
+    // A worker that never gets there is blocked.
+    activate: (entry: Readonly<DelegatedGoalEntry>, how: "start" | "resume" | "restore") => {
+      const exact = structuredClone(entry);
+      const child = structuredClone(exact.child!);
+      void serialize(async () => {
+        if (how !== "restore")
+          return attach(
+            exact,
+            child,
+            how === "resume",
+            how === "resume" ? bindings.get(exact.id) : undefined,
+          );
+        if (bindings.has(exact.id) || !options.attemptStatus) return;
+        const status = await options.attemptStatus(exact);
+        // A first attempt that never reported a Goal still has to start it.
+        if (status.live)
+          await attach(exact, child, status.goal !== null || child.attempt > 1, undefined, true);
+      }).catch((error) => restorationFailures.set(exact.id, errorText(error)));
+    },
     start: (entry: Readonly<DelegatedGoalEntry>, preparation?: DelegatedGoalStartPreparation) =>
       serialize(() => launch(entry, false, preparation?.backend)),
     prepareResume: async (entry: Readonly<DelegatedGoalEntry>) => {
@@ -791,10 +781,7 @@ export function createDelegatedGoalExecutor(options: {
         const preflightEntry = structuredClone(entry);
         const unavailable =
           restorationFailures.get(entry.id) ?? options.executionUnavailableReason?.(preflightEntry);
-        if (
-          uncertainLaunches.has(entry.id) ||
-          options.executionAvailable?.(preflightEntry) === false
-        )
+        if (options.executionAvailable?.(preflightEntry) === false)
           throw new Error(unavailable ?? "Dedicated goal execution is unavailable");
         if (unavailable) throw new Error(unavailable);
         const previous = action === "goals.resume" ? structuredClone(entry.child!) : undefined;
@@ -835,6 +822,27 @@ export function createDelegatedGoalExecutor(options: {
       }),
     observe: (entry: Readonly<DelegatedGoalEntry>) =>
       serialize(async () => {
+        // An attempt whose Goal never started is blocked. Its stop counts only when proven.
+        const failure =
+          entry.child && !bindings.has(entry.id)
+            ? (startFailures.get(entry.id) ?? (await options.launchFailure?.(entry)))
+            : undefined;
+        if (failure) {
+          let stopped = true;
+          try {
+            await verifyStopped(entry);
+            startFailures.delete(entry.id);
+          } catch {
+            stopped = false;
+          }
+          return {
+            status: "blocked" as const,
+            executionStopped: stopped,
+            waiting: null,
+            summary: failure,
+            goalId: undefined,
+          };
+        }
         await recover(entry);
         // A missing in-memory binding is not stop evidence. Reconcile only from
         // the exact durable task/attempt process proof, never by relaunching.

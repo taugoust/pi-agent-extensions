@@ -46,7 +46,6 @@ async function fixture(kind: ReceiptKind, dead = false) {
       paneId: "%1",
       ownershipNonce: "1".repeat(64),
     },
-    presentation: "background",
     acceptance: ["criterion", "drop"],
     verification: [{ command: "fixture verify" }],
   };

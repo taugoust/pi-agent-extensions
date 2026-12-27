@@ -284,7 +284,6 @@ function fixture(configured) {
     sessionFile: join(directory, "session.jsonl"),
     acceptance: ["fixture"],
     ...(configured ? { verification: [{ command: "gate-0" }, { command: "gate-1" }] } : {}),
-    presentation: "background",
     launchMode: "none",
     placement: {
       socketPath: "/tmp/test-tmux",

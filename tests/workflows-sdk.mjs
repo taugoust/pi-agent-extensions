@@ -497,6 +497,7 @@ test(
       globalThis.__paeDelegatedGoalExecutorV1 = {
         protocol: 1,
         sessionId: rootSession,
+        activate() {},
         executionAvailable: () => true,
         async preflight() {},
         async prepareStart() {
@@ -539,7 +540,6 @@ test(
         controlToken: nonce,
         controlSocket: join(directory, "control.sock"),
         sessionFile: join(directory, "session.jsonl"),
-        presentation: "background",
         launchMode: "none",
         operatorCapabilityHash: createHash("sha256").update(nonce).digest("hex"),
         placement: {

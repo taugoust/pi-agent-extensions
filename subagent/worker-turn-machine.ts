@@ -18,7 +18,6 @@ const effectfulRequest = (request: TuiWorkerRequest) =>
     "verify",
     "exit",
     "prepare_reap",
-    "promote",
     "idle_decision",
   ].includes(request.operation) ||
   (request.operation === "jobs" &&
@@ -257,7 +256,7 @@ export type WorkerTurnEvent =
   | { type: "reap-failed"; key: string }
   | { type: "reap-release" }
   | { type: "shutdown" }
-  | { type: "shutdown-drained"; lockHeld: boolean };
+  | { type: "shutdown-drained" };
 export type WorkerTurnEffect =
   | { type: "route"; route: "enqueue" | "direct" | "serialize" }
   | { type: "persist" }
@@ -1092,6 +1091,6 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
         ? reject("unavailable", "Worker is already closing")
         : done(d, { ...c, closing: true });
     case "shutdown-drained":
-      return !c.failed && event.lockHeld ? done({ ...d, phase: "closing" }) : done();
+      return !c.failed ? done({ ...d, phase: "closing" }) : done();
   }
 }

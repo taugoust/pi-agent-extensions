@@ -803,7 +803,6 @@ async function pendingDescendantProbe(m, root) {
     controlSocket: join(root, "rpc.sock"),
     sessionFile: store.path("session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     assignedGoal: assignment,
     tools: assignment.goalTools,
     placement: {
@@ -1220,7 +1219,6 @@ async function hungWatchProbe(m, root) {
       controlSocket: store.path("control.sock"),
       sessionFile: store.path("session.jsonl"),
       launchMode: "none",
-      presentation: "background",
       placement: {
         socketPath: "/tmp/probe-tmux",
         serverEpoch: "1:2",

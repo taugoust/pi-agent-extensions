@@ -6,10 +6,12 @@ import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerStore, readPrivateJson, atomicPrivateJson } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
+import { takeOwnerLock } from "./owner-lock.ts";
+import { workerLockPath } from "./worker-scope.ts";
 import type { VerificationJobs } from "./acceptance.ts";
 
 /** Actual manager operations and authenticated native worker socket, no provider. */
-async function fixture() {
+async function fixture(reportKind: "delivered" | "checkpoint" = "delivered") {
   const root = mkdtempSync(join(tmpdir(), "accept-manager-")),
     cwd = mkdtempSync(join(tmpdir(), "accept-workspace-"));
   const directory = join(root, "workers", "a".repeat(24));
@@ -29,7 +31,6 @@ async function fixture() {
     sessionFile: join(directory, "session.jsonl"),
     acceptance: ["fixture"],
     verification: gates,
-    presentation: "background",
     launchMode: "none",
     placement: {
       socketPath: "/tmp/test-tmux",
@@ -47,8 +48,10 @@ async function fixture() {
     { mode: 0o600 },
   );
   const jobId = `job-${"a".repeat(24)}`;
+  let checks = 0;
   const jobs: VerificationJobs = {
     async start() {
+      checks++;
       return { details: { job_id: jobId } };
     },
     async resolve() {
@@ -72,24 +75,34 @@ async function fixture() {
       };
     },
   };
+  let releaseWorker = takeOwnerLock(workerLockPath(manifest));
+  assert.ok(releaseWorker);
+  const workerExited = () => {
+    releaseWorker?.();
+    releaseWorker = undefined;
+  };
   const server = new TuiWorkerServer(store, {
     isIdle: () => true,
     verificationCwd: () => cwd,
     verificationJobs: () => jobs,
     send() {},
     abort() {},
-    shutdown() {},
+    shutdown() {
+      workerExited();
+      (server as any).server.close();
+    },
   });
   await server.start();
   server.running(true);
-  await server.outcome({
-    version: 1,
-    state: "delivered",
-    summary: "Worker reported delivery",
-    acceptance: [{ criterion: "fixture", status: "passed", evidence: "worker evidence" }],
-    artifacts: [],
-    remaining: [],
-  });
+  if (reportKind === "delivered")
+    await server.outcome({
+      version: 1,
+      state: "delivered",
+      summary: "Worker reported delivery",
+      acceptance: [{ criterion: "fixture", status: "passed", evidence: "worker evidence" }],
+      artifacts: [],
+      remaining: [],
+    });
   server.settled({
     assistant: { content: "Historical worker answer café 🐈", stopReason: "stop" },
     timestamp: new Date().toISOString(),
@@ -130,8 +143,6 @@ async function fixture() {
       notifications.push(update);
       return true;
     };
-    // disconnect is not proof of process death
-    manager.tmux.inspect = async () => ({ dead: false });
     return manager;
   };
   const manager = configure(
@@ -150,6 +161,7 @@ async function fixture() {
     );
   const close = async (...managers: any[]) => {
     await server.close();
+    workerExited();
     for (const m of managers) await m.shutdown(false);
     rmSync(root, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
@@ -165,6 +177,7 @@ async function fixture() {
     notifications,
     configure,
     operation,
+    checks: () => checks,
     close,
   };
 }
@@ -181,7 +194,7 @@ function unaccepted(c: any) {
 }
 
 test("parent verify operation independently invokes configured worker gates", async () => {
-  const f = await fixture();
+  const f = await fixture("checkpoint");
   try {
     const result = await f.operation(f.manager, "verify");
     assert.equal(result.details.operation, "verify");
@@ -199,7 +212,8 @@ test("parent verify operation independently invokes configured worker gates", as
     }
     const finished = child(await f.operation(f.manager, "status"));
     assert.equal(finished.verification.status, "passed");
-    assert.equal(finished.accepted_delivery, true);
+    assert.equal(finished.accepted_delivery, false);
+    assert.equal(f.checks(), 1);
   } finally {
     await f.close(f.manager);
   }
@@ -302,7 +316,6 @@ test(
     let restored: any;
     try {
       assert.equal(child(await f.operation(f.manager, "status")).accepted_delivery, true);
-      assert.equal(child(await f.operation(f.manager, "list")).accepted_delivery, true);
       const savedPass = readPrivateJson(join(f.root, "groups", `${f.group.id}.json`));
       const report = f.store.readState().lastReport!;
       await f.server.close();
@@ -435,12 +448,14 @@ test(
 
 test(
   "parent reload needs a fresh authenticated worker observation, " +
-    "then permits an unchanged live result",
+    "then permits an unchanged result",
   async () => {
     const f = await fixture();
     let restored: any;
     try {
-      assert.equal(child(await f.operation(f.manager, "status")).accepted_delivery, true);
+      await f.manager.observe(f.group, f.group.children[0]);
+      f.manager.save(f.group);
+      assert.equal(f.manager.publicGroup(f.group).children[0].accepted_delivery, true);
       await f.manager.shutdown(false);
       restored = f.configure(
         new TuiNativeManager(
@@ -452,7 +467,6 @@ test(
       );
       unaccepted(restored.publicGroup(restored.groups.get(f.group.id)).children[0]);
       assert.equal(child(await f.operation(restored, "status")).accepted_delivery, true);
-      assert.equal(child(await f.operation(restored, "list")).accepted_delivery, true);
       const result = await f.operation(restored, "result", { diagnostics: true });
       assert.equal(result.details.accepted_delivery, true);
       assert.equal(result.details.verification.status, "passed");

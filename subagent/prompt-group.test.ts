@@ -30,7 +30,6 @@ test("prompt accepts matching job_id and rejects mismatched ownership", async ()
     controlSocket: store.path("control.sock"),
     sessionFile: store.path("session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     placement: {
       socketPath: "/tmp/tmux",
       serverEpoch: "1:2",
@@ -210,7 +209,6 @@ test("a prompt lost after the worker's receipt is held and delivered once (#899)
     controlSocket: store.path("control.sock"),
     sessionFile: store.path("session.jsonl"),
     launchMode: "none",
-    presentation: "background",
     placement: {
       socketPath: "/tmp/tmux",
       serverEpoch: "1:2",
