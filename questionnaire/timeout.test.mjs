@@ -354,7 +354,7 @@ test(
     const expired = recorder.snapshot()[0];
     assert.equal(expired.status, "cancelled");
     assert.equal(expired.answer, undefined);
-    assert.throws(() =>
+    await assert.rejects(() =>
       recorder.answer(
         {
           questionId: question.id,
