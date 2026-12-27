@@ -187,6 +187,7 @@ import type {
   AgentSHExecutionTarget,
   AgentSHApprovalRequest,
   AgentSHApprovalRequestResult,
+  AgentSHReadFileResult,
   AgentSHPiAPI,
   AgentSHWatchReadGrant,
   AgentSHTransportAuthentication,
@@ -1521,7 +1522,7 @@ export class MockSupervisorClient {
   }
 
   async readFile(path: string, options: ReadFileOptions = {}) {
-    return await this.request(
+    return await this.request<AgentSHReadFileResult>(
       "read_file",
       {
         path,

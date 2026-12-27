@@ -25,7 +25,9 @@ function media(block: Record<string, unknown>): boolean {
       (typeof block.mimeType === "string" && typeof block.data === "string"))
   );
 }
-function envelope(value: unknown): value is Record<string, unknown> {
+function envelope(
+  value: unknown,
+): value is Record<string, unknown> & ({ content: unknown } | { structuredContent: unknown }) {
   if (!record(value)) return false;
   if (value.type === "tool_result" || value.type === "toolResult") return "content" in value;
   if (

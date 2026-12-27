@@ -7,7 +7,7 @@
  */
 
 import { basename, dirname, extname, join } from "node:path";
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import type { AgentToolResult, ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import { classifyAgentSHStartup } from "../shared/agentsh-mode.js";
 import {
@@ -21,7 +21,7 @@ import {
 const DEFAULT_RENDER_DPI = 150;
 const DEFAULT_MAX_TEXT_CHARS = 100 * 1024;
 
-type ToolOutputContent = Array<Record<string, unknown>>;
+type ToolOutputContent = AgentToolResult<unknown>["content"];
 
 interface CropRect {
   x: number;
@@ -352,7 +352,10 @@ export default function pdfExtension(pi: ExtensionAPI) {
           );
         }
 
-        onUpdate?.({ content: [{ type: "text", text: `Rendering page ${page} → ${outputPath}` }] });
+        onUpdate?.({
+          content: [{ type: "text", text: `Rendering page ${page} → ${outputPath}` }],
+          details: undefined,
+        });
         const args = [
           "-png",
           "-r",
