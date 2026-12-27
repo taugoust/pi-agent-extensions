@@ -993,7 +993,7 @@ export default function permissionGate(pi: ExtensionAPI) {
         },
         linked.signal,
         async (metadata, timeoutMs, transportSignal) => {
-          pi.events.emit("permission-gate:waiting");
+          pi.events.emit("permission-gate:waiting", undefined);
           try {
             return await resolveSessionPrompt(
               ctx,
@@ -1003,7 +1003,7 @@ export default function permissionGate(pi: ExtensionAPI) {
               linked.signal,
             );
           } finally {
-            pi.events.emit("permission-gate:resolved");
+            pi.events.emit("permission-gate:resolved", undefined);
           }
         },
       );
@@ -1309,11 +1309,11 @@ export default function permissionGate(pi: ExtensionAPI) {
           { command, cwd: ctx.cwd, toolCallId: event.toolCallId },
           ctx.signal,
           async (metadata, timeoutMs, transportSignal) => {
-            pi.events.emit("permission-gate:waiting");
+            pi.events.emit("permission-gate:waiting", undefined);
             try {
               return await resolveSessionPrompt(ctx, metadata, timeoutMs, transportSignal);
             } finally {
-              pi.events.emit("permission-gate:resolved");
+              pi.events.emit("permission-gate:resolved", undefined);
             }
           },
         );
@@ -1378,7 +1378,7 @@ export default function permissionGate(pi: ExtensionAPI) {
 
     const labels = matched.map((match) => match.label).join(", ");
     if (isSubagentProcess()) {
-      pi.events.emit("permission-gate:waiting");
+      pi.events.emit("permission-gate:waiting", undefined);
       let choice: string | undefined;
       try {
         const title =
@@ -1386,7 +1386,7 @@ export default function permissionGate(pi: ExtensionAPI) {
           `${safePromptText(command)}\n\nAllow?`;
         choice = await askMainSession(title, ["Yes", "No"], ctx.signal);
       } finally {
-        pi.events.emit("permission-gate:resolved");
+        pi.events.emit("permission-gate:resolved", undefined);
       }
       if (choice !== "Yes")
         return {
@@ -1407,7 +1407,7 @@ export default function permissionGate(pi: ExtensionAPI) {
       };
     }
 
-    pi.events.emit("permission-gate:waiting");
+    pi.events.emit("permission-gate:waiting", undefined);
     let choice: string | undefined;
     try {
       const title =
@@ -1420,7 +1420,7 @@ export default function permissionGate(pi: ExtensionAPI) {
     } catch {
       choice = undefined;
     } finally {
-      pi.events.emit("permission-gate:resolved");
+      pi.events.emit("permission-gate:resolved", undefined);
     }
 
     if (choice !== "Yes") {
