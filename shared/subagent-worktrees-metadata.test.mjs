@@ -11,15 +11,12 @@ registerHooks({
       specifier !== "./worktree-lock.ts" &&
       specifier !== "./deadline.ts" &&
       specifier !== "./worktree-provision-machine.ts" &&
+      specifier !== "../workflows/worktree/git.ts" &&
       !specifier.startsWith("node:")
     ) {
       const code = specifier.includes("settings")
         ? "export function loadWorktreeSettings(){}"
-        : specifier.includes("/git.ts")
-          ? "export const addWorktree=0,currentWorktreePath=0,defaultWorktreePath=0," +
-            "listWorktrees=0,pathEntryExists=0,resolveCommit=0,unresolvableSymlinkAncestor=0," +
-            "validateBranch=0"
-          : 'export function getAgentDir(){throw Error("live registry forbidden")}';
+        : 'export function getAgentDir(){throw Error("live registry forbidden")}';
       return { url: `data:text/javascript,${encodeURIComponent(code)}`, shortCircuit: true };
     }
     return next(specifier, context);

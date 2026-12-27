@@ -11,6 +11,7 @@ import {
 } from "../shared/readonly-job-ancestry.ts";
 import {
   ownedWorktrees,
+  ownedWorktreesAtPath,
   recordedWorktreeOwner,
   worktreeGit,
   type OwnedWorktree,
@@ -432,17 +433,19 @@ export function createWorkflowWorktrees(
     return [{ ...record.completion, path: record.path, branch: record.branch, retained }];
   }
   async function worktreeRepository(path: string, signal: AbortSignal) {
-    const mine = await ownedWorktrees(sessionId);
+    const owned = (await ownedWorktreesAtPath(path, signal)).find(
+      (record) => record.ownerSessionId === sessionId,
+    );
+    if (owned) return owned.commonDir;
     const tracked = await allSessionCreatedRecords();
-    const owned = mine.find((record) => pathsEqual(record.path, path));
     const trackedHere = tracked.some(
       (record) => record.ownerSessionId === sessionId && pathsEqual(record.path, path),
     );
-    if (trackedHere && !owned) {
+    if (trackedHere) {
       const found = await locateTrackedWorktree(path, tracked, signal);
       if (found) return found;
     }
-    if (owned) return owned.commonDir;
+    const mine = await ownedWorktrees(sessionId, signal);
     const roots = new Set(mine.map((record) => record.commonDir));
     const lookup = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
     const discovered = await workspaceRepositories(pi, context().cwd, lookup);

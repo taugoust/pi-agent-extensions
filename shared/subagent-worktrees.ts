@@ -18,6 +18,7 @@ import {
   defaultWorktreePath,
   listWorktrees,
   pathEntryExists,
+  pathIdentity,
   resolveCommit,
   unresolvableSymlinkAncestor,
   validateBranch,
@@ -336,7 +337,8 @@ export async function saveOwnedWorktree(record: OwnedWorktree) {
       "Worktree ownership record exceeds the 16 KiB durable inventory limit. Audit history was " +
         "not dropped, so operator archival/review is required before retrying",
     );
-  await privateRegistry();
+  await ensurePathMembership();
+  await publishPathMembership(record);
   const file = recordFile(record.ownerSessionId, record.taskId),
     temporary = `${file}.${randomUUID()}.tmp`;
   const handle = await fs.open(temporary, "wx", 0o600);
@@ -349,8 +351,8 @@ export async function saveOwnedWorktree(record: OwnedWorktree) {
   await fs.rename(temporary, file);
   await syncRegistry();
 }
-async function syncRegistry() {
-  const directory = await fs.open(registry(), "r");
+async function syncRegistry(path = registry()) {
+  const directory = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     await directory.sync();
   } finally {
@@ -436,8 +438,28 @@ async function readOwnedWorktree(path: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   let record: OwnedWorktree;
   try {
-    if (!privateRecord(await fs.lstat(path))) throw new Error("Invalid worktree ownership record");
-    record = JSON.parse(await fs.readFile(path, { encoding: "utf8", signal })) as OwnedWorktree;
+    const handle = await fs.open(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const before = await handle.stat();
+      if (!privateRecord(before)) throw new Error("Invalid worktree ownership record");
+      const bytes = Buffer.alloc(before.size + 1);
+      const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+      const after = await handle.stat();
+      if (
+        bytesRead !== before.size ||
+        !privateRecord(after) ||
+        after.size !== before.size ||
+        after.mtimeMs !== before.mtimeMs ||
+        after.ctimeMs !== before.ctimeMs
+      )
+        throw new Error("Worktree ownership record changed during bounded read");
+      record = JSON.parse(bytes.subarray(0, bytesRead).toString("utf8")) as OwnedWorktree;
+    } finally {
+      await handle.close();
+    }
   } catch (error) {
     // Finished records may be pruned after the directory inventory was read.
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
@@ -471,6 +493,93 @@ async function readOwnedWorktree(path: string, signal?: AbortSignal) {
 export async function ownedWorktree(owner: string, taskId: string, signal?: AbortSignal) {
   const record = await readOwnedWorktree(recordFile(owner, taskId), signal);
   return record?.ownerSessionId === owner && record.taskId === taskId ? record : undefined;
+}
+
+const pathMembershipRoot = () => join(registry(), "paths-v1");
+const pathMembership = (path: string) =>
+  join(pathMembershipRoot(), createHash("sha256").update(pathIdentity(path)).digest("hex"));
+async function privateDirectory(path: string) {
+  const stat = await fs.lstat(path);
+  if (
+    !stat.isDirectory() ||
+    stat.isSymbolicLink() ||
+    (stat.mode & 0o777) !== 0o700 ||
+    stat.uid !== process.getuid?.()
+  )
+    throw new Error("Worktree ownership directory unavailable");
+}
+async function publishPathMembership(record: OwnedWorktree) {
+  const directory = pathMembership(record.path);
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  await privateDirectory(directory);
+  const handle = await fs.open(
+    join(directory, basename(recordFile(record.ownerSessionId, record.taskId))),
+    constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    if (!privateRecord(await handle.stat())) throw new Error("Unsafe worktree path membership");
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await syncRegistry(directory);
+  await syncRegistry(pathMembershipRoot());
+}
+async function ensurePathMembership() {
+  await privateRegistry();
+  const root = pathMembershipRoot(),
+    ready = join(root, "ready");
+  const complete = async () => {
+    try {
+      await privateDirectory(root);
+      await privateDirectory(ready);
+      return true;
+    } catch (error: any) {
+      if (error.code !== "ENOENT") throw error;
+      return false;
+    }
+  };
+  if (await complete()) return;
+  const release = await worktreeLock(join(registry(), "path-membership.lock"), { waitMs: 60_000 });
+  if (!release) throw new Error("Worktree path membership transition is locked");
+  try {
+    if (await complete()) return;
+    await fs.mkdir(root, { mode: 0o700, recursive: true });
+    await privateDirectory(root);
+    // Writers enter here before publication. A crash leaves no completion marker, so the
+    // next reader repeats this transition before it can interpret a missing bucket as empty.
+    for (const record of await ownedWorktrees()) await publishPathMembership(record);
+    await fs.mkdir(ready, { mode: 0o700 });
+    await syncRegistry(root);
+    await syncRegistry();
+  } finally {
+    await release();
+  }
+}
+/** Complete cross-owner path membership. Exact records, not membership hints, grant ownership. */
+export async function ownedWorktreesAtPath(path: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  await ensurePathMembership();
+  const directory = pathMembership(path);
+  let files: string[];
+  try {
+    await privateDirectory(directory);
+    files = await fs.readdir(directory);
+  } catch (error: any) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+  if (files.length > 10000) throw new Error("Worktree path membership capacity exceeded");
+  const records: OwnedWorktree[] = [];
+  for (const file of files) {
+    if (!/^[a-f0-9]{64}\.json$/.test(file)) throw new Error("Invalid worktree path member");
+    if (!privateRecord(await fs.lstat(join(directory, file))))
+      throw new Error("Unsafe worktree path membership");
+    const record = await readOwnedWorktree(join(registry(), file), signal);
+    if (record && pathIdentity(record.path) === pathIdentity(path)) records.push(record);
+  }
+  return records;
 }
 
 /** A checkout's administrative directory and the physical identities of both, in this order. */
@@ -515,6 +624,7 @@ export async function pruneOwnedWorktrees(
   canForget: (record: OwnedWorktree) => Promise<boolean>,
   owner?: string,
 ): Promise<number> {
+  await ensurePathMembership();
   const candidates = await ownedWorktrees(owner);
   let removed = 0;
   for (const record of candidates) {
@@ -549,8 +659,10 @@ export async function pruneOwnedWorktrees(
       }
       if (!prunable(record)) return;
       await fs.unlink(file);
-      await fs.unlink(`${file}.lock`);
       await syncRegistry();
+      await fs.rm(join(pathMembership(record.path), basename(file)), { force: true });
+      await syncRegistry(pathMembership(record.path));
+      await fs.unlink(`${file}.lock`);
       removed++;
     });
   }
@@ -584,14 +696,7 @@ const queues: Map<string, Promise<unknown>> = ((globalThis as any).__piWorktreeR
   new Map());
 async function privateRegistry() {
   await fs.mkdir(registry(), { recursive: true, mode: 0o700 });
-  const stat = await fs.lstat(registry());
-  if (
-    !stat.isDirectory() ||
-    stat.isSymbolicLink() ||
-    (stat.mode & 0o777) !== 0o700 ||
-    stat.uid !== process.getuid?.()
-  )
-    throw new Error("Worktree ownership registry unavailable");
+  await privateDirectory(registry());
 }
 /** Hold every repository's allocation lock, taken in sorted order, while `action` runs. */
 export async function withRepositoryAllocations<T>(
