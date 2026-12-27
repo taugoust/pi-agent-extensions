@@ -1977,7 +1977,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
               present.length
                 ? present.map(recordLine).join("\n")
                 : "No background jobs for this Pi session.",
-              { action: params.action, jobs: present.map(publicDetails) },
+              { action: params.action, jobs: present.map((record) => publicDetails(record)) },
             );
             break;
           }
@@ -2043,7 +2043,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 records.length
                   ? records.map(statusLine).join("\n")
                   : "No background jobs for this Pi session.",
-                { action: params.action, jobs: records.map(publicDetails) },
+                { action: params.action, jobs: records.map((record) => publicDetails(record)) },
               ),
               terminate: true,
             };

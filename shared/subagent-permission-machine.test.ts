@@ -127,7 +127,7 @@ const wrongSession = stepAuthority(drained.state, {
   sessionId: "other-session",
   binding: { ...binding, owner: replacement },
 });
-assert.equal(wrongSession.accepted, false);
+assert.equal(wrongSession.accepted === false && wrongSession.code, "policy-rejected");
 const staleOwner = stepAuthority(drained.state, {
   type: "bind",
   owner,
@@ -207,7 +207,7 @@ const validationFailure = stepAuthority(reserveTicket(prepared.state, stale.tick
   request,
   validated: false,
 });
-assert.equal(validationFailure.accepted, false);
+assert.equal(validationFailure.accepted === false && validationFailure.code, "policy-rejected");
 assert.equal(validationFailure.state.phase, "failed");
 assert.equal(validationFailure.state.activeCalls, 0);
 

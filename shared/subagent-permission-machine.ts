@@ -112,9 +112,8 @@ export function stepAuthority<B>(
           state.reloadSessionId !== event.sessionId
             ? "Subagent Permission Gate reload tried to bind a different Pi session"
             : "Subagent Permission Gate reload tried to reuse the stale extension owner";
-        return {
-          accepted: false,
-          state: {
+        return reject(
+          {
             ...state,
             phase: "failed",
             binding: undefined,
@@ -122,7 +121,7 @@ export function stepAuthority<B>(
             reloadSessionId: "",
           },
           reason,
-        };
+        );
       }
       return {
         accepted: true,
@@ -276,17 +275,16 @@ export function stepAuthority<B>(
         );
       }
       if (!event.validated)
-        return {
-          accepted: false,
-          state: {
+        return reject(
+          {
             ...consumed,
             phase: "failed",
             binding: undefined,
             reloadOwner: undefined,
             reloadSessionId: "",
           },
-          reason: "permission commit validation failed",
-        };
+          "permission commit validation failed",
+        );
       return { accepted: true, state: consumed, result: record.result, record };
     }
     case "abandon": {

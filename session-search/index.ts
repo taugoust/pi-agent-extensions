@@ -12,7 +12,10 @@ import { formatRelativeDate, pathToSlug, truncate } from "./utils.ts";
 
 const INDEX_WORKER_FILE = fileURLToPath(new URL("./index-worker.js", import.meta.url));
 const MAX_RESULT_BYTES = 50 * 1024;
-const DEFAULT_CONFIG: SessionSearchConfig = { primer: { enabled: false }, embedding: null };
+const DEFAULT_CONFIG = {
+  primer: { enabled: false },
+  embedding: null,
+} satisfies SessionSearchConfig;
 
 export interface SessionSearchOptions {
   readSettings?: () => Record<string, unknown>;
@@ -25,7 +28,7 @@ export default async function sessionSearchExtension(pi: ExtensionAPI): Promise<
   registerSessionSearchExtension(pi, {
     readSettings: () =>
       defaults.mergeExtensionSettings(
-        DEFAULT_CONFIG as unknown as Record<string, unknown>,
+        DEFAULT_CONFIG,
         defaults.readExtensionDefaults("session-search"),
       ),
   });

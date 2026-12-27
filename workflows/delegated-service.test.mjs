@@ -960,6 +960,7 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   await store.save(state);
   const watching = deferred();
   const failure = new Error(randomUUID());
+  let checkPrCalls = 0;
   let onEvent;
   globalThis.__testSavedPrs = {
     PrWatchers: class {
@@ -971,12 +972,13 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
       }
     },
     async checkPr() {
+      checkPrCalls++;
       throw failure;
     },
   };
   t.after(() => delete globalThis.__testSavedPrs);
   f.runtime.lifetime = createLifetime();
-  t.mock.method(f.runtime.lifetime, "after", () => async () => {});
+  t.mock.method(f.runtime.lifetime, "after", () => assert.fail());
   const service = await createWorkflowService({}, f.ctx, f.runtime, {}, { get: () => ({}) });
   t.after(() => service.dispose());
   const request = (data) =>
@@ -997,6 +999,7 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
   const cancelled = await request({ operation: "cancel", operationId: started.operationId });
   const event = { event: "comment", pr: ref, watchEventId: randomUUID() };
   await onEvent(ref, event);
+  assert.equal(checkPrCalls, 1);
   const visible = await service.handle({
     sessionId: f.sessionId,
     serviceEpoch: service.serviceEpoch,
@@ -1008,14 +1011,28 @@ test("a later PR failure replaces an earlier UI cancellation notice", async (t) 
       ref: receipt.ref,
       event: receipt.event,
       eventId: receipt.eventId,
-      attempts: receipt.attempts,
       reason: receipt.reason,
     },
-    { ref, event: event.event, eventId: event.watchEventId, attempts: 1, reason: failure.message },
+    { ref, event: event.event, eventId: event.watchEventId, reason: failure.message },
   );
   assert.notEqual(visible.notice, cancelled.notice);
   assert.ok(visible.notice.includes(failure.message));
-  assert.equal(f.starts(), 0);
+  await service.manageSavedGoal({ scope: "saved", action: "list" }, f.ctx);
+  assert.equal(checkPrCalls, 2);
+  await service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "update",
+      goal_id: host.id,
+      objective: "Track PR",
+      request_id: "update",
+    },
+    f.ctx,
+  );
+  assert.equal(checkPrCalls, 3);
+  const reconsidered = (await store.load()).entries.find(({ id }) => id === host.id)
+    .hostPrFailures[0];
+  assert.deepEqual([reconsidered.eventId, f.starts()], [event.watchEventId, 0]);
 });
 
 test("Taskwarrior question history is read-only in status and bridge snapshots", async (t) => {

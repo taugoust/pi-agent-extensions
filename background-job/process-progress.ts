@@ -34,9 +34,9 @@ export async function processTreeProgress(
       const pid = pending.pop()!;
       if (seen.has(pid)) continue;
       seen.add(pid);
-      const stat = await io.read(`/proc/${pid}/stat`);
-      const fields = stat
-        .slice(stat.lastIndexOf(")") + 2)
+      const procStat = await io.read(`/proc/${pid}/stat`);
+      const fields = procStat
+        .slice(procStat.lastIndexOf(")") + 2)
         .trim()
         .split(/\s+/);
       const birth = `linux-proc:${fields[19]}`;
