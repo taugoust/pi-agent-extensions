@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
 import { ownerLockHeld } from "./owner-lock.ts";
+import { initializeNativeGroupStore } from "./native-group-store.ts";
 import { atomicPrivateJson, privateDirectory } from "./tui-worker-store.ts";
 
 // Isolate every owner lease and state file before the extension resolves its roots.
@@ -138,7 +139,7 @@ test(
     const now = new Date().toISOString();
     const retained = {
       operatorCapability: "a".repeat(64),
-      spec: { task: "Retained" },
+      spec: { task: "Retained", cwd: root },
       reaped: true,
     };
     for (const id of Array.from({ length: 60 }, (_, n) => n.toString(16).padStart(24, "0"))) {
@@ -148,6 +149,7 @@ test(
         children: [{ ...child, directory: join(stateRoot, "workers", id), state: "completed" }],
       });
     }
+    initializeNativeGroupStore(stateRoot);
     try {
       await emit(pi, "session_start", { reason: "startup" }, ctx);
       phase = "started";
