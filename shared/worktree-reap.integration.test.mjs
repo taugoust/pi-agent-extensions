@@ -658,30 +658,6 @@ test("authenticated absent root reconciles without removing an unmerged branch",
   }
 });
 
-test("ancestor cleanup retries a descendant branch after checkout removal", async () =>
-  fixture(async (_root, records) => {
-    const target = records[1];
-    await git(["update-ref", "refs/remotes/origin/main", target.unmergedOid], target.repo);
-    await git(
-      ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
-      target.repo,
-    );
-    const request = req(records, {
-      root: undefined,
-      ownedSessionIds: [target.ownerSessionId],
-      descendants: [{ ...req(records).descendants[0], mergedRootPolicy: true }],
-    });
-    const lock = join(target.commonDir, "refs", "heads", `${target.branch}.lock`);
-    await fs.writeFile(lock, "");
-    await assert.rejects(reapOwnedWorktrees(request), WorktreeReapError);
-    assert.equal(await exists(target.path), false);
-    assert.equal((await ownedWorktrees(target.ownerSessionId))[0].reap.phase, "cleaned");
-    await fs.unlink(lock);
-    const report = await reapOwnedWorktrees(request);
-    assert.equal(report.blocked.length, 0);
-    await assert.rejects(git(["show-ref", "--verify", `refs/heads/${target.branch}`], target.repo));
-  }));
-
 test("fully absent owned root reconciles twice without filesystem removal", async () =>
   fixture(async (_root, records) => {
     const target = records[0];
@@ -1936,10 +1912,16 @@ test(
     }),
 );
 
-test("partial cleanup reports the blocking path for a repaired retry", async () =>
+test("partial cleanup retries a cleaned branch after a ref lock and dirty path", async () =>
   fixture(async (_root, records) => {
+    const target = records[1],
+      request = req(records);
+    request.descendants[0].mergedRootPolicy = true;
+    await remoteDefault(target, target.unmergedOid);
+    const lock = join(target.commonDir, "refs", "heads", `${target.branch}.lock`);
+    await fs.writeFile(lock, "");
     await fs.writeFile(join(records[2].path, "dirty"), "keep");
-    await assert.rejects(reapOwnedWorktrees(req(records)), (error) => {
+    await assert.rejects(reapOwnedWorktrees(request), (error) => {
       assert.ok(error instanceof WorktreeReapError);
       return true;
     });
@@ -1947,11 +1929,14 @@ test("partial cleanup reports the blocking path for a repaired retry", async () 
       (await ownedWorktrees()).find((row) => row.taskId === records[1].taskId).reap.phase,
       "cleaned",
     );
+    assert.equal(await exists(target.path), false);
     assert.ok(await fs.stat(records[2].path));
     assert.ok(await fs.stat(records[0].path));
+    await fs.unlink(lock);
     await fs.rm(join(records[2].path, "dirty"));
-    const report = await reapOwnedWorktrees(req(records));
+    const report = await reapOwnedWorktrees(request);
     assert.equal(report.removed.length, 3);
+    await assert.rejects(git(["show-ref", "--verify", `refs/heads/${target.branch}`], target.repo));
     assert.ok(
       (await ownedWorktrees()).find((row) => row.taskId === records[0].taskId).reap.phase ===
         "cleaned",

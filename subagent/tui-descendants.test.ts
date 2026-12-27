@@ -246,74 +246,6 @@ async function runAutoReapTest(f: any, delivered: boolean) {
   ]);
 }
 
-test(
-  "ancestor reap skips cleaned worktrees and their queued mutations",
-  { timeout: 5000 },
-  async (t) => {
-    const f = await fixture(),
-      previous = process.env.PI_CODING_AGENT_DIR;
-    process.env.PI_CODING_AGENT_DIR = join(f.root, "agent");
-    execFileSync("git", ["init", "--quiet", "-b", "main", f.root]);
-    const resume = Promise.withResolvers<void>(),
-      entered = Promise.withResolvers<void>();
-    let mutation = Promise.resolve();
-    t.after(async () => {
-      resume.resolve();
-      await mutation;
-      await f.close();
-      if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
-      else process.env.PI_CODING_AGENT_DIR = previous;
-    });
-    for (const group of f.groups.slice(0, 3)) {
-      const child = group.children[0];
-      child.reaped = true;
-      child.state = "completed";
-      child.spec.worktree = false;
-      atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
-      f.manager.groups.set(group.id, group);
-    }
-    const root = f.groups[0],
-      nested = f.groups[1],
-      child = nested.children[0];
-    root.children[0].cleanupWorktreeRequested = true;
-    child.spec.worktree = true;
-    atomicPrivateJson(join(f.root, "groups", `${nested.id}.json`), nested);
-    f.manager.save(root);
-    await saveOwnedWorktree({
-      version: 1,
-      ownerSessionId: nested.owner,
-      taskId: child.taskId,
-      childId: child.childId,
-      title: "Cleaned descendant",
-      repo: f.root,
-      commonDir: f.root,
-      path: f.root,
-      cwd: f.root,
-      branch: "fixture",
-      baseCommit: "a".repeat(40),
-      includedChanges: false,
-      createdAt: root.createdAt,
-      released: true,
-      state: "ready",
-      reap: {
-        version: 1,
-        phase: "cleaned",
-        requestedAt: root.createdAt,
-        branchOid: "a".repeat(40),
-      },
-    });
-    mutation = serializeWorktree(nested.owner, child.taskId, async () => {
-      entered.resolve();
-      await resume.promise;
-    });
-    await entered.promise;
-    const result = await f.manager.operation({ operation: "reap", job_id: root.id }, root.owner);
-    assert.equal(result.details.group.reaping, false);
-    assert.equal(result.details.group.children[0].reaped, true);
-    assert.notEqual(result.details.reap_running, true);
-  },
-);
-
 test("dead-owner sweep reaps finished groups but leaves live work alone", async () => {
   const f = await fixture();
   try {
@@ -1457,7 +1389,7 @@ test(
 );
 
 test(
-  "worktree status RPC holds neither foreign scheduler nor registry lock",
+  "worktree status releases locks and ancestor reap skips its completed cleanup",
   { timeout: 15_000 },
   async () => {
     const f = await fixture();
@@ -1520,6 +1452,10 @@ test(
       }
       return handle(request);
     };
+    const mutationEntered = Promise.withResolvers<void>(),
+      mutationResume = Promise.withResolvers<void>();
+    let mutation = Promise.resolve();
+    const runWorktreeReap = f.manager.runWorktreeReap;
     let cleanupUnderLock = false;
     const worktreeHead = f.manager.worktreeHead.bind(f.manager);
     f.manager.worktreeHead = (path: string) => {
@@ -1587,7 +1523,42 @@ test(
       );
       assert.equal(authorized.activity, false, "same-flight cleanup may reconcile its removal");
       assert.equal(existsSync(checkout), false);
+      await mkdir(checkout);
+      git("init");
+      await saveOwnedWorktree({
+        ...record,
+        released: true,
+        reap: {
+          version: 1,
+          phase: "cleaned",
+          requestedAt: record.createdAt,
+          branchOid: initialHead,
+        },
+      });
+      for (const group of f.groups.slice(0, 3)) {
+        Object.assign(group.children[0], { reaped: true, state: "completed" });
+        group.children[0].spec.worktree = group === nested;
+        atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
+        f.manager.groups.set(group.id, group);
+      }
+      f.groups[0].children[0].cleanupWorktreeRequested = true;
+      f.manager.save(f.groups[0]);
+      f.manager.runWorktreeReap = runWorktreeReap;
+      mutation = serializeWorktree(nested.owner, record.taskId, async () => {
+        mutationEntered.resolve();
+        await mutationResume.promise;
+      });
+      await mutationEntered.promise;
+      const result = await f.manager.operation(
+        { operation: "reap", job_id: f.groups[0].id },
+        "session-0",
+      );
+      assert.equal(result.details.group.reaping, false);
+      assert.equal(result.details.group.children[0].reaped, true);
+      assert.notEqual(result.details.reap_running, true);
     } finally {
+      mutationResume.resolve();
+      await mutation;
       resume.resolve();
       if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
       else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
