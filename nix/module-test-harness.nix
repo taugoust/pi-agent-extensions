@@ -49,7 +49,6 @@ let
           };
           config.programs.pi = {
             enable = true;
-            package = null;
           }
           // pi;
         }

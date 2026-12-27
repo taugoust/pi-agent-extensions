@@ -32,6 +32,7 @@ let
           programs.pi = {
             enable = true;
             package = null;
+            hostMaintenance.enable = false;
             agentDir = root;
             extensions.stamp.enable = true;
             extensions.accounts.enable = true;
