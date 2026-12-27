@@ -5,7 +5,7 @@ import type {
   ExtensionContext,
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
-import { ownedWorktrees } from "../shared/subagent-worktrees.ts";
+import { ownedWorktreesAtPath } from "../shared/subagent-worktrees.ts";
 import { addFlow, removeFlow, pruneFlow } from "./worktree/command.js";
 import { workspaceRepositories } from "./worktree/repositories.js";
 import {
@@ -250,9 +250,7 @@ export async function createWorkflowService(
                 throw new Error("Cannot remove the current working directory");
               if (
                 op.action !== "worktree.remove" &&
-                (await ownedWorktrees()).some(
-                  (record) => pathsEqual(record.path, path) && !record.released,
-                )
+                (await ownedWorktreesAtPath(path)).some((record) => !record.released)
               )
                 throw new Error(
                   "Worktree still has an attached worker. Reap the worker before removal",
