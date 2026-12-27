@@ -1,12 +1,14 @@
 /**
  * The single host-wide maintenance pass for native worker groups and background jobs. One systemd
- * user timer runs it through `standalone.mjs`. Pi sessions only clean up their own work.
+ * user timer loads it as the only extension of a Pi that runs no prompt and exits after the pass:
+ *   pi --offline --no-session --no-extensions --extension .../shared/host-maintenance.ts </dev/null
+ * Pi sessions only clean up their own work.
  */
 import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { worktreeLock } from "./worktree-lock.ts";
 import { ancestryStateRoot } from "./readonly-job-ancestry.ts";
 import { maintainNativeGroups } from "../subagent/tui-native.ts";
@@ -38,4 +40,16 @@ export async function main() {
   } finally {
     await release();
   }
+}
+
+export default function (pi: ExtensionAPI) {
+  pi.on("session_start", async (_event, ctx) => {
+    try {
+      await main();
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    }
+    ctx.shutdown();
+  });
 }
