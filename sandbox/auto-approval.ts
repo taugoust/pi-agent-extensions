@@ -823,9 +823,7 @@ export class AutoApprover {
 // Automatic answers approve once with no scope fields. A session scope would
 // let AgentSH allow later requests, protected paths included, without asking,
 // and it would outlast the off switch and Pi restarts.
-function withReason<
-  T extends { source: AutoSource; reason: string; resolution: ApprovalResolution },
->(decision: T): T {
+function withReason<T extends Extract<AutoDecision, { action: "approve" }>>(decision: T): T {
   return {
     ...decision,
     resolution: {
