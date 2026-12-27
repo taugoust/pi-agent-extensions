@@ -432,6 +432,7 @@ test("a no-effect cancel keeps startup prompts for the new attempt's held list",
 test("a worker's cancellation marker does not recover its initial task automatically", async () => {
   const f = await fixture();
   try {
+    f.manager.tmux.inspect = async () => ({ dead: false });
     f.release();
     const result = await callTuiWorker(f.manifest, { operation: "cancel", idleOnly: true });
     assert.equal(result.ok, true);
