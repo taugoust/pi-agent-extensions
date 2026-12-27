@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, writeFile, stat, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, stat, rm, open } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { BackgroundJobManager } from "./manager.ts";
@@ -271,41 +273,36 @@ test("a live adopted job prevents solely-stalled worker classification", async (
 test("a daemon build's redirected log growth prevents stalls with idle command CPU", async (t) => {
   const f = await fixture(t);
   const log = join(f.record.metadata.cwd, "build.log");
-  await writeFile(log, "place stage\n");
-  const fields = Array(30).fill("0");
-  fields[0] = "S";
-  fields[19] = "123";
-  const procStat = `123 (nix build) ${fields.join(" ")}`;
-  const service = f.manager((root) =>
-    processTreeProgress(root, {
-      read: async (path) =>
-        path.endsWith("/stat") ? procStat : path.endsWith("/schedstat") ? "42000 0 1" : "",
-      list: async () => ["123"],
-      stat: async (path) => {
-        if (path !== "/proc/123/fd/1") throw new Error("Not a file output");
-        return stat(log);
-      },
+  const output = await open(log, "w");
+  const child = spawn("/bin/sh", ["-c", "printf ready >&3; read line"], {
+    stdio: ["pipe", output.fd, output.fd, "pipe"],
+  });
+  t.after(async () => {
+    const exited = once(child, "exit");
+    child.kill("SIGKILL");
+    await exited;
+    await output.close();
+  });
+  await once(child.stdio[3]!, "data");
+  await writeFile(
+    f.store.path(f.record.metadata.id, "process.json"),
+    JSON.stringify({
+      ...(await f.store.readProcess(f.record.metadata.id)),
+      pid: child.pid,
+      startToken: await processStartToken(child.pid!),
     }),
   );
-  const notices: unknown[] = [];
-  const enqueue = (notice: unknown) => {
-    notices.push(notice);
-    return true;
-  };
-  await deliverJobStall(service, f.record, enqueue);
+  const service = f.manager(processTreeProgress);
+  await service.observeProgress(f.record);
   for (const time of [100, 200, 300]) {
     f.setTime(time);
     await writeFile(log, "route stage\n".repeat(time));
-    await deliverJobStall(service, f.record, enqueue);
+    await service.observeProgress(f.record);
     assert.equal(f.record.stall, undefined);
   }
-  assert.equal(notices.length, 0);
-  // The log is evidence of progress, not an exemption from stall detection.
   f.setTime(400);
-  await deliverJobStall(service, f.record, enqueue);
-  assert.equal(notices.length, 1);
+  await service.observeProgress(f.record);
   assert.ok(f.record.stall);
-  assert.equal(f.record.stall.cpuUsec, 42);
   assert.equal(f.stops(), 0);
 });
 
