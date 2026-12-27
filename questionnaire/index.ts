@@ -20,15 +20,8 @@ import { QUESTIONNAIRE_TIMEOUT_REASON, withQuestionnaireTimeout } from "./timeou
 import { workerInteractionsService } from "../shared/foreground-tasks.ts";
 import { GOAL_QUESTION_RECORDER_KEY } from "../shared/goal-question-recorder.ts";
 
-import {
-  step,
-  type FrontendState,
-  type Event,
-  type QuestionOption,
-  type Question,
-  type Answer,
-  type QuestionnaireResult,
-} from "./arbitration-machine.ts";
+import { step, type FrontendState, type Event } from "./arbitration-machine.ts";
+import type { QuestionOption, Question, Answer, QuestionnaireResult } from "./contracts.ts";
 
 type RenderOption = QuestionOption & { isOther?: boolean };
 
