@@ -60,7 +60,7 @@ export function readNativeVerificationManifest(path: string): TuiWorkerManifest 
   });
   if (
     (m.execution !== undefined && m.execution !== "tmux") ||
-    !["background", "foreground-staged"].includes(m.presentation) ||
+    m.presentation !== "background" ||
     !m.placement ||
     m.sessionFile !== join(directory, "session.jsonl") ||
     m.controlSocket !== join(directory, "control.sock") ||
@@ -70,14 +70,6 @@ export function readNativeVerificationManifest(path: string): TuiWorkerManifest 
   )
     throw new Error("Invalid native verification worker identity");
   parseTuiWorkerPlacement(m.placement);
-  if (
-    m.foregroundOwner !== undefined &&
-    (!Number.isSafeInteger(m.foregroundOwner.pid) ||
-      m.foregroundOwner.pid < 1 ||
-      typeof m.foregroundOwner.token !== "string" ||
-      !/^[a-zA-Z0-9:._-]{1,256}$/.test(m.foregroundOwner.token))
-  )
-    throw new Error("Invalid foreground worker owner");
   if (
     (m.panePid === undefined) !== (m.paneProcessToken === undefined) ||
     (m.panePid !== undefined && (!Number.isSafeInteger(m.panePid) || m.panePid < 1)) ||

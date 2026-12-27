@@ -27,7 +27,7 @@ import {
   launchGateShell,
   workerExtensionPath,
 } from "./tui-worker-tmux.ts";
-import { stopWorkerScope, workerLockPath, workerRunning, workerUnit } from "./worker-scope.ts";
+import { stopWorkerScope, workerRunning, workerUnit } from "./worker-scope.ts";
 import { ownerLockPath, takeOwnerLock } from "./owner-lock.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
@@ -262,7 +262,6 @@ test(
           paneId: "%1",
           ownershipNonce: "caller",
         },
-        foreground: false,
         parentDisposition: "native",
         launcher: rawPi ?? "/nix/store/vjns3phzh830d4qyajb637z4fnk56n4n-pi-1.4.0/bin/pi",
         launchMode: "none",
@@ -624,7 +623,6 @@ test("worker launch commands override stale roots and retain nested inheritance"
         paneId: "%1",
         ownershipNonce: "caller",
       },
-      foreground: false,
       parentDisposition: "native",
       launcher: process.execPath,
       launchMode: "none",
@@ -1578,7 +1576,6 @@ test(
         directory: join(root, "workers", "single"),
         childId: `subagent-child-${"4".repeat(24)}`,
         groupId: `subagent-job-${"5".repeat(24)}`,
-        foreground: false,
       });
       await backend.waitReady(single);
       assert.equal(single.placement.sessionId, caller.sessionId);

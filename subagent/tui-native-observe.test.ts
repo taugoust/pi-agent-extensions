@@ -1957,6 +1957,7 @@ test(
       send() {},
       abort() {},
       shutdown() {
+        (server as any).server.close();
         void stopWorkerScope(manifest);
       },
     });
@@ -3343,6 +3344,7 @@ test("temporary prompt admission does not fail tool-only native reports", async 
     send() {},
     abort() {},
     shutdown() {
+      (server as any).server.close();
       void stopWorkerScope(manifest);
     },
   });
