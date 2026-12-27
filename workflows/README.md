@@ -170,16 +170,19 @@ snapshot/capability schema or requiring a new UI control.
 }
 ```
 
-Goal control snapshots do not wait for cold worktree ownership or repository discovery.
-Worktree/completion presentation uses a single-flight cache refreshed on a later I/O turn, with a
-two-second discovery budget and cooperative scan yields. Initial data is loading; expired or
-incomplete scans disclose partial/unavailable results while retaining usable cached rows. Workspace
-changes and disposal cancel the old scan and reject late publication. Actual worktree
-completion/removal still performs its existing fresh ownership, activity, file and branch checks;
-presentation caches never authorize mutations.
+Goal snapshots never start worktree discovery. Only snapshot requests with `includeWorktrees: true`
+start a single-flight inventory pass on a later I/O turn. Other requests may read cached
+presentation. Goal catalog and controls, PR tracking and worktree inventory own separate state on
+the session's existing lifetime. Incomplete scans retain usable cached rows. Workspace changes and
+disposal cancel old scans and reject late publication. Actual worktree completion/removal still
+takes fresh ownership, activity, file and branch proof. Presentation caches never authorize
+mutations.
 
 Saved metadata is separate from parent messages and singular `goal-state`, keyed to the parent
-session in the dedicated Taskwarrior database. Completed and cleared entries are retained.
+session in the dedicated Taskwarrior database. Completed and cleared entries are retained for
+explicit status lookup and history. The model's default saved-Goal list excludes them before
+pagination.
+
 Cross-process mutations first persist a pending-intent journal; it can retain intents for multiple
 goals, and each uncertain delivery blocks mutations and new child execution only for its own goal
 across reload. Deterministic execution preflight failures do not create an intent. A native launch
