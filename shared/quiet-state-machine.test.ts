@@ -35,13 +35,11 @@ function state(
   pending: Item[] = [],
   receipts: QuietStateReceipt[] = [],
   retries: Item[] = [],
-  unsent: Item[] = [],
 ): State {
   return {
     pending: new Map(pending.map((value) => [value.key, value])),
     receipts: new Map(receipts.map((value) => [value.key, value])),
     activityRetries: new Map(retries.map((value) => [value.key, value])),
-    unsent: new Map(unsent.map((value) => [value.key, value])),
   };
 }
 function snapshot(source: State) {
@@ -49,7 +47,6 @@ function snapshot(source: State) {
     pending: [...source.pending],
     receipts: [...source.receipts],
     activityRetries: [...(source.activityRetries ?? [])],
-    unsent: [...(source.unsent ?? [])],
   };
 }
 function assertPriorUnchanged(source: State, before: ReturnType<typeof snapshot>) {
@@ -249,11 +246,10 @@ test("restored receipts and legacy messages preserve chronological delivery evid
     type: "restore-history",
     entries: [
       { type: "receipt", receipt: receipt(value, "queued") },
-      { type: "receipt", receipt: receipt(value, "dispatching") },
       { type: "message", items: [old] },
     ],
   });
-  assert.equal(restored.state.receipts.get(value.key)?.state, "dispatching");
+  assert.equal(restored.state.receipts.get(value.key)?.state, "queued");
   const delivered = step(restored.state, {
     type: "restore-history",
     entries: [
@@ -275,7 +271,7 @@ test("restored receipts and legacy messages preserve chronological delivery evid
   assert.equal(consumed.state.receipts.get(value.key)?.state, "consumed");
   assert.equal(consumed.state.receipts.get("legacy")?.at, 0);
   assertPriorUnchanged(prior, before);
-  assert.equal(restored.state.receipts.get(value.key)?.state, "dispatching");
+  assert.equal(restored.state.receipts.get(value.key)?.state, "queued");
 });
 
 test("receipt observation replaces by key without mutating prior maps", () => {
@@ -420,29 +416,14 @@ test("delivery observation removes pending work regardless of receipts", () => {
   assertPriorUnchanged(prior, before);
 });
 
-test("requeue success clears unsent state and failure retains it", () => {
-  const value = item("unsent");
-  const prior = state([], [], [], [value]);
-  const before = snapshot(prior);
-  const failed = step(prior, { type: "requeue-written", item: value, success: false });
-  assert.equal(failed.state.unsent?.get(value.key), value);
-  assertPriorUnchanged(prior, before);
-  const success = step(prior, { type: "requeue-written", item: value, success: true });
-  assert.equal(success.state.unsent?.has(value.key), false);
-  assertPriorUnchanged(prior, before);
-  const newFailure = step(state(), { type: "requeue-written", item: value, success: false });
-  assert.equal(newFailure.state.unsent?.get(value.key), value);
-});
-
 test("restore clears queues for reload, restart and branch moves", () => {
   const queued = item("queued");
-  const prior = state([queued], [receipt(queued, "delivered")], [queued], [queued]);
+  const prior = state([queued], [receipt(queued, "delivered")], [queued]);
   const before = snapshot(prior);
   const begun = step(prior, { type: "restore-begin", reason: "reload" });
   assert.equal(begun.state.pending.size, 0);
   assert.equal(begun.state.receipts.size, 0);
   assert.equal(begun.state.activityRetries?.size, 1);
-  assert.equal(begun.state.unsent?.size, 1);
   assertPriorUnchanged(prior, before);
   for (const reason of ["reload", "restart", "branch-move"] as const) {
     const result = step(state([queued], [receipt(queued, "delivered")]), {
@@ -452,28 +433,17 @@ test("restore clears queues for reload, restart and branch moves", () => {
     assert.equal(result.state.pending.size, 0);
     assert.equal(result.state.receipts.size, 0);
   }
-  const dispatching = receipt(queued, "dispatching");
-  const restart = step(state(), {
+  const restored = step(state(), {
     type: "restore-open",
     item: queued,
-    receipt: dispatching,
-    restarting: true,
+    receipt: receipt(queued, "queued"),
   });
-  assert.deepEqual(restart.effects, [{ type: "write", item: queued, state: "queued" }]);
-  assert.equal(restart.state.pending.get(queued.key), queued);
-  const reload = step(state(), {
-    type: "restore-open",
-    item: queued,
-    receipt: dispatching,
-    restarting: false,
-  });
-  assert.deepEqual(reload.effects, []);
-  assert.equal(reload.state.pending.get(queued.key), queued);
+  assert.deepEqual(restored.effects, []);
+  assert.equal(restored.state.pending.get(queued.key), queued);
   const closed = step(state(), {
     type: "restore-open",
     item: queued,
     receipt: receipt(queued, "delivered"),
-    restarting: true,
   });
   assert.equal(closed.state.pending.size, 0);
   const routine = item("routine", { kind: "job", id: "routine" });
@@ -481,7 +451,6 @@ test("restore clears queues for reload, restart and branch moves", () => {
     type: "restore-open",
     item: routine,
     receipt: receipt(routine, "queued"),
-    restarting: true,
   });
   assert.equal(notWake.state.pending.size, 0);
   assert.equal(notWake.effects.length, 0);
@@ -512,10 +481,9 @@ test(
       activity: true,
       through_sequence: 2,
     });
-    const dispatching = item("dispatching", { ...old.data, child_id: "dispatch" });
     const prior = state(
-      [old, latest, other, waiting, superseded, dispatching],
-      [receipt(dispatching, "dispatching"), receipt(activity, "recorded")],
+      [old, latest, other, waiting, superseded],
+      [receipt(activity, "recorded")],
       [retry],
     );
     const before = snapshot(prior);
@@ -523,7 +491,6 @@ test(
     assert.deepEqual(result.items?.map((value) => value.key).sort(), ["latest", "other"]);
     assert.equal(result.state.pending.has("superseded"), false);
     assert.equal(result.state.pending.has("waiting"), true);
-    assert.equal(result.state.pending.has("dispatching"), true);
     assertPriorUnchanged(prior, before);
   },
 );
@@ -608,6 +575,7 @@ test("guidance batches rotate fairly and honor admission and control gates", () 
   const rotated = step(prior, {
     type: "guidance-batch",
     admission: false,
+    offered: new Map(),
     after: childA,
     prefixBytes: { structured: 0, legacy: 0 },
   });
@@ -620,18 +588,20 @@ test("guidance batches rotate fairly and honor admission and control gates", () 
   const admitted = step(prior, {
     type: "guidance-batch",
     admission: true,
+    offered: new Map(),
     prefixBytes: { structured: 0, legacy: 0 },
   });
   assert.deepEqual(admitted.items, []);
-  const dispatching = state([a1, b1], [receipt(a1, "dispatching")]);
-  const dispatchedBatch = step(dispatching, {
+  const pendingBatch = state([a1, b1], [receipt(a1, "queued")]);
+  const dispatchedBatch = step(pendingBatch, {
     type: "guidance-batch",
     admission: false,
+    offered: new Map(),
     prefixBytes: { structured: 0, legacy: 0 },
   });
   assert.deepEqual(
     dispatchedBatch.items?.map((value) => value.key),
-    ["b1"],
+    ["a1", "b1"],
   );
 
   const control = item("control", {
@@ -649,6 +619,7 @@ test("guidance batches rotate fairly and honor admission and control gates", () 
   const controls = step(mixed, {
     type: "guidance-batch",
     admission: true,
+    offered: new Map(),
     prefixBytes: { structured: 0, legacy: 0 },
   });
   assert.deepEqual(
@@ -673,9 +644,28 @@ test("guidance batches bound items and bytes and send oversized payloads alone",
   const limited = step(state(values), {
     type: "guidance-batch",
     admission: false,
+    offered: new Map(),
     prefixBytes: { structured: 0, legacy: 0 },
   });
   assert.equal(limited.items?.length, 16);
+  const offered = new Map(values.slice(0, 16).map((value) => [value.key, value.revision]));
+  const withOfferedBatch = step(state(values), {
+    type: "guidance-batch",
+    admission: false,
+    offered,
+    prefixBytes: { structured: 0, legacy: 0 },
+  });
+  assert.deepEqual(withOfferedBatch.items, values.slice(16));
+  const changedFinal = { ...values[0], revision: "new-final" };
+  assert.deepEqual(
+    step(state([changedFinal]), {
+      type: "guidance-batch",
+      admission: false,
+      offered,
+      prefixBytes: { structured: 0, legacy: 0 },
+    }).items,
+    [changedFinal],
+  );
   const huge = item(
     "huge",
     { kind: "notification", id: "huge", requires_guidance: true },
@@ -689,18 +679,21 @@ test("guidance batches bound items and bytes and send oversized payloads alone",
   const result = step(state([huge, small]), {
     type: "guidance-batch",
     admission: false,
+    offered: new Map(),
     prefixBytes: { structured: 0, legacy: 0 },
   });
   assert.deepEqual(result.items, [huge]);
   const later = step(state([small, huge]), {
     type: "guidance-batch",
     admission: false,
+    offered: new Map(),
     prefixBytes: { structured: 0, legacy: 0 },
   });
   assert.deepEqual(later.items, [small], "an oversized payload never joins a batch");
   const prefixOversized = step(state([small]), {
     type: "guidance-batch",
     admission: false,
+    offered: new Map(),
     prefixBytes: { structured: 6000, legacy: 6000 },
   });
   assert.deepEqual(prefixOversized.items, [small]);

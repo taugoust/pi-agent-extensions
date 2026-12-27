@@ -15,7 +15,6 @@ export type State = ReceiptState & {
   lastGuidanceAt?: number;
   lastGuidanceChild?: string;
   retryAt?: number;
-  dispatching?: boolean;
   stats?: { guidanceBytes: number; schedulingAttempts: number; [key: string]: number };
 };
 
@@ -32,6 +31,7 @@ type Gate = {
 export type Event =
   | { type: "revoke-consumed-wake"; wakeAdmission: boolean; wakeItems?: Map<string, string> }
   | { type: "guidance-scheduling-attempt" }
+  | { type: "journal-delivered"; item: Item }
   | {
       type: "dispatch-start";
       kind: "guidance" | "completion";
@@ -39,12 +39,11 @@ export type Event =
       child?: string;
       bytes: number;
     }
-  | { type: "dispatch-state"; dispatching: boolean }
   | { type: "dispatch-mode"; idle: boolean }
   | { type: "dispatch-tail"; kind: "guidance" | "completion"; items: Item[]; delayMs: number }
   | { type: "admission-consume-written"; item: Item; success: boolean }
   | { type: "poll-delay"; delayMs: number }
-  | { type: "schedule-reconcile"; dispatching: boolean; retryAt: number; now: number }
+  | { type: "schedule-reconcile"; retryAt: number; now: number }
   | { type: "claim-source"; item: Item; available: boolean }
   | { type: "claim-consume-written"; item: Item; success: boolean }
   | {
@@ -64,7 +63,7 @@ export type Event =
     }
   | {
       type: "guidance-timer-blocked";
-      gate: Gate & { timer: boolean; dispatching: boolean; guidanceDisabled: boolean };
+      gate: Gate & { timer: boolean; guidanceDisabled: boolean };
       controls: boolean;
       guidancePending: boolean;
       retryAt: number;
@@ -164,7 +163,6 @@ type FlatResult = State & {
     | "check";
   effects?: DispatchEffect[];
   deliverAs?: "followUp" | "steer";
-  startAckTimer?: boolean;
   scheduleKind?: "guidance" | "completion";
   scheduleDelayMs?: number;
   abortAdmission?: boolean;
@@ -186,7 +184,6 @@ export type Result = {
   predicate?: boolean;
   items?: Item[];
   deliverAs?: "followUp" | "steer";
-  startAckTimer?: boolean;
   scheduleKind?: "guidance" | "completion";
   scheduleDelayMs?: number;
 };
@@ -203,7 +200,7 @@ function reduce(previous: State, event: Event): FlatResult {
     case "poll-delay":
       return { ...state, decision: "wait", waitMs: Math.max(event.delayMs, 1000) };
     case "schedule-reconcile":
-      return { ...state, predicate: !event.dispatching && event.now >= event.retryAt };
+      return { ...state, predicate: event.now >= event.retryAt };
     case "claim-source": {
       const completion = event.item.data.kind === "job" && event.item.data.completion === true;
       if (!completion) return { ...state, decision: "claim", item: event.item };
@@ -243,6 +240,15 @@ function reduce(previous: State, event: Event): FlatResult {
           schedulingAttempts: (state.stats?.schedulingAttempts ?? 0) + 1,
         },
       };
+    case "journal-delivered":
+      if (!event.item.data.requires_guidance || isCompletion(event.item.data)) return state;
+      return {
+        ...state,
+        stats: {
+          ...state.stats,
+          guidanceDelivered: (state.stats?.guidanceDelivered ?? 0) + 1,
+        },
+      };
     case "dispatch-start":
       return {
         ...state,
@@ -258,16 +264,11 @@ function reduce(previous: State, event: Event): FlatResult {
             }
           : {}),
       };
-    case "dispatch-state":
-      return { ...state, dispatching: event.dispatching };
     case "dispatch-mode":
       return { ...state, deliverAs: event.idle ? "followUp" : "steer" };
     case "dispatch-tail":
       return {
         ...state,
-        startAckTimer: event.items.some(
-          (item) => state.receipts.get(item.key)?.state === "dispatching",
-        ),
         scheduleKind: event.kind,
         scheduleDelayMs:
           event.kind === "completion" ? Math.max(event.delayMs, 1000) : event.delayMs,
@@ -302,13 +303,7 @@ function reduce(previous: State, event: Event): FlatResult {
     }
     case "guidance-timer-blocked": {
       const { gate } = event;
-      const blocked =
-        gate.timer ||
-        gate.dispatching ||
-        gate.compacting ||
-        !gate.pi ||
-        !gate.context ||
-        gate.disabled;
+      const blocked = gate.timer || gate.compacting || !gate.pi || !gate.context || gate.disabled;
       const heldByPolicy =
         !event.controls && (gate.ui || gate.guidanceDisabled || gate.admission || gate.held);
       return result(
@@ -491,22 +486,18 @@ export function step(previous: State, event: Event): Result {
     pending: flat.pending,
     receipts: flat.receipts,
     ...(flat.activityRetries ? { activityRetries: flat.activityRetries } : {}),
-    ...(flat.unsent ? { unsent: flat.unsent } : {}),
     ...(flat.lastGuidanceAt !== undefined ? { lastGuidanceAt: flat.lastGuidanceAt } : {}),
     ...(flat.lastGuidanceChild !== undefined ? { lastGuidanceChild: flat.lastGuidanceChild } : {}),
     ...(flat.retryAt !== undefined ? { retryAt: flat.retryAt } : {}),
-    ...(flat.dispatching !== undefined ? { dispatching: flat.dispatching } : {}),
     ...(flat.stats ? { stats: flat.stats } : {}),
   };
   const {
     pending: _pending,
     receipts: _receipts,
     activityRetries: _activityRetries,
-    unsent: _unsent,
     lastGuidanceAt: _lastGuidanceAt,
     lastGuidanceChild: _lastGuidanceChild,
     retryAt: _retryAt,
-    dispatching: _dispatching,
     stats: _stats,
     ...outputs
   } = flat;
@@ -542,8 +533,8 @@ function trustedAutonomousUpdate(data: QuietUpdate): boolean {
 }
 const EVENT_TYPES = [
   "guidance-scheduling-attempt",
+  "journal-delivered",
   "dispatch-start",
-  "dispatch-state",
   "dispatch-mode",
   "dispatch-tail",
   "admission-consume-written",

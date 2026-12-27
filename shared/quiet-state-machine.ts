@@ -77,7 +77,6 @@ export function step<E extends Event>(previous: State, event: E): ResultFor<E> {
     "restore-pacing",
     "retain-wake",
     "guidance-targets",
-    "retry-guidance-target",
     "set-enabled",
     "control-resolution-targets",
     "routine-written",
@@ -109,7 +108,6 @@ export type State = {
   pending: Map<string, Item>;
   receipts: Map<string, QuietStateReceipt>;
   activityRetries?: Map<string, Item>;
-  unsent?: Map<string, Item>;
 };
 export type Effect = {
   type: "write";
@@ -129,15 +127,15 @@ export type ReceiptEvent =
   | { type: "supersede" }
   | { type: "consume-written"; item: Item; success: boolean; supersede: boolean }
   | { type: "delivery-observed"; item: Item }
-  | { type: "requeue-written"; item: Item; success: boolean }
   | { type: "restore-begin"; reason: "reload" | "restart" | "branch-move" }
-  | { type: "restore-open"; item: Item; receipt: QuietStateReceipt; restarting: boolean }
+  | { type: "restore-open"; item: Item; receipt: QuietStateReceipt }
   | { type: "collect-wakes" }
   | { type: "settle-delay"; items: Item[]; pollMs: number; now: number }
   | { type: "fit-batch"; items: Item[]; batchBytes: number[] }
   | {
       type: "guidance-batch";
       admission: boolean;
+      offered: Map<string, string>;
       after?: string;
       prefixBytes: { structured: number; legacy: number };
     };
@@ -196,11 +194,9 @@ export function activityInvalidatesOpenCompletion(state: State, item: Item): boo
     sequence = item.data.through_sequence!;
   const stale = (data: QuietUpdate) =>
     completionIdentity(data) === identity && hasSequence(data) && data.through_sequence! < sequence;
-  for (const open of [...state.pending.values(), ...(state.unsent?.values() ?? [])])
-    if (stale(open.data)) return true;
+  for (const open of state.pending.values()) if (stale(open.data)) return true;
   for (const receipt of state.receipts.values())
-    if ((receipt.state === "queued" || receipt.state === "dispatching") && stale(receipt.update))
-      return true;
+    if (receipt.state === "queued" && stale(receipt.update)) return true;
   return false;
 }
 export function hasActivityRetry(state: State, identity: string): boolean {
@@ -282,10 +278,6 @@ function receiptStep(previous: State, event: ReceiptEvent): Result {
       ["activity", "activity-written"].includes(event.type) && previous.activityRetries
         ? new Map(previous.activityRetries)
         : previous.activityRetries,
-    unsent:
-      event.type === "requeue-written" && previous.unsent
-        ? new Map(previous.unsent)
-        : previous.unsent,
   };
   const result: Result = { state, effects: [] };
   switch (event.type) {
@@ -316,9 +308,7 @@ function receiptStep(previous: State, event: ReceiptEvent): Result {
         for (const item of entry.items) {
           const prior = state.receipts.get(item.key);
           const priorStillOpen =
-            !!prior &&
-            ["queued", "dispatching"].includes(prior.state) &&
-            prior.revision === item.revision;
+            !!prior && prior.state === "queued" && prior.revision === item.revision;
           if (prior && !priorStillOpen) continue;
           state.receipts.set(item.key, {
             v: 1,
@@ -366,27 +356,20 @@ function receiptStep(previous: State, event: ReceiptEvent): Result {
     case "delivery-observed":
       state.pending.delete(event.item.key);
       return result;
-    case "requeue-written":
-      if (event.success) state.unsent?.delete(event.item.key);
-      else (state.unsent ??= new Map()).set(event.item.key, event.item);
-      return result;
     case "restore-begin":
       state.receipts.clear();
       state.pending.clear();
       return result;
     case "restore-open": {
       const { receipt, item } = event;
-      if (event.restarting && receipt.state === "dispatching" && isIdleWake(receipt.update))
-        result.effects.push({ type: "write", item, state: "queued" });
-      const open = receipt.state === "queued" || receipt.state === "dispatching";
       const wakesModel = receipt.update.requires_guidance === true || isIdleWake(receipt.update);
-      if (open && wakesModel) state.pending.set(receipt.key, item);
+      if (receipt.state === "queued" && wakesModel) state.pending.set(receipt.key, item);
       return result;
     }
     case "collect-wakes": {
       const latest = new Map<string, Item>();
       for (const [key, item] of state.pending) {
-        if (!isIdleWake(item.data) || state.receipts.get(key)?.state === "dispatching") continue;
+        if (!isIdleWake(item.data)) continue;
         if (completionSuperseded(state, item.data)) {
           state.pending.delete(key);
           continue;
@@ -422,7 +405,7 @@ function receiptStep(previous: State, event: ReceiptEvent): Result {
           (item) =>
             item.data.requires_guidance &&
             !isCompletion(item.data) &&
-            state.receipts.get(item.key)?.state !== "dispatching" &&
+            event.offered.get(item.key) !== item.revision &&
             (controls ? isControlRequest(item.data) : !event.admission),
         )
         .sort((a, b) => a.queuedAt - b.queuedAt);

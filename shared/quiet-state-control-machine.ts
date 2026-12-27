@@ -37,7 +37,6 @@ export type State = {
   started?: boolean;
   ui?: boolean;
   compacting?: boolean;
-  dispatching?: boolean;
 };
 export type Event =
   | { type: "runtime-start" }
@@ -91,7 +90,6 @@ export type Event =
   | { type: "restore-pacing"; receipt: QuietStateReceipt; now: number; bytes: number }
   | { type: "retain-wake"; item: Item }
   | { type: "guidance-targets"; parts: string[] }
-  | { type: "retry-guidance-target"; parts: string[] }
   | { type: "set-enabled"; enabled: boolean }
   | { type: "control-resolution-targets"; data: QuietUpdate }
   | { type: "routine-written"; success: boolean }
@@ -102,13 +100,7 @@ export type Result = {
   state: State;
   effects: [];
   items?: Item[];
-  rejected?:
-    | "invalid-scope"
-    | "not-uncertain"
-    | "write-failed"
-    | "full"
-    | "rate-limit"
-    | "conflict";
+  rejected?: "invalid-scope" | "write-failed" | "full" | "rate-limit" | "conflict";
   retain?: boolean;
   receiptState?: "queued" | "recorded";
   route?: "control" | "activity" | "update";
@@ -117,7 +109,6 @@ export type Result = {
   oversized?: boolean;
   valid?: boolean;
   update?: QuietUpdate;
-  uncertain?: Array<{ key: string; identity: QuietUpdate["guidance"] | string }>;
   pendingCompletions?: number;
   pendingGuidance?: number;
   brokerGuidance?: boolean;
@@ -127,7 +118,7 @@ export type Result = {
   retire?: boolean;
   restarting?: boolean;
   schedule?: boolean;
-  command?: "show" | "dismiss-guidance" | "disable" | "retry-guidance" | "enable" | "status";
+  command?: "show" | "dismiss-guidance" | "disable" | "enable" | "status";
   parts?: string[];
   reconcile?: boolean;
   allowed?: boolean;
@@ -174,9 +165,6 @@ export function step(previous: State, event: Event): Result {
       const pending = [...state.pending.values()];
       return {
         ...result,
-        uncertain: pending
-          .filter((item) => state.receipts.get(item.key)?.state === "dispatching")
-          .map((item) => ({ key: item.key, identity: item.data.guidance ?? item.data.id })),
         pendingCompletions: pending.filter((item) => isCompletion(item.data)).length,
         pendingGuidance: pending.filter((item) => item.data.requires_guidance).length,
       };
@@ -390,17 +378,16 @@ export function step(previous: State, event: Event): Result {
           ? "disable"
           : action === "on"
             ? "enable"
-            : ["show", "dismiss-guidance", "disable", "retry-guidance", "enable"].includes(action)
+            : ["show", "dismiss-guidance", "disable", "enable"].includes(action)
               ? (action as Result["command"])
               : "status";
       return { ...result, command, parts, reconcile: event.now >= (state.retryAt ?? 0) };
     }
     case "message-observed":
-      return { ...result, schedule: !state.dispatching };
+      return { ...result, schedule: true };
     case "runtime-start":
       result.restarting = !state.started;
       state.started = true;
-      state.dispatching = false;
       state.ui = false;
       state.compacting = false;
       return result;
@@ -427,10 +414,7 @@ export function step(previous: State, event: Event): Result {
         state.stats.guidanceDelivered++;
         state.stats.guidanceBytes += event.bytes;
       }
-      if (
-        (receipt.state === "delivered" || receipt.state === "dispatching") &&
-        receipt.at >= state.lastGuidanceAt
-      ) {
+      if (receipt.state === "delivered" && receipt.at >= state.lastGuidanceAt) {
         state.lastGuidanceAt = Math.min(event.now, receipt.at);
         state.lastGuidanceChild =
           receipt.update.guidance?.childId ?? receipt.update.child_id ?? receipt.update.id;
@@ -468,16 +452,6 @@ export function step(previous: State, event: Event): Result {
             (scope === "all" || item.data.child_id === scope),
         ),
       };
-    }
-    case "retry-guidance-target": {
-      const item = state.pending.get(event.parts[1]);
-      if (
-        event.parts.length !== 2 ||
-        !item ||
-        state.receipts.get(item.key)?.state !== "dispatching"
-      )
-        return { ...result, rejected: "not-uncertain" };
-      return { ...result, items: [item] };
     }
     case "set-enabled":
       state.localDisabled = !event.enabled;

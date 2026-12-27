@@ -18,7 +18,6 @@ export type Diagnostic = {
 export type State = {
   pending: Map<string, Item>;
   receipts: Map<string, QuietStateReceipt>;
-  unsent?: Map<string, Item>;
   brokerUpdates?: Map<string, QuietUpdate>;
   brokerReady?: boolean;
   brokerPending?: number;
@@ -44,14 +43,6 @@ export type Event =
   | { type: "policy-clear-failure" }
   | { type: "policy-diagnostic-persistence-failed" }
   | { type: "policy-diagnostic-keys-settled"; settledKeys: string[] }
-  | {
-      type: "policy-uncertain-dispatch-keys";
-      expiredOnly: boolean;
-      now: number;
-      ackTimeoutMs: number;
-      maxBatchItems: number;
-    }
-  | { type: "policy-report-uncertain-dispatch"; cause: string; keys: string[] }
   | {
       type: "policy-broker-snapshot";
       available: boolean;
@@ -204,33 +195,6 @@ export function step(previous: State, event: Event): Result {
         !!state.diagnostic?.keys.length &&
         state.diagnostic.keys.every((key) => event.settledKeys.includes(key));
       return result;
-    case "policy-uncertain-dispatch-keys":
-      result.decision = [...state.pending.values()]
-        .filter((item) => {
-          const receipt = latestReceipt(state, item.key);
-          return (
-            receipt?.state === "dispatching" &&
-            !state.unsent?.has(item.key) &&
-            (!event.expiredOnly || event.now - receipt.at >= event.ackTimeoutMs)
-          );
-        })
-        .map((item) => item.key)
-        .slice(0, event.maxBatchItems);
-      return result;
-    case "policy-report-uncertain-dispatch": {
-      const suppressed =
-        !!state.diagnostic?.cause.startsWith("Uncertain guidance dispatch") &&
-        JSON.stringify(state.diagnostic.keys) === JSON.stringify(event.keys);
-      result.decision = suppressed;
-      if (event.keys.length && !suppressed)
-        result.effects.push({
-          type: "report-failure",
-          cause: event.cause,
-          keys: event.keys,
-          retry: false,
-        });
-      return result;
-    }
     case "policy-broker-snapshot":
       state.brokerReady = false;
       if (event.available) {
@@ -293,8 +257,7 @@ export function step(previous: State, event: Event): Result {
             !handled(state, replacement.key, replacement.revision) &&
             !state.pending.has(replacement.key)
           ) {
-            const receiptState =
-              latestReceipt(state, key)?.state === "dispatching" ? "dispatching" : "queued";
+            const receiptState = "queued";
             result.effects.push({
               type: "broker-replace",
               item: replacement,
@@ -324,8 +287,7 @@ export function step(previous: State, event: Event): Result {
         result.decision = true;
         return result;
       }
-      const receiptState =
-        latestReceipt(state, event.item.key)?.state === "dispatching" ? "dispatching" : "queued";
+      const receiptState = "queued";
       result.effects.push({ type: "broker-replace", item: replacement, state: receiptState });
       result.decision = false;
       return result;
@@ -386,8 +348,7 @@ export function step(previous: State, event: Event): Result {
       state.pending.set(event.item.key, event.item);
       return result;
     case "policy-broker-replacement-written":
-      if (event.success && ["queued", "dispatching"].includes(event.state))
-        state.pending.set(event.item.key, event.item);
+      if (event.success && event.state === "queued") state.pending.set(event.item.key, event.item);
       if (event.success && event.retiring)
         result.effects.push({ type: "broker-consume", item: event.retiring });
       return result;
