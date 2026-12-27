@@ -7538,6 +7538,23 @@ export class TuiNativeManager {
       repos: assignment.repos,
     };
   }
+  async awaitGoalReady(owner: string, ref: DelegatedGoalChild): Promise<void> {
+    this.loadRetainedGoal(owner, ref);
+    const group = this.owned(owner, ref.jobId);
+    if (!group) throw new Error("Managed Goal worker group is unavailable");
+    await this.boundedRefresh(owner, "Waiting for the Goal worker to start", group);
+    const child = group.children.find(
+      (child) =>
+        child.childId === ref.childId &&
+        child.taskId === ref.taskId &&
+        child.attempt === ref.attempt,
+    );
+    if (!child || child.reaped || child.state === "failed" || child.state === "lost")
+      throw new Error(child?.error ?? "Managed Goal worker did not become ready");
+    const manifest = this.manifest(child);
+    if (!manifest) throw new Error("Managed Goal worker did not become ready");
+    await this.tmux.waitReady(manifest, workerReadyTimeoutMs(manifest));
+  }
   /** A cancelled run takes a moment to go idle, so settle is retried briefly. */
   private async settleCancelledGoal(
     owner: string,

@@ -220,7 +220,8 @@ test("single, parallel, chain and Goal launches return IDs before allocation", a
       assert.ok(mode === "goal" ? result.jobId : result.details.job_id);
       assert.ok(mode === "goal" ? result.childId : result.details.group.children[0].child_id);
       assert.equal(f.launched.length, 0);
-      await f.manager.refresh(f.owner);
+      if (mode === "goal") await f.manager.awaitGoalReady(f.owner, result);
+      else await f.manager.refresh(f.owner);
       await f.manager.shutdown();
       assert.ok(f.panes.size > 0);
     } finally {
