@@ -58,7 +58,6 @@ type LifecycleControlChild = {
   exited?: boolean;
   verifiedProcessStopped?: boolean;
   cancelledRunSequence?: number;
-  finishedSince?: { token: string; at: number };
   exitAttempt?: string;
 };
 function lifecycleControlTransition(
@@ -83,8 +82,6 @@ function applyLifecycleControl(
     child.verifiedProcessStopped = result.state.verifiedProcessStopped;
   if (child && result.state.cancelledRunSequence !== undefined)
     child.cancelledRunSequence = result.state.cancelledRunSequence;
-  if (child && result.state.finishedSince !== undefined)
-    child.finishedSince = result.state.finishedSince;
   if (child && result.state.exitAttempt !== undefined) child.exitAttempt = result.state.exitAttempt;
   if (group && result.state.groupCancelled !== undefined)
     group.cancelled = result.state.groupCancelled;
@@ -103,7 +100,6 @@ function lifecycleControlState(
     ...(child?.cancelledRunSequence !== undefined
       ? { cancelledRunSequence: child.cancelledRunSequence }
       : {}),
-    ...(child?.finishedSince !== undefined ? { finishedSince: child.finishedSince } : {}),
     ...(child?.exitAttempt !== undefined ? { exitAttempt: child.exitAttempt } : {}),
   };
 }
@@ -196,9 +192,7 @@ import {
   type DelegatedGoalChild,
   type PiAutoGoalView,
 } from "../workflows/delegated-goals.ts";
-import { stopWorkerLeftovers } from "../shared/worker-leftovers.ts";
 import {
-  DelegatedGoalLaunchFailure,
   DelegatedGoalNoEffectError,
   isDelegatedGoalNoEffectError,
 } from "../shared/delegated-goal-errors.ts";
@@ -209,7 +203,8 @@ import {
   type ReapReport,
 } from "../shared/worktree-reap.ts";
 import { worktreeHasActiveUsers } from "../shared/worktree-completion-host.ts";
-import { guidanceRebinding, pendingGuidance, guidanceChildScope } from "./guidance.ts";
+import { guidanceRebinding, guidanceChildScope } from "./guidance.ts";
+import { stopWorkerScope } from "./worker-scope.ts";
 import { recordLegacyAnswer } from "../shared/goal-question-journal.ts";
 import { nativeResultReport } from "./result-report.ts";
 import {
@@ -396,8 +391,6 @@ export class ResumePromptNotSentError extends Error {
 const OWNER_LOCK_WAIT_MS = 500;
 /** How long a stopped coordinator gets to exit after it is asked to. */
 const GOAL_EXIT_TIMEOUT_MS = 10_000;
-/** How long a finished worker stays up for follow-ups before its process ends. */
-const FINISHED_WORKER_GRACE_MS = 5 * 60_000;
 /** A worker that hasn't started yet has no session file. That is an empty conversation. */
 function sessionNotWrittenYet(
   child: { state: string; started?: boolean; reaped?: boolean },
@@ -423,10 +416,6 @@ function timedOutLifecycleRequest(error: unknown, signal: AbortSignal): boolean 
       error instanceof Error ? error.message : String(error),
     )
   );
-}
-function finishedWorkerGraceMs(): number {
-  const raw = Number(process.env.PI_SUBAGENT_FINISHED_EXIT_MS);
-  return Number.isSafeInteger(raw) && raw >= 0 ? raw : FINISHED_WORKER_GRACE_MS;
 }
 
 function workerSessionId(sessionFile: string): string | undefined {
@@ -522,8 +511,6 @@ type Child = {
   /** The worker finished, its report is saved, and its process ended on request. */
   /** The terminal token of the last exit attempt, so a refused exit isn't retried. */
   exitAttempt?: string;
-  /** When the parent first saw this finished run, so it exits only after a grace period. */
-  finishedSince?: { token: string; at: number };
   exited?: true;
   verifiedProcessStopped?: boolean;
   cancelledRunSequence?: number;
@@ -584,8 +571,6 @@ type Group = {
   owner: string;
   createdAt: string;
   mode: "single" | "parallel" | "chain";
-  background: boolean;
-  guidanceYielded?: boolean;
   cancelled: boolean;
   cancelError?: string;
   children: Child[];
@@ -594,7 +579,6 @@ type Group = {
   operatorEnabled: boolean;
   launcher: string;
   launchMode: "none" | "guard-only" | "pi-auto-controller";
-  promotionPending?: boolean;
   reaping?: boolean;
   /** The session and process that publish this fence. */
   reapingOwner?: { session: string; process: string };
@@ -969,7 +953,6 @@ export class TuiNativeManager {
   private reportTerminalFailure?: (message: string) => void;
   /** The last background failure reported, so a repeating one is reported once. */
   private backgroundFailure?: string;
-  private foregroundWaits = new Set<string>();
   private generation = 0;
   private ownerLock?: NativeOwnerLock;
   private observerLeases = new Map<string, NativeOwnerLock>();
@@ -1589,8 +1572,7 @@ export class TuiNativeManager {
     return next;
   }
   /** Why a launch can't go ahead, as a sentence. */
-  private launchStopCause(signal?: AbortSignal): string {
-    if (signal?.aborted) return "The launch request was cancelled.";
+  private launchStopCause(): string {
     if (this.closed) return "This Pi session is shutting down.";
     if (this.reapReserved) return "Subagent cleanup is in progress.";
     return "The subagent session changed.";
@@ -1709,7 +1691,7 @@ export class TuiNativeManager {
     this.modeQueue = next;
     return next;
   }
-  async shutdown(cancelForeground: boolean): Promise<void> {
+  async shutdown(): Promise<void> {
     this.closed = true;
     this.generation++;
     if (this.timer) clearInterval(this.timer);
@@ -1727,10 +1709,6 @@ export class TuiNativeManager {
     while (this.reapFlights.size) await Promise.allSettled([...this.reapFlights]);
     while (this.retentionFlights.size) await Promise.allSettled([...this.retentionFlights]);
     await this.modeQueue.catch(() => undefined);
-    if (cancelForeground && this.owner) {
-      for (const g of this.groups.values())
-        if (g.owner === this.owner && !g.background) await this.cancelGroup(g);
-    }
     this.ownerLock?.release();
     this.ownerLock = undefined;
   }
@@ -3127,7 +3105,6 @@ export class TuiNativeManager {
           if (!(await persistGroup()))
             throw new Error("Completed reap identity changed before persistence");
         }
-        stopWorkerLeftovers(c.childId);
       } else if (c.started)
         throw new Error(`Descendant manifest unavailable: ${g.id}/${c.childId}`);
       else {
@@ -3169,9 +3146,6 @@ export class TuiNativeManager {
       c.reaped = finalized.reaped === true;
       await persistGroup();
     } else {
-      // An earlier reap removed the pane. A process that outlived it still carries the
-      // worker's identity, so a later reap stops it too (#897).
-      stopWorkerLeftovers(c.childId);
       // A forced prior reap deliberately retained discoverable worktrees. A
       // later normal retry still reconciles them instead of silently succeeding.
       if (cleanup) await reconcile();
@@ -3604,7 +3578,6 @@ export class TuiNativeManager {
     if (
       lifecycleDecision({
         type: "goalAttemptCandidate",
-        background: g.background,
         groupReaping: g.reaping === true,
         reapReserved: this.reapReserved,
         childCount: g.children.length,
@@ -3678,7 +3651,7 @@ export class TuiNativeManager {
       }) === true
     );
   }
-  /** The worker's scope has ended, or its launch never let a Pi run. */
+  /** Pi has exited, or its launch never let it run. */
   private async processGone(c: Child): Promise<boolean> {
     const m = this.manifest(c);
     return m ? (await this.tmux.inspect(m)).dead : this.launchHadNoEffect(c);
@@ -4007,7 +3980,7 @@ export class TuiNativeManager {
     return {
       job_id: g.id,
       mode: g.mode,
-      background: g.background,
+      background: true,
       created_at: g.createdAt,
       status: g.children.some((c) => active(c) && c.state !== "waiting")
         ? "running"
@@ -4097,7 +4070,7 @@ export class TuiNativeManager {
    */
   private text(g: Group, output = false): string {
     const snapshot = this.publicGroup(g);
-    const placement = g.background ? "background" : "foreground staged";
+    const placement = "background";
     let text = `${g.mode} ${snapshot.status} (${placement}) job_id=${g.id}`;
     for (const [i, c] of g.children.entries()) {
       const reaped = c.reaped ? " [reaped]" : "";
@@ -4426,8 +4399,11 @@ export class TuiNativeManager {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
-      // A finished worker that exited keeps its saved report and state; nothing is left to ask.
       if (c.exited) return;
+      if ((await this.tmux.inspect(m)).dead) {
+        await this.workerGone(g, c, observationOnly);
+        return;
+      }
       const result = await callTuiWorker(
         m,
         { operation: "status" },
@@ -4712,7 +4688,6 @@ export class TuiNativeManager {
             }
           }
           // A quiet note that ends the worker's turn is its report, so it wakes the parent.
-          // A foreground parent gets the report from its own call instead.
           const reports = this.turnEndNotes.observe(
             c,
             m.workerEpoch,
@@ -4720,24 +4695,22 @@ export class TuiNativeManager {
             Date.now(),
             turnEndNote,
           );
-          if (g.background || g.guidanceYielded) {
-            // Child-wide wake coalescing keeps one item. Carry the turn-end text in its
-            // completion instead of letting that completion replace the report.
-            if (
-              reports.length &&
-              this.finishedRun(c) &&
-              !activeGoal(c) &&
-              !c.spec.verification?.length
-            )
-              this.notifyTerminal(g, c, reports);
-            else for (const report of reports) this.notify?.(report);
-          }
+          // Child-wide wake coalescing keeps one item. Carry the turn-end text in its
+          // completion instead of letting that completion replace the report.
+          if (
+            reports.length &&
+            this.finishedRun(c) &&
+            !activeGoal(c) &&
+            !c.spec.verification?.length
+          )
+            this.notifyTerminal(g, c, reports);
+          else for (const report of reports) this.notify?.(report);
           // Completion is emitted from the current terminal snapshot below,
           // not historical settled events (which may precede a newer human turn).
           c.notifiedSequence = Math.max(c.notifiedSequence, event.sequence);
         }
         const overdue = this.turnEndNotes.expired(c, m.workerEpoch, Date.now());
-        if (g.background || g.guidanceYielded) for (const report of overdue) this.notify?.(report);
+        for (const report of overdue) this.notify?.(report);
       }
       // Only a missing receipt allows a resend. A queued prompt is already owned by the worker.
       const resendPolicy = nativeLaunchPolicy(
@@ -4797,7 +4770,10 @@ export class TuiNativeManager {
     if (!observationOnly || this.ownsObserverLease(g.owner)) {
       try {
         const manifest = this.manifest(c);
-        if (manifest) await this.tmux.cancelDeadJobs(manifest);
+        if (manifest) {
+          await stopWorkerScope(manifest);
+          await this.tmux.cancelDeadJobs(manifest);
+        }
       } catch (error) {
         cleanupError = String(error).slice(0, 300);
       }
@@ -4890,8 +4866,6 @@ export class TuiNativeManager {
         },
         owner,
         c.spec.cwd,
-        signal,
-        undefined,
         { ...resume, stoppedAttempts: this.stoppedAttempts(owner, c.taskId) },
       );
     } finally {
@@ -5577,14 +5551,6 @@ export class TuiNativeManager {
               this.save(g);
               return;
             }
-            const lease = publicationStep(scanState, {
-              type: "foregroundLease",
-              background: g.background,
-              cancelled: g.cancelled,
-              parentOwnerToken: g.parentOwnerToken,
-              currentParentToken: g.background ? g.parentOwnerToken : parentEpoch(),
-            });
-            if (lease.accepted && lease.cancelForeground) await this.cancelGroup(g);
             if (
               !this.reapReserved &&
               g.children.some((c) => c.state === "pending") &&
@@ -5768,7 +5734,6 @@ export class TuiNativeManager {
                           cwd: c.spec.cwd,
                           activityCwd: c.spec.worktreeInfo?.path ?? c.spec.cwd,
                           worktreeRoot: c.spec.worktreeInfo?.path,
-                          foreground: !g.background,
                           groupWindowId: existing?.placement?.windowId,
                           windowName:
                             g.windowName ??
@@ -6071,7 +6036,6 @@ export class TuiNativeManager {
     if (
       lifecycleDecision({
         type: "settledReapCandidate",
-        background: g.background,
         groupReaping: g.reaping === true,
         reapReserved:
           this.reapReserved || this.reapingChildren.has(c.childId) || this.resuming.has(c.taskId),
@@ -6289,7 +6253,6 @@ export class TuiNativeManager {
     if (
       lifecycleDecision({
         type: "reapAfterExitCandidate",
-        background: g.background,
         childReaped: c.reaped === true,
         status: c.state,
       }) !== true
@@ -6639,8 +6602,6 @@ export class TuiNativeManager {
       reaped: false,
       finished: true,
       activeGoal: false,
-      background: g.background,
-      guidanceYielded: g.guidanceYielded === true,
     });
     if (!preparation.accepted || preparation.state.kind !== "publication") return;
     this.applyPublication(c, preparation.state);
@@ -6690,8 +6651,6 @@ export class TuiNativeManager {
     params: any,
     owner: string,
     cwd: string,
-    signal?: AbortSignal,
-    update?: (value: any) => void,
     resume?: ResumeFrom,
     assignedGoal?: ManagedGoalAssignment,
     piAutoContinuity?: {
@@ -6766,8 +6725,8 @@ export class TuiNativeManager {
       };
     });
     if (specs.length > 8) throw new Error("At most eight subagent children are allowed");
-    if (!this.lifecycleContext(undefined, signal)) {
-      const message = `Subagent launch refused. ${this.launchStopCause(signal)}`;
+    if (!this.lifecycleContext()) {
+      const message = `Subagent launch refused. ${this.launchStopCause()}`;
       throw assignedGoal ? new DelegatedGoalNoEffectError(message) : new Error(message);
     }
     if (!this.launchReady(assignedGoal))
@@ -6815,7 +6774,6 @@ export class TuiNativeManager {
       owner,
       createdAt: new Date().toISOString(),
       mode: params.chain ? "chain" : params.tasks ? "parallel" : "single",
-      background: params.background === true,
       cancelled: false,
       parentOwnerToken: parentEpoch(),
       operatorEnabled: enabled,
@@ -6867,8 +6825,8 @@ export class TuiNativeManager {
     // Launch commits don't wait behind the shared refresh queue, so a slow worker's refresh can't
     // hold a new launch (#896). The commit itself is synchronous once the worktrees exist.
     await this.launchSerial(async () => {
-      if (!this.lifecycleContext(undefined, signal)) {
-        const message = `Launch cancelled before commit. ${this.launchStopCause(signal)}`;
+      if (!this.lifecycleContext()) {
+        const message = `Launch cancelled before commit. ${this.launchStopCause()}`;
         throw assignedGoal ? new DelegatedGoalNoEffectError(message) : new Error(message);
       }
       if (
@@ -6921,7 +6879,7 @@ export class TuiNativeManager {
         await provisionWorktrees(
           g.children,
           owner,
-          signal,
+          undefined,
           () => this.lifecycleContext(owner) && this.ready(),
           !!resume && !freshWorktreeOnResume,
           workerWorktreeContext(owner),
@@ -6933,8 +6891,8 @@ export class TuiNativeManager {
           },
           noteLaunchEffect,
         );
-        if (!this.lifecycleContext(owner, signal))
-          throw new Error(`Launch cancelled before commit. ${this.launchStopCause(signal)}`);
+        if (!this.lifecycleContext(owner))
+          throw new Error(`Launch cancelled before commit. ${this.launchStopCause()}`);
         noteLaunchEffect();
         for (const child of g.children) this.initializeWorkerStore(child.directory);
         this.groups.set(g.id, g);
@@ -6951,82 +6909,11 @@ export class TuiNativeManager {
       }
     });
     this.backgroundRefresh(owner);
-    if (g.background)
-      return response(this.text(g), {
-        operation: "start",
-        group: this.publicGroup(g),
-        job_id: g.id,
-      });
-    this.foregroundWaits.add(g.id);
-    const abortForeground = () => {
-      const abort = lifecycleControlTransition(lifecycleControlState(undefined, g), {
-        type: "abortForeground",
-        background: g.background,
-        closed: this.closed,
-      });
-      if (abort.decision === "abortForeground") {
-        applyLifecycleControl(abort, undefined, g);
-        this.save(g);
-        void this.cancelGroup(g).catch((error) =>
-          this.reportBackgroundFailure(`Cancelling foreground worker group ${g.id}`, error),
-        );
-      }
-    };
-    signal?.addEventListener("abort", abortForeground, { once: true });
-    if (signal?.aborted) abortForeground();
-    try {
-      while (!g.background && g.children.some(active)) {
-        if (
-          pendingGuidance(
-            owner,
-            g.children.map((child) => child.childId),
-          )
-        ) {
-          g.guidanceYielded = true;
-          this.save(g);
-          return response(
-            `${this.text(g)}\n` +
-              `Coordinator guidance is waiting. Use guidance list. Workers remain live.`,
-            {
-              operation: "start",
-              job_id: g.id,
-              group: this.publicGroup(g),
-              guidance_waiting: true,
-            },
-          );
-        }
-        const continuation = lifecycleControlStep(lifecycleControlState(undefined, g), {
-          type: "foregroundContinuation",
-          closed: this.closed,
-          aborted: signal?.aborted === true,
-        });
-        if (!continuation.accepted) throw new Error("Foreground subagent controller closed");
-        if (continuation.decision === "cancelForeground") {
-          await this.cancelGroup(g);
-          throw new Error("Foreground subagent cancelled");
-        }
-        try {
-          update?.(response(this.text(g), { group: this.publicGroup(g), job_id: g.id }));
-        } catch {
-          /* Rendering cannot abandon a live foreground execution. */
-        }
-        await pause(200);
-      }
-      return response(this.text(g, !g.background), {
-        operation: g.background ? "start" : "result",
-        job_id: g.id,
-        group: this.publicGroup(g),
-        failed:
-          !g.background &&
-          g.children.some(
-            (child) =>
-              ["failed", "lost"].includes(child.state) || verificationFailedForDelivery(child),
-          ),
-      });
-    } finally {
-      signal?.removeEventListener("abort", abortForeground);
-      this.foregroundWaits.delete(g.id);
-    }
+    return response(this.text(g), {
+      operation: "start",
+      group: this.publicGroup(g),
+      job_id: g.id,
+    });
   }
   private goalChild(group: Group, child: Child): DelegatedGoalChild {
     return {
@@ -7250,13 +7137,14 @@ export class TuiNativeManager {
     await this.verifyGoalStopped(owner, child, entryId);
     await this.exitIdleWorker(m);
   }
-  /** Ask an idle worker to end its process, then wait until its pane is gone. */
+  /** Ask an idle worker to exit and stop any processes left in its scope. */
   private async exitIdleWorker(m: TuiWorkerManifest) {
     const exited = await callTuiWorker(m, { operation: "exit" }, { timeoutMs: 5000 });
     if (!exited.ok) throw new Error(exited.message || "Worker exit was refused");
     await waitForGoalStop(async () => {
       if (!(await this.tmux.inspect(m)).dead) throw new ManagedGoalStopPendingError();
     }, GOAL_EXIT_TIMEOUT_MS);
+    await stopWorkerScope(m);
   }
   /** Ends the Pi of a worker the parent cancelled. A worker that refuses or doesn't answer is
    * stopped through its verified process identity. Its dead pane is removed by reap, or on its
@@ -7289,8 +7177,7 @@ export class TuiNativeManager {
           applyLifecycleControl(recorded, c, g);
           c.forceStopProof = stopProof;
         }
-      }
-      stopWorkerLeftovers(c.childId);
+      } else await stopWorkerScope(m);
       publishLifecycleControl(c, g, { type: "publishExit", exited: true });
       this.save(g);
       return;
@@ -7630,107 +7517,26 @@ export class TuiNativeManager {
       const message = error instanceof Error ? error.message : String(error);
       throw new DelegatedGoalNoEffectError(message);
     }
-    let jobId: string | undefined;
-    const allocatedAttempt = () => {
-      if (!jobId) return undefined;
-      let group = this.owned(owner, jobId);
-      if (!group) {
-        // Refresh can evict a stopped successor before launch readiness fails.
-        // Reload only the exact allocated job. Never resolve through the prior task.
-        this.loadRetainedTarget(owner, { job_id: jobId });
-        group = this.owned(owner, jobId);
-      }
-      const child = group?.children[0];
-      return group && child ? { group, child } : undefined;
+    const result = await this.launch(
+      coordinatorSpec,
+      owner,
+      cwd,
+      resumed,
+      assignment,
+      piAutoContinuity,
+      hostGoalOrigins,
+      createWorktreeForResume,
+      () => {
+        effectStarted = true;
+      },
+    );
+    const group = this.owned(owner, result.details.job_id)!;
+    return {
+      ...this.goalChild(group, group.children[0]),
+      backend: assignment.backend ?? "native",
+      piAutoWorkerBin: assignment.piAutoWorkerBin,
+      repos: assignment.repos,
     };
-    const failAttempt = async (error: unknown): Promise<never> => {
-      if (
-        isDelegatedGoalNoEffectError(error) &&
-        (assignment.backend !== "pi-auto" || (!effectStarted && !jobId))
-      )
-        throw error;
-      const { group, child } = allocatedAttempt() ?? {};
-      if (!group || !child) {
-        if (assignment.backend === "pi-auto")
-          throw new Error(
-            "Pi Auto bootstrap allocation outcome requires reconciliation: " +
-              (error instanceof Error ? error.message : String(error)),
-            { cause: error },
-          );
-        if (!effectStarted) {
-          const message = error instanceof Error ? error.message : String(error);
-          throw new DelegatedGoalNoEffectError(message);
-        }
-        throw error;
-      }
-      const message = child.error ?? (error instanceof Error ? error.message : String(error));
-      if (child.state === "failed" && this.launchHadNoEffect(child) && !effectStarted) {
-        child.launchNoEffect = true;
-        this.save(group);
-        throw new DelegatedGoalNoEffectError(message);
-      }
-      throw new DelegatedGoalLaunchFailure(message, this.goalChild(group, child));
-    };
-    let result: any;
-    try {
-      result = await this.launch(
-        { ...coordinatorSpec, background: true },
-        owner,
-        cwd,
-        undefined,
-        (value) => {
-          const updatedJobId = value?.details?.job_id;
-          if (typeof updatedJobId === "string") jobId = updatedJobId;
-        },
-        resumed,
-        assignment,
-        piAutoContinuity,
-        hostGoalOrigins,
-        createWorktreeForResume,
-        () => {
-          effectStarted = true;
-        },
-      );
-    } catch (error) {
-      return await failAttempt(error);
-    }
-    const responseJobId = (result.details as any).job_id;
-    if (typeof responseJobId === "string") jobId = responseJobId;
-    try {
-      if (!jobId) throw new Error("Managed Goal launch did not return a job identity");
-      // The shared scan may predate this allocation. Join only this attempt's group so
-      // readiness neither misses its launch nor waits for unrelated workers (#1009).
-      await this.boundedRefresh(
-        owner,
-        "Refreshing workers after the Goal worker launched",
-        allocatedAttempt()?.group,
-      );
-      const { group, child } = allocatedAttempt() ?? {};
-      if (
-        goalEvidenceDecision({
-          type: "goalLaunchProof",
-          groupPresent: !!group,
-          childPresent: !!child,
-          childStatus: child?.state,
-        }) !== true
-      )
-        throw new Error(child?.error ?? "Managed Goal launch unavailable");
-      const manifest = this.manifest(child);
-      if (!manifest) throw new Error("Managed Goal worker did not become ready");
-      await this.tmux.waitReady(manifest, workerReadyTimeoutMs(manifest));
-      return {
-        taskId: child.taskId,
-        childId: child.childId,
-        jobId: group.id,
-        attempt: child.attempt,
-        model: child.spec.model,
-        backend: assignment.backend ?? "native",
-        piAutoWorkerBin: assignment.piAutoWorkerBin,
-        repos: assignment.repos,
-      };
-    } catch (error) {
-      return await failAttempt(error);
-    }
   }
   /** A cancelled run takes a moment to go idle, so settle is retried briefly. */
   private async settleCancelledGoal(
@@ -7763,31 +7569,11 @@ export class TuiNativeManager {
       }
     }
   }
-  /** A finished worker needs a saved report unless cancelled. Once its completion is published,
-   * after a grace period for follow-ups its process ends. A Goal coordinator does
-   * the same once its Goal is complete, paused or taken over by a newer attempt. Its records stay:
-   * result still reads the saved report, prompt or resume starts a new attempt from its
-   * session, and reap cleans up as usual. */
+  /** Finished workers exit once their reports are published and their Goal has left the attempt.
+   * Reports and sessions stay available for results and successor attempts. */
   private async exitFinishedWorker(g: Group, c: Child) {
     if (!(await this.finishedWorkerCanExit(g, c))) return;
-    const token = terminalToken(c);
-    const grace = publishLifecycleControl(c, g, {
-      type: "exitGrace",
-      token,
-      now: Date.now(),
-      graceMs: finishedWorkerGraceMs(),
-    });
-    if (grace === "stampExitGrace") {
-      this.save(g);
-      return;
-    }
-    if (grace === "waitExitGrace") return;
-    let m: TuiWorkerManifest | undefined;
-    try {
-      m = this.manifest(c);
-    } catch {
-      return;
-    }
+    const m = this.manifest(c);
     if (!m) return;
     publishLifecycleControl(c, g, { type: "publishExitAttempt", token: terminalToken(c) });
     try {
@@ -7796,9 +7582,10 @@ export class TuiNativeManager {
         processDead: (await this.tmux.inspect(m)).dead,
       });
       if (processDecision === "exitWorker") await this.exitIdleWorker(m);
+      else await stopWorkerScope(m);
       publishLifecycleControl(c, g, { type: "publishExit", exited: true });
-    } catch {
-      // A busy or older worker keeps running until reap, as before.
+    } catch (error) {
+      this.recordObservationError(c, String(error).slice(0, 300));
     }
     this.save(g);
   }
@@ -8130,41 +7917,6 @@ export class TuiNativeManager {
     this.save(g);
     return discarded;
   }
-  async promote(owner: string, jobId: string): Promise<void> {
-    const group = this.owned(owner, jobId);
-    if (!group) throw new Error("Unknown TUI subagent");
-    await this.groupSerial(group, () => this.promoteGroup(owner, jobId));
-  }
-  private async promoteGroup(owner: string, jobId: string): Promise<void> {
-    const caller = await this.tmux.resolveCaller();
-    const g = await this.serial(async () => {
-      if (!this.lifecycleContext(owner))
-        throw new Error("Subagent promotion authority unavailable");
-      const g = this.owned(owner, jobId);
-      if (!g) throw new Error("Unknown TUI subagent");
-      if (caller.socketPath !== g.caller.socketPath || caller.serverEpoch !== g.caller.serverEpoch)
-        throw new Error("Promotion requires the original tmux server");
-      g.caller = caller;
-      g.background = true;
-      g.promotionPending = true;
-      this.save(g);
-      return g;
-    }, "Promoting the worker");
-    const manifests = g.children
-      .filter((c) => !c.reaped)
-      .map((c) => this.manifest(c))
-      .filter(Boolean) as TuiWorkerManifest[];
-    if (manifests.length) await this.tmux.promote(manifests, caller);
-    await this.serial(async () => {
-      g.promotionPending = false;
-      this.save(g);
-    });
-  }
-  async promoteForeground(owner: string): Promise<number> {
-    const ids = [...this.foregroundWaits].filter((key) => this.groups.get(key)?.owner === owner);
-    for (const key of ids) await this.promote(owner, key);
-    return ids.length;
-  }
   async operatorMode(owner: string, enabled: boolean): Promise<ModeDelivery | undefined> {
     if (this.disposition() !== "guard-only") return;
     if (this.liveOperatorMode(owner) !== enabled) return; // stale or forged bus event
@@ -8186,7 +7938,7 @@ export class TuiNativeManager {
           targets.push({
             childId: c.childId,
             send: () => this.sendMode(g, c, m),
-            // Only the worker's ended scope proves it gone. A retained "lost" state does not.
+            // A released Pi lifetime lock proves it gone. Retained status does not.
             stopped: async () => (await this.tmux.inspect(m)).dead,
           });
         }
@@ -9991,7 +9743,7 @@ export class TuiNativeManager {
       // No operation waits behind other workers' refresh for long (#896). Reads answer at once
       // from the last known state, the rest after a bounded wait. The refresh goes on.
       const settled = await settlesWithin(
-        this.refresh(owner, op === "reap" || op === "promote" ? directGroup : undefined),
+        this.refresh(owner, op === "reap" ? directGroup : undefined),
         READ_OPS.has(op) ? READ_REFRESH_MS : BOUNDED_REFRESH_MS,
         signal,
         `${op} cancelled. Nothing was changed`,
@@ -10021,9 +9773,7 @@ export class TuiNativeManager {
     if (op === "reap" && selected) selected = this.loadRetainedGroup(selected.id) ?? selected;
     const g = selected!;
     const controlTargets =
-      !child || ["promote", "reap"].includes(op) || (op === "cancel" && !params.child_id)
-        ? g.children
-        : [child];
+      !child || op === "reap" || (op === "cancel" && !params.child_id) ? g.children : [child];
     // An operation on workers that are being reaped or cancelled waits its turn. A reap joins
     // the one in flight.
     if (!["status", "output", "result", "cancel", "reap"].includes(op)) {
@@ -10032,11 +9782,7 @@ export class TuiNativeManager {
     }
     const stopped = (targets: Child[]) => targets.find((t) => this.observationSuperseded(g, t));
     const stoppedTarget =
-      op === "promote"
-        ? stopped(g.children)
-        : child && ["verify", "idle_decision"].includes(op)
-          ? stopped([child])
-          : undefined;
+      child && ["verify", "idle_decision"].includes(op) ? stopped([child]) : undefined;
     if (stoppedTarget)
       throw new Error(
         `Worker ${stoppedTarget.childId} was cancelled or stopped. Nothing was sent.`,
@@ -10361,13 +10107,6 @@ export class TuiNativeManager {
           return await this.relaunchUnstarted(owner, g, c, params, signal);
         if (!c.launch || !launchStarted(c.launch))
           throw new Error("Launch effect is undecided. Resume is refused");
-        if (
-          await callTuiWorker(m, { operation: "status" }, { timeoutMs: 500 }).then(
-            (status) => !isRetainedWorkerStatus(status),
-            () => false,
-          )
-        )
-          throw new Error("Prior worker endpoint is still live. New attempt refused");
         if (c.reaped) {
           const tombstone = readPrivateJson(
             new TuiWorkerStore(c.directory).path("reaped.json"),
@@ -10466,7 +10205,7 @@ export class TuiNativeManager {
               "The prompt is held and is sent again once the worker answers.",
           });
       }
-      if (params.wait_for_response || params.control_mode === "interrupt")
+      if (params.control_mode === "interrupt")
         result = await awaitTuiWorkerPromptDispatch(m!, result, signal);
       if (this.cancellationSuperseded(c))
         throw new Error("Worker cancellation or stop superseded the prompt");
@@ -10481,17 +10220,9 @@ export class TuiNativeManager {
       this.notifyActivity(g, c, result.sequence);
       publishLifecycleControl(c, g, { type: "publishPrompt", running: true });
       this.save(g);
-      if (params.wait_for_response) {
-        while (active(c)) {
-          if (signal?.aborted) throw new Error("Prompt observation cancelled. Child continues");
-          await pause(200);
-          await settlesWithin(this.refresh(owner), BOUNDED_REFRESH_MS, signal);
-        }
-      }
       return withStaleNote(
         response(
-          this.text(g, params.wait_for_response === true) +
-            (result.receipt === "queued" ? "\nPrompt queued for delivery." : ""),
+          this.text(g) + (result.receipt === "queued" ? "\nPrompt queued for delivery." : ""),
           {
             operation: op,
             group: this.publicGroup(g),
@@ -10539,7 +10270,6 @@ export class TuiNativeManager {
         ...(left.length ? { descendants_still_running: left } : {}),
       });
     }
-    if (op === "promote") await this.promote(owner, g.id);
     if (op === "reap") {
       await this.reapGroup(
         g,

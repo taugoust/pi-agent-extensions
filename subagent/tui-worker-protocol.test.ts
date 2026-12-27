@@ -110,11 +110,6 @@ test("placement requires exact server/session/window/pane identities", () => {
     { serverEpoch: "" },
   ])
     assert.throws(() => parseTuiWorkerPlacement({ ...placement, ...mutation }));
-  assert.deepEqual(parseTuiWorkerRequest({ ...identity, operation: "promote", placement }), {
-    ...identity,
-    operation: "promote",
-    placement,
-  });
 });
 
 test("panel user prompts have a separate authenticated origin from parent instructions", () => {

@@ -7,15 +7,11 @@ export type State = {
   childExited?: boolean;
   verifiedProcessStopped?: boolean;
   cancelledRunSequence?: number;
-  finishedSince?: { token: string; at: number };
   exitAttempt?: string;
 };
 
 export type Event =
-  | { type: "exitGrace"; token: string; now: number; graceMs: number }
   | { type: "publishExitAttempt"; token: string }
-  | { type: "abortForeground"; background: boolean; closed: boolean }
-  | { type: "foregroundContinuation"; closed: boolean; aborted: boolean }
   | { type: "cancelChild"; pending: boolean; reaped: boolean; launching: boolean }
   | {
       type: "cancelPendingDescendant";
@@ -94,14 +90,7 @@ export type Event =
     };
 
 export type Decision =
-  | "stampExitGrace"
-  | "waitExitGrace"
-  | "exitGraceElapsed"
   | "exitAttemptPublished"
-  | "abortForeground"
-  | "skipForegroundAbort"
-  | "cancelForeground"
-  | "continueForeground"
   | "cancelPending"
   | "discardReaped"
   | "failLaunching"
@@ -152,7 +141,7 @@ export type Result =
   | { accepted: true; decision: Decision; state: State }
   | {
       accepted: false;
-      reason: "controllerClosed" | "pendingDescendantUnavailable";
+      reason: "pendingDescendantUnavailable";
     };
 
 const accepted = (state: State, decision: Decision, nextState: State = state): Result => ({
@@ -164,25 +153,8 @@ const accepted = (state: State, decision: Decision, nextState: State = state): R
 /** Pure lifecycle-control policy and publication reducer. The shell supplies observed facts. */
 export function step(state: State, event: Event): Result {
   switch (event.type) {
-    case "exitGrace":
-      if (state.finishedSince?.token !== event.token)
-        return accepted(state, "stampExitGrace", {
-          ...state,
-          finishedSince: { token: event.token, at: event.now },
-        });
-      return accepted(
-        state,
-        event.now - state.finishedSince.at < event.graceMs ? "waitExitGrace" : "exitGraceElapsed",
-      );
     case "publishExitAttempt":
       return accepted(state, "exitAttemptPublished", { ...state, exitAttempt: event.token });
-    case "abortForeground":
-      return !event.background && !event.closed
-        ? accepted(state, "abortForeground", { ...state, groupCancelled: true })
-        : accepted(state, "skipForegroundAbort");
-    case "foregroundContinuation":
-      if (event.closed) return { accepted: false, reason: "controllerClosed" };
-      return accepted(state, event.aborted ? "cancelForeground" : "continueForeground");
     case "cancelPendingDescendant":
       if (
         !event.exactGroup ||

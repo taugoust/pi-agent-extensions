@@ -56,7 +56,6 @@ export type Event =
   | { type: "goalRecordsAttempt"; evidence: GoalEvidence }
   | {
       type: "goalAttemptCandidate";
-      background: boolean;
       groupReaping: boolean;
       reapReserved: boolean;
       childCount: number;
@@ -67,7 +66,6 @@ export type Event =
   | { type: "descendantsReaped"; groups: boolean[][] | "unknown" }
   | {
       type: "settledReapCandidate";
-      background: boolean;
       groupReaping: boolean;
       reapReserved: boolean;
       childReaped: boolean;
@@ -93,7 +91,6 @@ export type Event =
     }
   | {
       type: "reapAfterExitCandidate";
-      background: boolean;
       childReaped: boolean;
       status: Status;
     }
@@ -224,7 +221,6 @@ export function step(state: State, event: Event): Result {
       return {
         accepted: true,
         decision:
-          event.background &&
           !event.groupReaping &&
           !event.reapReserved &&
           event.childCount === 1 &&
@@ -238,7 +234,6 @@ export function step(state: State, event: Event): Result {
       return {
         accepted: true,
         decision:
-          event.background &&
           !event.groupReaping &&
           !event.reapReserved &&
           !event.childReaped &&
@@ -275,7 +270,6 @@ export function step(state: State, event: Event): Result {
       return {
         accepted: true,
         decision:
-          event.background &&
           !event.childReaped &&
           !["pending", "launching", "running", "waiting"].includes(event.status),
       };

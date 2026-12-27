@@ -52,21 +52,12 @@ export type Event<T = unknown> =
       reaped: boolean;
       finished: boolean;
       activeGoal: boolean;
-      background: boolean;
-      guidanceYielded: boolean;
     }
   | { type: "published"; token: string; accepted: boolean; error: string; now: number }
   | {
       type: "scanGroup";
       owner: string;
       reaping: boolean;
-    }
-  | {
-      type: "foregroundLease";
-      background: boolean;
-      parentOwnerToken: string;
-      currentParentToken: string | undefined;
-      cancelled: boolean;
     }
   | { type: "inspectRefresh" }
   | { type: "beginRefresh"; flight: T }
@@ -78,7 +69,6 @@ export type Result<T> =
       accepted: true;
       state: State<T>;
       effect?: "notify" | "saveFailure";
-      cancelForeground?: boolean;
       token?: string;
       notificationStatus?: string;
     }
@@ -160,16 +150,6 @@ export function step<T>(state: State<T>, event: Event<T>): Result<T> {
       if (state.owner !== event.owner) return { accepted: false, reason: "otherOwner" };
       if (event.reaping) return { accepted: false, reason: "reaping" };
       return { accepted: true, state };
-    case "foregroundLease":
-      if (state.kind !== "refresh") return { accepted: false, reason: "wrongState" };
-      return {
-        accepted: true,
-        state,
-        cancelForeground:
-          !event.background &&
-          event.parentOwnerToken !== event.currentParentToken &&
-          !event.cancelled,
-      };
     case "eligible":
       if (state.kind !== "publication") return { accepted: false, reason: "wrongState" };
       if (event.reaped || !event.finished) return { accepted: false, reason: "unfinished" };
@@ -188,8 +168,6 @@ export function step<T>(state: State<T>, event: Event<T>): Result<T> {
         retry: state.retry?.token === event.token ? state.retry : undefined,
         failure: undefined,
       };
-      if (!event.background && !event.guidanceYielded)
-        return { accepted: true, state: { ...next, delivered: event.token } };
       return { accepted: true, state: next, effect: "notify" };
     }
     case "published": {

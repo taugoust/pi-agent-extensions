@@ -1,4 +1,4 @@
-import type { TuiWorkerEvent, TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
+import type { TuiWorkerEvent } from "../shared/tui-worker-protocol.ts";
 import { truncateUtf8 } from "../shared/harness-readonly.ts";
 import { stepContinuationBudget } from "./continuation-budget-machine.ts";
 import type { TaskOutcome } from "./outcome.ts";
@@ -24,11 +24,6 @@ export type Event =
   | { type: "notification-check"; data: unknown; dedupe?: NotificationState[] }
   | { type: "notification-recorded"; dedupe?: NotificationState[] }
   | { type: "notification-known"; identity: NotificationState }
-  | {
-      type: "promotion";
-      old: TuiWorkerManifest["placement"];
-      next: TuiWorkerManifest["placement"];
-    }
   | { type: "continuation-check" }
   | { type: "continuation-authority"; canRun: boolean }
   | { type: "continuation-claim"; outcome?: TaskOutcome }
@@ -281,12 +276,6 @@ export function step(state: WorkerTurnState, event: Event): Result {
             },
           })
         : done();
-    case "promotion":
-      return (["socketPath", "serverEpoch", "paneId", "ownershipNonce"] as const).every(
-        (key) => event.old[key] === event.next[key],
-      )
-        ? done()
-        : reject("Promotion must preserve server and owned pane");
     case "continuation-check":
       return !workerTurnSealed(state) && !state.control.preparingReap && d.phase === "running"
         ? done(d, [{ type: "check-authority" }])

@@ -15,6 +15,7 @@ test("an uncommitted launch stops the scope its intent names", async () => {
   const root = mkdtempSync(join(tmpdir(), "launch-scope-"));
   const workerEpoch = randomBytes(16).toString("hex");
   const unit = workerUnit({ workerEpoch });
+  const manifest = { workerEpoch, sessionFile: join(root, "session.jsonl") };
   const gate = spawn(
     "systemd-run",
     [
@@ -24,6 +25,10 @@ test("an uncommitted launch stops the scope its intent names", async () => {
       "--unit",
       unit,
       "--",
+      "flock",
+      "--close",
+      "--nonblock",
+      join(root, "pi.flock"),
       "sh",
       "-c",
       "echo started; exec sleep 60",
@@ -33,11 +38,11 @@ test("an uncommitted launch stops the scope its intent names", async () => {
   const exited = once(gate, "exit");
   try {
     await once(gate.stdout!, "data");
-    assert.equal(await workerRunning({ workerEpoch }), true);
+    assert.equal(await workerRunning(manifest), true);
     atomicPrivateJson(join(root, "launch-intent.json"), { workerEpoch });
     await new TuiWorkerTmux().stopUncommittedStartup(root);
     await exited;
-    assert.equal(await workerRunning({ workerEpoch }), false);
+    assert.equal(await workerRunning(manifest), false);
     assert.equal(readFileSync(join(root, "launch-abort"), "utf8"), "abort\n");
   } finally {
     if (gate.exitCode === null && gate.signalCode === null) gate.kill("SIGKILL");
@@ -94,7 +99,6 @@ test("creation preserves the previous selection", async () => {
         attempt: 1,
         caller,
         cwd: root,
-        foreground: index === 2,
         groupWindowId,
         parentDisposition: "native",
         launcher: realpathSync(executable),

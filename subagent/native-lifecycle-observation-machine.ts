@@ -91,13 +91,13 @@ export function step(state: State, event: Event): Result {
         return {
           accepted: true,
           state,
-          ...(event.assignedGoal ? {} : { exited: true }),
+          exited: true,
         };
       const finished = !event.assignedGoal && event.retainedSettled && !event.retainedWaiting;
       return {
         accepted: true,
         state: finished ? state : { ...state, status: "lost" },
-        ...(event.assignedGoal ? {} : { exited: true }),
+        exited: true,
       };
     }
     case "initialLaunchPublished":

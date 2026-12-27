@@ -26,7 +26,7 @@ import {
 } from "./worker-interactions-machine.ts";
 import { boundedToolResult } from "../shared/tool-result-text.ts";
 import { truncateUtf8 } from "../shared/harness-readonly.ts";
-import { chmodSync, lstatSync, openSync, closeSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, unlinkSync } from "node:fs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   decodeTuiWorkerRequest,
@@ -105,7 +105,6 @@ const MUTATIONS = new Set([
   "verify",
   "exit",
   "prepare_reap",
-  "promote",
   "idle_decision",
 ]);
 
@@ -140,7 +139,6 @@ export class TuiWorkerServer {
   private server?: net.Server;
   private sockets = new Set<net.Socket>();
   private socketInode?: number;
-  private lockHeld = false;
   private queue: Promise<unknown> = Promise.resolve();
   private turnControl = initialWorkerTurnControl();
   private get queuedPromptInFlight() {
@@ -1253,14 +1251,6 @@ export class TuiWorkerServer {
       });
       if (!admission.accepted) return fail(admission.code!, admission.reason!);
     }
-    if (r.operation === "promote") {
-      const promotion = this.evidence({
-        type: "promotion",
-        old: this.manifest.placement,
-        next: r.placement,
-      });
-      if (!promotion.accepted) return fail("invalid", promotion.reason!);
-    }
     if (r.operation === "prepare_reap" && this.state.sealed) {
       const capacity = this.turn({
         type: "capacity",
@@ -1501,11 +1491,6 @@ export class TuiWorkerServer {
         setTimeout(() => this.adapter.shutdown(), 25);
         break;
       }
-      case "promote":
-        this.manifest.placement = r.placement;
-        this.manifest.presentation = "background";
-        this.store.writeManifest(this.manifest);
-        break;
       case "idle_decision": {
         const decision = this.interactionStep({
           type: "idle_resolve",
@@ -1947,15 +1932,6 @@ export class TuiWorkerServer {
   }
   async start(): Promise<void> {
     if (this.server) throw new Error("Worker server already started");
-    // Exclusive lock: do not guess stale socket ownership. Worker-crash recovery
-    // is explicit; parent crash never affects this lock or the child process.
-    const fd = openSync(this.store.path("worker.lock"), "wx", 0o600);
-    try {
-      writeFileSync(fd, JSON.stringify({ pid: process.pid, epoch: this.manifest.workerEpoch }));
-    } finally {
-      closeSync(fd);
-    }
-    this.lockHeld = true;
     if (this.state.verification) {
       try {
         await recoverVerification(this.state.verification, this.adapter.verificationJobs?.(), () =>
@@ -2120,8 +2096,8 @@ export class TuiWorkerServer {
     // Drain in-flight dispatch before releasing the exclusive writer lock. A
     // replacement extension must never race writes from its old instance.
     await this.queue.catch(() => undefined);
-    if (!this.failed && this.lockHeld) {
-      this.turn({ type: "shutdown-drained", lockHeld: this.lockHeld });
+    if (!this.failed && this.server) {
+      this.turn({ type: "shutdown-drained" });
       try {
         this.event("closing");
       } catch {
@@ -2140,11 +2116,5 @@ export class TuiWorkerServer {
       )
         unlinkSync(this.manifest.controlSocket);
     } catch {}
-    if (this.lockHeld) {
-      try {
-        unlinkSync(this.store.path("worker.lock"));
-      } catch {}
-      this.lockHeld = false;
-    }
   }
 }

@@ -85,69 +85,65 @@ test(
   },
 );
 
-test(
-  "native terminal snapshots: foreground silence, background failures, " +
-    "retry, distinct later turns",
-  async () => {
-    const root = await mkdtemp(join(tmpdir(), "pi-completion-"));
-    const manager: any = new TuiNativeManager(
-      root,
-      () => "native",
-      () => true,
-      16,
-    );
-    const updates: any[] = [];
+test("native terminal snapshots notify once per turn and retry failed delivery", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-completion-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const updates: any[] = [];
+  manager.notify = (u: any) => {
+    updates.push(u);
+    return true;
+  };
+  const group: any = { id: "group" };
+  const child: any = { childId: "child", state: "completed", report: "first-report", attempt: 1 };
+  try {
+    manager.notifyTerminal(group, child);
+    assert.equal(updates.length, 1);
+    manager.notifyTerminal(group, child);
+    assert.equal(updates.length, 1);
+    updates.length = 0;
+    child.state = "running";
+    child.report = undefined;
+    manager.notifyTerminal(group, child);
+    assert.equal(updates.length, 0);
+    child.state = "failed";
+    child.report = "second-report";
+    manager.notifyTerminal(group, child);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].completion, true);
+    manager.notifyTerminal(group, child);
+    assert.equal(updates.length, 1);
+    const lost: any = { childId: "lost", state: "lost", attempt: 1 };
+    manager.notify = () => false;
+    manager.notifyTerminal(group, lost);
+    assert.equal(lost.terminalNotification, undefined, "failed enqueue advanced durable cursor");
     manager.notify = (u: any) => {
       updates.push(u);
       return true;
     };
-    const group: any = { id: "group", background: false };
-    const child: any = { childId: "child", state: "completed", report: "first-report", attempt: 1 };
-    try {
-      manager.notifyTerminal(group, child);
-      assert.equal(updates.length, 0);
-      group.background = true;
-      manager.notifyTerminal(group, child);
-      assert.equal(updates.length, 0, "promotion replayed already-returned foreground result");
-      child.state = "running";
-      child.report = undefined;
-      manager.notifyTerminal(group, child);
-      assert.equal(updates.length, 0);
-      child.state = "failed";
-      child.report = "second-report";
-      manager.notifyTerminal(group, child);
-      assert.equal(updates.length, 1);
-      assert.equal(updates[0].completion, true);
-      manager.notifyTerminal(group, child);
-      assert.equal(updates.length, 1);
-      const lost: any = { childId: "lost", state: "lost", attempt: 1 };
-      manager.notify = () => false;
-      manager.notifyTerminal(group, lost);
-      assert.equal(lost.terminalNotification, undefined, "failed enqueue advanced durable cursor");
-      manager.notify = (u: any) => {
-        updates.push(u);
-        return true;
-      };
-      manager.notifyTerminal(group, lost);
-      assert.equal(updates.length, 1, "delivery retried before its backoff");
-      lost.terminalNotificationRetry.retryAt = 0;
-      manager.notifyTerminal(group, lost);
-      manager.notifyTerminal(group, lost);
-      assert.equal(updates.length, 2);
-      assert.equal(updates[1].state, "lost");
-      const failed: any = { childId: "launch-failed", state: "failed", attempt: 1 };
-      manager.notifyTerminal(group, failed);
-      assert.equal(updates.length, 3);
-      failed.reaped = true;
-      failed.report = "new";
-      manager.notifyTerminal(group, failed);
-      assert.equal(updates.length, 3);
-    } finally {
-      await manager.shutdown(false);
-      await rm(root, { recursive: true, force: true });
-    }
-  },
-);
+    manager.notifyTerminal(group, lost);
+    assert.equal(updates.length, 1, "delivery retried before its backoff");
+    lost.terminalNotificationRetry.retryAt = 0;
+    manager.notifyTerminal(group, lost);
+    manager.notifyTerminal(group, lost);
+    assert.equal(updates.length, 2);
+    assert.equal(updates[1].state, "lost");
+    const failed: any = { childId: "launch-failed", state: "failed", attempt: 1 };
+    manager.notifyTerminal(group, failed);
+    assert.equal(updates.length, 3);
+    failed.reaped = true;
+    failed.report = "new";
+    manager.notifyTerminal(group, failed);
+    assert.equal(updates.length, 3);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test(
   "waiting completion dedupe follows semantic outcome rather than report " + "artifacts",
@@ -483,11 +479,11 @@ test("finished failed and cancelled workers may exit without retaining their gro
 });
 
 test(
-  "#789 a cancelled started worker without a report exits and auto-reaps",
+  "cancelled worker exits without grace and recovers missing exit publication before reap",
   {
     timeout: 60_000,
   },
-  async (t) => {
+  async () => {
     const f = await settledGroupFixture();
     const child: any = f.children[0];
     f.group.children = [child];
@@ -548,7 +544,7 @@ test(
         child.directory,
       ],
       {
-        env: { HOME: f.root, PATH: process.env.PATH },
+        env: { ...process.env, HOME: f.root },
         stdio: ["ignore", "inherit", "inherit", "ipc"],
       },
     );
@@ -564,9 +560,6 @@ test(
       return true;
     };
     f.manager.completionDelivered = () => delivered;
-    const previousGrace = process.env.PI_SUBAGENT_FINISHED_EXIT_MS;
-    process.env.PI_SUBAGENT_FINISHED_EXIT_MS = "1000";
-    t.mock.timers.enable({ apis: ["Date"] });
     try {
       assert.deepEqual(await once(worker, "message"), ["ready", undefined]);
       await f.manager.cancelGroup(f.group);
@@ -575,17 +568,12 @@ test(
       await f.manager.refresh("parent");
       assert.equal(notices.at(-1).auto_reap, true);
       await f.manager.refresh("parent");
-      assert.ok(child.finishedSince);
-      t.mock.timers.tick(999);
-      await f.manager.refresh("parent");
-      assert.equal(worker.exitCode, null);
-      assert.equal(child.exited, false);
-      assert.equal(child.reaped, false);
-      t.mock.timers.tick(1);
-      await f.manager.refresh("parent");
       assert.equal(worker.exitCode, 0);
       assert.equal(child.exited, true);
       assert.equal(child.reaped, false, "exit alone cannot replace completion delivery proof");
+      delete child.exited;
+      await f.manager.observe(f.group, child);
+      assert.equal(child.exited, true);
       delivered = true;
       await f.manager.refresh("parent");
       assert.equal(child.reaped, true);
@@ -594,8 +582,6 @@ test(
       assert.equal(saved.children[0].exited, true);
       assert.equal(saved.children[0].reaped, true);
     } finally {
-      if (previousGrace === undefined) delete process.env.PI_SUBAGENT_FINISHED_EXIT_MS;
-      else process.env.PI_SUBAGENT_FINISHED_EXIT_MS = previousGrace;
       worker.kill("SIGKILL");
       await exited;
       await f.manager.shutdown(false);

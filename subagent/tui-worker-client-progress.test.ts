@@ -7,53 +7,6 @@ import { workerRequest } from "./tui-worker-client.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 
-test("owner-loss cleanup identity survives extension restart without rebinding", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "owner-loss-cleanup-id-"));
-  const store = new TuiWorkerStore(directory);
-  const manifest: TuiWorkerManifest = {
-    protocol: 1,
-    ownerSessionId: "parent",
-    taskId: "task-1",
-    runtimeId: "runtime-1",
-    groupId: `subagent-job-${"a".repeat(24)}`,
-    childId: `subagent-child-${"b".repeat(24)}`,
-    attempt: 1,
-    workerEpoch: "c".repeat(32),
-    controlToken: "d".repeat(64),
-    controlSocket: join(directory, "control.sock"),
-    sessionFile: join(directory, "session.jsonl"),
-    placement: {
-      socketPath: "/tmp/tmux",
-      serverEpoch: "1:2",
-      sessionId: "$1",
-      windowId: "@1",
-      paneId: "%1",
-      ownershipNonce: "e".repeat(64),
-    },
-    presentation: "background",
-  };
-  store.writeManifest(manifest);
-  const logical = `owner-loss:${manifest.workerEpoch}`;
-  const canonical = workerRequest(manifest, { operation: "prepare_reap" }, logical).requestId;
-  try {
-    store.writeOwnerLossRequest(manifest.workerEpoch, logical, canonical);
-    const restartedStore = new TuiWorkerStore(directory);
-    assert.equal(restartedStore.readOwnerLossRequest(manifest.workerEpoch, logical), canonical);
-    assert.throws(
-      () =>
-        restartedStore.writeOwnerLossRequest(
-          manifest.workerEpoch,
-          logical,
-          workerRequest(manifest, { operation: "prepare_reap" }, "different-owner-loss").requestId,
-        ),
-      Error,
-    );
-    assert.equal(restartedStore.readOwnerLossRequest(manifest.workerEpoch, logical), canonical);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
 test("cleanup request IDs carry stable generation fences across retries", async () => {
   const directory = await mkdtemp(join(tmpdir(), "cleanup-generation-"));
   const store = new TuiWorkerStore(directory);

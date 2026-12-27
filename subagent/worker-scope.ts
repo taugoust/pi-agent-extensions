@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
+import { dirname, join } from "node:path";
+import { ownerLockHeld } from "./owner-lock.ts";
 
 const exec = promisify(execFile);
 
@@ -14,13 +16,13 @@ async function systemctl(...args: string[]): Promise<string> {
   const options = { timeout: SYSTEMCTL_TIMEOUT_MS };
   return (await exec("systemctl", ["--user", ...args], options)).stdout.trim();
 }
-/** True while any process of the attempt's scope runs. A unit systemd no longer knows has ended. */
+/** The launcher's flock holds this file only while Pi runs, not while its children remain. */
+export const workerLockPath = (manifest: Pick<TuiWorkerManifest, "sessionFile">) =>
+  join(dirname(manifest.sessionFile), "pi.flock");
 export async function workerRunning(
-  manifest: Pick<TuiWorkerManifest, "workerEpoch">,
+  manifest: Pick<TuiWorkerManifest, "sessionFile">,
 ): Promise<boolean> {
-  const unit = workerUnit(manifest);
-  const state = await systemctl("show", "--property=ActiveState", "--value", unit);
-  return state !== "inactive" && state !== "failed";
+  return ownerLockHeld(workerLockPath(manifest));
 }
 /** systemctl's exit status for a unit it no longer has, as a scope whose processes all ended. */
 const UNIT_NOT_LOADED = 5;

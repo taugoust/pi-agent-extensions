@@ -14,10 +14,7 @@ import { callTuiWorker } from "./tui-worker-client.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { parentEpoch } from "./launch-record.ts";
 import { stopWorkerScope, workerUnit } from "./worker-scope.ts";
-import {
-  DelegatedGoalLaunchFailure,
-  DelegatedGoalNoEffectError,
-} from "../shared/delegated-goal-errors.ts";
+import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import {
   goalStoreFixture,
   savedGoalStore,
@@ -27,11 +24,25 @@ import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 import { installQuietState } from "../shared/quiet-state.ts";
 
 /** Keeps a process in an attempt's scope, as a live worker's pane does. Returns its stop. */
-async function liveScope(workerEpoch: string) {
+async function liveScope(workerEpoch: string, directory: string) {
   const unit = workerUnit({ workerEpoch });
   const child = spawn(
     "systemd-run",
-    ["--user", "--scope", "--quiet", "--unit", unit, "--", "sh", "-c", "echo up; exec sleep 600"],
+    [
+      "--user",
+      "--scope",
+      "--quiet",
+      "--unit",
+      unit,
+      "--",
+      "flock",
+      "--close",
+      "--nonblock",
+      join(directory, "pi.flock"),
+      "sh",
+      "-c",
+      "echo up; exec sleep 600",
+    ],
     { stdio: ["ignore", "pipe", "ignore"] },
   );
   await once(child.stdout!, "data");
@@ -278,7 +289,6 @@ test(
       assert.equal(sibling.state, "running");
       for (const control of ["prompt", "resume", "verify", "cancel"])
         await assert.rejects(operation(control, completed.childId, { message: "not sent" }));
-      await assert.rejects(operation("promote", sibling.childId));
       await assert.rejects(operation("cancel"));
       await assert.rejects(operation("cancel", undefined, { task_id: sibling.taskId }));
       const prompted = await operation("prompt", sibling.childId, {
@@ -317,7 +327,7 @@ test(
       ]);
       assert.equal((await operation("status")).details.group.reaping, true);
       for (const target of [completed, sibling])
-        for (const control of ["prompt", "resume", "verify", "promote"])
+        for (const control of ["prompt", "resume", "verify"])
           await assert.rejects(operation(control, target.childId, { message: "not sent" }));
       // A second reap of the group joins the one in flight.
       const joinedReap = operation("reap", sibling.childId);
@@ -1020,170 +1030,6 @@ test("stopGoal enforces its bounded deadline and retries only known pending proo
   }
 });
 
-test("refresh failure after worker creation reports its exact Goal attempt", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-goal-refresh-failure-"));
-  const manager: any = new TuiNativeManager(
-    root,
-    () => "native",
-    () => true,
-    16,
-  );
-  const owner = "parent";
-  const entryId = "11111111-1111-1111-1111-111111111111";
-  const jobId = `subagent-job-${"a".repeat(24)}`;
-  const child = {
-    taskId: `subagent-task-${"b".repeat(24)}`,
-    childId: `subagent-child-${"c".repeat(24)}`,
-    attempt: 2,
-    spec: { task: "saved goal coordinator", model: "fixture/model" },
-    state: "running",
-  };
-  const group = { id: jobId, owner, children: [child] };
-  manager.ready = () => true;
-  manager.disposition = () => "native";
-  manager.tmux.resolveCaller = async () => ({});
-  manager.launch = async () => ({ details: { job_id: jobId } });
-  manager.refresh = async () => {
-    throw new Error("refresh failed after launch");
-  };
-  manager.owned = (_owner: string, id: string) => (id === jobId ? group : undefined);
-  try {
-    await assert.rejects(
-      manager.launchGoal(
-        owner,
-        root,
-        { task: "saved goal coordinator" },
-        {
-          entryId,
-          policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
-          goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
-        },
-      ),
-      (error: unknown) => {
-        assert.ok(error instanceof DelegatedGoalLaunchFailure);
-        assert.deepEqual(error.child, {
-          taskId: child.taskId,
-          childId: child.childId,
-          jobId,
-          attempt: 2,
-          model: "fixture/model",
-        });
-        return true;
-      },
-    );
-  } finally {
-    await manager.shutdown(false);
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("missing old pane is a no-effect launch and the next explicit attempt succeeds", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-missing-goal-pane-"));
-  const manager: any = new TuiNativeManager(
-    root,
-    () => "native",
-    () => false,
-    16,
-  );
-  const owner = "parent";
-  const entryId = "11111111-1111-1111-1111-111111111111";
-  const previous = {
-    taskId: `subagent-task-${"a".repeat(24)}`,
-    childId: `subagent-child-${"b".repeat(24)}`,
-    jobId: `subagent-job-${"c".repeat(24)}`,
-    attempt: 1,
-  };
-  const oldChild: any = {
-    ...previous,
-    directory: join(root, "old-worker"),
-    state: "waiting",
-    reaped: false,
-    spec: { task: "old goal coordinator", assignedGoal: { entryId } },
-  };
-  const oldGroup: any = { id: previous.jobId, owner, children: [oldChild] };
-  const oldManifest = { sessionFile: join(root, "retained-session.jsonl") };
-  const failedGroupId = `subagent-job-${"d".repeat(24)}`;
-  const failedChild: any = {
-    ...previous,
-    childId: `subagent-child-${"e".repeat(24)}`,
-    jobId: failedGroupId,
-    attempt: 2,
-    directory: join(root, "failed-worker"),
-    state: "failed",
-    error: "tmux set-option -p failed: no such pane %759",
-    launch: { rec: "failed", started: false, noEffect: true },
-    started: false,
-  };
-  const failedGroup: any = { id: failedGroupId, owner, children: [failedChild] };
-  const nextGroupId = `subagent-job-${"f".repeat(24)}`;
-  const nextChild: any = {
-    ...failedChild,
-    childId: `subagent-child-${"1".repeat(24)}`,
-    jobId: nextGroupId,
-    attempt: 2,
-    directory: join(root, "next-worker"),
-    spec: { task: "resumed goal coordinator", model: "fixture/model" },
-    launch: { rec: "started", confirmedBy: "goal" },
-    started: true,
-    state: "waiting",
-    error: undefined,
-  };
-  const nextGroup: any = { id: nextGroupId, owner, children: [nextChild] };
-  const nextManifest = { sessionFile: join(root, "next-session.jsonl") };
-  const groups = new Map([
-    [previous.jobId, oldGroup],
-    [failedGroupId, failedGroup],
-    [nextGroupId, nextGroup],
-  ]);
-  const launches: unknown[][] = [];
-  await mkdir(failedChild.directory, { recursive: true, mode: 0o700 });
-  manager.ready = () => true;
-  manager.disposition = () => "native";
-  manager.loadRetainedGoal = async () => {};
-  manager.goalManifest = () => ({ g: oldGroup, c: oldChild, m: oldManifest });
-  manager.tmux.inspect = async () => ({ dead: true });
-  manager.tmux.waitReady = async () => {};
-  manager.launch = async (...args: unknown[]) => {
-    launches.push(args);
-    return { details: { job_id: launches.length === 1 ? failedGroupId : nextGroupId } };
-  };
-  manager.refresh = async () => {};
-  manager.owner = owner;
-  manager.owned = (_session: string, id: string) => groups.get(id);
-  manager.manifest = (child: unknown) => (child === nextChild ? nextManifest : undefined);
-  const assignment = {
-    entryId,
-    policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
-    goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
-  };
-  try {
-    await assert.rejects(
-      manager.launchGoal(owner, root, { task: "resume missing pane" }, assignment, previous),
-      (error: unknown) => error instanceof DelegatedGoalNoEffectError,
-    );
-    assert.equal(launches.length, 1);
-    assert.equal(failedChild.launchNoEffect, true);
-    assert.equal((launches[0][5] as any).sessionFile, oldManifest.sessionFile);
-
-    const result = await manager.launchGoal(
-      owner,
-      root,
-      { task: "resume missing pane" },
-      assignment,
-      previous,
-    );
-    assert.equal(result.taskId, previous.taskId);
-    assert.equal(result.childId, nextChild.childId);
-    assert.equal(result.jobId, nextGroupId);
-    assert.equal(result.attempt, 2);
-    assert.equal(launches.length, 2);
-    assert.equal((launches[1][5] as any).sessionFile, oldManifest.sessionFile);
-  } finally {
-    await manager.shutdown(false);
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
 test("persisted pre-gate resume failure does not become the current task attempt", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-resume-no-effect-ledger-"));
   const previousLauncher = process.env.PI_TUI_WORKER_LAUNCHER;
@@ -1336,11 +1182,13 @@ test("persisted pre-gate resume failure does not become the current task attempt
       undefined,
       undefined,
     );
-    assert.equal(launches, 1);
+    assert.equal(launches, 0);
     assert.equal(next.taskId, taskId);
     assert.equal(next.attempt, 2);
     assert.notEqual(next.jobId, failedGroupId);
     assert.equal(restored.byChild(owner, taskId).child.childId, next.childId);
+    await restored.refresh(owner);
+    assert.equal(launches, 1);
   } finally {
     if (previousLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
     else process.env.PI_TUI_WORKER_LAUNCHER = previousLauncher;
@@ -1501,8 +1349,7 @@ test("restored task ledger retries while an older refresh is blocked (#1009)", a
     };
     manager.activate(owner);
     if (manager.timer) clearInterval(manager.timer);
-    // The activation scan has captured only the old groups. Keep it in flight until the
-    // successor is ready, so readiness cannot rely on that scan or a later timer tick.
+    // The activation scan has captured only old groups. Launch returns without joining it.
     await scanned.promise;
     const olderRefresh = manager.refreshFlight;
     const next = await manager.launchGoal(
@@ -1517,12 +1364,16 @@ test("restored task ledger retries while an older refresh is blocked (#1009)", a
       assignment,
       { taskId, childId: oldChildId, jobId: oldGroupId, attempt: 1 },
     );
-    assert.equal(launches, 1);
+    assert.equal(launches, 0);
     assert.equal(next.taskId, taskId);
     assert.equal(next.attempt, 2);
     assert.notEqual(next.jobId, failedGroupId);
     assert.equal(manager.byChild(owner, taskId).child.childId, next.childId);
     assert.equal(manager.refreshFlight, olderRefresh);
+    blocked.resolve();
+    await olderRefresh;
+    await manager.refresh(owner);
+    assert.equal(launches, 1);
   } finally {
     blocked.resolve();
     if (previousLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
@@ -2063,8 +1914,10 @@ test(
   "direct human turn clears old outcome; aborted assistant cancels chain instead of launching " +
     "successor",
   async (t) => {
-    t.after(await liveScope("c".repeat(32)));
     const root = await mkdtemp(join(tmpdir(), "pi-observe-"));
+    const lockDirectory = join(root, "workers", "a".repeat(24));
+    await mkdir(lockDirectory, { recursive: true, mode: 0o700 });
+    t.after(await liveScope("c".repeat(32), lockDirectory));
     const manager: any = new TuiNativeManager(
       root,
       () => "native",
@@ -2097,17 +1950,14 @@ test(
       },
     };
     store.writeManifest(manifest);
-    let jobCalls = 0;
     let activeJobs = 0;
     const server = new TuiWorkerServer(store, {
       isIdle: () => true,
       activeJobs: async () => activeJobs,
       send() {},
       abort() {},
-      shutdown() {},
-      jobs: async () => {
-        jobCalls++;
-        return { content: [{ type: "text", text: "local jobs" }], details: { jobs: [] } };
+      shutdown() {
+        void stopWorkerScope(manifest);
       },
     });
     const child = {
@@ -2229,30 +2079,6 @@ test(
         "duplicate terminal snapshot wake",
       );
       assert.equal(manager.publicGroup(group).status, "cancelled");
-      assert.equal(
-        (await manager.jobs("parent", "task", { action: "list" })).content[0].text,
-        "local jobs",
-      );
-      await assert.rejects(manager.jobs("foreign", "task", { action: "list" }), Error);
-      await assert.rejects(
-        manager.jobs("parent", "task", { action: "start", command: "false" }),
-        Error,
-      );
-      (child as any).reaped = true;
-      await assert.rejects(manager.jobs("parent", "task", { action: "list" }));
-      assert.equal(jobCalls, 1);
-      (child as any).reaped = false;
-      server.running(true);
-      await manager.observe(group, child);
-      await server.close();
-      manager.tmux.inspect = async () => ({ dead: true });
-      await manager.refresh("parent");
-      assert.equal(child.state, "lost");
-      assert.equal(
-        notifications.filter((u) => u.completion && u.state === "lost").length,
-        1,
-        "worker crash without settled event failed to notify",
-      );
     } finally {
       await server.close();
       await manager.shutdown(false);
@@ -2263,8 +2089,9 @@ test(
 
 test(
   "native idle request notifies parent, appears in status, and resolves only matching " + "request",
-  async () => {
+  async (t) => {
     const root = await mkdtemp(join(tmpdir(), "pi-idle-notify-"));
+    t.after(async () => stopWorkerScope({ workerEpoch: "d".repeat(32) }));
     const manager: any = new TuiNativeManager(
       root,
       () => "native",
@@ -2297,6 +2124,7 @@ test(
       },
     };
     store.writeManifest(manifest);
+    await liveScope(manifest.workerEpoch, directory);
     const worker = new TuiWorkerServer(store, {
       isIdle: () => true,
       send() {},
@@ -3377,7 +3205,7 @@ test("a launch commits while other workers' refresh holds the shared queue", asy
   }
 });
 
-test("managed Goal completion cancel preserves delivery and refuses job exit wakes", async () => {
+test("managed Goal completion cancel preserves delivery and refuses job exit wakes", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pi-completed-goal-cancel-"));
   const directory = join(root, "workers", "a".repeat(24));
   const store = new TuiWorkerStore(directory, true);
@@ -3412,6 +3240,7 @@ test("managed Goal completion cancel preserves delivery and refuses job exit wak
     },
   };
   store.writeManifest(manifest);
+  t.after(await liveScope(manifest.workerEpoch, directory));
   const worker = new TuiWorkerServer(store, {
     isIdle: () => true,
     goalState: () => ({ entryId: assignedGoal.entryId, status: "complete" }),
@@ -3471,8 +3300,10 @@ test("managed Goal completion cancel preserves delivery and refuses job exit wak
 });
 
 test("temporary prompt admission does not fail tool-only native reports", async (t) => {
-  t.after(await liveScope("c".repeat(32)));
   const root = await mkdtemp(join(tmpdir(), "pi-failed-report-"));
+  const lockDirectory = join(root, "workers", "a".repeat(24));
+  await mkdir(lockDirectory, { recursive: true, mode: 0o700 });
+  t.after(await liveScope("c".repeat(32), lockDirectory));
   const manager: any = new TuiNativeManager(
     root,
     () => "native",
@@ -3511,7 +3342,9 @@ test("temporary prompt admission does not fail tool-only native reports", async 
     canRun: () => available,
     send() {},
     abort() {},
-    shutdown() {},
+    shutdown() {
+      void stopWorkerScope(manifest);
+    },
   });
   const child: any = {
     childId: manifest.childId,
@@ -3568,10 +3401,7 @@ test("temporary prompt admission does not fail tool-only native reports", async 
       notifications.push(update);
       return true;
     };
-    group.background = false;
-    group.guidanceYielded = true;
-    group.parentOwnerToken = parentEpoch();
-    // Yielding a foreground turn while descendants run is idle, not completion.
+    // A yielded tool-only turn while descendants run is idle, not completion.
     server.running(true);
     server.settled({ assistant });
     await manager.refresh("parent");
@@ -3632,19 +3462,6 @@ test("temporary prompt admission does not fail tool-only native reports", async 
       "terminal receipt duplicated across reload",
     );
     await reloaded.shutdown(false);
-    // New user activity supersedes that delivery; late tool-only reports cannot
-    // reuse its outcome. Explicit errors must still wake exactly once.
-    server.running(true);
-    server.settled({ assistant });
-    await manager.refresh("parent");
-    assert.equal(child.state, "waiting");
-    assert.equal(child.lastOutcome, undefined);
-    assert.equal(notifications.filter((u) => u.completion).length, 1);
-    server.running(true);
-    server.settled({ assistant, error: "Explicit execution failure" });
-    await manager.refresh("parent");
-    await manager.refresh("parent");
-    assert.equal(notifications.filter((u) => u.completion && u.state === "failed").length, 1);
   } finally {
     await server.close();
     await manager.shutdown(false);
@@ -4097,7 +3914,7 @@ test("resume restarts an attempt that failed before writing its manifest", async
   try {
     await manager.operation({ operation: "resume", task_id: child.taskId }, owner);
     assert.equal(launches.length, 1);
-    const [spec, launchOwner, , , , resume] = launches[0];
+    const [spec, launchOwner, , resume] = launches[0];
     assert.equal(launchOwner, owner);
     assert.equal(spec.task, "unstarted task");
     assert.equal(resume.child, child);

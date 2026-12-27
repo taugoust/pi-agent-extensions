@@ -35,7 +35,13 @@ import {
 } from "./tui-worker-store.ts";
 import { callTuiWorker, isRetainedWorkerStatus } from "./tui-worker-client.ts";
 import { processIdentity } from "./process-identity.ts";
-import { SCOPE_STOP_GRACE_S, stopWorkerScope, workerRunning, workerUnit } from "./worker-scope.ts";
+import {
+  SCOPE_STOP_GRACE_S,
+  stopWorkerScope,
+  workerLockPath,
+  workerRunning,
+  workerUnit,
+} from "./worker-scope.ts";
 export { processIdentity, processIsAlive } from "./process-identity.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { managedGoalBinding, validateManagedGoalAssignment } from "./managed-goal.ts";
@@ -125,6 +131,7 @@ export interface LaunchGate {
   ready: string;
   abort: string;
   ownerLock: string;
+  workerLock: string;
   command: string;
   maxPolls?: number;
 }
@@ -147,7 +154,7 @@ export function launchGateShell(gate: LaunchGate): string {
   return (
     `PASEO_MANAGED_LAUNCH=${gate.marker}; exec systemd-run --user --scope --quiet --collect ` +
     `--unit ${gate.unit} --property TimeoutStopSec=${SCOPE_STOP_GRACE_S} ` +
-    `-- /bin/sh -c ${quote(wait)}`
+    `-- flock --close --nonblock ${quote(gate.workerLock)} /bin/sh -c ${quote(wait)}`
   );
 }
 const REAP_RESPONSE_MARGIN_MS = 10_000;
@@ -174,7 +181,7 @@ const STARTUP_TIMEOUT_DETAIL: Record<StartupTimeoutReason, string> = {
   "not-ready-for-prompts": "The worker answered but never became ready for prompts.",
   "project-trust-prompt": "The worker is waiting on a project trust prompt.",
 };
-/** The worker's own durable ready event for this attempt. Its scope says whether it still runs. */
+/** The worker's own durable ready event for this attempt. */
 function workerReportedReady(manifest: TuiWorkerManifest): boolean {
   try {
     const state = new TuiWorkerStore(dirname(manifest.sessionFile)).readState();
@@ -414,8 +421,7 @@ export type TuiWorkerLaunch = {
   /** Exact provisioned root when activityCwd is selected from worktreeInfo. */
   worktreeRoot?: string;
   caller: TuiWorkerPlacement;
-  foreground: boolean;
-  /** Join a verified same-group window, including a staged foreground window. */
+  /** Join a verified same-group window. */
   groupWindowId?: string;
   /** Presentation only; supplied at creation, never used to locate workers. */
   windowName?: string;
@@ -605,7 +611,7 @@ export class TuiWorkerTmux {
       ownershipNonce,
     };
   }
-  /** Whether the attempt's scope has ended. Its pane only shows it. */
+  /** Whether Pi has exited. Scope leftovers do not hold its lifetime lock. */
   async inspect(manifest: TuiWorkerManifest): Promise<{ dead: boolean }> {
     return { dead: !(await workerRunning(manifest)) };
   }
@@ -880,6 +886,7 @@ export class TuiWorkerTmux {
         ready: gate,
         abort,
         ownerLock: ownerLockPath(resolve(store.directory, "..", ".."), input.ownerSessionId),
+        workerLock: workerLockPath({ sessionFile }),
         command,
       });
       protocol.authorize("intentSaved");
@@ -897,7 +904,7 @@ export class TuiWorkerTmux {
         // Paseo's tmux topology reads these to show the gate pane before its manifest exists.
         ownerPid: process.pid,
         ownerToken: await processIdentity(process.pid),
-        presentation: input.foreground ? "foreground-staged" : "background",
+        presentation: "background",
       });
       protocol.completed("intentSaved");
       try {
@@ -1043,43 +1050,6 @@ export class TuiWorkerTmux {
         "-t",
         groupWindowId,
       ]);
-    } else if (input.foreground) {
-      const occupied = new Set(
-        (await this.run(caller.socketPath, ["list-sessions", "-F", "#{session_name}"])).split("\n"),
-      );
-      paneId = "";
-      for (let tries = 0; tries < 1000; tries++) {
-        const sessionName = subagentTmuxAlias(
-          input.displayName ?? paneTitle.replace(/^agt-/, "").replace(/-/g, " "),
-          occupied,
-        );
-        try {
-          requestPane();
-          paneId = await this.run(caller.socketPath, [
-            "new-session",
-            "-d",
-            "-P",
-            "-F",
-            format,
-            "-s",
-            sessionName,
-            "-n",
-            windowName,
-            "-c",
-            cwd,
-            "-x",
-            "120",
-            "-y",
-            "35",
-            shell,
-          ]);
-          break;
-        } catch (error) {
-          if (!/duplicate session/i.test(String(error))) throw error;
-          occupied.add(sessionName); // Atomic tmux creation resolves cross-parent races.
-        }
-      }
-      if (!paneId) throw new Error("Tmux readable session alias collisions exhausted");
     } else {
       const temporaryName = `pi-launch-${nonce}`;
       const target = `${caller.sessionId}:${temporaryName}`;
@@ -1151,22 +1121,6 @@ export class TuiWorkerTmux {
     ]);
     await this.run(caller.socketPath, ["set-option", "-p", "-t", paneId, "remain-on-exit", "on"]);
     await this.run(caller.socketPath, ["select-layout", "-t", placement.windowId, "tiled"]);
-    await this.run(caller.socketPath, [
-      "set-option",
-      "-w",
-      "-t",
-      placement.windowId,
-      "@pi_infrastructure",
-      input.foreground ? "1" : "0",
-    ]);
-    if (input.foreground)
-      await this.run(caller.socketPath, [
-        "set-option",
-        "-t",
-        placement.sessionId,
-        "@pi_infrastructure",
-        "1",
-      ]);
     const m: TuiWorkerManifest = {
       protocol: 1,
       ownerSessionId: input.ownerSessionId,
@@ -1182,7 +1136,7 @@ export class TuiWorkerTmux {
       placement,
       panePid,
       paneProcessToken,
-      presentation: input.foreground ? "foreground-staged" : "background",
+      presentation: "background",
       execution: "tmux",
       launchMode: input.launchMode,
       acceptance: input.acceptance ?? [],
@@ -1284,31 +1238,6 @@ export class TuiWorkerTmux {
       (await this.run(p.socketPath, ["show-option", "-wqv", "-t", p.windowId, GROUP])) ===
         manifest.groupId;
     if (ownedWindow) await this.run(p.socketPath, ["rename-window", "-t", p.windowId, alias]);
-    if (
-      ownedWindow &&
-      manifest.presentation === "foreground-staged" &&
-      p.sessionId === manifest.placement.sessionId &&
-      (await this.run(p.socketPath, [
-        "show-option",
-        "-qv",
-        "-t",
-        p.sessionId,
-        "@pi_infrastructure",
-      ])) === "1"
-    ) {
-      const names = (
-        await this.run(p.socketPath, ["list-sessions", "-F", "#{session_id}|#{session_name}"])
-      )
-        .split("\n")
-        .filter((line) => !line.startsWith(`${p.sessionId}|`))
-        .map((line) => line.slice(line.indexOf("|") + 1));
-      await this.run(p.socketPath, [
-        "rename-session",
-        "-t",
-        p.sessionId,
-        subagentTmuxAlias(alias, names),
-      ]);
-    }
   }
   /** Where the worker's pane is now. Pane IDs are unique only within one tmux server. */
   private async currentPlacement(manifest: TuiWorkerManifest): Promise<TuiWorkerPlacement> {
@@ -1430,10 +1359,6 @@ export class TuiWorkerTmux {
   ): Promise<never> {
     const exit = await this.startupExitDetails(manifest);
     const reason = apply({ type: "readyExitDiagnosed", ...exit }).exitReason!;
-    const presentation =
-      manifest.presentation === "foreground-staged" || manifest.presentation === "background"
-        ? manifest.presentation
-        : "unknown";
     const failurePath = new TuiWorkerStore(dirname(manifest.sessionFile)).path(
       "startup-failure.json",
     );
@@ -1460,7 +1385,7 @@ export class TuiWorkerTmux {
       ...(exit.exitSignal !== undefined ? { exitSignal: exit.exitSignal } : {}),
       launch: {
         execution: "tmux",
-        presentation,
+        presentation: manifest.presentation,
         launchMode:
           manifest.launchMode === "guard-only" ||
           manifest.launchMode === "none" ||
@@ -1557,95 +1482,6 @@ export class TuiWorkerTmux {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     if (pane) await this.removePane(pane);
-  }
-  /** Move the entire staged group window, including its local background jobs. */
-  async promote(
-    manifests: TuiWorkerManifest[],
-    target: TuiWorkerPlacement,
-  ): Promise<TuiWorkerManifest[]> {
-    if (!manifests.length) throw new Error("No workers to promote");
-    const firstManifest = manifests[0]!;
-    const firstPlacement = firstManifest.placement;
-    if (
-      target.socketPath !== firstPlacement.socketPath ||
-      target.serverEpoch !== firstPlacement.serverEpoch
-    )
-      throw new Error("Promotion must use the same tmux server");
-    for (const manifest of manifests) {
-      const current = await this.currentPlacement(manifest);
-      if (
-        current.windowId !== firstPlacement.windowId ||
-        manifest.groupId !== firstManifest.groupId
-      )
-        throw new Error("Promotion requires one group window");
-    }
-    const childPanes = (
-      await this.run(target.socketPath, [
-        "list-panes",
-        "-t",
-        firstPlacement.windowId,
-        "-F",
-        `#{pane_id}|#{${NONCE}}`,
-      ])
-    )
-      .split("\n")
-      .filter((line) => line.split("|")[1])
-      .map((line) => line.split("|")[0]);
-    if (
-      childPanes.some((pane) => !manifests.some((manifest) => manifest.placement.paneId === pane))
-    )
-      throw new Error("Promotion requires every worker manifest in the staged group window");
-    if (!/^\$[0-9]+$/.test(target.sessionId)) throw new Error("Invalid target session");
-    // Durable lifetime transfer precedes the UI move: parent death in the gap
-    // leaves a recoverable staged durable worker, never a killed promoted task.
-    for (const manifest of manifests) {
-      new TuiWorkerStore(dirname(manifest.sessionFile)).writeManifest({
-        ...manifest,
-        presentation: "background",
-        execution: "tmux",
-      });
-    }
-    if (firstPlacement.sessionId !== target.sessionId)
-      await this.run(target.socketPath, [
-        "move-window",
-        "-d",
-        "-s",
-        firstPlacement.windowId,
-        "-t",
-        `${target.sessionId}:`,
-      ]);
-    await this.run(target.socketPath, [
-      "set-option",
-      "-w",
-      "-t",
-      firstPlacement.windowId,
-      "@pi_infrastructure",
-      "0",
-    ]);
-    const promoted: TuiWorkerManifest[] = [];
-    for (const manifest of manifests) {
-      const placement = await this.currentPlacement(manifest);
-      // Launcher updates discovery even if an observer disconnects mid-promotion.
-      // Worker independently validates that the live pane identity is preserved.
-      const next: TuiWorkerManifest = {
-        ...manifest,
-        placement,
-        presentation: "background",
-        execution: "tmux",
-      };
-      const store = new TuiWorkerStore(dirname(manifest.sessionFile));
-      store.writeManifest(next);
-      if (!(await this.inspect(manifest)).dead) {
-        const response = await callTuiWorker(
-          manifest,
-          { operation: "promote", placement },
-          { requestId: `promote:${target.sessionId.slice(1)}` },
-        );
-        if (!response.ok) throw new Error(`Worker promotion control failed: ${response.code}`);
-      }
-      promoted.push(next);
-    }
-    return promoted;
   }
   private async jobManager(): Promise<BackgroundJobManager> {
     const root = join(getAgentDir(), "state", "background-jobs-v1");
@@ -1809,8 +1645,8 @@ export class TuiWorkerTmux {
         } else {
           await this.cancelDeadJobs(manifest);
         }
-        // A hard-killed worker never writes a cleanup record. Its ended scope proves it
-        // exited, so after cancelling its jobs a normal reap may finish it.
+        // A hard-killed worker never writes a cleanup record. Once Pi and its scope ended,
+        // cancelling its jobs lets a normal reap finish it.
         // Descendants and worktrees are checked before this boundary.
         if (!options.force && !noCleanupRecord) throw error;
       }
@@ -1884,6 +1720,7 @@ export class TuiWorkerTmux {
           );
       }
     }
+    await stopWorkerScope(manifest);
     // A dead worker cannot delegate cleanup. Its saved session scopes job cleanup.
     // Verification and recursive cleanup remain separate.
     await verifyCleanupOrForce();

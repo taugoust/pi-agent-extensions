@@ -18,7 +18,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { processIsAlive } from "./tui-worker-tmux.ts";
 import { captureRootPane, waitForRootPaneCondition } from "./tui-root-wait.ts";
 import { reloadRoot } from "./tui-root-reload.ts";
 import { fixtureFileTail, rootFixtureDiagnostics } from "./tui-root-diagnostics.ts";
@@ -372,16 +371,6 @@ test(
       assert.equal(first.ok, true, JSON.stringify(first));
       const saved = first.result;
       process.kill(saved.rootPid, "SIGKILL");
-      await waitForRootPaneCondition({
-        description: "foreground child to exit after owner death",
-        timeoutMs: 30_000,
-        readProgress,
-        // Root death is intentional here. Observe the child's process identity.
-        readPaneStatus: async () => ({ dead: false }),
-        readValue: () => processIsAlive(saved.ownerLossPid, saved.ownerLossToken),
-        isReady: (alive) => !alive,
-        capturePane: capture,
-      });
       await sleep(500);
       await rm(result);
       parentPane = await tmux(
