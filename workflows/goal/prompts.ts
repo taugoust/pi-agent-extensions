@@ -152,6 +152,9 @@ function goalModeRules(goalLabel: string, goal: GoalPromptContext) {
     "- Keep doing independent work while workers run. When only their results remain, write a " +
       "short visible reply, then call goal_wait with no other tools. Worker completion and " +
       "guidance requests wake you. Routine progress does not.",
+    "- When a PR is ready for the parent to merge or you need any other parent action, call " +
+      "notify_parent with wake_parent:true before goal_wait. For a decision use " +
+      "request_guidance. A quiet mid-turn note does not wake the parent.",
     "- To wait for a later external event, first arrange a wake message, then call goal_wait. " +
       "resume_after_ms is a safety deadline, not a polling interval. Prefer several minutes. " +
       `Values below ${MIN_GOAL_WAIT_DELAY_MS}ms become ${MIN_GOAL_WAIT_DELAY_MS}ms. Omitting it ` +
