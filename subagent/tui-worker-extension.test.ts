@@ -807,7 +807,7 @@ test(
         { message: { role: "assistant", stopReason: "toolUse", content: [] } },
         ctx,
       );
-      handlers.get("agent_settled")!({}, ctx);
+      await handlers.get("agent_settled")!({}, ctx);
       const reportPath = store.readState().lastReport;
       assert.equal(
         typeof reportPath,
