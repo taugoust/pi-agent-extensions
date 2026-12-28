@@ -12,7 +12,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { access, readFile, readdir, realpath, writeFile, copyFile, chmod } from "node:fs/promises";
-import { constants, existsSync } from "node:fs";
+import { constants, existsSync, watch } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
@@ -145,7 +145,8 @@ export interface LaunchGate {
 export function launchGateShell(gate: LaunchGate): string {
   const maxPolls = gate.maxPolls ?? LAUNCH_GATE_MAX_POLLS;
   const wait =
-    `tmux wait-for -S ${gate.unit}; i=0; while [ ! -f ${quote(gate.ready)} ]; do ` +
+    `(umask 077; set -C; : > ${quote(join(dirname(gate.ready), "scope-entered"))}) || exit 125; ` +
+    `i=0; while [ ! -f ${quote(gate.ready)} ]; do ` +
     `[ ! -e ${quote(gate.abort)} ] || exit 125; ` +
     `flock --nonblock --no-fork -E 75 ${quote(gate.ownerLock)} true; ` +
     `[ "$?" -eq 75 ] || exit 125; ` +
@@ -1283,16 +1284,31 @@ export class TuiWorkerTmux {
       ...(signal !== undefined && signal > 0 && signal <= 255 ? { exitSignal: signal } : {}),
     };
   }
-  /** The gate signals once it runs inside the attempt's scope, so the scope can be queried. */
+  /** Records scope entry only. Worker liveness still comes from its flock. */
   private async scopeStarted(manifest: TuiWorkerManifest): Promise<void> {
-    await this.run(manifest.placement.socketPath, ["wait-for", workerUnit(manifest)]).catch(
-      (error) => {
-        throw new Error(
-          "The worker's systemd scope did not start. Native workers need a systemd user manager.",
-          { cause: error },
-        );
-      },
-    );
+    const directory = dirname(manifest.sessionFile);
+    await new Promise<void>((resolve, reject) => {
+      const watcher = watch(directory, (_event, file) => {
+        if (file === "scope-entered") done();
+      });
+      const timer = setTimeout(
+        () => done(new Error("Scope entry timed out")),
+        TMUX_COMMAND_TIMEOUT_MS,
+      );
+      const done = (error?: Error) => {
+        clearTimeout(timer);
+        watcher.close();
+        if (error) reject(error);
+        else resolve();
+      };
+      watcher.once("error", done);
+      if (existsSync(join(directory, "scope-entered"))) done();
+    }).catch((error) => {
+      throw new Error(
+        "The worker's systemd scope did not start. Native workers need a systemd user manager.",
+        { cause: error },
+      );
+    });
   }
   async waitReady(manifest: TuiWorkerManifest, timeoutMs = 30_000): Promise<void> {
     let state: LaunchState = { stage: "gateReleased" };

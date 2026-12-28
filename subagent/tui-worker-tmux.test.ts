@@ -14,6 +14,7 @@ import {
   unlink,
   realpath,
 } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1611,18 +1612,18 @@ async function runGate(options: {
     command: `touch '${ran}'`,
     maxPolls: options.maxPolls,
   });
-  // Outside a pane the gate's scope signal must not reach the user's default tmux server.
-  const env = { ...process.env, TMUX: undefined, TMUX_TMPDIR: dir };
-  const child = spawn("/bin/sh", ["-c", shell], { stdio: "ignore", env });
+  const backend = new TuiWorkerTmux() as any;
+  const manifest = { sessionFile: join(dir, "session.jsonl") };
+  const entered = backend.scopeStarted(manifest);
+  const child = spawn("/bin/sh", ["-c", shell], { stdio: "ignore" });
   const exited = new Promise<number | null>((done) => child.on("exit", (code) => done(code)));
   try {
+    await entered;
+    assert.equal((await stat(join(dir, "scope-entered"))).mode & 0o777, 0o600);
     await options.act({ ready, abort });
     const code = await exited;
-    const commandRan = await stat(ran).then(
-      () => true,
-      () => false,
-    );
-    return { code, commandRan };
+    await backend.scopeStarted(manifest);
+    return { code, commandRan: existsSync(ran) };
   } finally {
     child.kill();
     releaseOwner?.();
@@ -1632,10 +1633,7 @@ async function runGate(options: {
 
 test("launch gate exits without running Pi when the launch is abandoned", async () => {
   const result = await runGate({
-    act: async ({ abort }) => {
-      await sleep(300);
-      await writeFile(abort, "abort\n");
-    },
+    act: async ({ abort }) => writeFile(abort, "abort\n"),
   });
   assert.deepEqual(result, { code: 125, commandRan: false });
 });
