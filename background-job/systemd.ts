@@ -359,18 +359,7 @@ export class SystemdBackend implements JobProcessBackend {
         !/^(?:[1-9][0-9]*)?$/.test(panePid)
       )
         throw new Error("Cannot verify unpublished viewer pane identity");
-      // tmux quotes the single command argument. Decode its vis escapes before comparing
-      // with the raw intent. Preserve that exact rendered value for the atomic guard.
-      let command;
-      if (rendered.startsWith(`"${marker}${intent.nonce} sh -c `))
-        command = JSON.parse(
-          rendered.replace(/\\(\\|[$`]|a|v|[0-7]{1,3})/g, (escape, code) => {
-            if (code === "\\") return escape;
-            if (code === "$" || code === "`") return code;
-            const value = code === "a" ? 7 : code === "v" ? 11 : parseInt(code, 8);
-            return `\\u${value.toString(16).padStart(4, "0")}`;
-          }),
-        );
+      const command = this.terminal.commandText(observation, `${marker}${intent.nonce} sh -c `);
       return { observation, command };
     });
     for (const { observation, command } of panes) {

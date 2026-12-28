@@ -41,6 +41,8 @@ export interface TerminalBackend {
   startServer(server: TerminalServer, keepEmpty: boolean): Promise<void>;
   paneRootContainer(server: TerminalServer, paneId: string): Promise<string>;
   listPanes(server: TerminalServer): Promise<PaneSnapshot[]>;
+  /** Decode only commands selected by a literal prefix. Malformed selected text throws. */
+  commandText(pane: PaneSnapshot, prefix: string): string | undefined;
   inspectPane(server: string, paneId: string): Promise<PaneObservation>;
   readTag(server: string, container: string, tag: string): Promise<string>;
   /** Any requested focus restoration is part of the same backend request. */

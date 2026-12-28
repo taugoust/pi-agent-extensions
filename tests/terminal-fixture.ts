@@ -21,6 +21,7 @@ export function terminalFixture(overrides: Partial<TerminalBackend> = {}): Termi
     startServer: unexpected,
     paneRootContainer: unexpected,
     listPanes: unexpected,
+    commandText: unexpected,
     inspectPane: async (_server, paneId) => ({
       containerPath: ["$1", "@1"],
       paneId,

@@ -127,6 +127,19 @@ export class TmuxTerminal implements TerminalBackend {
       });
   }
 
+  commandText(pane: PaneSnapshot, prefix: string): string | undefined {
+    const rendered = pane.command!;
+    if (!rendered.startsWith(`"${prefix}`)) return undefined;
+    return JSON.parse(
+      rendered.replace(/\\(\\|[$`]|a|v|[0-7]{1,3})/g, (escape, code) => {
+        if (code === "\\") return escape;
+        if (code === "$" || code === "`") return code;
+        const value = code === "a" ? 7 : code === "v" ? 11 : parseInt(code, 8);
+        return `\\u${value.toString(16).padStart(4, "0")}`;
+      }),
+    );
+  }
+
   async inspectPane(server: string, paneId: string): Promise<PaneObservation> {
     const reply = await this.run(server, [
       "display-message",
