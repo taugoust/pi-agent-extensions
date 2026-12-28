@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { test } from "node:test";
 import { JobStore } from "./store.ts";
 import { BackgroundJobManager } from "./manager.ts";
+import { validatePlacement } from "./tmux.ts";
 
 const exec = promisify(execFile);
 const completed = {
@@ -93,7 +94,12 @@ test("adopted pane reconciliation returns the published winner", async () => {
       cwd: root,
       sessionId: "owner",
     });
+    const { socket: socketPath, paneToken, ...identity } = adopted.metadata.pane!;
+    const placement = { ...identity, socketPath, paneStartToken: paneToken! };
+    await validatePlacement(tmux, placement);
+    await assert.rejects(validatePlacement(tmux, { ...placement, paneStartToken: "stale" }));
     await call("kill-pane", "-t", pane);
+    await assert.rejects(validatePlacement(tmux, placement));
     const publish = store.publishResult.bind(store);
     const winner = { ...completed, status: "cancelled", exitCode: null };
     store.publishResult = async (id, value) => {
