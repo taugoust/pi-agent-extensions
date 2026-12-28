@@ -192,10 +192,6 @@ if [[ "$tier" = fast ]]; then
     session-selection; do
     [ -f "$piAutoBundle/openai-accounts/$helper.ts" ]
   done
-  [ -f "$piAutoBundle/openai-accounts/proper-lockfile.d.ts" ]
-  for dependency in proper-lockfile graceful-fs signal-exit; do
-    [ -f "$piAutoBundle/openai-accounts/node_modules/$dependency/package.json" ]
-  done
   node --test "$workdir/out/subagent/pi-auto-account-routing.test.js"
   node --test "$workdir/out/shared/session-routing.test.js"
   node --test "$workdir/out/shared/model-tiers.test.js"
@@ -395,9 +391,6 @@ if [[ "$tier" = fast ]]; then
   test -f "$piAutoBundle/workflows/goal/goal.ts"
   test -f "$piAutoBundle/progress/index.ts"
   test -f "$piAutoBundle/openai-accounts/account-store.ts"
-  test -d "$piAutoBundle/openai-accounts/node_modules/proper-lockfile"
-  test -d "$piAutoBundle/openai-accounts/node_modules/graceful-fs"
-  test -d "$piAutoBundle/openai-accounts/node_modules/signal-exit"
   timeout 150s node "$srcRoot/tests/package-load.mjs" "$piBin" \
     "$piAutoBundle/index.ts" --expect sandbox tasks background-jobs !goal !worktree !accounts
 fi

@@ -47,8 +47,9 @@ export function takeOwnerLock(
 /** Bounded asynchronous acquisition on a retained private regular file. Never unlink the path. */
 export async function takeOwnerLockAsync(
   path: string,
-  { waitMs = 0 }: { waitMs?: number } = {},
+  { waitMs = 0, signal }: { waitMs?: number; signal?: AbortSignal } = {},
 ): Promise<(() => void) | undefined> {
+  signal?.throwIfAborted();
   const fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   try {
     const info = fstatSync(fd);
@@ -57,14 +58,17 @@ export async function takeOwnerLockAsync(
     const child = spawn(
       "flock",
       [...(waitMs > 0 ? ["--wait", `${waitMs / 1000}`] : ["--nonblock"]), "-E", `${BUSY}`, "0"],
-      { stdio: [fd, "ignore", "pipe"], env: { ...process.env, LC_ALL: "C" } },
+      { stdio: [fd, "ignore", "pipe"], env: { ...process.env, LC_ALL: "C" }, signal },
     );
     let stderr = "";
+    let failure: Error | undefined;
     child.stderr!.setEncoding("utf8").on("data", (text) => (stderr += text));
-    const status = await new Promise<number | null>((resolve, reject) => {
-      child.once("error", reject);
+    const status = await new Promise<number | null>((resolve) => {
+      child.once("error", (error) => (failure = error));
       child.once("close", resolve);
     });
+    signal?.throwIfAborted();
+    if (failure) throw failure;
     if (status === 0) return () => closeSync(fd);
     if (status !== BUSY) throw new Error(`flock failed: ${stderr.trim() || status}`);
   } catch (error) {

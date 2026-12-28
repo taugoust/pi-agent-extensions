@@ -19,6 +19,8 @@ export async function resolveCoordinatorLaunchPreflight<T>(resolve: () => Promis
 export async function resolveCoordinatorRole<T extends AgentProfileLaunchInput>(
   retained: T | undefined,
   discover: (input: { agent: "coordinator" }) => Promise<T>,
+  model?: string,
 ): Promise<T> {
-  return retained ?? (await discover({ agent: "coordinator" }));
+  const role = retained ?? (await discover({ agent: "coordinator" }));
+  return model === undefined ? role : { ...role, model };
 }

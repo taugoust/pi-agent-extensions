@@ -114,7 +114,8 @@ export function hasActivityRetry(state: State, identity: string): boolean {
   );
 }
 export function completionSuperseded(state: State, data: QuietUpdate): boolean {
-  if (!hasSequence(data)) return false;
+  // Guidance asks a question rather than reporting replaceable worker state.
+  if (!isIdleWake(data) || !hasSequence(data)) return false;
   const identity = completionIdentity(data),
     sequence = data.through_sequence!;
   if (

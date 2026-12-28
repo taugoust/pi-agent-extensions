@@ -143,7 +143,17 @@ function date(value) {
 async function ready(item) {
   const result = JSON.parse(await task([item.uuid, "+READY", "export"]));
   const scheduled = item.scheduled ? Date.parse(date(item.scheduled)) : 0;
-  return result.length > 0 && scheduled <= Date.now();
+  const depends = management(item).depends;
+  const dependencies = depends.length ? JSON.parse(await task([depends.join(","), "export"])) : [];
+  return (
+    result.length > 0 &&
+    scheduled <= Date.now() &&
+    depends.every((id) =>
+      dependencies.some(
+        (dependency) => dependency.uuid === id && dependency.status === "completed",
+      ),
+    )
+  );
 }
 function management(item) {
   return {
