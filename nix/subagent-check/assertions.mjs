@@ -738,6 +738,7 @@ if (process.platform === "linux") {
   const proxyModule = await import(pathToFileURL(process.argv[9]).href + "?proxy-check");
   const proxy = proxyModule.default?.default ?? proxyModule.default ?? proxyModule;
   const proxyHandlers = new Map();
+  const proxyContext = { sessionManager: {} };
   let proxyBash;
   proxy({
     on(name, handler) {
@@ -759,7 +760,7 @@ if (process.platform === "linux") {
   );
   assert(proxyBash, "child proxy did not register the distinct parent-authorized Bash wrapper");
   assert.equal(proxyBash.name, "parent_bash");
-  await proxyHandlers.get("session_start")();
+  await proxyHandlers.get("session_start")({}, proxyContext);
   await proxyRelay.ready;
   await proxyHandlers.get("before_agent_start")();
   const proxyController = new AbortController();
@@ -794,7 +795,7 @@ if (process.platform === "linux") {
   void proxyRelay.failure.catch(() => {
     gracefulRelayFailed = true;
   });
-  await proxyHandlers.get("session_shutdown")();
+  await proxyHandlers.get("session_shutdown")({ reason: "quit" }, proxyContext);
   await proxyRelay.waitForGracefulShutdown();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(
