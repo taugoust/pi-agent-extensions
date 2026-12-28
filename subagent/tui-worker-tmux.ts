@@ -1016,7 +1016,7 @@ export class TuiWorkerTmux {
       });
     }
     launch.protocol.completed("processCreated");
-    const { paneId, processId: panePid } = created;
+    const { paneId, processId: panePid = NaN } = created;
     if (!/^%[0-9]+$/.test(paneId)) throw new Error("Invalid launched pane identity");
     if (!Number.isSafeInteger(panePid) || panePid < 1)
       throw new Error("Invalid launched process identity");
@@ -1181,7 +1181,7 @@ export class TuiWorkerTmux {
   private async removePane(placement: TuiWorkerPlacement): Promise<void> {
     try {
       await this.terminal.closePane(placement.socketPath, placement.paneId, {
-        [NONCE]: placement.ownershipNonce,
+        tags: { [NONCE]: placement.ownershipNonce },
       });
     } catch (error) {
       if (TMUX_SERVER_GONE.test(String(error)) || /can't find pane:/.test(String(error))) return;

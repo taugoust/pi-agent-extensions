@@ -1,8 +1,8 @@
 # Terminal backend
 
 `types.ts` is the dependency-free shared interface. `tmux.ts` uses only Node built-ins. Native
-worker panes and group windows use it alongside background-job placement inspection. Identifiers and
-server addresses are opaque to the shared interface. Container paths run from outermost to
+worker panes, group windows and background-job viewers use it alongside placement inspection. IDs
+and server addresses are opaque to the shared interface. Container paths run from outermost to
 innermost. For tmux they contain the session and window IDs. The server address is an explicit
 socket path.
 
@@ -16,18 +16,24 @@ requests. Window rename still follows a client-side group-tag read. It has no ne
 guarantee. Worker transport clears `TMUX` and `TMUX_PANE`, permits 256 KiB and explains
 killed-client timeouts. Background placement inspection keeps its inherited environment, 4 KiB limit
 and original errors. Detached root creation uses a named server, caller-filtered environment and the
-default output limit.
+default output limit. Viewer calls inherit the environment and use the default output limit with
+five-second timeouts. Their caller retains command failure conversion and ignored-result policy. A
+configured server reference adds the private config path without affecting ordinary close calls.
+Viewer creation observes only the pane ID. It adds no focus, rename, title, tag or inspection calls.
 
-`closePane` requires nonempty `expectedTags`. Its current consumer supplies one pane-local nonce tag
-and a hex value. The backend compares that tag and closes the pane server-side in one request. A
-missing or changed nonce must leave the pane untouched, including when it changes after an earlier
-inspection. This is the minimum guarantee a herdr implementation must match. It does not attest
-server incarnation or process liveness. Broader identity predicates and atomic tag mutations wait
-for their consumers. Do not replace conditional close with inspect followed by unconditional close
-or expose raw commands or format strings. Group allocation, overflow, names, tag meaning, viewers,
-adoption and topology stay outside this module. Later PRs in #1127 add input and subscriptions as
-needed. Worker launch uses a private atomic `scope-entered` file and `fs.watch` under a five-second
-deadline. External adoption lifetime changes require separate approval.
+`closePane` accepts either nonempty pane-local tags or an exact listed identity. Worker close still
+compares its nonce tag. Unpublished-viewer close compares server PID, pane ID, window ID, pane PID
+including an empty string, and the raw backend-rendered start command. All five comparisons and
+close run in one server operation. The command must remain literal even with format delimiters. A
+respawn after listing must fail the full command comparison. Identity mismatch returns false without
+closing. A herdr backend must provide this atomic compare-and-close contract. Client rechecks, a
+nonce-only check or document CAS followed by close are not equivalent. No condition means
+unconditional close, as used for completed viewers. These observations never attest process
+liveness. Atomic tag mutations wait for their consumers. Do not expose raw commands or format
+strings. Group allocation, overflow, names, tag meaning, viewer commands, adoption and topology stay
+outside this module. Later PRs in #1127 add input and subscriptions as needed. Worker launch uses a
+private atomic `scope-entered` file and `fs.watch` under a five-second deadline. External adoption
+lifetime changes require separate approval.
 
 `tsc -p terminal` emits ESM and declarations into `terminal/dist`. The background-job check builds
 this artifact and exercises its implementation through the migrated placement consumer. The package
