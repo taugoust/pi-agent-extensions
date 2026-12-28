@@ -1932,25 +1932,59 @@ test(
   },
 );
 
-test(
-  "selecting a reaped intermediate ancestor still blocks and then recovers its nested " + "orphan",
-  async () => {
-    const f = await fixture();
-    try {
-      await assert.rejects(
-        f.manager.operation({ operation: "reap", job_id: f.groups[1].id }, "session-0"),
-        Error,
-      );
-      assert.deepEqual(f.reaped, []);
-      f.server.settled({ assistant: { stopReason: "stop", content: "leaf" } });
-      f.manager.tmux.inspect = async () => ({ dead: true });
-      await f.manager.operation({ operation: "reap", job_id: f.groups[1].id }, "session-0");
-      assert.deepEqual(f.reaped, [f.manifests[2].childId]);
-    } finally {
-      await f.close();
+test("one root reap settles two foreign siblings and preserves a disk update (#1048)", async () => {
+  const f = await fixture();
+  try {
+    const group = f.groups[2];
+    const child = group.children[0];
+    f.server.settled({ assistant: { stopReason: "stop", content: "leaf" } });
+    child.state = "completed";
+    child.exited = true;
+    const directory = join(f.root, "workers", "5".repeat(24));
+    const manifest = {
+      ...f.manifests[3],
+      ownerSessionId: group.owner,
+      groupId: group.id,
+      childId: `subagent-child-${"5".repeat(24)}`,
+      taskId: `subagent-task-${"5".repeat(24)}`,
+      controlSocket: join(directory, "control.sock"),
+      sessionFile: join(directory, "session.jsonl"),
+    };
+    new TuiWorkerStore(directory, true).writeManifest(manifest);
+    const sibling = { ...child, childId: manifest.childId, taskId: manifest.taskId, directory };
+    group.children.push(sibling);
+    group.mode = "parallel";
+    publishNativeGroupMembership(f.root, group);
+    const path = join(f.root, "groups", `${group.id}.json`);
+    atomicPrivateJson(path, group);
+    f.manager.tmux.inspect = async () => ({ dead: true });
+    const requests: string[] = [];
+    f.manager.tmux.reap = async (worker: any, _timeout: number, options: any) => {
+      f.reaped.push(worker.childId);
+      requests.push(options.requestId);
+      await options.beforeRemove();
+      if (f.reaped.length === 1) {
+        const current: any = readPrivateJson(path);
+        current.children[1].notifiedSequence = 7;
+        atomicPrivateJson(path, current);
+      }
+    };
+    await f.manager.operation({ operation: "reap", job_id: group.id }, "session-0");
+    const saved: any = readPrivateJson(path);
+    assert.deepEqual(f.reaped, [child.childId, sibling.childId]);
+    assert.equal(new Set(requests).size, 2);
+    assert.equal(saved.children[1].notifiedSequence, 7);
+    for (const [index, retained] of saved.children.entries()) {
+      assert.equal(retained.reaped, true);
+      assert.equal(retained.cleanupRequests.prepare_reap.requestId, requests[index]);
+      assert.equal(retained.cleanupRequests.prepare_reap.settled, true);
     }
-  },
-);
+    assert.notEqual(saved.reaping, true);
+    assert.equal(saved.reapingToken, undefined);
+  } finally {
+    await f.close();
+  }
+});
 
 test(
   "live multilevel cleanup preserves every result and seals descendants before their " + "parents",
