@@ -1,13 +1,8 @@
 import type { ReapTarget } from "./worktree-contract.ts";
-import type { TuiWorkerManifest, TuiWorkerPendingDescendant } from "./tui-worker-protocol.ts";
 
 export type LocalSubagentController = {
   sessionId: string;
   goalCompletionWorkers(): Promise<unknown>;
-  cancelPendingDescendant(
-    coordinator: TuiWorkerManifest,
-    target: TuiWorkerPendingDescendant,
-  ): Promise<unknown>;
   worktreeReapOwners(): string[];
   worktreeReapTargets(): ReapTarget[];
   worktreeReapActivity(

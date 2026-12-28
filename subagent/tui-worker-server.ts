@@ -92,9 +92,6 @@ export type TuiWorkerAdapter = {
     params: import("../shared/tui-worker-protocol.ts").TuiWorkerJobParams,
     requestId: string,
   ): Promise<unknown>;
-  cancelPendingDescendant?(
-    target: import("../shared/tui-worker-protocol.ts").TuiWorkerPendingDescendant,
-  ): Promise<unknown>;
   activeJobs?(): Promise<number>;
   jobProgress?(): Promise<JobProgress[]>;
   cancelOwnedJobs?(): Promise<number>;
@@ -109,7 +106,6 @@ const MUTATIONS = new Set([
   "exit",
   "prepare_reap",
   "idle_decision",
-  "cancel_pending_descendant",
 ]);
 type WorkerRequest<O extends TuiWorkerRequest["operation"]> = Extract<
   TuiWorkerRequest,
@@ -1220,19 +1216,6 @@ export class TuiWorkerServer {
     switch (r.operation) {
       case "jobs":
         return await this.jobsRequest(r, key, digest);
-      case "cancel_pending_descendant": {
-        try {
-          if (!this.adapter.cancelPendingDescendant)
-            throw new Error("Child-local subagent controller unavailable");
-          const data = await this.adapter.cancelPendingDescendant(r.target);
-          return this.turnResponse({ type: "complete", request: r, key, digest, data });
-        } catch (error) {
-          const result = fail("unavailable", promptFailureDetail(error));
-          this.recordReceipt(key, digest, result, r.operation);
-          this.persist();
-          return result;
-        }
-      }
       case "user_prompt":
       case "prompt":
         return await this.promptRequest(r, key, digest);

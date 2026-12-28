@@ -886,11 +886,10 @@ test("finished plain coordinators persist accepted idle descendant cancellation"
 
 for (const ownerProof of ["finished", "stopped"] as const)
   test(
-    `root cancels and reaps an unallocated Pending descendant after ${ownerProof} owner ` + "proof",
+    `root refuses Pending descendant cancellation while a ${ownerProof} owner holds its lock`,
     async () => {
       const f = await fixture();
       let coordinatorServer: TuiWorkerServer | undefined;
-      let coordinatorManager: any;
       try {
         const coordinator = f.groups[0];
         const target = f.groups[1];
@@ -929,24 +928,9 @@ for (const ownerProof of ["finished", "stopped"] as const)
         await rm(pending.directory, { recursive: true, force: true });
         f.manager.groups.set(coordinator.id, coordinator);
         f.manager.tmux.inspect = async () => ({ dead: false });
-        coordinatorManager = new TuiNativeManager(
-          f.root,
-          () => "native",
-          () => false,
-          16,
-        );
-        coordinatorManager.backgroundRefresh = () => {};
-        coordinatorManager.activate("session-1");
         coordinatorServer = new TuiWorkerServer(f.stores[0], {
           isIdle: () => true,
           goalState: () => ({ entryId: assignment.entryId, status: "paused" }),
-          async cancelPendingDescendant(identity) {
-            return await coordinatorManager.cancelOwnedPendingDescendant(
-              "session-1",
-              f.manifests[0],
-              identity,
-            );
-          },
           send() {},
           abort() {},
           shutdown() {},
@@ -955,6 +939,26 @@ for (const ownerProof of ["finished", "stopped"] as const)
         coordinatorServer.settled({
           assistant: { stopReason: "stop", content: "coordinator done" },
         });
+        const releaseOwner = f.hold(target.owner);
+        assert.equal(ownerLockHeld(ownerLockPath(f.root, target.owner)), true);
+        const targetPath = join(f.root, "groups", `${target.id}.json`);
+        const before = await readFile(targetPath, "utf8");
+        await assert.rejects(
+          f.manager.operation(
+            { operation: "cancel", job_id: target.id, child_id: pending.childId },
+            "session-0",
+          ),
+          Error,
+        );
+        assert.equal(await readFile(targetPath, "utf8"), before);
+        assert.equal(existsSync(pending.directory), false, "no child worker was allocated");
+        await assert.rejects(
+          f.manager.operation({ operation: "reap", job_id: target.id }, "session-0"),
+          Error,
+        );
+        const retained = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
+        assert.equal(retained.children[0].reaped, false);
+        releaseOwner();
         const cancelled = await f.manager.operation(
           { operation: "cancel", job_id: target.id, child_id: pending.childId },
           "session-0",
@@ -962,19 +966,8 @@ for (const ownerProof of ["finished", "stopped"] as const)
         assert.equal(cancelled.details.child_id, pending.childId);
         assert.equal(cancelled.details.worker_allocated, false);
         assert.equal(cancelled.details.child_status, "cancelled");
-        assert.equal(existsSync(pending.directory), false, "no child worker was allocated");
-        const savedCancelled = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
+        const savedCancelled = readPrivateJson(targetPath) as any;
         assert.equal(savedCancelled.children[0].state, "cancelled");
-        assert.equal(ownerLockHeld(ownerLockPath(f.root, "session-1")), true);
-        // Finished/stopped proof permits cancellation, not foreign-namespace reap
-        // while the owner's process is still alive.
-        await assert.rejects(
-          f.manager.operation({ operation: "reap", job_id: target.id }, "session-0"),
-          Error,
-        );
-        const retained = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
-        assert.equal(retained.children[0].reaped, false);
-        await coordinatorManager.shutdown();
         f.manager.tmux.inspect = async (manifest: any) => ({
           dead: manifest.childId === f.manifests[0].childId,
         });
@@ -983,7 +976,6 @@ for (const ownerProof of ["finished", "stopped"] as const)
         assert.equal(savedReaped.children[0].reaped, true);
       } finally {
         await coordinatorServer?.close();
-        await coordinatorManager?.shutdown();
         await f.close();
       }
     },

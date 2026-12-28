@@ -505,13 +505,6 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
             context.sessionManager.getSessionId(),
           );
         },
-        cancelPendingDescendant: async (target) => {
-          const session = context;
-          const subagents = localSubagents;
-          if (!session || subagents?.sessionId !== session.sessionManager.getSessionId())
-            throw new Error("Child-local subagent controller unavailable for this session");
-          return await subagents.cancelPendingDescendant(manifest, target);
-        },
         recursiveCleanup: true,
         prepareJobReap: async (preserve, options = {}) => {
           const session = context;

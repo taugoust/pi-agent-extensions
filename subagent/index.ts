@@ -2855,11 +2855,6 @@ export default function (pi: ExtensionAPI) {
             background: background.map((record) => ({ id: record.id, status: record.status })),
           };
         },
-        cancelPendingDescendant: async (coordinator, target) => {
-          if (lifecycleClosing || activeSessionId !== sessionId || !native)
-            throw new Error("Subagent cancellation session changed");
-          return await native.cancelOwnedPendingDescendant(sessionId, coordinator, target);
-        },
         worktreeReapOwners: () => {
           if (lifecycleClosing || activeSessionId !== sessionId)
             throw new Error("Subagent cleanup session changed");
