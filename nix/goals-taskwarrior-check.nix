@@ -1,5 +1,7 @@
 { pkgs, self }:
 let
+  sdk = self.packages.${pkgs.stdenv.hostPlatform.system}.pi.override { useBun = false; };
+  sdkRoot = "${sdk}/lib/node_modules/@earendil-works/pi-coding-agent";
   harness = import ./module-test-harness.nix { inherit self pkgs; };
   configured = harness.evaluate {
     extensions.workflows = {
@@ -31,7 +33,9 @@ pkgs.runCommand "pi-goals-taskwarrior-check"
       XDG_DATA_HOME="$TMPDIR/data" XDG_STATE_HOME="$TMPDIR/state" \
       XDG_RUNTIME_DIR="$TMPDIR/run" PI_CODING_AGENT_DIR="$TMPDIR/agent" \
       TASK_BINARY=${pkgs.taskwarrior3}/bin/task FLOCK_BINARY=${pkgs.util-linux}/bin/flock \
-      timeout -k 10s 180s node --experimental-transform-types --test "$@"
+      PI_WORKFLOWS_TEST_SDK=${sdkRoot} \
+      timeout -k 10s 180s node --experimental-transform-types \
+      --import ${./workflows-sdk-resolver.mjs} --test "$@"
     }
     run_tests ${self}/workflows/taskwarrior-goal-backend.test.mjs
     run_tests --test-name-pattern '^Taskwarrior' ${self}/workflows/delegated-service.test.mjs
