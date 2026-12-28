@@ -11,7 +11,16 @@ import {
 import { ownerIsDead, type OwnerProof } from "./owned-lock-machine.ts";
 import { sweepWatchedOutput } from "./watch-output.mjs";
 import { createHash, randomBytes } from "node:crypto";
-const deliveryToken = randomBytes(16).toString("hex");
+let deliveryToken = randomBytes(16).toString("hex");
+import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
+export function handoffJobDelivery(owner: object): void {
+  handoffRuntime(owner, "job-delivery", deliveryToken);
+}
+export function restoreJobDelivery(owner: object): Promise<boolean> {
+  return receiveRuntime<string>(owner, "job-delivery", (token) => {
+    deliveryToken = token;
+  });
+}
 import { processStartToken } from "./tmux.ts";
 import { validatePaneIdentity } from "./external-pane.ts";
 import {

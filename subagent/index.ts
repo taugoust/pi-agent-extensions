@@ -95,6 +95,8 @@ import {
   MAX_BACKGROUND_SUBAGENTS,
   backgroundSubagentLine,
   backgroundSubagentsSurviveShutdown,
+  handoffBackgroundRuntime,
+  restoreBackgroundRuntime,
   isBackgroundSubagentActive,
   sharedBackgroundSubagentChildTracker,
   sharedBackgroundSubagentManager,
@@ -1961,10 +1963,10 @@ export default function (pi: ExtensionAPI) {
   let pollRunning = false;
   let completionCheckArmed = false;
   let lifecycleClosing = false;
-  const notificationState = sharedBackgroundSubagentNotificationState();
-  const { idlePending, idleInFlight, deliveryClaims, consumed, consumptionPending } =
+  let notificationState = sharedBackgroundSubagentNotificationState();
+  let { idlePending, idleInFlight, deliveryClaims, consumed, consumptionPending } =
     notificationState;
-  const childTracker = sharedBackgroundSubagentChildTracker();
+  let childTracker = sharedBackgroundSubagentChildTracker();
   const createChildProgressBridge = (descriptors: BackgroundSubagentChildDescriptor[]) => {
     const buffered = new Map<number, BackgroundSubagentChildProgress>();
     let jobId: string | undefined;
@@ -2169,6 +2171,15 @@ export default function (pi: ExtensionAPI) {
   };
 
   pi.on("session_start", async (_event, ctx) => {
+    if (extensionShutDown) return;
+    await restoreBackgroundRuntime(ctx.sessionManager, () => {
+      backgroundManager = sharedBackgroundSubagentManager(
+        path.join(persistentAgentDir(ctx), "state", "background-subagents-v1"),
+      );
+      notificationState = sharedBackgroundSubagentNotificationState();
+      ({ idlePending, idleInFlight, deliveryClaims, consumed, consumptionPending } = notificationState);
+      childTracker = sharedBackgroundSubagentChildTracker();
+    });
     if (extensionShutDown) return;
     lifecycleClosing = true;
     releaseExecutor?.();
@@ -3216,12 +3227,16 @@ export default function (pi: ExtensionAPI) {
     const shutdownClaims = [...deliveryClaims.entries()];
     try {
       const sessionId = activeSessionId ?? stableSessionId(ctx);
-      if (survivingReload) backgroundManager.beginReloadAdoption(sessionId);
-      else {
+      if (survivingReload) {
+        backgroundManager.beginReloadAdoption(sessionId);
+        handoffBackgroundRuntime(ctx.sessionManager);
+      } else {
         backgroundManager.requestCancelSession(sessionId);
         childTracker.removeSession(sessionId);
       }
-    } catch {}
+    } catch (error) {
+      console.error("Subagent shutdown failed", error);
+    }
     if (!survivingReload) {
       applyBackgroundNotificationEvent(notificationState, {
         type: "notify",

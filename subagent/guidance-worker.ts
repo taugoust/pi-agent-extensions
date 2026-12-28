@@ -6,7 +6,8 @@ import { requestGuidance } from "./guidance.ts";
 import type { GuidanceInput, GuidanceScope, GuidanceUpstream } from "../shared/guidance-contract.ts";
 import { installGuidanceHuman, type GuidanceHumanService } from "../shared/foreground-tasks.ts";
 
-const runtimeEpoch = randomBytes(16).toString("hex");
+import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
+let runtimeEpoch = randomBytes(16).toString("hex");
 const UNAVAILABLE =
   "Owning coordinator guidance unavailable. No child-to-human fallback or answer replay";
 
@@ -68,7 +69,11 @@ export default function guidanceWorker(pi: ExtensionAPI) {
       return answer.answer;
     },
   };
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", async (_event, ctx) => {
+    await receiveRuntime<string>(ctx.sessionManager, "guidance-worker", (epoch) => {
+      runtimeEpoch = epoch;
+      capability.workerEpoch = epoch;
+    });
     lifetime.abort();
     lifetime = new AbortController();
     session = {
@@ -77,7 +82,9 @@ export default function guidanceWorker(pi: ExtensionAPI) {
     };
     releaseCapability = installGuidanceHuman(capability);
   });
-  pi.on("session_shutdown", () => {
+  pi.on("session_shutdown", (event, ctx) => {
+    if (event.reason !== "quit")
+      handoffRuntime(ctx.sessionManager, "guidance-worker", runtimeEpoch);
     lifetime.abort();
     session = undefined;
     releaseCapability?.();

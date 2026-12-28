@@ -14,7 +14,7 @@ export type RetainedSubagentReport = {
   complete?: boolean;
 };
 
-const RETAINED_REPORTS = Symbol("retained-subagent-reports");
+const RETAINED_REPORTS = Symbol.for("pi-agent-extensions.retained-subagent-reports");
 
 function formatBytes(value: number): string {
   if (value < 1024) return `${value} B`;

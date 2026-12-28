@@ -49,7 +49,7 @@ import {
 import { normalizeByteRead, releaseReadLease } from "./supervised-read.mjs";
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { reapExpiredRetrieved } from "./retention.ts";
-import { JobStore } from "./store.ts";
+import { JobStore, handoffJobDelivery, restoreJobDelivery } from "./store.ts";
 import { WatchManager, type SupervisedWatchAccess } from "./watch.ts";
 import {
   jobStatusLabel,
@@ -970,6 +970,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
   };
 
   pi.on("session_start", async (event, ctx) => {
+    await restoreJobDelivery(ctx.sessionManager);
     const ownerLifetime = (lifetime = sessionLifetime(event));
     const owner = sessionId(ctx);
     sessionContext = ctx;
@@ -1546,6 +1547,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
   };
 
   pi.on("session_shutdown", async (event, ctx) => {
+    if (event.reason !== "quit") handoffJobDelivery(ctx.sessionManager);
     releaseBroker?.();
     releaseController?.();
     const readonlyJobs = readonlyJobsByContext.get(ctx);

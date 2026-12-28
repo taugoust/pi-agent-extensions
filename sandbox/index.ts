@@ -184,6 +184,7 @@ import {
 } from "./subagent-stream.js";
 import { normalizeSubagentTerminal } from "./subagent-terminal.js";
 import { installAgentSH } from "./api.js";
+import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 import type {
   AgentSHExecutionTarget,
   AgentSHApprovalRequest,
@@ -437,7 +438,7 @@ type SupervisorState = ApprovalState<ApprovalClient, AbortController> &
   };
 
 const PROTOCOL_VERSION = 1;
-const retainedClients = new Set<ReloadRetainedRestClient>();
+let retainedClients = new Set<ReloadRetainedRestClient>();
 const CONNECT_TIMEOUT_MS = Number(sandboxSetting("PI_AGENTSH_CONNECT_TIMEOUT_MS") || "10000");
 const START_TIMEOUT_MS = Number(sandboxSetting("PI_AGENTSH_START_TIMEOUT_MS") || "30000");
 const WATCH_RECONNECT_MS = Number(sandboxSetting("PI_AGENTSH_WATCH_RECONNECT_MS") || "1500");
@@ -5368,6 +5369,9 @@ export default function sandbox(pi: ExtensionAPI) {
   };
 
   pi.on("session_start", async (_event, ctx) => {
+    await receiveRuntime<Set<ReloadRetainedRestClient>>(ctx.sessionManager, "sandbox-clients", (clients) => {
+      retainedClients = clients;
+    });
     approvalStep(state, { type: "start" });
     resetAutoApprovals();
     try {
@@ -5447,7 +5451,7 @@ export default function sandbox(pi: ExtensionAPI) {
     return { block: true, reason: `AgentSH supervisor is unavailable: ${reason}` };
   });
 
-  pi.on("session_shutdown", async (event) => {
+  pi.on("session_shutdown", async (event, ctx) => {
     approvalStep(state, { type: "shutdown" });
     if (unattendedAuditTimer) clearInterval(unattendedAuditTimer);
     unattendedAuditTimer = undefined;
@@ -5469,7 +5473,9 @@ export default function sandbox(pi: ExtensionAPI) {
         await restClient.dispose();
       }),
     );
-    if (event.reason !== "reload") await disposeReloadRetainedClients();
+    if (event.reason === "reload")
+      handoffRuntime(ctx.sessionManager, "sandbox-clients", retainedClients);
+    else await disposeReloadRetainedClients();
     await queueLifecycle(state, async () => {
       resetConnection(state);
       clearOwnedSessionBinding(state);

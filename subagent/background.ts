@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 
 import { step, active, boundedText, type Event } from "./background-machine.js";
 
@@ -91,15 +92,15 @@ export type RuntimeRegistry = {
 };
 
 const MAX_TRACKED_CHILD_GROUPS = 256;
-const runtime: RuntimeRegistry = {
+let runtime: RuntimeRegistry = {
   controllers: new Map(),
   flushTimers: new Map(),
   pendingLaunches: new Map(),
   sessions: new Map(),
 };
-const managers = new Map<string, BackgroundSubagentManager>();
+let managers = new Map<string, BackgroundSubagentManager>();
 let childTracker: BackgroundSubagentChildTracker | undefined;
-const notifications: BackgroundSubagentNotificationState = {
+let notifications: BackgroundSubagentNotificationState = {
   idlePending: new Set(),
   idleInFlight: new Set(),
   deliveryClaims: new Map(),
@@ -108,6 +109,25 @@ const notifications: BackgroundSubagentNotificationState = {
 };
 function runtimeRegistry(): RuntimeRegistry {
   return runtime;
+}
+function backgroundRuntime() {
+  return { runtime, managers, childTracker, notifications };
+}
+export function handoffBackgroundRuntime(owner: object): void {
+  handoffRuntime(owner, "background-subagents", backgroundRuntime());
+}
+export function restoreBackgroundRuntime(owner: object, rebind: () => void): Promise<boolean> {
+  return receiveRuntime<ReturnType<typeof backgroundRuntime>>(
+    owner,
+    "background-subagents",
+    (retained) => {
+      runtime = retained.runtime;
+      managers = retained.managers;
+      childTracker = retained.childTracker;
+      notifications = retained.notifications;
+      rebind();
+    },
+  );
 }
 
 function runtimeStep(
@@ -1210,6 +1230,7 @@ export function sharedBackgroundSubagentManager(root: string): BackgroundSubagen
     manager = new BackgroundSubagentManager(root);
     managers.set(root, manager);
   }
+  manager.readResult = BackgroundSubagentManager.prototype.readResult;
   return manager;
 }
 

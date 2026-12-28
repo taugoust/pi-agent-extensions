@@ -5,6 +5,8 @@ import {
   forwardGuidance,
   adoptGuidanceAfterReload,
   retainGuidanceForReload,
+  handoffGuidance,
+  restoreGuidance,
   GuidanceBroker,
   GUIDANCE_HISTORY_CUSTOM,
   guidanceHandle,
@@ -42,6 +44,7 @@ export function installGuidance(
   pi.on("session_start", async (_event, ctx) => {
     if (shutDown) return;
     try {
+      await restoreGuidance(ctx.sessionManager);
       await broker?.close();
       if (shutDown) return;
       const history: GuidanceHistory = {
@@ -97,11 +100,13 @@ export function installGuidance(
       if (ctx.hasUI) ctx.ui.notify(`Coordinator guidance unavailable: ${String(error)}`, "warning");
     }
   });
-  pi.on("session_shutdown", async (event) => {
+  pi.on("session_shutdown", async (event, ctx) => {
     shutDown = true;
     try {
-      if (event.reason === "reload" && broker) retainGuidanceForReload(root, broker);
-      else await broker?.close();
+      if (event.reason === "reload" && broker) {
+        retainGuidanceForReload(root, broker);
+        handoffGuidance(ctx.sessionManager);
+      } else await broker?.close();
     } catch {
       await broker?.close().catch(() => undefined);
     } finally {

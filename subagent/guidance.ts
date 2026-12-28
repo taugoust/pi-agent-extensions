@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { withDeadline } from "../shared/deadline.ts";
+import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 import { atomicPrivateJson, privateDirectory, readPrivateJson } from "./tui-worker-store.ts";
 import { validInteractionInput, validInteractionAnswer } from "../shared/task-interactions.ts";
 import {
@@ -23,7 +24,7 @@ import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/fore
 import type { GoalQuestionActor } from "../shared/goal-question-history.ts";
 
 // Internal authenticated transport provenance. JSON/model answer fields remain unchanged.
-const ANSWERING_ACTOR = Symbol("guidance-answering-actor");
+const ANSWERING_ACTOR = Symbol.for("pi-agent-extensions.guidance-answering-actor");
 
 export const GUIDANCE_HISTORY_CUSTOM = "coordinator-guidance-history-v1";
 import {
@@ -162,7 +163,15 @@ type ReloadHandoff = {
   finish(): void;
   close(): Promise<void>;
 };
-const reloadHandoffs = new Map<string, ReloadHandoff>();
+let reloadHandoffs = new Map<string, ReloadHandoff>();
+export function handoffGuidance(owner: object): void {
+  handoffRuntime(owner, "guidance", reloadHandoffs);
+}
+export function restoreGuidance(owner: object): Promise<boolean> {
+  return receiveRuntime<Map<string, ReloadHandoff>>(owner, "guidance", (retained) => {
+    reloadHandoffs = retained;
+  });
+}
 const reloadKey = (root: string, owner: string) => JSON.stringify([resolve(root), owner]);
 export function retainGuidanceForReload(root: string, broker: GuidanceBroker): void {
   const key = reloadKey(root, broker.ownerSessionId);

@@ -1,4 +1,4 @@
-const noEffectBrand = Symbol("delegated-goal-no-effect");
+const noEffectBrand = Symbol.for("pi-agent-extensions.delegated-goal-no-effect");
 /** Executor failure certified to have occurred before any child execution started. */
 export class DelegatedGoalNoEffectError extends Error {
   constructor(message: string) {
