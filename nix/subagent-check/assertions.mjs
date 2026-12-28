@@ -912,17 +912,21 @@ const reloadExecution = await reloadManager.start(
   },
 );
 assert.equal(reloadManager.beginReloadAdoption("session-reload", 100), true);
+const reloadOwner = {};
+background.handoffBackgroundRuntime(reloadOwner);
 const reloadedManagerModule = await import(
-  pathToFileURL(process.argv[5]).href + "?manager-v4-reload=1"
+  pathToFileURL(process.argv[5]).href + "?manager-reload=1"
 );
-const adoptedReloadManager = reloadedManagerModule.sharedBackgroundSubagentManager(
-  stateRoot + "-reload",
-);
+let adoptedReloadManager;
 assert.equal(
-  adoptedReloadManager,
-  reloadManager,
-  "hot reload did not adopt the process-owned V4 manager",
+  await reloadedManagerModule.restoreBackgroundRuntime(reloadOwner, () => {
+    adoptedReloadManager = reloadedManagerModule.sharedBackgroundSubagentManager(
+      stateRoot + "-reload",
+    );
+  }),
+  true,
 );
+assert.equal(adoptedReloadManager, reloadManager, "hot reload did not adopt the SDK-owned manager");
 assert.equal(
   adoptedReloadManager.adoptReload("session-reload"),
   true,
