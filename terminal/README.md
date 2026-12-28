@@ -13,7 +13,7 @@ refuse these operations before mutation. The current worker path requires this c
 post-create ownership publication and nonce-conditioned cleanup. Its launch, rename and cleanup
 entry points preflight it, as do unpublished-viewer cleanup and adopted-pane mutations. They do not
 substitute client rechecks or document CAS. Unconditional completed-viewer cleanup is unchanged.
-This does not prescribe future hc-owned reap after systemd stop. There is no hc adapter yet.
+This does not prescribe future hc-owned reap after systemd stop.
 
 The backend reports terminal observations only. An exited pane is not proof of process death.
 Callers retain socket ownership checks, PID/start-token metadata, placement validation and lifetime
@@ -76,6 +76,26 @@ used to infer worker liveness. No user shell hooks are used.
 `HC_BIN`, `HC_SOCKET`, `HC_SESSION` and `HC_ADDRESS` to an existing private hc terminal. Run
 `node terminal/herdr.test.mjs` under a timeout. It preserves the destination and closes only the new
 viewer. The fixture owner stops the servers and removes private state.
+
+## Flat hc hosting
+
+`HcTerminal.discover({socketPath})` requires an explicit absolute same-user socket in a private
+same-user directory and probes the generation and required methods. It never starts a daemon. `run`
+accepts absolute argv, cwd, environment overrides and create-time labels and returns the hc address.
+Parent coupling, notifications and kept-terminal shell recovery are disabled. `get` reports
+observations only. `read` always requests zero history for passive startup diagnostics. `kill` is
+unconditional and requires caller authorization. Owned reap must follow systemd stop or death.
+
+Each operation uses one plain UTF-8 newline JSON-RPC connection with a five-second deadline,
+configurable up to sixty seconds, and a 16 MiB reply limit. Disconnect or timeout may leave a
+mutation's outcome unknown. Nothing is retried. Disconnect does not kill hosted work. The host
+advertises attach and guarded mutations as `none`. Viewers run the hc attach CLI through Herdr. No
+attach stream, subscriptions, routing or workload-liveness inference is implemented here.
+
+Build `terminal/dist`, then run `node --test terminal/hc.test.mjs` against an external private core.
+The fixture owner supplies `env -i`, private HOME and runtime paths, `HC_SOCKET` and `HC_BINARY`,
+and stops the core afterward. The single real test checks argv, labels, diagnostics and explicit
+kill.
 
 `tsc -p terminal` emits ESM and declarations into `terminal/dist`. The background-job check builds
 this artifact and exercises its implementation through the migrated placement consumer. The package

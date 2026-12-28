@@ -53,6 +53,31 @@ export type TerminalCapabilities = Readonly<{
   guardedMutations: "atomic" | "none";
 }>;
 
+/** Terminal observations only. Neither state nor processId establishes workload liveness. */
+export type HostedTerminal = {
+  processId: number | null;
+  state: "live" | "finished";
+  labels: Readonly<Record<string, string>>;
+};
+export type TerminalRun = {
+  /** Absolute executable followed by literal arguments. Never a shell line or template. */
+  argv: readonly [string, ...string[]];
+  cwd: string;
+  env: Readonly<Record<string, string>>;
+  labels: Readonly<Record<string, string>>;
+};
+/** Flat PTY hosting, separate from legacy tmux placement. Viewers use the hc attach CLI. */
+export interface TerminalHost {
+  readonly capabilities: TerminalCapabilities;
+  /** Returns the new terminal address. No parent coupling, notifications or shell recovery. */
+  run(launch: TerminalRun): Promise<string>;
+  get(id: string): Promise<HostedTerminal>;
+  /** Passive screen diagnostics only. Never scrolls a live program. */
+  read(id: string): Promise<string>;
+  /** Unconditional. Caller authorization and systemd stop/death are required before owned reap. */
+  kill(id: string): Promise<void>;
+}
+
 export class UnsupportedTerminalOperationError extends Error {}
 
 export function requireAtomicMutations(backend: TerminalBackend): void {
