@@ -67,6 +67,7 @@ import {
 } from "../shared/command-authority.ts";
 let gateClaim: GateClaim | undefined;
 const PASEO_REMOTE_UI_KEY = "__piPaseoRemoteUiV1";
+const PERMISSION_GATE_OPERATOR_KEY = "__PAE_PERMISSION_GATE_OPERATOR_V1__";
 const GATE_SOCKET_ENV = "AGENTSH_PERMISSION_GATE_SOCKET";
 const GATE_TIMEOUT_ENV = "PI_AGENTSH_PERMISSION_GATE_TIMEOUT_MS";
 
@@ -1060,6 +1061,10 @@ export default function permissionGate(pi: ExtensionAPI) {
   });
   // Identity checking revokes captured old handles even if teardown was skipped.
   installPermissionGateOperator(operatorService);
+  // The separately packaged Paseo bridge reads this explicit contract.
+  Object.assign(globalThis, {
+    [PERMISSION_GATE_OPERATOR_KEY]: Object.freeze({ version: 1 as const, ...operatorService }),
+  });
 
   pi.registerCommand("permission-gate", {
     description: "Permission prompts: off|on|status (guard-only: parent and all children)",
