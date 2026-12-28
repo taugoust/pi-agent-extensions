@@ -46,7 +46,22 @@ export type Presentation =
   | { kind: "pane"; id: string; setting: "allowTitleChanges" | "retainOnExit"; exitText?: string }
   | { kind: "server"; setting: "exitWhenEmpty" };
 
+/** Support implemented by this adapter, not features of its underlying executable. */
+export type TerminalCapabilities = Readonly<{
+  attach: "none" | "cli" | "framed";
+  /** All close, tag, presentation and input conditions are atomic or unsupported. */
+  guardedMutations: "atomic" | "none";
+}>;
+
+export class UnsupportedTerminalOperationError extends Error {}
+
+export function requireAtomicMutations(backend: TerminalBackend): void {
+  if (backend.capabilities.guardedMutations !== "atomic")
+    throw new UnsupportedTerminalOperationError("Terminal backend lacks atomic guarded mutations");
+}
+
 export interface TerminalBackend {
+  readonly capabilities: TerminalCapabilities;
   namedServer(server: NamedServer): string;
   createRootContainer(
     server: NamedServer,

@@ -5,7 +5,11 @@ import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { processStartToken } from "./tmux.ts";
 import { TmuxTerminal } from "../terminal/tmux.ts";
-import type { TerminalBackend, PaneMutationCondition } from "../terminal/types.ts";
+import {
+  requireAtomicMutations,
+  type TerminalBackend,
+  type PaneMutationCondition,
+} from "../terminal/types.ts";
 const exec = promisify(execFile);
 import type { PaneIdentity } from "./types.ts";
 export type PaneObservation = {
@@ -231,8 +235,10 @@ async function guardedPaneMutation(
   id: PaneIdentity,
   operation: (terminal: TerminalBackend, expected: PaneMutationCondition) => Promise<boolean>,
 ): Promise<void> {
+  const backend = terminal(tmux);
+  requireAtomicMutations(backend);
   if (
-    !(await operation(terminal(tmux), {
+    !(await operation(backend, {
       serverProcessId: id.serverPid,
       processId: id.panePid,
       containerId: id.windowId,

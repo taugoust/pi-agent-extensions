@@ -4,7 +4,7 @@ import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import type { JobPlacement } from "../shared/background-job.ts";
 import { TmuxTerminal } from "../terminal/tmux.ts";
-import type { TerminalBackend } from "../terminal/types.ts";
+import { requireAtomicMutations, type TerminalBackend } from "../terminal/types.ts";
 import type { JobStore } from "./store.ts";
 import type { JobLaunch } from "./types.ts";
 import {
@@ -283,6 +283,7 @@ export class SystemdBackend implements JobProcessBackend {
   }
 
   async reapUnpublished(id: string): Promise<void> {
+    requireAtomicMutations(this.terminal);
     const intentPath = `${this.store.jobDir(id)}/launch-intent.json`;
     let intent;
     try {

@@ -13,6 +13,7 @@ export function terminalFixture(overrides: Partial<TerminalBackend> = {}): Termi
     throw new Error("Unexpected terminal operation");
   };
   return {
+    capabilities: { attach: "none", guardedMutations: "atomic" },
     namedServer: unexpected,
     createRootContainer: unexpected,
     findRootPane: unexpected,
