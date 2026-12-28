@@ -14,8 +14,8 @@ focus and close as their consumers migrate. Atomic expected-tag and identity pre
 server-side for conditional close and tag mutation. Add only predicates required by actual callers.
 Do not replace them with inspect followed by an unconditional mutation or expose raw commands or
 format strings. Group allocation, overflow, names, tag meaning, viewers, adoption and topology stay
-outside this module. The existing paired launch rendezvous remains unchanged until its backend
-migration. Replacing it and changing external adoption lifetime require separate approval.
+outside this module. Worker launch uses a private atomic `scope-entered` file and `fs.watch` under a
+five-second deadline. External adoption lifetime changes require separate approval.
 
 `tsc -p terminal` emits ESM and declarations into `terminal/dist`. The background-job check builds
 this artifact and exercises its implementation through the migrated placement consumer. The package
