@@ -386,7 +386,7 @@ test("VM RPC readiness preserves attachment and startup diagnostics", async (t) 
         assert.equal(diagnostic.workerEpoch, manifest.workerEpoch);
         assert.equal(typeof diagnostic.error, "string");
         const tmux: any = Object.create(TuiWorkerTmux.prototype);
-        tmux.startupExitDetails = async () => ({ exitStatus: 0 });
+        tmux.terminal = { startupExitDetails: async () => ({ exitStatus: 0 }) };
         await assert.rejects(
           tmux.failExitedStartup(manifest, () => ({ exitReason: "clean-exit-before-ready" })),
           (error: Error) => error.message.includes(diagnostic.error),
