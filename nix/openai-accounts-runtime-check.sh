@@ -5,11 +5,6 @@ source_root=$1
 pi_package=$2
 bundle=$3
 test -f "$bundle/openai-accounts/index.ts"
-test -f "$bundle/openai-accounts/node_modules/proper-lockfile/package.json"
-test -f "$bundle/openai-accounts/node_modules/proper-lockfile/LICENSE"
-test -f "$bundle/openai-accounts/node_modules/graceful-fs/LICENSE"
-test -f "$bundle/openai-accounts/node_modules/signal-exit/LICENSE.txt"
-test ! -e "$bundle/node_modules/proper-lockfile"
 
 export HOME="$TMPDIR/home"
 export PI_CODING_AGENT_DIR="$HOME/agent"

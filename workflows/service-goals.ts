@@ -114,7 +114,8 @@ function dedicatedLaunchMessage(
     entry.text,
     "",
     `Workspace: ${workspace}`,
-    "Role: coordinator (default gpt-6.1-sol. Resume retains the recorded model)",
+    `Role: coordinator${entry.model ? ` (${entry.model})` : " (configured default)"}`,
+    "New coordinator attempts use the saved model. A retained live worker keeps its model.",
     "Execution: independent dedicated child. The parent never executes this goal.",
     "It may edit this workspace and make paid model calls.",
     `Dedicated automatic limit: ${limits.automaticTurns ?? "unlimited"} responses.`,
@@ -131,6 +132,7 @@ function bridgeGoals(snapshot: DelegatedGoals): DelegatedGoals {
     entries: snapshot.entries.map(
       ({
         stopProof: _stopProof,
+        model: _model,
         repos: _repos,
         originBindings: _origins,
         hostPrs: _hostPrs,
@@ -567,6 +569,7 @@ export async function createWorkflowGoals(
       tasks: entry.tasks,
       management: delegatedStore.loadedDetails[entry.id].management,
       ...(entry.brief === undefined ? {} : { brief: entry.brief }),
+      ...(entry.model === undefined ? {} : { model: entry.model }),
       waiting: entry.waiting,
       summary: entry.summary,
       continuationLimits: entry.continuationLimits,
@@ -782,7 +785,9 @@ export async function createWorkflowGoals(
     const budgetUpdate = savedGoalBudgetUpdate(params, entry);
     const metadataOnly =
       params.action === "update" &&
-      (params.management !== undefined || params.objective !== undefined) &&
+      (params.management !== undefined ||
+        params.objective !== undefined ||
+        params.model !== undefined) &&
       params.repos === undefined &&
       params.brief === undefined &&
       !params.task_edits?.length &&
@@ -800,11 +805,11 @@ export async function createWorkflowGoals(
             expectedGoalId: null,
             objective: params.objective!,
             ...(params.brief === undefined ? {} : { brief: params.brief }),
+            ...(params.model === undefined ? {} : { model: params.model }),
             initialTasks: (params.steps ?? []).map(({ text, status }) => ({ text, status })),
             initialPrs: checkedPrs ?? { prs: [], checks: [] },
             ...(params.token_budget === undefined ? {} : { tokenBudget: params.token_budget }),
             ...(scopedRepos === undefined ? {} : { repos: scopedRepos }),
-            expectedRegistryRevision: delegated.snapshot().revision,
           }
         : budgetUpdate
           ? { expectedGoalId: params.goal_id!, ...budgetUpdate }
@@ -819,6 +824,7 @@ export async function createWorkflowGoals(
             ...(scopedRepos === undefined ? {} : { repos: scopedRepos }),
             ...(params.brief === undefined ? {} : { brief: params.brief }),
             ...(params.objective === undefined ? {} : { objective: params.objective }),
+            ...(params.model === undefined ? {} : { model: params.model }),
           }
         : {};
     const launchScope =
@@ -832,7 +838,12 @@ export async function createWorkflowGoals(
       action: action as any,
       requestId: params.request_id!,
       ...target,
-      ...(metadataOnly ? { objective: params.objective ?? entry!.text } : taskChanges),
+      ...(metadataOnly
+        ? {
+            objective: params.objective ?? entry!.text,
+            ...(params.model === undefined ? {} : { model: params.model }),
+          }
+        : taskChanges),
       ...completion,
       ...pr,
       ...launchScope,

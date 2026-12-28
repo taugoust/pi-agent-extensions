@@ -8,17 +8,21 @@ import {
   type State as ReaderGateState,
   type Event as ReaderGateEvent,
 } from "./reader-gate-machine.ts";
-import { ownerIsDead, type OwnerProof } from "./owned-lock-machine.ts";
+import { ownerLockPath, takeOwnerLockAsync } from "../subagent/owner-lock.ts";
 import { sweepWatchedOutput } from "./watch-output.mjs";
 import { createHash, randomBytes } from "node:crypto";
-let deliveryToken = randomBytes(16).toString("hex");
+const { hostname, machineId } = processIdentityEnvironment();
+let delivery = {
+  owner: { hostname, machineId, token: randomBytes(16).toString("hex") },
+  locks: new Map<string, Promise<void>>(),
+};
 import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 export function handoffJobDelivery(owner: object): void {
-  handoffRuntime(owner, "job-delivery", deliveryToken);
+  handoffRuntime(owner, "job-delivery", delivery);
 }
 export function restoreJobDelivery(owner: object): Promise<boolean> {
-  return receiveRuntime<string>(owner, "job-delivery", (token) => {
-    deliveryToken = token;
+  return receiveRuntime<typeof delivery>(owner, "job-delivery", (runtime) => {
+    delivery = runtime;
   });
 }
 import { processStartToken } from "./tmux.ts";
@@ -31,11 +35,12 @@ import {
   open,
   readFile,
   readdir,
+  realpath,
   rename,
   rm,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { processIdentityEnvironment } from "../shared/process-identity.mjs";
 import {
   JOB_ID_PATTERN,
@@ -51,42 +56,10 @@ const MAX_START_RESERVATIONS = 128;
 const LOCK_WAIT_MS = 5_000;
 
 type CompletionClaim = {
-  version: 1;
-  owner: LockOwner;
+  version: 2;
+  owner: typeof delivery.owner;
   sessionFile?: string;
 };
-
-type LockOwner = {
-  hostname: string;
-  machineId: string;
-  bootId: string;
-  pidNamespace: string;
-  pid: number;
-  startToken: string;
-  token: string;
-  createdAt: number;
-};
-
-function validLockOwner(value: unknown, token: string): value is LockOwner {
-  const owner = value as Partial<LockOwner> | undefined;
-  return (
-    !!owner &&
-    typeof owner.hostname === "string" &&
-    !!owner.hostname.trim() &&
-    typeof owner.machineId === "string" &&
-    !!owner.machineId.trim() &&
-    Number.isSafeInteger(owner.pid) &&
-    owner.pid! >= 1 &&
-    owner.token === token &&
-    typeof owner.startToken === "string" &&
-    !!owner.startToken &&
-    typeof owner.bootId === "string" &&
-    !!owner.bootId.trim() &&
-    typeof owner.pidNamespace === "string" &&
-    !!owner.pidNamespace.trim() &&
-    Number.isSafeInteger(owner.createdAt)
-  );
-}
 
 const REMOVE_RETRIES = 5;
 const REMOVE_RETRY_MS = 20;
@@ -776,9 +749,7 @@ export class JobStore {
     sessionId: string,
     sessionFile: string | undefined,
   ): Promise<"send" | "retry later" | "already delivered"> {
-    const token = deliveryToken;
-    const owner = await this.createLockOwner();
-    owner.token = token;
+    const owner = delivery.owner;
     return await this.withJobLock(id, async (assertOwned) => {
       const decide = (facts: Record<string, unknown>) =>
         completionStep(
@@ -847,7 +818,7 @@ export class JobStore {
           { type: "claim-death-probe", saved, ours },
         );
         if (death.effects.includes("probe-owner-death"))
-          dead = await this.lockOwnerIsDead(JSON.stringify(prior!.owner), prior!.owner.token);
+          dead = await this.deliveryOwnerIsDead(prior!.owner);
       }
       const decision = decide({ valid, prior: !!prior, ours, saved, dead });
       if (!decision.accepted) return "retry later";
@@ -856,8 +827,9 @@ export class JobStore {
         await this.markNotified(id);
         return "already delivered";
       }
+      await this.holdDeliveryOwner();
       await assertOwned();
-      await writeAtomic(this.path(id, "delivery-claim.json"), { version: 1, owner, sessionFile });
+      await writeAtomic(this.path(id, "delivery-claim.json"), { version: 2, owner, sessionFile });
       return "send";
     });
   }
@@ -1316,65 +1288,44 @@ export class JobStore {
     }
   }
 
-  private async createLockOwner(): Promise<LockOwner> {
-    const token = randomBytes(16).toString("hex");
-    const environment = processIdentityEnvironment();
-    const startToken = await processStartToken(process.pid);
-    return {
-      ...environment,
-      pid: process.pid,
-      startToken,
-      token,
-      createdAt: Date.now(),
-    };
+  private async deliveryLockRoot(): Promise<string> {
+    const runtime = process.env.XDG_RUNTIME_DIR;
+    if (!runtime || !isAbsolute(runtime))
+      throw new Error("Background-job delivery needs an absolute XDG_RUNTIME_DIR");
+    await this.assertPrivateDirectory(runtime);
+    const canonicalRoot = await realpath(this.root);
+    const key = createHash("sha256")
+      .update(JSON.stringify([canonicalRoot, delivery.owner.hostname, delivery.owner.machineId]))
+      .digest("hex");
+    const root = join(runtime, `pi-job-delivery-${process.getuid!()}-${key}`);
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    await this.assertPrivateDirectory(root);
+    return root;
   }
 
-  /** True only when the recorded owner provably ran on this host and has exited. */
-  private async lockOwnerIsDead(contents: string, token: string): Promise<boolean> {
-    let owner: LockOwner;
-    try {
-      owner = JSON.parse(contents) as LockOwner;
-    } catch {
-      return false;
+  private async holdDeliveryOwner(): Promise<void> {
+    const root = await this.deliveryLockRoot();
+    let held = delivery.locks.get(root);
+    if (!held) {
+      held = (async () => {
+        if (!delivery.owner.machineId || !delivery.owner.hostname)
+          throw new Error("Background-job delivery needs a host identity");
+        const release = await takeOwnerLockAsync(ownerLockPath(root, delivery.owner.token));
+        if (!release) throw new Error("Background-job delivery owner lock is already held");
+        // This descriptor belongs to the Pi process, including across runtime reloads.
+      })();
+      delivery.locks.set(root, held);
     }
-    if (!validLockOwner(owner, token)) return false;
-    const environment = processIdentityEnvironment();
-    if (
-      !environment.machineId ||
-      owner.machineId !== environment.machineId ||
-      owner.hostname !== environment.hostname ||
-      !environment.bootId ||
-      !environment.pidNamespace
-    )
+    await held;
+  }
+
+  private async deliveryOwnerIsDead(owner: CompletionClaim["owner"]): Promise<boolean> {
+    if (owner.machineId !== delivery.owner.machineId || owner.hostname !== delivery.owner.hostname)
       return false;
-    const proof: OwnerProof = {
-      valid: true,
-      machineId: environment.machineId,
-      ownerMachineId: owner.machineId,
-      hostname: environment.hostname,
-      ownerHostname: owner.hostname,
-      bootId: environment.bootId,
-      ownerBootId: owner.bootId,
-      pidNamespace: environment.pidNamespace,
-      ownerPidNamespace: owner.pidNamespace,
-      process: "unknown",
-    };
-    if (ownerIsDead(proof)) return true;
-    if (owner.pidNamespace !== environment.pidNamespace) return false;
-    try {
-      const different = (await processStartToken(owner.pid)) !== owner.startToken;
-      proof.process = different ? "different" : "same";
-      return ownerIsDead(proof);
-    } catch {
-      try {
-        process.kill(owner.pid, 0);
-        return false;
-      } catch (probeError) {
-        proof.process =
-          (probeError as NodeJS.ErrnoException).code === "ESRCH" ? "absent" : "unknown";
-        return ownerIsDead(proof);
-      }
-    }
+    const root = await this.deliveryLockRoot();
+    const release = await takeOwnerLockAsync(ownerLockPath(root, owner.token));
+    release?.();
+    return !!release;
   }
 
   async exists(path: string): Promise<boolean> {

@@ -33,6 +33,13 @@ assert lib.all (config: (files config) ? ${entryPath}) [
   accountsOnly
   usageOnly
 ];
+assert lib.all
+  (cfg: lib.elem pkgs.util-linux cfg.home.packages && !(lib.elem pkgs.tmux cfg.home.packages))
+  [
+    both
+    accountsOnly
+    usageOnly
+  ];
 assert (files both) ? ${"${root}/defaults/openai-accounts.json"};
 assert (files both) ? ${"${root}/defaults/openai-usage.json"};
 assert (files accountsOnly) ? ${"${root}/defaults/openai-accounts.json"};
@@ -71,8 +78,6 @@ pkgs.runCommand "openai-accounts-module-contract" { } ''
   test -f ${bundle both}/openai-accounts/index.ts
   test -f ${bundle both}/openai-usage/index.ts
   test -f ${bundle both}/shared/account-controls.ts
-  test -f ${bundle both}/openai-accounts/node_modules/proper-lockfile/package.json
-  test -f ${bundle both}/openai-accounts/node_modules/proper-lockfile/LICENSE
   test ! -f ${bundle accountsOnly}/openai-usage/index.ts
   printf '%s\n' \
     'opt-in composition, canonical aliases, agentDir and credential non-ownership verified' \

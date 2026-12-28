@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdir, mkdtemp, rm, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -20,7 +20,6 @@ import {
   type GuidanceInput,
 } from "../shared/guidance-contract.ts";
 import { readBinding, rebindGuidance } from "./guidance-binding.ts";
-import { processStartToken } from "../shared/process-identity.mjs";
 
 const input: GuidanceInput = {
   kind: "guidance",
@@ -699,40 +698,31 @@ test(
     const { broker, notices, root } = await fixture(t);
     const waiting = requestGuidance(broker.bind(identity("root")), "runtime", input);
     const record = await notices.next();
-    assert.throws(() => new GuidanceBroker("root", root), Error);
+    const directory = join(root, (await readdir(root))[0]);
+    const journal = join(directory, "guidance.json");
+    const before = await readFile(journal, "utf8");
+    const inode = (await stat(join(directory, "owner.flock"))).ino;
+    const { GuidanceBroker: OtherBroker } = await import("./guidance.ts?other-runtime");
+    const contender = new OtherBroker("root", root);
+    await assert.rejects(contender.start(), Error);
+    assert.equal(await readFile(journal, "utf8"), before);
     assert.equal(broker.list()[0].status, "pending");
     await broker.reply(guidanceTarget(record), "reply", {
       kind: "guidance",
       guidance: "exact owner",
     });
     await waiting;
+    await broker.close();
+    const successor = new OtherBroker("root", root);
+    try {
+      await successor.start();
+      assert.equal((await stat(join(directory, "owner.flock"))).ino, inode);
+      assert.equal((await forwardGuidance(root, "root", { operation: "list" })).total, 1);
+    } finally {
+      await successor.close();
+    }
   },
 );
-
-test("guidance refuses to replace an owner whose process identity is unknown", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "guidance-unknown-owner-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  let calls = 0;
-  const first = new GuidanceBroker("unknown-owner", root, undefined, undefined, undefined, {
-    processToken: () => (calls++ === 0 ? "12345" : "identity unavailable"),
-  });
-  const lockFile = (first as any).lockFile as string;
-  await first.close();
-  const prior = { pid: process.pid, token: "older-token" };
-  await writeFile(lockFile, JSON.stringify(prior), { mode: 0o600 });
-  calls = 0;
-  assert.throws(
-    () =>
-      new GuidanceBroker("unknown-owner", root, undefined, undefined, undefined, {
-        processToken: () => {
-          if (calls++ === 0) return "new-token";
-          throw new Error("identity unavailable");
-        },
-      }),
-    Error,
-  );
-  assert.deepEqual(JSON.parse(await readFile(lockFile, "utf8")), prior);
-});
 
 test(
   "launch binding registry explicitly fences absent owner " +
@@ -749,48 +739,37 @@ test(
   },
 );
 
-test("closing the owner while it is still starting rejects start instead of hanging", async (t) => {
-  const settledWithin = (promise: Promise<unknown>, ms: number) =>
-    Promise.race([
-      promise.then(
-        () => "resolved",
-        () => "rejected",
-      ),
-      new Promise((resolve) => setTimeout(() => resolve("pending"), ms)),
-    ]);
-  for (const closeAt of ["before start", "during listen"] as const) {
-    const root = await mkdtemp(join(tmpdir(), "guidance-close-start-"));
-    t.after(() => rm(root, { recursive: true, force: true }));
-    const broker = new GuidanceBroker(`close-${closeAt.replace(" ", "-")}`, root);
-    let starting: Promise<void>;
-    if (closeAt === "before start") {
-      await broker.close();
-      starting = broker.start();
-    } else {
-      starting = broker.start();
-      await broker.close();
-    }
-    assert.equal(
-      await settledWithin(starting, 2000),
-      "rejected",
-      `start ${closeAt} did not reject`,
-    );
-    await assert.rejects(starting);
-    assert.throws(() => broker.bind(identity(broker.ownerSessionId)));
-  }
+test("closing during acquisition reclaims stale sockets and skips recovery", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "guidance-close-start-"));
+  const stale = await mkdtemp(join(tmpdir(), "pi-guidance-"));
+  t.after(() => Promise.all([root, stale].map((p) => rm(p, { recursive: true, force: true }))));
+  const broker = new GuidanceBroker("close-during-acquisition", root);
+  const directory = join(root, (await readdir(root))[0]);
+  const metadata = join(directory, "owner.lock");
+  await writeFile(metadata, JSON.stringify({ socketDirectory: stale }), { mode: 0o600 });
+  const starting = broker.start();
+  const rejected = assert.rejects(starting);
+  await broker.close();
+  await rejected;
+  await assert.rejects(readdir(stale), { code: "ENOENT" });
+  await assert.rejects(readFile(join(directory, "guidance.json")), { code: "ENOENT" });
+  await assert.rejects(readFile(metadata), { code: "ENOENT" });
+  await assert.rejects(broker.start());
 });
 
 test("a restarted owner removes its crashed runtime's socket directory", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "guidance-crash-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const first = new GuidanceBroker("crashed", root);
-  const lockFile = (first as any).lockFile as string;
+  await first.start();
+  const lockFile = join(root, (await readdir(root))[0], "owner.lock");
   await first.close();
   const leftover = await mkdtemp(join(tmpdir(), "pi-guidance-"));
   t.after(() => rm(leftover, { recursive: true, force: true }));
-  const deadOwner = { pid: 2 ** 22 + 1, token: "gone", socketDirectory: leftover };
+  const deadOwner = { socketDirectory: leftover };
   await writeFile(lockFile, JSON.stringify(deadOwner), { mode: 0o600 });
   const second = new GuidanceBroker("crashed", root);
+  await second.start();
   await second.close();
   await assert.rejects(readdir(leftover), { code: "ENOENT" });
 });
@@ -799,11 +778,13 @@ test("a stale socket directory outside the guidance prefix is left alone", async
   const root = await mkdtemp(join(tmpdir(), "guidance-crash-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const first = new GuidanceBroker("foreign", root);
-  const lockFile = (first as any).lockFile as string;
+  await first.start();
+  const lockFile = join(root, (await readdir(root))[0], "owner.lock");
   await first.close();
-  const deadOwner = { pid: 2 ** 22 + 1, token: "gone", socketDirectory: root };
+  const deadOwner = { socketDirectory: root };
   await writeFile(lockFile, JSON.stringify(deadOwner), { mode: 0o600 });
   const second = new GuidanceBroker("foreign", root);
+  await second.start();
   await second.close();
   assert.ok((await readdir(root)).length > 0);
 });
@@ -855,12 +836,14 @@ test("a crashed owner's socket directory in the fallback base is removed", async
   t.after(() => rm(runtimeDir, { recursive: true, force: true }));
   await withLongTmpdir(runtimeDir, async () => {
     const first = new GuidanceBroker("crashed-fallback", root);
-    const lockFile = (first as any).lockFile as string;
+    await first.start();
+    const lockFile = join(root, (await readdir(root))[0], "owner.lock");
     await first.close();
     const leftover = await mkdtemp(join(runtimeDir, "pi-guidance-"));
-    const deadOwner = { pid: 2 ** 22 + 1, token: "gone", socketDirectory: leftover };
+    const deadOwner = { socketDirectory: leftover };
     await writeFile(lockFile, JSON.stringify(deadOwner), { mode: 0o600 });
     const second = new GuidanceBroker("crashed-fallback", root);
+    await second.start();
     await second.close();
     await assert.rejects(readdir(leftover), { code: "ENOENT" });
   });

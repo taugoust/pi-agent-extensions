@@ -2346,8 +2346,10 @@ export default function (pi: ExtensionAPI) {
               (retained!.attempt !== previous.attempt || retained!.childId !== previous.childId)
             )
               throw new Error("Goal retained attempt changed");
-            const role = await resolveCoordinatorRole(retained?.spec, (input) =>
-              resolveSubagentProfiles(input, ctx),
+            const role = await resolveCoordinatorRole(
+              retained?.spec,
+              (input) => resolveSubagentProfiles(input, ctx),
+              entry.model,
             );
             let tools = allowed.filter(
               (tool) =>

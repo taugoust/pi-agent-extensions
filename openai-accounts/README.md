@@ -37,9 +37,13 @@ configuration.
 ## Storage
 
 Accounts are stored in `<agentDir>/pi-accounts.json` with mode `0600`, atomic writes, path checks
-and cross-process locking (vendored `proper-lockfile` 4.1.2). Only the `openai-codex` section is
-read or written. Every other section, including a `providers.openai` section from older versions, is
-kept on disk unchanged. Older Codex account files are not migrated or deleted.
+and cross-process flock on a permanent private `pi-accounts.json.flock` file. Never unlink the lock
+file. Only the `openai-codex` section is read or written. Every other section, including a
+`providers.openai` section from older versions, is kept on disk unchanged. Older Codex account files
+are not migrated or deleted.
+
+Deploy accounts and host stores together, then stop and restart every Pi before resuming account
+operations. Old processes use a different lock protocol and must not run alongside this version.
 
 ## Account controls
 

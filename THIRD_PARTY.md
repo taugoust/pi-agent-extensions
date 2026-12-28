@@ -29,10 +29,6 @@ commit `012c08dc` under the MIT license. Original license notices are retained.
   `012c08dc9c17f7ef4adaf92c6a5fe1d036653c7c` for OpenAI-only phase 2; see `openai-accounts/LICENSE`.
   `PI_ACCOUNT` selection and Codex legacy import are disabled; unused account menu and full upstream
   README are omitted.
-- `openai-accounts/node_modules/proper-lockfile`, `graceful-fs`, nested `retry`, and `signal-exit`:
-  runtime source vendored to make Nix-installed extension loading independent of Pi's private
-  dependency tree. Versions: proper-lockfile 4.1.2, graceful-fs 4.2.11, retry 0.12.0 (nested),
-  signal-exit 3.0.7. Each package's original license file is retained.
 
 ## Other upstream sources
 

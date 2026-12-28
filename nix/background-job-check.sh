@@ -7,6 +7,8 @@ workdir="$TMPDIR/background-job-check"
 srcdir="$workdir/src"
 outdir="$workdir/out"
 mkdir -p "$workdir/home" "$workdir/tmp"
+mkdir -m 700 "$workdir/runtime"
+export XDG_RUNTIME_DIR="$workdir/runtime"
 
 sources=(
   background-job/index.ts
@@ -41,7 +43,7 @@ background_tests=(
   watch.test.mjs watch-job.test.mjs external-pane-reap.test.mjs failed-start.test.mjs
   completion-delivery.test.mjs readonly-descendants.test.mjs yield.test.mjs flock-store.test.mjs
   supervisor-auth.test.mjs supervised.test.mjs watch-machine.test.mjs
-  owned-lock-machine.test.mjs output-hints.test.mjs
+  output-hints.test.mjs
 )
 entries=("${sources[@]}" "${background_tests[@]/#/background-job/}"
   shared/process-identity.test.mjs)
@@ -99,7 +101,6 @@ for helper in watch-runner.mjs supervised-read.mjs supervisor-auth.mjs; do
   HELPER="$outdir/background-job/$helper" node --no-experimental-strip-types \
     --input-type=module -e 'await import(process.env.HELPER)'
 done
-node "$outdir/background-job/owned-lock-machine.test.mjs"
 node --test "$outdir/background-job/flock-store.test.mjs"
 node "$outdir/background-job/output-hints.test.mjs"
 substituteInPlace "$outdir/shared/extension-defaults.js" \

@@ -55,6 +55,7 @@ async function parentWakes(manager: any, owner: string) {
   const handlers = new Map<string, any>();
   const entries: any[] = [];
   const updates: any[] = [];
+  const messages: any[] = [];
   const ctx: any = {
     hasUI: false,
     isIdle: () => true,
@@ -71,8 +72,9 @@ async function parentWakes(manager: any, owner: string) {
       registerCommand() {},
       appendEntry: (customType: string, data: any) =>
         entries.push({ type: "custom", customType, data }),
-      sendMessage(message: any) {
+      sendMessage(message: any, options: any) {
         entries.push({ type: "custom_message", ...message });
+        messages.push({ message, options });
         updates.push(...message.details.updates);
       },
     } as any,
@@ -83,6 +85,8 @@ async function parentWakes(manager: any, owner: string) {
   manager.notify = (update: any) => quiet.enqueue(ctx, update);
   return {
     updates,
+    messages,
+    entries,
     async flush() {
       await new Promise((resolve) => setTimeout(resolve, 80));
       await handlers.get("agent_settled")({}, ctx);
@@ -1184,7 +1188,7 @@ test("persisted pre-gate resume failure does not become the current task attempt
     assert.equal(next.attempt, 2);
     assert.notEqual(next.jobId, failedGroupId);
     assert.equal(restored.byChild(owner, taskId).child.childId, next.childId);
-    await restored.refresh(owner);
+    await restored.awaitGoalReady(owner, next);
     assert.equal(launches, 1);
   } finally {
     if (previousLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
@@ -3718,6 +3722,73 @@ test("an unresponsive worker whose run ended in an error wakes the parent as fai
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("notify_parent guidance survives active Goal and worker snapshots (#1143)", async (t) => {
+  for (const goal of [true, false])
+    await t.test(goal ? "Goal coordinator" : "ordinary worker", async () => {
+      const f = await stopFixture(1);
+      if (f.manager.timer) clearInterval(f.manager.timer);
+      await f.manager.refreshFlight;
+      const child = f.group.children[0];
+      child.notifiedSequence = 0;
+      const parent = await parentWakes(f.manager, f.owner);
+      const store = new TuiWorkerStore(child.directory);
+      if (goal) {
+        const assignedGoal = {
+          entryId: "11111111-1111-4111-8111-111111111111",
+          policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+          goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+        };
+        store.writeManifest({
+          ...store.readManifest(),
+          assignedGoal,
+          tools: assignedGoal.goalTools,
+        } as any);
+        child.spec.assignedGoal = assignedGoal;
+        (f.worker as any).adapter.goalState = () => ({
+          entryId: assignedGoal.entryId,
+          status: "active",
+        });
+      }
+      try {
+        f.worker.running();
+        const message = "The PR is ready. May I merge it?";
+        const id = f.worker.notification({
+          message,
+          requires_guidance: true,
+          wake_parent: true,
+        });
+        // notify_parent does not pause the worker. Its next tool advances the snapshot.
+        f.worker.conversationTool("end", {
+          toolCallId: "next-tool",
+          name: "update_progress",
+          result: { steps: [] },
+        });
+        await f.manager.observe(f.group, child);
+        assert.equal(child.observationError, undefined);
+        assert.equal(child.state, "running");
+        const receipts = parent.entries.filter((entry: any) => entry.data?.update?.id === id);
+        assert.equal(receipts.length, 1);
+        assert.equal(receipts[0].data.state, "queued");
+        await parent.flush();
+        assert.equal(parent.updates.length, 1);
+        assert.equal(parent.updates[0].id, id);
+        assert.equal(parent.updates[0].message, message);
+        assert.equal(parent.updates[0].requires_guidance, true);
+        assert.equal(parent.updates[0].wake_parent, true);
+        assert.equal(parent.updates[0].guidance, undefined);
+        assert.equal(parent.messages[0].options.triggerTurn, true);
+        await f.manager.observe(f.group, child);
+        await parent.flush();
+        assert.equal(parent.updates.length, 1);
+      } finally {
+        await parent.shutdown();
+        await f.manager.shutdown(false);
+        await f.worker.close();
+        await rm(f.root, { recursive: true, force: true });
+      }
+    });
 });
 
 test("a resumable Goal worker reports its provider error instead of idle prose", async () => {

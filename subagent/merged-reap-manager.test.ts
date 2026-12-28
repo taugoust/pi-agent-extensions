@@ -17,7 +17,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { TuiNativeManager } from "./tui-native.ts";
-import { ownedWorktree, saveOwnedWorktree } from "../shared/subagent-worktrees.ts";
+import {
+  ownedWorktree,
+  provisionWorktrees,
+  saveOwnedWorktree,
+} from "../shared/subagent-worktrees.ts";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 
 const owner = "merged-reap-manager-owner";
@@ -242,6 +246,45 @@ test("automatic reap keeps unfinished checkout and Goal evidence (#932)", async 
     } finally {
       await f.cleanup();
     }
+  }
+});
+
+test("automatic reap preserves a failed worker's clean worktree for resume (#1122)", async () => {
+  const f = await dirtyRootFixture();
+  try {
+    await rm(join(f.checkout, changedName));
+    f.child.spec.worktree = true;
+    f.child.state = "failed";
+    f.child.error = "Request blocked";
+    await f.manager.refresh(owner);
+    await Promise.all([...f.manager.reapFlights]);
+    assert.equal(f.child.reaped, true);
+    const retained = (await ownedWorktree(owner, taskId))!;
+    assert.equal(retained.released, true);
+    assert.equal(retained.reap, undefined);
+    assert.ok((await stat(f.checkout)).isDirectory());
+    const resumed = {
+      ...f.child,
+      childId: `subagent-child-${"f".repeat(24)}`,
+      spec: { ...f.child.spec },
+    };
+    await provisionWorktrees(
+      [resumed],
+      owner,
+      undefined,
+      () => true,
+      true,
+      undefined,
+      childId,
+      async () => undefined,
+    );
+    const attached = (await ownedWorktree(owner, taskId))!;
+    assert.equal(attached.childId, resumed.childId);
+    assert.equal(attached.released, false);
+    assert.equal(attached.path, retained.path);
+    assert.deepEqual(attached.physicalIdentity, retained.physicalIdentity);
+  } finally {
+    await f.cleanup();
   }
 });
 
