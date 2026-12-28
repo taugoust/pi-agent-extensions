@@ -369,7 +369,6 @@ export class TmuxTerminal implements TerminalBackend {
       eq("pid", String(expected.serverProcessId)),
       [eq("pane_pid", String(expected.processId)), ...tags].reduce(and),
     );
-    if (expected.rootContainerId) guard = and(guard, eq("session_id", expected.rootContainerId));
     if (expected.containerId) guard = and(guard, eq("window_id", expected.containerId));
     const command = commands.map((args) => args.map(quote).join(" ")).join(" ; ");
     const output = await this.run(server, [

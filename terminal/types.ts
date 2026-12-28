@@ -33,7 +33,6 @@ export type PaneDetails = PaneObservation & {
 export type PaneMutationCondition = {
   serverProcessId: number;
   processId: number;
-  rootContainerId?: string;
   containerId?: string;
   tags: Record<string, string>;
 };

@@ -230,7 +230,6 @@ function expectedPane(id: PaneIdentity): PaneMutationCondition {
   return {
     serverProcessId: id.serverPid,
     processId: id.panePid,
-    ...(id.sessionId && !id.windowId ? { rootContainerId: id.sessionId } : {}),
     ...(id.windowId ? { containerId: id.windowId } : {}),
     tags: { "@pi_managed_job_token": id.controlToken ?? "" },
   };
