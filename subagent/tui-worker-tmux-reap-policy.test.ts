@@ -436,7 +436,7 @@ test("#378 dead worker observation cancels its jobs before reap removes them", a
   const native: any = Object.create(TuiNativeManager.prototype);
   native.tmux = f.tmux;
   native.confirmLaunch = () => {};
-  native.settleFromRetained = () => false;
+  native.readRetainedSettlement = () => null;
   native.manifest = () => f.manifest;
   const child: any = { state: "running", spec: {} };
   try {
