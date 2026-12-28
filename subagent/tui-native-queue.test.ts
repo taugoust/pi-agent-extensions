@@ -344,14 +344,12 @@ for (const slowFirst of [false, true]) {
       try {
         f.manager.tmux.launch = TuiWorkerTmux.prototype.launch.bind(f.manager.tmux);
         const caller = await f.manager.tmux.resolveCaller();
-        f.manager.tmux.epoch = async () => caller.serverEpoch;
         f.manager.tmux.scopeStarted = async () => {};
-        f.manager.tmux.locate = async (_socket: string, paneId: string) => {
+        f.manager.tmux.terminal.revalidateCaller = async ({ paneId }: { paneId: string }) => {
           if (paneId === "%2") {
             entered.resolve();
             await blocked.promise;
           }
-          return { ...caller, paneId };
         };
         f.manager.tmux.commitLaunch = async (input: any, launch: any, requestPane: any) => {
           launch.protocol.authorize("processCreated");

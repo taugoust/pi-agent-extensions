@@ -271,7 +271,7 @@ test("early worker exit retains bounded safe startup diagnostics", async () => {
   );
   const placement = { socketPath: "/fixture/tmux", paneId: "%42" };
   (backend as any).inspect = async () => ({ dead: true });
-  (backend as any).currentPlacement = async () => placement;
+  (backend as any).terminal.currentPlacement = async () => placement;
   try {
     const manifest = {
       sessionFile: join(root, "session.jsonl"),
@@ -307,7 +307,7 @@ test("startup timeout retains a safe trust diagnosis rather than terminal secret
   );
   const placement = { socketPath: "/fixture/tmux", paneId: "%42" };
   (backend as any).inspect = async () => ({ dead: false });
-  (backend as any).currentPlacement = async () => placement;
+  (backend as any).terminal.currentPlacement = async () => placement;
   try {
     const manifest = {
       sessionFile: join(root, "session.jsonl"),
@@ -389,7 +389,10 @@ function liveBackend(inspections: { count: number }) {
     await sleep(200); // a slow systemd query
     return { dead: false };
   };
-  (backend as any).currentPlacement = async () => ({ socketPath: "/fixture/tmux", paneId: "%42" });
+  (backend as any).terminal.currentPlacement = async () => ({
+    socketPath: "/fixture/tmux",
+    paneId: "%42",
+  });
   return backend;
 }
 
@@ -499,7 +502,6 @@ test("stopping a failed startup or forcing a stop ends the attempt's whole scope
         },
       }),
     );
-    (backend as any).locate = async () => placement;
     try {
       const manifest = {
         workerEpoch,
@@ -781,7 +783,6 @@ test("public reap retries after prepare_reap refusal and stops its exact group",
   (backend as any).workerStatusTimeoutMs = 100;
   let stopped = false;
   (backend as any).inspect = async () => ({ dead: stopped });
-  (backend as any).locate = async () => placement;
   let stopCalls = 0;
   const stop = backend.forceStop.bind(backend);
   (backend as any).forceStop = async (target: TuiWorkerManifest) => {
@@ -908,7 +909,6 @@ test(
     (backend as any).workerStatusTimeoutMs = 1000;
     let stopped = false;
     (backend as any).inspect = async () => ({ dead: stopped });
-    (backend as any).locate = async () => placement;
     let stopCalls = 0;
     const stop = backend.forceStop.bind(backend);
     let hangingServer: ReturnType<typeof createServer> | undefined;
@@ -1043,7 +1043,6 @@ test(
     (backend as any).workerStatusTimeoutMs = 1000;
     let stopped = false;
     (backend as any).inspect = async () => ({ dead: stopped });
-    (backend as any).locate = async () => placement;
     let stopCalls = 0;
     let signalCalls = 0;
     const stop = backend.forceStop.bind(backend);
