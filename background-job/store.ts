@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import { renderPresentationConfig } from "../terminal/tmux.ts";
 import { worktreeLock } from "../shared/worktree-lock.ts";
 import { privateEvidenceDirectory } from "../shared/readonly-job-ancestry.ts";
 import { step as completionStep } from "./completion-removal-machine.mjs";
@@ -530,8 +531,12 @@ export class JobStore {
     await this.assertPrivateDirectory(this.runtimeRoot);
     await writeFile(
       this.tmuxConfigPath,
-      "set-option -g remain-on-exit on\nset-option -g " +
-        "remain-on-exit-format ''\nset-option -g history-limit 2000\nset-option -g status off\n",
+      renderPresentationConfig({
+        retainOnExit: true,
+        exitFooter: "",
+        historyLimit: 2000,
+        status: false,
+      }),
       { mode: 0o600 },
     );
   }

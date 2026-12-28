@@ -14,6 +14,12 @@ async function fixture(t) {
   const store = new JobStore(join(root, "state"), join(root, "runtime"));
   await store.initialize();
   await store.initializeRuntime();
+  assert.equal(
+    await readFile(store.tmuxConfigPath, "utf8"),
+    "set-option -g remain-on-exit on\nset-option -g remain-on-exit-format ''\n" +
+      "set-option -g history-limit 2000\nset-option -g status off\n",
+  );
+  assert.equal((await stat(store.tmuxConfigPath)).mode & 0o777, 0o600);
   await writeFile(store.socketPath, "mock tmux socket");
   const units = new Map();
   const paneKills = [];

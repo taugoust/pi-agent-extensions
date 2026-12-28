@@ -14,6 +14,20 @@ import type {
   TerminalTarget,
 } from "./types.js";
 
+export function renderPresentationConfig(options: {
+  retainOnExit: boolean;
+  exitFooter: "";
+  historyLimit: number;
+  status: boolean;
+}): string {
+  return (
+    `set-option -g remain-on-exit ${options.retainOnExit ? "on" : "off"}\n` +
+    `set-option -g remain-on-exit-format '${options.exitFooter}'\n` +
+    `set-option -g history-limit ${options.historyLimit}\n` +
+    `set-option -g status ${options.status ? "on" : "off"}\n`
+  );
+}
+
 const exec = promisify(execFile);
 const createdPane = (reply: string, observeProcess = true): CreatedPane => {
   if (!observeProcess) return { paneId: reply };
