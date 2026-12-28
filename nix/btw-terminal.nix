@@ -80,6 +80,19 @@ pkgs.runCommand "pi-btw-terminal-0.61.2"
       "$PWD" ${sdkRoot} ${typeDependencies} src/candidate-entry.ts
     cp declarations/src/candidate-entry.d.ts "$out/candidate-runtime.d.ts"
     cp -R declarations/src/candidate "$out/candidate"
+    node --input-type=module - "$out" <<'JS'
+    import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+    import { dirname, join } from "node:path";
+    const output = process.argv[2];
+    const metadata = JSON.parse(readFileSync(join(output, "metafile.json"), "utf8"));
+    for (const file of Object.keys(metadata.inputs)) {
+      if (file.startsWith("src/candidate/") && /\.(?:mjs|cjs|js)$/.test(file)) {
+        const target = join(output, file.slice("src/".length));
+        mkdirSync(dirname(target), { recursive: true });
+        copyFileSync(file, target);
+      }
+    }
+    JS
 
     cp node_modules/@narumitw/pi-tui-kit/LICENSE "$out/licenses/pi-tui-kit-LICENSE"
     cp node_modules/diff/LICENSE "$out/licenses/diff-LICENSE"
