@@ -9744,13 +9744,13 @@ export class TuiNativeManager {
     });
   }
   private async cancelPendingDescendant(owner: string, g: Group, target: Child, params: any) {
-    const finishedOwner = await this.finishedCoordinatorOwner(g.owner);
-    const stoppedOwner = !finishedOwner && (await this.stoppedGoalOwner(g.owner));
     const expected = {
       childId: target.childId,
       taskId: target.taskId,
       attempt: target.attempt ?? 1,
     };
+    const finishedOwner = await this.finishedCoordinatorOwner(g.owner);
+    const stoppedOwner = !finishedOwner && (await this.stoppedGoalOwner(g.owner));
     g = g.owner === this.owner ? (this.groups.get(g.id) ?? g) : this.readGroupFromDisk(g.id);
     const latest = g.children.find((child) => child.childId === expected.childId);
     if (
