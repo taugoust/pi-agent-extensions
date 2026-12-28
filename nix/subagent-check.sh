@@ -217,6 +217,7 @@ runtimeSources=(
   progress
   permission-gate
   background-job
+  terminal
   questionnaire
   idle-context-warning
   reload-on-deploy

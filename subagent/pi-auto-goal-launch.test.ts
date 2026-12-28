@@ -10,7 +10,9 @@ import {
   forgeRepository,
   gitForgeRepository,
   TuiWorkerTmux,
+  processIdentity,
 } from "./tui-worker-tmux.ts";
+import { terminalFixture, gateScript } from "../tests/terminal-fixture.ts";
 import { atomicPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
 import { managedGoalBinding } from "./managed-goal.ts";
 import { activatePiAutoGoalWorker } from "./pi-auto-goal-worker.ts";
@@ -32,24 +34,18 @@ const assignment = {
 };
 
 async function fakeBackend(directory: string) {
-  const backend = new TuiWorkerTmux();
-  const calls: string[][] = [];
-  (backend as any).epoch = async () => "1:2";
-  (backend as any).locate = async (_socket: string, pane: string, nonce: string) => ({
-    socketPath: "/tmp/fake-tmux",
-    serverEpoch: "1:2",
-    sessionId: "$1",
-    windowId: "@1",
-    paneId: pane,
-    ownershipNonce: nonce,
-  });
-  (backend as any).run = async (_socket: string, args: string[]) => {
-    calls.push(args);
-    if (args[0] === "new-window" || args[0] === "new-session") return `%42 ${process.pid}`;
-    if (args.at(-1) === "#{pane_pid}") return String(process.pid);
-    if (args.at(-1) === "#{pid}") return String(process.pid);
-    return "";
-  };
+  const calls: string[] = [];
+  const backend = new TuiWorkerTmux(
+    "tmux",
+    terminalFixture({
+      createContainer: async (_server, _root, launch) => {
+        calls.push(launch.command);
+        await writeFile(join(directory, "scope-entered"), "", { mode: 0o600 });
+        return { paneId: "%42", processId: process.pid };
+      },
+    }),
+  );
+
   const input: any = {
     directory,
     ownerSessionId: "owner",
@@ -60,7 +56,7 @@ async function fakeBackend(directory: string) {
     cwd: directory,
     caller: {
       socketPath: "/tmp/fake-tmux",
-      serverEpoch: "1:2",
+      serverEpoch: await processIdentity(process.pid),
       sessionId: "$1",
       windowId: "@1",
       paneId: "%1",
@@ -422,10 +418,7 @@ test("native Goal keeps its existing argv and creates no pi-auto state", async (
     };
     input.workerExtension = "/trusted/tui-worker-extension.ts";
     await backend.launch(input);
-    const command =
-      calls
-        .find((args) => args[0] === "new-window")
-        ?.find((arg) => arg.includes("PASEO_MANAGED_LAUNCH=")) ?? "";
+    const command = gateScript(calls[0]);
     assert.ok(command.includes(`'${pi}' '--session' '${join(root, "worker", "session.jsonl")}'`));
     assert.ok(command.includes("'--extension' '/trusted/tui-worker-extension.ts'"));
     assert.doesNotMatch(command, /--goal/);

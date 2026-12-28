@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
+import { terminalFixture } from "../tests/terminal-fixture.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { BackgroundJobManager } from "../background-job/manager.ts";
@@ -51,13 +52,16 @@ async function fixture() {
     }),
   };
   store.writeState(state);
-  const tmux = new TuiWorkerTmux();
   const calls: string[] = [];
+  const tmux = new TuiWorkerTmux(
+    "tmux",
+    terminalFixture({
+      closePane: async () => {
+        calls.push("kill-pane");
+      },
+    }),
+  );
   (tmux as any).inspect = async () => ({ dead: true });
-  (tmux as any).run = async (_socket: string, args: string[]) => {
-    calls.push(args[0] === "if-shell" ? "kill-pane" : args[0]);
-    return "";
-  };
   return { root, manifest, store, tmux, calls };
 }
 
@@ -145,13 +149,16 @@ async function liveReapFixture(
       dead = true;
     },
   });
-  const backend = new TuiWorkerTmux();
   const kills: string[] = [];
+  const backend = new TuiWorkerTmux(
+    "tmux",
+    terminalFixture({
+      closePane: async (_server, pane) => {
+        kills.push(pane);
+      },
+    }),
+  );
   (backend as any).inspect = async () => ({ dead });
-  (backend as any).run = async (_socket: string, args: string[]) => {
-    kills.push(args[0]);
-    return "";
-  };
   await server.start();
   return {
     root,

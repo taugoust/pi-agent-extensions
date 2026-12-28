@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { LaunchFailedBeforeProcess } from "./launch-record.ts";
-import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
+import { TuiWorkerTmux, processIdentity } from "./tui-worker-tmux.ts";
+import { terminalFixture } from "../tests/terminal-fixture.ts";
 
 test("launch errors before a process request carry live evidence", async () => {
   const tmux = new TuiWorkerTmux();
@@ -19,31 +20,47 @@ test("siblings replace missing or foreign group windows without touching them", 
   for (const state of ["missing", "untagged", "foreign", "owned"]) {
     await t.test(`${state} window`, async () => {
       const root = mkdtempSync(join(tmpdir(), "launch-group-window-"));
-      const backend = new TuiWorkerTmux();
-      const calls: string[][] = [];
       const joined = state === "owned";
       const windowId = joined ? "@2" : "@3";
-      (backend as any).epoch = async () => "1:2";
-      (backend as any).scopeStarted = async () => {};
-      (backend as any).locate = async (_socket: string, paneId: string, nonce: string) => ({
-        socketPath: "/tmp/fake",
-        serverEpoch: "1:2",
-        sessionId: "$1",
-        windowId: paneId === "%1" ? "@1" : windowId,
-        paneId,
-        ownershipNonce: nonce,
-      });
-      (backend as any).run = async (_socket: string, args: string[]) => {
-        calls.push(args);
-        if (args[0] === "show-option") {
-          assert.equal(args[args.indexOf("-t") + 1], "@2");
-          if (state === "missing") throw new Error("Missing fixture window");
-          return joined ? groupId : state === "untagged" ? "" : "another-group";
-        }
-        if (["split-window", "new-window", "new-session"].includes(args[0]))
-          return `%42 ${process.pid}`;
-        return "";
+      const allocations: string[] = [];
+      const touched: string[] = [];
+      const presentation: string[] = [];
+      const allocate = async (container: string) => {
+        allocations.push(container);
+        return { paneId: "%42", processId: process.pid };
       };
+      const backend = new TuiWorkerTmux(
+        "tmux",
+        terminalFixture({
+          inspectPane: async (_server, paneId) => ({
+            containerPath: ["$1", paneId === "%1" ? "@1" : windowId],
+            paneId,
+            processId: process.pid,
+            exited: false,
+          }),
+          readTag: async (_server, container) => {
+            assert.equal(container, "@2");
+            if (state === "missing") throw new Error("Missing fixture window");
+            return joined ? groupId : state === "untagged" ? "" : "another-group";
+          },
+          createPane: async (_server, container) => allocate(container),
+          createContainer: async () => allocate("new"),
+          setPresentation: async (_server, target) => {
+            touched.push(target.id);
+            presentation.push(target.setting);
+          },
+          setTitle: async (_server, target) => {
+            touched.push(target.id);
+          },
+          setTag: async (_server, target) => {
+            touched.push(target.id);
+          },
+          setLayout: async (_server, container) => {
+            touched.push(container);
+          },
+        }),
+      );
+      (backend as any).scopeStarted = async () => {};
       try {
         const manifest = await backend.launch({
           directory: root,
@@ -55,7 +72,7 @@ test("siblings replace missing or foreign group windows without touching them", 
           cwd: root,
           caller: {
             socketPath: "/tmp/fake",
-            serverEpoch: "1:2",
+            serverEpoch: await processIdentity(process.pid),
             sessionId: "$1",
             windowId: "@1",
             paneId: "%1",
@@ -67,25 +84,10 @@ test("siblings replace missing or foreign group windows without touching them", 
           launchMode: "none",
         });
         assert.equal(manifest.placement?.windowId, windowId);
-        const allocations = calls.filter((args) =>
-          ["split-window", "new-window", "new-session"].includes(args[0]),
-        );
-        assert.equal(allocations.length, 1);
-        assert.equal(allocations[0][0], joined ? "split-window" : "new-window");
-        assert.equal(
-          calls.some((args) => args.includes("automatic-rename") && args.includes("off")),
-          !joined,
-        );
-        assert.equal(
-          calls.some((args) => args.includes("allow-rename") && args.includes("off")),
-          !joined,
-        );
-        if (joined) assert.equal(allocations[0][allocations[0].indexOf("-t") + 1], "@2");
-        else
-          assert.deepEqual(
-            calls.filter((args) => args.includes("@2") && args[0] !== "show-option"),
-            [],
-          );
+        assert.deepEqual(allocations, [joined ? "@2" : "new"]);
+        assert.equal(presentation.includes("automaticName"), !joined);
+        assert.equal(presentation.includes("allowNameChanges"), !joined);
+        if (!joined) assert.equal(touched.includes("@2"), false);
         assert.equal(readFileSync(join(root, "launch-ready"), "utf8"), "ready\n");
       } finally {
         rmSync(root, { recursive: true, force: true });
