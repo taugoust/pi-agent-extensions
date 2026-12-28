@@ -52,39 +52,23 @@ changes require separate approval.
 
 ## Linux hc endpoint discovery
 
-`hc-endpoint.ts` exports `resolveHcEndpoint(pythonExecutable, env)` independently of any host or
-runtime selector. It mirrors the packaged hc 0.1.23 `Paths::from_env`, `platform/unix.rs` and
-`config::load`. It returns an absolute socket path relative to the caller's working directory. It
-validates the trimmed session and hc socket length limit. A nonempty `HC_SOCKET` wins without
-reading config. Otherwise it parses the entire XDG or HOME config with `tomli` 2.4.0, which supports
-TOML 1.1 like the packaged hc parser, including `\\xHH` escapes. Python 3.13's standard `tomllib` is
-not sufficient. Like hc, unreadable, malformed or incorrectly typed config selects defaults. Unknown
-fields are ignored. Accepted shell and headless values skip later business validation.
+`hc-endpoint.ts` exports `resolveHcEndpoint(env)` using only Node built-ins. A nonempty `HC_SOCKET`
+wins. Otherwise it uses the packaged hc 0.1.23 Linux defaults from `paths.rs` and
+`platform/unix.rs`. The trimmed `HC_SESSION` selects the session, with blank values choosing
+`default`. Sockets go under `XDG_RUNTIME_DIR/herdr-core`, then an existing
+`/run/user/<uid>/herdr-core`, then the session state directory under `XDG_STATE_HOME` or
+`HOME/.local/state`. Empty XDG values use their defaults. Relative socket paths are returned
+relative to the caller's working directory as absolute paths.
 
-Defaults use `XDG_RUNTIME_DIR`, then an existing `/run/user/<uid>`, then the session state directory
-under `XDG_STATE_HOME` or `HOME/.local/state`. Empty XDG values use their defaults. Config is under
-`XDG_CONFIG_HOME` or `HOME/.config`. Blank `HC_SESSION` selects `default`. Neither
-`HC_TERMINAL_SOCKET` nor Herdr placement variables override hc's discovery contract.
+This intentionally does not read hc config. Set `HC_SOCKET` for any configured nondefault socket.
+The packaged CLI offers no nonstarting endpoint query. On Linux, `hc server status` starts a missing
+core because `platform/unix.rs` allows it and `cli.rs` calls `connect_or_start`. `hc connect` also
+starts a missing core. Neither command is suitable for discovery.
 
-The caller must supply a trusted absolute `/nix/store/.../bin/python3` executable from
-`pkgs.python3.withPackages (ps: [ ps.tomli ])` using the existing Nixpkgs input. That input provides
-Python 3.13.14 and `tomli` 2.4.0. Parsing uses one isolated `python3 -I` process with a five-second
-timeout. The packaged parser must be importable under `-I`. There is no PATH lookup, parser fallback
-or escape preprocessing. Python and tomli are not bundled here. The future package/module still
-needs to supply that Python environment's `/bin/python3` as a trusted runtime argument to the
-selector. `nix/module.nix` currently references plain Python only for activation scripts and does
-not expose this runtime dependency. This helper does not complete that wiring.
-
-Resolution makes no connection, creates no directories, never invokes hc and never starts a core. It
-does not verify socket ownership, protocol identity or workload liveness. The future host and
-selector must check the chosen endpoint and refuse unreachable hc with a start-or-point-at-hc error.
-There is no tmux fallback or backend selection here.
-
-After `tsc -p terminal`, run the compact public behavior test with private paths and an explicit
-Nix-store Python environment containing tomli. Set `root=$(mktemp -d /tmp/hcep.XXXXXX)` and run
-`env -i HOME="$root" XDG_CONFIG_HOME="$root/config" XDG_RUNTIME_DIR="$root/run"`
-`HC_TEST_PYTHON=/nix/store/<python>/bin/python3 /absolute/node --test terminal/hc-endpoint.test.mjs`
-under a timeout. Remove the private root afterward.
+Resolution makes no connection, creates no directories and never invokes hc. There is no Python,
+TOML parser, new runtime dependency or PATH lookup. The caller must pass the chosen path to the host
+for socket checks and protocol probing and refuse unreachable hc with a start-or-point-at-hc error.
+There is no backend selection, autostart, silent tmux fallback or workload-liveness claim here.
 
 ## Herdr viewer placement
 
@@ -129,9 +113,10 @@ advertises attach and guarded mutations as `none`. Viewers run the hc attach CLI
 attach stream, subscriptions, routing or workload-liveness inference is implemented here.
 
 Build `terminal/dist`, then run `node --test terminal/hc.test.mjs` against an external private core.
-The fixture owner supplies `env -i`, private HOME and runtime paths, `HC_SOCKET` and `HC_BINARY`,
-and stops the core afterward. The single real test checks argv, labels, diagnostics and explicit
-kill.
+The fixture owner supplies `env -i`, private HOME and XDG paths, `HC_SESSION`, `HC_SOCKET` and
+`HC_BINARY`. Start the core at `$XDG_RUNTIME_DIR/herdr-core/$HC_SESSION.sock` so the same test
+checks explicit and default endpoint resolution. Stop the core afterward. The single real test also
+checks argv, labels, diagnostics and explicit kill.
 
 `tsc -p terminal` emits ESM and declarations into `terminal/dist`. The background-job check builds
 this artifact and exercises its implementation through the migrated placement consumer. The package
