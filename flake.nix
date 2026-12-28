@@ -177,6 +177,9 @@
             ];
           };
         }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          inherit (nixpkgs-pi.legacyPackages.${system}) herdr-core herdr;
+        }
         // pkgs.lib.optionalAttrs (hasTlx system) {
           tlx = pkgs.callPackage ./nix/tlx.nix {
             inherit (self.packages.${system}) apalache-tla-modules;
