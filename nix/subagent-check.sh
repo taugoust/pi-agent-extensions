@@ -9,6 +9,9 @@ export PI_TUI_WORKER_STATE_ROOT="$TMPDIR/tui-worker-state"
 workdir="$TMPDIR/subagent-check"
 mkdir -p "$PI_CODING_AGENT_DIR" "$PI_TUI_WORKER_STATE_ROOT" \
   "$workdir/src/subagent" "$workdir/src/shared" "$workdir/out"
+cp -R "$piAutoBundle/." "$workdir/src/"
+cp -R "$piAutoBundle/." "$workdir/out/"
+chmod -R u+rwX "$workdir/src" "$workdir/out"
 cp -R "$srcRoot/workflows" "$workdir/src/"
 sources=(
   subagent/worker-interactions-machine.ts
@@ -189,7 +192,7 @@ if [[ "$tier" = fast ]]; then
   node --test "$workdir/out/subagent/platform.test.js"
   node --test "$workdir/out/shared/root-prompt-relay.test.js"
   node --test "$workdir/out/subagent/config.test.js"
-  cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
+  cp -R "$srcRoot/subagent/agents/." "$workdir/out/subagent/agents/"
   node --test "$workdir/out/subagent/profiles.test.js"
   # Only Pi Auto bundles host saved-Goal coordinators and their account enforcement.
   for helper in accounts account-store storage account-activation account-controls \
@@ -201,8 +204,6 @@ if [[ "$tier" = fast ]]; then
   for dependency in proper-lockfile graceful-fs signal-exit; do
     [ -f "$piAutoBundle/openai-accounts/node_modules/$dependency/package.json" ]
   done
-  ! jq -e '.pi.extensions[] | strings | contains("openai-accounts")' \
-    "$piAutoBundle/package.json" >/dev/null
   node --test "$workdir/out/subagent/pi-auto-account-routing.test.js"
   node --test "$workdir/out/shared/session-routing.test.js"
   node --test "$workdir/out/shared/model-tiers.test.js"
@@ -219,6 +220,7 @@ fi
 # Native TUI tests need TS transformation, including constructor parameter properties.
 # The real Pi, when supplied, uses a local provider: no model/API requests.
 mkdir -p "$workdir/tui-runtime"
+cp -R "$piAutoBundle/." "$workdir/tui-runtime/"
 runtimeSources=(
   tests
   subagent
@@ -405,6 +407,6 @@ if [[ "$tier" = fast ]]; then
   test -d "$piAutoBundle/openai-accounts/node_modules/graceful-fs"
   test -d "$piAutoBundle/openai-accounts/node_modules/signal-exit"
   timeout 150s node "$srcRoot/tests/package-load.mjs" "$piBin" \
-    "$piAutoBundle/index.ts" --expect sandbox tasks background-jobs !goal !worktree
+    "$piAutoBundle/index.ts" --expect sandbox tasks background-jobs !goal !worktree !accounts
 fi
 touch "$out"

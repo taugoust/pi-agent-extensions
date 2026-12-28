@@ -15,13 +15,17 @@ assert.equal(background.backgroundSubagentsSurviveShutdown("reload"), true);
 for (const reason of ["quit", "new", "resume", "fork", undefined]) {
   assert.equal(background.backgroundSubagentsSurviveShutdown(reason), false);
 }
-globalThis[permissionProtocol.SUBAGENT_PERMISSION_SELECTION_KEY] = {
+permissionProtocol.installSubagentPermissionSelection({
   protocol: 1,
   selected: true,
   conflict: false,
-};
+});
 assert.throws(() => permissionProtocol.currentSubagentPermissionAuthority(), Error);
-delete globalThis[permissionProtocol.SUBAGENT_PERMISSION_SELECTION_KEY];
+permissionProtocol.installSubagentPermissionSelection({
+  protocol: 1,
+  selected: false,
+  conflict: false,
+});
 
 const permissionRequest = (command) => ({
   subagentId: "reload-child",
@@ -892,36 +896,7 @@ assert.equal(
 );
 assert.equal(reloadLaunchRaceManager.activateSession("session-reload-launch-race"), true);
 
-const legacyPendingNotifications = new Set(["reload-notification"]);
-const legacyInFlightNotifications = new Set(["reload-notification-in-flight"]);
-globalThis.__paeBackgroundSubagentNotificationV1 = {
-  idlePending: legacyPendingNotifications,
-  idleInFlight: legacyInFlightNotifications,
-  deliveryClaims: new Set(["legacy-claim"]),
-};
 const notificationState = background.sharedBackgroundSubagentNotificationState();
-assert.equal(
-  notificationState.idlePending,
-  legacyPendingNotifications,
-  "notification migration discarded pending delivery",
-);
-assert.equal(
-  notificationState.idleInFlight,
-  legacyInFlightNotifications,
-  "notification migration discarded in-flight delivery",
-);
-assert(
-  notificationState.deliveryClaims instanceof Map,
-  "notification migration retained incompatible claim identity",
-);
-assert(
-  notificationState.consumed instanceof Set,
-  "notification migration omitted consumption arbitration",
-);
-assert(
-  notificationState.consumptionPending instanceof Set,
-  "notification migration omitted accepted-result tracking",
-);
 assert.equal(background.sharedBackgroundSubagentNotificationState(), notificationState);
 notificationState.idlePending.clear();
 notificationState.idleInFlight.clear();

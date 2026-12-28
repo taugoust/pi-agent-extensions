@@ -112,6 +112,22 @@ for (const source of program.getSourceFiles()) {
   if (!own(source.fileName)) continue;
   const key = moduleKey(source.fileName);
   const edges = graph.get(key) ?? new Set();
+  for (const reference of source.referencedFiles) {
+    const target = ts.resolveTripleslashReference(reference.fileName, source.fileName);
+    if (own(target)) edges.add(moduleKey(target));
+  }
+  for (const reference of source.typeReferenceDirectives) {
+    const target = ts.resolveTypeReferenceDirective(
+      reference.fileName,
+      source.fileName,
+      options,
+      host,
+      undefined,
+      undefined,
+      reference.resolutionMode,
+    ).resolvedTypeReferenceDirective?.resolvedFileName;
+    if (target && own(target)) edges.add(moduleKey(target));
+  }
   const visit = (node) => {
     const specifier = moduleSpecifier(node, source);
     if (specifier) {

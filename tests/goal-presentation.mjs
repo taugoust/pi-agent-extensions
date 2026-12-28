@@ -27,6 +27,7 @@ const { registerGoalManagement } = await jiti.import(
   join(sourceRoot, "workflows/goal/model-control.ts"),
 );
 const { GoalRuntime } = await jiti.import(join(sourceRoot, "workflows/goal/runtime.ts"));
+const workflow = await jiti.import(join(sourceRoot, "workflows/service-contract.ts"));
 const { createLifetime } = await jiti.import(join(sourceRoot, "shared/runtime-lifetime.ts"));
 const { bindGoalMutations } = await jiti.import(join(sourceRoot, "workflows/goal/mutations.ts"));
 const { mutateProgress } = await jiti.import(join(sourceRoot, "shared/goal-progress.ts"));
@@ -86,7 +87,7 @@ test("goal_manage creates paused saved goals and dispatches controls", async () 
   assert.match(JSON.stringify(f.tool.parameters), /"start"/);
   assert.equal(f.tool.parameters.properties.start, undefined);
   assert.equal(f.tool.parameters.properties.brief.maxLength, 4000);
-  globalThis.__paeWorkflowsV1 = {
+  const releaseWorkflow = workflow.installWorkflowService({
     protocol: 1,
     sessionId: "offline",
     async manageSavedGoal(params, ctx) {
@@ -98,7 +99,7 @@ test("goal_manage creates paused saved goals and dispatches controls", async () 
         };
       return { scope: "saved", goals: [{ id: "saved-id", status: "paused", revision: 9 }] };
     },
-  };
+  });
   try {
     const list = await f.execute({ scope: "saved", action: "list" });
     assert.equal(JSON.parse(plain(list)).goals[0].id, "saved-id");
@@ -134,10 +135,10 @@ test("goal_manage creates paused saved goals and dispatches controls", async () 
     assert.equal(f.runtime.activeGoal, undefined);
     await assert.rejects(f.execute({ action: "start", goal_id: "saved-id" }));
     await assert.rejects(f.execute({ action: "update", brief: "saved-only" }));
-    globalThis.__paeWorkflowsV1.sessionId = "foreign";
+    workflow.workflowService.sessionId = "foreign";
     await assert.rejects(f.execute({ scope: "saved", action: "list" }));
   } finally {
-    delete globalThis.__paeWorkflowsV1;
+    releaseWorkflow();
   }
 });
 

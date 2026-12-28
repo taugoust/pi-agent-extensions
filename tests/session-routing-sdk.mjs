@@ -24,6 +24,7 @@ const { AccountStore, InMemoryAccountStorageBackend } = await load.import(
   "../openai-accounts/account-store.ts",
 );
 const routing = await load.import("../shared/session-routing.ts");
+const controls = await load.import("../shared/account-controls.ts");
 const CODEX = "openai-codex";
 const claims = (id) => ({ sub: id, "https://api.openai.com/auth": { chatgpt_account_id: id } });
 const token = (id) =>
@@ -224,7 +225,7 @@ test(
         });
         owners.push(owner);
         await session.bindExtensions({ onError: (error) => errors.push(error) });
-        return { session, owner, ctx: refs.ctx, controls: globalThis.__paeAccountControlsV1 };
+        return { session, owner, ctx: refs.ctx, controls: controls.accountControls };
       }
       const parent = await session();
       assert.equal(parent.session.model.provider, CODEX);
@@ -241,8 +242,8 @@ test(
       async function select(accountId) {
         // Real workers live in separate Pi processes. Temporarily select the
         // parent's service slot to model that process-local singleton faithfully.
-        const active = globalThis.__paeAccountControlsV1;
-        globalThis.__paeAccountControlsV1 = parent.controls;
+        const active = controls.accountControls;
+        controls.installAccountControls(parent.controls);
         try {
           const snapshot = await parent.controls.getSnapshot({
             sessionId: rootId,
@@ -259,7 +260,7 @@ test(
           });
           assert.equal(result.ok, true, JSON.stringify(result));
         } finally {
-          globalThis.__paeAccountControlsV1 = active;
+          controls.installAccountControls(active);
         }
       }
       await select("Work");
@@ -270,12 +271,12 @@ test(
         alpha,
         "already dispatched child request retained its old account",
       );
-      const childService = globalThis.__paeAccountControlsV1;
-      globalThis.__paeAccountControlsV1 = parent.controls;
+      const childService = controls.accountControls;
+      controls.installAccountControls(parent.controls);
       try {
         await parent.session.prompt("still warm after account switch");
       } finally {
-        globalThis.__paeAccountControlsV1 = childService;
+        controls.installAccountControls(childService);
       }
       assert.notEqual(
         parent.session.messages.at(-1)?.stopReason,

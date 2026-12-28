@@ -30,6 +30,8 @@ const jiti = createJiti(import.meta.url, {
   },
 });
 const { default: workflows } = await jiti.import("../workflows/index.ts");
+const workflow = await jiti.import("../workflows/service-contract.ts");
+const execution = await jiti.import("../workflows/goal-execution.ts");
 const { configureGoalBackend } = await jiti.import("../shared/goal-backend-settings.ts");
 const text = (message) =>
   typeof message.content === "string"
@@ -76,7 +78,7 @@ test(
         workflows(pi, { goalSettingsPath: join(directory, "goal-settings.json") });
         configureGoalBackend({ taskData: join(directory, "taskwarrior") });
         pi.on("session_start", async () => {
-          const service = globalThis.__paeWorkflowsV1;
+          const service = workflow.workflowService;
           const identity = {
             sessionId: service.sessionId,
             serviceEpoch: service.serviceEpoch,
@@ -183,7 +185,7 @@ test(
               assert.deepEqual(updated.tasks.slice(2, 4), [original.tasks[2], original.tasks[1]]);
               assert.equal(updated.tasks[4].text, "e\u0301".repeat(503));
               assert.equal(updated.tasks[4].status, "pending");
-              assert.equal(globalThis.__paeDelegatedGoalExecutorV1, undefined);
+              assert.equal(execution.delegatedGoalExecutor, undefined);
               content = [
                 {
                   type: "text",
@@ -273,7 +275,7 @@ test(
         ),
       );
       assert.deepEqual(errors, []);
-      const service = globalThis.__paeWorkflowsV1;
+      const service = workflow.workflowService;
       const final = await service.handle({
         sessionId: service.sessionId,
         serviceEpoch: service.serviceEpoch,

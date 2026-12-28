@@ -39,6 +39,7 @@ const { DEFAULT_PROGRESS_SETTINGS } = await jiti.import(join(source, "progress/s
 const { validateProgressMutation } = await jiti.import(join(source, "progress/progress-state.ts"));
 const { bindGoalMutations } = await jiti.import(join(source, "workflows/goal/mutations.ts"));
 const { installQuietState } = await jiti.import(join(source, "shared/quiet-state.ts"));
+const { harnessReadOnly } = await jiti.import(join(source, "shared/harness-readonly.ts"));
 const { GoalWaitTimer } = await jiti.import(join(source, "workflows/goal/wait.ts"));
 const call = (name, args) => ({
   type: "toolCall",
@@ -724,8 +725,8 @@ test(
   () =>
     isolated(async (directory) => {
       const f = await fixture(directory, startScript),
-        key = "__paeHarnessReadOnlyV1",
-        old = globalThis[key];
+        oldJobs = harnessReadOnly.jobs,
+        oldSubagents = harnessReadOnly.subagents;
       try {
         await f.session.prompt("Create and wait.");
         await f.session.waitForIdle();
@@ -733,7 +734,7 @@ test(
         const childId = `subagent-child-${"a".repeat(24)}`;
         const jobId = `subagent-job-${"b".repeat(24)}`;
         const taskId = `subagent-task-${"c".repeat(24)}`;
-        globalThis[key] = {
+        Object.assign(harnessReadOnly, {
           protocol: 1,
           jobs: {
             protocol: 1,
@@ -768,7 +769,7 @@ test(
               };
             },
           },
-        };
+        });
         // A real persisted queue receipt, matched only against the verified child ID.
         f.session.sessionManager.appendCustomEntry("harness-state-receipt", {
           v: 1,
@@ -806,8 +807,10 @@ test(
         );
         assert.equal(status.details.goal.lastBlocker.repeatedTurns, 3);
       } finally {
-        if (old === undefined) delete globalThis[key];
-        else globalThis[key] = old;
+        if (oldJobs === undefined) delete harnessReadOnly.jobs;
+        else harnessReadOnly.jobs = oldJobs;
+        if (oldSubagents === undefined) delete harnessReadOnly.subagents;
+        else harnessReadOnly.subagents = oldSubagents;
         await f.dispose();
       }
     }),

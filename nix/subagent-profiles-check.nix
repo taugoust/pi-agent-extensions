@@ -5,14 +5,19 @@
   extensionBundle,
 }:
 let
+  fixture = pkgs.writeText "subagent-profiles-native-fixture.ts" (
+    builtins.replaceStrings [ ''from "../'' ] [ ''from "${extensionBundle}/'' ] (
+      builtins.readFile "${self}/tests/subagent-profiles-native-fixture.ts"
+    )
+  );
   # Test-owned immutable launchers, without host AgentSH/Paseo or real credentials.
   launcher = pkgs.writeShellScriptBin "pi-profiles-test-worker" ''
     source ${./subagent-profiles-check/launcher.sh} \
-      ${pkgs.lib.getExe piPackage} ${self}/tests/subagent-profiles-native-fixture.ts "$@"
+      ${pkgs.lib.getExe piPackage} ${fixture} "$@"
   '';
   driver = pkgs.writeShellScript "pi-profiles-tmux-driver" ''
     source ${./subagent-profiles-check/driver.sh} \
-      ${self} ${pkgs.lib.getExe piPackage} ${extensionBundle}
+      ${self} ${pkgs.lib.getExe piPackage} ${extensionBundle} ${fixture}
   '';
 in
 pkgs.runCommand "pi-subagent-profiles-native-check"

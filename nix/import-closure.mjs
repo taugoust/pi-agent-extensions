@@ -87,7 +87,19 @@ export function importClosure(rootArg, entryArgs) {
     traversed.add(file);
     const source = ts.createSourceFile(file, ts.sys.readFile(file), ts.ScriptTarget.Latest, true);
     for (const reference of source.referencedFiles) {
-      pending.push(resolve(file, "..", reference.fileName));
+      pending.push(ts.resolveTripleslashReference(reference.fileName, file));
+    }
+    for (const reference of source.typeReferenceDirectives) {
+      const target = ts.resolveTypeReferenceDirective(
+        reference.fileName,
+        file,
+        { moduleResolution: ts.ModuleResolutionKind.Bundler },
+        ts.sys,
+        undefined,
+        undefined,
+        reference.resolutionMode,
+      ).resolvedTypeReferenceDirective?.resolvedFileName;
+      if (target?.startsWith(`${root}${sep}`)) pending.push(target);
     }
     const visit = (node) => {
       let specifier = moduleSpecifier(node, source)?.text;

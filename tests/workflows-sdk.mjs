@@ -27,6 +27,8 @@ sdk.initTheme("dark", false);
 const { createAssistantMessageEventStream } = await import("@earendil-works/pi-ai");
 const jiti = createJiti(import.meta.url),
   { default: workflows } = await jiti.import("../workflows/index.ts");
+const workflow = await jiti.import("../workflows/service-contract.ts");
+const execution = await jiti.import("../workflows/goal-execution.ts");
 const { createWorktreeSettingsRuntime } = await jiti.import("../workflows/worktree/settings.ts");
 const { provisionWorktrees, releaseWorktree, ownedWorktrees } = await jiti.import(
   "../shared/subagent-worktrees.ts",
@@ -250,7 +252,7 @@ async function fixture(mode = "text", existing) {
   const selectedModel = runtime.getModel("openai", "gpt-6-luna");
   assert.ok(selectedModel);
   await session.setModel(selectedModel);
-  const service = globalThis.__paeWorkflowsV1;
+  const service = workflow.workflowService;
   assert.ok(service);
   const snapshot = () =>
     service.handle({
@@ -479,7 +481,8 @@ test(
     const f = await fixture();
     const previousAgentDir = process.env.PI_CODING_AGENT_DIR,
       previousState = process.env.PI_TUI_WORKER_STATE_ROOT;
-    const previousExecutor = globalThis.__paeDelegatedGoalExecutorV1;
+    const previousExecutor = execution.delegatedGoalExecutor;
+    let releaseExecutor;
     process.env.PI_CODING_AGENT_DIR = join(f.root, "agent");
     // Worker control sockets must fit the Unix socket path limit, so keep this root short.
     const stateRoot = await mkdtemp(join(tmpdir(), "pi-tui-"));
@@ -494,7 +497,7 @@ test(
         taskId = `subagent-task-${id}`,
         childId = `subagent-child-${id}`,
         jobId = `subagent-job-${id}`;
-      globalThis.__paeDelegatedGoalExecutorV1 = {
+      releaseExecutor = execution.installDelegatedGoalExecutor({
         protocol: 1,
         sessionId: rootSession,
         activate() {},
@@ -508,7 +511,7 @@ test(
         },
         async pause() {},
         async resume() {},
-      };
+      });
       let s = await f.start("goals.create", {
         expectedGoalId: null,
         objective: "Group authoritative worktrees",
@@ -643,7 +646,8 @@ test(
         Date.now = now;
       }
     } finally {
-      globalThis.__paeDelegatedGoalExecutorV1 = previousExecutor;
+      releaseExecutor?.();
+      if (previousExecutor) execution.installDelegatedGoalExecutor(previousExecutor);
       if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
       else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
       if (previousState === undefined) delete process.env.PI_TUI_WORKER_STATE_ROOT;
