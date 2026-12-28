@@ -71,7 +71,7 @@ import { verifyOwnedIntegrationWorktree } from "../shared/subagent-worktrees.ts"
 import { openRetainedSession } from "./retained-session.ts";
 
 import { Text } from "@mariozechner/pi-tui";
-import { Type } from "@sinclair/typebox";
+import { Type, type TSchema } from "@sinclair/typebox";
 
 import {
   agentSHRuntimeDisposition,
@@ -463,7 +463,7 @@ export async function resolveSubagentProfiles(
   if (!items) return await resolve(params);
   // Keep profile-only fields off the existing backend wire contracts.
   const { agentScope: _scope, ...group } = params;
-  const resolved = [];
+  const resolved: Awaited<ReturnType<typeof resolve>>[] = [];
   for (const item of items) resolved.push(await resolve(item));
   return { ...group, ...(Array.isArray(params.tasks) ? { tasks: resolved } : { chain: resolved }) };
 }
@@ -1518,6 +1518,12 @@ function withoutDescriptions<T>(schema: T): T {
 const SubagentItemFields = withoutDescriptions(SubagentItem);
 
 function subagentParams(agentsh: boolean) {
+  const timeout: Record<string, TSchema> = {};
+  if (process.env.PI_AGENTSH_EXPOSE_SUBAGENT_TIMEOUT === "1")
+    timeout.timeout_ms = Type.Optional(Type.Number({
+      minimum: 1,
+      description: "Launch only. Optional shorter AgentSH execution timeout in milliseconds.",
+    }));
   // Keep a flat object for provider/tool-schema compatibility. Advertise the
   // operation-specific shapes in descriptions; validate before any dispatch.
   // Launch overrides must never be silently dropped from a resume/control call.
@@ -1764,17 +1770,7 @@ function subagentParams(agentsh: boolean) {
           "(task and acceptance required). Max 8. Each task may use {previous}.",
       }),
     ),
-    ...(process.env.PI_AGENTSH_EXPOSE_SUBAGENT_TIMEOUT === "1"
-      ? {
-          timeout_ms: Type.Optional(
-            Type.Number({
-              minimum: 1,
-              description:
-                "Launch only: optional shorter AgentSH execution timeout in milliseconds.",
-            }),
-          ),
-        }
-      : {}),
+    ...timeout,
   });
 }
 
@@ -1783,8 +1779,8 @@ export default function (pi: ExtensionAPI) {
   registerSubagentRoutingControls(pi);
   const quietState = installQuietState(pi);
   const guidanceUpdate = (
-    record: import("./guidance.ts").GuidanceRecord,
-  ): import("../shared/quiet-state.js").QuietUpdate => {
+    record: import("../shared/guidance-contract.ts").GuidanceRecord,
+  ): import("../shared/quiet-state-contract.ts").QuietUpdate => {
     const { expectedRevision: _revision, ...identity } = guidanceTarget(record);
     const prompt =
       record.input.kind === "guidance" ? record.input.prompt : "Human questionnaire pending";
@@ -2669,7 +2665,7 @@ export default function (pi: ExtensionAPI) {
             const completed = retainedGoalCompletion(branch, entry.id, binding.data.progressId);
             if (!completed) return null;
             const goal = completed.state;
-            const { readRecordedGoalStory } = await import("../workflows/goal-story.ts");
+            const { readRecordedGoalStory } = await import("../workflows/goal-story-updates.ts");
             const story = readRecordedGoalStory(branch, entry.id);
             const { readRecordedGoalReview } = await import("../workflows/goal-review-worker.ts");
             const review = readRecordedGoalReview(branch, entry.id);
@@ -3840,7 +3836,7 @@ export default function (pi: ExtensionAPI) {
       const adaptedUpdate = onUpdate
         ? (partial: any) => {
             const backendDetails = withBackend(partial?.details, "agentsh");
-            let details = backendDetails;
+            let details: unknown = backendDetails;
             try {
               details = decorateChildResultIdentities(backendDetails, executionChildren);
             } catch {

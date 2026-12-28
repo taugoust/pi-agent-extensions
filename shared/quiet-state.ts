@@ -352,7 +352,13 @@ function hubFor(ctx: any): Hub {
   }
   return hub;
 }
-function active(hub: Hub, owner = hub.runtime): owner is RuntimeLifetime {
+function active(hub: Hub): hub is Hub & {
+  runtime: RuntimeLifetime;
+  pi: ExtensionAPI;
+  ctx: ExtensionContext;
+};
+function active(hub: Hub, owner: RuntimeLifetime | undefined): owner is RuntimeLifetime;
+function active(hub: Hub, owner = hub.runtime): boolean {
   return !!owner && hub.runtime === owner && !owner.closed;
 }
 type TimerField = "timer" | "completionTimer";
@@ -446,16 +452,17 @@ function appendReceipt(hub: Hub, item: Item, state: QuietStateReceiptState): boo
       reportFailure(hub, "Receipt persistence failed", [item.key], true, [item.data]);
     return false;
   };
+  const pi = hub.pi;
   if (
-    !transition(hub, {
+    !pi || !transition(hub, {
       type: "receipt-write-check",
       size: bytes(JSON.stringify(receipt)),
-      writerAvailable: typeof hub.pi?.appendEntry === "function",
+      writerAvailable: true,
     }).allowed
   )
     return failed();
   try {
-    hub.pi.appendEntry(QUIET_STATE_RECEIPT_CUSTOM_TYPE, receipt);
+    pi.appendEntry(QUIET_STATE_RECEIPT_CUSTOM_TYPE, receipt);
   } catch {
     return failed();
   }
@@ -733,8 +740,8 @@ function reportAdmissionFailure(hub: Hub, ctx: any, items: Item[], error: unknow
 }
 /** Ask the admission gate whether this batch may wake the model. */
 async function admitBatch(hub: Hub, items: Item[]): Promise<boolean> {
+  if (!active(hub) || hub.wakeAdmission) return false;
   const owner = hub.runtime;
-  if (!active(hub, owner) || hub.wakeAdmission) return false;
   const cancellation = (hub.wakeAdmission = new AbortController());
   const ctx = hub.ctx,
     ownerSession = session(ctx);
@@ -1922,7 +1929,7 @@ export function notifyParent(
     sameSession: live && !!hub.ctx && session(hub.ctx) === ownerSessionId,
     environmentDisabled: envDisabled(),
   });
-  if (!hub || !service.allowed)
+  if (!hub || !active(hub) || !service.allowed)
     throw new Error(
       "Parent notification service is unavailable. Preserve the finding for your final report",
     );

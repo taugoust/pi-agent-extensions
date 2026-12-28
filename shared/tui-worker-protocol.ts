@@ -85,7 +85,7 @@ type TuiWorkerManifestBase = {
     /** Raw continuation key copied from a trusted exact prior Draft receipt. */
     resumeDraftId?: string;
     /** Original Goal-lifetime host pins; never included in the guest-facing pi-auto manifest. */
-    originBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
+    originBindings?: import("../workflows/delegated-goal-contract.ts").GoalOriginBinding[];
     repositoryBindings: Array<{
       name: string;
       repository: string;
@@ -190,8 +190,13 @@ export type TuiWorkerOperation =
       choice: "ignore" | "compact" | "cancel";
     };
 
+type UnionKeys<T> = T extends unknown ? keyof T : never;
+type CompleteUnion<T, All = T> = T extends unknown
+  ? T & { [K in Exclude<UnionKeys<All>, keyof T>]?: never }
+  : never;
+
 export type TuiWorkerRequest = TuiWorkerIdentity &
-  TuiWorkerOperation & {
+  CompleteUnion<TuiWorkerOperation> & {
     protocol: typeof TUI_WORKER_PROTOCOL;
     requestId: string;
     token: string;
@@ -202,9 +207,17 @@ export type TuiWorkerResponse = {
   requestId: string;
   workerEpoch: string;
 } & (
-  | { ok: true; receipt: "queued" | "accepted" | "applied"; sequence: number; data?: unknown }
+  | {
+      ok: true;
+      receipt: "queued" | "accepted" | "applied";
+      sequence: number;
+      code?: never;
+      message?: never;
+      data?: unknown;
+    }
   | {
       ok: false;
+      sequence?: number;
       code:
         | "unauthorized"
         | "stale"
@@ -219,9 +232,7 @@ export type TuiWorkerResponse = {
         | "verification_cleanup_incomplete";
       message: string;
       receipt?: "failed";
-      data?:
-        | { abortRequested: true; replacementDispatched: false }
-        | { worktreeCleanupFailure: string };
+      data?: unknown;
     }
 );
 

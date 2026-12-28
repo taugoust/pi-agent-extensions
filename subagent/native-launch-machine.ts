@@ -47,6 +47,7 @@ export type Facts = {
   started?: boolean;
   hasPendingPrompts?: boolean;
   assignedGoal?: boolean;
+  piAutoController?: boolean;
   compactBeforePrompt?: boolean;
   launching?: boolean;
   launchRecord?: string;
@@ -142,7 +143,7 @@ export type Result =
         | "beginFailure";
       childState?: "failed";
     }
-  | { accepted: false; reason: string };
+  | { accepted: false; reason: string; decision?: never; childState?: never };
 
 /** Pure authorization for native launch and startup decisions. The shell supplies observations. */
 export function step(_state: State, event: Event): Result {

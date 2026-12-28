@@ -71,7 +71,7 @@ export type Effect =
   | { type: "poll" }
   | { type: "persist" }
   | { type: "stop" }
-  | { type: "report"; reasons: string[] }
+  | { type: "report"; reasons: string[]; budget: UnattendedDenialState }
   | { type: "host-denials"; denials: readonly NetworkDecisionEvent[] }
   | { type: "escalation" };
 
@@ -292,6 +292,7 @@ export function step(current: State, event: Event): Result {
         state.stopNotified = true;
         result.effects.push({
           type: "report",
+          budget,
           reasons: Array.from(
             new Set([
               ...event.reasons,

@@ -17,9 +17,8 @@ import {
   DelegatedGoalRegistry,
   DelegatedGoalRevisionError,
   validateDelegatedGoals,
-  type DelegatedGoalExecutor,
 } from "./delegated-goals.ts";
-import type { DelegatedGoals, DelegatedGoalEntry, DelegatedGoalRequest, DelegatedGoalStopProof } from "./delegated-goal-contract.ts";
+import type { DelegatedGoals, DelegatedGoalEntry, DelegatedGoalRequest, DelegatedGoalStopProof, DelegatedGoalExecutor } from "./delegated-goal-contract.ts";
 import { registerGoalReview, previewGoalReview } from "./goal-review.ts";
 import { confirmHumanLegacyForget } from "./human-goal-forget.ts";
 import { defaultSavedGoalRepository, validateSavedGoalRepositories } from "./goal/repositories.ts";

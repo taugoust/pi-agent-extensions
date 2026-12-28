@@ -5169,9 +5169,9 @@ export default function sandbox(pi: ExtensionAPI) {
       : reason;
     try {
       pi.appendEntry(UNATTENDED_ESCALATION_ENTRY, {
-        sessionId: unattendedDenialState.sessionId,
-        totalDenials: unattendedDenialState.totalDenials,
-        consecutiveDenials: unattendedDenialState.consecutiveDenials,
+        sessionId: report.budget.sessionId,
+        totalDenials: report.budget.totalDenials,
+        consecutiveDenials: report.budget.consecutiveDenials,
         reason: escalation,
         timestamp: Date.now(),
       });
@@ -5752,8 +5752,9 @@ export default function sandbox(pi: ExtensionAPI) {
       }
       const hasSingle =
         typeof effectiveParams.task === "string" && effectiveParams.task.trim().length > 0;
-      const hasTasks = Array.isArray(effectiveParams.tasks) && effectiveParams.tasks.length > 0;
-      const hasChain = Array.isArray(effectiveParams.chain) && effectiveParams.chain.length > 0;
+      const tasks = effectiveParams.tasks, chain = effectiveParams.chain;
+      const hasTasks = Array.isArray(tasks) && tasks.length > 0;
+      const hasChain = Array.isArray(chain) && chain.length > 0;
       const hasDisposition =
         typeof effectiveParams.action === "string" || typeof effectiveParams.draft_id === "string";
       if (Number(hasSingle) + Number(hasTasks) + Number(hasChain) + Number(hasDisposition) !== 1) {
@@ -5822,9 +5823,9 @@ export default function sandbox(pi: ExtensionAPI) {
       const launchedSpecs = hasDisposition
         ? []
         : hasTasks
-          ? effectiveParams.tasks
+          ? tasks
           : hasChain
-            ? effectiveParams.chain
+            ? chain
             : [effectiveParams];
       const launchedModels = launchedSpecs.map((spec: any) => spec.model);
       const routingEnvironment = subagentRequestRoutingEnvironment(

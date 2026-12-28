@@ -301,7 +301,7 @@ export function step(previous: State, event: Event): Result {
         const legacyKey = `notification:${data.guidance!.requestId}`;
         const legacy = state.receipts.get(legacyKey);
         if (
-          legacy?.update.child_id === data.child_id &&
+          legacy !== undefined && legacy.update.child_id === data.child_id &&
           ["delivered", "consumed"].includes(legacy.state)
         ) {
           result.effects.push({ type: "broker-replace", item, state: legacy.state });
@@ -333,7 +333,7 @@ export function step(previous: State, event: Event): Result {
     case "policy-adopt-legacy-receipt": {
       const legacy = state.receipts.get(`notification:${event.data.guidance!.requestId}`);
       const handledLegacy =
-        legacy?.update.child_id === event.data.child_id &&
+        legacy !== undefined && legacy.update.child_id === event.data.child_id &&
         ["delivered", "consumed"].includes(legacy.state);
       if (!handledLegacy) {
         result.decision = false;

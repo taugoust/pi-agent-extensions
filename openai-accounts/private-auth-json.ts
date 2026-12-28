@@ -10,9 +10,9 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
-const reject = (): never => {
+function reject(): never {
   throw new Error("Unsafe local authentication file");
-};
+}
 const same = (a: Stats, b: Stats, content = false) =>
   a.dev === b.dev &&
   a.ino === b.ino &&

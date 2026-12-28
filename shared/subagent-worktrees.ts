@@ -1117,7 +1117,14 @@ async function provisionUnlocked(
   }
   const settings = settingsSnapshot ?? (await loadWorktreeSettings());
   if (settings.kind === "invalid") throw new Error("Worktree settings are invalid");
-  const plans = [];
+  const plans: Array<{
+    child: Child;
+    record: OwnedWorktree;
+    choice: Exclude<WorktreeOption, boolean>;
+    delta: Awaited<ReturnType<typeof capture>> | undefined;
+    head: string;
+    machine: Parameters<typeof provisionStep>[0];
+  }> = [];
   const reservedBranches = new Set<string>();
   const reservedPaths = new Set<string>();
   for (const child of requested) {

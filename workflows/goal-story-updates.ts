@@ -31,7 +31,7 @@ export function recordGoalEvent(
   taskId?: string,
   at = Date.now(),
   taskStatus?: GoalTaskStatus,
-  id = randomUUID(),
+  id: string = randomUUID(),
 ): void {
   Object.assign(story, reduce(story, {
     type: "record",

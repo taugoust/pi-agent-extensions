@@ -40,6 +40,7 @@ import type {
   DelegatedGoalObservation,
   DelegatedGoalClearVerification,
   DelegatedGoalIntent,
+  DelegatedGoalExecutor,
 } from "./delegated-goal-contract.ts";
 type ReadonlyEntry = Readonly<DelegatedGoalEntry>;
 function savedGoalContractUpdate(previous: DelegatedGoalEntry, next: DelegatedGoalEntry) {
@@ -72,59 +73,6 @@ function savedGoalContractUpdate(previous: DelegatedGoalEntry, next: DelegatedGo
   return sections.join("\n\n");
 }
 
-export interface DelegatedGoalExecutor {
-  /** Live preflight; object presence alone does not authorize executable tools. */
-  executionAvailable?(entry?: ReadonlyEntry): boolean;
-  executionUnavailableReason?(entry?: ReadonlyEntry): string | null;
-  preflight?(entry: ReadonlyEntry, action: "goals.start" | "goals.resume"): Promise<void>;
-  prepareStart?(entry: ReadonlyEntry): Promise<DelegatedGoalStartPreparation>;
-  start(
-    entry: ReadonlyEntry,
-    preparation?: DelegatedGoalStartPreparation,
-  ): Promise<DelegatedGoalChild>;
-  prepareResume?(entry: ReadonlyEntry): Promise<DelegatedGoalResumePreparation | undefined>;
-  resume(
-    entry: ReadonlyEntry,
-    preparation?: DelegatedGoalResumePreparation,
-  ): Promise<DelegatedGoalChild>;
-  /** Runs the Goal in the attempt Start or Resume returned, once the registry saved it. A restore
-   * repeats that for a saved active Goal whose attempt may not have started or resumed it yet. */
-  activate?(entry: ReadonlyEntry, how: "start" | "resume" | "restore"): void;
-  pause(entry: ReadonlyEntry): Promise<void | DelegatedGoalObservation>;
-  updateLimits?(entry: ReadonlyEntry): Promise<void>;
-  steer?(entry: ReadonlyEntry, message: string): Promise<void>;
-  observe?(entry: ReadonlyEntry): Promise<DelegatedGoalObservation | null>;
-  /** Read-only diagnostics, including inactive attempts. No stop or recovery effects. */
-  piAutoGoalView?(entry: ReadonlyEntry): Promise<PiAutoGoalView>;
-  answer?(
-    entry: ReadonlyEntry,
-    reply: GoalQuestionReply,
-    requestId: string,
-  ): Promise<DelegatedGoalObservation>;
-  verifyStopped?(entry: ReadonlyEntry): Promise<void>;
-  /** The newest coordinator attempt assigned to this Goal, linked or not. Null when none. */
-  findLaunch?(entry: ReadonlyEntry): Promise<DelegatedGoalChild | null>;
-  /** Clear-only proof for an exact unresolved initial pi-auto Start. */
-  verifyClearable?(context: DelegatedGoalClearVerification): Promise<void>;
-  /** Read-only eligibility after automatic recovery refuses. This is not cleanup proof. */
-  verifyLegacyForget?(
-    entry: ReadonlyEntry,
-    pendingIntent: Readonly<DelegatedGoalIntent> | null,
-  ): Promise<void>;
-  /** Read-only resource report for the human UI. Never authorizes cleanup or Forget. */
-  humanForgetReport?(entry: ReadonlyEntry): Promise<HumanForgetReport>;
-  verifyCleanup?(entry: ReadonlyEntry): Promise<void>;
-  verifyCompletion?(entry: ReadonlyEntry): Promise<void | DelegatedGoalCompletionVerification>;
-  registerPr?(entry: ReadonlyEntry, ref: string): Promise<{ pr: GoalPr; check: GoalCheck }>;
-  requiredPrs?(entry: ReadonlyEntry): Promise<RequiredGoalPr[]>;
-  reviewRoot?(entry: ReadonlyEntry): Promise<string>;
-  registerReview?(
-    entry: ReadonlyEntry,
-    title: string,
-    target: string,
-    role: "source" | "deliverable",
-  ): Promise<GoalReviewReference>;
-}
 
 /** Runs a child effect behind the write-ahead journal. */
 type EffectFence = <T>(call: () => Promise<T>) => Promise<T>;

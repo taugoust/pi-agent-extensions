@@ -1,4 +1,4 @@
-import type { DelegatedGoalExecutor } from "./delegated-goals.ts";
+import type { DelegatedGoalExecutor } from "./delegated-goal-contract.ts";
 
 export let delegatedGoalExecutor: (DelegatedGoalExecutor & { sessionId: string }) | undefined;
 export function installDelegatedGoalExecutor(

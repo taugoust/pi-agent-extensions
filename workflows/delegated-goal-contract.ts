@@ -4,7 +4,8 @@ import type { GoalStory, GoalQuestionReply } from "./goal-story-contract.ts";
 import type { GoalPlanning, GoalPlanningAction } from "./goal-planning.ts";
 import type { GoalDiagnostics } from "./goal-diagnostics.ts";
 import type { GoalReviewReference } from "./goal-review-contract.ts";
-import type { GoalCheck, GoalPr } from "../shared/goal-state.ts";
+import type { GoalCheck, GoalPr, PrEvent } from "../shared/goal-state.ts";
+import type { HumanForgetReport } from "./human-goal-forget.ts";
 
 export type DelegatedGoalStopProof = {
   sessionId: string;
@@ -181,6 +182,36 @@ export type DelegatedGoalClearVerification = Readonly<{
   intent: Readonly<DelegatedGoalIntent>;
   entryRevision: number;
 }>;
+export interface DelegatedGoalExecutor {
+  executionAvailable?(entry?: Readonly<DelegatedGoalEntry>): boolean;
+  executionUnavailableReason?(entry?: Readonly<DelegatedGoalEntry>): string | null;
+  preflight?(entry: Readonly<DelegatedGoalEntry>, action: "goals.start" | "goals.resume"): Promise<void>;
+  prepareStart?(entry: Readonly<DelegatedGoalEntry>): Promise<DelegatedGoalStartPreparation>;
+  start(entry: Readonly<DelegatedGoalEntry>, preparation?: DelegatedGoalStartPreparation): Promise<DelegatedGoalChild>;
+  prepareResume?(entry: Readonly<DelegatedGoalEntry>): Promise<DelegatedGoalResumePreparation | undefined>;
+  resume(entry: Readonly<DelegatedGoalEntry>, preparation?: DelegatedGoalResumePreparation): Promise<DelegatedGoalChild>;
+  activate?(entry: Readonly<DelegatedGoalEntry>, how: "start" | "resume" | "restore"): void;
+  pause(entry: Readonly<DelegatedGoalEntry>): Promise<void | DelegatedGoalObservation>;
+  updateLimits?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
+  steer?(entry: Readonly<DelegatedGoalEntry>, message: string): Promise<void>;
+  observe?(entry: Readonly<DelegatedGoalEntry>): Promise<DelegatedGoalObservation | null>;
+  piAutoGoalView?(entry: Readonly<DelegatedGoalEntry>): Promise<PiAutoGoalView>;
+  answer?(entry: Readonly<DelegatedGoalEntry>, reply: GoalQuestionReply, requestId: string): Promise<DelegatedGoalObservation>;
+  verifyStopped?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
+  findLaunch?(entry: Readonly<DelegatedGoalEntry>): Promise<DelegatedGoalChild | null>;
+  verifyClearable?(context: DelegatedGoalClearVerification): Promise<void>;
+  verifyLegacyForget?(entry: Readonly<DelegatedGoalEntry>, pendingIntent: Readonly<DelegatedGoalIntent> | null): Promise<void>;
+  humanForgetReport?(entry: Readonly<DelegatedGoalEntry>): Promise<HumanForgetReport>;
+  verifyCleanup?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
+  verifyCompletion?(entry: Readonly<DelegatedGoalEntry>): Promise<void | false | DelegatedGoalCompletionVerification>;
+  registerPr?(entry: Readonly<DelegatedGoalEntry>, ref: string): Promise<{ pr: GoalPr; check: GoalCheck }>;
+  requiredPrs?(entry: Readonly<DelegatedGoalEntry>): Promise<RequiredGoalPr[]>;
+  verifyPublishedPr?(entry: Readonly<DelegatedGoalEntry>, pr: GoalPr): Promise<void>;
+  prEvent?(entry: Readonly<DelegatedGoalEntry>, ref: string, event: PrEvent): Promise<unknown>;
+  reviewRoot?(entry: Readonly<DelegatedGoalEntry>): Promise<string>;
+  registerReview?(entry: Readonly<DelegatedGoalEntry>, title: string, target: string, role: "source" | "deliverable"): Promise<GoalReviewReference>;
+}
+
 export type DelegatedGoalIntent = {
   requestId: string;
   action: string;

@@ -133,13 +133,21 @@ function observationDecision(state: ObservationState, event: ObservationEvent) {
   if (!result.accepted) throw new Error(result.reason);
   return result;
 }
+function lifecycleTransition(
+  state: Extract<LifecycleState, { kind: "child" }>,
+  event: LifecycleEvent,
+): Extract<LifecycleState, { kind: "child" }>;
+function lifecycleTransition(
+  state: Extract<LifecycleState, { kind: "group" }>,
+  event: LifecycleEvent,
+): Extract<LifecycleState, { kind: "group" }>;
 function lifecycleTransition(state: LifecycleState, event: LifecycleEvent): LifecycleState {
   const result = lifecycleStep(state, event);
   if (!result.accepted || !("state" in result)) throw new Error("Invalid lifecycle transition");
   return result.state;
 }
 function lifecycleDecision(
-  event: LifecycleEvent,
+  event: import("./native-lifecycle-machine.ts").BooleanDecisionEvent,
   state: LifecycleState = { kind: "child", status: "completed" },
 ): boolean | "unknown" {
   const result = lifecycleStep(state, event);
@@ -485,7 +493,7 @@ type Spec = {
   worktree?: WorktreeOption;
   worktreeInfo?: WorktreeInfo;
   /** Host-only original Pi Auto Goal bindings, excluded from assignedGoal RPC data. */
-  hostGoalOrigins?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
+  hostGoalOrigins?: import("../workflows/delegated-goal-contract.ts").GoalOriginBinding[];
   /** Exact pinned state and draft continuation for an unfinalized prior Pi Auto draft. */
   piAutoStateDirectory?: string;
   piAutoResumeDraftId?: string;
@@ -859,7 +867,7 @@ const messageText = (message: any) =>
         .filter((p: any) => p.type === "text")
         .map((p: any) => p.text)
         .join("\n");
-const response = (text: string, data: Record<string, unknown> = {}) => ({
+const response = <T extends Record<string, unknown>>(text: string, data: T) => ({
   content: [
     {
       type: "text" as const,
@@ -3951,7 +3959,7 @@ export class TuiNativeManager {
    */
   private async rebindStaleGuidance(m: TuiWorkerManifest, scope: unknown): Promise<void> {
     if (!scope || typeof scope !== "object") return;
-    const guidance = scope as import("./guidance.ts").GuidanceScope;
+    const guidance = scope as import("../shared/guidance-contract.ts").GuidanceScope;
     const ownWorker =
       guidance.taskId === m.taskId &&
       guidance.childId === m.childId &&
@@ -4934,7 +4942,7 @@ export class TuiNativeManager {
     }
     try {
       const key = `model:${requestId}`;
-      const state = new TuiWorkerStore(c.directory).readState(false);
+      const state = new TuiWorkerStore(c.directory).readState();
       const saved = state.receipts[key];
       if (saved?.response) return saved.response;
       if (saved || workerReceiptWasPruned(state, key)) return "uncertain";
@@ -5063,7 +5071,7 @@ export class TuiNativeManager {
       // Only the unchanged attempt's definitely unsent queue can be discarded.
       if (sameAttempt() && c.promptsAfterStart?.length) {
         try {
-          const state = new TuiWorkerStore(c.directory).readState(false);
+          const state = new TuiWorkerStore(c.directory).readState();
           if (
             c.promptsAfterStart.every((prompt) => {
               const key = `model:after-start:${c.childId}:${prompt.id}`;
@@ -5135,7 +5143,7 @@ export class TuiNativeManager {
           throw new Error("Queued Goal prompt receipt is unavailable. Inspect before reissuing");
         // Existing receipts replay delivery evidence, never dispatch new input.
         if (!data.found) {
-          const state = new TuiWorkerStore(c.directory).readState(false);
+          const state = new TuiWorkerStore(c.directory).readState();
           if (workerReceiptWasPruned(state, `model:after-start:${c.childId}:${prompt.id}`))
             throw new Error("Queued Goal prompt delivery is uncertain. Inspect before reissuing");
           await this.prepareManagedGoalPrompt(g, c, m);
@@ -5216,7 +5224,7 @@ export class TuiNativeManager {
           legacy,
           dispatchDispatched: dispatch === "dispatched",
           processGone,
-          epochDifferent: launch.epoch !== evidence.epoch,
+          epochDifferent: launch.rec === "launching" && launch.epoch !== evidence.epoch,
         },
       },
     );
@@ -5253,7 +5261,7 @@ export class TuiNativeManager {
       if (!observationOnly) this.save(g);
       return dispatch;
     }
-    const sequence = new TuiWorkerStore(c.directory).readState(false).sequence;
+    const sequence = new TuiWorkerStore(c.directory).readState().sequence;
     delete c.heldPrompts;
     c.state = observationDecision(
       { kind: "child", status: c.state },
@@ -5760,20 +5768,7 @@ export class TuiNativeManager {
     return flight;
   }
   private async expireLaunch(g: Group, c: Child, observationOnly = false): Promise<boolean> {
-    if (
-      !nativeLaunchAuthorized(
-        {},
-        {
-          type: "authorize",
-          action: "expire",
-          facts: {
-            launching: c.launch?.rec === "launching",
-            deadlinePassed: c.launch?.rec === "launching" && Date.now() >= c.launch.deadline,
-          },
-        },
-      )
-    )
-      return false;
+    if (c.launch?.rec !== "launching" || Date.now() < c.launch.deadline) return false;
     const timeoutPolicy = nativeLaunchPolicy(
       {},
       {
@@ -5830,17 +5825,7 @@ export class TuiNativeManager {
   /** Keep an unconfirmed launch tracked until its process has ended. */
   private async failLaunch(c: Child, error: unknown): Promise<string> {
     const reason = error instanceof Error ? error.message : String(error);
-    if (
-      !nativeLaunchAuthorized(
-        {},
-        {
-          type: "authorize",
-          action: "fail",
-          facts: { launching: c.launch?.rec === "launching" },
-        },
-      )
-    )
-      return reason;
+    if (c.launch?.rec !== "launching") return reason;
     let stopped = false;
     try {
       const m = this.manifest(c);
@@ -6546,7 +6531,7 @@ export class TuiNativeManager {
       priorResourceRecordPath: string;
       priorManifestPath: string;
     },
-    hostGoalOrigins?: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
+    hostGoalOrigins?: import("../workflows/delegated-goal-contract.ts").GoalOriginBinding[],
     freshWorktreeOnResume = false,
     effectBoundary?: () => void,
   ) {
@@ -7214,8 +7199,8 @@ export class TuiNativeManager {
     assignment: ManagedGoalAssignment,
     previous?: DelegatedGoalChild,
     gitCheckout?: boolean,
-    hostGoalOrigins?: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
-    resumePreparation?: import("../workflows/delegated-goals.ts").DelegatedGoalResumePreparation,
+    hostGoalOrigins?: import("../workflows/delegated-goal-contract.ts").GoalOriginBinding[],
+    resumePreparation?: import("../workflows/delegated-goal-contract.ts").DelegatedGoalResumePreparation,
   ): Promise<DelegatedGoalChild> {
     validateManagedGoalAssignment(assignment);
     if (assignment.backend === "pi-auto" && spec.worktree !== undefined && spec.worktree !== false)
@@ -7287,7 +7272,7 @@ export class TuiNativeManager {
             const workerAlive =
               lifecycleControlDecision({
                 type: "goalPriorAttempt",
-                reaped: c.reaped,
+                reaped: c.reaped === true,
                 processDead: previousProcessDead,
               }) === "reuseGoalWorker";
             const finalizedPiAuto = !piAutoContinuity;
@@ -7527,9 +7512,9 @@ export class TuiNativeManager {
       lifecycleControlDecision({
         type: "finishedWorkerExitCandidate",
         active: active(c),
-        reaped: c.reaped,
-        exited: c.exited,
-        reaping: g.reaping,
+        reaped: c.reaped === true,
+        exited: c.exited === true,
+        reaping: g.reaping === true,
       }) !== "collectExitEvidence"
     )
       return false;
@@ -7537,9 +7522,9 @@ export class TuiNativeManager {
       lifecycleControlDecision({
         type: "finishedWorkerExit",
         active: active(c),
-        reaped: c.reaped,
-        exited: c.exited,
-        reaping: g.reaping,
+        reaped: c.reaped === true,
+        exited: c.exited === true,
+        reaping: g.reaping === true,
         isGoal: !!c.spec.assignedGoal,
         goalLeftAttempt: !c.spec.assignedGoal || (await this.goalLeftAttempt(g, c)),
         needsAttention: !!c.needsAttention || !!c.observationError,
@@ -7643,7 +7628,7 @@ export class TuiNativeManager {
       const cancelResult = lifecycleControlTransition(lifecycleControlState(c, g), {
         type: "cancelChild",
         pending: c.state === "pending",
-        reaped: c.reaped,
+        reaped: c.reaped === true,
         launching: c.launch?.rec === "launching",
       });
       applyLifecycleControl(cancelResult, c, g);
@@ -8140,7 +8125,7 @@ export class TuiNativeManager {
       } catch {
         /* Status identity remains useful without a trusted transcript. */
       }
-      const state = new TuiWorkerStore(child.directory).readState(false);
+      const state = new TuiWorkerStore(child.directory).readState();
       if (state.active !== active(child) && !["pending", "launching"].includes(child.state))
         throw new Error("Active session state identity is inconsistent");
       const status = active(child)
@@ -9817,7 +9802,13 @@ export class TuiNativeManager {
     const targets = child
       ? [child]
       : g.children.filter((target) => target.spec.verification?.length);
-    const results = [];
+    const results: Array<{
+      child_id: string;
+      verification: Pick<import("../shared/verification-contract.ts").VerificationRecord, "status">;
+      receipt_verification: unknown;
+      accepted_delivery: boolean;
+      timed_out?: true;
+    }> = [];
     for (const target of targets) {
       const manifest = this.manifest(target);
       if (!manifest || target.reaped)
@@ -10112,7 +10103,7 @@ export class TuiNativeManager {
       cancelled: g.cancelled,
       launching: c.launch?.rec === "launching",
       dead: false,
-      exited: c.exited,
+      exited: c.exited === true,
     });
     if (promptTarget === "holdWithInitialPrompt")
       return this.holdPrompt(g, c, params.message, stale);
@@ -10149,7 +10140,7 @@ export class TuiNativeManager {
       cancelled: g.cancelled,
       launching: c.launch?.rec === "launching",
       dead: true,
-      exited: c.exited,
+      exited: c.exited === true,
     });
     if (deadPrompt === "rejectDeadWorker")
       throw new Error("Worker is closed. Use explicit operation=resume with task_id");

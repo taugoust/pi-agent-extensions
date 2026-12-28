@@ -20,12 +20,11 @@ import {
 } from "../shared/goal-text-limits.ts";
 import {
   createGoalRecord,
-  goalControlFingerprint,
   isFinalGoalStatus,
   mergeGoalChecklist,
   resolveGoalTransitionStatus,
 } from "../shared/goal-model.ts";
-import type { GoalStatus } from "../shared/goal-state.ts";
+import { goalControlFingerprint, type GoalStatus } from "../shared/goal-state.ts";
 import type { GoalTimelineKind } from "./goal-story-contract.ts";
 import { emptyGoalStory } from "./goal-story-machine.ts";
 import { recordGoalEvent, mergeGoalStory } from "./goal-story-updates.ts";

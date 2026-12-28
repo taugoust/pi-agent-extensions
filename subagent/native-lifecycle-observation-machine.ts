@@ -46,7 +46,7 @@ export type Event =
   | { type: "unstartedLaunchPublished"; policyStatus?: Status }
   | { type: "reaped"; active: boolean; retainedSettled: boolean };
 export type Result =
-  | { accepted: true; state: State; exited?: boolean }
+  | { accepted: true; state: Extract<State, { kind: "child" }>; exited?: true }
   | { accepted: false; reason: "wrongState" };
 
 /** Facts are authenticated/observed by the shell. No event proves process liveness. */

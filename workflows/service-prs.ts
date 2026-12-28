@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import type { GoalCheck, GoalPr, PrEvent } from "../shared/goal-state.ts";
-import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
+import type { DelegatedGoalEntry, DelegatedGoalExecutor } from "./delegated-goal-contract.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { RuntimeLifetime } from "../shared/runtime-lifetime.ts";
 import {
-  type DelegatedGoalExecutor,
   type DelegatedGoalRegistry,
 } from "./delegated-goals.ts";
 import { savedGoalPrNotificationToolCallId } from "./saved-goal-notifications.ts";

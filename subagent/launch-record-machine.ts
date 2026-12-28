@@ -23,8 +23,8 @@ export type Event =
   | { type: "recoverLegacy"; dispatch: InitialDispatch; processGone: boolean; epoch: string };
 export type Result = { ok: true; state: LaunchState } | { ok: false; reason: string };
 
-export function launchStarted(record: LaunchRecord): boolean {
-  return record.rec === "started" || (record.rec === "failed" && record.started);
+export function launchStarted(record: LaunchRecord | undefined): boolean {
+  return record?.rec === "started" || (record?.rec === "failed" && record.started);
 }
 
 function invalidRecord(value: LaunchRecord): string | undefined {

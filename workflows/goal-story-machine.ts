@@ -10,9 +10,10 @@ import {
 } from "./goal-story-contract.ts";
 import { validateGoalStory } from "./goal-story.ts";
 export const GOAL_STORY_ENTRY = "delegated-goal-story-v1";
+import type { ProgressStep } from "../shared/goal-checklist.ts";
 export type Observation = {
   status: string;
-  tasks: { id: string; text: string; status: string }[];
+  tasks: ProgressStep[];
 };
 export type State = {
   entryId: string;
