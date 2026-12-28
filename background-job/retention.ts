@@ -1,5 +1,6 @@
 import type { BackgroundJobManager } from "./manager.ts";
 import type { JobStore } from "./store.ts";
+import type { JobRecord } from "./types.ts";
 
 export const OUTPUT_RETENTION_MS = 5 * 60 * 1000;
 
@@ -13,7 +14,7 @@ export async function maintainBackgroundJobs(
   const inventory = await store.inventory();
   await store.cleanupPendingRemovals(inventory);
   await store.sweepWatchedOutput();
-  const infrastructure = [];
+  const infrastructure: JobRecord[] = [];
   for (const id of inventory.ids) {
     signal?.throwIfAborted();
     try {

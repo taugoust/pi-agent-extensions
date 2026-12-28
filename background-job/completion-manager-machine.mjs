@@ -18,7 +18,12 @@
  * {type: 'launch-recheck', priorLaunch?: object, currentLaunch?: object} |
  * {type: 'remove-record'}} Event
  */
-/** @param {State} state @param {Event} event */
+/**
+ * @template {Event} E
+ * @param {State} state
+ * @param {E} event
+ * @returns {import('./model-result.ts').CompletionResult<State, State, E>}
+ */
 export function managerStep(state, event) {
   const accept = (phase, effects = []) => ({
     accepted: true,

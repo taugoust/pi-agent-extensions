@@ -19,7 +19,11 @@
  * {type: 'start-release-reservation', reservations: string[], id: string}} StartEvent
  */
 const reject = (reason) => ({ rejected: reason });
-/** @param {StartState} state @param {StartEvent} event */
+/**
+ * @param {StartState} state
+ * @param {StartEvent} event
+ * @returns {import('./model-result.ts').ExecutionResult<StartState>}
+ */
 export function startStep(state, event) {
   const next = { ...state };
   const accept = (effect) => {

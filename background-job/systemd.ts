@@ -23,7 +23,7 @@ type CommandRunner = (file: string, args: string[], options?: object) => Promise
 
 const defaultRunner: CommandRunner = async (file, args, options) => {
   try {
-    const result = await exec(file, args, options);
+    const result = await exec(file, args, { ...options, encoding: "utf8" });
     return { stdout: result.stdout, stderr: result.stderr, code: 0 };
   } catch (error) {
     const failure = error as Error & { stdout?: string; stderr?: string; code?: number };

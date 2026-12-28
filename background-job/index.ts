@@ -860,12 +860,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
     record: JobRecord,
   ): Promise<void> => {
     const id = record.metadata.id;
-    const current = () =>
+    const current = (
+      candidate: JobRecord,
+    ): candidate is JobRecord & Required<Pick<JobRecord, "result">> =>
       sessionContext === ctx &&
-      record.metadata.sessionId === sessionId(ctx) &&
-      Boolean(record.result) &&
-      !record.metadata.infrastructure;
-    if (!current() || (await service.store.isNotified(id))) return;
+      candidate.metadata.sessionId === sessionId(ctx) &&
+      Boolean(candidate.result) &&
+      !candidate.metadata.infrastructure;
+    if (!current(record) || (await service.store.isNotified(id))) return;
     let output = "";
     try {
       output = sanitizeOutput(readFileSync(service.store.path(id, "output.log"), "utf8"));
@@ -1901,7 +1903,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
                   (!internal || record.metadata.childId === internal.childId),
               )
               .slice(0, params.limit ?? 20);
-            const present = [];
+            const present: JobRecord[] = [];
             for (const record of records) {
               if (record.result) {
                 const marked = await service.store.markNotified(record.metadata.id);

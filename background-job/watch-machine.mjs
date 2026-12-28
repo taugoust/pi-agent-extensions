@@ -1,7 +1,8 @@
 /** Pure watch scan protocol. All times, bytes and file facts are supplied by the shell.
  * @typedef {'running' | 'stopping' | 'stopped' | 'expired' | 'failed' | 'completed'} Status
  * @typedef {{status: Status, offset: number, pending: string, sequence: number,
- * events: Array<object>, droppedThrough: number, patterns: Array<object>}} State
+ * events: Array<object>, droppedThrough: number, patterns: Array<object>,
+ * device?: number, inode?: number, leasing?: boolean, leaseLimited?: boolean}} State
  * @typedef {'poll' | 'emit' | 'identity' | 'bind-identity' | 'rotate' | 'truncate' |
  * 'lease-refused' | 'denied' | 'terminal' | 'chunk' | 'read-success' | 'read-error' |
  * 'ack' | 'events' | 'stop-request' | 'owner-stopped' | 'runner-recovery' | 'retention-interest' |
@@ -24,6 +25,30 @@ export const READ_LEASE_REFUSED = [
   "read_lease_mismatch",
   "read_lease_policy_changed",
 ];
+/** @param {Event & {type: 'lease-initial-request'}} event */
+export function initialLeaseRequest(event) {
+  const ttl = Math.min(event.timeout ?? 14400000, event.serverMax ?? event.maxTtl, event.maxTtl);
+  return {
+    ttl,
+    lease: event.supported ? { ttl_ms: ttl } : undefined,
+    grantExpiresAt: event.now + Math.min(event.timeout ?? event.maxTtl, event.maxTtl),
+  };
+}
+
+/** @param {State | Record<string, unknown>} w @param {boolean} [stop] */
+export function grantView(w, stop) {
+  const running = w.status === "running" && !stop;
+  return {
+    state: w,
+    running,
+    granting: !w.leasing || w.leaseLimited === true,
+    identity:
+      running && Number.isSafeInteger(w.device) && Number.isSafeInteger(w.inode)
+        ? `${w.device}:${w.inode}`
+        : undefined,
+  };
+}
+
 /** @param {State | Record<string, any>} state @param {Event} event */
 export function step(state, event) {
   const w = structuredClone(state);
@@ -139,24 +164,9 @@ export function step(state, event) {
     if (event.records.filter((r) => r.status === "running").length >= 64)
       return { rejected: "Watch limit reached" };
   } else if (event.type === "grant-view") {
-    const running = w.status === "running" && !event.stop;
-    return {
-      state: w,
-      running,
-      granting: !w.leasing || w.leaseLimited === true,
-      identity:
-        running && Number.isSafeInteger(w.device) && Number.isSafeInteger(w.inode)
-          ? `${w.device}:${w.inode}`
-          : undefined,
-    };
+    return { ...grantView(w, event.stop) };
   } else if (event.type === "lease-initial-request") {
-    const ttl = Math.min(event.timeout ?? 14400000, event.serverMax ?? event.maxTtl, event.maxTtl);
-    return {
-      state: w,
-      ttl,
-      lease: event.supported ? { ttl_ms: ttl } : undefined,
-      grantExpiresAt: event.now + Math.min(event.timeout ?? event.maxTtl, event.maxTtl),
-    };
+    return { state: w, ...initialLeaseRequest(event) };
   } else if (event.type === "lease-initial-result") {
     const outcome = event.outcome;
     const reason = outcome?.status === "not_granted" ? outcome.reason : undefined;

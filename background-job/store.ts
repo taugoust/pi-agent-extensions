@@ -1162,19 +1162,20 @@ export class JobStore {
         { type: "intent-admission", intent: !!intent, verification: !!verification },
       );
     if (admitIntent().effects.includes("verify-intent")) {
+      const admittedIntent = intent!;
       const verificationDecision = completionStep(
         { kind: "store", phase: "intent" },
         {
           type: "verify-intent",
-          matches: matchesRemovalVerification(intent!, verification!),
-          reapVerified: !!intent!.reapVerified,
+          matches: matchesRemovalVerification(admittedIntent, verification!),
+          reapVerified: !!admittedIntent.reapVerified,
         },
       );
       if (verificationDecision.effects.includes("remove-intent")) {
         await rm(intentPath, { force: true });
         intent = undefined;
       } else if (verificationDecision.effects.includes("upgrade-intent")) {
-        intent = { ...intent, reapVerified: true };
+        intent = { ...admittedIntent, reapVerified: true };
         await writeAtomic(intentPath, intent);
       }
     }

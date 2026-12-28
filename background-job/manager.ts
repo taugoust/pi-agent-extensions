@@ -1,11 +1,17 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { processTreeProgress } from "./process-progress.ts";
 import { stepProgress, JOB_STALL_MS } from "./progress.ts";
-import { step as executionStep } from "./execution-machine.mjs";
+import {
+  step as executionStep,
+  type Event as ExecutionEvent,
+  type State as ExecutionState,
+} from "./execution-machine.mjs";
+import type { AcceptedExecutionResult } from "./model-result.ts";
 import { step as completionStep } from "./completion-removal-machine.mjs";
+import type { AdoptionEvent } from "./execution-adoption.mjs";
 import { retainWatchedOutput } from "./watch-output.mjs";
 import { selectLines } from "./output-hints.ts";
-import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
+import type { AgentSHReadFileOptions, AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
 import {
   MAX_READONLY_SNAPSHOT_BYTES,
@@ -126,7 +132,7 @@ export type SupervisedLogReader = (
     /** Who reads: merged into the read's actor. */
     actor?: Record<string, unknown>;
     /** Request a read lease ({ttl_ms}) or present one ({token, fallback, ttl_ms}). */
-    lease?: { ttl_ms?: number; token?: string; fallback?: "fail" | "approval" };
+    lease?: AgentSHReadFileOptions["lease"];
   },
 ) => Promise<SupervisedByteRead>;
 
@@ -157,6 +163,11 @@ export type AdoptionGate = {
 
 /** Read lease state of an adopted log (supervised-read.mjs); kept only in 0600 job state. */
 type ReadLeaseState = Record<string, unknown>;
+
+function readLeaseRefused(error: unknown): boolean {
+  const code = readErrorCode(error);
+  return READ_LEASE_REFUSED.some((refused) => refused === code);
+}
 
 const SUPERVISED_TAIL_BYTES = 64 * 1024;
 
@@ -852,7 +863,10 @@ export class BackgroundJobManager {
     gate?: AdoptionGate;
   }): Promise<JobRecord> {
     let adoptionState: any = { status: "empty" };
-    const decide = (event: any) => {
+    function decide<E extends AdoptionEvent>(
+      event: E,
+    ): AcceptedExecutionResult<ExecutionState, { type: "adoption"; event: E }>;
+    function decide(event: AdoptionEvent) {
       const transition = executionStep(adoptionState, { type: "adoption", event });
       if (transition.rejected) {
         if (transition.errorKind === "pane-gone") throw new PaneGoneError(transition.rejected);
@@ -860,7 +874,7 @@ export class BackgroundJobManager {
       }
       adoptionState = transition.state;
       return transition;
-    };
+    }
     decide({
       type: "request",
       kind: "pane",
@@ -971,8 +985,10 @@ export class BackgroundJobManager {
       job = pane.dead ? undefined : await foregroundJob(pane.identity.panePid);
       decide({ type: "pane-approval-job", job });
       let approvedSubject: Record<string, unknown>;
+      let gate: AdoptionGate;
       try {
-        approvedSubject = await request.gate!.approve(await paneSubject(tmux, pane, job!));
+        gate = request.gate!;
+        approvedSubject = await gate.approve(await paneSubject(tmux, pane, job!));
       } catch (error) {
         executionStep(adoptionState, {
           type: "adoption",
@@ -1018,7 +1034,7 @@ export class BackgroundJobManager {
       await checkPaneAvailability(pane);
       if (request.logPath)
         ({ observed: supervisedLog, lease } = await openSupervisedLog(
-          request.gate,
+          gate,
           request.logPath,
           pane.identity.panePid,
           pane.identity.paneToken ?? "(ended pane)",
@@ -1052,7 +1068,7 @@ export class BackgroundJobManager {
           paneDead: pane.dead,
           lockedSessions: [...sessionIds],
         });
-        const existing = deduplication.record as JobRecord | undefined;
+        const existing = deduplication.record;
         if (pane.dead && !pane.cwd && !existing?.metadata.cwd)
           throw new Error("Cannot adopt finished pane without a known working directory");
         const existingCwd = await realpath(pane.cwd || existing?.metadata.cwd || "");
@@ -1060,6 +1076,7 @@ export class BackgroundJobManager {
         if (cwdDecision.effect === "create-pane") {
           // Continue with a new adopted pane record below.
         } else {
+          const existing = cwdDecision.record;
           let liveOwnerToken: string | undefined;
           if (existing) {
             try {
@@ -1072,7 +1089,7 @@ export class BackgroundJobManager {
             currentPid: process.pid,
             liveOwnerToken,
           });
-          if (ownerDecision.effect === "return-existing") return existing!;
+          if (ownerDecision.effect === "return-existing") return existing;
           const metadata = {
             ...existing.metadata,
             sessionId: request.sessionId,
@@ -1164,12 +1181,15 @@ export class BackgroundJobManager {
     gate?: AdoptionGate;
   }): Promise<JobRecord> {
     let adoptionState: any = { status: "empty" };
-    const decide = (event: any) => {
+    function decide<E extends AdoptionEvent>(
+      event: E,
+    ): AcceptedExecutionResult<ExecutionState, { type: "adoption"; event: E }>;
+    function decide(event: AdoptionEvent) {
       const transition = executionStep(adoptionState, { type: "adoption", event });
       if (transition.rejected) throw new Error(transition.rejected);
       adoptionState = transition.state;
       return transition;
-    };
+    }
     decide({
       type: "request",
       kind: "process",
@@ -1448,7 +1468,7 @@ export class BackgroundJobManager {
         reconcile,
       },
     );
-    const advance = (event: { type: string; [key: string]: any }) => {
+    const advance = (event: ExecutionEvent) => {
       const next = executionStep(decision.state!, event);
       if (next.rejected) throw new Error(next.rejected);
       decision = next;
@@ -2002,7 +2022,7 @@ export class BackgroundJobManager {
       try {
         chunk = await once(asked);
       } catch (error) {
-        if (!state || !asked || !READ_LEASE_REFUSED.includes(readErrorCode(error))) throw error;
+        if (!state || !asked || !readLeaseRefused(error)) throw error;
         state.relet = true;
         asked = nextReadLease(state);
         chunk = await once(asked);
