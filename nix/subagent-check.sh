@@ -220,7 +220,7 @@ fi
 # Native TUI tests need TS transformation, including constructor parameter properties.
 # The real Pi, when supplied, uses a local provider: no model/API requests.
 mkdir -p "$workdir/tui-runtime"
-cp -R "$piAutoBundle/." "$workdir/tui-runtime/"
+cp -R --no-preserve=mode "$piAutoBundle/." "$workdir/tui-runtime/"
 runtimeSources=(
   tests
   subagent
