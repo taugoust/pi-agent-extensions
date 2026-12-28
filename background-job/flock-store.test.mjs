@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, lstat, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, lstat, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-const { JobStore } = await import("./store.js").catch(() => import("./store.ts"));
+const storeModule = new URL("./store.js", import.meta.url);
+const { JobStore } = await import(storeModule.href).catch(() => {
+  storeModule.pathname = storeModule.pathname.replace(/\.js$/, ".ts");
+  return import(storeModule.href);
+});
 const { worktreeLock } = await import("../shared/worktree-lock.js").catch(
   () => import("../shared/worktree-lock.ts"),
 );
@@ -19,6 +23,103 @@ async function isolated(run) {
   }
 }
 const held = (path) => spawnSync("flock", ["-n", "-E", "75", path, "true"]).status === 75;
+
+test("delivery lifetime survives job removal but not owner exit or job children", async () => {
+  await isolated(async (root) => {
+    await symlink(root, join(root, "alias"));
+    const store = new JobStore(join(root, "store"));
+    const alias = new JobStore(join(root, "alias", "store"));
+    await store.initialize(false);
+    const id = "job-000000000000000000000001",
+      sessionFile = join(root, "session.jsonl");
+    await writeFile(sessionFile, "", { mode: 0o600 });
+    await store.create(
+      {
+        schemaVersion: 1,
+        id,
+        command: ":",
+        cwd: root,
+        shell: "bash",
+        createdAt: new Date().toISOString(),
+        ownerPid: process.pid,
+        sessionId: "owner",
+      },
+      ":",
+      Buffer.alloc(0),
+    );
+    const runtime = process.env.XDG_RUNTIME_DIR;
+    delete process.env.XDG_RUNTIME_DIR;
+    await assert.rejects(alias.claimDelivery(id, "owner", sessionFile));
+    process.env.XDG_RUNTIME_DIR = join(root, "alias");
+    await assert.rejects(alias.claimDelivery(id, "owner", sessionFile));
+    process.env.XDG_RUNTIME_DIR = runtime;
+    assert.equal(await alias.claimDelivery(id, "owner", sessionFile), "send");
+    await rm(store.path(id, "delivery-claim.json"));
+    const child = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+      import { JobStore } from ${JSON.stringify(storeModule.href)};
+      import { spawn } from 'node:child_process';
+      import { once } from 'node:events';
+      const store = new JobStore(${JSON.stringify(join(root, "store"))});
+      const claim = await store.claimDelivery('${id}', 'owner', ${JSON.stringify(sessionFile)});
+      const job = spawn(process.execPath, ['-e',
+        'require("net").createServer().listen(process.argv[1], () => console.log("ready"))',
+        ${JSON.stringify(join(root, "job.sock"))}], { stdio: ['ignore', 'pipe', 'ignore'] });
+      await once(job.stdout, 'data');
+      process.send({ claim, pid: job.pid });
+      process.stdin.resume();
+    `,
+      ],
+      { stdio: ["pipe", "ignore", "inherit", "ipc"] },
+    );
+    let jobPid;
+    try {
+      const [ready] = await once(child, "message");
+      jobPid = ready.pid;
+      assert.equal(ready.claim, "send");
+      const directory = store.jobDir(id),
+        retired = `${directory}.removing`;
+      await rename(directory, retired);
+      await cp(retired, directory, { recursive: true });
+      await rm(retired, { recursive: true });
+      assert.equal(await alias.claimDelivery(id, "owner", sessionFile), "retry later");
+      const exit = once(child, "exit");
+      child.kill("SIGKILL");
+      await exit;
+      process.kill(jobPid, 0);
+      const path = store.path(id, "delivery-claim.json");
+      const prior = JSON.parse(await readFile(path, "utf8"));
+      for (const blocked of [
+        { ...prior, version: 1 },
+        { ...prior, owner: { ...prior.owner, machineId: "foreign-host" } },
+        { ...prior, sessionFile: undefined },
+      ]) {
+        await writeFile(path, JSON.stringify(blocked), { mode: 0o600 });
+        assert.equal(await store.claimDelivery(id, "owner", sessionFile), "retry later");
+      }
+      await writeFile(path, JSON.stringify(prior), { mode: 0o600 });
+      const retained = new JobStore(join(root, "retained"));
+      await retained.initialize(false);
+      await retained.create(await store.readMetadata(id), ":", Buffer.alloc(0));
+      await writeFile(retained.path(id, "delivery-claim.json"), JSON.stringify(prior), {
+        mode: 0o600,
+      });
+      assert.equal(await retained.claimDelivery(id, "owner", sessionFile), "send");
+      assert.equal(
+        await store.claimDelivery(id, "wrong-session", sessionFile),
+        "already delivered",
+      );
+      assert.equal(await store.claimDelivery(id, "owner", sessionFile), "send");
+    } finally {
+      child.kill("SIGKILL");
+      if (jobPid) process.kill(jobPid, "SIGKILL");
+    }
+  });
+});
 
 for (const fails of [false, true]) {
   test(`ownership is checked after a callback that ${fails ? "throws" : "returns"}`, async () => {
