@@ -111,20 +111,20 @@ export class HerdrPlacement {
     target: HerdrSplitTarget,
   ): Promise<HerdrViewerRef> {
     try {
-      const { move_result } = await this.request<{ move_result: { pane: PanePlacement } }>(
-        viewer.socketPath,
-        "pane.move",
-        {
-          pane_id: viewer.paneId,
-          destination: {
-            type: "tab",
-            tab_id: target.tabId,
-            target_pane_id: target.paneId,
-            split: target.direction,
-          },
-          focus: false,
+      const { move_result } = await this.request<{
+        move_result: { changed: boolean; reason: string | null; pane: PanePlacement };
+      }>(viewer.socketPath, "pane.move", {
+        pane_id: viewer.paneId,
+        destination: {
+          type: "tab",
+          tab_id: target.tabId,
+          target_pane_id: target.paneId,
+          split: target.direction,
         },
-      );
+        focus: false,
+      });
+      if (!move_result.changed)
+        throw Object.assign(new Error("Viewer move was refused."), { reason: move_result.reason });
       return {
         ...viewer,
         workspaceId: move_result.pane.workspace_id,

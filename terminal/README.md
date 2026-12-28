@@ -72,7 +72,7 @@ used to infer worker liveness. No user shell hooks are used.
 
 `herdr.test.mjs` exercises one composed split against external private servers. Build
 `terminal/dist` first. Run it with `env -i` and private HOME, XDG paths and sessions. Set
-`HERDR_BIN`, `HERDR_SOCKET_PATH` and `HERDR_PANE_ID` to an occupied private destination. Set
+`HERDR_BIN`, `HERDR_SOCKET_PATH` and `HERDR_PANE_ID` to an occupied pane in a private split tab. Set
 `HC_BIN`, `HC_SOCKET`, `HC_SESSION` and `HC_ADDRESS` to an existing private hc terminal. Run
 `node terminal/herdr.test.mjs` under a timeout. It preserves the destination and closes only the new
 viewer. The fixture owner stops the servers and removes private state.

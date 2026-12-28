@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
-import { HerdrPlacement } from "./dist/herdr.js";
+import { HerdrPlacement, HerdrPlacementError } from "./dist/herdr.js";
 
 const env = process.env;
 const paneId = env.HERDR_PANE_ID;
@@ -16,6 +16,17 @@ test("composed viewer split preserves the occupied destination", async () => {
     { address: env.HC_ADDRESS, env: { HC_SOCKET: env.HC_SOCKET, HC_SESSION: env.HC_SESSION } },
   );
   const target = { tabId: before.tab_id, paneId, direction: "right" };
+  cli("pane", "zoom", paneId, "--on");
+  await assert.rejects(adapter.moveViewerToSplit(staged, target), (error) => {
+    assert.ok(error instanceof HerdrPlacementError);
+    assert.deepEqual(
+      [error.lastKnown, error.attempted, error.cause.reason],
+      [staged, target, "zoomed_tab"],
+    );
+    return true;
+  });
+  assert.equal(cli("pane", "get", staged.paneId).pane.tab_id, staged.tabId);
+  cli("pane", "zoom", paneId, "--off");
   const viewer = await adapter.moveViewerToSplit(staged, target);
   const { snapshot } = cli("api", "snapshot");
   assert.equal(viewer.tabId, before.tab_id);
