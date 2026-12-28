@@ -33,15 +33,6 @@ registerHooks({
         )}`,
         shortCircuit: true,
       };
-    // Native manager imports SDK helpers transitively. No live SDK operation is
-    // allowed here. Any other named SDK import fails instead of gaining a stub.
-    if (specifier === "@earendil-works/pi-coding-agent")
-      return {
-        url: `data:text/javascript,${encodeURIComponent(
-          "export const getAgentDir=()=>{throw Error('Live agent directory is forbidden')};",
-        )}`,
-        shortCircuit: true,
-      };
     if (specifier.startsWith(".") && context.parentURL?.startsWith("file:")) {
       if (specifier.endsWith(".js")) {
         const source = new URL(specifier.replace(/\.js$/, ".ts"), context.parentURL);
