@@ -57,6 +57,8 @@ const DESCRIPTION = [
     "(summary and task_evidence). Briefs are saved-Goal instructions shown in expanded results " +
     "only. Repos default only to the repository containing the owner Pi cwd. " +
     "Container workspaces require an explicit list.",
+  "Saved create/update accept an optional model selector for new coordinator attempts. " +
+    "A retained live worker keeps its model.",
   "Saved creation is always paused. Use a separate start action to begin it.",
   "Saved goal actions other than list and create take a goal_id. Nothing else takes an ID.",
   "A call is rejected if the goal changed since you last saw it. The error shows the new state.",
@@ -112,6 +114,15 @@ const Parameters = Type.Object(
         description:
           "Git roots the Goal's coordinator works in. Saved create/update only. " +
           "management.repos only labels the Taskwarrior task.",
+      }),
+    ),
+    model: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: 512,
+        description:
+          "Saved create/update only. Coordinator model selector, like subagent model. " +
+          "Omit to keep the configured default or the saved selection.",
       }),
     ),
     steps: Type.Optional(ProgressParameters.properties.steps),
@@ -254,11 +265,12 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       params.pr !== undefined ||
       params.remove !== undefined ||
       params.brief !== undefined ||
+      params.model !== undefined ||
       params.management !== undefined;
     if (savedOnly)
       throw new Error(
         "list, start, pr and the goal_id, offset, task_evidence, task_edits, prs, repos, pr, " +
-          "remove, brief and management fields require scope:saved",
+          "remove, brief, model and management fields require scope:saved",
       );
     if (params.action === "create")
       throw new Error(

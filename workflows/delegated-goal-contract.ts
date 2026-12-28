@@ -74,6 +74,8 @@ export type DelegatedGoalEntry = {
   originBindings?: GoalOriginBinding[];
   denialBudget?: { total: number; consecutive: number; stopped: boolean };
   brief?: string;
+  /** Optional selector for new coordinator attempts. Live retained workers keep their model. */
+  model?: string;
   status: GoalStatus;
   tasks: Array<{
     id: string;
@@ -163,6 +165,7 @@ export type DelegatedGoalRequest = {
   pr?: string;
   remove?: boolean;
   brief?: string;
+  model?: string;
   text?: string;
   tokenBudget?: number | null;
   initialTasks?: Array<

@@ -198,6 +198,56 @@ async function discoveryFixture(t, busy = true) {
   };
 }
 
+test("saved model selection persists and reaches new coordinator launch entries", async (t) => {
+  const f = await discoveryFixture(t, false);
+  const manage = (params) =>
+    f.service.manageSavedGoal({ scope: "saved", request_id: randomUUID(), ...params }, f.ctx);
+  const initialModel = "claude-bridge/claude-opus-5-5:high";
+  const changedModel = "openai-codex/gpt-6.1-sol:high";
+  const created = (
+    await manage({ action: "create", objective: "Selected coordinator", model: initialModel })
+  ).goal;
+  assert.equal(created.model, initialModel);
+  assert.equal(created.status, "paused");
+  assert.equal(f.starts(), 0);
+  const backend = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+  assert.equal((await backend.load()).entries[0].model, initialModel);
+  const updated = (await manage({ action: "update", goal_id: created.id, model: changedModel }))
+    .goal;
+  assert.equal(updated.model, changedModel);
+  assert.ok(updated.policyRevision > created.policyRevision);
+  const combined = (
+    await manage({
+      action: "update",
+      goal_id: created.id,
+      model: initialModel,
+      brief: "Keep the selected model",
+      task_edits: [{ text: "Verify the selection" }],
+    })
+  ).goal;
+  assert.equal(combined.model, initialModel);
+  assert.ok(combined.policyRevision > updated.policyRevision);
+  assert.equal(combined.tasks.length, 1);
+  assert.equal((await manage({ action: "status", goal_id: created.id })).goal.model, initialModel);
+  assert.equal((await backend.load()).entries[0].model, initialModel);
+  assert.equal(Object.hasOwn((await f.snapshot()).delegatedGoals.entries[0], "model"), false);
+  for (const model of ["", " ", 3, "m".repeat(513)])
+    await assert.rejects(manage({ action: "update", goal_id: created.id, model }));
+  for (const action of ["status", "list", "start", "resume", "pause", "clear", "complete"])
+    await assert.rejects(manage({ action, goal_id: created.id, model: changedModel }));
+  await assert.rejects(
+    manage({ action: "update", goal_id: created.id, model: changedModel, token_budget: 1234 }),
+  );
+  await manage({ action: "start", goal_id: created.id });
+  assert.equal(f.startedEntries[0].model, initialModel);
+  await manage({ action: "update", goal_id: created.id, model: changedModel });
+  assert.equal(f.starts(), 1);
+  assert.equal(f.startedEntries[0].model, initialModel);
+  const defaultGoal = (await manage({ action: "create", objective: "Default coordinator" })).goal;
+  await manage({ action: "start", goal_id: defaultGoal.id });
+  assert.equal(f.startedEntries[1].model, undefined);
+});
+
 test("saved Goal views and requested snapshots expose selected host VM diagnostics", async (t) => {
   const f = await discoveryFixture(t, false);
   const created = await f.service.manageSavedGoal(

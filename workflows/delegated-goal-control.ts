@@ -52,7 +52,7 @@ export type ControlEvent =
       type: "entry-revised";
       entry: DelegatedGoalEntry;
       action: string;
-      briefChanged?: boolean;
+      configurationChanged?: boolean;
     }
   | { type: "child-completed"; entry: DelegatedGoalEntry; observed: DelegatedGoalObservation }
   | {
@@ -154,7 +154,7 @@ export function control(event: ControlEvent): ControlResult {
       return { entry, directive: "apply" };
     }
     case "entry-revised":
-      if (event.action !== "goals.tasks" || event.briefChanged) bumpPolicyRevision(entry);
+      if (event.action !== "goals.tasks" || event.configurationChanged) bumpPolicyRevision(entry);
       entry.revision++;
       break;
     case "child-completed":

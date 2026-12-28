@@ -57,6 +57,23 @@ test(
   },
 );
 
+test("saved model overrides new and retained attempt models without replacing policy", async () => {
+  const policy = {
+    model: "expensive:high",
+    systemPrompt: "Coordinator instructions",
+    tools: ["read"],
+    automaticWorktrees: true,
+  };
+  const selected = "claude-bridge/claude-opus-5-5:high";
+  const expected = { ...policy, model: selected };
+  assert.deepEqual(await resolveCoordinatorRole(undefined, async () => policy, selected), expected);
+  assert.deepEqual(
+    await resolveCoordinatorRole(policy, async () => assert.fail("No rediscovery"), selected),
+    expected,
+  );
+  assert.equal(policy.model, "expensive:high");
+});
+
 test("deterministic coordinator model failure is certified no-effect before launch", async () => {
   let launches = 0;
   const launch = async () => {
