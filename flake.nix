@@ -15,12 +15,6 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    # Keep terminal tools current without upgrading the separately pinned Pi package.
-    llm-agents-terminal-tools = {
-      url = "github:numtide/llm-agents.nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-
     # The Pi that production runs (nix-config pins the same input). The subagent check runs its
     # real TUI tests on it, because the compiled Bun build in packages.pi segfaults (#96).
     nixpkgs-pi.url = "github:NixOS/nixpkgs/master";
@@ -52,7 +46,6 @@
       nixpkgs,
       home-manager,
       llm-agents-nix,
-      llm-agents-terminal-tools,
       nixpkgs-pi,
       pi-mcp-adapter,
       pi-claude-bridge,
@@ -184,24 +177,9 @@
             ];
           };
         }
-        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
-          let
-            # Stable nixpkgs lacks installAgentSkills. Import only these upstream packages
-            # with the existing newer package set, avoiding eager flake package evaluation.
-            toolPkgs = nixpkgs-pi.legacyPackages.${system};
-            tools = llm-agents-terminal-tools;
-            toolArgs = {
-              flake = tools;
-              versionCheckHomeHook = toolPkgs.callPackage (
-                tools + "/packages/versionCheckHomeHook/package.nix"
-              ) { };
-            };
-          in
-          {
-            herdr-core = toolPkgs.callPackage (tools + "/packages/herdr-core/package.nix") toolArgs;
-            herdr = toolPkgs.callPackage (tools + "/packages/herdr/package.nix") toolArgs;
-          }
-        )
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          inherit (nixpkgs-pi.legacyPackages.${system}) herdr-core herdr;
+        }
         // pkgs.lib.optionalAttrs (hasTlx system) {
           tlx = pkgs.callPackage ./nix/tlx.nix {
             inherit (self.packages.${system}) apalache-tla-modules;
