@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import fs, { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BackgroundJobManager } from "./manager.ts";
@@ -10,7 +11,7 @@ import type { JobMetadata } from "./types.ts";
 const id = "job-000000000000000000000001";
 
 for (const source of ["native", "observed", "supervised"])
-  test(`${source} output selects the whole retained log before response bounds`, async () => {
+  test(`${source} output scans selection requests and bounds tail reads`, async (t) => {
     const root = await mkdtemp(join(tmpdir(), "background-output-selection-"));
     try {
       const store = new JobStore(join(root, "state"), join(root, "runtime"));
@@ -70,6 +71,21 @@ for (const source of ["native", "observed", "supervised"])
       const manager = new BackgroundJobManager(store, {} as any);
       const offsets: number[] = [];
       let changedIdentity = false;
+      if (source === "observed") {
+        const open = fs.open;
+        t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
+          const file = await open(...args);
+          if (args[0] === logPath) {
+            const read = file.read.bind(file);
+            t.mock.method(file, "read", async (...readArgs: any[]) => {
+              offsets.push(readArgs[3]);
+              return await read(...readArgs);
+            });
+          }
+          return file;
+        });
+        syncBuiltinESMExports();
+      }
       if (source === "supervised")
         manager.supervisedLogs = async (path, offset, maximum, options) => {
           assert.equal(path, logPath);
@@ -85,7 +101,27 @@ for (const source of ["native", "observed", "supervised"])
             inode: changedIdentity && offset > 0 ? info.ino + 1 : info.ino,
           };
         };
+      // The first supervised request discovers the size. Later snapshots need only the tail.
+      await manager.output(id);
+      if (source !== "native")
+        assert.deepEqual(
+          offsets,
+          source === "supervised"
+            ? [0, retained.length - 64 * 1024]
+            : [retained.length - 64 * 1024],
+        );
+      for (const options of [{}, { from: "end" as const, lines: 2 }]) {
+        offsets.length = 0;
+        await manager.output(id, options);
+        if (source !== "native") assert.deepEqual(offsets, [retained.length - 64 * 1024]);
+      }
+      offsets.length = 0;
       const fromStart = await manager.output(id, { from: "start" });
+      if (source !== "native")
+        assert.deepEqual(
+          offsets,
+          Array.from({ length: Math.ceil(retained.length / (64 * 1024)) }, (_, i) => i * 64 * 1024),
+        );
       assert.ok(fromStart.text.startsWith("EARLY_SENTINEL"));
       assert.ok(fromStart.truncated);
       assert.ok(fromStart.text.split("\n").length <= 2000);
@@ -97,7 +133,13 @@ for (const source of ["native", "observed", "supervised"])
       assert.equal(earlyMatch.matched, 1);
       assert.equal(earlyMatch.truncated, false);
 
+      offsets.length = 0;
       const boundaryMatch = await manager.output(id, { match: "BOUNDARY_MATCH" });
+      if (source !== "native")
+        assert.deepEqual(
+          offsets,
+          Array.from({ length: Math.ceil(retained.length / (64 * 1024)) }, (_, i) => i * 64 * 1024),
+        );
       assert.equal(boundaryMatch.text, "BOUNDARY_MATCH 界");
       assert.equal(boundaryMatch.matched, 1);
       assert.equal(boundaryMatch.truncated, false);
@@ -113,6 +155,8 @@ for (const source of ["native", "observed", "supervised"])
         await assert.rejects(manager.output(id, { from: "start" }));
       }
     } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
       await rm(root, { recursive: true, force: true });
     }
   });

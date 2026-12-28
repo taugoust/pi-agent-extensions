@@ -366,6 +366,47 @@ export function boundedTail(
   return { text: value, truncated };
 }
 
+/** Read backwards only as far as the response can use. The size is frozen by the caller. */
+async function selectLogTail(
+  size: number,
+  read: (offset: number, maximum: number) => Promise<Buffer>,
+  options: { lines?: number } = {},
+): Promise<OutputSnapshot> {
+  const chunks: Buffer[] = [];
+  const lineLimit = Math.min(options.lines ?? MAX_OUTPUT_LINES, MAX_OUTPUT_LINES);
+  let offset = size;
+  let bytes = 0;
+  let newlines = 0;
+  while (offset > 0 && bytes < MAX_OUTPUT_BYTES && newlines < lineLimit) {
+    const start = Math.max(0, offset - LOG_READ_BYTES);
+    const parts: Buffer[] = [];
+    let position = start;
+    while (position < offset) {
+      const chunk = await read(position, offset - position);
+      if (!chunk.length) break;
+      parts.push(chunk);
+      position += chunk.length;
+    }
+    if (!parts.length) break;
+    const chunk = Buffer.concat(parts);
+    chunks.unshift(chunk);
+    bytes += chunk.length;
+    for (const byte of chunk) if (byte === 10) newlines++;
+    offset = start;
+  }
+  let content = Buffer.concat(chunks);
+  if (offset > 0)
+    while (content.length && (content[0]! & 0xc0) === 0x80) content = content.subarray(1);
+  const selected = selectLines(content.toString("utf8"), options);
+  const bounded = boundedTail(selected.text);
+  return {
+    ...bounded,
+    truncated: bounded.truncated || (offset > 0 && newlines < lineLimit),
+    source: "log",
+    selected: true,
+  };
+}
+
 /** Select across the retained file without retaining the file or an unbounded line in memory. */
 async function selectLogChunks(
   chunks: AsyncIterable<Buffer>,
@@ -1981,6 +2022,16 @@ export class BackgroundJobManager {
         const info = await fd.stat();
         if (!info.isFile() || info.dev !== observed.logDevice || info.ino !== observed.logInode)
           throw new Error("Adopted log identity changed. Re-adopt explicitly");
+        if ((selection?.from ?? "end") === "end" && selection?.match === undefined)
+          return await selectLogTail(
+            info.size,
+            async (offset, maximum) => {
+              const bytes = Buffer.alloc(maximum);
+              const { bytesRead } = await fd.read(bytes, 0, maximum, offset);
+              return bytes.subarray(0, bytesRead);
+            },
+            selection,
+          );
         async function* chunks() {
           const bytes = Buffer.alloc(LOG_READ_BYTES);
           let offset = 0;
@@ -2125,8 +2176,21 @@ export class BackgroundJobManager {
         throw new Error("Adopted log identity changed. Re-adopt explicitly");
       return chunk;
     };
-    const first = await readChunk(0);
+    const tail = (selection?.from ?? "end") === "end" && selection?.match === undefined;
+    const firstOffset = tail
+      ? Math.max(0, (this.supervisedLogSize.get(id) ?? 0) - LOG_READ_BYTES)
+      : 0;
+    const first = await readChunk(firstOffset);
     this.supervisedLogSize.set(id, first.size);
+    if (tail)
+      return await selectLogTail(
+        first.size,
+        async (offset, maximum) => {
+          const chunk = offset === firstOffset ? first : await readChunk(offset);
+          return chunk.content.subarray(0, maximum);
+        },
+        selection,
+      );
     async function* chunks() {
       let chunk = first;
       let offset = 0;
