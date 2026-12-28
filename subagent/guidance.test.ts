@@ -739,22 +739,22 @@ test(
   },
 );
 
-test("closing the owner while it is still starting rejects start instead of hanging", async (t) => {
-  for (const closeAt of ["before start", "during acquisition"] as const) {
-    const root = await mkdtemp(join(tmpdir(), "guidance-close-start-"));
-    t.after(() => rm(root, { recursive: true, force: true }));
-    const broker = new GuidanceBroker(`close-${closeAt.replace(" ", "-")}`, root);
-    let starting: Promise<void>;
-    if (closeAt === "before start") {
-      await broker.close();
-      starting = broker.start();
-    } else {
-      starting = broker.start();
-      await broker.close();
-    }
-    await assert.rejects(starting);
-    assert.throws(() => broker.bind(identity(broker.ownerSessionId)));
-  }
+test("closing during acquisition reclaims stale sockets and skips recovery", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "guidance-close-start-"));
+  const stale = await mkdtemp(join(tmpdir(), "pi-guidance-"));
+  t.after(() => Promise.all([root, stale].map((p) => rm(p, { recursive: true, force: true }))));
+  const broker = new GuidanceBroker("close-during-acquisition", root);
+  const directory = join(root, (await readdir(root))[0]);
+  const metadata = join(directory, "owner.lock");
+  await writeFile(metadata, JSON.stringify({ socketDirectory: stale }), { mode: 0o600 });
+  const starting = broker.start();
+  const rejected = assert.rejects(starting);
+  await broker.close();
+  await rejected;
+  await assert.rejects(readdir(stale), { code: "ENOENT" });
+  await assert.rejects(readFile(join(directory, "guidance.json")), { code: "ENOENT" });
+  await assert.rejects(readFile(metadata), { code: "ENOENT" });
+  await assert.rejects(broker.start());
 });
 
 test("a restarted owner removes its crashed runtime's socket directory", async (t) => {

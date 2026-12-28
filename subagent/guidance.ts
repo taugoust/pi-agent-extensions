@@ -347,9 +347,9 @@ export class GuidanceBroker {
     if (owners.has(this.ownerSessionId)) throw new Error("Guidance owner already active");
     this.releaseLock = await takeOwnerLockAsync(join(dirname(this.file), "owner.flock"));
     if (!this.releaseLock) throw new Error("Another live runtime owns coordinator guidance");
-    if (this.closed) throw new Error("Guidance owner closed during startup");
     if (existsSync(this.lockFile))
       removeStaleSocketDirectory((readPrivateJson(this.lockFile) as any).socketDirectory);
+    if (this.closed) throw new Error("Guidance owner closed during startup");
     const saved = existsSync(this.file)
       ? (readPrivateJson(this.file) as any)
       : { version: 1, records: [] };
