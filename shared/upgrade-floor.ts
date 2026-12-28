@@ -345,14 +345,14 @@ export async function migrateUpgradeFloor(
   );
   await removeEach(paths.goalsRoot, "old saved Goal catalog file", /./, changes);
   await removeEach(paths.agentDir, "old global Goal file", /^pi-goal-state\.json$/, changes);
-  await oldLocks([jobStore, join(jobStore, "jobs"), join(state, "subagent-worktrees-v1")], changes);
+  await oldLocks(
+    [jobStore, join(jobStore, "jobs"), join(state, "subagent-worktrees-v1"), paths.tuiRoot],
+    changes,
+  );
   const watches = join(jobStore, "watches");
-  for (const lock of [
-    join(paths.tuiRoot, ".retention-lock"),
-    ...(await entries(watches)).flatMap((owner) =>
-      ["lock-state", "ack-lock"].map((dir) => join(watches, owner, dir, ".lock")),
-    ),
-  ]) {
+  for (const lock of (await entries(watches)).flatMap((owner) =>
+    ["lock-state", "ack-lock"].map((dir) => join(watches, owner, dir, ".lock")),
+  )) {
     if (await isDirectory(lock))
       changes.push({ path: lock, records: [{ kind: "old lock or tombstone", id: lock }] });
   }
