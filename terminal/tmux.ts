@@ -118,8 +118,12 @@ export class TmuxTerminal implements TerminalBackend {
     return stdout.trim();
   }
 
+  private displayPane(server: TerminalServer, paneId: string, format: string): Promise<string> {
+    return this.run(server, ["display-message", "-p", "-t", paneId, format]);
+  }
+
   findRootPane(server: string, name: string): Promise<string> {
-    return this.run(server, ["display-message", "-p", "-t", `=${name}:`, "#{pane_id}"]);
+    return this.displayPane(server, `=${name}:`, "#{pane_id}");
   }
 
   serverProcess(server: TerminalServer): Promise<string> {
@@ -138,7 +142,7 @@ export class TmuxTerminal implements TerminalBackend {
   }
 
   paneRootContainer(server: TerminalServer, paneId: string): Promise<string> {
-    return this.run(server, ["display-message", "-p", "-t", paneId, "#{session_id}"]);
+    return this.displayPane(server, paneId, "#{session_id}");
   }
 
   async listPanes(server: TerminalServer): Promise<PaneSnapshot[]> {
@@ -183,13 +187,11 @@ export class TmuxTerminal implements TerminalBackend {
   }
 
   async inspectPane(server: string, paneId: string): Promise<PaneObservation> {
-    const reply = await this.run(server, [
-      "display-message",
-      "-p",
-      "-t",
+    const reply = await this.displayPane(
+      server,
       paneId,
       "#{session_id}|#{window_id}|#{pane_id}|#{pane_pid}|#{pane_dead}",
-    ]);
+    );
     const [session, window, pane, pid, dead] = reply.split("|");
     return {
       containerPath: [session, window],
@@ -222,9 +224,7 @@ export class TmuxTerminal implements TerminalBackend {
     ]
       .map((field) => `#{${field}}`)
       .join("|");
-    const fields = (await this.run(server, ["display-message", "-p", "-t", paneId, format]))
-      .replace(/\n$/, "")
-      .split("|");
+    const fields = (await this.displayPane(server, paneId, format)).replace(/\n$/, "").split("|");
     const serverOnly =
       fields.length === tags.length + 9 &&
       /^[1-9][0-9]*$/.test(fields[0]!) &&
@@ -271,13 +271,11 @@ export class TmuxTerminal implements TerminalBackend {
 
   async paneText(server: string, paneId: string, field: "title" | "command"): Promise<string> {
     return (
-      await this.run(server, [
-        "display-message",
-        "-p",
-        "-t",
+      await this.displayPane(
+        server,
         paneId,
         field === "title" ? "#{pane_title}" : "#{pane_current_command}",
-      ])
+      )
     ).replace(/\n$/, "");
   }
 
@@ -379,11 +377,11 @@ export class TmuxTerminal implements TerminalBackend {
   ): Promise<boolean> {
     const and = (left: string, right: string) => `#{&&:${left},${right}}`;
     const tags = Object.entries(expected.tags).map(([tag, value]) => eq(tag, value));
-    let guard = and(
+    const guard = [
       eq("pid", String(expected.serverProcessId)),
       [eq("pane_pid", String(expected.processId)), ...tags].reduce(and),
-    );
-    if (expected.containerId) guard = and(guard, eq("window_id", expected.containerId));
+      eq("window_id", expected.containerId),
+    ].reduce(and);
     const command = commands.map((args) => args.map(quote).join(" ")).join(" ; ");
     const output = await this.run(server, [
       "if-shell",
@@ -490,13 +488,7 @@ export class TmuxTerminal implements TerminalBackend {
   }
 
   async exitDetails(server: string, paneId: string): Promise<{ status: string; signal: string }> {
-    const reply = await this.run(server, [
-      "display-message",
-      "-p",
-      "-t",
-      paneId,
-      "#{pane_dead_status}|#{pane_dead_signal}",
-    ]);
+    const reply = await this.displayPane(server, paneId, "#{pane_dead_status}|#{pane_dead_signal}");
     const [status, signal] = reply.split("|");
     return { status, signal };
   }

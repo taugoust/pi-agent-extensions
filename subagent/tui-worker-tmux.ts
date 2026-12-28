@@ -487,7 +487,6 @@ export function piAutoControllerLaunchContract(
 }
 
 export class TuiWorkerTmux {
-  readonly executable: string;
   private readonly workerStatusTimeoutMs = WORKER_STATUS_TIMEOUT_MS;
   private groupLaunches = new Map<string, Promise<TuiWorkerManifest>>();
   private groupLaunchUsers = new Map<string, number>();
@@ -508,7 +507,6 @@ export class TuiWorkerTmux {
     }),
   ) {
     if (process.platform !== "linux") throw new Error("Durable native TUI workers are Linux-only");
-    this.executable = executable;
   }
   async resolveCaller(env: NodeJS.ProcessEnv = process.env): Promise<TuiWorkerPlacement> {
     if (!env.TMUX) return await this.detachedCaller(env);

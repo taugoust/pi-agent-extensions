@@ -1,8 +1,6 @@
 import { realpath, lstat } from "node:fs/promises";
-import {
-  processStartTokenAsync as readProcessStartToken,
-  type ProcessIdentityOptions,
-} from "../shared/process-identity.mjs";
+import { processStartTokenAsync as processStartToken } from "../shared/process-identity.mjs";
+export { processStartToken };
 import type { JobPlacement } from "../shared/background-job.ts";
 import { TmuxTerminal } from "../terminal/tmux.ts";
 import type { JobLaunch } from "./types.ts";
@@ -10,8 +8,6 @@ import type { JobLaunch } from "./types.ts";
 export type PaneState = {
   exists: boolean | undefined;
   dead?: boolean;
-  panePid?: number;
-  panePidAvailable?: boolean;
 };
 
 export interface JobProcessBackend {
@@ -36,13 +32,6 @@ export interface JobProcessBackend {
   /** Close an owned viewer created before launch.json was published. */
   reapUnpublished?(id: string): Promise<void>;
   attachCommand(launch?: JobLaunch): string;
-}
-
-export async function processStartToken(
-  pid: number,
-  options?: ProcessIdentityOptions,
-): Promise<string> {
-  return readProcessStartToken(pid, options);
 }
 
 async function placementAt(
