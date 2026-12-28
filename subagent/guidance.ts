@@ -1,25 +1,14 @@
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { step, type Event } from "./guidance-machine.ts";
 import { createServer, createConnection, type Server, type Socket } from "node:net";
-import {
-  chmodSync,
-  existsSync,
-  mkdtempSync,
-  rmSync,
-  readFileSync,
-  writeFileSync,
-  unlinkSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { withDeadline } from "../shared/deadline.ts";
 import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 import { atomicPrivateJson, privateDirectory, readPrivateJson } from "./tui-worker-store.ts";
 import { validInteractionInput, validInteractionAnswer } from "../shared/task-interactions.ts";
-import {
-  processStartToken as readProcessStartToken,
-  sameProcessStartTokenFamily,
-} from "../shared/process-identity.mjs";
+import { takeOwnerLockAsync } from "./owner-lock.ts";
 import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
 import type { GoalQuestionActor } from "../shared/goal-question-history.ts";
 
@@ -48,10 +37,6 @@ const scopeKeys = [
   "goalId",
 ] as const;
 const nonce = () => randomBytes(16).toString("hex");
-function guidanceProcessToken(pid: number): string {
-  const token = readProcessStartToken(pid);
-  return token.startsWith("linux-proc:") ? token.slice("linux-proc:".length) : token;
-}
 // Unix socket path capacities include a trailing NUL.
 const SOCKET_DIRECTORY_PREFIX = "pi-guidance-";
 const socketPathFor = (base: string) =>
@@ -303,7 +288,7 @@ export function guidanceRebinding(scope: GuidanceScope): GuidanceBinding | undef
  */
 export class GuidanceBroker {
   readonly epoch = nonce();
-  readonly records: GuidanceRecord[];
+  readonly records: GuidanceRecord[] = [];
   private file: string;
   private server?: Server;
   private socketDirectory?: string;
@@ -317,9 +302,12 @@ export class GuidanceBroker {
     if (owners.get(this.ownerSessionId) === this) owners.delete(this.ownerSessionId);
   };
   private lockFile: string;
+  private releaseLock?: () => void;
+  private starting?: Promise<void>;
+  private closing?: Promise<void>;
   private inFlight = new Set<string>();
-  /** Lets another runtime of the same session forward parent operations. Kept in the private
-   * owner lock, which only this user can read. */
+  /** Lets another runtime of the same session forward parent operations. Kept in private
+   * metadata, separate from the retained lifetime lock inode. */
   private parentToken = randomBytes(32).toString("hex");
   constructor(
     readonly ownerSessionId: string,
@@ -327,9 +315,6 @@ export class GuidanceBroker {
     private notify: (record: GuidanceRecord) => void = () => {},
     private upstream?: GuidanceUpstream,
     private history?: GuidanceHistory,
-    private identityOptions: {
-      processToken?: (pid: number) => string;
-    } = {},
   ) {
     const directory = privateDirectory(
       join(privateDirectory(root, true), fingerprint(ownerSessionId)),
@@ -337,88 +322,6 @@ export class GuidanceBroker {
     );
     this.file = join(directory, "guidance.json");
     this.lockFile = join(directory, "owner.lock");
-    const processToken = this.identityOptions.processToken ?? guidanceProcessToken;
-    let currentToken: string;
-    try {
-      currentToken = processToken(process.pid);
-      if (typeof currentToken !== "string" || !currentToken.trim())
-        throw new Error("Process identity token is empty");
-    } catch (error) {
-      throw new Error(
-        `Native guidance requires verified process identity. ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
-    for (let retry = 0; ; retry++) {
-      try {
-        writeFileSync(this.lockFile, JSON.stringify({ pid: process.pid, token: currentToken }), {
-          flag: "wx",
-          mode: 0o600,
-        });
-        break;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST" || retry) throw error;
-        const prior = readPrivateJson(this.lockFile) as any;
-        if (
-          !Number.isSafeInteger(prior.pid) ||
-          prior.pid < 1 ||
-          typeof prior.token !== "string" ||
-          !prior.token.trim()
-        )
-          throw new Error("Coordinator guidance owner identity is unknown. Refusing to replace it");
-        let priorToken: string | undefined;
-        try {
-          const observed = processToken(prior.pid);
-          if (typeof observed === "string" && observed.trim()) priorToken = observed;
-        } catch {}
-        if (priorToken === prior.token)
-          throw new Error("Another live runtime owns coordinator guidance");
-        if (!priorToken || !sameProcessStartTokenFamily(priorToken, prior.token)) {
-          try {
-            process.kill(prior.pid, 0);
-            throw new Error(
-              "Coordinator guidance owner identity is unreadable but its process may be live. " +
-                "Refusing to replace it",
-            );
-          } catch (probeError) {
-            if ((probeError as NodeJS.ErrnoException).code !== "ESRCH") throw probeError;
-          }
-        }
-        removeStaleSocketDirectory(prior.socketDirectory);
-        unlinkSync(this.lockFile);
-      }
-    }
-    try {
-      const saved = existsSync(this.file)
-        ? (readPrivateJson(this.file) as any)
-        : { version: 1, records: [] };
-      if (
-        saved.version !== 1 ||
-        !Array.isArray(saved.records) ||
-        saved.records.length > 1024 ||
-        saved.records.some((record: any) => record.ownerSessionId !== ownerSessionId)
-      )
-        throw new Error("Invalid retained guidance journal");
-      this.records = saved.records;
-      for (const record of this.records)
-        if (record.status === "pending") {
-          this.transition(
-            record,
-            {
-              type: "end",
-              status: "unavailable",
-              reason: "Owner runtime replaced. Old waiter cannot be recovered",
-            },
-            true,
-          );
-          record.revision++;
-        }
-      this.persist();
-    } catch (error) {
-      unlinkSync(this.lockFile);
-      throw error;
-    }
   }
   private transition(record: GuidanceRecord, event: Event, deferRevision = false) {
     const revision = record.revision;
@@ -432,27 +335,52 @@ export class GuidanceBroker {
   private persist() {
     atomicPrivateJson(this.file, { version: 1, records: this.records });
   }
-  /** A crashed runtime never runs close(), so its successor removes the directory. */
-  private recordSocketDirectory() {
-    const lock = readPrivateJson(this.lockFile) as any;
-    writeFileSync(
-      this.lockFile,
-      JSON.stringify({
-        ...lock,
-        socketDirectory: this.socketDirectory,
-        parentToken: this.parentToken,
-      }),
-      {
-        mode: 0o600,
-      },
-    );
+  start(): Promise<void> {
+    this.starting = this.open();
+    return this.starting.catch(async (error) => {
+      await this.close();
+      throw error;
+    });
   }
-  async start(): Promise<void> {
+  private async open(): Promise<void> {
     if (this.closed) throw new Error("Guidance owner closed during startup");
     if (owners.has(this.ownerSessionId)) throw new Error("Guidance owner already active");
+    this.releaseLock = await takeOwnerLockAsync(join(dirname(this.file), "owner.flock"));
+    if (!this.releaseLock) throw new Error("Another live runtime owns coordinator guidance");
+    if (existsSync(this.lockFile))
+      removeStaleSocketDirectory((readPrivateJson(this.lockFile) as any).socketDirectory);
+    if (this.closed) throw new Error("Guidance owner closed during startup");
+    const saved = existsSync(this.file)
+      ? (readPrivateJson(this.file) as any)
+      : { version: 1, records: [] };
+    if (
+      saved.version !== 1 ||
+      !Array.isArray(saved.records) ||
+      saved.records.length > 1024 ||
+      saved.records.some((record: any) => record.ownerSessionId !== this.ownerSessionId)
+    )
+      throw new Error("Invalid retained guidance journal");
+    this.records.push(...saved.records);
+    for (const record of this.records)
+      if (record.status === "pending") {
+        this.transition(
+          record,
+          {
+            type: "end",
+            status: "unavailable",
+            reason: "Owner runtime replaced. Old waiter cannot be recovered",
+          },
+          true,
+        );
+        record.revision++;
+      }
+    this.persist();
     this.socketDirectory = mkdtempSync(join(socketBase(), SOCKET_DIRECTORY_PREFIX));
     chmodSync(this.socketDirectory, 0o700);
-    this.recordSocketDirectory();
+    atomicPrivateJson(this.lockFile, {
+      socketDirectory: this.socketDirectory,
+      parentToken: this.parentToken,
+    });
     this.server = createServer((socket) => {
       if (this.closed || this.sockets.size >= 128) {
         socket.destroy();
@@ -507,32 +435,14 @@ export class GuidanceBroker {
           }
       });
     });
-    // close() can run while listen() is pending (session shutdown racing a late
-    // session_start). A server closed before it emits `listening` never calls
-    // the listen callback, so also settle on `close`; otherwise start() hangs.
     await new Promise<void>((resolve, reject) => {
-      const server = this.server!;
-      const onError = (error: Error) => {
-        server.removeListener("close", onClose);
-        reject(error);
-      };
-      const onClose = () => {
-        server.removeListener("error", onError);
-        reject(new Error("Guidance owner closed during startup"));
-      };
-      server.once("error", onError);
-      server.once("close", onClose);
-      server.listen(join(this.socketDirectory!, "owner.sock"), () => {
-        server.removeListener("error", onError);
-        server.removeListener("close", onClose);
+      this.server!.once("error", reject);
+      this.server!.listen(join(this.socketDirectory!, "owner.sock"), () => {
+        this.server!.removeListener("error", reject);
         resolve();
       });
     });
-    if (this.closed) {
-      // close() ran before the server was listening and so could not stop it.
-      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
-      throw new Error("Guidance owner closed during startup");
-    }
+    if (this.closed) throw new Error("Guidance owner closed during startup");
     this.server.on("error", () => {
       void this.close().catch(() => undefined);
     });
@@ -936,9 +846,12 @@ export class GuidanceBroker {
       waiter?.socket.end(JSON.stringify({ error: reason }) + "\n");
     }
   }
-  async close() {
-    if (this.closed) return;
+  close(): Promise<void> {
+    return (this.closing ??= this.finishClose());
+  }
+  private async finishClose() {
     this.closed = true;
+    await this.starting?.catch(() => undefined);
     this.releaseOwner();
     let failure: unknown;
     for (const id of [...this.waiters.keys()]) {
@@ -952,7 +865,10 @@ export class GuidanceBroker {
     if (this.server?.listening)
       await new Promise<void>((resolve) => this.server!.close(() => resolve()));
     if (this.socketDirectory) rmSync(this.socketDirectory, { recursive: true, force: true });
-    unlinkSync(this.lockFile);
+    if (this.releaseLock) {
+      rmSync(this.lockFile, { force: true });
+      this.releaseLock();
+    }
     if (failure) throw failure;
   }
 }

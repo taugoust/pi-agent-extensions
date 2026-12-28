@@ -79,7 +79,8 @@ async function leases(): Promise<string[]> {
     for (const name of names)
       if (
         /^(owner-[0-9a-f]{32}\.lock|owner\.lock)$/.test(basename(name)) ||
-        (/^owner-[0-9a-f]{32}\.flock$/.test(basename(name)) && ownerLockHeld(join(directory, name)))
+        (/^(owner-[0-9a-f]{32}|owner)\.flock$/.test(basename(name)) &&
+          ownerLockHeld(join(directory, name)))
       )
         found.push(join(directory, name));
   }
