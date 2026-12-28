@@ -18,6 +18,10 @@ mkExtensionBundle {
   packageName = "pi-agent-extensions";
   # Source-only optional integrations must be selected deliberately: a pinned
   # repository is not an installed npm runtime dependency closure.
-  extensions = registry.localExtensionNames ++ registry.pinnedExtensionNames;
+  extensions =
+    builtins.filter (
+      name: name != "mac-system-theme" || !pkgs.stdenv.hostPlatform.isLinux
+    ) registry.localExtensionNames
+    ++ registry.pinnedExtensionNames;
   skills = registry.localSkillNames;
 }
