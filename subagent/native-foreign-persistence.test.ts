@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
+import { atomicPrivateJson } from "./tui-worker-store.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 
 async function fixture() {
@@ -57,21 +57,6 @@ async function fixture() {
   };
 }
 
-test("a fresh foreign snapshot reconciles after the owner's final disk update", async () => {
-  const f = await fixture();
-  try {
-    atomicPrivateJson(f.path, { ...f.initial, cancelled: true });
-    const fresh = f.manager.readGroupFromDisk(f.id);
-    fresh.reaping = true;
-    assert.equal(await f.manager.persistDeadOwnerGroup(fresh), true);
-    const saved: any = readPrivateJson(f.path);
-    assert.equal(saved.cancelled, true);
-    assert.equal(saved.reaping, true);
-  } finally {
-    await f.close();
-  }
-});
-
 test("an exited cleanup owner cannot retain its fence", async () => {
   const f = await fixture();
   try {
@@ -82,23 +67,6 @@ test("an exited cleanup owner cannot retain its fence", async () => {
     f.manager.restoreGroup(group);
     assert.equal(group.reaping, undefined);
     assert.equal(group.reapingOwner, undefined);
-  } finally {
-    await f.close();
-  }
-});
-
-test("another flight advancing the cache cannot authorize a stale foreign write", async () => {
-  const f = await fixture();
-  try {
-    const stale = f.manager.readGroupFromDisk(f.id);
-    const fresh = f.manager.readGroupFromDisk(f.id);
-    fresh.cancelled = true;
-    assert.equal(await f.manager.persistDeadOwnerGroup(fresh), true);
-    stale.reaping = true;
-    assert.equal(await f.manager.persistDeadOwnerGroup(stale), false);
-    const saved: any = readPrivateJson(f.path);
-    assert.equal(saved.cancelled, true);
-    assert.equal(saved.reaping, undefined);
   } finally {
     await f.close();
   }

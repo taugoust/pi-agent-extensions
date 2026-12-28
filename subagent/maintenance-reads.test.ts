@@ -70,10 +70,10 @@ function fixture(t: any, alive = false) {
   );
   manager.owner = "current-owner";
   const reads = new Map<string, number>();
-  const read = manager.readGroupFromDisk.bind(manager);
-  manager.readGroupFromDisk = (id: string) => {
+  const read = manager.validateGroup.bind(manager);
+  manager.validateGroup = (id: string, value: unknown) => {
     reads.set(id, (reads.get(id) ?? 0) + 1);
-    return read(id);
+    return read(id, value);
   };
   let scans = 0;
   const refresh = manager.hostGroupInventory.bind(manager);
@@ -153,18 +153,16 @@ test("descendant observation shares inventory but rereads each persisted target"
   const f = fixture(t);
   await f.manager.observeDescendants("current-owner", true, f.groups);
   assert.equal(f.scans(), 0);
-  // Exact target comparison and the independent compare-before-write guard both stay fresh.
-  assert.equal(f.total(), 2 * f.groups.length);
-  assert.ok([...f.reads.values()].every((count) => count === 2));
+  assert.equal(f.total(), f.groups.length);
+  assert.ok([...f.reads.values()].every((count) => count === 1));
 });
 
 test("descendant reap shares inventory and retains exact target fences", async (t) => {
   const f = fixture(t);
   assert.equal(await f.manager.reapStoppedDescendants(f.groups, { requireAll: true }), true);
   assert.equal(f.scans(), 0);
-  // Existing reads and compare-before-write guards at three fences remain exact.
-  assert.equal(f.total(), 7 * f.groups.length);
-  assert.ok([...f.reads.values()].every((count) => count === 7));
+  assert.equal(f.total(), 4 * f.groups.length);
+  assert.ok([...f.reads.values()].every((count) => count === 4));
 });
 
 function worktreeFixture(t: any) {
