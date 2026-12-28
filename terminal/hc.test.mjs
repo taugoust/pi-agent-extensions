@@ -5,8 +5,8 @@ import { HcTerminal } from "./dist/hc.js";
 import { resolveHcEndpoint } from "./dist/hc-endpoint.js";
 
 const env = process.env;
-const program = `console.log(JSON.stringify([process.argv[1],process.cwd(),process.env.PROBE]));
-process.stdin.resume();`;
+const program = `const line = JSON.stringify([process.argv[1],process.cwd(),process.env.PROBE]);
+setInterval(() => console.log(line), 50);`;
 
 test("private hc argv and diagnostics", async () => {
   const socketPath = await resolveHcEndpoint();
@@ -20,9 +20,8 @@ test("private hc argv and diagnostics", async () => {
     env: { PROBE: expected[2] },
     labels: { test: "literal" },
   });
-  execFileSync(env.HC_BINARY, ["wait", id, "--output", "literal", "--timeout", "3"], {
-    timeout: 5_000,
-  });
+  const wait = ["wait", id, "--json", "--output", "literal", "--timeout", "3"];
+  assert.notEqual(JSON.parse(execFileSync(env.HC_BIN, wait)).reason, "timeout");
   assert.deepEqual((await host.get(id)).labels, { test: "literal" });
   assert.ok((await host.read(id)).includes(JSON.stringify(expected)));
   await host.kill(id);
