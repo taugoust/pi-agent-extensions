@@ -88,8 +88,7 @@ class Channel {
 
   push(frame: Frame): void {
     if (frame.kind === 0) this.bytes += frame.payload.length;
-    if (this.bytes > CREDIT || this.queue.length >= 4096)
-      throw new Error("hc channel exceeded its receive window");
+    if (this.bytes > CREDIT) throw new Error("hc channel exceeded its receive window");
     this.queue.push(frame);
     this.wake?.();
   }
