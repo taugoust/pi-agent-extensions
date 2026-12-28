@@ -255,13 +255,7 @@ export function createDelegatedChildGoalService(
   async function refreshSavedGoal() {
     const goal = runtime.activeGoal;
     if (!goal || goal.id !== state.binding) return;
-    let saved: DelegatedGoalEntry | undefined;
-    try {
-      saved = await new TaskwarriorGoalBackend("", goalBackendSettings()).savedGoal(goal.id);
-    } catch {
-      // An unreadable store keeps the objective and brief the coordinator already has.
-      return;
-    }
+    const saved = await new TaskwarriorGoalBackend("", goalBackendSettings()).savedGoal(goal.id);
     if (!saved || runtime.activeGoal !== goal) return;
     if (saved.text === goal.text && saved.brief === goal.brief) return;
     goal.text = saved.text;
