@@ -1,6 +1,6 @@
 /**
- * The single host-wide maintenance pass for native worker groups and background jobs. One systemd
- * user timer loads it as the only extension of a Pi that runs no prompt and exits after the pass:
+ * The host-wide maintenance pass for native worker groups and background jobs, run by hand. Load it
+ * as the only extension of a Pi that runs no prompt and exits after the pass:
  *   pi --offline --no-session --no-extensions --extension .../shared/host-maintenance.ts </dev/null
  * Pi sessions only clean up their own work.
  */
