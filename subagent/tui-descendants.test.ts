@@ -1932,6 +1932,26 @@ test(
   },
 );
 
+test(
+  "selecting a reaped intermediate ancestor still blocks and then recovers its nested " + "orphan",
+  async () => {
+    const f = await fixture();
+    try {
+      await assert.rejects(
+        f.manager.operation({ operation: "reap", job_id: f.groups[1].id }, "session-0"),
+        Error,
+      );
+      assert.deepEqual(f.reaped, []);
+      f.server.settled({ assistant: { stopReason: "stop", content: "leaf" } });
+      f.manager.tmux.inspect = async () => ({ dead: true });
+      await f.manager.operation({ operation: "reap", job_id: f.groups[1].id }, "session-0");
+      assert.deepEqual(f.reaped, [f.manifests[2].childId]);
+    } finally {
+      await f.close();
+    }
+  },
+);
+
 test("one root reap settles two foreign siblings and preserves a disk update (#1048)", async () => {
   const f = await fixture();
   try {
