@@ -50,6 +50,26 @@ module. Later PRs in #1127 add input and subscriptions as needed. Worker launch 
 atomic `scope-entered` file and `fs.watch` under a five-second deadline. External adoption lifetime
 changes require separate approval.
 
+## Linux hc endpoint discovery
+
+`hc-endpoint.ts` exports `resolveHcEndpoint(env)` using only Node built-ins. A nonempty `HC_SOCKET`
+wins. Otherwise it uses the packaged hc 0.1.23 Linux defaults from `paths.rs` and
+`platform/unix.rs`. The trimmed `HC_SESSION` selects the session, with blank values choosing
+`default`. Sockets go under `XDG_RUNTIME_DIR/herdr-core`, then an existing
+`/run/user/<uid>/herdr-core`, then the session state directory under `XDG_STATE_HOME` or
+`HOME/.local/state`. Empty XDG values use their defaults. Relative socket paths are returned
+relative to the caller's working directory as absolute paths.
+
+This intentionally does not read hc config. Set `HC_SOCKET` for any configured nondefault socket.
+The packaged CLI offers no nonstarting endpoint query. On Linux, `hc server status` starts a missing
+core because `platform/unix.rs` allows it and `cli.rs` calls `connect_or_start`. `hc connect` also
+starts a missing core. Neither command is suitable for discovery.
+
+Resolution makes no connection, creates no directories and never invokes hc. There is no Python,
+TOML parser, new runtime dependency or PATH lookup. The caller must pass the chosen path to the host
+for socket checks and protocol probing and refuse unreachable hc with a start-or-point-at-hc error.
+There is no backend selection, autostart, silent tmux fallback or workload-liveness claim here.
+
 ## Herdr viewer placement
 
 `herdr.ts` is an independent placement adapter, not a runtime route or an ownership backend. Use an
@@ -93,9 +113,10 @@ advertises attach and guarded mutations as `none`. Viewers run the hc attach CLI
 attach stream, subscriptions, routing or workload-liveness inference is implemented here.
 
 Build `terminal/dist`, then run `node --test terminal/hc.test.mjs` against an external private core.
-The fixture owner supplies `env -i`, private HOME and runtime paths, `HC_SOCKET` and `HC_BINARY`,
-and stops the core afterward. The single real test checks argv, labels, diagnostics and explicit
-kill.
+The fixture owner supplies `env -i`, private HOME and XDG paths, `HC_SESSION`, `HC_SOCKET` and
+`HC_BINARY`. Start the core at `$XDG_RUNTIME_DIR/herdr-core/$HC_SESSION.sock` so the same test
+checks explicit and default endpoint resolution. Stop the core afterward. The single real test also
+checks argv, labels, diagnostics and explicit kill.
 
 `tsc -p terminal` emits ESM and declarations into `terminal/dist`. The background-job check builds
 this artifact and exercises its implementation through the migrated placement consumer. The package
