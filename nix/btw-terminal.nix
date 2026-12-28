@@ -10,6 +10,7 @@
   sharedSource ? ../shared,
   sdkRoot,
   typeDependencies,
+  typescript,
   checkTools,
 }:
 let
@@ -45,7 +46,7 @@ pkgs.runCommand "pi-btw-terminal-0.61.2"
     nativeBuildInputs = [
       pkgs.esbuild
       pkgs.nodejs_24
-      pkgs.typescript
+      typescript
     ];
   }
   ''
@@ -75,7 +76,7 @@ pkgs.runCommand "pi-btw-terminal-0.61.2"
       --outfile=btw/candidate-runtime.js
     cp btw/candidate-runtime.js "$out/candidate-runtime.js"
 
-    export NODE_PATH=${pkgs.typescript}/lib/node_modules
+    export NODE_PATH=${typescript}/lib/node_modules
     node --preserve-symlinks ${checkTools}/production-check.mjs \
       "$PWD" ${sdkRoot} ${typeDependencies} src/candidate-entry.ts
     cp declarations/src/candidate-entry.d.ts "$out/candidate-runtime.d.ts"
