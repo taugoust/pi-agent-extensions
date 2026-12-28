@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { State } from "./quiet-state-control-machine.ts";
-import { step } from "./quiet-state-machine.ts";
+import { step } from "./quiet-state-transition.ts";
 import type { Item } from "./quiet-state-machine.ts";
 import type { QuietStateReceipt } from "./quiet-state.ts";
 import {

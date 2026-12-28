@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { isEvent, type Event, type State } from "./quiet-state-dispatch-machine.js";
-import { step, type Item } from "./quiet-state-machine.js";
+import { step } from "./quiet-state-transition.js";
+import type { Item } from "./quiet-state-machine.js";
 
 const item: Item = {
   key: "job:one",
