@@ -24,7 +24,7 @@ test("siblings replace missing or foreign group windows without touching them", 
       const windowId = joined ? "@2" : "@3";
       const allocations: string[] = [];
       const touched: string[] = [];
-      const presentation: string[] = [];
+      const presentation = new Map<string, boolean>();
       const allocate = async (container: string) => {
         allocations.push(container);
         return { paneId: "%42", processId: process.pid };
@@ -45,9 +45,9 @@ test("siblings replace missing or foreign group windows without touching them", 
           },
           createPane: async (_server, container) => allocate(container),
           createContainer: async () => allocate("new"),
-          setPresentation: async (_server, target) => {
+          setPresentation: async (_server, target, enabled) => {
             touched.push(target.id);
-            presentation.push(target.setting);
+            presentation.set(target.setting, enabled);
           },
           setTitle: async (_server, target) => {
             touched.push(target.id);
@@ -85,8 +85,8 @@ test("siblings replace missing or foreign group windows without touching them", 
         });
         assert.equal(manifest.placement?.windowId, windowId);
         assert.deepEqual(allocations, [joined ? "@2" : "new"]);
-        assert.equal(presentation.includes("automaticName"), !joined);
-        assert.equal(presentation.includes("allowNameChanges"), !joined);
+        assert.equal(presentation.get("automaticName"), joined ? undefined : false);
+        assert.equal(presentation.get("allowNameChanges"), joined ? undefined : false);
         if (!joined) assert.equal(touched.includes("@2"), false);
         assert.equal(readFileSync(join(root, "launch-ready"), "utf8"), "ready\n");
       } finally {
