@@ -6853,7 +6853,16 @@ export class TuiNativeManager {
   }
   async goalManifest(owner: string, child: DelegatedGoalChild, entryId: string, retained = false) {
     const { g, c, m } = await this.goalAttempt(owner, child, entryId, retained);
-    if (!m) throw new Error("Managed Goal assignment or repository scope changed");
+    if (!m)
+      throw new Error(
+        [
+          "The previous Goal worker never published its manifest.",
+          c.error,
+          "Clear the saved Goal and Start again.",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      );
     return { g, c, m };
   }
   /** The exact owned current Goal attempt. One that hasn't launched, or failed to, may lack a
