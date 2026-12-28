@@ -32,8 +32,9 @@ pkgs.runCommand "workflows-immutable-runtime-check"
     ];
   }
   ''
+    # Node24 Pi matches the production runtime.
     source ${./workflows-runtime-check.sh} \
-      ${self} ${piPackage} ${extensionBundle} ${workflowsOnly} ${subagentOnly} \
+      ${self} ${sdk} ${extensionBundle} ${workflowsOnly} ${subagentOnly} \
       ${sdk}/lib/node_modules/@earendil-works/pi-coding-agent
     node ${self}/tests/extension-reload.mjs \
       ${sdk}/lib/node_modules/@earendil-works/pi-coding-agent

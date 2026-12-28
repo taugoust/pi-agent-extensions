@@ -700,7 +700,9 @@ in
         ];
       }
     ];
-    programs.pi.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.pi;
+    programs.pi.package = lib.mkDefault (
+      self.packages.${pkgs.stdenv.hostPlatform.system}.pi.override { useBun = false; }
+    );
     home.sessionVariables.PI_CODING_AGENT_DIR = "${config.home.homeDirectory}/${cfg.agentDir}";
     home.packages =
       lib.optional (cfg.package != null) cfg.package
