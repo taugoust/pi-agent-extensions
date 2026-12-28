@@ -53,84 +53,29 @@ export type TerminalCapabilities = Readonly<{
   guardedMutations: "atomic" | "none";
 }>;
 
-/** Flat PTY hosting is separate from the legacy placement-oriented TerminalBackend. */
+/** Terminal observations only. Neither state nor processId establishes workload liveness. */
 export type HostedTerminal = {
-  id: string;
-  argv: readonly string[];
-  cwd: string;
-  labels: Readonly<Record<string, string>>;
   processId: number | null;
-  /** Backend observations only. Neither state nor processId establishes workload liveness. */
   state: "live" | "finished";
-  exitCode: number | null;
-  signal: number | null;
-  cols: number;
-  rows: number;
-  recovery: boolean;
-  parentId: string | null;
-};
-export type TerminalHostDiscovery = {
-  kind: "hc";
-  socketPath: string;
-  version: string;
-  /** Persistent across daemon restarts. Not a peer identity or an incarnation. */
-  coreId: string;
-  features: readonly string[];
+  labels: Readonly<Record<string, string>>;
 };
 export type TerminalRun = {
-  /** Absolute executable path followed by literal arguments. Never a shell line or template. */
+  /** Absolute executable followed by literal arguments. Never a shell line or template. */
   argv: readonly [string, ...string[]];
   cwd: string;
   env: Readonly<Record<string, string>>;
   labels: Readonly<Record<string, string>>;
 };
-export type TerminalOutput =
-  | { kind: "data"; data: Uint8Array }
-  | { kind: "resize"; cols: number; rows: number }
-  | { kind: "close"; reason: unknown };
-export interface TerminalAttachment extends AsyncIterable<TerminalOutput> {
-  readonly automaticInput: boolean;
-  /** Tag replies at their source. Automatic replies are refused without both negotiations. */
-  send(data: Uint8Array, source: "human" | "automatic"): void;
-  resize(cols: number, rows: number): void;
-  /** Detach only. Never kills the hosted program. */
-  close(): void;
-}
-export type TerminalEvent =
-  | { kind: "event"; seq: number; type: string; terminal?: string; data: unknown }
-  | { kind: "heartbeat"; seq: number }
-  | { kind: "missed"; seq: number; terminals: readonly HostedTerminal[] };
-export interface TerminalSubscription extends AsyncIterable<TerminalEvent> {
-  readonly snapshot: { seq: number; terminals: readonly HostedTerminal[] };
-  close(): void;
-}
+/** Flat PTY hosting, separate from legacy tmux placement. Viewers use the hc attach CLI. */
 export interface TerminalHost {
   readonly capabilities: TerminalCapabilities;
-  readonly discovery: TerminalHostDiscovery;
-  /** No parent coupling, notifications, or kept-terminal shell recovery. */
-  run(launch: TerminalRun): Promise<HostedTerminal>;
-  list(options?: { all?: boolean; labels?: Record<string, string> }): Promise<HostedTerminal[]>;
+  /** Returns the new terminal address. No parent coupling, notifications or shell recovery. */
+  run(launch: TerminalRun): Promise<string>;
   get(id: string): Promise<HostedTerminal>;
-  /** Zero history is passive. Positive history may scroll full-screen programs. */
-  read(
-    id: string,
-    historyLines?: number,
-  ): Promise<{ text: string; complete: boolean; how: string }>;
-  attach(
-    id: string,
-    options: { cols: number; rows: number; observe?: boolean; history?: number },
-  ): Promise<TerminalAttachment>;
-  subscribe(options?: {
-    terminal?: string;
-    labels?: Record<string, string>;
-  }): Promise<TerminalSubscription>;
-  /**
-   * Unconditional destructive primitive. The caller must authorize this exact resource.
-   * Not an ownership fence. Reap callers must first stop or establish death through systemd.
-   */
-  kill(id: string): Promise<HostedTerminal>;
-  /** Disconnect all clients. Hosted programs survive. No reconnect or mutation replay. */
-  dispose(): void;
+  /** Passive screen diagnostics only. Never scrolls a live program. */
+  read(id: string): Promise<string>;
+  /** Unconditional. Caller authorization and systemd stop/death are required before owned reap. */
+  kill(id: string): Promise<void>;
 }
 
 export class UnsupportedTerminalOperationError extends Error {}

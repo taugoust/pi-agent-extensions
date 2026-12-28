@@ -79,52 +79,22 @@ viewer. The fixture owner stops the servers and removes private state.
 
 ## Flat hc hosting
 
-`hc.ts` implements the separate `TerminalHost` facet. It does not implement legacy tmux placement
-operations or invent sessions and windows. `HcTerminal.discover({socketPath})` requires an explicit
-absolute same-user socket in a same-user private directory and probes generation 1 and the required
-methods through a framed hello. It never consults environment hints, starts a server or reconnects.
-Filesystem checks authenticate only the local endpoint. They provide no peer PID or incarnation
-proof. `discovery.coreId` persists across daemon restarts. No API observation proves workload
-liveness.
+`HcTerminal.discover({socketPath})` requires an explicit absolute same-user socket in a private
+same-user directory and probes the generation and required methods. It never starts a daemon. `run`
+accepts absolute argv, cwd, environment overrides and create-time labels and returns the hc address.
+Parent coupling, notifications and kept-terminal shell recovery are disabled. `get` reports
+observations only. `read` always requests zero history for passive startup diagnostics. `kill` is
+unconditional and requires caller authorization. Owned reap must follow systemd stop or death.
 
-`run` accepts an absolute executable argv, cwd, environment overrides and create-time labels. It
-always disables parent coupling, parent notifications and kept-terminal shell recovery. It never
-sends a shell line or types a launch command. Systemd, launch gates, flock, routing and placement
-remain caller concerns. Existing tmux consumers are unchanged.
+Each operation uses one plain UTF-8 newline JSON-RPC connection with a five-second deadline,
+configurable up to sixty seconds, and a 16 MiB reply limit. Disconnect or timeout may leave a
+mutation's outcome unknown. Nothing is retried. Disconnect does not kill hosted work. The host
+advertises attach and guarded mutations as `none`. Viewers run the hc attach CLI through Herdr. No
+attach stream, subscriptions, routing or workload-liveness inference is implemented here.
 
-`list`, `get` and `read` return observations. The default zero-history read is passive. Positive
-history may scroll full-screen programs. `attach` supplies first paint and live terminal bytes, not
-an audit log. Its async iterator grants DATA credit only after the consumer advances past a yielded
-payload. Streams are single-consumer. Consumers must call `close` to cancel a pending iterator read.
-Observers require confirmed ordered resize notifications. Active viewers share resizing without
-exclusive size control. Human input always uses DATA. Automatic replies must be tagged at their
-source and require both hello support and attach confirmation. Otherwise they are refused without
-sending input. There is no byte inspection or automatic-to-human fallback.
-
-`subscribe` returns an initial snapshot and ordered event, heartbeat and missed-snapshot
-notifications. It does not infer process liveness or silently reconcile missed events. The caller
-must replace its snapshot after `missed` and open a fresh subscription after disconnect. Framed
-upgrade preserves buffered bytes. Payloads are limited to 16 MiB and receive and send queues are
-bounded. RPC deadlines default to five seconds and may be configured up to sixty seconds. Timeout or
-disconnect rejects pending requests. A mutation's result may be unknown. No request is retried.
-
-`close` on an attachment or subscription and `dispose` only disconnect clients. Hosted work
-survives. `kill` is a separate unconditional destructive primitive. The caller must authorize the
-exact resource. It provides no atomic ownership guard. Later reap callers must stop or establish
-death through systemd before invoking it. No worker or background-job integration is enabled here.
-
-Build and run the real behavior test with a declared nixpkgs-pi `herdr-core` binary.
-
-```sh
-tsc -p terminal
-env -i PATH="$PATH" HOME="$private_home" XDG_RUNTIME_DIR="$private_runtime" \
-  HC_BINARY="$hc/bin/hc" node --test terminal/hc.test.mjs
-```
-
-The test creates its own private home, runtime, session and explicit socket. It starts and stops
-only that private core. Literal argv, labels, subscriptions, reads and a counter across attach
-disconnect are exercised before explicit teardown. It needs no user daemon, credentials or timing
-sleeps.
+Build `terminal/dist`, then run `node --test terminal/hc.test.mjs` with `env -i`, private HOME and
+runtime paths and `HC_BINARY` pointing to the declared nixpkgs-pi hc binary. The single real test
+creates its own private session and socket, checks argv, labels and diagnostics, and stops its core.
 
 `tsc -p terminal` emits ESM and declarations into `terminal/dist`. The background-job check builds
 this artifact and exercises its implementation through the migrated placement consumer. The package
