@@ -28,7 +28,8 @@ import {
   workerExtensionPath,
 } from "./tui-worker-tmux.ts";
 import { terminalFixture, gateScript } from "../tests/terminal-fixture.ts";
-import type { PaneLaunch } from "../terminal/types.ts";
+import { UnsupportedTerminalOperationError, type PaneLaunch } from "../terminal/types.ts";
+import { LaunchFailedBeforeProcess } from "./launch-record.ts";
 import { stopWorkerScope, workerRunning, workerUnit } from "./worker-scope.ts";
 import { ownerLockPath, takeOwnerLock } from "./owner-lock.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
@@ -136,6 +137,13 @@ test("native launcher persists a real session header before background tmux crea
   };
   const originalEnv = { ...process.env };
   try {
+    const limited = terminalFixture({ capabilities: { attach: "none", guardedMutations: "none" } });
+    await assert.rejects(new TuiWorkerTmux("tmux", limited).launch(base), (error: unknown) => {
+      assert.ok(error instanceof LaunchFailedBeforeProcess);
+      assert.ok(error.cause instanceof UnsupportedTerminalOperationError);
+      return true;
+    });
+    await assert.rejects(readFile(join(root, "launch.lock")), { code: "ENOENT" });
     process.env.PI_SESSION_ROUTING_FILE = "/stale/tmux/profile.json";
     process.env.PI_SESSION_ROUTING_OWNER_SESSION = "stale-owner";
     process.env.HOME = "/parent home/o'neil";

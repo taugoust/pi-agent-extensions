@@ -44,6 +44,8 @@ const eq = (name: string, value: string) => `#{==:#{${name}},${literal(value)}}`
 const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
 
 export class TmuxTerminal implements TerminalBackend {
+  readonly capabilities = { attach: "none", guardedMutations: "atomic" } as const;
+
   constructor(
     private readonly executable: string,
     private readonly transport: {

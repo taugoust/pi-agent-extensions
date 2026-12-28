@@ -9,7 +9,7 @@ import {
   type Readiness,
 } from "./launch-commit-machine.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import type { TerminalBackend } from "../terminal/types.ts";
+import { requireAtomicMutations, type TerminalBackend } from "../terminal/types.ts";
 import { TmuxTerminal } from "../terminal/tmux.ts";
 import { access, readFile, readdir, realpath, writeFile, copyFile, chmod } from "node:fs/promises";
 import { constants, existsSync, watch } from "node:fs";
@@ -591,6 +591,7 @@ export class TuiWorkerTmux {
       paneRequested = true;
     };
     try {
+      requireAtomicMutations(this.terminal);
       if (input.assignedGoal) validateManagedGoalAssignment(input.assignedGoal);
       const windowName = input.windowName ?? subagentTmuxName("");
       const paneTitle = input.paneTitle ?? windowName;
@@ -1125,6 +1126,7 @@ export class TuiWorkerTmux {
     return m;
   }
   async rename(manifest: TuiWorkerManifest, alias: string, nameWindow = true): Promise<void> {
+    requireAtomicMutations(this.terminal);
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(alias) || alias.length > 40)
       throw new Error("Invalid canonical tmux alias");
     const target = structuredClone(manifest);
@@ -1386,11 +1388,13 @@ export class TuiWorkerTmux {
   }
   /** Stops a failed launch before its receipt is read, and removes its pane. */
   async stopFailedStartup(manifest: TuiWorkerManifest) {
+    requireAtomicMutations(this.terminal);
     await stopWorkerScope(manifest);
     await this.removePane(manifest.placement);
   }
   /** Stops a launch that never wrote its manifest. Its intent names the attempt's scope. */
   async stopUncommittedStartup(directory: string): Promise<void> {
+    requireAtomicMutations(this.terminal);
     const store = new TuiWorkerStore(directory);
     await readdir(directory);
     let intent: { workerEpoch?: unknown };
@@ -1512,6 +1516,7 @@ export class TuiWorkerTmux {
       ) => void | Promise<void>;
     } = {},
   ): Promise<TuiWorkerStopProof | undefined> {
+    requireAtomicMutations(this.terminal);
     const store = new TuiWorkerStore(dirname(manifest.sessionFile));
     const placement = manifest.placement;
     // A finished reap is idempotent. No other pane is sought by name.

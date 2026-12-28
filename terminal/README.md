@@ -6,6 +6,15 @@ server addresses are opaque to the shared interface. Container paths run from ou
 innermost. For tmux they contain the session and window IDs. The server address is an explicit
 socket path.
 
+`capabilities` describes implemented adapter support. Tmux advertises atomic guarded mutations. Its
+attach capability is `none` until this interface implements attach. The guarded-mutation capability
+covers conditional close, tag updates, presentation and input together. Unsupported backends must
+refuse these operations before mutation. The current worker path requires this capability for
+post-create ownership publication and nonce-conditioned cleanup. Its launch, rename and cleanup
+entry points preflight it, as do unpublished-viewer cleanup and adopted-pane mutations. They do not
+substitute client rechecks or document CAS. Unconditional completed-viewer cleanup is unchanged.
+This does not prescribe future hc-owned reap after systemd stop. There is no hc adapter yet.
+
 The backend reports terminal observations only. An exited pane is not proof of process death.
 Callers retain socket ownership checks, PID/start-token metadata, placement validation and lifetime
 policy. Inspection preserves subprocess errors and incomplete observations for caller validation.
