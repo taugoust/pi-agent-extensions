@@ -18,7 +18,6 @@ let
   entryPath = "${root}/extensions/index.ts";
   bundle = config: builtins.dirOf (toString (files config).${entryPath}.source);
   registry = import ./extension-registry.nix { inherit self; };
-  flockPackage = if pkgs.stdenv.hostPlatform.isDarwin then pkgs.flock else pkgs.util-linux;
 in
 # Package and module selections share the same compatibility dependency closure.
 assert lib.elem "openai-accounts" (registry.resolveExtensions [ "openai-usage" ]);
@@ -35,7 +34,7 @@ assert lib.all (config: (files config) ? ${entryPath}) [
   usageOnly
 ];
 assert lib.all
-  (cfg: lib.elem flockPackage cfg.home.packages && !(lib.elem pkgs.tmux cfg.home.packages))
+  (cfg: lib.elem pkgs.util-linux cfg.home.packages && !(lib.elem pkgs.tmux cfg.home.packages))
   [
     both
     accountsOnly

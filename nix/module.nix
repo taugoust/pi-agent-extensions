@@ -679,9 +679,9 @@ in
         pkgs.nodejs
         pkgs.tmux
       ]
-      ++ lib.optional (needsBackgroundJobTools || lib.elem "openai-accounts" selectedExtensions) (
-        if pkgs.stdenv.hostPlatform.isDarwin then pkgs.flock else pkgs.util-linux
-      )
+      ++ lib.optional (
+        needsBackgroundJobTools || lib.elem "openai-accounts" selectedExtensions
+      ) pkgs.util-linux
       ++ lib.optional cfg.extensions.session-search.enable pkgs.nodejs
       ++ lib.optionals cfg.extensions.pdf.enable [
         pkgs.poppler-utils
