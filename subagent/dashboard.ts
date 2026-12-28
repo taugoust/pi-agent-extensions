@@ -172,7 +172,7 @@ export function registerTaskDashboard(pi: ExtensionAPI, services: DashboardServi
               `${i + 1}. ${taskLabel(t)} · ${uiText(t.title, 90)} · attempt ${t.attempt}`,
           );
           const selected = await taskChoice(ctx, "Tasks — choose work, not a worker ID", labels);
-          selectedTask = tasks[labels.indexOf(selected)];
+          selectedTask = tasks.find((_task, index) => labels[index] === selected);
         }
         if (!selectedTask) return;
         let id = selectedTask.task_id;
@@ -214,7 +214,7 @@ export function registerTaskDashboard(pi: ExtensionAPI, services: DashboardServi
                 `${i + 1}. ${taskLabel(t)} · ${uiText(t.title, 90)} · attempt ${t.attempt}`,
             );
             const selected = await taskChoice(ctx, "Tasks", labels);
-            const next = latest[labels.indexOf(selected)];
+            const next = latest.find((_task, index) => labels[index] === selected);
             if (next) {
               selectedTask = next;
               id = next.task_id;

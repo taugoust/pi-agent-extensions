@@ -80,6 +80,18 @@ export function validInteractionInput(input: any): input is TaskInteractionInput
   });
 }
 export function validInteractionAnswer(
+  input: Extract<TaskInteractionInput, { kind: "questionnaire" }>,
+  answer: unknown,
+): answer is Extract<TaskInteractionAnswer, { kind: "questionnaire" }>;
+export function validInteractionAnswer(
+  input: Extract<TaskInteractionInput, { kind: "permission" }>,
+  answer: unknown,
+): answer is Extract<TaskInteractionAnswer, { kind: "permission" }>;
+export function validInteractionAnswer(
+  input: TaskInteractionInput,
+  answer: unknown,
+): answer is TaskInteractionAnswer;
+export function validInteractionAnswer(
   input: TaskInteractionInput,
   answer: any,
 ): answer is TaskInteractionAnswer {

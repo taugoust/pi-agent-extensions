@@ -101,7 +101,8 @@ function missing(
   if (!marker) {
     if (!/^[a-f0-9]{40,64}$/.test(record.baseCommit)) return false;
     if (state.branchOid === undefined) return true;
-    return /^[a-f0-9]{40,64}$/.test(state.branchOid) && /^[a-f0-9]{64}$/.test(state.branchIdentity);
+    return /^[a-f0-9]{40,64}$/.test(state.branchOid) &&
+      state.branchIdentity !== undefined && /^[a-f0-9]{64}$/.test(state.branchIdentity);
   }
   if (!/^[a-f0-9]{40,64}$/.test(marker.branchOid)) return false;
   return state.branchOid === undefined || sameWorktreeBranchIdentity(marker, state);

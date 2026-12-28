@@ -6,6 +6,7 @@ import {
 
 import type { GoalManagement } from "./taskwarrior-goal-backend.ts";
 import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
+import type { ProgressStep } from "../shared/goal-checklist.ts";
 
 export const SAVED_GOAL_ACTIONS = [
   "list",
@@ -30,7 +31,7 @@ export type SavedGoalControl = {
   repos?: string[];
   brief?: string;
   management?: GoalManagement;
-  steps?: { id?: string; text: string; status: string }[];
+  steps?: Pick<ProgressStep, "id" | "text" | "status">[];
   prs?: string[];
   token_budget?: number;
   summary?: string;

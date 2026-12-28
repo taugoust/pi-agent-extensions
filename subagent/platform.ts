@@ -1,10 +1,10 @@
 import { Type, type TSchema } from "@sinclair/typebox";
 
-export function subagentBackgroundLaunchAvailable(platform = process.platform): boolean {
+export function subagentBackgroundLaunchAvailable(platform: string = process.platform): boolean {
   return platform === "linux";
 }
 
-export function subagentBackgroundParameter(platform = process.platform): Record<string, TSchema> {
+export function subagentBackgroundParameter(platform: string = process.platform): Record<string, TSchema> {
   if (!subagentBackgroundLaunchAvailable(platform)) return {};
   return {
     background: Type.Optional(

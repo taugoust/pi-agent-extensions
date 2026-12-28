@@ -12,6 +12,8 @@ import {
   step,
   type Event,
   type Observation,
+  type Result,
+  type ResumeResult,
 } from "./delegated-child-machine.ts";
 export { retainedGoalCompletion } from "./delegated-child-machine.ts";
 
@@ -51,6 +53,8 @@ export function createDelegatedChildGoalService(
     branch: goalSessionBranch(ctx.sessionManager),
     policyRevision: runtime.policyRevision,
   });
+  function send(event: Extract<Event, { type: "resume" }>): ResumeResult;
+  function send(event: Event): Exclude<Result, { rejection: string }>;
   function send(event: Event) {
     const result = step(state, event);
     state = result.state;

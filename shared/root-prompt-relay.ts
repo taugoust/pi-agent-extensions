@@ -42,6 +42,7 @@ type Relay = {
   token: string;
   presenter?: RootPromptPresenter;
   detach?: () => void;
+  handoff?: () => void;
 };
 
 /** True in a subagent process, false in the main session. */
@@ -184,6 +185,8 @@ export function startRootPromptRelay(presenter: RootPromptPresenter): void {
 }
 
 function attachRelay(relay: Relay): void {
+  relay.handoff?.();
+  relay.handoff = undefined;
   relay.detach?.();
   const onError = () => stopRootPromptRelay();
   relay.server.on("error", onError);
@@ -196,7 +199,7 @@ function attachRelay(relay: Relay): void {
 }
 
 export function handoffRootPromptRelay(owner: object): void {
-  if (activeRelay) handoffRuntime(owner, "root-prompt", activeRelay);
+  if (activeRelay) activeRelay.handoff = handoffRuntime(owner, "root-prompt", activeRelay);
 }
 
 export async function rebindRootPromptRelay(
@@ -216,6 +219,8 @@ export function stopRootPromptRelay(): void {
   const relay = activeRelay;
   if (!relay) return;
   activeRelay = undefined;
+  relay.handoff?.();
+  relay.handoff = undefined;
   relay.detach?.();
   delete process.env[ROOT_PROMPT_SOCKET_ENV];
   delete process.env[ROOT_PROMPT_TOKEN_ENV];

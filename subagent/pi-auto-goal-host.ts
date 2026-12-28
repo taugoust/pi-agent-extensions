@@ -108,7 +108,7 @@ export function piAutoGoalHostBinding(
       typeof state.supervisor_sock !== "string" ||
       !isAbsolute(state.supervisor_sock) ||
       ![state.supervisor_sock, `unix://${state.supervisor_sock}`].includes(
-        env.AGENTSH_SESSION_SUPERVISOR,
+        env.AGENTSH_SESSION_SUPERVISOR ?? "",
       ) ||
       !Number.isSafeInteger(state.supervisor_generation) ||
       state.supervisor_generation <= 0 ||

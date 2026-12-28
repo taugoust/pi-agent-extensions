@@ -18,7 +18,7 @@ export type GuidanceScope = {
 };
 export type GuidanceInput =
   | { kind: "guidance"; prompt: string; context?: string }
-  | { kind: "human"; questionnaire: TaskInteractionInput };
+  | { kind: "human"; questionnaire: Extract<TaskInteractionInput, { kind: "questionnaire" }> };
 export type GuidanceRecord = GuidanceScope & {
   version: 1;
   requestId: string;
@@ -40,7 +40,7 @@ export type GuidanceRecord = GuidanceScope & {
 };
 export type GuidanceAnswer =
   | { kind: "guidance"; guidance: string }
-  | { kind: "human"; answer: TaskInteractionAnswer };
+  | { kind: "human"; answer: Extract<TaskInteractionAnswer, { kind: "questionnaire" }> };
 export type GuidanceTarget = GuidanceScope & {
   requestId: string;
   workerRuntimeEpoch: string;

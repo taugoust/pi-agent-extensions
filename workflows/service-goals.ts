@@ -231,7 +231,7 @@ export async function createWorkflowGoals(
         return executor.prepareStart(withResolvedLimits(entry));
       },
       start: (entry, preparation) => childExecutor().start(withResolvedLimits(entry), preparation),
-      prepareResume: (entry) => {
+      prepareResume: async (entry) => {
         const executor = childExecutor();
         if (entry.child?.backend === "pi-auto" && !executor.prepareResume)
           throw new Error("Trusted Pi Auto continuation preparation is unavailable");
@@ -488,7 +488,7 @@ export async function createWorkflowGoals(
     completedGoalsCache = readGoalHistory(context());
     return completedGoalsCache;
   }
-  let delegatedRefresh: Promise<void> | undefined;
+  let delegatedRefresh: Promise<unknown> | undefined;
   function refreshDelegatedGoalsInBackground(initial = false) {
     if (delegatedRefresh) return;
     delegatedRefresh = lifetime
@@ -518,8 +518,9 @@ export async function createWorkflowGoals(
   /** Confirmation text for the read-only legacy parent goal flow. */
   function legacyGoalLaunchMessage(r: any) {
     const objective = r.objective ?? runtime.activeGoal?.text ?? "";
-    const model = context().model
-      ? `${context().model.provider}/${context().model.id}`
+    const selectedModel = context().model;
+    const model = selectedModel
+      ? `${selectedModel.provider}/${selectedModel.id}`
       : "the current Pi model";
     const automatic = runtime.settings.continuationLimits.automaticTurns ?? "unlimited";
     const budget = r.tokenBudget ?? runtime.activeGoal?.tokenBudget ?? "unlimited";
@@ -598,7 +599,8 @@ export async function createWorkflowGoals(
     caller: ExtensionContext,
     signal?: AbortSignal,
   ) {
-    if (runtime.agentRunOrigin === "automatic") {
+    const automatic = () => runtime.agentRunOrigin === "automatic";
+    if (automatic()) {
       throw new Error(
         "Saved-Goal controls require a new user instruction, " + "not automatic continuation",
       );
@@ -713,7 +715,7 @@ export async function createWorkflowGoals(
         fence.check();
         const fresh = findDelegatedEntry(params.goal_id);
         if (
-          runtime.agentRunOrigin === "automatic" ||
+          automatic() ||
           uiBusy() ||
           readyGoals ||
           externalBusy() ||
@@ -728,7 +730,7 @@ export async function createWorkflowGoals(
         current();
         fence.check();
         if (
-          runtime.agentRunOrigin === "automatic" ||
+          automatic() ||
           uiBusy() ||
           readyGoals ||
           externalBusy() ||
@@ -842,10 +844,11 @@ export async function createWorkflowGoals(
     };
     checkGoal();
     if (["goal.edit", "goal.resume"].includes(r.action)) {
+      const selectedModel = context().model;
       if (
-        !context().model ||
-        context().model.provider === "unknown" ||
-        !context().modelRegistry.find(context().model.provider, context().model.id)
+        !selectedModel ||
+        selectedModel.provider === "unknown" ||
+        !context().modelRegistry.find(selectedModel.provider, selectedModel.id)
       )
         throw new Error("Select a configured Pi model before starting Goal");
       const policy = () =>

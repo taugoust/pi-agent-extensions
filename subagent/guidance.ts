@@ -847,16 +847,17 @@ export class GuidanceBroker {
     try {
       // Retain the exact upstream request link before its own durable notification.
       // Each explicit new escalation has a new identity; transport never retries.
+      const forwarded = {
+        requestId: `guidance:${nonce()}`,
+        ...(this.upstream.scope ? { scope: structuredClone(this.upstream.scope) } : {}),
+      };
       this.transition(record, {
         type: "forward",
         target,
         epoch: this.epoch,
         available: !!this.upstream,
         inFlight: false,
-        forwarded: {
-          requestId: `guidance:${nonce()}`,
-          ...(this.upstream.scope ? { scope: structuredClone(this.upstream.scope) } : {}),
-        },
+        forwarded,
       });
       this.persist();
       const waiterSignal = this.waiters.get(record.requestId)!.abort.signal;
@@ -864,7 +865,7 @@ export class GuidanceBroker {
       const answer = await this.upstream(
         structuredClone(record.input),
         signal ? AbortSignal.any([signal, waiterSignal]) : waiterSignal,
-        record.forwarded.requestId,
+        forwarded.requestId,
       );
       if (record.input.kind === "human") {
         if (

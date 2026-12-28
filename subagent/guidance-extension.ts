@@ -13,9 +13,26 @@ import {
   guidanceListPage,
   handleTarget,
 } from "./guidance.ts";
-import type { GuidanceHistory, GuidanceRecord, GuidanceTarget } from "../shared/guidance-contract.ts";
+import type { GuidanceHistory, GuidanceInput, GuidanceRecord, GuidanceTarget } from "../shared/guidance-contract.ts";
 import { upstreamGuidance } from "./guidance-worker.ts";
 import { recordGuidanceQuestion } from "../shared/goal-question-journal.ts";
+
+function guidanceQuestion(input: GuidanceInput): string {
+  return input.kind === "guidance"
+    ? input.prompt
+    : input.questionnaire.questions.map((question) => question.prompt).join(" · ");
+}
+function recordPresentation(record: GuidanceRecord, operation: string) {
+  const answer = record.receipt?.answer;
+  return {
+    operation,
+    question: guidanceQuestion(record.input),
+    answer: answer?.kind === "guidance"
+      ? answer.guidance
+      : answer?.kind === "human" ? JSON.stringify(answer.answer) : "",
+    status: record.status,
+  };
+}
 
 const targetSchema = Type.Object(
   {
@@ -316,7 +333,7 @@ export function installGuidance(
             });
         }
       }
-      const records =
+      const records: GuidanceRecord[] =
         params.operation === "list" ? (result as any).records : [result as GuidanceRecord];
       const presentation =
         params.operation === "list"
@@ -325,12 +342,7 @@ export function installGuidance(
               records: records.map((record: GuidanceRecord) => ({
                 worker: `Worker ${record.childId.slice(0, 8)}`,
                 status: record.status,
-                question:
-                  record.input.kind === "guidance"
-                    ? record.input.prompt
-                    : record.input.questionnaire.questions
-                        .map((question: any) => question.prompt)
-                        .join(" · "),
+                question: guidanceQuestion(record.input),
                 ...(record.input.kind === "guidance" && record.input.context
                   ? { context: record.input.context }
                   : {}),
@@ -340,22 +352,7 @@ export function installGuidance(
                 ? { nextOffset: (result as any).nextOffset }
                 : {}),
             }
-          : {
-              operation: params.operation,
-              question:
-                (records[0] as GuidanceRecord).input.kind === "guidance"
-                  ? (records[0] as GuidanceRecord).input.prompt
-                  : (records[0] as GuidanceRecord).input.questionnaire.questions
-                      .map((question: any) => question.prompt)
-                      .join(" · "),
-              answer:
-                (records[0] as GuidanceRecord).receipt?.answer.kind === "guidance"
-                  ? (records[0] as GuidanceRecord).receipt.answer.guidance
-                  : (records[0] as GuidanceRecord).receipt?.answer.kind === "human"
-                    ? JSON.stringify((records[0] as GuidanceRecord).receipt.answer.answer)
-                    : "",
-              status: (records[0] as GuidanceRecord).status,
-            };
+          : recordPresentation(records[0], params.operation);
       return {
         content: [{ type: "text", text: JSON.stringify(result) }],
         details: { coordinatorGuidance: true, guidance_presentation: presentation },
