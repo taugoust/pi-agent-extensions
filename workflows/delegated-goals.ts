@@ -726,10 +726,7 @@ export class DelegatedGoalRegistry {
     const next = copy(this.state);
     const current = next.entries.find((candidate) => candidate.id === entry.id)!;
     Object.assign(current, linked.entry);
-    Object.assign(
-      current,
-      this.transition({ type: "entry-revised", entry: current, action }).entry,
-    );
+    Object.assign(current, this.transition({ type: "entry-revised", entry: current }).entry);
     Object.assign(next, this.transition({ type: "registry-revision", registry: next }).registry!);
     await this.commit(next);
     await this.clearLaunchIntent(entry.id);
