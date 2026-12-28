@@ -72,6 +72,16 @@ if its dependencies changed. The `pi-claude-bridge` flake check builds the packa
 installation checks. Consumer repositories own host settings and credentials, not the bridge source
 pin.
 
+## herdr-core package
+
+`packages.x86_64-linux.herdr-core` builds hc from the pinned upstream release source, including its
+Ghostty submodule. `nix/herdr-core/default.nix` pins the source and Cargo dependency hashes.
+Ghostty's generated Nix fetchers provide the Zig dependencies for an offline Zig 0.16 build. The
+package supplies `hc` and `herdr-core`. It does not configure a service or enable a backend.
+
+`checks.x86_64-linux.herdr-core` checks the version and starts and stops a private foreground server
+with isolated HOME, XDG directories and socket. It needs no systemd user bus or network.
+
 ## Native Pi configuration and ownership
 
 | Option              | Default                                                          | Meaning                                                                                                                  |

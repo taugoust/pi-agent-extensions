@@ -177,6 +177,9 @@
             ];
           };
         }
+        // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          herdr-core = pkgs.callPackage ./nix/herdr-core { };
+        }
         // pkgs.lib.optionalAttrs (hasTlx system) {
           tlx = pkgs.callPackage ./nix/tlx.nix {
             inherit (self.packages.${system}) apalache-tla-modules;
@@ -291,6 +294,12 @@
                 extensionBundle = self.packages.${system}.default;
               };
             }
+        // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          herdr-core = import ./nix/herdr-core/check.nix {
+            inherit pkgs;
+            herdr-core = self.packages.${system}.herdr-core;
+          };
+        }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           goals-taskwarrior = import ./nix/goals-taskwarrior-check.nix { inherit self pkgs; };
           background-job = import ./nix/background-job-check.nix { inherit self pkgs; };
