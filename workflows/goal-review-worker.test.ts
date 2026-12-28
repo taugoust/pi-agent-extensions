@@ -5,10 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import {
-  createWorkerGoalReview,
-  GOAL_REVIEW_ENTRY,
-} from "./goal-review-worker.ts";
+import { createWorkerGoalReview, GOAL_REVIEW_ENTRY } from "./goal-review-worker.ts";
 import { createGoalQuestions, GOAL_QUESTIONS_ENTRY } from "./goal-questions.ts";
 import { previewGoalReview, mergeGoalReview } from "./goal-review.ts";
 import { emptyGoalStory } from "./goal-story-machine.ts";
@@ -247,7 +244,9 @@ test(
   async () => {
     const f = await fixture();
     const release = installGoalReviewWorker({
-      sessionId: "worker-session", workerEpoch: "epoch", register: f.review.register,
+      sessionId: "worker-session",
+      workerEpoch: "epoch",
+      register: f.review.register,
     });
     try {
       let tool: any,

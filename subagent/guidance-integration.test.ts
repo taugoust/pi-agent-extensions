@@ -10,7 +10,11 @@ import {
   guidanceTarget,
   requestGuidance,
 } from "./guidance.ts";
-import { workerInteractionsService, installWorkerInteractions, type WorkerInteractionsService } from "../shared/foreground-tasks.ts";
+import {
+  workerInteractionsService,
+  installWorkerInteractions,
+  type WorkerInteractionsService,
+} from "../shared/foreground-tasks.ts";
 import { GUIDANCE_ENV } from "../shared/guidance-contract.ts";
 import guidanceWorker from "./guidance-worker.ts";
 import { currentGuidanceScope, rebindGuidance } from "./guidance-binding.ts";
@@ -420,8 +424,11 @@ test(
   async (t) => {
     const { worker } = await setup(t);
     const legacy: WorkerInteractionsService = {
-      mode: "headless", workerEpoch: "legacy",
-      async request() { throw new Error("Direct human fallback must not run"); },
+      mode: "headless",
+      workerEpoch: "legacy",
+      async request() {
+        throw new Error("Direct human fallback must not run");
+      },
     };
     t.after(installWorkerInteractions(legacy));
     assert.equal(workerInteractionsService("permission"), legacy);
@@ -453,14 +460,16 @@ test(
     guidanceWorker(unavailable.pi);
     await unavailable.event("session_start");
     let legacyCalls = 0;
-    t.after(installWorkerInteractions({
-      mode: "headless",
-      workerEpoch: "legacy",
-      async request() {
-        legacyCalls++;
-        throw new Error("Direct human fallback must not run");
-      },
-    }));
+    t.after(
+      installWorkerInteractions({
+        mode: "headless",
+        workerEpoch: "legacy",
+        async request() {
+          legacyCalls++;
+          throw new Error("Direct human fallback must not run");
+        },
+      }),
+    );
     await assert.rejects(
       execute(unavailable, "request_guidance", { prompt: "Implementation question" }),
       Error,

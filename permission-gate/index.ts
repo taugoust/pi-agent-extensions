@@ -1143,7 +1143,10 @@ export default function permissionGate(pi: ExtensionAPI) {
     commandAuthority.active = true;
     commandReceipts.clear();
     sessionContext = ctx;
-    await rebindRootPromptRelay(ctx.sessionManager, rootPromptPresenter(() => promptContext));
+    await rebindRootPromptRelay(
+      ctx.sessionManager,
+      rootPromptPresenter(() => promptContext),
+    );
     if (inheritedGateClaim) {
       gateStatus(ctx, "waiting");
       try {

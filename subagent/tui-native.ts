@@ -178,10 +178,7 @@ import {
 import { JobStore } from "../background-job/store.ts";
 import { TaskwarriorGoalBackend } from "../workflows/taskwarrior-goal-backend.ts";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
-import {
-  managedGoalBinding,
-  validateManagedGoalAssignment,
-} from "./managed-goal.ts";
+import { managedGoalBinding, validateManagedGoalAssignment } from "./managed-goal.ts";
 import { requestGoalWorker } from "./goal-rpc.ts";
 import { isPiAutoDraftId, piAutoGoalStatusEnvironment } from "./pi-auto-goal-environment.ts";
 import {
@@ -212,7 +209,11 @@ import {
 } from "./pi-auto-goal-clear.ts";
 import type { ChildGoalSnapshot } from "./goal-executor.ts";
 import { validateDelegatedGoals } from "../workflows/delegated-goals.ts";
-import type { DelegatedGoalChild, PiAutoGoalView } from "../workflows/delegated-goal-contract.ts";
+import type {
+  DelegatedGoalChild,
+  DelegatedGoalResumePreparation,
+  PiAutoGoalView,
+} from "../workflows/delegated-goal-contract.ts";
 import {
   DelegatedGoalNoEffectError,
   isDelegatedGoalNoEffectError,
@@ -1534,8 +1535,7 @@ export class TuiNativeManager {
   }
   private liveOperatorMode(owner: string): boolean {
     const service = permissionGateOperator;
-    if (!service)
-      throw new Error("Live parent operator authority unavailable");
+    if (!service) throw new Error("Live parent operator authority unavailable");
     const status = service.status(owner);
     if (status?.sessionId !== owner || typeof status.enabled !== "boolean")
       throw new Error("Invalid live parent operator mode");
@@ -7200,7 +7200,7 @@ export class TuiNativeManager {
     previous?: DelegatedGoalChild,
     gitCheckout?: boolean,
     hostGoalOrigins?: import("../workflows/delegated-goal-contract.ts").GoalOriginBinding[],
-    resumePreparation?: import("../workflows/delegated-goal-contract.ts").DelegatedGoalResumePreparation,
+    resumePreparation?: DelegatedGoalResumePreparation,
   ): Promise<DelegatedGoalChild> {
     validateManagedGoalAssignment(assignment);
     if (assignment.backend === "pi-auto" && spec.worktree !== undefined && spec.worktree !== false)

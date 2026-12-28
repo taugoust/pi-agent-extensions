@@ -3,7 +3,11 @@ import { Type } from "@earendil-works/pi-ai";
 import { randomBytes } from "node:crypto";
 import { currentGuidanceScope, readBinding, sameWorker } from "./guidance-binding.ts";
 import { requestGuidance } from "./guidance.ts";
-import type { GuidanceInput, GuidanceScope, GuidanceUpstream } from "../shared/guidance-contract.ts";
+import type {
+  GuidanceInput,
+  GuidanceScope,
+  GuidanceUpstream,
+} from "../shared/guidance-contract.ts";
 import { installGuidanceHuman, type GuidanceHumanService } from "../shared/foreground-tasks.ts";
 
 import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";

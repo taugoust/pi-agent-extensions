@@ -7,7 +7,10 @@ import { validateGoalStory } from "./goal-story.ts";
 import { emptyGoalStory } from "./goal-story-machine.ts";
 import { mergeGoalStory, recordGoalEvent, readRecordedGoalStory } from "./goal-story-updates.ts";
 import { DelegatedGoalRegistry } from "./delegated-goals.ts";
-import { workerInteractionsService, installWorkerInteractions } from "../shared/foreground-tasks.ts";
+import {
+  workerInteractionsService,
+  installWorkerInteractions,
+} from "../shared/foreground-tasks.ts";
 
 test(
   "story records explicit state changes and updates, persists and deduplicates without " +

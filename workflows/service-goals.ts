@@ -18,7 +18,13 @@ import {
   DelegatedGoalRevisionError,
   validateDelegatedGoals,
 } from "./delegated-goals.ts";
-import type { DelegatedGoals, DelegatedGoalEntry, DelegatedGoalRequest, DelegatedGoalStopProof, DelegatedGoalExecutor } from "./delegated-goal-contract.ts";
+import type {
+  DelegatedGoals,
+  DelegatedGoalEntry,
+  DelegatedGoalRequest,
+  DelegatedGoalStopProof,
+  DelegatedGoalExecutor,
+} from "./delegated-goal-contract.ts";
 import { registerGoalReview, previewGoalReview } from "./goal-review.ts";
 import { confirmHumanLegacyForget } from "./human-goal-forget.ts";
 import { defaultSavedGoalRepository, validateSavedGoalRepositories } from "./goal/repositories.ts";
@@ -729,13 +735,7 @@ export async function createWorkflowGoals(
         if (fresh.repos !== undefined) await validateSavedGoalRepositories(fresh.repos, signal);
         current();
         fence.check();
-        if (
-          automatic() ||
-          uiBusy() ||
-          readyGoals ||
-          externalBusy() ||
-          toolMutation !== fence
-        )
+        if (automatic() || uiBusy() || readyGoals || externalBusy() || toolMutation !== fence)
           throw error;
         entry = fresh;
         result = await mutateGoal({

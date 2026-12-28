@@ -113,7 +113,10 @@ export interface CompletionInspection {
   branchFsType?: string;
   branchPushed?: boolean;
   checkoutUnsaved?: string;
-  reap?: Pick<WorktreeReap, "phase" | "branchOid" | "branchIdentity" | "branchName" | "branchFsType">;
+  reap?: Pick<
+    WorktreeReap,
+    "phase" | "branchOid" | "branchIdentity" | "branchName" | "branchFsType"
+  >;
 }
 export interface CompletionHost {
   exclusive<T>(owner: string, task: string, action: () => Promise<T>): Promise<T>;
@@ -150,7 +153,12 @@ export type WorktreeReapHost = CompletionHost & {
     expectedBranchIdentity?: string,
     requireMergedPolicy?: boolean,
   ): Promise<void>;
-  commitMergedForReap(subjectOwner: string, task: string, oid: string, head?: string): Promise<boolean>;
+  commitMergedForReap(
+    subjectOwner: string,
+    task: string,
+    oid: string,
+    head?: string,
+  ): Promise<boolean>;
   deleteBranchForReap(
     task: string,
     oid: string,

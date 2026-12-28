@@ -6,23 +6,30 @@ import { runGoalCompletionWorkerGate, unreapedWorkerIds } from "./worker-cleanup
 test("goal completion inventory reports only unreaped workers", () => {
   const result = {
     details: {
-      groups: [{
-        job_id: "owned",
-        children: [
-          { child_id: "finished", reaped: true },
-          { child_id: "waiting", reaped: false },
-        ],
-      }],
+      groups: [
+        {
+          job_id: "owned",
+          children: [
+            { child_id: "finished", reaped: true },
+            { child_id: "waiting", reaped: false },
+          ],
+        },
+      ],
       descendants: [{ job_id: "nested", children: [{ child_id: "nested-waiting" }] }],
       background: [{ id: "background-job" }],
     },
   };
   assert.deepEqual(unreapedWorkerIds(result), [
-    "owned/waiting", "nested/nested-waiting", "background-job",
+    "owned/waiting",
+    "nested/nested-waiting",
+    "background-job",
   ]);
-  assert.deepEqual(unreapedWorkerIds({
-    details: { groups: [], descendants: [], background: [] },
-  }), []);
+  assert.deepEqual(
+    unreapedWorkerIds({
+      details: { groups: [], descendants: [], background: [] },
+    }),
+    [],
+  );
   assert.equal(unreapedWorkerIds({ isError: true }), undefined);
   assert.equal(unreapedWorkerIds({}), undefined);
 });
@@ -32,17 +39,28 @@ test("standalone goals work without subagents but managed goals fail closed", as
   delete process.env.PI_DEDICATED_GOAL_CHILD;
   const ctx = { sessionManager: { getSessionId: () => "standalone" } };
   try {
-    assert.equal(await runGoalCompletionWorkerGate(ctx, () => "completed", (value) => value), "completed");
+    assert.equal(
+      await runGoalCompletionWorkerGate(
+        ctx,
+        () => "completed",
+        (value) => value,
+      ),
+      "completed",
+    );
     process.env.PI_DEDICATED_GOAL_CHILD = "1";
     let completed = false;
     let rejected = false;
-    const refused = await runGoalCompletionWorkerGate(ctx, () => {
-      completed = true;
-      return true;
-    }, () => {
-      rejected = true;
-      return false;
-    });
+    const refused = await runGoalCompletionWorkerGate(
+      ctx,
+      () => {
+        completed = true;
+        return true;
+      },
+      () => {
+        rejected = true;
+        return false;
+      },
+    );
     assert.equal(refused, false);
     assert.equal(completed, false);
     assert.equal(rejected, true);
@@ -70,13 +88,17 @@ test("goal completion checks authenticated inventory without a subagent tool", a
     process.env.PI_DEDICATED_GOAL_CHILD = "1";
     let completions = 0;
     let rejections = 0;
-    await runGoalCompletionWorkerGate(ctx, () => {
-      completions++;
-      return "complete";
-    }, (message) => {
-      rejections++;
-      return message;
-    });
+    await runGoalCompletionWorkerGate(
+      ctx,
+      () => {
+        completions++;
+        return "complete";
+      },
+      (message) => {
+        rejections++;
+        return message;
+      },
+    );
     assert.equal(completions, 0);
     assert.equal(rejections, 1);
     controller.goalCompletionWorkers = async () => ({
@@ -84,13 +106,17 @@ test("goal completion checks authenticated inventory without a subagent tool", a
       descendants: [],
       background: [],
     });
-    const accepted = await runGoalCompletionWorkerGate(ctx, () => {
-      completions++;
-      return "complete";
-    }, () => {
-      rejections++;
-      return "rejected";
-    });
+    const accepted = await runGoalCompletionWorkerGate(
+      ctx,
+      () => {
+        completions++;
+        return "complete";
+      },
+      () => {
+        rejections++;
+        return "rejected";
+      },
+    );
     assert.equal(accepted, "complete");
     assert.equal(completions, 1);
     assert.equal(rejections, 1);
@@ -116,7 +142,14 @@ test("goals outside delegated coordinators ignore unreaped workers", async () =>
   });
   try {
     delete process.env.PI_DEDICATED_GOAL_CHILD;
-    assert.equal(await runGoalCompletionWorkerGate(ctx, () => "complete", (value) => value), "complete");
+    assert.equal(
+      await runGoalCompletionWorkerGate(
+        ctx,
+        () => "complete",
+        (value) => value,
+      ),
+      "complete",
+    );
   } finally {
     release();
     if (oldManaged === undefined) delete process.env.PI_DEDICATED_GOAL_CHILD;

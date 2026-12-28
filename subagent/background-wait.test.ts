@@ -976,20 +976,33 @@ async function reloadOwnershipCheck() {
   const original = sharedBackgroundSubagentManager(root);
   let manager = original;
   const entered = Promise.withResolvers<void>();
-  let starts = 0, aborts = 0;
+  let starts = 0,
+    aborts = 0;
   try {
     original.activateSession("reload-owner");
-    const record = await original.start({
-      sessionId: "reload-owner", backend: "native", mode: "single", summary: "reload",
-    }, async (signal) => {
-      starts++;
-      entered.resolve();
-      await new Promise<void>((resolve) => signal.addEventListener("abort", () => {
-        aborts++;
-        resolve();
-      }, { once: true }));
-      return { text: "finished", failed: false };
-    });
+    const record = await original.start(
+      {
+        sessionId: "reload-owner",
+        backend: "native",
+        mode: "single",
+        summary: "reload",
+      },
+      async (signal) => {
+        starts++;
+        entered.resolve();
+        await new Promise<void>((resolve) =>
+          signal.addEventListener(
+            "abort",
+            () => {
+              aborts++;
+              resolve();
+            },
+            { once: true },
+          ),
+        );
+        return { text: "finished", failed: false };
+      },
+    );
     await entered.promise;
     original.beginReloadAdoption("reload-owner");
     handoffBackgroundRuntime(owner);

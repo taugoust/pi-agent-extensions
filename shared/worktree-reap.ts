@@ -15,7 +15,12 @@ import {
   type Event as PlanEvent,
 } from "./worktree-reap-plan-machine.ts";
 import { ownedWorktreeReapHost } from "./worktree-completion-host.ts";
-import type { OwnedWorktree, CompletionContext, CompletionSafety, WorktreeReapHost } from "./worktree-contract.ts";
+import type {
+  OwnedWorktree,
+  CompletionContext,
+  CompletionSafety,
+  WorktreeReapHost,
+} from "./worktree-contract.ts";
 import { decideMergedWorktreeReap, type MergedReapDecision } from "./merged-worktree-reap.ts";
 import type { CompletionInspection } from "./worktree-contract.ts";
 import {

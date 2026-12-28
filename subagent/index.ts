@@ -188,7 +188,10 @@ import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 
 import { MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
 import { modeDeliveryNotice } from "./operator-mode.ts";
-import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goal-contract.ts";
+import type {
+  DelegatedGoalEntry,
+  DelegatedGoalChild,
+} from "../workflows/delegated-goal-contract.ts";
 
 import { checkPr } from "../workflows/goal/prs.ts";
 import type { GoalPr } from "../shared/goal-state.ts";
@@ -1522,10 +1525,12 @@ const SubagentItemFields = withoutDescriptions(SubagentItem);
 function subagentParams(agentsh: boolean) {
   const timeout: Record<string, TSchema> = {};
   if (process.env.PI_AGENTSH_EXPOSE_SUBAGENT_TIMEOUT === "1")
-    timeout.timeout_ms = Type.Optional(Type.Number({
-      minimum: 1,
-      description: "Launch only. Optional shorter AgentSH execution timeout in milliseconds.",
-    }));
+    timeout.timeout_ms = Type.Optional(
+      Type.Number({
+        minimum: 1,
+        description: "Launch only. Optional shorter AgentSH execution timeout in milliseconds.",
+      }),
+    );
   // Keep a flat object for provider/tool-schema compatibility. Advertise the
   // operation-specific shapes in descriptions; validate before any dispatch.
   // Launch overrides must never be silently dropped from a resume/control call.
@@ -2177,7 +2182,8 @@ export default function (pi: ExtensionAPI) {
         path.join(persistentAgentDir(ctx), "state", "background-subagents-v1"),
       );
       notificationState = sharedBackgroundSubagentNotificationState();
-      ({ idlePending, idleInFlight, deliveryClaims, consumed, consumptionPending } = notificationState);
+      ({ idlePending, idleInFlight, deliveryClaims, consumed, consumptionPending } =
+        notificationState);
       childTracker = sharedBackgroundSubagentChildTracker();
     });
     if (extensionShutDown) return;
@@ -2907,8 +2913,7 @@ export default function (pi: ExtensionAPI) {
           sessionContext !== ctx ||
           activeSessionId !== sessionId ||
           sessionGeneration !== readonlyGeneration ||
-          harnessReadOnly.subagents !==
-            readonlySubagentsByContext.get(ctx as object)
+          harnessReadOnly.subagents !== readonlySubagentsByContext.get(ctx as object)
         )
           throw new Error("Read-only subagents service is stale or unavailable");
       };
@@ -3210,7 +3215,11 @@ export default function (pi: ExtensionAPI) {
     const readonlySubagents = readonlySubagentsByContext.get(ctx);
     if (readonlySubagents && harnessReadOnly.subagents === readonlySubagents) {
       delete harnessReadOnly.subagents;
-      if (!harnessReadOnly.jobs) Reflect.deleteProperty(globalThis, HARNESS_READONLY_KEY);
+      if (
+        !harnessReadOnly.jobs &&
+        Object.getOwnPropertyDescriptor(globalThis, HARNESS_READONLY_KEY)?.value === harnessReadOnly
+      )
+        Reflect.deleteProperty(globalThis, HARNESS_READONLY_KEY);
     }
     readonlySubagentsByContext.delete(ctx as object);
     sessionGeneration += 1;

@@ -11,7 +11,8 @@ export function installAccountControls(service: AccountControlsService): () => v
   return () => {
     if (accountControls !== service) return;
     accountControls = undefined;
-    Reflect.deleteProperty(globalThis, ACCOUNT_CONTROLS_KEY);
+    if (Object.getOwnPropertyDescriptor(globalThis, ACCOUNT_CONTROLS_KEY)?.value === service)
+      Reflect.deleteProperty(globalThis, ACCOUNT_CONTROLS_KEY);
   };
 }
 

@@ -280,10 +280,7 @@ export function truncateUtf8(
   return { text: decoded, truncated: true };
 }
 
-export function assertReadonlySession(
-  service: { sessionId: string },
-  sessionId: string,
-): void {
+export function assertReadonlySession(service: { sessionId: string }, sessionId: string): void {
   if (!sessionId || service.sessionId !== sessionId) {
     throw new Error("Read-only harness service is unavailable for this Pi session");
   }

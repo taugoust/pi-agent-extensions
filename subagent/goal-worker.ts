@@ -9,19 +9,16 @@ import { installGoalQuestionRecorder } from "../shared/goal-question-recorder.ts
 import { holdWakes, releaseHeldWakes } from "../shared/quiet-state.ts";
 import { sessionLifetime, type RuntimeLifetime } from "../shared/runtime-lifetime.ts";
 import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
-import {
-  createGoalQuestions,
-  GOAL_QUESTIONS_ENTRY,
-} from "../workflows/goal-questions.ts";
+import { createGoalQuestions, GOAL_QUESTIONS_ENTRY } from "../workflows/goal-questions.ts";
 import type { GoalQuestionReply } from "../workflows/goal-story-contract.ts";
 import type { PrEvent } from "../shared/goal-state.ts";
 import { recordQuestionnaireQuestion } from "../shared/goal-question-journal.ts";
 import { dedicatedGoalPolicy, sameGoalLimits, type DedicatedGoalPolicy } from "./goal-policy.ts";
-import { delegatedChildGoal, type createDelegatedChildGoalService } from "../workflows/delegated-child.ts";
 import {
-  createWorkerGoalReview,
-  GOAL_REVIEW_ENTRY,
-} from "../workflows/goal-review-worker.ts";
+  delegatedChildGoal,
+  type createDelegatedChildGoalService,
+} from "../workflows/delegated-child.ts";
+import { createWorkerGoalReview, GOAL_REVIEW_ENTRY } from "../workflows/goal-review-worker.ts";
 import {
   goalParentNotifier,
   hasDeliveredGoalReport,
@@ -220,9 +217,7 @@ export default async function goalWorker(pi: ExtensionAPI) {
         request: (input, signal, upstream) => {
           if (!current || !questions) throw Error("Goal question recorder unavailable");
           const forward =
-            upstream.request === questions.request
-              ? undefined
-              : upstream.request.bind(upstream);
+            upstream.request === questions.request ? undefined : upstream.request.bind(upstream);
           return questions.request(input, signal, forward);
         },
       });

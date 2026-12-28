@@ -679,7 +679,9 @@ export default function memoryExtension(
         try {
           if (activeStore!.countPending() >= TRIAGE_THRESHOLD) {
             const existing =
-              preparedTriage && preparedTriage.store === activeStore ? preparedTriage.batch : undefined;
+              preparedTriage && preparedTriage.store === activeStore
+                ? preparedTriage.batch
+                : undefined;
             const currentSnapshot = activeStore!.pendingSnapshot();
             if (!existing || !sameTriageSnapshot(currentSnapshot, existing.snapshot)) {
               try {

@@ -18,10 +18,20 @@ test("reload retains a proven-unsent completion claim in the same live process",
   const id = "job-000000000000000000000001";
   const sessionFile = join(root, "session.jsonl");
   await writeFile(sessionFile, "", { mode: 0o600 });
-  await store.create({
-    schemaVersion: 1, id, command: ":", cwd: root, shell: "bash",
-    createdAt: new Date().toISOString(), ownerPid: process.pid, sessionId: "delivery-owner",
-  }, ":", Buffer.alloc(0));
+  await store.create(
+    {
+      schemaVersion: 1,
+      id,
+      command: ":",
+      cwd: root,
+      shell: "bash",
+      createdAt: new Date().toISOString(),
+      ownerPid: process.pid,
+      sessionId: "delivery-owner",
+    },
+    ":",
+    Buffer.alloc(0),
+  );
   assert.equal(await store.claimDelivery(id, "delivery-owner", sessionFile), "send");
   handoffJobDelivery(owner);
   const replacement: typeof import("./store.ts") = await import(

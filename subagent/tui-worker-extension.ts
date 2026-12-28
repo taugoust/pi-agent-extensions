@@ -1240,7 +1240,11 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   pi.on("session_shutdown", async () => {
     if (taskNameOwner === nameOperator) {
       taskNameOwner = undefined;
-      Reflect.deleteProperty(globalThis, "__paeCanonicalTaskNameV1");
+      if (
+        Object.getOwnPropertyDescriptor(globalThis, "__paeCanonicalTaskNameV1")?.value ===
+        nameOperator
+      )
+        Reflect.deleteProperty(globalThis, "__paeCanonicalTaskNameV1");
     }
     if (nameWatch) clearInterval(nameWatch);
     nameWatch = undefined;

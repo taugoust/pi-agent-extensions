@@ -69,6 +69,7 @@ export function installWorkflowService(service: WorkflowService): () => void {
   return () => {
     if (workflowService !== service) return;
     workflowService = undefined;
-    Reflect.deleteProperty(globalThis, "__paeWorkflowsV1");
+    if (Object.getOwnPropertyDescriptor(globalThis, "__paeWorkflowsV1")?.value === service)
+      Reflect.deleteProperty(globalThis, "__paeWorkflowsV1");
   };
 }

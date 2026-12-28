@@ -26,7 +26,8 @@ export function installDelegatedChildGoal(
   return () => {
     if (delegatedChildGoal !== service) return;
     delegatedChildGoal = undefined;
-    Reflect.deleteProperty(globalThis, "__paeDelegatedChildGoalV1");
+    if (Object.getOwnPropertyDescriptor(globalThis, "__paeDelegatedChildGoalV1")?.value === service)
+      Reflect.deleteProperty(globalThis, "__paeDelegatedChildGoalV1");
   };
 }
 

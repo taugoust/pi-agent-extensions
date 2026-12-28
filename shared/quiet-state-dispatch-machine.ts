@@ -15,7 +15,11 @@ export type State = ReceiptState & {
   lastGuidanceAt?: number;
   lastGuidanceChild?: string;
   retryAt?: number;
-  stats?: { guidanceBytes?: number; schedulingAttempts?: number; [key: string]: number | undefined };
+  stats?: {
+    guidanceBytes?: number;
+    schedulingAttempts?: number;
+    [key: string]: number | undefined;
+  };
 };
 
 type Gate = {

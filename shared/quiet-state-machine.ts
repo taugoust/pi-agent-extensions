@@ -1,4 +1,8 @@
-import type { QuietStateReceipt, QuietStateReceiptState, QuietUpdate } from "./quiet-state-contract.ts";
+import type {
+  QuietStateReceipt,
+  QuietStateReceiptState,
+  QuietUpdate,
+} from "./quiet-state-contract.ts";
 import { MAX_QUIET_STATE_WAKE_BYTES } from "./notification-limits.js";
 
 /** Identities, hashes, sizes and timestamps are observations supplied by the shell. */

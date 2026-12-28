@@ -1,10 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { initialState, step, type State, type Event } from "./delegated-goal-machine.ts";
-import {
-  MAX_GOAL_PRS,
-  MAX_PI_AUTO_GOAL_PRS,
-  parsePrRef,
-} from "./goal/prs.ts";
+import { MAX_GOAL_PRS, MAX_PI_AUTO_GOAL_PRS, parsePrRef } from "./goal/prs.ts";
 import { assertHostPrCoverage } from "./goal/host-publication-gate.ts";
 import { humanForgetReceiptDigest, validHumanForgetReceipt } from "./goal-recovery-receipts.ts";
 import { validateGoalOriginBindings } from "./delegated-goal-transitions.ts";
@@ -72,7 +68,6 @@ function savedGoalContractUpdate(previous: DelegatedGoalEntry, next: DelegatedGo
     sections.push(`The goal brief changed to: ${next.brief ?? "(cleared)"}`);
   return sections.join("\n\n");
 }
-
 
 /** Runs a child effect behind the write-ahead journal. */
 type EffectFence = <T>(call: () => Promise<T>) => Promise<T>;

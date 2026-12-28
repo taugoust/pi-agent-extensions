@@ -343,7 +343,8 @@ export function registerSubagentRoutingControls(pi: ExtensionAPI): void {
     for (const effect of result.effects) {
       if (effect === "remove-service") {
         activeService = undefined;
-        Reflect.deleteProperty(globalThis, SUBAGENT_ROUTING_KEY);
+        if (Object.getOwnPropertyDescriptor(globalThis, SUBAGENT_ROUTING_KEY)?.value === service)
+          Reflect.deleteProperty(globalThis, SUBAGENT_ROUTING_KEY);
       }
     }
   });

@@ -3,7 +3,11 @@ import type {
   ExtensionCommandContext,
   ExtensionContext,
 } from "@mariozechner/pi-coding-agent";
-import { agentSH, type AgentSHSupervisorMetadata, type AgentSHSupervisorStatus } from "../sandbox/api.js";
+import {
+  agentSH,
+  type AgentSHSupervisorMetadata,
+  type AgentSHSupervisorStatus,
+} from "../sandbox/api.js";
 import { type AutoAction, writeAutoActionRequest } from "./request.js";
 
 type DraftIdentity = {

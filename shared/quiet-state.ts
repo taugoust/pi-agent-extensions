@@ -20,7 +20,11 @@ import {
   isWakeNotice,
 } from "./quiet-state-machine.js";
 import { step, type Event as QuietEvent, type MachineState } from "./quiet-state-transition.ts";
-import type { QuietStateReceipt, QuietStateReceiptState, QuietUpdate } from "./quiet-state-contract.ts";
+import type {
+  QuietStateReceipt,
+  QuietStateReceiptState,
+  QuietUpdate,
+} from "./quiet-state-contract.ts";
 
 // Quiet harness state.
 //
@@ -103,7 +107,6 @@ type Hub = {
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-
 
 // Custom entry and message types.
 const MESSAGE_CUSTOM = "harness-state";
@@ -455,7 +458,8 @@ function appendReceipt(hub: Hub, item: Item, state: QuietStateReceiptState): boo
   };
   const pi = hub.pi;
   if (
-    !pi || !transition(hub, {
+    !pi ||
+    !transition(hub, {
       type: "receipt-write-check",
       size: bytes(JSON.stringify(receipt)),
       writerAvailable: true,

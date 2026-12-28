@@ -19,7 +19,8 @@ test("reload transfers the live relay without replaying a waiting question", asy
   const shown = Promise.withResolvers<void>();
   const choice = Promise.withResolvers<string>();
   const owner = {};
-  let originalQuestions = 0, replacementQuestions = 0;
+  let originalQuestions = 0,
+    replacementQuestions = 0;
   const stop = withRelay(async () => {
     originalQuestions++;
     shown.resolve();

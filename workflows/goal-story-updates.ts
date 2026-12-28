@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { initialState, step, type Event } from "./goal-story-machine.ts";
-import type { GoalStory, GoalQuestion, GoalCoverage, GoalTimelineKind, GoalTaskStatus } from "./goal-story-contract.ts";
+import type {
+  GoalStory,
+  GoalQuestion,
+  GoalCoverage,
+  GoalTimelineKind,
+  GoalTaskStatus,
+} from "./goal-story-contract.ts";
 
 function reduce(story: GoalStory | undefined, event: Event): GoalStory | undefined {
   const result = step(initialState("", story), event);
@@ -33,8 +39,11 @@ export function recordGoalEvent(
   taskStatus?: GoalTaskStatus,
   id: string = randomUUID(),
 ): void {
-  Object.assign(story, reduce(story, {
-    type: "record",
-    event: { id, at, kind, text, taskId, taskStatus },
-  }));
+  Object.assign(
+    story,
+    reduce(story, {
+      type: "record",
+      event: { id, at, kind, text, taskId, taskStatus },
+    }),
+  );
 }

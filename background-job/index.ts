@@ -134,10 +134,17 @@ class AgentSHApprovalDeniedError extends Error {
   }
 }
 
-export type SupervisorAPI = Pick<AgentSHPiAPI,
-  "getSupervisorState" | "getSupervisorMetadata" | "getSupervisorTransportAuthentication" |
-  "piAutoGoalHostBinding" | "toSupervisorPath" | "readFile" | "requestApproval" |
-  "grantWatchReads" | "endWatchReads"
+export type SupervisorAPI = Pick<
+  AgentSHPiAPI,
+  | "getSupervisorState"
+  | "getSupervisorMetadata"
+  | "getSupervisorTransportAuthentication"
+  | "piAutoGoalHostBinding"
+  | "toSupervisorPath"
+  | "readFile"
+  | "requestApproval"
+  | "grantWatchReads"
+  | "endWatchReads"
 >;
 
 /**
@@ -1553,7 +1560,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
     const readonlyJobs = readonlyJobsByContext.get(ctx);
     if (readonlyJobs && harnessReadOnly.jobs === readonlyJobs) {
       delete harnessReadOnly.jobs;
-      if (!harnessReadOnly.subagents) Reflect.deleteProperty(globalThis, HARNESS_READONLY_KEY);
+      if (
+        !harnessReadOnly.subagents &&
+        Object.getOwnPropertyDescriptor(globalThis, HARNESS_READONLY_KEY)?.value === harnessReadOnly
+      )
+        Reflect.deleteProperty(globalThis, HARNESS_READONLY_KEY);
     }
     readonlyJobsByContext.delete(ctx as object);
 

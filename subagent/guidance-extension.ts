@@ -13,7 +13,12 @@ import {
   guidanceListPage,
   handleTarget,
 } from "./guidance.ts";
-import type { GuidanceHistory, GuidanceInput, GuidanceRecord, GuidanceTarget } from "../shared/guidance-contract.ts";
+import type {
+  GuidanceHistory,
+  GuidanceInput,
+  GuidanceRecord,
+  GuidanceTarget,
+} from "../shared/guidance-contract.ts";
 import { upstreamGuidance } from "./guidance-worker.ts";
 import { recordGuidanceQuestion } from "../shared/goal-question-journal.ts";
 
@@ -27,9 +32,12 @@ function recordPresentation(record: GuidanceRecord, operation: string) {
   return {
     operation,
     question: guidanceQuestion(record.input),
-    answer: answer?.kind === "guidance"
-      ? answer.guidance
-      : answer?.kind === "human" ? JSON.stringify(answer.answer) : "",
+    answer:
+      answer?.kind === "guidance"
+        ? answer.guidance
+        : answer?.kind === "human"
+          ? JSON.stringify(answer.answer)
+          : "",
     status: record.status,
   };
 }

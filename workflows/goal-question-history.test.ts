@@ -29,7 +29,11 @@ import {
 import { createGoalQuestions } from "./goal-questions.ts";
 import { emptyGoalStory } from "./goal-story-machine.ts";
 import { mergeGoalStory } from "./goal-story-updates.ts";
-import type { GuidanceBinding, GuidanceRecord, GuidanceUpstream } from "../shared/guidance-contract.ts";
+import type {
+  GuidanceBinding,
+  GuidanceRecord,
+  GuidanceUpstream,
+} from "../shared/guidance-contract.ts";
 import { installDelegatedChildGoal } from "./delegated-child.ts";
 
 const input = {

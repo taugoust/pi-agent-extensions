@@ -287,7 +287,12 @@ export type AccountsDependencies = {
   };
 };
 
-import type { SessionEntryWriter, SessionSelectionOwner, SyncProvider, PersistSelection } from "./session-owner.ts";
+import type {
+  SessionEntryWriter,
+  SessionSelectionOwner,
+  SyncProvider,
+  PersistSelection,
+} from "./session-owner.ts";
 
 export default function accountsExtension(
   pi: ExtensionAPI,
@@ -322,8 +327,7 @@ export default function accountsExtension(
     getSnapshot: async (request) => {
       const providerId = requireManagedProvider(request?.providerId);
       const sessionId = request.sessionId;
-      if (accountControls !== accountControlsService)
-        throw new Error("stale-service");
+      if (accountControls !== accountControlsService) throw new Error("stale-service");
       const owner = activeOwner;
       if (!owner || owner.sessionId !== sessionId || !isOwnerCurrent(owner))
         throw new Error("stale-session");
@@ -339,8 +343,7 @@ export default function accountsExtension(
 
   const manageViaService = async (request: AccountManagementRequest) => {
     const providerId = requireManagedProvider(request?.providerId);
-    if (accountControls !== accountControlsService)
-      throw new Error("stale-service");
+    if (accountControls !== accountControlsService) throw new Error("stale-service");
     const owner = activeOwner;
     if (!owner || request.sessionId !== owner.sessionId || !isOwnerCurrent(owner))
       throw new Error("stale-session");
@@ -526,8 +529,7 @@ export default function accountsExtension(
   };
 
   const switchViaService = async (request: AccountSwitchRequest): Promise<AccountSwitchResult> => {
-    if (accountControls !== accountControlsService)
-      throw new Error("stale-service");
+    if (accountControls !== accountControlsService) throw new Error("stale-service");
     const raw = (request ?? {}) as unknown as Record<string, unknown>;
     const providerId = requireManagedProvider(raw.providerId);
     const requestId =

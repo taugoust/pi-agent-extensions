@@ -4,7 +4,9 @@ export function subagentBackgroundLaunchAvailable(platform: string = process.pla
   return platform === "linux";
 }
 
-export function subagentBackgroundParameter(platform: string = process.platform): Record<string, TSchema> {
+export function subagentBackgroundParameter(
+  platform: string = process.platform,
+): Record<string, TSchema> {
   if (!subagentBackgroundLaunchAvailable(platform)) return {};
   return {
     background: Type.Optional(

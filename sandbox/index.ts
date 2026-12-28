@@ -5369,9 +5369,13 @@ export default function sandbox(pi: ExtensionAPI) {
   };
 
   pi.on("session_start", async (_event, ctx) => {
-    await receiveRuntime<Set<ReloadRetainedRestClient>>(ctx.sessionManager, "sandbox-clients", (clients) => {
-      retainedClients = clients;
-    });
+    await receiveRuntime<Set<ReloadRetainedRestClient>>(
+      ctx.sessionManager,
+      "sandbox-clients",
+      (clients) => {
+        retainedClients = clients;
+      },
+    );
     approvalStep(state, { type: "start" });
     resetAutoApprovals();
     try {
@@ -5758,7 +5762,8 @@ export default function sandbox(pi: ExtensionAPI) {
       }
       const hasSingle =
         typeof effectiveParams.task === "string" && effectiveParams.task.trim().length > 0;
-      const tasks = effectiveParams.tasks, chain = effectiveParams.chain;
+      const tasks = effectiveParams.tasks,
+        chain = effectiveParams.chain;
       const hasTasks = Array.isArray(tasks) && tasks.length > 0;
       const hasChain = Array.isArray(chain) && chain.length > 0;
       const hasDisposition =

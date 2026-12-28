@@ -6,7 +6,12 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ownedWorktrees } from "../shared/subagent-worktrees.ts";
 import { type TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
-import type { DelegatedGoalChild, PiAutoGoalView, GoalOriginBinding, DelegatedGoalClearVerification } from "../workflows/delegated-goal-contract.ts";
+import type {
+  DelegatedGoalChild,
+  PiAutoGoalView,
+  GoalOriginBinding,
+  DelegatedGoalClearVerification,
+} from "../workflows/delegated-goal-contract.ts";
 import { parsePrRef } from "../workflows/goal/prs.ts";
 import type { GoalPr } from "../shared/goal-state.ts";
 import {
@@ -162,10 +167,7 @@ export class PiAutoGoalBackend<
   constructor(manager: PiAutoGoalController<C, G>) {
     this.manager = manager;
   }
-  async preparePiAutoGoalOrigins(
-    roots: string[],
-    origins?: GoalOriginBinding[],
-  ) {
+  async preparePiAutoGoalOrigins(roots: string[], origins?: GoalOriginBinding[]) {
     return await buildPiAutoRepositoryBindings(roots, origins);
   }
   private async piAutoGoalState(owner: string, child: DelegatedGoalChild, entryId: string) {
@@ -189,8 +191,7 @@ export class PiAutoGoalBackend<
       throw new Error("Pinned Pi Auto executable or repository bindings changed");
     const manifest = readPrivateJson(manifestPath);
     const repositories = retained.repositoryBindings as PiAutoRepositoryBinding[];
-    const origins =
-      retained.originBindings as GoalOriginBinding[];
+    const origins = retained.originBindings as GoalOriginBinding[];
     if (
       origins.some((origin, index) => {
         const attempt = repositories[index];
@@ -583,10 +584,7 @@ export class PiAutoGoalBackend<
       );
   }
   /** Fresh clear-only authority; never reused by normal stop or launch reconciliation. */
-  async verifyGoalClearable(
-    owner: string,
-    context: DelegatedGoalClearVerification,
-  ) {
+  async verifyGoalClearable(owner: string, context: DelegatedGoalClearVerification) {
     const { entry, child, intent, entryRevision } = context;
     if (
       !child ||

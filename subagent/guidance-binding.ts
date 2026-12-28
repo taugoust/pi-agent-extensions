@@ -1,4 +1,8 @@
-import { GUIDANCE_ENV, type GuidanceBinding, type GuidanceScope } from "../shared/guidance-contract.ts";
+import {
+  GUIDANCE_ENV,
+  type GuidanceBinding,
+  type GuidanceScope,
+} from "../shared/guidance-contract.ts";
 import { rebind } from "./guidance-machine.ts";
 
 /** The trusted binding lives in process.env so every extension instance sees a rebind. */

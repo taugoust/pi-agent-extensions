@@ -25,7 +25,10 @@ export type SubagentPermissionSelection = {
   conflict: boolean;
 };
 
-import type { SubagentPermissionRequest, SubagentPermissionResult } from "./subagent-permission-contract.ts";
+import type {
+  SubagentPermissionRequest,
+  SubagentPermissionResult,
+} from "./subagent-permission-contract.ts";
 
 /** Parent-process authority published by the launcher-bound Permission Gate. */
 export type SubagentPermissionTicket = Readonly<object>;
@@ -451,6 +454,8 @@ export function currentSubagentPermissionSelection(): SubagentPermissionSelectio
 
 export function currentSubagentPermissionAuthority(): SubagentPermissionAuthority | undefined {
   if (!authority && selection?.selected)
-    throw new Error("Parent subagent Permission Gate was selected but its authority is unavailable");
+    throw new Error(
+      "Parent subagent Permission Gate was selected but its authority is unavailable",
+    );
   return authority;
 }
