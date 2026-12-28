@@ -7,10 +7,10 @@ import { promisify } from "node:util";
 // hc v0.1.23 config::load deserializes these fields before accepting its socket.
 // Invalid config is ignored by Paths::from_env, including unrelated field types.
 const configSocket = String.raw`
-import json, math, sys, tomllib
+import json, math, sys, tomli
 try:
     with open(sys.argv[1], "rb") as file:
-        config = tomllib.load(file)
+        config = tomli.load(file)
     for key in ("detach_key", "headless", "socket"):
         if key in config and type(config[key]) is not str:
             raise ValueError()
@@ -41,7 +41,7 @@ export async function resolveHcEndpoint(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> {
   if (!isAbsolute(pythonExecutable) || !resolve(pythonExecutable).startsWith("/nix/store/")) {
-    throw new Error("Supply the trusted Nix-store Python 3 executable with tomllib.");
+    throw new Error("Supply the trusted Nix-store Python 3 executable with TOML 1.1 tomli.");
   }
   const session = env.HC_SESSION?.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "") || "default";
   if (session === "." || session === ".." || /[\p{Cc}/\\:*?"<>|]/u.test(session)) {

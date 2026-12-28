@@ -56,21 +56,24 @@ changes require separate approval.
 runtime selector. It mirrors the packaged hc 0.1.23 `Paths::from_env`, `platform/unix.rs` and
 `config::load`. It returns an absolute socket path relative to the caller's working directory. It
 validates the trimmed session and hc socket length limit. A nonempty `HC_SOCKET` wins without
-reading config. Otherwise it parses the entire XDG or HOME config with Python's standard `tomllib`.
-Like hc, unreadable, malformed or incorrectly typed config selects defaults. Unknown fields are
-ignored. Accepted shell and headless values are not subjected to later business validation.
+reading config. Otherwise it parses the entire XDG or HOME config with `tomli` 2.4.0, which supports
+TOML 1.1 like the packaged hc parser, including `\\xHH` escapes. Python 3.13's standard `tomllib` is
+not sufficient. Like hc, unreadable, malformed or incorrectly typed config selects defaults. Unknown
+fields are ignored. Accepted shell and headless values skip later business validation.
 
 Defaults use `XDG_RUNTIME_DIR`, then an existing `/run/user/<uid>`, then the session state directory
 under `XDG_STATE_HOME` or `HOME/.local/state`. Empty XDG values use their defaults. Config is under
 `XDG_CONFIG_HOME` or `HOME/.config`. Blank `HC_SESSION` selects `default`. Neither
 `HC_TERMINAL_SOCKET` nor Herdr placement variables override hc's discovery contract.
 
-The caller must supply a trusted absolute `/nix/store/.../bin/python3` executable with `tomllib`
-from the existing Nixpkgs Python 3 package. Parsing uses an isolated `python3 -I` process with a
-five-second timeout. There is no PATH lookup or dependency fallback. Python is not bundled here. The
-future selector still needs minimal package/module wiring to receive `${pkgs.python3}/bin/python3`
-as a trusted runtime dependency. `nix/module.nix` currently references Python only for activation
-scripts and does not expose that runtime path. This helper does not complete that wiring.
+The caller must supply a trusted absolute `/nix/store/.../bin/python3` executable from
+`pkgs.python3.withPackages (ps: [ ps.tomli ])` using the existing Nixpkgs input. That input provides
+Python 3.13.14 and `tomli` 2.4.0. Parsing uses one isolated `python3 -I` process with a five-second
+timeout. The packaged parser must be importable under `-I`. There is no PATH lookup, parser fallback
+or escape preprocessing. Python and tomli are not bundled here. The future package/module still
+needs to supply that Python environment's `/bin/python3` as a trusted runtime argument to the
+selector. `nix/module.nix` currently references plain Python only for activation scripts and does
+not expose this runtime dependency. This helper does not complete that wiring.
 
 Resolution makes no connection, creates no directories, never invokes hc and never starts a core. It
 does not verify socket ownership, protocol identity or workload liveness. The future host and
@@ -78,7 +81,7 @@ selector must check the chosen endpoint and refuse unreachable hc with a start-o
 There is no tmux fallback or backend selection here.
 
 After `tsc -p terminal`, run the compact public behavior test with private paths and an explicit
-Nix-store Python. For example, set `root=$(mktemp -d /tmp/hcep.XXXXXX)` and run
+Nix-store Python environment containing tomli. Set `root=$(mktemp -d /tmp/hcep.XXXXXX)` and run
 `env -i HOME="$root" XDG_CONFIG_HOME="$root/config" XDG_RUNTIME_DIR="$root/run"`
 `HC_TEST_PYTHON=/nix/store/<python>/bin/python3 /absolute/node --test terminal/hc-endpoint.test.mjs`
 under a timeout. Remove the private root afterward.
