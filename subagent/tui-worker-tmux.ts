@@ -9,10 +9,10 @@ import {
   type Readiness,
 } from "./launch-commit-machine.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import type { TerminalBackend } from "../terminal/types.ts";
+import { TmuxTerminal } from "../terminal/tmux.ts";
 import { access, readFile, readdir, realpath, writeFile, copyFile, chmod } from "node:fs/promises";
-import { constants, existsSync } from "node:fs";
+import { constants, existsSync, watch } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
@@ -62,7 +62,6 @@ import { subagentTmuxName, subagentTmuxAlias } from "./tui-names.ts";
 import { initializeWorkerSession } from "./worker-session.ts";
 import { ownerLockPath } from "./owner-lock.ts";
 
-const exec = promisify(execFile);
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const WORKER_STATE_ENV = [
@@ -145,7 +144,8 @@ export interface LaunchGate {
 export function launchGateShell(gate: LaunchGate): string {
   const maxPolls = gate.maxPolls ?? LAUNCH_GATE_MAX_POLLS;
   const wait =
-    `tmux wait-for -S ${gate.unit}; i=0; while [ ! -f ${quote(gate.ready)} ]; do ` +
+    `(umask 077; set -C; : > ${quote(join(dirname(gate.ready), "scope-entered"))}) || exit 125; ` +
+    `i=0; while [ ! -f ${quote(gate.ready)} ]; do ` +
     `[ ! -e ${quote(gate.abort)} ] || exit 125; ` +
     `flock --nonblock --no-fork -E 75 ${quote(gate.ownerLock)} true; ` +
     `[ "$?" -eq 75 ] || exit 125; ` +
@@ -499,27 +499,16 @@ export class TuiWorkerTmux {
       input.groupId,
     ]);
   }
-  constructor(executable = "tmux") {
+  constructor(
+    executable = "tmux",
+    private readonly terminal: TerminalBackend = new TmuxTerminal(executable, {
+      maxBuffer: 256 * 1024,
+      clearTmuxEnvironment: true,
+      explainTimeout: true,
+    }),
+  ) {
     if (process.platform !== "linux") throw new Error("Durable native TUI workers are Linux-only");
     this.executable = executable;
-  }
-  private async run(socket: string, args: string[], preserveOutput = false): Promise<string> {
-    let output: string;
-    try {
-      output = (
-        await exec(this.executable, ["-S", socket, ...args], {
-          timeout: TMUX_COMMAND_TIMEOUT_MS,
-          maxBuffer: 256 * 1024,
-          env: { ...process.env, TMUX: undefined, TMUX_PANE: undefined },
-        })
-      ).stdout;
-    } catch (error) {
-      // A killed client means the server did not answer in time, not a tmux error.
-      if ((error as { killed?: boolean }).killed)
-        throw new Error(`Tmux ${args[0]} did not answer within 5 seconds.`, { cause: error });
-      throw error;
-    }
-    return preserveOutput ? output : output.trim();
   }
   async resolveCaller(env: NodeJS.ProcessEnv = process.env): Promise<TuiWorkerPlacement> {
     if (!env.TMUX) return await this.detachedCaller(env);
@@ -536,7 +525,8 @@ export class TuiWorkerTmux {
    */
   private async detachedCaller(env: NodeJS.ProcessEnv): Promise<TuiWorkerPlacement> {
     const directory = env.TMUX_TMPDIR || "/tmp";
-    const socket = join(directory, `tmux-${process.getuid!()}`, "default");
+    const server = { name: "default", directory };
+    const socket = this.terminal.namedServer(server);
     // A server started here keeps this environment. Paseo's binding to the parent agent must
     // not reach the workers.
     const serverEnv = Object.fromEntries(
@@ -546,29 +536,16 @@ export class TuiWorkerTmux {
     );
     let paneId: string;
     try {
-      // -L lets tmux create and check its private socket directory.
-      paneId = (
-        await exec(
-          this.executable,
-          ["-L", "default", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", DETACHED_SESSION],
-          { timeout: TMUX_COMMAND_TIMEOUT_MS, env: { ...serverEnv, TMUX_TMPDIR: directory } },
-        )
-      ).stdout.trim();
+      paneId = await this.terminal.createRootContainer(server, DETACHED_SESSION, serverEnv);
     } catch (error) {
       if (!/duplicate session/i.test(String(error))) throw error;
-      paneId = await this.run(socket, [
-        "display-message",
-        "-p",
-        "-t",
-        `=${DETACHED_SESSION}:`,
-        "#{pane_id}",
-      ]);
+      paneId = await this.terminal.findRootPane(socket, DETACHED_SESSION);
     }
     return await this.locate(await realpath(socket), paneId, randomBytes(32).toString("hex"));
   }
   private async epoch(socket: string): Promise<string> {
     for (let attempt = 0; ; attempt++) {
-      const reply = await this.run(socket, ["display-message", "-p", "#{pid}"]);
+      const reply = await this.terminal.serverProcess(socket);
       const pid = Number(reply);
       // Retry missing/malformed replies, never a valid but different server identity.
       if (/^[1-9][0-9]*$/.test(reply) && Number.isSafeInteger(pid))
@@ -585,25 +562,20 @@ export class TuiWorkerTmux {
     paneId: string,
     ownershipNonce: string,
   ): Promise<TuiWorkerPlacement> {
-    const line = await this.run(socketPath, [
-      "display-message",
-      "-p",
-      "-t",
-      paneId,
-      "#{session_id}|#{window_id}|#{pane_id}",
-    ]);
-    if (!line)
+    const observed = await this.terminal.inspectPane(socketPath, paneId);
+    const [sessionId, windowId] = observed.containerPath;
+    const actualPane = observed.paneId;
+    if (!sessionId)
       throw new Error(
         `Tmux returned no placement for pane ${paneId}.\nThe tmux server may be overloaded.`,
       );
-    const [sessionId, windowId, actualPane] = line.split("|");
-    if (!/^\$[0-9]+$/.test(sessionId) || !/^@[0-9]+$/.test(windowId) || actualPane !== paneId)
+    if (!/^\$[0-9]+$/.test(sessionId) || !/^@[0-9]+$/.test(windowId ?? "") || actualPane !== paneId)
       throw new Error("Invalid tmux placement");
     return {
       socketPath,
       serverEpoch: await this.epoch(socketPath),
       sessionId,
-      windowId,
+      windowId: windowId!,
       paneId,
       ownershipNonce,
     };
@@ -1015,68 +987,37 @@ export class TuiWorkerTmux {
       piAutoStateDirectory,
       piAutoRepositoryBindings,
     } = launch;
-    let paneId: string;
-    const format = "#{pane_id} #{pane_pid}";
+    let created: Awaited<ReturnType<TerminalBackend["createPane"]>>;
     launch.protocol.authorize("processCreated");
     let groupWindowId = input.groupWindowId;
     if (groupWindowId) {
       if (!/^@[0-9]+$/.test(groupWindowId)) throw new Error("Invalid group window");
-      const group = await this.run(caller.socketPath, [
-        "show-option",
-        "-wqv",
-        "-t",
-        groupWindowId,
-        GROUP,
-      ]).catch(() => "");
+      const group = await this.terminal
+        .readTag(caller.socketPath, groupWindowId, GROUP)
+        .catch(() => "");
       // A failed sibling may have lost its window. Never join an unverified one.
       if (group !== input.groupId) groupWindowId = undefined;
     }
     if (groupWindowId) {
       requestPane();
-      paneId = await this.run(caller.socketPath, [
-        "split-window",
-        "-P",
-        "-F",
-        format,
-        "-t",
-        groupWindowId,
-        "-c",
+      created = await this.terminal.createPane(caller.socketPath, groupWindowId, {
         cwd,
-        shell,
-        ";",
-        "last-pane",
-        "-t",
-        groupWindowId,
-      ]);
+        command: shell,
+        restorePreviousFocus: true,
+      });
     } else {
       const temporaryName = `pi-launch-${nonce}`;
-      const target = `${caller.sessionId}:${temporaryName}`;
       requestPane();
-      paneId = await this.run(caller.socketPath, [
-        "new-window",
-        "-d",
-        "-P",
-        "-F",
-        format,
-        "-t",
-        `${caller.sessionId}:`,
-        "-n",
-        temporaryName,
-        "-c",
+      created = await this.terminal.createContainer(caller.socketPath, caller.sessionId, {
         cwd,
-        shell,
-        ";",
-        "rename-window",
-        "-t",
-        target,
-        windowName,
-      ]);
+        command: shell,
+        name: temporaryName,
+        renameTo: windowName,
+      });
     }
     launch.protocol.completed("processCreated");
-    const [createdPaneId, createdPid] = paneId.split(" ");
-    paneId = createdPaneId;
+    const { paneId, processId: panePid = NaN } = created;
     if (!/^%[0-9]+$/.test(paneId)) throw new Error("Invalid launched pane identity");
-    const panePid = Number(createdPid);
     if (!Number.isSafeInteger(panePid) || panePid < 1)
       throw new Error("Invalid launched process identity");
     const placement = await this.locate(caller.socketPath, paneId, nonce);
@@ -1085,40 +1026,29 @@ export class TuiWorkerTmux {
     // Paseo's tmux topology matches the pane process to the manifest by these.
     const paneProcessToken = await processIdentity(panePid);
     atomicPrivateJson(store.path("launch-pane.json"), placement);
+    const server = caller.socketPath;
+    const pane = { kind: "pane", id: paneId } as const;
+    const container = { kind: "container", id: placement.windowId } as const;
     // Freeze only newly allocated presentation; never rename joined/live windows.
     if (!groupWindowId) {
-      await this.run(caller.socketPath, [
-        "set-option",
-        "-w",
-        "-t",
-        placement.windowId,
-        "automatic-rename",
-        "off",
-      ]);
-      await this.run(caller.socketPath, [
-        "set-option",
-        "-w",
-        "-t",
-        placement.windowId,
-        "allow-rename",
-        "off",
-      ]);
+      await this.terminal.setPresentation(
+        server,
+        { ...container, setting: "automaticName" },
+        false,
+      );
+      await this.terminal.setPresentation(
+        server,
+        { ...container, setting: "allowNameChanges" },
+        false,
+      );
     }
-    await this.run(caller.socketPath, ["set-option", "-p", "-t", paneId, "allow-set-title", "off"]);
-    await this.run(caller.socketPath, ["select-pane", "-t", paneId, "-T", paneTitle]);
-    // Ownership is pane-local; remain-on-exit is local, never a server option.
-    await this.run(caller.socketPath, ["set-option", "-p", "-t", paneId, NONCE, nonce]);
-    await this.run(caller.socketPath, ["set-option", "-p", "-t", paneId, GROUP, input.groupId]);
-    await this.run(caller.socketPath, [
-      "set-option",
-      "-w",
-      "-t",
-      placement.windowId,
-      GROUP,
-      input.groupId,
-    ]);
-    await this.run(caller.socketPath, ["set-option", "-p", "-t", paneId, "remain-on-exit", "on"]);
-    await this.run(caller.socketPath, ["select-layout", "-t", placement.windowId, "tiled"]);
+    await this.terminal.setPresentation(server, { ...pane, setting: "allowTitleChanges" }, false);
+    await this.terminal.setTitle(server, pane, paneTitle);
+    await this.terminal.setTag(server, pane, NONCE, nonce);
+    await this.terminal.setTag(server, pane, GROUP, input.groupId);
+    await this.terminal.setTag(server, container, GROUP, input.groupId);
+    await this.terminal.setPresentation(server, { ...pane, setting: "retainOnExit" }, true);
+    await this.terminal.setLayout(server, placement.windowId, "tiled");
     const m: TuiWorkerManifest = {
       protocol: 1,
       ownerSessionId: input.ownerSessionId,
@@ -1229,12 +1159,12 @@ export class TuiWorkerTmux {
     if ((await this.inspect(manifest)).dead)
       throw new Error("Cannot rename stale worker placement");
     const p = await this.currentPlacement(manifest);
-    await this.run(p.socketPath, ["select-pane", "-t", p.paneId, "-T", alias]);
+    await this.terminal.setTitle(p.socketPath, { kind: "pane", id: p.paneId }, alias);
+    const container = { kind: "container", id: p.windowId } as const;
     const ownedWindow =
       nameWindow &&
-      (await this.run(p.socketPath, ["show-option", "-wqv", "-t", p.windowId, GROUP])) ===
-        manifest.groupId;
-    if (ownedWindow) await this.run(p.socketPath, ["rename-window", "-t", p.windowId, alias]);
+      (await this.terminal.readTag(p.socketPath, p.windowId, GROUP)) === manifest.groupId;
+    if (ownedWindow) await this.terminal.setTitle(p.socketPath, container, alias);
   }
   /** Where the worker's pane is now. Pane IDs are unique only within one tmux server. */
   private async currentPlacement(manifest: TuiWorkerManifest): Promise<TuiWorkerPlacement> {
@@ -1250,14 +1180,9 @@ export class TuiWorkerTmux {
    */
   private async removePane(placement: TuiWorkerPlacement): Promise<void> {
     try {
-      await this.run(placement.socketPath, [
-        "if-shell",
-        "-F",
-        "-t",
-        placement.paneId,
-        `#{==:#{${NONCE}},${placement.ownershipNonce}}`,
-        `kill-pane -t ${placement.paneId}`,
-      ]);
+      await this.terminal.closePane(placement.socketPath, placement.paneId, {
+        tags: { [NONCE]: placement.ownershipNonce },
+      });
     } catch (error) {
       if (TMUX_SERVER_GONE.test(String(error)) || /can't find pane:/.test(String(error))) return;
       throw error;
@@ -1268,14 +1193,10 @@ export class TuiWorkerTmux {
     manifest: TuiWorkerManifest,
   ): Promise<{ exitStatus?: number; exitSignal?: number }> {
     const p = await this.currentPlacement(manifest);
-    const result = await this.run(p.socketPath, [
-      "display-message",
-      "-p",
-      "-t",
+    const { status: rawStatus, signal: rawSignal } = await this.terminal.exitDetails(
+      p.socketPath,
       p.paneId,
-      "#{pane_dead_status}|#{pane_dead_signal}",
-    ]);
-    const [rawStatus, rawSignal] = result.split("|");
+    );
     const status = /^\d{1,3}$/.test(rawStatus ?? "") ? Number(rawStatus) : undefined;
     const signal = /^\d{1,3}$/.test(rawSignal ?? "") ? Number(rawSignal) : undefined;
     return {
@@ -1283,16 +1204,31 @@ export class TuiWorkerTmux {
       ...(signal !== undefined && signal > 0 && signal <= 255 ? { exitSignal: signal } : {}),
     };
   }
-  /** The gate signals once it runs inside the attempt's scope, so the scope can be queried. */
+  /** Records scope entry only. Worker liveness still comes from its flock. */
   private async scopeStarted(manifest: TuiWorkerManifest): Promise<void> {
-    await this.run(manifest.placement.socketPath, ["wait-for", workerUnit(manifest)]).catch(
-      (error) => {
-        throw new Error(
-          "The worker's systemd scope did not start. Native workers need a systemd user manager.",
-          { cause: error },
-        );
-      },
-    );
+    const directory = dirname(manifest.sessionFile);
+    await new Promise<void>((resolve, reject) => {
+      const watcher = watch(directory, (_event, file) => {
+        if (file === "scope-entered") done();
+      });
+      const timer = setTimeout(
+        () => done(new Error("Scope entry timed out")),
+        TMUX_COMMAND_TIMEOUT_MS,
+      );
+      const done = (error?: Error) => {
+        clearTimeout(timer);
+        watcher.close();
+        if (error) reject(error);
+        else resolve();
+      };
+      watcher.once("error", done);
+      if (existsSync(join(directory, "scope-entered"))) done();
+    }).catch((error) => {
+      throw new Error(
+        "The worker's systemd scope did not start. Native workers need a systemd user manager.",
+        { cause: error },
+      );
+    });
   }
   async waitReady(manifest: TuiWorkerManifest, timeoutMs = 30_000): Promise<void> {
     let state: LaunchState = { stage: "gateReleased" };
@@ -1405,7 +1341,7 @@ export class TuiWorkerTmux {
   ) {
     // Preserve a bounded diagnosis, never terminal contents (which may contain credentials).
     const p = await this.currentPlacement(manifest);
-    const pane = await this.run(p.socketPath, ["capture-pane", "-p", "-S", "-80", "-t", p.paneId]);
+    const pane = await this.terminal.capture(p.socketPath, p.paneId, 80);
     const trustPrompt = /Trust project folder\?/.test(pane);
     const reason = apply({ type: "readyTimeoutDiagnosed", trustPrompt }).timeoutReason!;
     atomicPrivateJson(

@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
 import { SystemdBackend } from "./systemd.js";
+import { TmuxTerminal } from "../terminal/tmux.js";
 import { readProcessIdentityAsync } from "../shared/process-identity.mjs";
 
 const exec = promisify(execFile);
@@ -18,18 +19,18 @@ assert.ok(tmux);
 assert.equal(process.env.TMUX, undefined);
 assert.equal(process.env.TMUX_PANE, undefined);
 const success = { stdout: "", stderr: "", code: 0 };
-async function run(file, args) {
-  // Only service control is simulated. Viewer creation, ownership checks and deletion use tmux.
-  if (file === "systemd-run" || file === "systemctl") return success;
-  try {
-    return { ...(await exec(file, args, { timeout: 5000 })), code: 0 };
-  } catch (error) {
-    return { stdout: error.stdout ?? "", stderr: error.stderr ?? "", code: error.code ?? 1 };
-  }
-}
 const makeStore = (root) => new JobStore(join(root, "state-#,}"), join(root, "runtime"));
-const makeBackend = (store, runner = run) =>
-  new SystemdBackend(store, tmux, process.execPath, "/unused-runner.mjs", runner);
+// Only service control is simulated. Viewer placement and cleanup use the private server.
+const makeBackend = (store, overrides = {}) =>
+  new SystemdBackend(
+    store,
+    tmux,
+    process.execPath,
+    "/unused-runner.mjs",
+    async () => success,
+    undefined,
+    Object.assign(new TmuxTerminal(tmux, { maxBuffer: null }), overrides),
+  );
 
 if (process.argv[2] === "starter") {
   process.on("message", () => {});
@@ -103,6 +104,23 @@ if (process.argv[2] === "starter") {
     return { root, store, manager, id, launch, intentPath, intent, call, panes, unrelated };
   }
 
+  test("a full target opens a viewer in another window of the same session", async (t) => {
+    const f = await fixture(t);
+    await f.call("resize-window", "-t", f.launch.paneId, "-x", "1", "-y", "1");
+    const record = await new BackgroundJobManager(f.store, makeBackend(f.store)).start({
+      command: "true",
+      cwd: f.root,
+      infrastructure: true,
+      placement: { socketPath: f.store.socketPath, paneId: f.launch.paneId },
+    });
+    const location = async (pane) =>
+      (await f.call("display-message", "-p", "-t", pane, "#{session_id}|#{window_id}")).split("|");
+    const [session, window] = await location(f.launch.paneId);
+    const [viewerSession, viewerWindow] = await location(record.launch.paneId);
+    assert.equal(viewerSession, session);
+    assert.notEqual(viewerWindow, window);
+  });
+
   test("reap closes a live viewer after its starter crashes before publication", async (t) => {
     const f = await fixture(t);
     const other = await f.unrelated();
@@ -163,16 +181,13 @@ if (process.argv[2] === "starter") {
 
   test("atomic reap refuses a pane respawned after ownership observation", async (t) => {
     const f = await fixture(t);
-    let replaced = false;
-    const backend = makeBackend(f.store, async (file, args) => {
-      if (args.includes("if-shell")) {
-        replaced = true;
+    const backend = makeBackend(f.store, {
+      async closePane(...args) {
         await f.call("respawn-pane", "-k", "-t", f.launch.paneId, "sleep 120");
-      }
-      return await run(file, args);
+        return await TmuxTerminal.prototype.closePane.call(this, ...args);
+      },
     });
     await assert.rejects(new BackgroundJobManager(f.store, backend).reap(f.id));
-    assert.equal(replaced, true);
     assert.deepEqual(await f.panes(), [f.launch.paneId]);
     assert.equal(await f.store.exists(f.store.jobDir(f.id)), true);
   });
@@ -214,17 +229,17 @@ if (process.argv[2] === "starter") {
   for (const diagnostic of ["absent", "uncertain"]) {
     test(`${diagnostic} socket response with a live server refuses record removal`, async (t) => {
       const f = await fixture(t);
-      const backend = makeBackend(f.store, async (file, args) => {
-        if (args.includes("list-panes"))
-          return {
+      const backend = makeBackend(f.store, {
+        async listPanes() {
+          throw {
             stdout: "",
+            code: 1,
             stderr:
               diagnostic === "absent"
                 ? `no server running on ${f.store.socketPath}`
                 : "permission denied",
-            code: 1,
           };
-        return await run(file, args);
+        },
       });
       await assert.rejects(new BackgroundJobManager(f.store, backend).reap(f.id));
       assert.deepEqual(await f.panes(), [f.launch.paneId]);
