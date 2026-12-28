@@ -765,8 +765,9 @@ function noticeSummary(child: Child): string | undefined {
     } catch {
       text = "";
     }
-  // A failed run leads with its error, so the parent sees why without a result call.
-  if (child.state === "failed" && child.error)
+  // A resumable Goal worker can be waiting after a failed provider request.
+  // Lead with that error too, rather than describing it as ordinary idle work.
+  if (child.error && !text.startsWith(child.error))
     text = text ? `${child.error}\n\n${text}` : child.error;
   if (!text) return undefined;
   if (text.length <= NOTICE_SUMMARY_CHARS) return text;
@@ -873,6 +874,7 @@ const reportText = (child: Child, report: any) => {
     .join("\n\n");
   return (
     result ||
+    settledReportError(report) ||
     (child.state === "waiting"
       ? "The worker is idle and has not reported completion. " +
         "Wait for its descendants or send a follow-up."
@@ -968,7 +970,7 @@ function unfinishedWorktree(c: Child): boolean {
   const state = (c.lastOutcome as { state?: string } | undefined)?.state;
   return (
     c.spec?.worktreeInfo !== undefined &&
-    (state === "partial" || state === "blocked" || state === "checkpointed")
+    (c.state === "failed" || state === "partial" || state === "blocked" || state === "checkpointed")
   );
 }
 export class TuiNativeManager {
@@ -3372,7 +3374,7 @@ export class TuiNativeManager {
             }
             if (options.automatic && unfinishedWorktree(c))
               throw new Error(
-                `Worktree ${path} is kept for unfinished ${c.lastOutcome?.state} work`,
+                `Worktree ${path} is kept for unfinished ${c.lastOutcome?.state ?? c.state} work`,
               );
             if (activityErrors.has(path)) throw activityErrors.get(path);
             const currentRecords = relevantRecords(await ownedWorktrees());
@@ -6853,7 +6855,16 @@ export class TuiNativeManager {
   }
   async goalManifest(owner: string, child: DelegatedGoalChild, entryId: string, retained = false) {
     const { g, c, m } = await this.goalAttempt(owner, child, entryId, retained);
-    if (!m) throw new Error("Managed Goal assignment or repository scope changed");
+    if (!m)
+      throw new Error(
+        [
+          "The previous Goal worker never published its manifest.",
+          c.error,
+          "Clear the saved Goal and Start again.",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      );
     return { g, c, m };
   }
   /** The exact owned current Goal attempt. One that hasn't launched, or failed to, may lack a

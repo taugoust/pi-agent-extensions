@@ -335,6 +335,67 @@ test("merged proof host denies owners outside authenticated reap scope", async (
     );
   }));
 
+test("reap fetches a newly squash-merged remote default before deciding (#1029)", async () =>
+  fixture(async (root, records) => {
+    const target = records[0];
+    const remote = join(root, "upstream.git");
+    await git(["clone", "--bare", target.repo, remote], root);
+    await git(["remote", "add", "origin", remote], target.repo);
+    await git(["fetch", "origin"], target.repo);
+    await git(["remote", "set-head", "origin", "main"], target.repo);
+    const stale = (await git(["rev-parse", "origin/main"], target.repo)).trim();
+    assert.equal(stale, target.baseCommit);
+    await git(["merge", "--squash", target.branch], target.repo);
+    await git(["commit", "-m", "Squash worker changes"], target.repo);
+    const merged = (await git(["rev-parse", "HEAD"], target.repo)).trim();
+    await git(["push", "origin", "main"], target.repo);
+    // Push advances local tracking too. Restore the ref the parent last fetched.
+    await git(["update-ref", "refs/remotes/origin/main", stale], target.repo);
+    const request = req(records, { mergedRootPolicy: true });
+    const host = ownedWorktreeReapHost(
+      { ...request.context, sessionManager: { getSessionId: () => actor } },
+      request.context.safety,
+      undefined,
+      undefined,
+      request.root,
+      request.descendants,
+      request.ownedSessionIds,
+    );
+    assert.equal(
+      await host.commitMergedForReap(target.ownerSessionId, target.taskId, target.unmergedOid),
+      true,
+    );
+    await fs.rename(remote, `${remote}-offline`);
+    assert.equal(
+      await host.commitMergedForReap(target.ownerSessionId, target.taskId, target.unmergedOid),
+      true,
+    );
+    await fs.rename(`${remote}-offline`, remote);
+    await git(["update-ref", "refs/remotes/origin/main", stale], target.repo);
+    const report = await reapOwnedWorktrees(request);
+    assert.ok(report.removed.includes(target.path));
+    assert.equal((await git(["rev-parse", "origin/main"], target.repo)).trim(), merged);
+    await assert.rejects(fs.lstat(target.path), { code: "ENOENT" });
+    await assert.rejects(git(["show-ref", "--verify", `refs/heads/${target.branch}`], target.repo));
+  }));
+
+test("reap refuses when its remote default cannot be refreshed (#1029)", async () =>
+  fixture(async (root, records) => {
+    const target = records[0];
+    await git(["remote", "add", "origin", join(root, "missing.git")], target.repo);
+    await git(["update-ref", "refs/remotes/origin/main", target.unmergedOid], target.repo);
+    await git(
+      ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+      target.repo,
+    );
+    await assert.rejects(reapOwnedWorktrees(req(records, { mergedRootPolicy: true })));
+    assert.ok((await fs.stat(target.path)).isDirectory());
+    assert.equal(
+      (await git(["rev-parse", `refs/heads/${target.branch}`], target.repo)).trim(),
+      target.unmergedOid,
+    );
+  }));
+
 test("clean merged root reap removes its checkout and guarded local branch", async () =>
   fixture(async (_root, records) => {
     const target = records[0];

@@ -551,7 +551,10 @@ export async function createWorkflowGoals(
     const brief = {
       id: entry.id,
       objective: tasks ? entry.text : entry.text.slice(0, 320),
-      status: entry.status,
+      status:
+        delegatedStore.loadedDetails[entry.id].startState.state === "queued"
+          ? "queued"
+          : entry.status,
       revision: entry.revision,
       policyRevision: entry.policyRevision,
       child: entry.child,
@@ -807,7 +810,6 @@ export async function createWorkflowGoals(
             initialPrs: checkedPrs ?? { prs: [], checks: [] },
             ...(params.token_budget === undefined ? {} : { tokenBudget: params.token_budget }),
             ...(scopedRepos === undefined ? {} : { repos: scopedRepos }),
-            expectedRegistryRevision: delegated.snapshot().revision,
           }
         : budgetUpdate
           ? { expectedGoalId: params.goal_id!, ...budgetUpdate }

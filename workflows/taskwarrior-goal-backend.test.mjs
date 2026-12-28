@@ -164,6 +164,36 @@ test("native dependencies and scheduling gate an explicitly authorized start", a
   assert.deepEqual(await f.backend.ready(), [{ request, cwd: f.root }]);
 });
 
+test("cleared dependencies keep authorized Goals queued until explicitly replaced", async () => {
+  const f = await fixture();
+  const first = await f.create("First");
+  const second = await f.create("Second");
+  await f.backend.edit(second.id, { depends: [first.id] });
+  const request = startRequest(second);
+  assert.equal(await f.backend.authorize(request, f.root), false);
+  const state = await f.backend.load();
+  state.revision++;
+  state.entries[0].status = "cleared";
+  await f.backend.save(state);
+  assert.deepEqual(await f.backend.ready(), []);
+  assert.equal(await f.backend.authorize(request, f.root), false);
+  await assert.rejects(() =>
+    f.backend.saveIntent([
+      {
+        requestId: request.requestId,
+        action: request.action,
+        entryId: second.id,
+        expectedEntryRevision: second.revision,
+        writerEpoch: "one",
+      },
+    ]),
+  );
+  assert.deepEqual(f.backend.loadedDetails[second.id].management.depends, [first.id]);
+  await f.backend.edit(second.id, { depends: [] });
+  assert.equal(await f.backend.authorize(request, f.root), true);
+  assert.deepEqual(await f.backend.ready(), [{ request, cwd: f.root }]);
+});
+
 test("Goal dependencies reject cycles and foreign-session items atomically", async () => {
   const f = await fixture();
   const first = await f.create("First");

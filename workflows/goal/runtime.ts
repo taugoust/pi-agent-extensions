@@ -14,7 +14,7 @@ import {
   validateGoalLimitOverrides,
   type GoalContinuationLimits,
 } from "../../shared/delegated-goal-policy.ts";
-import { processIsQuitting, watchProcessQuit } from "../../shared/process-quit.ts";
+import { processIsQuitting } from "../../shared/process-quit.ts";
 import {
   formatError,
   isStaleContextError,
@@ -313,7 +313,6 @@ export class GoalRuntime {
     this.pi = pi;
     this.hostOwnedPublication = options.hostOwnedPublication === true;
     this.workflowMutex = new WorkflowMutex(pi);
-    watchProcessQuit();
   }
 
   goalToolsAvailable() {
