@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants, openSync, closeSync, unlinkSync, readdirSync, watch, lstatSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   type Identity,
@@ -13,10 +13,11 @@ import {
 export type { TaskNameRecord } from "./task-name-machine.ts";
 import { atomicPrivateJson, privateDirectory, readPrivateJson } from "./tui-worker-store.ts";
 import { validateSubagentDisplayName } from "./tui-names.ts";
+import { takeOwnerLockAsync } from "./owner-lock.ts";
 
 /** Stable task metadata. Only the currently claimed attempt/epoch may rename.
  * The private root lock serializes claims, revisions and alias collision allocation.
- * A crash-held lock fails closed rather than guessing that another writer died. */
+ * The kernel releases the lock on close or process death. Its inode is never removed. */
 export class TaskNameStore {
   readonly root: string;
   readonly path: string;
@@ -35,76 +36,12 @@ export class TaskNameStore {
   }
   private async locked<T>(fn: () => T): Promise<T> {
     privateDirectory(this.root, true);
-    const lock = join(this.root, ".write-lock");
-    // Subscribe before attempting acquisition so release cannot race the wait.
-    // Never remove somebody else's lock, even if its owner appears dead.
-    let changed = false;
-    let wake: (() => void) | undefined;
-    let failure: Error | undefined;
-    const watcher = watch(this.root, () => {
-      changed = true;
-      wake?.();
-    });
-    watcher.on("error", (error) => {
-      failure = error;
-      wake?.();
-    });
-    const deadline = setTimeout(() => {
-      failure = new Error(
-        "Canonical name lock contention timed out. Lock retained (owner may be crashed)",
-      );
-      wake?.();
-    }, 5000);
+    const release = await takeOwnerLockAsync(join(this.root, ".write-lock"), { waitMs: 5000 });
+    if (!release) throw new Error("Canonical name lock contention timed out");
     try {
-      for (;;) {
-        if (failure) throw failure;
-        changed = false;
-        let fd: number;
-        try {
-          fd = openSync(
-            lock,
-            constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-            0o600,
-          );
-        } catch (error: any) {
-          if (error.code !== "EEXIST") throw error;
-          try {
-            const info = lstatSync(lock);
-            if (
-              !info.isFile() ||
-              info.isSymbolicLink() ||
-              (info.mode & 0o077) !== 0 ||
-              (process.getuid && info.uid !== process.getuid())
-            )
-              throw new Error("Unsafe canonical name lock");
-          } catch (inspection: any) {
-            if (inspection.code === "ENOENT") continue;
-            throw inspection;
-          }
-          // Filesystem notifications may coalesce a rapid release/reacquire
-          // across processes. A low-frequency async retry is a safety fallback,
-          // not a busy wait; the absolute deadline still bounds orphan locks.
-          if (!changed && !failure)
-            await new Promise<void>((resolve) => {
-              const retry = setTimeout(resolve, 100);
-              wake = () => {
-                clearTimeout(retry);
-                resolve();
-              };
-            });
-          wake = undefined;
-          continue;
-        }
-        try {
-          return fn();
-        } finally {
-          closeSync(fd);
-          unlinkSync(lock);
-        }
-      }
+      return fn();
     } finally {
-      clearTimeout(deadline);
-      watcher.close();
+      release();
     }
   }
   read(currentAttempt = true): TaskNameRecord | undefined {

@@ -1,6 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, openSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { join } from "node:path";
 
 const BUSY = 75;
@@ -42,6 +42,37 @@ export function takeOwnerLock(
   throw new Error(
     `flock failed: ${result.stderr?.toString().trim() || result.error || result.status}`,
   );
+}
+
+/** Bounded asynchronous acquisition on a retained private regular file. Never unlink the path. */
+export async function takeOwnerLockAsync(
+  path: string,
+  { waitMs = 0 }: { waitMs?: number } = {},
+): Promise<(() => void) | undefined> {
+  const fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid!())
+      throw new Error("Unsafe private lock file");
+    const child = spawn(
+      "flock",
+      [...(waitMs > 0 ? ["--wait", `${waitMs / 1000}`] : ["--nonblock"]), "-E", `${BUSY}`, "0"],
+      { stdio: [fd, "ignore", "pipe"], env: { ...process.env, LC_ALL: "C" } },
+    );
+    let stderr = "";
+    child.stderr!.setEncoding("utf8").on("data", (text) => (stderr += text));
+    const status = await new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    if (status === 0) return () => closeSync(fd);
+    if (status !== BUSY) throw new Error(`flock failed: ${stderr.trim() || status}`);
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+  closeSync(fd);
+  return undefined;
 }
 
 type ObserverLock = { borrowers: number; release: () => void };
