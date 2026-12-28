@@ -100,16 +100,15 @@ function workerStateEnvironment(): { remove: string[]; forward: Record<string, s
     },
   };
 }
-/**
- * The worker extension to launch. A Nix install links it under the agent directory, and a
- * deploy relinks that path to the new bundle. Pi resolves the path again on every reload, so a
- * reloaded worker runs the deployed code. The bundle path this module runs from never changes.
+/** Launch the selected bundle entry so worker helpers share its module graph.
+ * Pi deduplicates this entry against autoload by canonical path. The stable agent-directory
+ * link also follows Home Manager upgrades when an existing worker reloads.
  */
 export function workerExtensionPath(agentDir = getAgentDir()): string {
-  const deployed = join(agentDir, "extensions", "subagent", "tui-worker-extension.ts");
+  const deployed = join(agentDir, "extensions", "index.ts");
   return existsSync(deployed)
     ? deployed
-    : fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url));
+    : join(dirname(fileURLToPath(import.meta.url)), "..", "index.ts");
 }
 const WORKER_STATUS_TIMEOUT_MS = 10_000;
 const WORKER_CONTROL_TOOLS = ["notify_parent", "task_outcome", "request_guidance", "guidance"];
@@ -438,6 +437,7 @@ export type TuiWorkerLaunch = {
   resumeSessionFile?: string;
   tools?: string[];
   operatorCapabilityHash?: string;
+  /** Trusted selected entry override for launchers with an explicit extension configuration. */
   workerExtension?: string;
 };
 
@@ -695,7 +695,7 @@ export class TuiWorkerTmux {
       }
       protocol.completed("sessionPrepared");
       const manifestPath = store.path("manifest.json");
-      const extension = input.workerExtension ?? workerExtensionPath();
+      const entry = input.workerExtension ?? workerExtensionPath();
       const piAuto = input.assignedGoal?.backend === "pi-auto";
       let launchCwd = cwd;
       let piAutoWorker: string | undefined;
@@ -768,7 +768,7 @@ export class TuiWorkerTmux {
           piAutoManifestPath,
         ];
       } else {
-        argv = [launcher, "--session", sessionFile, "--extension", extension];
+        argv = [launcher, "--session", sessionFile, "--extension", entry];
         // New tasks arrive with their configured model resolved by the router.
         // Legacy resumes without a recorded model must retain Pi's session choice.
         if (input.model) argv.push("--model", input.model);

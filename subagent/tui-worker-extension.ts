@@ -21,6 +21,7 @@ import {
 } from "./pi-auto-goal-host.ts";
 import { atomicPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
 import guidanceWorker from "./guidance-worker.ts";
+import goalWorker from "./goal-worker.ts";
 import { currentGuidanceScope } from "./guidance-binding.ts";
 import { recordLegacyQuestion } from "../shared/goal-question-journal.ts";
 import { managedGoalBinding, MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
@@ -67,10 +68,7 @@ export async function cancelWorkerOwnedJobs(
   sessionId: string,
 ): Promise<number> {
   if (manifest.tools && !manifest.tools.includes("background_job")) return 0;
-  if (
-    controller?.sessionId !== sessionId ||
-    !controller.cancelOwnedActiveJobs
-  )
+  if (controller?.sessionId !== sessionId || !controller.cancelOwnedActiveJobs)
     throw new Error("Child-local job cancellation controller unavailable for this session");
   return await controller.cancelOwnedActiveJobs();
 }
@@ -124,7 +122,6 @@ export function forwardWakeAdmissionFailures(
   });
 }
 
-/** Explicit -e entry point, loaded inside the one interactive child Pi process. */
 /** A coordinator compacts once its context passes this many tokens. */
 const COORDINATOR_COMPACT_TOKENS = 150_000;
 function coordinatorCompactTokens(): number {
@@ -133,9 +130,9 @@ function coordinatorCompactTokens(): number {
 }
 
 export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void> {
-  configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   const manifestPath = process.env[TUI_WORKER_MANIFEST_ENV];
   if (!manifestPath) return;
+  configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   const launchManifest =
     process.env.PI_DEDICATED_GOAL_CHILD === "1"
       ? new TuiWorkerStore(dirname(manifestPath)).readManifest()
@@ -147,7 +144,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     )
       throw new Error("Managed Goal launch identity changed");
     process.env.PI_DEDICATED_GOAL_BINDING = JSON.stringify(managedGoalBinding(launchManifest));
-    await (await import("./goal-worker.ts")).default(pi as any);
+    await goalWorker(pi);
   }
   guidanceWorker(pi);
   // Unattended TUI workers must not wait at a trust dialog before their control
@@ -452,9 +449,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         canRun: () => allowed(),
         permissionMode: () => {
           try {
-            return permissionGateOperator?.status(
-              ctx.sessionManager.getSessionId(),
-            ).enabled;
+            return permissionGateOperator?.status(ctx.sessionManager.getSessionId()).enabled;
           } catch {
             return undefined;
           }
@@ -489,10 +484,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         activeJobs: async () => {
           const session = context;
           const controller = session && localJobController(session.sessionManager.getSessionId());
-          if (
-            !controller?.activeJobs
-          )
-            return 0;
+          if (!controller?.activeJobs) return 0;
           return await controller.activeJobs();
         },
         jobs: async (params, requestId) => {

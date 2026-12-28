@@ -38,10 +38,16 @@ let
     src = "${self}/btw";
     sharedSource = "${self}/shared";
   };
-  initializers = lib.imap0 (index: entry: {
-    binding = "extension${toString index}";
-    path = "./${entry.manifestPath}/${entry.entrypoint or "index.ts"}";
-  }) extensionEntries;
+  workerInitializers = lib.optional (builtins.elem "subagent" selectedExtensions) {
+    binding = "worker";
+    path = "./subagent/tui-worker-extension.ts";
+  };
+  initializers =
+    lib.imap0 (index: entry: {
+      binding = "extension${toString index}";
+      path = "./${entry.manifestPath}/${entry.entrypoint or "index.ts"}";
+    }) extensionEntries
+    ++ workerInitializers;
   entrySource = ''
     import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
     ${lib.concatMapStringsSep "\n" (
@@ -105,7 +111,9 @@ let
         ) extensionEntries
       );
   entryRoots =
-    map (entry: "${entry.manifestPath}/${entry.entrypoint or "index.ts"}") sourceEntries ++ entries;
+    map (entry: "${entry.manifestPath}/${entry.entrypoint or "index.ts"}") sourceEntries
+    ++ map (entry: lib.removePrefix "./" entry.path) workerInitializers
+    ++ entries;
 
   copySkillCommands = lib.concatMapStringsSep "\n" (entry: ''
     mkdir -p "$out/$(dirname ${lib.escapeShellArg entry.manifestPath})"
