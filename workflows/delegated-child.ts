@@ -5,6 +5,8 @@ import type { GoalCommandController } from "./goal/commands.js";
 import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
 import type { PrEvent } from "../shared/goal-state.ts";
 import { readGoalTasks, writeProgress } from "../shared/goal-progress.ts";
+import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
+import { TaskwarriorGoalBackend } from "./taskwarrior-goal-backend.ts";
 import { createGoalStoryRecorder, GOAL_STORY_ENTRY } from "./goal-story-recorder.ts";
 import {
   BINDING,
@@ -52,7 +54,6 @@ export function createDelegatedChildGoalService(
     sessionId: ctx.sessionManager.getSessionId(),
     activeGoal: runtime.activeGoal,
     branch: goalSessionBranch(ctx.sessionManager),
-    policyRevision: runtime.policyRevision,
   });
   type DispatchResult = Exclude<Result, { rejection: string }> & {
     tasks: ReturnType<typeof readGoalTasks>;
@@ -122,7 +123,6 @@ export function createDelegatedChildGoalService(
       revision: goal?.revision ?? null,
       story: recorder?.snapshot(),
       limits: { ...runtime.continuationLimits },
-      policyRevision: runtime.policyRevision,
       tokenBudget: goal?.tokenBudget ?? null,
       goal: view!,
     };
@@ -193,7 +193,6 @@ export function createDelegatedChildGoalService(
   function updateLimits(
     entryId: string,
     childGoalId: string,
-    revision: number,
     entry: Readonly<DelegatedGoalEntry>,
     activationId: string,
   ) {
@@ -201,18 +200,11 @@ export function createDelegatedChildGoalService(
     send({
       type: "limits",
       observation: observation(),
-      revision,
       entry,
       expected: { entryId, childGoalId, activationId },
     });
     try {
-      runtime.updateGoalLimits(
-        ctx,
-        childGoalId,
-        runtime.policyRevision,
-        entry.tokenBudget,
-        entry.continuationLimits!,
-      );
+      runtime.updateGoalLimits(ctx, childGoalId, entry.tokenBudget, entry.continuationLimits!);
     } catch (error) {
       runtime.settings = previousSettings;
       send({ type: "operation-failed", observation: observation() });
@@ -259,8 +251,22 @@ export function createDelegatedChildGoalService(
     return observed;
   }
 
+  /** Takes the saved Goal's objective and brief so the next contract and status show edits. */
+  async function refreshSavedGoal() {
+    const goal = runtime.activeGoal;
+    if (!goal || goal.id !== state.binding) return;
+    const saved = await new TaskwarriorGoalBackend("", goalBackendSettings()).savedGoal(goal.id);
+    if (!saved || runtime.activeGoal !== goal) return;
+    if (saved.text === goal.text && saved.brief === goal.brief) return;
+    goal.text = saved.text;
+    if (saved.brief === undefined) delete goal.brief;
+    else goal.brief = saved.brief;
+    runtime.persistGoal(goal);
+  }
+
   return {
     protocol: 1 as const,
+    refreshSavedGoal,
     sessionId,
     snapshot,
     recordState,
@@ -292,10 +298,9 @@ export function createDelegatedChildGoalService(
     updateLimits: (
       entryId: string,
       childGoalId: string,
-      revision: number,
       entry: Readonly<DelegatedGoalEntry>,
       activationId: string,
-    ) => serial(() => updateLimits(entryId, childGoalId, revision, entry, activationId)),
+    ) => serial(() => updateLimits(entryId, childGoalId, entry, activationId)),
     resume: (
       entryId: string,
       childGoalId: string,

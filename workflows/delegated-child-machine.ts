@@ -29,7 +29,6 @@ export type Observation = {
   sessionId: string;
   activeGoal?: Goal;
   branch: any[];
-  policyRevision: number;
 };
 type Expected = { entryId: string; childGoalId: string; activationId: string };
 type ViewInput = {
@@ -59,7 +58,6 @@ export type Event =
       type: "limits";
       observation: Observation;
       expected: Expected;
-      revision: number;
       entry: Readonly<DelegatedGoalEntry>;
     }
   | { type: "limits-result"; limits: Limits }
@@ -98,7 +96,6 @@ export type Rejection =
   | "pause-failed"
   | "foreign-policy"
   | "invalid-metadata"
-  | "policy-changed"
   | "already-active"
   | "missing-metadata"
   | "foreign-metadata"
@@ -361,8 +358,6 @@ export function step(state: State, event: Event): Result {
     );
   }
   if (event.type === "limits") {
-    if (event.observation.policyRevision !== event.revision)
-      return reject("policy-changed", "Child goal policy changed");
     return accept(observed, [
       { type: "limits", limits: { ...event.entry.continuationLimits! } as Limits },
     ]);

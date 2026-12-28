@@ -660,7 +660,7 @@ test(
         await delay(20);
         assert.equal(fired, 0);
         assert.equal(f.engine.activeGoal.automaticModelTurns, 1);
-        f.engine.updateGoalLimits(f.ctx, f.engine.activeGoal.id, f.engine.policyRevision, null, {
+        f.engine.updateGoalLimits(f.ctx, f.engine.activeGoal.id, null, {
           automaticTurns: 1,
         });
         assert.equal(f.engine.activeGoal.status, "paused");

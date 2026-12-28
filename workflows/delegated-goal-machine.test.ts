@@ -10,7 +10,6 @@ import type {
 const entry: DelegatedGoalEntry = {
   id: "goal",
   revision: 1,
-  policyRevision: 2,
   text: "Goal",
   status: "paused",
   tasks: [],
@@ -177,9 +176,6 @@ test("revision authority and launch guards", () => {
   accepted(state, { type: "revision", request, entry });
   rejected(state, { type: "revision", request, entry: undefined });
   rejected(state, { type: "revision", request, entry: { ...entry, revision: 2 } });
-  const limits = { ...request, action: "goals.limits" as const, expectedPolicyRevision: 2 };
-  accepted(state, { type: "revision", request: limits, entry });
-  rejected(state, { type: "revision", request: { ...limits, expectedPolicyRevision: 3 }, entry });
   accepted(state, { type: "launch", action: "goals.start", entry });
   rejected(state, { type: "launch", action: "goals.start", entry: { ...entry, status: "active" } });
   rejected(state, {

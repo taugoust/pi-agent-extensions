@@ -47,7 +47,6 @@ const observation = (overrides: Partial<Observation> = {}): Observation => ({
   sessionId: "session",
   activeGoal: structuredClone(goal),
   branch: [],
-  policyRevision: 4,
   ...overrides,
 });
 function transition(state: State, event: Event) {
@@ -89,7 +88,6 @@ const policy = (overrides = {}): Event => ({
   type: "limits",
   observation: observation(),
   expected,
-  revision: 4,
   entry: structuredClone(entry) as any,
   ...overrides,
 });
@@ -372,7 +370,6 @@ test("pause serial effects and post-command results distinguish running from sto
 test("limit policy validation, acknowledgment and failure preserve confirmed policy", () => {
   reject(bound(), policy({ entry: { ...entry, id: "foreign" } }), "foreign-policy");
   reject(bound(), policy({ entry: { ...entry, tokenBudget: -1 } }), "invalid-metadata");
-  reject(bound(), policy({ revision: 3 }), "policy-changed");
   const admitted = accept(bound(), policy());
   assert.deepEqual(admitted.effects, [{ type: "limits", limits: entry.continuationLimits }]);
   assert.deepEqual(admitted.state.confirmedLimits, limits);

@@ -48,7 +48,6 @@ type ParentRequest = {
   requestId?: string;
   expectedGoalId?: string;
   expectedActivationId?: string;
-  expectedPolicyRevision?: number;
   ref?: string;
   event?: PrEvent;
 };
@@ -59,7 +58,6 @@ const PARENT_REQUEST_FIELDS = [
   "requestId",
   "expectedGoalId",
   "expectedActivationId",
-  "expectedPolicyRevision",
   "ref",
   "event",
 ];
@@ -241,18 +239,12 @@ export default async function goalWorker(pi: ExtensionAPI) {
     const activated = restoredPolicy(binding, sessionId)?.activated === true;
     switch (r.operation) {
       case "limits": {
-        if (
-          !r.entry ||
-          r.entry.id !== binding.entryId ||
-          !sameActivation ||
-          r.expectedPolicyRevision !== snapshot.policyRevision
-        )
-          throw new Error("Dedicated child identity or policy revision changed");
+        if (!r.entry || r.entry.id !== binding.entryId || !sameActivation)
+          throw new Error("Dedicated child identity or activation changed");
         const nextPolicy = dedicatedGoalPolicy({ continuationLimits: r.entry.continuationLimits });
         const next = await service.updateLimits(
           binding.entryId,
           r.expectedGoalId!,
-          r.expectedPolicyRevision,
           r.entry,
           r.expectedActivationId!,
         );
@@ -375,7 +367,6 @@ export default async function goalWorker(pi: ExtensionAPI) {
       tokensUsed: goal.tokensUsed,
       automaticTurns: goal.automaticTurns,
       noProgressTurns: goal.noProgressTurns,
-      policyRevision: snapshot.policyRevision,
       tokenBudget: snapshot.tokenBudget,
       limitsEditable: true,
       ...(reviews ? { review: reviews.snapshot() } : {}),
@@ -518,8 +509,15 @@ export default async function goalWorker(pi: ExtensionAPI) {
       service.recordActivity(`${workerEpoch}:${event.toolCallId}`, event.input.message);
     service.recordState();
   });
-  pi.on("agent_end", () => {
-    if (current) childGoalService()?.recordState();
+  // The saved Goal is the source of the objective and brief, so owner edits reach the next turn.
+  pi.on("turn_start", async () => {
+    if (current) await childGoalService()?.refreshSavedGoal();
+  });
+  pi.on("agent_end", async () => {
+    if (!current) return;
+    // Refresh before the next automatic continuation prompt is built.
+    await childGoalService()?.refreshSavedGoal();
+    childGoalService()?.recordState();
   });
   pi.on("session_shutdown", async (event, ctx) => {
     stop();

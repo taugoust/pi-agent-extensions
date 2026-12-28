@@ -163,25 +163,7 @@ test("archive selection and settings rollback retain existing admission", () => 
       );
 });
 
-test("policy revision, terminal metadata and post-stop authority checks are fenced", () => {
-  for (const candidate of [
-    undefined,
-    goal,
-    { ...goal, id: "other" },
-    { ...goal, status: "complete" as const },
-  ])
-    for (const revision of [3, 4]) {
-      assert.equal(
-        step(undefined, {
-          type: "policy_revision",
-          goal: candidate,
-          goalId: "goal",
-          revision,
-          currentRevision: 3,
-        }),
-        candidate?.id === "goal" && candidate.status !== "complete" && revision === 3,
-      );
-    }
+test("terminal metadata and post-stop authority checks are fenced", () => {
   for (const status of ["active", "paused", "complete"] as const) {
     const candidate = { ...goal, status };
     assert.equal(step(undefined, { type: "is_active", goal: candidate }), status === "active");

@@ -1434,48 +1434,18 @@ export class GoalRuntime {
   }
 
   private pendingLimitBoundary?: string;
-  private policySignature?: string;
-  private policyVersion = 0;
-  /** Service-epoch scoped revision; accounting updates do not stale a limit editor. */
-  get policyRevision() {
-    this.trackPolicySignature(this.activeGoal);
-    return this.policyVersion;
-  }
-  /** Bumps the policy version when the goal's limits or identity changed. */
-  private trackPolicySignature(goal: ActiveGoal | undefined) {
-    const signature = JSON.stringify([
-      goal?.id,
-      goal?.activationId,
-      goal?.tokenBudget,
-      goal?.continuationLimits,
-      this.settings.continuationLimits,
-    ]);
-    if (signature === this.policySignature) return;
-    this.policySignature = signature;
-    this.policyVersion++;
-  }
   get continuationLimits(): GoalContinuationLimits {
     return resolveGoalLimits(this.activeGoal?.continuationLimits, this.settings.continuationLimits);
   }
   updateGoalLimits(
     ctx: ExtensionContext,
     goalId: string,
-    revision: number,
     tokenBudget: number | null,
     continuationLimits: Partial<GoalContinuationLimits>,
   ) {
     const goal = this.activeGoal;
-    if (
-      !stepGoalLifecycle(undefined, {
-        type: "policy_revision",
-        goal,
-        goalId,
-        revision,
-        currentRevision: this.policyRevision,
-      })
-    ) {
-      throw new Error("Goal identity or policy revision changed");
-    }
+    if (!goal || goal.id !== goalId || goal.status === "complete")
+      throw new Error("Goal identity changed");
     const validBudget =
       Number.isSafeInteger(tokenBudget) && tokenBudget! >= 1 && tokenBudget! <= MAX_TOKEN_BUDGET;
     if (tokenBudget !== null && !validBudget) throw new Error("Invalid token budget");
@@ -1567,7 +1537,6 @@ export class GoalRuntime {
     }
     this.persistedGoal = structuredClone(goal);
     this.activeGoal = goal;
-    this.trackPolicySignature(goal);
     this.pi.events.emit("pi:goal-progress", {});
     this.syncPrWatchers();
     const terminal = this.terminalDetails;

@@ -6,7 +6,6 @@ import { mergeObservedMetadata } from "./delegated-goal-transitions.ts";
 const base: DelegatedGoalEntry = {
   id: "goal",
   revision: 1,
-  policyRevision: 1,
   text: "Goal",
   status: "paused",
   tasks: [],
@@ -118,14 +117,7 @@ test("entry lifecycle gates preserve terminal authority and completion reconcili
     })?.directive,
     "complete",
   );
-  assert.equal(
-    run({ type: "entry-revised", entry: base, action: "goals.tasks" })?.entry?.policyRevision,
-    1,
-  );
-  assert.equal(
-    run({ type: "entry-revised", entry: base, action: "goals.edit" })?.entry?.policyRevision,
-    2,
-  );
+  assert.equal(run({ type: "entry-revised", entry: base })?.entry?.revision, 2);
   const complete = run({
     type: "child-completed",
     entry: base,

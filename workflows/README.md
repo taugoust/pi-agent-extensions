@@ -125,11 +125,10 @@ executor-object presence is not sufficient. Start/Resume rechecks this after con
 paused metadata does not require execution availability. Actions use
 `goals.create/start/pause/resume/edit/limits/clear/add_task/tasks/answer`. Create requires
 `expectedGoalId:null` and optionally `expectedRegistryRevision`; existing entries require exact
-`expectedGoalId` and `expectedEntryRevision`, except live `goals.limits` uses
-`expectedPolicyRevision` so usage-only observations do not stale its editor. Requests share
-serialization and idempotency guards with the workflow service. Stable task IDs survive child
-attempts; child/group/attempt identities are checked on every operation. Edits omit `tokenBudget` to
-retain it, or pass `null` to remove an explicit cap; create omits it for unlimited.
+`expectedGoalId` and `expectedEntryRevision`. Requests share serialization and idempotency guards
+with the workflow service. Stable task IDs survive child attempts; child/group/attempt identities
+are checked on every operation. Edits omit `tokenBudget` to retain it, or pass `null` to remove an
+explicit cap; create omits it for unlimited.
 
 The parent can explicitly complete a stopped (paused, blocked or limited) delegated goal without
 launching or resuming its child using authenticated `goals.complete`. It requires the exact
@@ -411,9 +410,9 @@ unchanged. Neither deployment nor inspection automatically starts a saved Goal.
 Use `goal_manage` with `scope:"saved", action:"update"` and the `goal_id`. This metadata-only
 operation works on nonterminal entries, including active Goals, paused unassigned drafts and paused
 linked children. It never starts/resumes/completes a Goal, assigns a child or changes existing task
-statuses. Task-only changes preserve the policy revision. Brief replacements update it. Active
-coordinators receive the update through the existing parent prompt path. Terminal entries reject the
-operation. Dedicated children cannot edit their parent's saved registry.
+statuses. Active coordinators receive the update through the existing parent prompt path, and they
+read the saved objective and brief at the start of each turn and on each status call. Terminal
+entries reject the operation. Dedicated children cannot edit their parent's saved registry.
 
 ```json
 {
@@ -616,12 +615,9 @@ A goal records the pull or merge requests it produced with `goal_pr({ pr: "host/
   task patch. Accounting-only checkpoints (tokens, time, iteration, safety counters and timestamps)
   persist in the same record without invalidating the revision the model last saw. The
   `Current goal data` context and `goal_manage status` show this revision and record it as seen.
-  Limit editors separately use `policyRevision` to fence policy/activation changes without being
-  invalidated by task-only or accounting updates.
 - Bridge assigned-goal controls must send `expectedActivationId`; non-limit mutations also send
-  `expectedGoalRevision`. `goal.limits` retains `expectedPolicyRevision`. Delegated `goals.limits`
-  uses the entry's new `policyRevision` as `expectedPolicyRevision`, not its frequently changing
-  `revision`. Service/worker epochs and exact child identity checks remain required. Old clients
+  `expectedGoalRevision`. Delegated `goals.limits` sends `expectedEntryRevision` like other saved
+  Goal edits. Service/worker epochs and exact child identity checks remain required. Old clients
   fail closed and need a compatible bridge update.
 - Model/tool callers must migrate to the new action/request/revision contract. Dedicated-child
   controls propagate activation tokens and still require authenticated parent ownership. No deployed

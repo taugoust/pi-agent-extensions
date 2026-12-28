@@ -332,7 +332,6 @@ export async function createWorkflowService(
             "action",
             "expectedGoalId",
             "expectedEntryRevision",
-            "expectedPolicyRevision",
             "expectedActivationId",
             "expectedGoalRevision",
             "expectedRegistryRevision",

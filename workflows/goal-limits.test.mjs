@@ -5,6 +5,7 @@ import { createLifetime } from "../shared/runtime-lifetime.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 // Exercise the real runtime, persistence and lifecycle without a model or live session.
 registerHooks({
   resolve(specifier, context, next) {
@@ -36,6 +37,7 @@ const { loadGoalStateFromSession } = await import("./goal/persistence.ts");
 const { createDelegatedChildGoalService, installDelegatedChildGoal } =
   await import("./delegated-child.ts");
 const { GoalCommandController } = await import("./goal/commands.ts");
+const { savedGoalStore } = await import("../tests/taskwarrior-store-fixture.ts");
 function fixture(status = "active") {
   const entries = [],
     handlers = new Map();
@@ -94,9 +96,8 @@ for (const [label, budget, limits, stopped] of [
   test(`lowering ${label} preserves state and pauses only after the complete tool turn`, () => {
     const f = fixture(),
       { runtime, ctx } = f,
-      before = structuredClone(runtime.activeGoal),
-      revision = runtime.policyRevision;
-    runtime.updateGoalLimits(ctx, before.id, revision, budget, limits);
+      before = structuredClone(runtime.activeGoal);
+    runtime.updateGoalLimits(ctx, before.id, budget, limits);
     assert.equal(runtime.activeGoal.status, "active");
     assert.equal(f.aborts(), 0);
     assert.equal(
@@ -113,7 +114,6 @@ for (const [label, budget, limits, stopped] of [
       "progressId",
     ])
       assert.equal(runtime.activeGoal[key], before[key], key);
-    assert.throws(() => runtime.updateGoalLimits(ctx, before.id, revision, null, {}));
     f.handlers.get("turn_end")({ message: { role: "assistant", stopReason: "toolUse" } }, ctx);
     assert.equal(runtime.activeGoal.status, stopped);
     assert.ok(f.aborts() > 0);
@@ -150,29 +150,27 @@ test("paused policy persists, inherits defaults, and preserves allowances", () =
     ...runtime.settings,
     continuationLimits: { automaticTurns: 12, noProgressTurns: 6 },
   };
-  runtime.updateGoalLimits(ctx, runtime.activeGoal.id, runtime.policyRevision, null, {
+  runtime.updateGoalLimits(ctx, runtime.activeGoal.id, null, {
     automaticTurns: 20,
     noProgressTurns: 10,
   });
-  const revision = runtime.policyRevision;
   runtime.activeGoal.tokensUsed++;
   runtime.persistGoal(runtime.activeGoal);
-  assert.equal(runtime.policyRevision, revision, "accounting does not invalidate a policy draft");
   const restored = loadGoalStateFromSession(ctx).goal;
   assert.deepEqual(restored.continuationLimits, { automaticTurns: 20, noProgressTurns: 10 });
   assert.equal(restored.tokenBudget, undefined);
   assert.equal(restored.tokensUsed, 101);
   assert.equal(restored.automaticModelTurns, 8);
-  runtime.updateGoalLimits(ctx, runtime.activeGoal.id, revision, null, {
+  runtime.updateGoalLimits(ctx, runtime.activeGoal.id, null, {
     automaticTurns: null,
     noProgressTurns: null,
   });
   assert.deepEqual(runtime.continuationLimits, { automaticTurns: 12, noProgressTurns: 6 });
   assert.equal(runtime.activeGoal.status, "paused");
   assert.equal(f.aborts(), 0);
-  assert.throws(() => runtime.updateGoalLimits(ctx, "foreign", runtime.policyRevision, null, {}));
+  assert.throws(() => runtime.updateGoalLimits(ctx, "foreign", null, {}));
   assert.throws(() =>
-    runtime.updateGoalLimits(ctx, runtime.activeGoal.id, runtime.policyRevision, null, {
+    runtime.updateGoalLimits(ctx, runtime.activeGoal.id, null, {
       automaticTurns: 0,
     }),
   );
@@ -181,11 +179,11 @@ test("waiting is safe and higher limits do not resume paused goals", () => {
   const f = fixture(),
     { runtime, ctx } = f;
   f.setIdle(true);
-  runtime.updateGoalLimits(ctx, runtime.activeGoal.id, runtime.policyRevision, null, {
+  runtime.updateGoalLimits(ctx, runtime.activeGoal.id, null, {
     automaticTurns: 1,
   });
   assert.equal(runtime.activeGoal.status, "paused");
-  runtime.updateGoalLimits(ctx, runtime.activeGoal.id, runtime.policyRevision, null, {});
+  runtime.updateGoalLimits(ctx, runtime.activeGoal.id, null, {});
   assert.equal(runtime.activeGoal.status, "paused");
   assert.equal(runtime.activeGoal.automaticModelTurns, 8);
 });
@@ -218,37 +216,68 @@ test("authenticated child seam confirms finite-to-unlimited limits", async () =>
     waiting: null,
     continuationLimits: { automaticTurns: null, noProgressTurns: null },
   };
-  const after = await service.updateLimits(
-    id,
-    before.childGoalId,
-    before.policyRevision,
-    entry,
-    before.childActivationId,
-  );
+  const after = await service.updateLimits(id, before.childGoalId, entry, before.childActivationId);
   assert.deepEqual(after.limits, entry.continuationLimits);
   assert.deepEqual(runtime.continuationLimits, entry.continuationLimits);
   assert.equal(runtime.activeGoal.text, "Keep this objective");
   assert.equal(after.goal.tokensUsed, 100);
   assert.equal(after.goal.automaticTurns, 8);
+  await assert.rejects(service.updateLimits(id, before.childGoalId, entry, "stale-activation"));
   await assert.rejects(
-    service.updateLimits(
-      id,
-      before.childGoalId,
-      before.policyRevision,
-      entry,
-      before.childActivationId,
-    ),
-  );
-  await assert.rejects(
-    service.updateLimits(
-      "foreign",
-      before.childGoalId,
-      after.policyRevision,
-      entry,
-      before.childActivationId,
-    ),
+    service.updateLimits("foreign", before.childGoalId, entry, before.childActivationId),
   );
   assert.equal(f.entries.filter((e) => e.customType === "progress").length, 0);
+});
+
+test("a running coordinator's next contract carries the edited objective and brief", async () => {
+  const f = fixture(),
+    { runtime, ctx } = f;
+  const owner = await savedGoalStore("owner-session");
+  const registry = await owner.load();
+  const entryId = randomUUID();
+  registry.entries.push({
+    id: entryId,
+    revision: 1,
+    text: "Keep this objective",
+    brief: "First brief",
+    status: "active",
+    tasks: [],
+    child: null,
+    tokenBudget: null,
+    tokensUsed: 0,
+    automaticTurns: 0,
+    noProgressTurns: 0,
+    summary: null,
+    waiting: null,
+  });
+  registry.revision++;
+  await owner.save(registry);
+  const progressId = runtime.activeGoal.id;
+  runtime.activeGoal = { ...runtime.activeGoal, id: entryId, progressId, brief: "First brief" };
+  runtime.persistGoal(runtime.activeGoal);
+  f.pi.appendEntry("delegated-goal-child-binding-v1", { goalId: entryId, progressId });
+  const service = createDelegatedChildGoalService(f.pi, ctx, runtime, {});
+  const contract = () =>
+    f.handlers
+      .get("context")({ messages: [] }, ctx)
+      .messages.findLast((message) => message.customType === "goal-contract").content;
+  assert.ok(contract().includes("First brief"));
+
+  const edited = await owner.load();
+  Object.assign(edited.entries[0], {
+    revision: 2,
+    text: "Ship the edited scope",
+    brief: "Second brief",
+  });
+  edited.revision++;
+  await owner.save(edited);
+  await service.refreshSavedGoal();
+  const next = contract();
+  assert.ok(next.includes("Ship the edited scope"));
+  assert.ok(next.includes("Second brief"));
+  assert.ok(!next.includes("Keep this objective") && !next.includes("First brief"));
+  assert.equal(loadGoalStateFromSession(ctx).goal.text, "Ship the edited scope");
+  service.dispose();
 });
 
 test("worker RPC retains confirmed limits across reload and rejects mismatches", async () => {
@@ -333,7 +362,6 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
       operation: "limits",
       expectedGoalId: before.goalId,
       expectedActivationId: before.activationId,
-      expectedPolicyRevision: before.policyRevision,
       entry: {
         id: entryId,
         revision: 1,
@@ -362,13 +390,12 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
     assert.equal(globalThis.__goalLimitProgressWrites, 0);
     assert.equal(runtime.activeGoal.text, "Keep this objective");
     assert.equal(f.aborts(), 0);
-    await assert.rejects(request(update));
+    await assert.rejects(request({ ...update, expectedActivationId: "stale-activation" }));
     await assert.rejects(
       request({
         ...update,
         expectedGoalId: after.goalId,
         expectedActivationId: after.activationId,
-        expectedPolicyRevision: after.policyRevision,
         entry: {
           ...update.entry,
           continuationLimits: { automaticTurns: 0, noProgressTurns: null },
@@ -386,7 +413,6 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
         operation: "resume",
         expectedGoalId: after.goalId,
         expectedActivationId: after.activationId,
-        expectedPolicyRevision: after.policyRevision,
         entry: {
           ...update.entry,
           continuationLimits: { automaticTurns: 10, noProgressTurns: 5 },
@@ -399,7 +425,6 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
         operation: "resume",
         expectedGoalId: after.goalId,
         expectedActivationId: after.activationId,
-        expectedPolicyRevision: after.policyRevision,
         entry: { ...update.entry, id: "foreign-entry" },
       }),
     );
@@ -428,7 +453,6 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
     );
     await startWorker();
     const reloaded = await request({ operation: "observe" });
-    assert.notEqual(reloaded.policyRevision, after.policyRevision);
     assert.equal(reloaded.goalId, after.goalId);
     assert.equal(reloaded.activationId, after.activationId);
     assert.deepEqual(reloaded.limits, after.limits);
