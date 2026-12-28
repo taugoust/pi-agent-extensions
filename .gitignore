@@ -15,5 +15,8 @@ package-lock.json
 /plan.md
 /issues/plans/
 
+# Terminal library build
+/terminal/dist/
+
 # Nix build output links
 /result*

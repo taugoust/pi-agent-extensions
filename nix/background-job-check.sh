@@ -72,6 +72,9 @@ tsc \
   --rootDir "$srcdir" \
   --outDir "$outdir" \
   "${sources[@]/#/$srcdir/}"
+tsc -p "$SOURCE_ROOT/terminal" --outDir "$outdir/terminal"
+test -f "$outdir/terminal/types.d.ts"
+test -f "$outdir/terminal/tmux.d.ts"
 node --test "$outdir/subagent/readonly-job-ancestry.test.js"
 node --test "$srcdir/shared/process-identity.test.mjs"
 node --test "$outdir/shared/verification-worker.test.js"
@@ -87,7 +90,8 @@ node --test "$outdir/background-job/dead-session-cleanup.test.js"
 node --test "$outdir/background-job/execution-machine.test.mjs"
 node --test "$outdir/background-job/verification-launch-machine.test.mjs"
 node --test "$outdir/background-job/execution-adoption.test.mjs"
-node --test "$outdir/background-job/pane-read-race.test.js"
+env -i PATH="$PATH" HOME="$workdir/home" TMPDIR="$workdir/tmp" TEST_TMUX="$TEST_TMUX" \
+  node --test "$outdir/background-job/pane-read-race.test.js"
 node --test "$outdir/background-job/read-races.test.js"
 node --test "$outdir/background-job/reaped-watch.test.js"
 node "$outdir/background-job/supervisor-auth.test.mjs"

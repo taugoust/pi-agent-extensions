@@ -1,15 +1,11 @@
-import { execFile } from "node:child_process";
 import { realpath, lstat } from "node:fs/promises";
 import {
   processStartTokenAsync as readProcessStartToken,
   type ProcessIdentityOptions,
 } from "../shared/process-identity.mjs";
 import type { JobPlacement } from "../shared/background-job.ts";
-import { promisify } from "node:util";
+import { TmuxTerminal } from "../terminal/tmux.ts";
 import type { JobLaunch } from "./types.ts";
-
-const execFileAsync = promisify(execFile);
-const TMUX_TIMEOUT_MS = 5_000;
 
 export type PaneState = {
   exists: boolean | undefined;
@@ -60,36 +56,25 @@ async function placementAt(
   const info = await lstat(socketPath);
   if (!info.isSocket() || info.uid !== process.getuid?.())
     throw new Error("Tmux placement requires a same-user socket");
-  const { stdout } = await execFileAsync(
-    tmux,
-    [
-      "-S",
-      socketPath,
-      "display-message",
-      "-p",
-      "-t",
-      paneId,
-      "#{session_id}|#{window_id}|#{pane_id}|#{pane_pid}|#{pane_dead}",
-    ],
-    { timeout: TMUX_TIMEOUT_MS, maxBuffer: 4096 },
-  );
-  const [sessionId, windowId, actualPane, pid, dead] = stdout.trim().split("|");
+  const observation = await new TmuxTerminal(tmux).inspectPane(socketPath, paneId);
+  const [sessionId, windowId] = observation.containerPath;
+  const { paneId: actualPane, processId: pid, exited } = observation;
   if (
     !/^[\$][0-9]+$/.test(sessionId ?? "") ||
     !/^@[0-9]+$/.test(windowId ?? "") ||
     actualPane !== paneId ||
-    dead !== "0" ||
-    !Number.isSafeInteger(Number(pid)) ||
-    Number(pid) < 1
+    exited !== false ||
+    !Number.isSafeInteger(pid) ||
+    pid < 1
   )
     throw new Error("Caller tmux pane is missing or no longer running");
   return {
     socketPath,
-    sessionId,
-    windowId,
+    sessionId: sessionId!,
+    windowId: windowId!,
     paneId,
-    panePid: Number(pid),
-    paneStartToken: await processStartToken(Number(pid)),
+    panePid: pid,
+    paneStartToken: await processStartToken(pid),
   };
 }
 
