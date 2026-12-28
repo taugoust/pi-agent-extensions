@@ -8,7 +8,6 @@ let
     moduleConfig.home.file;
   moduleBundle = builtins.dirOf (toString moduleFiles.".pi/agent/extensions/index.ts".source);
   modulePackages = moduleConfig.home.packages;
-  maintenance = moduleConfig.systemd.user.services.pi-host-maintenance.Service;
   flockPackage = if pkgs.stdenv.hostPlatform.isDarwin then pkgs.flock else pkgs.util-linux;
   package = self.packages.${pkgs.stdenv.hostPlatform.system}.extensions;
 in
@@ -23,12 +22,6 @@ pkgs.runCommand "background-job-extension-check"
     HAS_NODE = toString (builtins.elem pkgs.nodejs modulePackages);
     HAS_FLOCK = toString (builtins.elem flockPackage modulePackages);
     TEST_TMUX = "${pkgs.tmux}/bin/tmux";
-    MAINTENANCE_PATH = pkgs.lib.findFirst (pkgs.lib.hasPrefix "PATH=") "" maintenance.Environment;
-    MAINTENANCE_EXEC = maintenance.ExecStart;
-    MAINTENANCE_TIMEOUT = maintenance.TimeoutSec;
-    PI_EXE = pkgs.lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.pi;
-    HAS_MAINTENANCE_TIMER = toString (moduleConfig.systemd.user.timers ? pi-host-maintenance);
-    GIT_BIN = "${pkgs.git}/bin";
     nativeBuildInputs = [
       pkgs.coreutils
       pkgs.findutils
