@@ -25,6 +25,7 @@ registerHooks({
 });
 const { serialized } = await import("./subagent-worktrees.ts");
 const { worktreeLock } = await import("./worktree-lock.ts");
+const { takeOwnerLock, takeOwnerLockAsync } = await import("../subagent/owner-lock.ts");
 async function fixture(action) {
   const root = await fs.mkdtemp(join(tmpdir(), "worktree-lock-"));
   process.env.LOCK_TEST_ROOT = root;
@@ -102,6 +103,12 @@ test("flock receives the lock file on stdin and the parent handle stays usable",
     assert.ok(release);
     await release.assertOwned();
     assert.equal(await worktreeLock(lock), undefined);
+    assert.equal(takeOwnerLock(lock, { waitMs: 1 }), undefined);
+    assert.equal(await takeOwnerLockAsync(lock, { waitMs: 1 }), undefined);
+    const waiting = new AbortController();
+    const pending = takeOwnerLockAsync(lock, { waitMs: 60_000, signal: waiting.signal });
+    waiting.abort();
+    await assert.rejects(pending, { name: "AbortError" });
     await release();
     const again = await worktreeLock(lock);
     assert.ok(again);
