@@ -1,5 +1,5 @@
 # Usage: source subagent-check.sh
-# Inputs (environment): srcRoot, fixtureRoot, typeboxPackage, sandboxOnlyBundle,
+# Inputs (environment): srcRoot, fixtureRoot, typeboxPackage, piAiPackage, sandboxOnlyBundle,
 # subagentOnlyBundle, piAutoBundle,
 # mkfifoBin, piBin (empty to skip real-Pi tests), tuiRootLauncher, tuiRootMode, tier (fast/release).
 set -euo pipefail
@@ -156,13 +156,7 @@ mkdir -p "$pi"
 printf '%s\n' \
   '{ "name": "@earendil-works/pi-coding-agent", "type": "module", "main": "./index.js" }' \
   >"$pi/package.json"
-# Guidance registration needs schema helpers; real-Pi fixtures use the actual SDK.
-piAi="$workdir/out/node_modules/@earendil-works/pi-ai"
-mkdir -p "$piAi"
-printf '%s\n' \
-  '{ "name": "@earendil-works/pi-ai", "type": "module", "main": "./index.js" }' \
-  >"$piAi/package.json"
-cp "$fixtureRoot/pi-ai-stub.mjs" "$piAi/index.js"
+ln -s "$piAiPackage" "$workdir/out/node_modules/@earendil-works/pi-ai"
 # Loading subagent/index.ts directly also needs its render and schema packages.
 piTui="$workdir/out/node_modules/@mariozechner/pi-tui"
 mkdir -p "$piTui"

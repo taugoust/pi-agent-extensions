@@ -53,6 +53,7 @@ pkgs.runCommand (if tier == "fast" then "subagent-fast-check" else "subagent-che
       srcRoot = self;
       fixtureRoot = ./subagent-check;
       typeboxPackage = "${sdkRoot}/node_modules/typebox";
+      piAiPackage = "${sdkRoot}/node_modules/@earendil-works/pi-ai";
       inherit
         sandboxOnlyBundle
         subagentOnlyBundle
