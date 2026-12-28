@@ -135,6 +135,8 @@ test("pending guidance survives parent reload and abandoned reload expires", asy
   await owner.event("session_shutdown", { reason: "reload" });
 
   const replacement = harness("owner");
+  // SDK reload retains SessionManager while replacing the extension graph.
+  replacement.ctx.sessionManager = owner.ctx.sessionManager;
   // A fresh module models a replacement extension bundle, not just another install closure.
   const reloadHooks = registerHooks({
     resolve(specifier, context, next) {
