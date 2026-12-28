@@ -335,8 +335,12 @@ export class TuiWorkerServer {
   }
   /** Only deliberate input can release a parent's cancellation. */
   explicitInput(newTurn = false): boolean {
-    this.turn({ type: "explicit-input" });
+    this.releaseCancellation();
     return this.running(newTurn);
+  }
+  /** A parent's explicit Goal Resume is deliberate input too, before its turn starts. */
+  releaseCancellation(): void {
+    this.turn({ type: "explicit-input" });
   }
   private verificationPolicy(
     event: Extract<VerificationEvent, { type: "flight" }>,

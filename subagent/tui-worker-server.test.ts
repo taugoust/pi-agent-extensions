@@ -1390,6 +1390,13 @@ for (const idleOnly of [false, true]) {
       await server.close();
       server = new TuiWorkerServer(store, adapter);
       assert.equal(server.running(true, true), false, "reload must retain cancellation");
+      server.releaseCancellation();
+      assert.equal(server.state.turnsCancelled, undefined);
+      assert.equal(server.state.parentCancelledIdle, undefined);
+      assert.equal(server.running(true, true), true);
+      server.settled({ final: "after release" });
+      await server.handle(workerRequest(manifest, { operation: "cancel" }, "cancel-again"));
+      assert.equal(server.state.turnsCancelled, true);
       const resumed = await server.handle(
         workerRequest(manifest, { operation: "user_prompt", message: "Continue" }, "resume"),
       );

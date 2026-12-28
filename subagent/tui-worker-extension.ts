@@ -144,7 +144,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     )
       throw new Error("Managed Goal launch identity changed");
     process.env.PI_DEDICATED_GOAL_BINDING = JSON.stringify(managedGoalBinding(launchManifest));
-    await goalWorker(pi);
+    await goalWorker(pi, { releaseCancellation: () => worker?.releaseCancellation() });
   }
   guidanceWorker(pi);
   // Unattended TUI workers must not wait at a trust dialog before their control
