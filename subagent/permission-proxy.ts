@@ -76,7 +76,8 @@ function claimEnvironment(): Claim | undefined {
   return claim;
 }
 
-const inheritedClaim = claimEnvironment();
+let inheritedClaim = claimEnvironment();
+import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 
 function requiredString(value: unknown, name: string, maximum: number, allowEmpty = false): string {
   if (typeof value !== "string" || (!allowEmpty && value.length === 0))
@@ -375,15 +376,16 @@ function relayClient(claim: Claim): ParentPermissionClient {
 }
 
 export default function nativeSubagentPermissionProxy(pi: ExtensionAPI) {
-  if (!inheritedClaim) return;
-
   const childCwd = process.cwd();
   const bashTool = createBashTool(childCwd);
   let initializationError: Error | undefined;
   const initialize = async () => {
     if (initializationError) throw initializationError;
+    const claim = inheritedClaim;
+    if (!claim) throw new Error("Parent Permission Gate launch binding is unavailable");
     try {
-      await relayClient(inheritedClaim).initialize();
+      await relayClient(claim).initialize();
+      return claim;
     } catch (error) {
       initializationError = asError(error);
       throw initializationError;
@@ -408,10 +410,10 @@ export default function nativeSubagentPermissionProxy(pi: ExtensionAPI) {
     ) {
       let command: string;
       try {
-        await initialize();
+        const claim = await initialize();
         command = requiredString(params.command, "command", SUBAGENT_PERMISSION_MAX_COMMAND_BYTES);
         const id = requiredString(toolCallId, "tool call id", SUBAGENT_PERMISSION_MAX_ID_BYTES);
-        const result = await relayClient(inheritedClaim).authorize(
+        const result = await relayClient(claim).authorize(
           {
             command,
             cwd: childCwd,
@@ -442,9 +444,12 @@ export default function nativeSubagentPermissionProxy(pi: ExtensionAPI) {
 
   // Connect eagerly; the startup barrier below prevents the first model turn
   // until the parent authenticates, and execute() rechecks every command.
-  void initialize().catch(() => undefined);
+  if (inheritedClaim) void initialize().catch(() => undefined);
 
-  pi.on("session_start", async () => {
+  pi.on("session_start", async (_event, ctx) => {
+    await receiveRuntime<Claim>(ctx.sessionManager, "permission-proxy", (claim) => {
+      inheritedClaim = permissionClaim = claim;
+    });
     await initialize();
   });
 
@@ -456,9 +461,15 @@ export default function nativeSubagentPermissionProxy(pi: ExtensionAPI) {
     await initialize();
   });
 
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (event, ctx) => {
+    if (event.reason !== "quit" && inheritedClaim) {
+      handoffRuntime(ctx.sessionManager, "permission-proxy", inheritedClaim);
+      return;
+    }
     try {
-      await inheritedClaim.client?.close();
-    } catch {}
+      await inheritedClaim?.client?.close();
+    } catch (error) {
+      console.error("Parent permission relay shutdown failed", error);
+    }
   });
 }

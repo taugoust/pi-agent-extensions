@@ -8,6 +8,7 @@ import { installWorkerInteractions } from "../shared/foreground-tasks.ts";
 import { installGoalQuestionRecorder } from "../shared/goal-question-recorder.ts";
 import { holdWakes, releaseHeldWakes } from "../shared/quiet-state.ts";
 import { sessionLifetime, type RuntimeLifetime } from "../shared/runtime-lifetime.ts";
+import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 import {
   createGoalQuestions,
   GOAL_QUESTIONS_ENTRY,
@@ -462,6 +463,9 @@ export default async function goalWorker(pi: ExtensionAPI) {
   }
 
   pi.on("session_start", async (event, ctx) => {
+    await receiveRuntime<RetainedPolicy>(ctx.sessionManager, "goal-policy", (retained) => {
+      retainedPolicy = retained;
+    });
     const lifetime = sessionLifetime(event);
     if (server) {
       current = false;
@@ -522,12 +526,15 @@ export default async function goalWorker(pi: ExtensionAPI) {
   pi.on("agent_end", () => {
     if (current) childGoalService()?.recordState();
   });
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (event, ctx) => {
     stop();
     releaseReview?.();
     releaseInteractions?.();
     releaseRecorder?.();
     await server?.close();
     server = undefined;
+    if (event.reason === "reload" && retainedPolicy)
+      handoffRuntime(ctx.sessionManager, "goal-policy", retainedPolicy);
+    retainedPolicy = undefined;
   });
 }

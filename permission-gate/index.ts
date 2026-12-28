@@ -39,7 +39,9 @@ import { workerInteractionsService } from "../shared/foreground-tasks.ts";
 import {
   askRootPrompt,
   isSubagentProcess,
-  startRootPromptRelay,
+  rebindRootPromptRelay,
+  handoffRootPromptRelay,
+  stopRootPromptRelay,
   type RootPrompt,
 } from "../shared/root-prompt-relay.ts";
 import {
@@ -53,6 +55,7 @@ import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-age
 
 import type { SubagentPermissionRequest } from "../shared/subagent-permission-contract.ts";
 import { agentSH } from "../sandbox/api.js";
+import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 import {
   commandAuthority as installedCommandAuthority,
   permissionGateOperator,
@@ -206,7 +209,7 @@ function claimInheritedGate(startup: AgentSHStartupClassification): GateClaim | 
 // Capture the guard/full distinction before claiming and deleting the private
 // Permission Gate marker from the process environment.
 const importedAgentSHStartup = classifyAgentSHStartup(process.env);
-const inheritedGateClaim = claimInheritedGate(importedAgentSHStartup);
+let inheritedGateClaim = claimInheritedGate(importedAgentSHStartup);
 if (inheritedGateClaim) {
   installSubagentPermissionSelection({
     selected: true,
@@ -875,7 +878,7 @@ export default function permissionGate(pi: ExtensionAPI) {
     }
   };
   let failureReported = false;
-  const agentSHStartup = inheritedGateClaim
+  let agentSHStartup = inheritedGateClaim
     ? inheritedGateClaim.startup
     : classifyAgentSHStartup(process.env);
   const suppressLegacySynchronously = !inheritedGateClaim && agentSHStartup.kind === "full";
@@ -1121,13 +1124,26 @@ export default function permissionGate(pi: ExtensionAPI) {
   });
 
   let promptContext: ExtensionContext | undefined;
-  startRootPromptRelay(rootPromptPresenter(() => promptContext));
-
   pi.on("session_start", async (_event, ctx) => {
+    await receiveRuntime<GateClaim>(ctx.sessionManager, "permission-gate", (claim) => {
+      inheritedGateClaim = gateClaim = claim;
+      agentSHStartup = claim.startup;
+      subagentAuthority = gateSubagentAuthority(claim);
+      installSubagentPermissionSelection({
+        selected: true,
+        conflict: claim.startup.kind === "conflict",
+      });
+      publishSubagentAuthority();
+      claim.client?.setFailureHandler((error) => {
+        subagentAuthority?.fail(error);
+        if (sessionContext) reportGateFailure(sessionContext, error);
+      });
+    });
     promptContext = ctx;
     commandAuthority.active = true;
     commandReceipts.clear();
     sessionContext = ctx;
+    await rebindRootPromptRelay(ctx.sessionManager, rootPromptPresenter(() => promptContext));
     if (inheritedGateClaim) {
       gateStatus(ctx, "waiting");
       try {
@@ -1216,6 +1232,11 @@ export default function permissionGate(pi: ExtensionAPI) {
       subagentAuthority?.fail(asError(error));
       if (ctx.hasUI) gateStatus(ctx, "error");
     } finally {
+      if (event.reason !== "quit") {
+        if (inheritedGateClaim)
+          handoffRuntime(ctx.sessionManager, "permission-gate", inheritedGateClaim);
+        handoffRootPromptRelay(ctx.sessionManager);
+      } else stopRootPromptRelay();
       sessionContext = undefined;
       activePiSessionId = undefined;
     }

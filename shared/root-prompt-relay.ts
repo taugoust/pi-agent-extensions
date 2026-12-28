@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { handoffRuntime, receiveRuntime } from "./runtime-handoff.ts";
 
 /**
  * Lets subagents ask the main session's user a permission question.
@@ -40,6 +41,7 @@ type Relay = {
   socket: string;
   token: string;
   presenter?: RootPromptPresenter;
+  detach?: () => void;
 };
 
 /** True in a subagent process, false in the main session. */
@@ -173,13 +175,40 @@ export function startRootPromptRelay(presenter: RootPromptPresenter): void {
     presenter,
   };
   relay.server.on("connection", (socket) => serve(relay, socket));
-  relay.server.on("error", () => stopRootPromptRelay());
+  attachRelay(relay);
   relay.server.listen(relay.socket);
   relay.server.unref();
   activeRelay = relay;
   process.env[ROOT_PROMPT_SOCKET_ENV] = relay.socket;
   process.env[ROOT_PROMPT_TOKEN_ENV] = relay.token;
+}
+
+function attachRelay(relay: Relay): void {
+  relay.detach?.();
+  const onError = () => stopRootPromptRelay();
+  relay.server.on("error", onError);
   process.once("exit", stopRootPromptRelay);
+  relay.detach = () => {
+    relay.server.off("error", onError);
+    process.off("exit", stopRootPromptRelay);
+    if (activeRelay === relay) activeRelay = undefined;
+  };
+}
+
+export function handoffRootPromptRelay(owner: object): void {
+  if (activeRelay) handoffRuntime(owner, "root-prompt", activeRelay);
+}
+
+export async function rebindRootPromptRelay(
+  owner: object,
+  presenter: RootPromptPresenter,
+): Promise<void> {
+  await receiveRuntime<Relay>(owner, "root-prompt", (relay) => {
+    attachRelay(relay);
+    activeRelay = relay;
+    relay.presenter = presenter;
+  });
+  startRootPromptRelay(presenter);
 }
 
 /** Stop the relay and remove its socket directory. */
@@ -187,6 +216,7 @@ export function stopRootPromptRelay(): void {
   const relay = activeRelay;
   if (!relay) return;
   activeRelay = undefined;
+  relay.detach?.();
   delete process.env[ROOT_PROMPT_SOCKET_ENV];
   delete process.env[ROOT_PROMPT_TOKEN_ENV];
   relay.server.close();

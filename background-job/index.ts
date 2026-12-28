@@ -9,7 +9,7 @@ import {
   requireCleanup,
   type Owner as CleanupOwner,
 } from "../shared/worker-job-cleanup-machine.ts";
-import { agentSH, type AgentSHTransportAuthentication } from "../sandbox/api.ts";
+import { agentSH, type AgentSHPiAPI, type AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
 import { homedir } from "node:os";
 import {
@@ -134,54 +134,11 @@ class AgentSHApprovalDeniedError extends Error {
   }
 }
 
-export type SupervisorAPI = {
-  getSupervisorState(): {
-    active: boolean;
-    protocol: string;
-    socketPath: string;
-    sessionId: string;
-    metadata?: Record<string, unknown>;
-  };
-  getSupervisorMetadata(): Record<string, unknown> | undefined;
-  getSupervisorTransportAuthentication?(): AgentSHTransportAuthentication;
-  piAutoGoalHostBinding?(token: string): AgentSHTransportAuthentication["ownedPiAutoGoalHost"];
-  toSupervisorPath(path: string, cwd?: string, purpose?: "file" | "execution-cwd"): string;
-  readFile?(
-    path: string,
-    options?: {
-      byteOffset?: number;
-      maxBytes?: number;
-      expectDevice?: number;
-      expectInode?: number;
-      lease?: { ttl_ms?: number; token?: string; fallback?: "fail" | "approval" };
-      actor?: Record<string, unknown>;
-      signal?: AbortSignal;
-    },
-  ): Promise<unknown>;
-  /** AgentSH's request_approval, which reaches the parent's approval relay. */
-  requestApproval?(
-    request: AdoptionSubject & { actor?: Record<string, unknown> },
-    options?: { signal?: AbortSignal },
-  ): Promise<{
-    approved: boolean;
-    kind?: string;
-    approval_id?: string;
-    reason?: string;
-    /** The subject AgentSH approved, which must match the one Pi sent. */
-    subject?: Record<string, unknown>;
-  }>;
-  grantWatchReads?(grant: {
-    watchId: string;
-    toolCallId: string;
-    path: string;
-    realPath?: string;
-    expiresAt: number;
-    identity: string;
-    active: () => boolean;
-    current: () => string | undefined;
-  }): boolean;
-  endWatchReads?(watchId: string): void;
-};
+export type SupervisorAPI = Pick<AgentSHPiAPI,
+  "getSupervisorState" | "getSupervisorMetadata" | "getSupervisorTransportAuthentication" |
+  "piAutoGoalHostBinding" | "toSupervisorPath" | "readFile" | "requestApproval" |
+  "grantWatchReads" | "endWatchReads"
+>;
 
 /**
  * A native Pi child may hand its parent credential to helpers only as the host of its own
