@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { TuiNativeManager } from "./tui-native.ts";
-import { ownerLockPath } from "./owner-lock.ts";
+import { ownerLockPath, takeOwnerLock } from "./owner-lock.ts";
+import { updatePrivateJson, updatePrivateJsonSync } from "../shared/update-private-json.ts";
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "native-owner-lock-"));
@@ -19,6 +20,34 @@ function fixture() {
     ) as any;
   return { root, manager };
 }
+
+test("private JSON updates use fresh locked state and retain caller-held authority", async () => {
+  const { root } = fixture();
+  const path = join(root, "record.json"),
+    lock = join(root, "record.flock");
+  const advance = (current: unknown) => ({ result: current, next: Number(current ?? 0) + 1 });
+  const unchanged = (current: unknown) => ({ result: current });
+  let release = () => {};
+  try {
+    assert.equal(updatePrivateJsonSync(path, lock, advance), undefined);
+    release = takeOwnerLock(lock)!;
+    const waiting = updatePrivateJson(path, lock, advance, { waitMs: 5000 });
+    assert.equal(updatePrivateJsonSync(path, lock, advance, { authority: "held" }), 1);
+    assert.equal(takeOwnerLock(lock), undefined);
+    release();
+    release = () => {};
+    assert.equal(await waiting, 2);
+    const inode = lstatSync(path).ino;
+    assert.equal(updatePrivateJsonSync(path, lock, unchanged), 3);
+    assert.equal(lstatSync(path).ino, inode);
+    assert.throws(() => updatePrivateJsonSync(path, lock, () => assert.fail()));
+    assert.equal(await updatePrivateJson(path, lock, unchanged), 3);
+    assert.equal(readFileSync(path, "utf8"), "3\n");
+  } finally {
+    release();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("activation excludes a second live owner and release permits a successor", async () => {
   const { root, manager } = fixture();
