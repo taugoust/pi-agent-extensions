@@ -58,6 +58,7 @@ pkgs.runCommand (if tier == "fast" then "subagent-fast-check" else "subagent-che
         sandboxOnlyBundle
         subagentOnlyBundle
         piAutoBundle
+        sdkRoot
         tier
         ;
       mkfifoBin = "${pkgs.coreutils}/bin/mkfifo";

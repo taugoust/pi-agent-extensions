@@ -1,5 +1,6 @@
 # Usage: source subagent-check.sh
-# Inputs (environment): srcRoot, fixtureRoot, typeboxPackage, piAiPackage, sandboxOnlyBundle,
+# Inputs (environment): srcRoot, fixtureRoot, sdkRoot, typeboxPackage, piAiPackage,
+# sandboxOnlyBundle,
 # subagentOnlyBundle, piAutoBundle,
 # mkfifoBin, piBin (empty to skip real-Pi tests), tuiRootLauncher, tuiRootMode, tier (fast/release).
 set -euo pipefail
@@ -151,11 +152,8 @@ printf '%s\n' \
   >"$legacyPi/package.json"
 cp "$fixtureRoot/legacy-pi-stub.mjs" "$legacyPi/index.js"
 
-pi="$workdir/out/node_modules/@earendil-works/pi-coding-agent"
-mkdir -p "$pi"
-printf '%s\n' \
-  '{ "name": "@earendil-works/pi-coding-agent", "type": "module", "main": "./index.js" }' \
-  >"$pi/package.json"
+mkdir -p "$workdir/out/node_modules/@earendil-works"
+ln -s "$sdkRoot" "$workdir/out/node_modules/@earendil-works/pi-coding-agent"
 ln -s "$piAiPackage" "$workdir/out/node_modules/@earendil-works/pi-ai"
 # Loading subagent/index.ts directly also needs its render and schema packages.
 piTui="$workdir/out/node_modules/@mariozechner/pi-tui"
@@ -176,8 +174,6 @@ cp "$fixtureRoot/typebox-stub.mjs" "$typebox/index.js"
 ln -s "$typeboxPackage" "$workdir/out/node_modules/typebox"
 export PI_SUBAGENT_TEST_AGENT_DIR="$workdir/isolated-agent"
 mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
-# Deliberately narrow double; real-Pi integration below exercises the actual SDK/runtime.
-cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
 # Compiled units, reducers and bundle assertions never launch a real Pi.
 if [[ "$tier" = fast ]]; then
