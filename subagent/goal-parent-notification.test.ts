@@ -147,9 +147,10 @@ function parentDelivery(t: any, sessionId: string) {
   return { quiet, ctx, entries, messages, emit };
 }
 
-for (const toolName of ["goal_pr", "goal_wait", "notify_parent"]) {
-  test(`${toolName} notification follows its wake policy`, async (t) => {
-    const parent = parentDelivery(t, `goal-notification-${toolName}`);
+for (const variant of ["goal_pr", "goal_wait", "goal_wait_notify", "notify_parent"]) {
+  const toolName = variant === "goal_wait_notify" ? "goal_wait" : variant;
+  test(`${variant} notification follows its wake policy`, async (t) => {
+    const parent = parentDelivery(t, `goal-notification-${variant}`);
     const directory = await mkdtemp(join(tmpdir(), "goal-parent-delivery-"));
     try {
       await parent.emit("session_start");
@@ -167,7 +168,11 @@ for (const toolName of ["goal_pr", "goal_wait", "notify_parent"]) {
       const input: Record<string, any> =
         toolName === "notify_parent"
           ? { message: "Explicit coordinator report", requires_guidance: false, wake_parent: true }
-          : { pr: "github.com/org/repo#7", reason: "Waiting for parent review" };
+          : {
+              pr: "github.com/org/repo#7",
+              reason: "Waiting for parent review",
+              ...(variant === "goal_wait_notify" ? { notify_parent: true } : {}),
+            };
       const details =
         toolName === "goal_pr"
           ? { prs: [{ ref: input.pr }] }
@@ -188,12 +193,17 @@ for (const toolName of ["goal_pr", "goal_wait", "notify_parent"]) {
         t.mock.timers.tick(5);
         for (let i = 0; i < 16; i++) await Promise.resolve();
       }
-      if (toolName === "goal_wait") {
+      if (variant === "goal_wait") {
         assert.equal(parent.messages.length, 0);
         assert.equal(notifications(server)[0].wake_parent, undefined);
       } else {
         assert.equal(parent.messages.length, 1);
         assert.equal(parent.messages[0].options.triggerTurn, true);
+        if (variant === "goal_wait_notify")
+          assert.match(
+            JSON.stringify(parent.messages[0]),
+            /waiting for you: Waiting for parent review/,
+          );
         assert.ok(
           parent.entries.some(
             (entry) =>

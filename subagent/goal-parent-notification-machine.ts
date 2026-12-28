@@ -349,12 +349,18 @@ function planResult(state: State, observation: Observation): Result {
     } else if (event.toolName === "goal_wait") {
       const details = event.details as { status?: unknown } | undefined;
       if (details?.status === "waiting") {
+        // notify_parent asks the parent to act, for example to merge a PR.
+        const ask = event.input.notify_parent === true ? String(event.input.reason ?? "") : "";
         notices.push({
-          action: `Coordinator is waiting.${checklistContext(currentTasks)}`,
-          states: [{ key: "coordinator-wait", revision: fingerprint(report?.identity ?? "empty") }],
+          action: ask
+            ? `Coordinator is waiting for you: ${ask}${checklistContext(currentTasks)}`
+            : `Coordinator is waiting.${checklistContext(currentTasks)}`,
+          states: [
+            { key: "coordinator-wait", revision: fingerprint([report?.identity ?? "empty", ask]) },
+          ],
           report,
           attachIfUnsent: true,
-          wakeParent: false,
+          wakeParent: ask !== "",
         });
       }
     }

@@ -384,6 +384,13 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
           "One short plain sentence for the user saying what the goal is waiting for. " +
           "At most 160 characters.",
       }),
+      notify_parent: Type.Optional(
+        Type.Boolean({
+          description:
+            "Delegated Goals only: also send the reason to your parent and wake it. Use it " +
+            "when the wait needs the parent to act, for example to merge a PR.",
+        }),
+      ),
       resume_after_ms: Type.Optional(
         Type.Integer({
           minimum: 1,
