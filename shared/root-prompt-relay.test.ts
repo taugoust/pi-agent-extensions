@@ -7,9 +7,42 @@ import {
   askRootPrompt,
   startRootPromptRelay,
   stopRootPromptRelay,
+  handoffRootPromptRelay,
 } from "./root-prompt-relay.ts";
 
 const prompt = { title: "Run rm -rf build?", options: ["Yes", "No"], from: "Build worker" };
+
+test("reload transfers the live relay without replaying a waiting question", async () => {
+  const replacement: typeof import("./root-prompt-relay.ts") = await import(
+    `${import.meta.url.replace(/\.test\.(ts|js)$/, ".$1")}?replacement`
+  );
+  const shown = Promise.withResolvers<void>();
+  const choice = Promise.withResolvers<string>();
+  const owner = {};
+  let originalQuestions = 0, replacementQuestions = 0;
+  const stop = withRelay(async () => {
+    originalQuestions++;
+    shown.resolve();
+    return await choice.promise;
+  });
+  try {
+    const waiting = askRootPrompt(prompt);
+    await shown.promise;
+    handoffRootPromptRelay(owner);
+    await replacement.rebindRootPromptRelay(owner, async () => {
+      replacementQuestions++;
+      return "No";
+    });
+    stop();
+    choice.resolve("Yes");
+    assert.deepEqual(await waiting, { kind: "answered", choice: "Yes" });
+    assert.deepEqual(await replacement.askRootPrompt(prompt), { kind: "answered", choice: "No" });
+    assert.deepEqual([originalQuestions, replacementQuestions], [1, 1]);
+  } finally {
+    stop();
+    replacement.stopRootPromptRelay();
+  }
+});
 
 function withRelay(presenter: Parameters<typeof startRootPromptRelay>[0]) {
   delete process.env.PI_SUBAGENT_ID;

@@ -1,5 +1,6 @@
 import { readExtensionDefaults } from "./extension-defaults.js";
 import { sessionLifetime, type RuntimeLifetime } from "./runtime-lifetime.ts";
+import { handoffRuntime, receiveRuntime } from "./runtime-handoff.ts";
 import { setStatusIfChanged } from "./status-line.ts";
 import {
   MAX_QUIET_STATE_BATCH_BYTES,
@@ -311,7 +312,7 @@ function preview(message: string): string {
 // Per-session state (the Hub)
 // ---------------------------------------------------------------------------
 
-const sessionHubs = new Map<string, Hub>();
+let sessionHubs = new Map<string, Hub>();
 function hubs(): Map<string, Hub> {
   return sessionHubs;
 }
@@ -1679,6 +1680,9 @@ export function installQuietState(
   };
 
   pi.on("session_start", async (event, ctx) => {
+    await receiveRuntime<Map<string, Hub>>(ctx.sessionManager, "quiet-state", (retained) => {
+      sessionHubs = retained;
+    });
     runtime = sessionLifetime(event);
     const hub = hubFor(ctx);
     hub.jobClaimSource = jobClaimSource ?? hub.jobClaimSource;
@@ -1741,6 +1745,7 @@ export function installQuietState(
   pi.on("session_shutdown", async (event, ctx) => {
     if (!ownedHub(ctx)) return;
     const report = await runtime!.stop({ reason: event.reason });
+    if (event.reason === "reload") handoffRuntime(ctx.sessionManager, "quiet-state", sessionHubs);
     const survivors = report.survivors.filter((item) => item.name.startsWith("quiet-state/"));
     if (survivors.length)
       console.error("Quiet state shutdown has unfinished runtime work.", survivors);
