@@ -148,22 +148,36 @@ else
     ''
       set -euo pipefail
       mkdir -p "$out"
+      sourceRoot=${self}
+      generatedArguments=()
+      ${lib.optionalString (builtins.elem "btw" selectedExtensions) ''
+        sourceRoot="$PWD/source"
+        cp -R ${self} "$sourceRoot"
+        chmod -R u+rwX "$sourceRoot"
+        rm "$sourceRoot/btw/candidate-runtime.ts"
+        rm -r "$sourceRoot/btw/candidate"
+        cp ${terminal}/candidate-runtime.d.ts "$sourceRoot/btw/"
+        cp -R ${terminal}/candidate "$sourceRoot/btw/candidate"
+        chmod -R u+rwX "$sourceRoot/btw"
+        generatedArguments=(--metafile ${terminal}/metafile.json)
+      ''}
 
       ${copyExtensionCommands}
       ${lib.optionalString (entryRoots != [ ]) ''
         export NODE_PATH=${pkgs.typescript}/lib/node_modules
-        node ${./import-closure.mjs} ${self} ${
+        node ${./import-closure.mjs} "$sourceRoot" ${
           lib.concatMapStringsSep " " lib.escapeShellArg entryRoots
-        } > closure.files
+        } "''${generatedArguments[@]}" > closure.files
         while IFS= read -r -d $'\0' file; do
           mkdir -p "$out/$(dirname "$file")"
-          cp "${self}/$file" "$out/$file"
+          cp "$sourceRoot/$file" "$out/$file"
         done < closure.files
       ''}
       ${lib.optionalString (builtins.elem "btw" selectedExtensions) ''
-        rm "$out/btw/candidate-runtime.ts"
         cp ${terminal}/candidate-runtime.js ${terminal}/candidate-runtime.d.ts "$out/btw/"
         cp -R ${terminal}/candidate "$out/btw/"
+        mkdir -p "$out/btw/terminal-licenses"
+        cp -R ${terminal}/licenses/. "$out/btw/terminal-licenses/"
       ''}
       ${copySkillCommands}
 
@@ -178,5 +192,5 @@ else
       EOF
       export NODE_PATH=${pkgs.typescript}/lib/node_modules
       node --preserve-symlinks ${checkTools}/production-check.mjs \
-        "$out" ${sdkRoot} ${typeDependencies}
+        "$out" ${sdkRoot} ${typeDependencies} "''${generatedArguments[@]}"
     ''

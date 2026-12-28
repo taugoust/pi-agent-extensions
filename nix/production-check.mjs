@@ -1,11 +1,12 @@
 import { realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, relative, resolve, sep } from "node:path";
-import { forEachSourceChild, moduleSpecifier } from "./import-closure.mjs";
+import { buildInputs, forEachSourceChild, moduleSpecifier } from "./import-closure.mjs";
 
 const ts = createRequire(import.meta.url)("typescript");
-const [rootArg, sdk, dependencies, ...entries] = process.argv.slice(2);
+const [rootArg, sdk, dependencies, ...arguments_] = process.argv.slice(2);
 const root = realpathSync(rootArg);
+const { entries, outputs } = buildInputs(root, arguments_);
 const sdkModules = join(sdk, "node_modules");
 const paths = {};
 // These are the declaration peers of the aliases in Pi's Jiti extension loader.
@@ -70,11 +71,9 @@ const own = (file) =>
   file.startsWith(`${root}${sep}`) && !file.includes(`${sep}node_modules${sep}`);
 const roots = entries.length
   ? entries.map((entry) => resolve(root, entry))
-  : ts.sys.readDirectory(
-      root,
-      [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"],
-      ["**/node_modules/**"],
-    );
+  : ts.sys
+      .readDirectory(root, [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"], ["**/node_modules/**"])
+      .filter((file) => !outputs.has(file));
 writeFileSync(
   "tsconfig.production.json",
   JSON.stringify(
@@ -108,8 +107,26 @@ function moduleKey(file) {
   );
   return ts.sys.fileExists(runtime) ? runtime : file;
 }
+for (const [output, { imports }] of outputs) {
+  const edges = new Set();
+  for (const dependency of imports) {
+    const target = dependency.external
+      ? ts.resolveModuleName(
+          dependency.path,
+          output,
+          options,
+          host,
+          undefined,
+          undefined,
+          dependency.kind.startsWith("require") ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext,
+        ).resolvedModule?.resolvedFileName
+      : resolve(root, dependency.path);
+    if (target && own(target)) edges.add(moduleKey(target));
+  }
+  graph.set(output, edges);
+}
 for (const source of program.getSourceFiles()) {
-  if (!own(source.fileName)) continue;
+  if (!own(source.fileName) || outputs.has(source.fileName)) continue;
   const key = moduleKey(source.fileName);
   const edges = graph.get(key) ?? new Set();
   for (const reference of source.referencedFiles) {

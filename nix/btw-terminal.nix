@@ -70,9 +70,10 @@ pkgs.runCommand "pi-btw-terminal-0.61.2"
       --replace-fail 'require("highlight.js")' 'bundledHighlighter'
 
     esbuild src/candidate-entry.ts --bundle --platform=node --format=esm --target=es2022 \
-      '--external:@earendil-works/*' --legal-comments=inline \
-      '--banner:js=${banner}' \
-      --outfile="$out/candidate-runtime.js"
+      '--external:@earendil-works/*' '--external:./shared/*' --legal-comments=inline \
+      '--banner:js=${banner}' --metafile="$out/metafile.json" \
+      --outfile=btw/candidate-runtime.js
+    cp btw/candidate-runtime.js "$out/candidate-runtime.js"
 
     export NODE_PATH=${pkgs.typescript}/lib/node_modules
     node --preserve-symlinks ${checkTools}/production-check.mjs \

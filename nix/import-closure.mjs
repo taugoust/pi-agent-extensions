@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, relative, resolve, sep } from "node:path";
 const ts = createRequire(import.meta.url)("typescript");
@@ -140,8 +140,10 @@ export function importClosure(rootArg, entryArgs) {
         ).resolvedModule?.resolvedFileName;
         if (resolved?.startsWith(`${root}${sep}`)) {
           pending.push(resolved);
-          // TypeScript resolves `./x.mjs` to `x.d.mts`; the bundle also needs the runtime file.
-          if (/\.d\.[cm]?ts$/.test(resolved)) pending.push(resolve(file, "..", specifier));
+          const runtime = resolved.replace(/\.d\.(cts|mts|ts)$/, (_, extension) =>
+            extension === "cts" ? ".cjs" : extension === "mts" ? ".mjs" : ".js",
+          );
+          if (runtime !== resolved && ts.sys.fileExists(runtime)) pending.push(runtime);
         } else if (specifier.startsWith(".")) {
           const candidate = resolve(file, "..", specifier);
           if (ts.sys.directoryExists(candidate)) {
@@ -163,7 +165,43 @@ export function importClosure(rootArg, entryArgs) {
   return [...included].sort();
 }
 
+export function buildInputs(root, arguments_) {
+  const entries = [];
+  const outputs = new Map();
+  for (let index = 0; index < arguments_.length; index++) {
+    const argument = arguments_[index];
+    if (argument !== "--metafile") {
+      entries.push(argument);
+      continue;
+    }
+    const metadata = JSON.parse(readFileSync(arguments_[++index], "utf8"));
+    for (const [output, details] of Object.entries(metadata.outputs)) {
+      outputs.set(resolve(root, output), details);
+    }
+  }
+  return { entries, outputs };
+}
+
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(new URL(import.meta.url))) {
-  const [root, ...entries] = process.argv.slice(2);
+  const [root, ...arguments_] = process.argv.slice(2);
+  const { entries, outputs } = buildInputs(root, arguments_);
+  for (const [output, { imports }] of outputs) {
+    for (const dependency of imports) {
+      if (dependency.external && dependency.path.startsWith(".")) {
+        const target = ts.resolveModuleName(
+          dependency.path,
+          output,
+          {
+            moduleResolution: ts.ModuleResolutionKind.Bundler,
+            allowImportingTsExtensions: true,
+            allowJs: true,
+            resolveJsonModule: true,
+          },
+          ts.sys,
+        ).resolvedModule?.resolvedFileName;
+        entries.push(target ?? resolve(output, "..", dependency.path));
+      }
+    }
+  }
   process.stdout.write(importClosure(root, entries).join("\0") + "\0");
 }
