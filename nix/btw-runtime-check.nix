@@ -3,11 +3,14 @@
   piPackage,
   extensionBundle,
 }:
+let
+  sdk = piPackage.override { useBun = false; };
+in
 pkgs.runCommand "btw-immutable-runtime-check"
   {
     nativeBuildInputs = [
       pkgs.coreutils
-      pkgs.nodejs
+      pkgs.nodejs_24
     ];
   }
   ''
@@ -21,7 +24,7 @@ pkgs.runCommand "btw-immutable-runtime-check"
     mkdir -p "$PI_CODING_AGENT_DIR"
     cp -r ${../btw} btw-test
     node --test btw-test/claude-bridge-prompt.test.mjs
-    timeout 150s node ${../tests/package-load.mjs} ${piPackage}/bin/pi \
+    timeout 150s node ${../tests/package-load.mjs} ${sdk}/bin/pi \
       ${extensionBundle}/index.ts --expect btw
     printf 'BTW command registration verified offline in immutable Pi layout.\n' > "$out"
   ''
