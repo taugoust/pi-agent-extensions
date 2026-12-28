@@ -35,6 +35,7 @@ let
       pkgs
       sdkRoot
       typeDependencies
+      typescript
       checkTools
       ;
     src = "${self}/btw";
