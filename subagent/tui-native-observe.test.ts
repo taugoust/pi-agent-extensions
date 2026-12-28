@@ -1184,7 +1184,7 @@ test("persisted pre-gate resume failure does not become the current task attempt
     assert.equal(next.attempt, 2);
     assert.notEqual(next.jobId, failedGroupId);
     assert.equal(restored.byChild(owner, taskId).child.childId, next.childId);
-    await restored.refresh(owner);
+    await restored.awaitGoalReady(owner, next);
     assert.equal(launches, 1);
   } finally {
     if (previousLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
@@ -3717,6 +3717,56 @@ test("an unresponsive worker whose run ended in an error wakes the parent as fai
   } finally {
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a resumable Goal worker reports its provider error instead of idle prose", async () => {
+  const f = await stopFixture(1);
+  const child = f.group.children[0];
+  const parent = await parentWakes(f.manager, f.owner);
+  const store = new TuiWorkerStore(child.directory);
+  const assignedGoal = {
+    entryId: "11111111-1111-4111-8111-111111111111",
+    policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+    goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+  };
+  const manifest = { ...store.readManifest(), assignedGoal, tools: assignedGoal.goalTools };
+  store.writeManifest(manifest as any);
+  child.spec.assignedGoal = assignedGoal;
+  (f.worker as any).adapter.goalState = () => ({
+    entryId: assignedGoal.entryId,
+    status: "active",
+  });
+  const providerError = "Codex error: Request blocked";
+  try {
+    f.worker.running();
+    f.worker.settled({
+      assistant: {
+        role: "assistant",
+        stopReason: "error",
+        errorMessage: providerError,
+        content: [],
+      },
+    });
+    await f.manager.observe(f.group, child);
+    assert.equal(child.state, "waiting");
+    assert.ok(child.error.includes(providerError));
+    f.manager.notifyTerminal(f.group, child);
+    await parent.flush();
+    assert.equal(parent.updates.length, 1);
+    assert.equal(parent.updates[0].state, "waiting");
+    assert.ok(parent.updates[0].message.includes(providerError));
+    const result = await f.manager.operation(
+      { operation: "result", child_id: child.childId },
+      f.owner,
+    );
+    assert.ok(result.content[0].text.includes(providerError));
+    assert.equal(child.state, "waiting");
+  } finally {
+    await parent.shutdown();
+    await f.manager.shutdown(false);
+    await f.worker.close();
+    await rm(f.root, { recursive: true, force: true });
   }
 });
 
