@@ -12,6 +12,7 @@ import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { publishNativeGroupMembership } from "./native-group-store.ts";
 import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
+import { terminalFixture } from "../tests/terminal-fixture.ts";
 import { workerLockPath } from "./worker-scope.ts";
 import { serveGoalWorker } from "./goal-rpc.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
@@ -2025,11 +2026,8 @@ test("old live worker cannot be stopped by reap without recursive cleanup capabi
   const f = await fixture();
   try {
     f.server.settled({ assistant: { stopReason: "stop", content: "done" } });
-    const tmux: any = new TuiWorkerTmux();
-    tmux.inspect = async () => ({ dead: false, panePid: 123 });
-    tmux.run = async () => {
-      throw new Error("No tmux mutation is permitted");
-    };
+    const tmux = new TuiWorkerTmux("tmux", terminalFixture());
+    tmux.inspect = async () => ({ dead: false });
     await assert.rejects(tmux.reap(f.manifests[2]), Error);
     assert.equal(f.server.state.sealed, false);
     assert.equal(f.server.state.reapReservation, undefined);
