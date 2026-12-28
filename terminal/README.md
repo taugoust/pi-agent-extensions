@@ -84,11 +84,12 @@ A failed or unanswered move throws `HerdrPlacementError` with the last-known sou
 destination. Either placement may need reconciliation. There are no retries or rollback closes.
 Creation with a lost reply also needs caller reconciliation of the workspace.
 
-`focusViewer` and `closeViewer` operate only on the explicit viewer reference. Close is
-unconditional and requires caller authorization. It is not stale-record cleanup, a worker stop, or
-an hc kill. Guarded close, metadata and input are unsupported. Generic ownership code must refuse
-those operations before calling this unconditional primitive. No pane or terminal observation is
-used to infer worker liveness. No user shell hooks are used.
+`locatePane` reads the current workspace and tab of an existing pane, such as the caller's
+`HERDR_PANE_ID`. `focusViewer` and `closeViewer` operate only on the explicit viewer reference.
+Close is unconditional and requires caller authorization. It is not stale-record cleanup, a worker
+stop, or an hc kill. Guarded close, metadata and input are unsupported. Generic ownership code must
+refuse those operations before calling this unconditional primitive. No pane or terminal observation
+is used to infer worker liveness. No user shell hooks are used.
 
 `herdr.test.mjs` exercises one composed split against external private servers. Build
 `terminal/dist` first. Run it with `env -i` and private HOME, XDG paths and sessions. Set
@@ -97,12 +98,19 @@ used to infer worker liveness. No user shell hooks are used.
 `node terminal/herdr.test.mjs` under a timeout. It preserves the destination and closes only the new
 viewer. The fixture owner stops the servers and removes private state.
 
+Background-job viewers inside Herdr run the job follower with `removeOnExit`. The follower ends
+shortly after its unit, so the hc terminal disappears and its `hc attach` pane closes itself. Job
+reap therefore has no hc or Herdr cleanup. `background-job/herdr-viewer.test.mjs` runs from the
+compiled background-job tree against the same private servers. It also needs `HERDR_PANE_ID`, `hc`
+on `PATH`, and `nix/fake-systemd.py` as `systemd-run` and `systemctl` with `TEST_SYSTEMD_STATE`.
+
 ## Flat hc hosting
 
 `HcTerminal.discover({socketPath})` requires an explicit absolute same-user socket in a private
 same-user directory and probes the generation and required methods. It never starts a daemon. `run`
 accepts absolute argv, cwd, environment overrides and create-time labels and returns the hc address.
-Parent coupling, notifications and kept-terminal shell recovery are disabled. `get` reports
+Parent coupling, notifications and kept-terminal shell recovery are disabled. `removeOnExit` drops
+the terminal when its program exits. hc then reports a later `kill` as removed. `get` reports
 observations only. `read` always requests zero history for passive startup diagnostics. `kill` is
 unconditional and requires caller authorization. Owned reap must follow systemd stop or death.
 

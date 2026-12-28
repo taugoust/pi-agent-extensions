@@ -103,6 +103,7 @@ export class HcTerminal implements TerminalHost {
       outlive_parent: true,
       no_notify: true,
       keep: false,
+      rm: launch.removeOnExit ?? false,
     });
     return result.address;
   }

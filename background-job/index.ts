@@ -1838,9 +1838,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 ? preview(record.metadata.name, 80)
                 : preview(record.metadata.command, 80),
             );
+            const viewer =
+              record.launch && !record.launch.paneId ? "an hc viewer in Herdr" : "a new tmux pane";
             const where = record.metadata.supervised
-              ? "Started through the AgentSH supervisor in a new tmux pane."
-              : "Started in a new tmux pane.";
+              ? `Started through the AgentSH supervisor in ${viewer}.`
+              : `Started in ${viewer}.`;
             response = toolResult(`${recordText(record)}\n${where}`, {
               action: params.action,
               ...publicDetails(record),

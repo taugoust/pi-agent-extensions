@@ -65,6 +65,8 @@ export type TerminalRun = {
   cwd: string;
   env: Readonly<Record<string, string>>;
   labels: Readonly<Record<string, string>>;
+  /** Drop the terminal when its program exits. hc then reports a later kill as removed. */
+  removeOnExit?: boolean;
 };
 /** Flat PTY hosting, separate from legacy tmux placement. Viewers use the hc attach CLI. */
 export interface TerminalHost {
