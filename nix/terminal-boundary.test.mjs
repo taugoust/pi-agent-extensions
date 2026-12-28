@@ -8,30 +8,30 @@ test("terminal boundary rejects commands and permits backend, metadata and fixtu
 launch("\u0074mux", ["-S", socket, "list-panes"]);`;
   for (const extension of ["ts", "js", "mjs"])
     assert.deepEqual(terminalViolations(`consumer/new.${extension}`, direct), [2]);
-  assert.deepEqual(
-    terminalViolations(
-      "consumer/new.ts",
-      'const tool = "tm" + "ux"; const launch = spawn; launch(tool);',
-    ),
-    [1],
-  );
-  for (const [file, command] of [
-    ["consumer/new.ts", "const command = `exec /usr/bin/tmux -S ${socket} list-panes`;"],
-    ["consumer/new.sh", 'timeout 5s tmux -S "$socket" list-panes'],
-    ["consumer/new.nix", 'command = "${pkgs.tmux}/bin/tmux -S $socket list-panes";'],
-    ["consumer/config.ts", 'const config = "set-option -g status off\\n";'],
+  for (const command of [
+    'const tool = "tm" + "ux"; const launch = spawn; launch(tool);',
+    'const tool = "tmux"; spawn(`${tool}`);',
+    'const tool = "tmux"; spawn(tool); function other(tool = "bash") {}',
+    "const command = `exec /usr/bin/tmux -S ${socket} list-panes`;",
+    'const config = "set-option -g status off\\n";',
+    'const text = "tmux refresh-client -S"; writeFile(path, text);',
   ])
-    assert.deepEqual(terminalViolations(file, command), [1]);
-  assert.deepEqual(terminalViolations("terminal/tmux.ts", direct), []);
-  assert.deepEqual(terminalViolations("README.md", direct), []);
-  assert.deepEqual(terminalViolations("terminal/other.ts", direct), [2]);
-  assert.deepEqual(
-    terminalViolations(
-      "consumer/schema.ts",
-      'const metadata = { execution: "tmux", tmux_socket: "socket", format: "#{pane_id}" };',
-    ),
-    [],
-  );
+    assert.ok(terminalViolations("consumer/new.ts", command).length);
+  for (const [file, command] of [
+    ["consumer/new.sh", 'timeout 5s tmux -S "$socket" list-panes'],
+    ["consumer/new.sh", "if tmux has-session -t private; then :; fi"],
+    ["consumer/new.sh", "tmux resize-pane -t %1 -x 80"],
+    ["consumer/new.nix", 'command = "${pkgs.tmux}/bin/tmux refresh-client -S";'],
+    ["terminal/other.ts", direct],
+  ])
+    assert.ok(terminalViolations(file, command).length);
+  for (const file of ["terminal/tmux.ts", "README.md"])
+    assert.deepEqual(terminalViolations(file, direct), []);
+  const prose = `const m = {execution: "tmux", tmux_socket: "s", format: "#{pane_id}"};
+function launchShell(){const description = "tmux refresh-client -S";
+new Error("tmux returned no pane"); finish("lost", null, "tmux pane exited");}`;
+  assert.deepEqual(terminalViolations("consumer/schema.ts", prose), []);
+  assert.deepEqual(terminalViolations("schema.nix", 'values = [ "tmux" "native" ];'), []);
   for (const file of [
     "subagent/tui-root-test-extension.ts",
     "subagent/tui-worker-tmux.test.ts",

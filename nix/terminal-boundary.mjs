@@ -4,11 +4,10 @@ import { relative } from "node:path";
 
 const ts = createRequire(import.meta.url)("typescript");
 const fixtures = /(?:^|\/)(?:tests?|spec|fixtures)(?:\/|$)|[.-]test[.-]|^nix\/.*-check(?:[./-]|$)/;
-const commands =
-  "(?:attach|capture|display|has|kill|list|new|rename|select|send|set|split|start|wait)";
 const shell = new RegExp(
-  String.raw`(?:^|[\n;|&("'])\s*(?:(?:exec|command|env|timeout)\s+(?:[^;\n|&()]*?\s+)?)?` +
-    String.raw`["']?(?:[^\s"';|&()]*\/)?tmux["']?\s+(?:-|${commands}(?:-[a-z]+)*\b)`,
+  String.raw`(?:^|[\n;|&(){"'!]|\b(?:if|then|elif|else|while|until|do))\s*` +
+    String.raw`(?:(?:exec|command|env|timeout)\s+(?:[^;\n|&()]*?\s+)?)?` +
+    String.raw`["']?(?:[^\s"';|&()]*\/)?tmux["']?\s+(?=[^\s"'#;\]|&()])`,
 );
 const config = /(?:^|[\n;"'])\s*(?:set-option|set-window-option|bind-key)\s+-/;
 
@@ -39,21 +38,41 @@ export function terminalViolations(file, text) {
         for (const binding of node.importClause?.namedBindings?.elements ?? [])
           subprocesses.add(binding.name.text);
       }
-      if ((ts.isVariableDeclaration(node) || ts.isParameter(node)) && node.initializer)
-        bindings.set(node.name.getText(source), node.initializer);
-      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken)
-        bindings.set(node.left.getText(source), node.right);
+      const name = node.name ?? node.left;
+      const initializer = node.initializer ?? node.right;
+      if (
+        ((ts.isVariableDeclaration(node) || ts.isParameter(node)) && node.initializer) ||
+        (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken)
+      ) {
+        const key = name.getText(source);
+        bindings.set(key, [...(bindings.get(key) ?? []), initializer]);
+      }
       ts.forEachChild(node, collect);
     };
     collect(source);
+    const combine = (left, right) => [...new Set(left.flatMap((a) => right.map((b) => a + b)))];
+    const values = Array.from({ length: 9 }, () => new WeakMap());
     const value = (node, depth = 0) => {
-      if (!node || depth > 8) return "";
-      if (ts.isStringLiteralLike(node)) return node.text;
+      if (!node || depth > 8) return [""];
+      const cache = values[depth];
+      if (!cache.has(node)) cache.set(node, resolveValue(node, depth));
+      return cache.get(node);
+    };
+    const resolveValue = (node, depth) => {
+      if (ts.isStringLiteralLike(node)) return [node.text];
       if (ts.isTemplateExpression(node))
-        return node.head.text + node.templateSpans.map((part) => ` ${part.literal.text}`).join("");
+        return node.templateSpans.reduce(
+          (prefixes, part) =>
+            combine(prefixes, value(part.expression, depth + 1)).map((s) => s + part.literal.text),
+          [node.head.text],
+        );
       if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken)
-        return value(node.left, depth + 1) + value(node.right, depth + 1);
-      return value(bindings.get(node.getText(source)), depth + 1);
+        return combine(value(node.left, depth + 1), value(node.right, depth + 1));
+      return [
+        ...new Set(
+          bindings.get(node.getText(source))?.flatMap((bound) => value(bound, depth + 1)) ?? [""],
+        ),
+      ];
     };
     const subprocess = (node, depth = 0) => {
       if (!node || depth > 8) return false;
@@ -65,26 +84,62 @@ export function terminalViolations(file, text) {
         return true;
       if (ts.isCallExpression(node) && /(?:^|\.)promisify$/.test(node.expression.getText(source)))
         return subprocess(node.arguments[0], depth + 1);
-      return subprocess(bindings.get(name), depth + 1);
+      return bindings.get(name)?.some((bound) => subprocess(bound, depth + 1)) ?? false;
+    };
+    const namedCommand = (node) =>
+      /^(?:command|script|shell|config)|(?:Command|Script|Shell|Config)/.test(
+        (node?.name ?? node)?.text ?? node?.getText(source) ?? "",
+      );
+    const commandContext = (node) => {
+      let argument = false;
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        if (ts.isNewExpression(parent)) return false;
+        if (ts.isCallExpression(parent)) {
+          if (
+            subprocess(parent.expression) ||
+            namedCommand(parent.expression) ||
+            /(?:^|\.)writeFile(?:Sync)?$/.test(parent.expression.getText(source))
+          )
+            return true;
+          argument = true;
+        }
+        if (
+          parent.name &&
+          /description|message|reason|error|result/i.test(parent.name.getText(source))
+        )
+          return false;
+        if (ts.isPropertyAssignment(parent)) return namedCommand(parent.name);
+        if (ts.isVariableDeclaration(parent) && namedCommand(parent.name)) return true;
+        if (ts.isFunctionLike(parent)) return !argument && namedCommand(parent.name);
+        if (
+          ts.isBinaryExpression(parent) &&
+          parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+        )
+          return namedCommand(parent.left);
+      }
+      return false;
     };
     const visit = (node) => {
       if (ts.isCallExpression(node) && subprocess(node.expression)) {
         const executable = node.arguments[0];
         if (
-          /(?:^|\/)tmux$/.test(value(executable)) ||
-          shell.test(value(executable)) ||
+          value(executable).some(
+            (candidate) => /(?:^|\/)tmux$/.test(candidate) || shell.test(candidate),
+          ) ||
           /(?:^|\.)(?:tmux|tmuxPath)$/.test(executable?.getText(source) ?? "")
         )
           report(node.getStart(source));
       }
       if (
-        ts.isStringLiteralLike(node) ||
-        ts.isTemplateExpression(node) ||
-        (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken)
-      ) {
-        const command = value(node);
-        if (shell.test(command) || config.test(command)) report(node.getStart(source));
-      }
+        (ts.isStringLiteralLike(node) ||
+          ts.isTemplateExpression(node) ||
+          (ts.isIdentifier(node) && node.parent.name !== node && bindings.has(node.text)) ||
+          (ts.isPropertyAccessExpression(node) && bindings.has(node.getText(source))) ||
+          (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken)) &&
+        commandContext(node) &&
+        value(node).some((command) => shell.test(command) || config.test(command))
+      )
+        report(node.getStart(source));
       ts.forEachChild(node, visit);
     };
     visit(source);
