@@ -30,21 +30,7 @@ export type Event =
       workerSessionId?: string;
       assigned: boolean;
       reaped: boolean;
-      kind: "goal" | "coordinator";
     }
-  | {
-      type: "finishedCoordinator";
-      attention: boolean;
-      observationError: boolean;
-      finishedRun: boolean;
-    }
-  | {
-      type: "stoppedCoordinator";
-      status: Status;
-      observationError: boolean;
-      goalStatus?: string | null;
-    }
-  | { type: "stoppedGoalEvidence"; goalDone: boolean; coordinatorStopped: boolean }
   | {
       type: "finishedGoalEvidence";
       finishedRun: boolean;
@@ -107,25 +93,7 @@ export function step(state: State, event: Event): Result {
       decision = (event.assigned && event.status === "complete") || event.parentCompleted;
       break;
     case "ownerCandidate":
-      decision =
-        event.workerSessionId === event.owner &&
-        !event.reaped &&
-        (event.kind === "goal" ? event.assigned : !event.assigned);
-      break;
-    case "finishedCoordinator":
-      decision = !event.attention && !event.observationError && event.finishedRun;
-      break;
-    case "stoppedCoordinator":
-      decision =
-        ["cancelled", "failed", "lost"].includes(event.status) ||
-        (event.status === "waiting" &&
-          !event.observationError &&
-          ["paused", "blocked", "usage_limited", "budget_limited"].includes(
-            event.goalStatus ?? "",
-          ));
-      break;
-    case "stoppedGoalEvidence":
-      decision = !event.goalDone && event.coordinatorStopped;
+      decision = event.workerSessionId === event.owner && !event.reaped && event.assigned;
       break;
     case "finishedGoalEvidence":
       decision = !event.finishedRun

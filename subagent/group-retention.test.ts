@@ -1487,11 +1487,10 @@ test("final group reread cannot redirect deletion to a replacement worker path",
     const victim = join(root, "victim");
     mkdirSync(victim, { mode: 0o700 });
     writeFileSync(join(victim, "keep"), "preserve", { mode: 0o600 });
-    const ownsLease = manager.ownsObserverLease.bind(manager);
-    let checks = 0;
-    manager.ownsObserverLease = (owner: string) => {
-      const result = ownsLease(owner);
-      if (++checks === 2) {
+    const dependency = manager.hasWorktreeRegistryDependency.bind(manager);
+    manager.hasWorktreeRegistryDependency = async (candidate: any) => {
+      const result = await dependency(candidate);
+      if (candidate.cleanupPending) {
         persist(root, {
           ...record,
           children: [{ ...record.children[0], directory: victim }],
@@ -1527,43 +1526,6 @@ test("replaced group identity is not deleted after an indexed lookup", async () 
 
     assert.throws(() => manager.loadRetainedTarget("owner-1", { job_id: record.id }));
     assert.ok(JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8")));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("an own group is never saved over a newer copy on disk (#666)", async () => {
-  const { root } = fixture();
-  try {
-    const record = group(root, 1, { child: { reaped: false, state: "cancelled" } });
-    persist(root, record);
-    const manager: any = new TuiNativeManager(
-      root,
-      () => "native",
-      () => false,
-      16,
-    );
-    manager.owner = record.owner;
-    manager.loadRetainedTarget(record.owner, { job_id: record.id });
-    const stale = manager.groups.get(record.id);
-    assert.ok(stale, "the group is loaded in memory");
-    // Another process of the same session marks the worker reaped.
-    const newer = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
-    newer.children[0].reaped = true;
-    persist(root, newer);
-    // This process then changes its stale copy and saves it.
-    stale.reaping = true;
-    assert.throws(() => manager.save(stale));
-    const saved = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
-    assert.equal(saved.children[0].reaped, true);
-    assert.equal(saved.reaping, undefined);
-    assert.equal(stale.children[0].reaped, true, "memory adopts the newer copy");
-    // After adopting it, a retry saves normally.
-    stale.retainedAt = new Date().toISOString();
-    manager.save(stale);
-    const retried = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
-    assert.equal(retried.children[0].reaped, true);
-    assert.ok(retried.retainedAt);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

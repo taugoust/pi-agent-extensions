@@ -69,7 +69,7 @@ async function waitForBarrier(entered: Promise<void>, flight: Promise<unknown>) 
   }
 }
 
-async function fixture() {
+async function fixture(parallel = false) {
   const root = await mkdtemp(join(tmpdir(), "pi-tree-"));
   const groups: any[] = [],
     stores: TuiWorkerStore[] = [],
@@ -142,6 +142,14 @@ async function fixture() {
     groups.push(group);
     stores.push(store);
     manifests.push(manifest);
+  }
+  if (parallel) {
+    const sibling = groups.pop()!;
+    const group = groups[2];
+    group.mode = "parallel";
+    group.children.push({ ...sibling.children[0], state: "completed", reaped: true });
+    manifests[3] = { ...manifests[3], ownerSessionId: group.owner, groupId: group.id };
+    stores[3].writeManifest(manifests[3]);
   }
   // Create the private group directory through the production constructor.
   const initial = new TuiNativeManager(
@@ -877,77 +885,55 @@ test("finished plain coordinators persist accepted idle descendant cancellation"
   }
 });
 
-for (const ownerProof of ["finished", "stopped"] as const)
-  test(
-    `root cancels and reaps an unallocated Pending descendant after ${ownerProof} owner ` + "proof",
-    async () => {
-      const f = await fixture();
-      let coordinatorServer: TuiWorkerServer | undefined;
-      try {
-        const coordinator = f.groups[0];
-        const target = f.groups[1];
-        const pending = target.children[0];
-        coordinator.children[0].reaped = false;
-        coordinator.children[0].state = "completed";
-        coordinator.children[0].report = f.stores[0].report(2, {
-          assistant: { stopReason: "stop", content: "coordinator done" },
-        });
-        pending.state = "pending";
-        pending.reaped = false;
-        pending.started = false;
-        pending.report = undefined;
-        pending.lastOutcome = undefined;
-        pending.reportOutcome = undefined;
-        pending.launch = { rec: "failed", started: false, noEffect: false };
-        atomicPrivateJson(join(f.root, "groups", `${coordinator.id}.json`), coordinator);
-        atomicPrivateJson(join(f.root, "groups", `${target.id}.json`), target);
-        await rm(pending.directory, { recursive: true, force: true });
-        f.manager.groups.set(coordinator.id, coordinator);
-        f.manager.tmux.inspect = async () => ({ dead: false });
-        f.manager.finishedCoordinatorOwner = async () => ownerProof === "finished";
-        f.manager.stoppedGoalOwner = async () => ownerProof === "stopped";
-        coordinatorServer = new TuiWorkerServer(f.stores[0], {
-          isIdle: () => true,
-          send() {},
-          abort() {},
-          shutdown() {},
-        });
-        await coordinatorServer.start();
-        coordinatorServer.settled({
-          assistant: { stopReason: "stop", content: "coordinator done" },
-        });
-        const cancelled = await f.manager.operation(
-          { operation: "cancel", job_id: target.id, child_id: pending.childId },
-          "session-0",
-        );
-        assert.equal(cancelled.details.child_id, pending.childId);
-        assert.equal(cancelled.details.worker_allocated, false);
-        assert.equal(cancelled.details.child_status, "cancelled");
-        assert.equal(existsSync(pending.directory), false, "no child worker was allocated");
-        const savedCancelled = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
-        assert.equal(savedCancelled.children[0].state, "cancelled");
-        // Finished/stopped proof permits cancellation, not foreign-namespace reap
-        // while the owner's process is still alive.
-        const coordinatorLock = f.hold("session-1");
-        await assert.rejects(
-          f.manager.operation({ operation: "reap", job_id: target.id }, "session-0"),
-          Error,
-        );
-        const retained = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
-        assert.equal(retained.children[0].reaped, false);
-        coordinatorLock();
-        f.manager.tmux.inspect = async (manifest: any) => ({
-          dead: manifest.childId === f.manifests[0].childId,
-        });
-        await f.manager.operation({ operation: "reap", job_id: target.id }, "session-0");
-        const savedReaped = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
-        assert.equal(savedReaped.children[0].reaped, true);
-      } finally {
-        await coordinatorServer?.close();
-        await f.close();
-      }
-    },
-  );
+test("root refuses Pending cancellation until its owner dies, then cancels and reaps", async () => {
+  const f = await fixture();
+  try {
+    const coordinator = f.groups[0];
+    coordinator.children[0].reaped = false;
+    coordinator.children[0].state = "running";
+    coordinator.children[0].report = undefined;
+    atomicPrivateJson(join(f.root, "groups", `${coordinator.id}.json`), coordinator);
+    const target = f.groups[1];
+    const pending = target.children[0];
+    pending.state = "pending";
+    pending.reaped = false;
+    pending.started = false;
+    pending.report = undefined;
+    pending.launch = { rec: "failed", started: false, noEffect: false };
+    const path = join(f.root, "groups", `${target.id}.json`);
+    atomicPrivateJson(path, target);
+    await rm(pending.directory, { recursive: true, force: true });
+    const releaseOwner = f.hold(target.owner);
+    assert.equal(ownerLockHeld(ownerLockPath(f.root, target.owner)), true);
+    const before = await readFile(path, "utf8");
+    await assert.rejects(
+      f.manager.operation(
+        { operation: "cancel", job_id: target.id, child_id: pending.childId },
+        "session-0",
+      ),
+      Error,
+    );
+    assert.equal(await readFile(path, "utf8"), before);
+    assert.equal(existsSync(pending.directory), false);
+    await assert.rejects(
+      f.manager.operation({ operation: "reap", job_id: target.id }, "session-0"),
+      Error,
+    );
+    releaseOwner();
+    const cancelled = await f.manager.operation(
+      { operation: "cancel", job_id: target.id, child_id: pending.childId },
+      "session-0",
+    );
+    assert.equal(cancelled.details.child_id, pending.childId);
+    assert.equal(cancelled.details.worker_allocated, false);
+    assert.equal(cancelled.details.child_status, "cancelled");
+    assert.equal((readPrivateJson(path) as any).children[0].state, "cancelled");
+    await f.manager.operation({ operation: "reap", job_id: target.id }, "session-0");
+    assert.equal((readPrivateJson(path) as any).children[0].reaped, true);
+  } finally {
+    await f.close();
+  }
+});
 
 test("interrupted plain coordinator gates do not block idle descendant cancellation", async () => {
   const f = await fixture();
@@ -1952,6 +1938,131 @@ test(
     }
   },
 );
+
+for (const reap of [false, true])
+  test(
+    `delayed descendant observation preserves ${reap ? "normal reap" : "terminal settlement"}` +
+      " and its final report",
+    async () => {
+      const f = await fixture(true);
+      const reaper: any = new TuiNativeManager(
+        f.root,
+        () => "native",
+        () => true,
+        16,
+      );
+      reaper.owner = "session-2";
+      reaper.tmux.inspect = f.manager.tmux.inspect;
+      reaper.tmux.reap = f.manager.tmux.reap;
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      let observation: Promise<any> | undefined;
+      try {
+        const group = f.groups[2];
+        const manifest = f.manifests[3];
+        const path = join(f.root, "groups", `${group.id}.json`);
+        const observe = f.manager.observe.bind(f.manager);
+        f.manager.observe = async (...args: any[]) => {
+          if (args[1].childId === manifest.childId) {
+            entered.resolve();
+            await resume.promise;
+          }
+          return observe(...args);
+        };
+        observation = f.manager.operation({ operation: "status", job_id: group.id }, "session-0");
+        await waitForBarrier(entered.promise, observation);
+        f.server.settled({ assistant: { stopReason: "stop", content: "final result" } });
+        await reaper.operation(
+          { operation: reap ? "reap" : "status", job_id: group.id },
+          group.owner,
+        );
+        const report = f.stores[2].readState().lastReport;
+        assert.ok(report);
+        const expected = { state: "completed", reaped: reap, report };
+        const retained = () => {
+          const saved = (readPrivateJson(path) as any).children[0];
+          return { state: saved.state, reaped: saved.reaped, report: saved.report };
+        };
+        assert.deepEqual(retained(), expected);
+        resume.resolve();
+        await observation;
+        assert.deepEqual(retained(), expected);
+        assert.equal((readPrivateJson(report) as any).assistant.content, "final result");
+        if (reap) {
+          await f.server.close();
+          const interrupted = readPrivateJson(path) as any;
+          interrupted.children[0].reaped = false;
+          interrupted.children[0].exited = true;
+          atomicPrivateJson(path, interrupted);
+          atomicPrivateJson(f.stores[2].path("reaped.json"), {
+            workerEpoch: f.manifests[2].workerEpoch,
+            paneId: f.manifests[2].placement.paneId,
+          });
+          await f.manager.operation({ operation: "status", job_id: group.id }, "session-0");
+          assert.deepEqual(retained(), expected);
+        }
+      } finally {
+        resume.resolve();
+        await observation?.catch(() => undefined);
+        await reaper.shutdown(false);
+        await f.close();
+      }
+    },
+  );
+
+test("one root reap settles two foreign siblings and preserves a disk update (#1048)", async () => {
+  const f = await fixture();
+  try {
+    const group = f.groups[2];
+    const child = group.children[0];
+    f.server.settled({ assistant: { stopReason: "stop", content: "leaf" } });
+    child.state = "completed";
+    child.exited = true;
+    const directory = join(f.root, "workers", "5".repeat(24));
+    const manifest = {
+      ...f.manifests[3],
+      ownerSessionId: group.owner,
+      groupId: group.id,
+      childId: `subagent-child-${"5".repeat(24)}`,
+      taskId: `subagent-task-${"5".repeat(24)}`,
+      controlSocket: join(directory, "control.sock"),
+      sessionFile: join(directory, "session.jsonl"),
+    };
+    new TuiWorkerStore(directory, true).writeManifest(manifest);
+    const sibling = { ...child, childId: manifest.childId, taskId: manifest.taskId, directory };
+    group.children.push(sibling);
+    group.mode = "parallel";
+    publishNativeGroupMembership(f.root, group);
+    const path = join(f.root, "groups", `${group.id}.json`);
+    atomicPrivateJson(path, group);
+    f.manager.tmux.inspect = async () => ({ dead: true });
+    const requests: string[] = [];
+    f.manager.tmux.reap = async (worker: any, _timeout: number, options: any) => {
+      f.reaped.push(worker.childId);
+      requests.push(options.requestId);
+      await options.beforeRemove();
+      if (f.reaped.length === 1) {
+        const current: any = readPrivateJson(path);
+        current.children[1].notifiedSequence = 7;
+        atomicPrivateJson(path, current);
+      }
+    };
+    await f.manager.operation({ operation: "reap", job_id: group.id }, "session-0");
+    const saved: any = readPrivateJson(path);
+    assert.deepEqual(f.reaped, [child.childId, sibling.childId]);
+    assert.equal(new Set(requests).size, 2);
+    assert.equal(saved.children[1].notifiedSequence, 7);
+    for (const [index, retained] of saved.children.entries()) {
+      assert.equal(retained.reaped, true);
+      assert.equal(retained.cleanupRequests.prepare_reap.requestId, requests[index]);
+      assert.equal(retained.cleanupRequests.prepare_reap.settled, true);
+    }
+    assert.notEqual(saved.reaping, true);
+    assert.equal(saved.reapingToken, undefined);
+  } finally {
+    await f.close();
+  }
+});
 
 test(
   "live multilevel cleanup preserves every result and seals descendants before their " + "parents",
