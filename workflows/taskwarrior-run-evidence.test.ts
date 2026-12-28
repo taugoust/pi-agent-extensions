@@ -12,13 +12,6 @@ import type { DelegatedGoals } from "./delegated-goals.ts";
 // The manager's real persistence/policy code runs here. No SDK session or tmux is launched.
 registerHooks({
   resolve(specifier, context, next) {
-    if (specifier === "@earendil-works/pi-coding-agent")
-      return {
-        url:
-          "data:text/javascript,export const getAgentDir=()=>process.env.PI_CODING_AGENT_DIR;" +
-          "export class SessionManager{}",
-        shortCircuit: true,
-      };
     if (specifier.startsWith(".") && specifier.endsWith(".js") && context.parentURL) {
       const target = new URL(specifier.replace(/\.js$/, ".ts"), context.parentURL);
       if (existsSync(target)) return { url: target.href, shortCircuit: true };
