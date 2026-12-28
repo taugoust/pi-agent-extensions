@@ -6493,7 +6493,6 @@ export class TuiNativeManager {
         workerSessionId: child.workerSessionId,
         assigned: !!child.spec.assignedGoal,
         reaped: child.reaped === true,
-        kind: "goal",
       }) === true
     );
   }
