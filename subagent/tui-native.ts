@@ -1185,7 +1185,7 @@ export class TuiNativeManager {
   }
   private save(g: Group) {
     const text = JSON.stringify(g);
-    if (g.owner === this.owner && this.savedGroups.get(g.id) === text) return;
+    if (this.savedGroups.get(g.id) === text) return;
     publishNativeGroupMembership(this.root, g);
     this.persistenceWriter(join(this.root, "groups", `${g.id}.json`), g);
     this.onInventoryChange?.();
@@ -1891,6 +1891,8 @@ export class TuiNativeManager {
           authority: "held",
           write: (_path, next) => {
             const fresh = next as Group;
+            // A foreign mutation cannot reuse the canonical owner's last saved copy.
+            this.savedGroups.delete(fresh.id);
             this.save(fresh);
             if (this.canEvictRetainedGroup(fresh)) {
               this.groups.delete(fresh.id);
