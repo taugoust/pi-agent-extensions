@@ -48,6 +48,7 @@ test("siblings replace missing or foreign group windows without touching them", 
           setPresentation: async (_server, target, enabled) => {
             touched.push(target.id);
             presentation.set(target.setting, enabled);
+            return true;
           },
           setTitle: async (_server, target) => {
             touched.push(target.id);

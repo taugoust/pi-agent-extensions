@@ -21,10 +21,30 @@ export type PaneSnapshot = {
   processId: string;
   command: string | undefined;
 };
-export type PaneCloseCondition = { tags: Record<string, string> } | { identity: PaneSnapshot };
+/** Unvalidated extended observations. The caller chooses tags and owns process identity policy. */
+export type PaneDetails = PaneObservation & {
+  serverProcessId: number;
+  exitStatus: string;
+  created: string;
+  cwd: string;
+  tags: Record<string, string>;
+};
+/** Optional backend capability. Unsupported conditions must throw before any mutation. */
+export type PaneMutationCondition = {
+  serverProcessId: number;
+  processId: number;
+  rootContainerId?: string;
+  containerId?: string;
+  tags: Record<string, string>;
+};
+/** Identity-conditioned close is optional. Unsupported backends must refuse before mutation. */
+export type PaneCloseCondition =
+  | { tags: Record<string, string> }
+  | { identity: PaneSnapshot }
+  | { observation: PaneMutationCondition };
 export type Presentation =
   | { kind: "container"; id: string; setting: "automaticName" | "allowNameChanges" }
-  | { kind: "pane"; id: string; setting: "allowTitleChanges" | "retainOnExit" }
+  | { kind: "pane"; id: string; setting: "allowTitleChanges" | "retainOnExit"; exitText?: string }
   | { kind: "server"; setting: "exitWhenEmpty" };
 
 export interface TerminalBackend {
@@ -44,6 +64,14 @@ export interface TerminalBackend {
   /** Decode only commands selected by a literal prefix. Malformed selected text throws. */
   commandText(pane: PaneSnapshot, prefix: string): string | undefined;
   inspectPane(server: string, paneId: string): Promise<PaneObservation>;
+  discoverServer(): Promise<string>;
+  inspectPaneDetails(
+    server: string,
+    paneId: string,
+    tags: string[],
+  ): Promise<PaneDetails | undefined>;
+  listPaneIdentities(server: string): Promise<Array<{ serverProcessId: number; paneId: string }>>;
+  paneText(server: string, paneId: string, field: "title" | "command"): Promise<string>;
   readTag(server: string, container: string, tag: string): Promise<string>;
   /** Any requested focus restoration is part of the same backend request. */
   createPane(
@@ -57,16 +85,42 @@ export interface TerminalBackend {
     root: string,
     launch: PaneLaunch & { name?: string; renameTo?: string; newRoot?: boolean },
   ): Promise<CreatedPane>;
-  setPresentation(server: TerminalServer, target: Presentation, enabled: boolean): Promise<void>;
+  setPresentation(
+    server: TerminalServer,
+    target: Presentation,
+    enabled: boolean,
+    expected?: PaneMutationCondition,
+  ): Promise<boolean>;
+  /** All tag changes and the condition are evaluated in one server operation. */
+  setPaneTags(
+    server: string,
+    paneId: string,
+    tags: Record<string, string | null>,
+    expected: PaneMutationCondition,
+  ): Promise<boolean>;
+  sendKey(
+    server: string,
+    paneId: string,
+    key: "interrupt",
+    expected: PaneMutationCondition,
+  ): Promise<boolean>;
   setTitle(server: string, target: TerminalTarget, title: string): Promise<void>;
   setTag(server: string, target: TerminalTarget, tag: string, value: string): Promise<void>;
   setLayout(server: string, container: string, layout: "tiled"): Promise<void>;
-  /** A condition is compared atomically with close. Omit it for unconditional close. */
+  /**
+   * Supported conditions are compared atomically with close. Unsupported ones must throw without
+   * mutation. A false result means mismatch. Omit the condition only for unconditional close.
+   */
   closePane(
     server: TerminalServer,
     paneId: string,
     expected?: PaneCloseCondition,
   ): Promise<boolean>;
   exitDetails(server: string, paneId: string): Promise<{ status: string; signal: string }>;
-  capture(server: string, paneId: string, historyLines: number): Promise<string>;
+  capture(
+    server: string,
+    paneId: string,
+    historyLines: number,
+    joinLines?: boolean,
+  ): Promise<string>;
 }

@@ -4,6 +4,8 @@ import { promisify } from "node:util";
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { processStartToken } from "./tmux.ts";
+import { TmuxTerminal } from "../terminal/tmux.ts";
+import type { TerminalBackend, PaneMutationCondition } from "../terminal/types.ts";
 const exec = promisify(execFile);
 import type { PaneIdentity } from "./types.ts";
 export type PaneObservation = {
@@ -98,30 +100,22 @@ function isMissingSocket(message: string, socket?: string): boolean {
     message.trim() === `error connecting to ${socket} (No such file or directory)`
   );
 }
-async function run(tmux: string, args: string[], socket?: string): Promise<string> {
-  try {
-    const result = await exec(tmux, [...(socket ? ["-S", socket] : []), ...args], {
-      timeout: 5000,
-      maxBuffer: 256 * 1024,
-      env: {
-        ...process.env,
-        TMUX: socket ? undefined : process.env.TMUX,
-        TMUX_PANE: undefined,
-      } as NodeJS.ProcessEnv,
-    });
-    return result.stdout;
-  } catch (error) {
-    const e = error as any;
-    const stderr = String(e.stderr || e.message);
-    const message = stderr.slice(0, 800);
-    const targetIndex = args.indexOf("-t");
-    const target = targetIndex < 0 ? undefined : args[targetIndex + 1];
-    if (isMissingPane(stderr, target)) throw new PaneAbsentError("pane", message);
-    if (isNoServerAtSocket(stderr, socket)) throw new PaneAbsentError("server", message);
-    if (isMissingSocket(stderr, socket)) throw new PaneAbsentError("socket", message);
-    if (isLegacyPaneGone(message)) throw new PaneGoneError(message);
-    throw new Error(`Could not inspect tmux: ${message}`);
-  }
+function terminal(tmux: string): TerminalBackend {
+  return new TmuxTerminal(tmux, {
+    maxBuffer: 256 * 1024,
+    clearTmuxEnvironment: "explicitServer",
+    trimOutput: false,
+    commandError(error, socket, target) {
+      const e = error as any;
+      const stderr = String(e.stderr || e.message);
+      const message = stderr.slice(0, 800);
+      if (isMissingPane(stderr, target)) return new PaneAbsentError("pane", message);
+      if (isNoServerAtSocket(stderr, socket)) return new PaneAbsentError("server", message);
+      if (isMissingSocket(stderr, socket)) return new PaneAbsentError("socket", message);
+      if (isLegacyPaneGone(message)) return new PaneGoneError(message);
+      return new Error(`Could not inspect tmux: ${message}`);
+    },
+  });
 }
 export async function inspectPane(
   tmux: string,
@@ -130,7 +124,7 @@ export async function inspectPane(
 ): Promise<PaneObservation> {
   if (!/^%[0-9]+$/.test(paneId))
     throw new Error("pane_id must be an exact %number, not a tmux command or target expression");
-  const supplied = socket ?? (await run(tmux, ["display-message", "-p", "#{socket_path}"])).trim();
+  const supplied = socket ?? (await terminal(tmux).discoverServer()).trim();
   if (!isAbsolute(supplied) || supplied.includes("\0") || Buffer.byteLength(supplied) > 4096)
     throw new Error("Invalid tmux_socket");
   let canonical: string;
@@ -151,24 +145,15 @@ export async function inspectPane(
   }
   if (!info.isSocket() || info.uid !== process.getuid?.())
     throw new Error("tmux_socket must be a same-user Unix socket");
-  const format =
-    "#{pid}|#{pane_id}|#{pane_pid}|#{pane_dead}|#{pane_dead_status}|#{pane_created}|#{pane_curren" +
-    "t_path}|#{@pi_managed_job_token}|#{@pi_managed_job_owner}|#{@paseo_pi_agent_pid}|#{session" +
-    "_id}|#{window_id}";
-  const fields = (await run(tmux, ["display-message", "-p", "-t", paneId, format], canonical))
-    .replace(/\n$/, "")
-    .split("|");
-  const serverOnly =
-    fields.length === 12 &&
-    /^[1-9][0-9]*$/.test(fields[0]!) &&
-    fields.slice(1).every((field) => !field);
-  if (serverOnly || fields.every((field) => !field))
-    throw new PaneAbsentError("pane", "Tmux pane no longer exists");
-  if (fields.length !== 12 || fields[1] !== paneId || !["0", "1"].includes(fields[3]))
-    throw new Error(`Malformed tmux pane response: ${JSON.stringify(fields).slice(0, 1000)}`);
-  const serverPid = Number(fields[0]);
-  const dead = fields[3] === "1";
-  const reportedPanePid = Number(fields[2]);
+  const observed = await terminal(tmux).inspectPaneDetails(canonical, paneId, [
+    "@pi_managed_job_token",
+    "@pi_managed_job_owner",
+    "@paseo_pi_agent_pid",
+  ]);
+  if (!observed) throw new PaneAbsentError("pane", "Tmux pane no longer exists");
+  const serverPid = observed.serverProcessId;
+  const dead = observed.exited!;
+  const reportedPanePid = observed.processId;
   const panePid =
     dead && (!Number.isSafeInteger(reportedPanePid) || reportedPanePid < 1)
       ? serverPid
@@ -187,23 +172,29 @@ export async function inspectPane(
     throw new Error("Tmux server belongs to another user");
   const identity: PaneIdentity = {
     socket: canonical,
-    sessionId: fields[10],
-    windowId: fields[11],
+    sessionId: observed.containerPath[0]!,
+    windowId: observed.containerPath[1]!,
     serverPid,
     serverToken: await processStartToken(serverPid),
     paneId,
     panePid,
-    created: fields[5],
-    ...(fields[7] ? { controlToken: fields[7] } : {}),
+    created: observed.created,
+    ...(observed.tags["@pi_managed_job_token"]
+      ? { controlToken: observed.tags["@pi_managed_job_token"] }
+      : {}),
     ...(dead ? {} : { paneToken: await processStartToken(panePid) }),
   };
   return {
     identity: validatePaneIdentity(identity),
     dead,
-    cwd: fields[6],
-    owner: fields[8] || undefined,
-    piPid: /^[0-9]+$/.test(fields[9]) ? Number(fields[9]) : undefined,
-    ...(dead && /^[0-9]+$/.test(fields[4]) ? { exitCode: Number(fields[4]) } : {}),
+    cwd: observed.cwd,
+    owner: observed.tags["@pi_managed_job_owner"] || undefined,
+    piPid: /^[0-9]+$/.test(observed.tags["@paseo_pi_agent_pid"])
+      ? Number(observed.tags["@paseo_pi_agent_pid"])
+      : undefined,
+    ...(dead && /^[0-9]+$/.test(observed.exitStatus)
+      ? { exitCode: Number(observed.exitStatus) }
+      : {}),
   };
 }
 export function requireSamePane(expected: PaneIdentity, actual: PaneObservation): void {
@@ -229,39 +220,27 @@ export async function capturePane(tmux: string, identity: PaneIdentity): Promise
   const before = await inspectPane(tmux, identity.paneId, identity.socket);
   requireSamePane(identity, before);
   await requireSameJob(identity);
-  const output = await run(
-    tmux,
-    ["capture-pane", "-p", "-J", "-S", "-2000", "-t", identity.paneId],
-    identity.socket,
-  );
+  const output = await terminal(tmux).capture(identity.socket, identity.paneId, 2000, true);
   requireSamePane(identity, await inspectPane(tmux, identity.paneId, identity.socket));
   // A capture taken while another job reached the foreground is discarded.
   await requireSameJob(identity);
   return output;
 }
-async function guardedPaneCommand(tmux: string, id: PaneIdentity, command: string): Promise<void> {
-  const eq = (name: string, value: string | number) => `#{==:#{${name}},${value}}`;
-  const and = (left: string, right: string) => `#{&&:${left},${right}}`;
-  let guard = and(
-    eq("pid", id.serverPid),
-    and(eq("pane_pid", id.panePid), eq("@pi_managed_job_token", id.controlToken ?? "")),
-  );
-  if (id.sessionId && !id.windowId) guard = and(guard, eq("session_id", id.sessionId));
-  if (id.windowId) guard = and(guard, eq("window_id", id.windowId));
-  const output = await run(
-    tmux,
-    [
-      "if-shell",
-      "-F",
-      "-t",
-      id.paneId,
-      guard,
-      command,
-      "display-message -p pi-job-identity-mismatch",
-    ],
-    id.socket,
-  );
-  if (output.includes("pi-job-identity-mismatch"))
+function expectedPane(id: PaneIdentity): PaneMutationCondition {
+  return {
+    serverProcessId: id.serverPid,
+    processId: id.panePid,
+    ...(id.sessionId && !id.windowId ? { rootContainerId: id.sessionId } : {}),
+    ...(id.windowId ? { containerId: id.windowId } : {}),
+    tags: { "@pi_managed_job_token": id.controlToken ?? "" },
+  };
+}
+async function guardedPaneMutation(
+  tmux: string,
+  id: PaneIdentity,
+  operation: (terminal: TerminalBackend, expected: PaneMutationCondition) => Promise<boolean>,
+): Promise<void> {
+  if (!(await operation(terminal(tmux), expectedPane(id))))
     throw new PaneGoneError("Pane management identity changed. Command was not sent");
 }
 export async function claimPane(
@@ -273,33 +252,25 @@ export async function claimPane(
   const owner = `${process.pid}:${createHash("sha256")
     .update(await processStartToken(process.pid))
     .digest("hex")}`;
-  await guardedPaneCommand(
-    tmux,
-    pane.identity,
-    `set-option -p -t ${pane.identity.paneId} @pi_managed_job_owner ${owner} ; set-option -p -t ` +
-      `${pane.identity.paneId} @pi_managed_job_token ${controlToken}`,
+  await guardedPaneMutation(tmux, pane.identity, (terminal, expected) =>
+    terminal.setPaneTags(
+      pane.identity.socket,
+      pane.identity.paneId,
+      { "@pi_managed_job_owner": owner, "@pi_managed_job_token": controlToken },
+      expected,
+    ),
   );
   const claimed = { ...pane.identity, controlToken };
   requireSamePane(claimed, await inspectPane(tmux, claimed.paneId, claimed.socket));
   return claimed;
 }
 async function requireGonePaneOnSameServer(tmux: string, id: PaneIdentity): Promise<void> {
-  const output = await run(tmux, ["list-panes", "-a", "-F", "#{pid}|#{pane_id}"], id.socket);
-  const panes = output.trim().split("\n").filter(Boolean);
-  if (!panes.length) throw new Error("Cannot verify missing pane on its saved tmux server");
-  const identities = panes.map((line) => line.split("|"));
-  if (
-    identities.some(
-      (fields) =>
-        fields.length !== 2 || !/^[1-9][0-9]*$/.test(fields[0]!) || !/^%[0-9]+$/.test(fields[1]!),
-    )
-  )
-    throw new Error("Cannot verify missing pane on its saved tmux server");
-  if (identities.some(([pid]) => Number(pid) !== id.serverPid))
+  const identities = await terminal(tmux).listPaneIdentities(id.socket);
+  if (identities.some(({ serverProcessId }) => serverProcessId !== id.serverPid))
     throw new Error("Saved tmux server identity changed");
   if ((await processStartToken(id.serverPid)) !== id.serverToken)
     throw new Error("Saved tmux server identity changed");
-  if (identities.some(([, paneId]) => paneId === id.paneId))
+  if (identities.some(({ paneId }) => paneId === id.paneId))
     throw new Error("Saved pane remains present on its tmux server");
 }
 export async function reapPane(tmux: string, id: PaneIdentity): Promise<void> {
@@ -315,7 +286,9 @@ export async function reapPane(tmux: string, id: PaneIdentity): Promise<void> {
   }
   requireSamePane(id, pane);
   if (!pane.dead) throw new Error("Pane is still running. Cancel it before reap");
-  await guardedPaneCommand(tmux, id, `kill-pane -t ${id.paneId}`);
+  await guardedPaneMutation(tmux, id, (terminal, expected) =>
+    terminal.closePane(id.socket, id.paneId, { observation: expected }),
+  );
 }
 /**
  * Give up the management claim on a pane whose adopted foreground job ended, without touching the
@@ -331,11 +304,13 @@ export async function releasePane(tmux: string, id: PaneIdentity): Promise<void>
     if (error instanceof PaneGoneError) return;
     throw error;
   }
-  await guardedPaneCommand(
-    tmux,
-    id,
-    `set-option -pu -t ${id.paneId} @pi_managed_job_owner ; set-option -pu -t ${id.paneId} ` +
-      `@pi_managed_job_token`,
+  await guardedPaneMutation(tmux, id, (terminal, expected) =>
+    terminal.setPaneTags(
+      id.socket,
+      id.paneId,
+      { "@pi_managed_job_owner": null, "@pi_managed_job_token": null },
+      expected,
+    ),
   );
 }
 export async function cancelPane(tmux: string, id: PaneIdentity): Promise<void> {
@@ -343,11 +318,13 @@ export async function cancelPane(tmux: string, id: PaneIdentity): Promise<void> 
   let pane = await inspectPane(tmux, id.paneId, id.socket);
   requireSamePane(id, pane);
   if (pane.dead) return;
-  await guardedPaneCommand(
-    tmux,
-    id,
-    `set-option -p -t ${id.paneId} remain-on-exit on ; set-option -p -t ${id.paneId} ` +
-      `remain-on-exit-format ''`,
+  await guardedPaneMutation(tmux, id, (terminal, expected) =>
+    terminal.setPresentation(
+      id.socket,
+      { kind: "pane", id: id.paneId, setting: "retainOnExit", exitText: "" },
+      true,
+      expected,
+    ),
   );
   for (const signal of ["SIGTERM", "SIGKILL"] as const) {
     pane = await inspectPane(tmux, id.paneId, id.socket);
@@ -387,7 +364,10 @@ export async function signalPane(
   const pane = await inspectPane(tmux, id.paneId, id.socket);
   requireSamePane(id, pane);
   if (pane.dead) throw new Error("Pane has already finished");
-  if (signal === "SIGINT") await guardedPaneCommand(tmux, id, `send-keys -t ${id.paneId} C-c`);
+  if (signal === "SIGINT")
+    await guardedPaneMutation(tmux, id, (terminal, expected) =>
+      terminal.sendKey(id.socket, id.paneId, "interrupt", expected),
+    );
   else {
     if (!id.paneToken || (await processStartToken(id.panePid)) !== id.paneToken)
       throw new Error("Pane root process identity changed");
@@ -524,15 +504,12 @@ export async function describePane(
   job: { pid: number },
 ): Promise<{ command: string; commandLine: string; title: string; cwd: string }> {
   const { paneId, socket } = pane.identity;
-  const field = async (format: string) =>
-    displayText(
-      (await run(tmux, ["display-message", "-p", "-t", paneId, format], socket)).replace(/\n$/, ""),
-      512,
-    );
-  const title = await field("#{pane_title}");
+  const field = async (name: "title" | "command") =>
+    displayText(await terminal(tmux).paneText(socket, paneId, name), 512);
+  const title = await field("title");
   const members = await foregroundMembers(job);
   return {
-    command: members[0]?.command || (await field("#{pane_current_command}")),
+    command: members[0]?.command || (await field("command")),
     commandLine: members
       .map((member) => member.commandLine || member.command)
       .join(" | ")
