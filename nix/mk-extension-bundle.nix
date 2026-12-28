@@ -20,8 +20,9 @@
 
 let
   registry = import ./extension-registry.nix { inherit self pi-mcp-adapter pi-openai-fast-mode; };
-  # The JS compiler API is required; callers may ship the native TypeScript 7 instead.
-  typescript = self.inputs.nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system}.typescript;
+  # The checks need the TypeScript JS API. From TypeScript 7, nixpkgs' `typescript` is the native
+  # compiler without it, and the 5.x line is `typescript_5`.
+  typescript = pkgs.typescript_5 or pkgs.typescript;
   sdk = (self.packages.${pkgs.stdenv.hostPlatform.system}.pi.override { useBun = false; });
   sdkRoot = "${sdk}/lib/node_modules/@earendil-works/pi-coding-agent";
   typeDependencies = import ./production-type-dependencies.nix { inherit pkgs; };
