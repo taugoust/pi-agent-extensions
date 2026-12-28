@@ -1198,15 +1198,21 @@ assert.equal(
   "failed",
   "stale success overwrote an authoritative failure",
 );
-const sharedChildTracker = background.sharedBackgroundSubagentChildTracker();
-assert.equal(sharedChildTracker, background.sharedBackgroundSubagentChildTracker());
+const sharedChildTracker = reloadedManagerModule.sharedBackgroundSubagentChildTracker();
+assert.equal(sharedChildTracker, reloadedManagerModule.sharedBackgroundSubagentChildTracker());
+reloadedManagerModule.handoffBackgroundRuntime(reloadOwner);
 const reloadedBackground = await import(
   pathToFileURL(process.argv[5]).href + "?child-tracker-reload=1"
 );
 assert.equal(
-  reloadedBackground.sharedBackgroundSubagentChildTracker(),
-  sharedChildTracker,
-  "hot reload replaced process-owned child progress",
+  await reloadedBackground.restoreBackgroundRuntime(reloadOwner, () => {
+    assert.equal(
+      reloadedBackground.sharedBackgroundSubagentChildTracker(),
+      sharedChildTracker,
+      "hot reload replaced SDK-owned child progress",
+    );
+  }),
+  true,
 );
 
 let releaseAllOne;
