@@ -21,7 +21,6 @@ import {
 
 export const ACCOUNTS_FILE = "pi-accounts.json";
 export const LEGACY_CODEX_ACCOUNTS_FILE = "pi-codex-accounts.json";
-const OLDEST_CODEX_ACCOUNTS_FILE = "codex-accounts.json";
 const ACCOUNT_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const MIGRATION_LOCK_TIMEOUT_MS = 30_000;
 const MIGRATION_TEMP_STALE_MS = 30_000;
@@ -79,10 +78,6 @@ export class AccountStore {
   private operationTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly backend: AccountStorageBackend = createDefaultBackend()) {}
-
-  read(): AccountsData {
-    return this.backend.read((current) => parseAccountsData(current));
-  }
 
   async readAsync(signal?: AbortSignal): Promise<AccountsData> {
     return this.serialized(
@@ -358,7 +353,7 @@ export async function migrateLegacyCodexAccountsFile(
   if (!pathEntryExists(legacyPath)) return { status: "missing" };
   enforcePrivateRegularFile(legacyPath);
   const backend = new FileAccountStorageBackend(legacyPath, {
-    syncLockTimeoutMs: MIGRATION_LOCK_TIMEOUT_MS,
+    waitMs: MIGRATION_LOCK_TIMEOUT_MS,
   });
   return backend.readAsync<MigrationResult>(async (raw) => {
     const contents = stringifyAccountsData(migrateReleasedCodexData(raw));
@@ -405,38 +400,6 @@ function createDefaultBackend(): AccountStorageBackend {
   return new FileAccountStorageBackend(join(getAgentDir(), ACCOUNTS_FILE));
 }
 
-function migrateLegacyCodexAccountsFileSync(
-  legacyPath: string,
-  canonicalPath: string,
-): MigrationResult {
-  cleanupStaleMigrationTemps(canonicalPath);
-  if (pathEntryExists(canonicalPath)) {
-    validateCanonicalAccountsFile(canonicalPath);
-    return { status: "canonical" };
-  }
-  if (!pathEntryExists(legacyPath)) return { status: "missing" };
-  enforcePrivateRegularFile(legacyPath);
-  return new FileAccountStorageBackend(legacyPath, {
-    syncLockTimeoutMs: MIGRATION_LOCK_TIMEOUT_MS,
-  }).read<MigrationResult>((raw) => {
-    const contents = stringifyAccountsData(migrateReleasedCodexData(raw));
-    const status = installMigratedAccountsFileSync(canonicalPath, contents);
-    if (status === "canonical") return { status };
-    enforcePrivateRegularFile(legacyPath);
-    return {
-      status,
-      notice:
-        `${
-          legacyPath.endsWith(OLDEST_CODEX_ACCOUNTS_FILE)
-            ? OLDEST_CODEX_ACCOUNTS_FILE
-            : LEGACY_CODEX_ACCOUNTS_FILE
-        } was copied into ${ACCOUNTS_FILE}. ` +
-        "The private legacy file was retained for rollback but may become stale after OAuth " +
-        "refresh. Do not load both extensions together.",
-    };
-  });
-}
-
 function cleanupStaleMigrationTemps(canonicalPath: string): void {
   const parent = dirname(canonicalPath);
   const prefix = `.${basename(canonicalPath)}.`;
@@ -464,23 +427,8 @@ async function installMigratedAccountsFile(
   contents: string,
 ): Promise<"canonical" | "migrated"> {
   return new FileAccountStorageBackend(filePath, {
-    syncLockTimeoutMs: MIGRATION_LOCK_TIMEOUT_MS,
+    waitMs: MIGRATION_LOCK_TIMEOUT_MS,
   }).withLockAsync(async (current) => {
-    if (current !== undefined) {
-      parseAccountsData(current);
-      return { result: "canonical" as const };
-    }
-    return { result: "migrated" as const, next: contents };
-  });
-}
-
-function installMigratedAccountsFileSync(
-  filePath: string,
-  contents: string,
-): "canonical" | "migrated" {
-  return new FileAccountStorageBackend(filePath, {
-    syncLockTimeoutMs: MIGRATION_LOCK_TIMEOUT_MS,
-  }).withLock((current) => {
     if (current !== undefined) {
       parseAccountsData(current);
       return { result: "canonical" as const };
@@ -504,7 +452,7 @@ function readPrivateRegularFile(filePath: string): string {
   }
   let descriptor: number | undefined;
   try {
-    descriptor = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    descriptor = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
     if (!fstatSync(descriptor).isFile()) {
       throw new Error(`Accounts path must be a regular file: ${filePath}`);
     }

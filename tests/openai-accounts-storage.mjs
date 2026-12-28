@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { setImmediate } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,7 +12,7 @@ const sdkRequire = createRequire(import.meta.resolve("@earendil-works/pi-coding-
 const { createJiti } = sdkRequire("jiti");
 
 const jiti = createJiti(import.meta.url);
-const module = await jiti.import("../openai-accounts/accounts.ts");
+const module = await jiti.import("../openai-accounts/account-store.ts");
 const storageModule = await jiti.import("../openai-accounts/storage.ts");
 const { AccountStore } = module;
 const { FileAccountStorageBackend } = storageModule;
@@ -33,7 +35,7 @@ function waitForLine(child, expected) {
   });
 }
 
-function lockWorker(filePath, value, holdMs) {
+function lockWorker(filePath, value) {
   const codingAgent = pathToFileURL(sdkRequire.resolve("jiti")).href;
   const storage = pathToFileURL(join(process.cwd(), "openai-accounts/storage.ts")).href;
   const code = `
@@ -41,17 +43,17 @@ function lockWorker(filePath, value, holdMs) {
     const jiti = createJiti(import.meta.url);
     const { FileAccountStorageBackend } = await jiti.import(${JSON.stringify(storage)});
     const backend = new FileAccountStorageBackend(process.argv[1]);
-    await backend.withLockAsync(async () => {
+    await backend.withLockAsync(async (current) => {
+      const released = new Promise((resolve) => process.stdin.once("data", resolve));
       process.stdout.write("ACQUIRED\\n");
-      await new Promise((resolve) => setTimeout(resolve, Number(process.argv[3])));
-      return { result: null, next: process.argv[2] };
+      await released;
+      return { result: null, next: (current ?? "") + process.argv[2] };
     });
+    process.stdin.destroy();
   `;
-  return spawn(
-    process.execPath,
-    ["--input-type=module", "-e", code, filePath, value, String(holdMs)],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
+  return spawn(process.execPath, ["--input-type=module", "-e", code, filePath, value], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
 }
 
 test(
@@ -86,6 +88,16 @@ test(
       assert.equal(data.providers["openai-codex"].active, "legacy");
       assert.equal(data.providers["openai-codex"].accounts.legacy.access, "opaque");
       assert.equal(data.providers.anthropic.accounts.work.future.length, 3);
+      const legacy = join(root, "legacy.json");
+      const migrated = join(root, "migrated.json");
+      await writeFile(legacy, JSON.stringify(data.providers["openai-codex"]), { mode: 0o600 });
+      assert.equal(
+        (await module.migrateLegacyCodexAccountsFile(legacy, migrated)).status,
+        "migrated",
+      );
+      const restored = await new AccountStore(new FileAccountStorageBackend(migrated)).readAsync();
+      assert.equal(restored.providers["openai-codex"].active, "legacy");
+      assert.equal((await stat(migrated)).mode & 0o777, 0o600);
       assert.equal((await stat(file)).mode & 0o777, 0o600);
       assert.equal((await stat(root)).mode & 0o777, 0o700);
     } finally {
@@ -132,39 +144,106 @@ test(
   },
 );
 
-test(
-  "vendored proper-lockfile serializes independent processes on the same credential " + "file",
-  async () => {
-    const root = await mkdtemp(join(tmpdir(), "pae-account-cross-process-"));
-    const file = join(root, "pi-accounts.json");
-    let first;
-    let second;
-    try {
-      first = lockWorker(file, "first-writer", 150);
-      await waitForLine(first, "ACQUIRED");
-      second = lockWorker(file, "second-writer", 0);
-      const firstExit = new Promise((resolve, reject) => {
-        first.once("error", reject);
-        first.once("exit", (code) =>
-          code === 0 ? resolve() : reject(new Error(`first writer exited ${code}`)),
-        );
-      });
-      const secondAcquired = waitForLine(second, "ACQUIRED");
-      await firstExit;
-      await secondAcquired;
-      const secondExit = new Promise((resolve, reject) => {
-        second.once("error", reject);
-        second.once("exit", (code) =>
-          code === 0 ? resolve() : reject(new Error(`second writer exited ${code}`)),
-        );
-      });
-      await secondExit;
-      assert.equal(await readFile(file, "utf8"), "second-writer");
-      assert.equal((await stat(file)).mode & 0o777, 0o600);
-    } finally {
-      first?.kill("SIGTERM");
-      second?.kill("SIGTERM");
-      await rm(root, { recursive: true, force: true });
+test("permanent flock serializes writers across JSON replacement and holder death", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pae-account-cross-process-"));
+  const file = join(root, "pi-accounts.json");
+  let first, second;
+  try {
+    first = lockWorker(file, "first");
+    await waitForLine(first, "ACQUIRED");
+    const inode = (await stat(`${file}.flock`)).ino;
+    const backend = new FileAccountStorageBackend(file, { waitMs: 0 });
+    await assert.rejects(
+      backend.withLockAsync(async () => ({ result: null })),
+      {
+        code: "ELOCKED",
+      },
+    );
+    const firstExit = once(first, "close");
+    first.stdin.end("commit");
+    assert.deepEqual(await firstExit, [0, null]);
+    second = lockWorker(file, "second");
+    await waitForLine(second, "ACQUIRED");
+    await assert.rejects(
+      backend.readAsync(async (raw) => raw),
+      { code: "ELOCKED" },
+    );
+    const pending = new FileAccountStorageBackend(file).withLockAsync(async (current) => ({
+      result: null,
+      next: `${current}-last`,
+    }));
+    const secondExit = once(second, "close");
+    second.kill("SIGKILL");
+    await secondExit;
+    await pending;
+    assert.equal(await readFile(file, "utf8"), "first-last");
+    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    assert.equal((await stat(`${file}.flock`)).ino, inode);
+    assert.equal((await stat(`${file}.flock`)).mode & 0o777, 0o600);
+  } finally {
+    first?.kill("SIGKILL");
+    second?.kill("SIGKILL");
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("contended acquisition yields and cancellation joins it without publishing", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pae-account-cancel-"));
+  const file = join(root, "pi-accounts.json");
+  let holder;
+  try {
+    holder = lockWorker(file, "initial");
+    await waitForLine(holder, "ACQUIRED");
+    const backend = new FileAccountStorageBackend(file);
+    const controller = new AbortController();
+    let calls = 0;
+    const mutation = async () => ({ result: ++calls, next: "cancelled" });
+    const pending = backend.withLockAsync(mutation, controller.signal);
+    const rejected = assert.rejects(pending, { name: "AbortError" });
+    await setImmediate();
+    assert.equal(calls, 0);
+    controller.abort();
+    await rejected;
+    const exited = once(holder, "close");
+    holder.stdin.end("commit");
+    await exited;
+    const during = new AbortController();
+    await assert.rejects(
+      backend.withLockAsync(async () => {
+        during.abort();
+        return mutation();
+      }, during.signal),
+      { name: "AbortError" },
+    );
+    assert.equal(calls, 1);
+    assert.equal(await backend.readAsync(async (raw) => raw), "initial");
+  } finally {
+    holder?.kill("SIGKILL");
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("storage rejects linked JSON and nonprivate or linked lock files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pae-account-private-"));
+  const file = join(root, "pi-accounts.json");
+  const target = join(root, "target");
+  try {
+    await writeFile(target, "fixture", { mode: 0o600 });
+    const backend = new FileAccountStorageBackend(file);
+    let calls = 0;
+    const mutation = async () => ({ result: ++calls, next: "changed" });
+    for (const path of [file, `${file}.flock`]) {
+      await rm(path, { force: true });
+      await symlink(target, path);
+      await assert.rejects(backend.withLockAsync(mutation));
+      await rm(path);
     }
-  },
-);
+    await writeFile(`${file}.flock`, "", { mode: 0o600 });
+    await chmod(`${file}.flock`, 0o644);
+    await assert.rejects(backend.withLockAsync(mutation));
+    assert.equal(calls, 0);
+    assert.equal(await readFile(target, "utf8"), "fixture");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
