@@ -276,6 +276,10 @@
                 piPackage = self.packages.${system}.pi;
                 extensionBundle = self.packages.${system}.default;
               };
+              paseo-bridge-contract = import ./nix/paseo-bridge-contract-check.nix {
+                inherit pkgs;
+                extensionBundle = self.packages.${system}.default;
+              };
               btw-runtime = import ./nix/btw-runtime-check.nix {
                 inherit pkgs;
                 piPackage = self.packages.${system}.pi;
