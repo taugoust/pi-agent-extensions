@@ -2795,6 +2795,7 @@ export class TuiNativeManager {
         if (this.closed) return groups;
         const { childId, taskId, attempt, directory } = c;
         const identity = { childId, taskId, attempt, directory };
+        const { state, report, runSequence, reaped, exited, terminalOutcomeArtifact } = c;
         const reapingToken = g.reapingToken;
         const cleanupRequest = c.cleanupRequests?.prepare_reap?.logicalRequestId;
         const projections: Array<(fresh: Group, target: Child) => void> = [];
@@ -2807,9 +2808,12 @@ export class TuiNativeManager {
         observations.push((fresh) => {
           const target = this.childForUpdate(g, fresh, identity, workerEpoch);
           if (
-            target.reaped ||
-            target.exited ||
-            (target.runSequence ?? 0) > (c.runSequence ?? 0) ||
+            target.reaped !== reaped ||
+            target.exited !== exited ||
+            target.state !== state ||
+            target.report !== report ||
+            target.runSequence !== runSequence ||
+            target.terminalOutcomeArtifact !== terminalOutcomeArtifact ||
             fresh.reapingToken !== reapingToken ||
             target.cleanupRequests?.prepare_reap?.logicalRequestId !== cleanupRequest
           )

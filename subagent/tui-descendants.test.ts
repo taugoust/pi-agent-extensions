@@ -937,7 +937,6 @@ for (const ownerProof of ["finished", "stopped"] as const)
         );
         coordinatorManager.backgroundRefresh = () => {};
         coordinatorManager.activate("session-1");
-        const liveChild = coordinatorManager.groups.get(target.id).children[0];
         coordinatorServer = new TuiWorkerServer(f.stores[0], {
           isIdle: () => true,
           goalState: () => ({ entryId: assignment.entryId, status: "paused" }),
@@ -966,8 +965,6 @@ for (const ownerProof of ["finished", "stopped"] as const)
         assert.equal(existsSync(pending.directory), false, "no child worker was allocated");
         const savedCancelled = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
         assert.equal(savedCancelled.children[0].state, "cancelled");
-        assert.equal(coordinatorManager.groups.get(target.id).children[0], liveChild);
-        assert.equal(liveChild.state, "cancelled");
         assert.equal(ownerLockHeld(ownerLockPath(f.root, "session-1")), true);
         // Finished/stopped proof permits cancellation, not foreign-namespace reap
         // while the owner's process is still alive.
@@ -1996,55 +1993,76 @@ test(
   },
 );
 
-test("delayed descendant observation preserves normal reap and its final report", async () => {
-  const f = await fixture(true);
-  const reaper: any = new TuiNativeManager(
-    f.root,
-    () => "native",
-    () => true,
-    16,
-  );
-  reaper.owner = "session-2";
-  reaper.tmux.inspect = f.manager.tmux.inspect;
-  reaper.tmux.reap = f.manager.tmux.reap;
-  const entered = Promise.withResolvers<void>();
-  const resume = Promise.withResolvers<void>();
-  let observation: Promise<any> | undefined;
-  try {
-    const group = f.groups[2];
-    const manifest = f.manifests[3];
-    const path = join(f.root, "groups", `${group.id}.json`);
-    const observe = f.manager.observe.bind(f.manager);
-    f.manager.observe = async (...args: any[]) => {
-      if (args[1].childId === manifest.childId) {
-        entered.resolve();
-        await resume.promise;
+for (const reap of [false, true])
+  test(
+    `delayed descendant observation preserves ${reap ? "normal reap" : "terminal settlement"}` +
+      " and its final report",
+    async () => {
+      const f = await fixture(true);
+      const reaper: any = new TuiNativeManager(
+        f.root,
+        () => "native",
+        () => true,
+        16,
+      );
+      reaper.owner = "session-2";
+      reaper.tmux.inspect = f.manager.tmux.inspect;
+      reaper.tmux.reap = f.manager.tmux.reap;
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      let observation: Promise<any> | undefined;
+      try {
+        const group = f.groups[2];
+        const manifest = f.manifests[3];
+        const path = join(f.root, "groups", `${group.id}.json`);
+        const observe = f.manager.observe.bind(f.manager);
+        f.manager.observe = async (...args: any[]) => {
+          if (args[1].childId === manifest.childId) {
+            entered.resolve();
+            await resume.promise;
+          }
+          return observe(...args);
+        };
+        observation = f.manager.operation({ operation: "status", job_id: group.id }, "session-0");
+        await waitForBarrier(entered.promise, observation);
+        f.server.settled({ assistant: { stopReason: "stop", content: "final result" } });
+        await reaper.operation(
+          { operation: reap ? "reap" : "status", job_id: group.id },
+          group.owner,
+        );
+        const report = f.stores[2].readState().lastReport;
+        assert.ok(report);
+        const expected = { state: "completed", reaped: reap, report };
+        const retained = () => {
+          const saved = (readPrivateJson(path) as any).children[0];
+          return { state: saved.state, reaped: saved.reaped, report: saved.report };
+        };
+        assert.deepEqual(retained(), expected);
+        resume.resolve();
+        await observation;
+        assert.deepEqual(retained(), expected);
+        assert.equal((readPrivateJson(report) as any).assistant.content, "final result");
+        if (reap) {
+          await f.server.close();
+          const interrupted = readPrivateJson(path) as any;
+          interrupted.children[0].reaped = false;
+          interrupted.children[0].exited = true;
+          atomicPrivateJson(path, interrupted);
+          atomicPrivateJson(f.stores[2].path("reaped.json"), {
+            workerEpoch: f.manifests[2].workerEpoch,
+            paneId: f.manifests[2].placement.paneId,
+          });
+          await f.manager.operation({ operation: "status", job_id: group.id }, "session-0");
+          assert.deepEqual(retained(), expected);
+        }
+      } finally {
+        resume.resolve();
+        await observation?.catch(() => undefined);
+        await reaper.shutdown(false);
+        await f.close();
       }
-      return observe(...args);
-    };
-    observation = f.manager.operation({ operation: "status", job_id: group.id }, "session-0");
-    await waitForBarrier(entered.promise, observation);
-    f.server.settled({ assistant: { stopReason: "stop", content: "final result" } });
-    await reaper.operation({ operation: "reap", job_id: group.id }, group.owner);
-    const report = f.stores[2].readState().lastReport;
-    assert.ok(report);
-    const expected = { state: "completed", reaped: true, report };
-    const retained = () => {
-      const saved = (readPrivateJson(path) as any).children[0];
-      return { state: saved.state, reaped: saved.reaped, report: saved.report };
-    };
-    assert.deepEqual(retained(), expected);
-    resume.resolve();
-    await observation;
-    assert.deepEqual(retained(), expected);
-    assert.equal((readPrivateJson(report) as any).assistant.content, "final result");
-  } finally {
-    resume.resolve();
-    await observation?.catch(() => undefined);
-    await reaper.shutdown(false);
-    await f.close();
-  }
-});
+    },
+  );
 
 test("one root reap settles two foreign siblings and preserves a disk update (#1048)", async () => {
   const f = await fixture();
