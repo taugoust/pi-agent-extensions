@@ -114,9 +114,9 @@ attach stream, subscriptions, routing or workload-liveness inference is implemen
 
 Build `terminal/dist`, then run `node --test terminal/hc.test.mjs` against an external private core.
 The fixture owner supplies `env -i`, private HOME and XDG paths, `HC_SESSION`, `HC_SOCKET` and
-`HC_BINARY`. Start the core at `$XDG_RUNTIME_DIR/herdr-core/$HC_SESSION.sock` so the same test
-checks explicit and default endpoint resolution. Stop the core afterward. The single real test also
-checks argv, labels, diagnostics and explicit kill.
+`HC_BIN`. Start the core at `$XDG_RUNTIME_DIR/herdr-core/$HC_SESSION.sock` so the same test checks
+explicit and default endpoint resolution. Stop the core afterward. The single real test also checks
+argv, labels, diagnostics and explicit kill.
 
 `tsc -p terminal` emits ESM and declarations into `terminal/dist`. The background-job check builds
 this artifact and exercises its implementation through the migrated placement consumer. The package

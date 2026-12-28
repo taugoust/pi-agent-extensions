@@ -297,6 +297,7 @@
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           goals-taskwarrior = import ./nix/goals-taskwarrior-check.nix { inherit self pkgs; };
           background-job = import ./nix/background-job-check.nix { inherit self pkgs; };
+          herdr = import ./nix/herdr-check.nix { inherit self pkgs; };
         }
       );
 
