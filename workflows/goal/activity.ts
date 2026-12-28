@@ -1,4 +1,16 @@
-import { harnessReadOnlyRegistry, type ReadonlyPage } from "../../shared/harness-readonly.ts";
+import {
+  harnessReadOnlyRegistry,
+  type ReadonlyPage,
+  type ReadonlyJob,
+  type ReadonlySubagentTask,
+} from "../../shared/harness-readonly.ts";
+
+type ActivityItem =
+  | Pick<ReadonlyJob, "jobId" | "status" | "observationOnly" | "fromSubagent">
+  | (Pick<
+      ReadonlySubagentTask,
+      "taskId" | "childId" | "status" | "stale" | "reaped" | "needsAttention"
+    > & { jobId: ReadonlySubagentTask["groupId"]; pendingGuidance: boolean });
 import type { RuntimeLifetime } from "../../shared/runtime-lifetime.ts";
 import { withinDiscoveryBudget } from "../worktree/discovery-budget.ts";
 
@@ -70,7 +82,7 @@ export async function readGoalSessionActivity(ctx: Context, lifetime: RuntimeLif
       const pending = new Set(guidance.values());
       const items = (Array.isArray(page.items) ? page.items : [])
         .slice(0, LIMIT)
-        .flatMap((item) => {
+        .flatMap<ActivityItem>((item) => {
           if (!item || !states.has(item.status)) return [];
           if (kind === "jobs")
             return id(item.jobId)

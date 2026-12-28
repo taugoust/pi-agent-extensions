@@ -10,7 +10,7 @@ export type Status =
   | "lost"
   | "skipped";
 export type State =
-  | { kind: "child"; status: Status; reaped?: boolean; exited?: boolean }
+  | { kind: "child"; status: Status; reaped?: boolean; exited?: true }
   | { kind: "group"; reaping: boolean; allChildrenReaped?: boolean };
 export type GoalIdentity = {
   ownerSessionId: string;
@@ -177,10 +177,42 @@ function goalRecords(evidence: GoalEvidence): boolean | "unknown" {
   const entry = findGoalEntry(evidence);
   return !!entry && exactGoalChild(evidence, entry.child);
 }
-export function step(state: State, event: Event): Result {
+type ChildUpdate = Extract<Event, { type: "settleRetained" | "markExited" | "markReaped" }>;
+type GroupUpdate = Extract<Event, { type: "admitReap" | "finishGroupReap" }>;
+export type BooleanDecisionEvent = Exclude<
+  Event,
+  ChildUpdate | GroupUpdate | Extract<Event, { type: "coordinatorWorktree" | "coordinatorResume" }>
+>;
+type Rejection = Extract<Result, { accepted: false }>;
+export function step(
+  state: State | undefined,
+  event: Extract<Event, { type: "coordinatorWorktree" }>,
+): { accepted: true; decision: "skip" | "reuse" | "create" };
+export function step(
+  state: State | undefined,
+  event: Extract<Event, { type: "coordinatorResume" }>,
+): { accepted: true; decision: "relaunch" | "reuse" | "stop-and-relaunch" };
+export function step(
+  state: State,
+  event: Extract<Event, { type: "markExited" }>,
+): { accepted: true; state: Extract<State, { kind: "child" }> & { exited: true } } | Rejection;
+export function step(
+  state: State,
+  event: ChildUpdate,
+): { accepted: true; state: Extract<State, { kind: "child" }> } | Rejection;
+export function step(
+  state: State,
+  event: GroupUpdate,
+): { accepted: true; state: Extract<State, { kind: "group" }> } | Rejection;
+export function step(
+  state: State,
+  event: BooleanDecisionEvent,
+): { accepted: true; decision: boolean | "unknown" } | Rejection;
+export function step(state: State, event: Event): Result;
+export function step(state: State | undefined, event: Event): Result {
   switch (event.type) {
     case "settleRetained":
-      if (state.kind !== "child") return { accepted: false, reason: "wrongState" };
+      if (state?.kind !== "child") return { accepted: false, reason: "wrongState" };
       return {
         accepted: true,
         state: {
@@ -197,7 +229,7 @@ export function step(state: State, event: Event): Result {
         },
       };
     case "admitReap":
-      if (state.kind !== "group") return { accepted: false, reason: "wrongState" };
+      if (state?.kind !== "group") return { accepted: false, reason: "wrongState" };
       if (state.reaping) return { accepted: false, reason: "alreadyReaping" };
       if (
         event.children.some(
@@ -283,15 +315,15 @@ export function step(state: State, event: Event): Result {
         ),
       };
     case "markExited":
-      if (state.kind !== "child") return { accepted: false, reason: "wrongState" };
+      if (state?.kind !== "child") return { accepted: false, reason: "wrongState" };
       if (event.processProof !== true) return { accepted: false, reason: "evidenceUnavailable" };
       return { accepted: true, state: { ...state, exited: true } };
     case "markReaped":
-      if (state.kind !== "child") return { accepted: false, reason: "wrongState" };
+      if (state?.kind !== "child") return { accepted: false, reason: "wrongState" };
       if (!event.cleanupComplete) return { accepted: false, reason: "incompleteCleanup" };
       return { accepted: true, state: { ...state, reaped: true } };
     case "finishGroupReap":
-      if (state.kind !== "group") return { accepted: false, reason: "wrongState" };
+      if (state?.kind !== "group") return { accepted: false, reason: "wrongState" };
       return {
         accepted: true,
         state: {
@@ -301,7 +333,7 @@ export function step(state: State, event: Event): Result {
         },
       };
     case "reapFlightOwner":
-      if (state.kind !== "group") return { accepted: false, reason: "wrongState" };
+      if (state?.kind !== "group") return { accepted: false, reason: "wrongState" };
       return { accepted: true, decision: !event.closed && event.ownerMatches };
     case "coordinatorWorktree":
       return {

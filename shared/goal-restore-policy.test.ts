@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { step } from "./goal-lifecycle-machine.ts";
-import type { ActiveGoal, RestoreSessionEntry } from "./goal-restore-policy.ts";
+import type { ActiveGoal, GoalStatus, RestoreSessionEntry } from "./goal-state.ts";
 
 function restore<E extends import("./goal-restore-policy.ts").Event>(event: E) {
   return step(undefined, { type: "restore", event });
@@ -97,7 +97,7 @@ test("load rejects a malformed envelope and discards a completed Goal", () => {
 
 test("startup initial policy covers every restore flag, session reason, and Goal status", () => {
   const reasons = ["startup", "reload", "new", "resume", "fork"] as const;
-  const statuses: Array<ActiveGoal["status"] | undefined> = [
+  const statuses: Array<GoalStatus | undefined> = [
     undefined,
     "active",
     "paused",

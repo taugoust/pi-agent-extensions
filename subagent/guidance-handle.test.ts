@@ -9,10 +9,8 @@ import {
   guidanceLaunchEnvironment,
   guidanceTarget,
   requestGuidance,
-  GUIDANCE_ENV,
-  GUIDANCE_HUMAN_KEY,
 } from "./guidance.ts";
-import { workerInteractionsService, WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
+import { GUIDANCE_ENV } from "../shared/guidance-contract.ts";
 import guidanceWorker from "./guidance-worker.ts";
 import { installGuidance } from "./guidance-extension.ts";
 import { guidanceHandle } from "./guidance.ts";
@@ -99,10 +97,7 @@ const identity = (ownerSessionId: string, n = 1) => ({
 async function setup(t: any) {
   const root = await mkdtemp(join(tmpdir(), "guidance-integration-")),
     savedEnv = process.env[GUIDANCE_ENV];
-  const savedHuman = (globalThis as any)[GUIDANCE_HUMAN_KEY],
-    savedInteractions = (globalThis as any)[WORKER_INTERACTIONS_KEY];
   delete process.env[GUIDANCE_ENV];
-  delete (globalThis as any)[GUIDANCE_HUMAN_KEY];
   const owner = harness("owner"),
     notices = inbox();
   installGuidance(owner.pi, root, (_ctx, record) => notices.put(record));
@@ -116,8 +111,6 @@ async function setup(t: any) {
     await owner.event("session_shutdown");
     if (savedEnv === undefined) delete process.env[GUIDANCE_ENV];
     else process.env[GUIDANCE_ENV] = savedEnv;
-    (globalThis as any)[GUIDANCE_HUMAN_KEY] = savedHuman;
-    (globalThis as any)[WORKER_INTERACTIONS_KEY] = savedInteractions;
     await rm(root, { recursive: true, force: true });
   });
   const execute = (
@@ -142,6 +135,8 @@ test("pending guidance survives parent reload and abandoned reload expires", asy
   await owner.event("session_shutdown", { reason: "reload" });
 
   const replacement = harness("owner");
+  // SDK reload retains SessionManager while replacing the extension graph.
+  replacement.ctx.sessionManager = owner.ctx.sessionManager;
   // A fresh module models a replacement extension bundle, not just another install closure.
   const reloadHooks = registerHooks({
     resolve(specifier, context, next) {

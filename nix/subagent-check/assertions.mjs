@@ -15,13 +15,17 @@ assert.equal(background.backgroundSubagentsSurviveShutdown("reload"), true);
 for (const reason of ["quit", "new", "resume", "fork", undefined]) {
   assert.equal(background.backgroundSubagentsSurviveShutdown(reason), false);
 }
-globalThis[permissionProtocol.SUBAGENT_PERMISSION_SELECTION_KEY] = {
+permissionProtocol.installSubagentPermissionSelection({
   protocol: 1,
   selected: true,
   conflict: false,
-};
+});
 assert.throws(() => permissionProtocol.currentSubagentPermissionAuthority(), Error);
-delete globalThis[permissionProtocol.SUBAGENT_PERMISSION_SELECTION_KEY];
+permissionProtocol.installSubagentPermissionSelection({
+  protocol: 1,
+  selected: false,
+  conflict: false,
+});
 
 const permissionRequest = (command) => ({
   subagentId: "reload-child",
@@ -346,7 +350,6 @@ assert.equal(
         protocol: "rest",
         status: "connected",
       }),
-      subagentAdapter: {},
     },
     fullStartup,
   ).kind,
@@ -735,6 +738,7 @@ if (process.platform === "linux") {
   const proxyModule = await import(pathToFileURL(process.argv[9]).href + "?proxy-check");
   const proxy = proxyModule.default?.default ?? proxyModule.default ?? proxyModule;
   const proxyHandlers = new Map();
+  const proxyContext = { sessionManager: {} };
   let proxyBash;
   proxy({
     on(name, handler) {
@@ -756,7 +760,7 @@ if (process.platform === "linux") {
   );
   assert(proxyBash, "child proxy did not register the distinct parent-authorized Bash wrapper");
   assert.equal(proxyBash.name, "parent_bash");
-  await proxyHandlers.get("session_start")();
+  await proxyHandlers.get("session_start")({}, proxyContext);
   await proxyRelay.ready;
   await proxyHandlers.get("before_agent_start")();
   const proxyController = new AbortController();
@@ -791,7 +795,7 @@ if (process.platform === "linux") {
   void proxyRelay.failure.catch(() => {
     gracefulRelayFailed = true;
   });
-  await proxyHandlers.get("session_shutdown")();
+  await proxyHandlers.get("session_shutdown")({ reason: "quit" }, proxyContext);
   await proxyRelay.waitForGracefulShutdown();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(
@@ -892,36 +896,7 @@ assert.equal(
 );
 assert.equal(reloadLaunchRaceManager.activateSession("session-reload-launch-race"), true);
 
-const legacyPendingNotifications = new Set(["reload-notification"]);
-const legacyInFlightNotifications = new Set(["reload-notification-in-flight"]);
-globalThis.__paeBackgroundSubagentNotificationV1 = {
-  idlePending: legacyPendingNotifications,
-  idleInFlight: legacyInFlightNotifications,
-  deliveryClaims: new Set(["legacy-claim"]),
-};
 const notificationState = background.sharedBackgroundSubagentNotificationState();
-assert.equal(
-  notificationState.idlePending,
-  legacyPendingNotifications,
-  "notification migration discarded pending delivery",
-);
-assert.equal(
-  notificationState.idleInFlight,
-  legacyInFlightNotifications,
-  "notification migration discarded in-flight delivery",
-);
-assert(
-  notificationState.deliveryClaims instanceof Map,
-  "notification migration retained incompatible claim identity",
-);
-assert(
-  notificationState.consumed instanceof Set,
-  "notification migration omitted consumption arbitration",
-);
-assert(
-  notificationState.consumptionPending instanceof Set,
-  "notification migration omitted accepted-result tracking",
-);
 assert.equal(background.sharedBackgroundSubagentNotificationState(), notificationState);
 notificationState.idlePending.clear();
 notificationState.idleInFlight.clear();
@@ -937,17 +912,21 @@ const reloadExecution = await reloadManager.start(
   },
 );
 assert.equal(reloadManager.beginReloadAdoption("session-reload", 100), true);
+const reloadOwner = {};
+background.handoffBackgroundRuntime(reloadOwner);
 const reloadedManagerModule = await import(
-  pathToFileURL(process.argv[5]).href + "?manager-v4-reload=1"
+  pathToFileURL(process.argv[5]).href + "?manager-reload=1"
 );
-const adoptedReloadManager = reloadedManagerModule.sharedBackgroundSubagentManager(
-  stateRoot + "-reload",
-);
+let adoptedReloadManager;
 assert.equal(
-  adoptedReloadManager,
-  reloadManager,
-  "hot reload did not adopt the process-owned V4 manager",
+  await reloadedManagerModule.restoreBackgroundRuntime(reloadOwner, () => {
+    adoptedReloadManager = reloadedManagerModule.sharedBackgroundSubagentManager(
+      stateRoot + "-reload",
+    );
+  }),
+  true,
 );
+assert.equal(adoptedReloadManager, reloadManager, "hot reload did not adopt the SDK-owned manager");
 assert.equal(
   adoptedReloadManager.adoptReload("session-reload"),
   true,
@@ -1219,15 +1198,21 @@ assert.equal(
   "failed",
   "stale success overwrote an authoritative failure",
 );
-const sharedChildTracker = background.sharedBackgroundSubagentChildTracker();
-assert.equal(sharedChildTracker, background.sharedBackgroundSubagentChildTracker());
+const sharedChildTracker = reloadedManagerModule.sharedBackgroundSubagentChildTracker();
+assert.equal(sharedChildTracker, reloadedManagerModule.sharedBackgroundSubagentChildTracker());
+reloadedManagerModule.handoffBackgroundRuntime(reloadOwner);
 const reloadedBackground = await import(
   pathToFileURL(process.argv[5]).href + "?child-tracker-reload=1"
 );
 assert.equal(
-  reloadedBackground.sharedBackgroundSubagentChildTracker(),
-  sharedChildTracker,
-  "hot reload replaced process-owned child progress",
+  await reloadedBackground.restoreBackgroundRuntime(reloadOwner, () => {
+    assert.equal(
+      reloadedBackground.sharedBackgroundSubagentChildTracker(),
+      sharedChildTracker,
+      "hot reload replaced SDK-owned child progress",
+    );
+  }),
+  true,
 );
 
 let releaseAllOne;

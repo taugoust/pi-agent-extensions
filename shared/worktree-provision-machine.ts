@@ -1,5 +1,5 @@
-import type { OwnedWorktree, WorktreeBorrower } from "./subagent-worktrees.ts";
-import type { WorktreeIdentity } from "./worker-worktree-context.ts";
+import type { OwnedWorktree, WorktreeBorrower } from "./worktree-contract.ts";
+import type { WorktreeIdentity } from "./worktree-contract.ts";
 
 export type Result<S> = { ok: true; state: S } | { ok: false; state: S };
 

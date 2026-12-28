@@ -1,6 +1,10 @@
-import type { OwnedWorktree } from "./subagent-worktrees.ts";
-import type { ReapIdentity, ReapReport, WorktreeReapRequest } from "./worktree-reap.ts";
-import type { CompletionInspection } from "./worktree-completion.ts";
+import type {
+  OwnedWorktree,
+  ReapIdentity,
+  ReapReport,
+  WorktreeReapRequest,
+  CompletionInspection,
+} from "./worktree-contract.ts";
 import { sameWorktreeBranchIdentity } from "./worktree-physical-identity.ts";
 import { formatRemainingPaths } from "./worktree-completion-machine.ts";
 

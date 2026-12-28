@@ -18,10 +18,11 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-const { default: btw } = await createJiti(import.meta.url).import("../btw/index.ts");
-const { registerSessionRouting, getSessionModelRequestProfile } = await createJiti(
-  import.meta.url,
-).import("../shared/session-routing.ts");
+const load = createJiti(import.meta.url);
+const { default: btw } = await load.import("../btw/index.ts");
+const { registerSessionRouting, getSessionModelRequestProfile } = await load.import(
+  "../shared/session-routing.ts",
+);
 test(
   "actual Pi SDK binds BTW, dispatches only the side stream, preserves main state and " +
     "disposes ownership",

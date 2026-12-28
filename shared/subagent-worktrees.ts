@@ -32,25 +32,19 @@ import {
   type WorktreePhysicalIdentity,
 } from "./worktree-physical-identity.ts";
 
-import type { WorkerWorktreeContext, WorktreeIdentity } from "./worker-worktree-context.ts";
-export type WorktreeOption =
-  | boolean
-  | { changes?: "include" | "exclude"; base?: string; branch?: string };
-export type WorktreeInfo = {
-  path: string;
-  branch: string;
-  baseCommit: string;
-  includedChanges: boolean;
-  identity?: WorktreeIdentity;
-  borrowed?: boolean;
-};
-export type WorktreeBorrower = WorktreeIdentity & {
-  released: boolean;
-  supervisor?: WorktreeIdentity;
-};
+import type {
+  WorkerWorktreeContext,
+  WorktreeIdentity,
+  WorktreeOption,
+  WorktreeInfo,
+  WorktreeBorrower,
+  WorktreeReap,
+  WorktreeReapAudit,
+  OwnedWorktree,
+} from "./worktree-contract.ts";
 const sameWorktreeTask = (a: WorktreeIdentity | undefined, b: WorktreeIdentity | undefined) =>
   !!a && !!b && a.ownerSessionId === b.ownerSessionId && a.taskId === b.taskId;
-import { validateWorktreeCompletion, type WorktreeCompletion } from "./worktree-completion.ts";
+import { validateWorktreeCompletion } from "./worktree-completion-machine.ts";
 import {
   openPathMembership,
   pathMembership,
@@ -66,56 +60,6 @@ import {
   validDirectoryIdentity,
   validPhysicalIdentity,
 } from "./worktree-ownership-store.ts";
-export type WorktreeReap = {
-  version: 1;
-  phase: "intent" | "worktree-removed" | "cleaned";
-  requestedAt: string;
-  branchOid: string;
-  branchIdentity?: string;
-  branchName?: string;
-  branchFsType?: string;
-};
-export type WorktreeReapAudit = {
-  at: string;
-  actorSessionId: string;
-  root?: { ownerSessionId: string; taskId: string; childId: string };
-  recordedIdentity: { ownerSessionId: string; taskId: string; childId: string };
-  requestedRoot?: { ownerSessionId: string; taskId: string; childId: string };
-  reason: string;
-  path: string;
-  recordedPhysicalIdentity?: { dev: string; ino: string; birthtimeMs: string };
-  observedPathIdentity?: { dev: string; ino: string; birthtimeMs: string };
-  provenance: "verified" | "uncertain" | "missing";
-  uncertainty?: string;
-};
-export type OwnedWorktree = {
-  borrowers?: WorktreeBorrower[];
-  reapAudits?: WorktreeReapAudit[];
-  reap?: WorktreeReap;
-  completion?: WorktreeCompletion;
-  retain?: boolean;
-  version: 1;
-  ownerSessionId: string;
-  taskId: string;
-  childId: string;
-  title: string;
-  canonicalDisplayName?: string;
-  repo: string;
-  commonDir: string;
-  path: string;
-  cwd: string;
-  branch: string;
-  baseCommit: string;
-  includedChanges: boolean;
-  /** Only set when this launch allocated a new branch, never for a reused attachment. */
-  branchCreatedByChild?: true;
-  createdAt: string;
-  released: boolean;
-  state: "preparing" | "ready" | "failed";
-  physicalIdentity?: WorktreePhysicalIdentity;
-  checkoutIdentity?: WorktreeDirectoryIdentity;
-  error?: string;
-};
 const registry = () => join(getAgentDir(), "state", "subagent-worktrees-v1");
 const ensurePathMembership = () => openPathMembership(getAgentDir(), false);
 let warnedRegistryBacklog = false;
@@ -505,8 +449,7 @@ export function recordedWorktreeOwner(record: OwnedWorktree) {
   };
 }
 const save = saveOwnedWorktree;
-const queues: Map<string, Promise<unknown>> = ((globalThis as any).__piWorktreeRegistryWritesV1 ??=
-  new Map());
+const queues = new Map<string, Promise<unknown>>();
 /** Hold every repository's allocation lock, taken in sorted order, while `action` runs. */
 export async function withRepositoryAllocations<T>(
   repositories: string[],
@@ -1174,7 +1117,14 @@ async function provisionUnlocked(
   }
   const settings = settingsSnapshot ?? (await loadWorktreeSettings());
   if (settings.kind === "invalid") throw new Error("Worktree settings are invalid");
-  const plans = [];
+  const plans: Array<{
+    child: Child;
+    record: OwnedWorktree;
+    choice: Exclude<WorktreeOption, boolean>;
+    delta: Awaited<ReturnType<typeof capture>> | undefined;
+    head: string;
+    machine: Parameters<typeof provisionStep>[0];
+  }> = [];
   const reservedBranches = new Set<string>();
   const reservedPaths = new Set<string>();
   for (const child of requested) {

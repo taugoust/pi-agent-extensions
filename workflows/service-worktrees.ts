@@ -14,10 +14,10 @@ import {
   ownedWorktreesAtPath,
   recordedWorktreeOwner,
   worktreeGit,
-  type OwnedWorktree,
 } from "../shared/subagent-worktrees.ts";
+import type { OwnedWorktree } from "../shared/worktree-contract.ts";
 import { harnessReadOnlyRegistry } from "../shared/harness-readonly.ts";
-import type { DelegatedGoalEntry } from "./delegated-goals.ts";
+import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
 import { worktreeGoalProvenance } from "./worktree-goal-provenance.ts";
 import { withinDiscoveryBudget, yieldDiscovery } from "./worktree/discovery-budget.ts";
 import { workspaceRepositories } from "./worktree/repositories.js";

@@ -26,6 +26,8 @@ export type ObservabilityRegistry = {
   cache?: ObservabilityService;
 };
 
+export const observations: ObservabilityRegistry = { protocol: 1 };
+
 export function registerObservation(
   pi: ExtensionAPI,
   feature: Feature,
@@ -33,10 +35,8 @@ export function registerObservation(
 ) {
   let service: ObservabilityService | undefined;
   let owner: ExtensionContext["sessionManager"] | undefined;
-  const globals = globalThis as Record<string, unknown>;
   const remove = () => {
-    const registry = globals[OBSERVABILITY_KEY] as ObservabilityRegistry | undefined;
-    if (registry && registry[feature] === service) delete registry[feature];
+    if (observations[feature] === service) delete observations[feature];
     service = undefined;
     owner = undefined;
   };
@@ -44,10 +44,8 @@ export function registerObservation(
     remove();
     const sessionId = ctx.sessionManager.getSessionId();
     owner = ctx.sessionManager;
-    const registry = (globals[OBSERVABILITY_KEY] ??= {
-      protocol: 1,
-    }) as ObservabilityRegistry;
-    if (registry.protocol !== 1) throw new Error("Unsupported observability registry");
+    const registry = observations;
+    Object.assign(globalThis, { [OBSERVABILITY_KEY]: registry });
     const current: ObservabilityService = {
       protocol: 1,
       sessionId,

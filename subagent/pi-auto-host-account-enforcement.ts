@@ -8,17 +8,8 @@ import {
 import { preflightPiAutoAccountRoute } from "./pi-auto-account-routing.ts";
 
 export const PI_AUTO_HOST_ACCOUNT_STORE_FILE_ENV = "PI_AUTO_HOST_ACCOUNT_STORE_FILE";
-const registryKey = Symbol.for("pi-agent-extensions.pi-auto-host-account-enforcement.v1");
-type HostRegistry = {
-  installedHosts: WeakMap<object, Promise<RoutingProfile | undefined>>;
-  failedHostStartupHandlers: WeakSet<object>;
-};
-const globals = globalThis as unknown as Record<symbol, HostRegistry | undefined>;
-const hostRegistry = (globals[registryKey] ??= {
-  installedHosts: new WeakMap(),
-  failedHostStartupHandlers: new WeakSet(),
-});
-const { installedHosts, failedHostStartupHandlers } = hostRegistry;
+const installedHosts = new WeakMap<object, Promise<RoutingProfile | undefined>>();
+const failedHostStartupHandlers = new WeakSet<object>();
 
 /** Fail closed without leaving the RPC host alive when route preflight fails. */
 export function registerPiAutoHostAccountStartupFailure(pi: ExtensionAPI): void {

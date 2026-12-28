@@ -12,10 +12,8 @@ export type AdaptiveSupervisorState = AgentSHRuntimeState & {
   lastError?: string;
 };
 
-export type AdaptiveSubagentBridge = {
-  getSupervisorState(): AdaptiveSupervisorState;
-  subagentAdapter?: unknown;
-};
+import type { AgentSHPiAPI } from "../sandbox/api.ts";
+export type AdaptiveSubagentBridge = Pick<AgentSHPiAPI, "getSupervisorState" | "subagentAdapter">;
 
 export type AdaptiveSubagentBackend =
   | { kind: "native" }
@@ -37,15 +35,7 @@ export function selectSubagentBackend(
     state = { configured: true, active: false };
   }
   const disposition = agentSHRuntimeDisposition(startup, state);
-  const adapter = bridge?.subagentAdapter as
-    | { execute?: unknown; detailsFailed?: unknown; renderCall?: unknown; renderResult?: unknown }
-    | undefined;
-  const adapterValid =
-    typeof adapter?.execute === "function" &&
-    typeof adapter.detailsFailed === "function" &&
-    typeof adapter.renderCall === "function" &&
-    typeof adapter.renderResult === "function";
-  if (disposition.kind === "full" && adapterValid) return { kind: "agentsh" };
+  if (disposition.kind === "full" && bridge?.subagentAdapter) return { kind: "agentsh" };
   if (disposition.kind === "native" || disposition.kind === "guard-only") return { kind: "native" };
 
   const detail = state?.lastError

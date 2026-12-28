@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { installWorkflowService } from "../workflows/service-contract.ts";
 import { test } from "node:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -844,13 +845,12 @@ test("hung Goal RPC force-stops, reconciles parent state, then reaps", async () 
       ],
     },
   );
-  const oldWorkflowService = (globalThis as any).__paeWorkflowsV1;
-  (globalThis as any).__paeWorkflowsV1 = {
+  const releaseWorkflow = installWorkflowService({
     async reconcileVerifiedStoppedGoal(identity: any, proof: any) {
       goalPauseReconciliations++;
       return await registry.reconcileVerifiedStoppedChild(fixture.owner, identity, proof);
     },
-  };
+  });
   fixture.manager.tmux.inspect = async () => ({
     dead: processStopped,
     panePid: 21,
@@ -920,7 +920,7 @@ test("hung Goal RPC force-stops, reconciles parent state, then reaps", async () 
     assert.equal(fixture.group.children[0].reaped, true);
     assert.equal(goalPauseReconciliations, 2, "reap retries durable Goal stop reconciliation");
   } finally {
-    (globalThis as any).__paeWorkflowsV1 = oldWorkflowService;
+    releaseWorkflow();
     fixture.releaseCancel();
     await fixture.worker.close().catch(() => {});
     await fixture.manager.shutdown(false);

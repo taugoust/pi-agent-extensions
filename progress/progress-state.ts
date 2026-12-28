@@ -317,8 +317,9 @@ export function readScopedProgress(
     }
     if (goalKey !== null || entry.type !== "message") continue;
     const message = entry.message;
+    if (message.role !== "toolResult" || message.isError) continue;
     const ownedByGoal = (message.details as any)?.goalId;
-    if (message.role !== "toolResult" || message.isError || ownedByGoal) continue;
+    if (ownedByGoal) continue;
     const result = decodePersistedResult(message.toolName, message.details);
     if (result !== undefined) restored = result.steps;
   }

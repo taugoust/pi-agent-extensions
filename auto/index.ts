@@ -3,7 +3,11 @@ import type {
   ExtensionCommandContext,
   ExtensionContext,
 } from "@mariozechner/pi-coding-agent";
-import type { AgentSHSupervisorMetadata, AgentSHSupervisorStatus } from "../sandbox/api.js";
+import {
+  agentSH,
+  type AgentSHSupervisorMetadata,
+  type AgentSHSupervisorStatus,
+} from "../sandbox/api.js";
 import { type AutoAction, writeAutoActionRequest } from "./request.js";
 
 type DraftIdentity = {
@@ -33,8 +37,8 @@ function draftIdentity(): DraftIdentity {
   if (!/^[0-9a-f]{64}$/.test(authorization))
     throw new Error("Draft action authorization is malformed");
 
-  const state = globalThis.__AGENTSH_PI__?.getSupervisorState();
-  const metadata = globalThis.__AGENTSH_PI__?.getSupervisorMetadata() ?? state?.metadata;
+  const state = agentSH?.getSupervisorState();
+  const metadata = agentSH?.getSupervisorMetadata() ?? state?.metadata;
   if (state?.sessionId && state.sessionId !== sessionId) {
     throw new Error("Live AgentSH session does not match this Draft");
   }

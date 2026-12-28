@@ -18,6 +18,6 @@ export NODE_PATH=
 mkdir -p "$HOME" "$PI_CODING_AGENT_DIR"
 node --test "$source_root/tests/account-managed-auth.test.mjs"
 timeout 150s node "$source_root/tests/package-load.mjs" "$pi_package/bin/pi" \
-  "$bundle/openai-accounts" "$bundle/openai-usage" --expect accounts '!usage'
+  "$bundle/index.ts" --expect accounts '!usage'
 mkdir -p "$out"
 printf 'Account commands verified in the immutable Pi runtime.\n' >"$out/result"

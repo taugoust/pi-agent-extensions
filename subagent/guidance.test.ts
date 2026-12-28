@@ -12,10 +12,13 @@ import {
   requestGuidance,
   guidanceLaunchEnvironment,
   guidanceRebinding,
-  GUIDANCE_ENV,
   validateGuidanceInput,
 } from "./guidance.ts";
-import type { GuidanceRecord, GuidanceInput } from "./guidance.ts";
+import {
+  GUIDANCE_ENV,
+  type GuidanceRecord,
+  type GuidanceInput,
+} from "../shared/guidance-contract.ts";
 import { readBinding, rebindGuidance } from "./guidance-binding.ts";
 import { processStartToken } from "../shared/process-identity.mjs";
 

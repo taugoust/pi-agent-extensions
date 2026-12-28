@@ -1,9 +1,11 @@
-import type { GoalRuntime } from "./goal/runtime.js";
-import { validateDelegatedGoals, type DelegatedGoalEntry } from "./delegated-goals.ts";
+import type { ActiveGoal } from "../shared/goal-state.ts";
+import type { GoalContinuationLimits } from "../shared/delegated-goal-policy.ts";
+import { validateDelegatedGoals } from "./delegated-goals.ts";
+import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
 
 export const BINDING = "delegated-goal-child-binding-v1";
-type Goal = NonNullable<GoalRuntime["activeGoal"]>;
-type Limits = GoalRuntime["continuationLimits"];
+type Goal = ActiveGoal;
+type Limits = GoalContinuationLimits;
 export type Phase =
   | "unbound"
   | "bound"
@@ -188,6 +190,12 @@ function goalView({ goal, completed, terminal, tasks }: ViewInput) {
     : null;
 }
 /** Pure binding authority. Command serialization and all runtime effects stay in the shell. */
+export type ResumeResult = Exclude<Result, { rejection: string }> & { goal: Goal };
+export function step(
+  state: State,
+  event: Extract<Event, { type: "resume" }>,
+): ResumeResult | Extract<Result, { rejection: string }>;
+export function step(state: State, event: Event): Result;
 export function step(state: State, event: Event): Result {
   const accept = (next = state, effects: Effect[] = []): Result => ({ state: next, effects });
   const reject = (rejection: Rejection, message: string): Result => ({ state, rejection, message });

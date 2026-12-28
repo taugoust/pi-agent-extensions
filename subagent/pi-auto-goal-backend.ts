@@ -6,8 +6,14 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ownedWorktrees } from "../shared/subagent-worktrees.ts";
 import { type TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
-import { type DelegatedGoalChild, type PiAutoGoalView } from "../workflows/delegated-goals.ts";
-import { type GoalPr, parsePrRef } from "../workflows/goal/prs.ts";
+import type {
+  DelegatedGoalChild,
+  PiAutoGoalView,
+  GoalOriginBinding,
+  DelegatedGoalClearVerification,
+} from "../workflows/delegated-goal-contract.ts";
+import { parsePrRef } from "../workflows/goal/prs.ts";
+import type { GoalPr } from "../shared/goal-state.ts";
 import {
   type HumanForgetReport,
   isHumanForgetResourceStatus,
@@ -39,7 +45,7 @@ import { callTuiWorker } from "./tui-worker-client.ts";
 import { readPrivateJson } from "./tui-worker-store.ts";
 import { buildPiAutoRepositoryBindings } from "./tui-worker-tmux.ts";
 import { ManagedGoalStopPendingError, waitForGoalStop } from "./goal-stop.ts";
-import type { TuiNativeManager } from "./tui-native.ts";
+import type { PiAutoGoalController } from "./pi-auto-goal-controller.ts";
 
 const PI_AUTO_STATUS_TIMEOUT_MS = 30_000;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -153,15 +159,15 @@ function runPiAutoGoalResourceInspect(
 }
 
 /** Pi Auto Goal checks. They read the manager's retained worker state but never change it. */
-export class PiAutoGoalBackend {
-  private readonly manager: TuiNativeManager;
-  constructor(manager: TuiNativeManager) {
+export class PiAutoGoalBackend<
+  C extends Pick<DelegatedGoalChild, "taskId" | "childId"> & { reaped?: boolean },
+  G extends { children: C[] },
+> {
+  private readonly manager: PiAutoGoalController<C, G>;
+  constructor(manager: PiAutoGoalController<C, G>) {
     this.manager = manager;
   }
-  async preparePiAutoGoalOrigins(
-    roots: string[],
-    origins?: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
-  ) {
+  async preparePiAutoGoalOrigins(roots: string[], origins?: GoalOriginBinding[]) {
     return await buildPiAutoRepositoryBindings(roots, origins);
   }
   private async piAutoGoalState(owner: string, child: DelegatedGoalChild, entryId: string) {
@@ -185,8 +191,7 @@ export class PiAutoGoalBackend {
       throw new Error("Pinned Pi Auto executable or repository bindings changed");
     const manifest = readPrivateJson(manifestPath);
     const repositories = retained.repositoryBindings as PiAutoRepositoryBinding[];
-    const origins =
-      retained.originBindings as import("../workflows/delegated-goals.ts").GoalOriginBinding[];
+    const origins = retained.originBindings as GoalOriginBinding[];
     if (
       origins.some((origin, index) => {
         const attempt = repositories[index];
@@ -267,7 +272,7 @@ export class PiAutoGoalBackend {
     owner: string,
     child: DelegatedGoalChild,
     entryId: string,
-    expectedOrigins: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
+    expectedOrigins: GoalOriginBinding[],
   ): Promise<
     | {
         piAutoContinuity?: {
@@ -286,7 +291,7 @@ export class PiAutoGoalBackend {
     owner: string,
     child: DelegatedGoalChild,
     entryId: string,
-    expectedOrigins: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
+    expectedOrigins: GoalOriginBinding[],
   ): Promise<
     | {
         piAutoContinuity?: {
@@ -579,10 +584,7 @@ export class PiAutoGoalBackend {
       );
   }
   /** Fresh clear-only authority; never reused by normal stop or launch reconciliation. */
-  async verifyGoalClearable(
-    owner: string,
-    context: import("../workflows/delegated-goals.ts").DelegatedGoalClearVerification,
-  ) {
+  async verifyGoalClearable(owner: string, context: DelegatedGoalClearVerification) {
     const { entry, child, intent, entryRevision } = context;
     if (
       !child ||

@@ -1,20 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { initialState, step, type State, type Event } from "./delegated-goal-machine.ts";
-import {
-  MAX_GOAL_PRS,
-  MAX_PI_AUTO_GOAL_PRS,
-  parsePrRef,
-  type GoalCheck,
-  type GoalPr,
-} from "./goal/prs.ts";
+import { MAX_GOAL_PRS, MAX_PI_AUTO_GOAL_PRS, parsePrRef } from "./goal/prs.ts";
 import { assertHostPrCoverage } from "./goal/host-publication-gate.ts";
 import { humanForgetReceiptDigest, validHumanForgetReceipt } from "./goal-recovery-receipts.ts";
 import { validateGoalOriginBindings } from "./delegated-goal-transitions.ts";
-import type { GoalStatus } from "../shared/goal-model.ts";
-import type { GoalStory, GoalQuestionReply } from "./goal-story.ts";
+import type { GoalCheck, GoalPr } from "../shared/goal-state.ts";
+import type { GoalStory, GoalQuestionReply } from "./goal-story-contract.ts";
 import type { GoalPlanning, GoalPlanningAction } from "./goal-planning.ts";
 import type { GoalDiagnostics } from "./goal-diagnostics.ts";
-import type { GoalReviewReference } from "./goal-review.ts";
+import type { GoalReviewReference } from "./goal-review-contract.ts";
 import type { GoalContinuationLimits } from "../shared/delegated-goal-policy.ts";
 export { DEDICATED_GOAL_LIMITS } from "../shared/delegated-goal-policy.ts";
 import { isDelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
@@ -24,237 +18,27 @@ import {
   type HumanForgetReport,
 } from "./human-goal-forget.ts";
 
-export type DelegatedGoalStatus = GoalStatus;
-export type DelegatedGoalStopProof = {
-  sessionId: string;
-  entryId: string;
-  taskId: string;
-  childId: string;
-  jobId: string;
-  attempt: number;
-  workerEpoch: string;
-  paneId: string;
-  stoppedAt: string;
-};
-export type DelegatedGoalChild = {
-  backend?: "native" | "pi-auto";
-  piAutoWorkerBin?: string;
-  repos?: string[];
-  taskId: string;
-  childId: string;
-  jobId: string;
-  attempt: number;
-  model?: string;
-};
-export type GoalOriginBinding = {
-  name: string;
-  repository: string;
-  assigned_branch: string;
-  baseline_commit: string;
-  forgeRepository?: string;
-};
-export type DelegatedGoalStartPreparation = {
-  backend: "native" | "pi-auto";
-  originBindings?: GoalOriginBinding[];
-};
-export type DelegatedGoalResumePreparation = {
-  piAutoContinuity?: {
-    stateDirectory: string;
-    resumeDraftId: string;
-    repositoryBindings: GoalOriginBinding[];
-    priorResourceRecordPath: string;
-    priorManifestPath: string;
-  };
-};
-export type RequiredGoalPr = { forgeRepository: string; branch: string; headSha: string };
-export type DelegatedGoalCompletionVerification = {
-  requiresPrs?: boolean;
-  requiredPrs?: RequiredGoalPr[];
-  hostChecks?: GoalCheck[];
-  hostPrs?: GoalPr[];
-};
-/** Read-only host/Go diagnostics. Never persisted or used as lifecycle evidence. */
-export type PiAutoGoalView = {
-  draftId: string | null;
-  checkedAt: number | null;
-  vm: Array<{
-    kind: "vm_launch" | "vm_identity" | "vm_boot";
-    key: string;
-    status: "present" | "gone" | "unknown";
-  }>;
-  summary: string;
-};
-export type DelegatedGoalEntry = {
-  id: string;
-  revision: number;
-  policyRevision?: number;
-  text: string;
-  repos?: string[];
-  /** Original lifetime pins, independent of each subsequent Draft's baseline. */
-  originBindings?: GoalOriginBinding[];
-  /** Host-owned denial budget carried across Pi Auto Drafts. */
-  denialBudget?: { total: number; consecutive: number; stopped: boolean };
-  brief?: string;
-  status: DelegatedGoalStatus;
-  tasks: Array<{
-    id: string;
-    text: string;
-    status: "pending" | "in_progress" | "completed" | "blocked";
-  }>;
-  child: DelegatedGoalChild | null;
-  tokenBudget: number | null;
-  tokensUsed: number;
-  continuationLimits?: Partial<GoalContinuationLimits>;
-  automaticTurns: number;
-  noProgressTurns: number;
-  summary: string | null;
-  waiting: string | null;
-  story?: GoalStory;
-  review?: GoalReviewReference[];
-  reviewTruncated?: boolean;
-  diagnostics?: GoalDiagnostics;
-  planning?: GoalPlanning;
-  /** Pull or merge requests the goal produced, as its coordinator last saw them. */
-  prs?: GoalPr[];
-  /** The goal's last merge-gate run for each PR, run by the coordinator's harness. */
-  checks?: GoalCheck[];
-  /** Main-host metadata; worker observations never overwrite it. */
-  hostPrs?: GoalPr[];
-  hostChecks?: GoalCheck[];
-  /** Canonical refs captured only from trusted initialPrs at saved create. */
-  initialHostPrRefs?: string[];
-  hostPrFailures?: Array<{
-    ref: string;
-    event: string;
-    eventId: string;
-    at: number;
-    reason: string;
-  }>;
-  /** Projection only: not a lifecycle transition or authority to execute. */
-  observation?: { state: "current" | "unavailable"; at?: number; reason?: string };
-  /** Transient display projection from the exact retained host attempt, never the child RPC. */
-  piAuto?: PiAutoGoalView;
-  /** Authenticated process-stop provenance used to pause a Goal without its dead child RPC. */
-  stopProof?: DelegatedGoalStopProof;
-};
-export type ClearRecoveryReceipt = {
-  clearRequestId: string;
-  clearRequestFingerprint: string;
-  clearRequest: DelegatedGoalRequest;
-  intent: DelegatedGoalIntent;
-  entryId: string;
-  entryRevision: number;
-  clearedRevision: number;
-  child: DelegatedGoalChild | null;
-};
-export type HumanForgetCommitReceipt = {
-  owner: string;
-  entryId: string;
-  expectedRevision: number;
-  child: DelegatedGoalChild | null;
-  pendingIntent: DelegatedGoalIntent | null;
-  entryDigest: string;
-  removedRegistryRevision: number;
-  receiptDigest: string;
-};
-export type DelegatedGoals = {
-  version: 1;
-  revision: number;
-  entries: DelegatedGoalEntry[];
-  /** Internal crash-recovery receipts. Omitted from public snapshots. */
-  clearRecoveryReceipts?: ClearRecoveryReceipt[];
-  humanForgetReceipts?: HumanForgetCommitReceipt[];
-};
-export type DelegatedGoalAction =
-  | "goals.create"
-  | "goals.start"
-  | "goals.pause"
-  | "goals.resume"
-  | "goals.edit"
-  | "goals.limits"
-  | "goals.clear"
-  | "goals.complete"
-  | "goals.add_task"
-  | "goals.tasks"
-  | "goals.answer"
-  | "goals.reference"
-  | "goals.pr"
-  | GoalPlanningAction;
-export type DelegatedGoalRequest = {
-  action: DelegatedGoalAction;
-  requestId: string;
-  expectedGoalId: string | null;
-  expectedEntryRevision?: number;
-  expectedPolicyRevision?: number;
-  expectedRegistryRevision?: number;
-  objective?: string;
-  repos?: string[];
-  pr?: string;
-  remove?: boolean;
-  brief?: string;
-  text?: string;
-  tokenBudget?: number | null;
-  /** Atomic checklist creation; IDs are allocated by the canonical registry. */
-  initialTasks?: Array<
-    | string
-    | {
-        text: string;
-        status: "pending" | "in_progress" | "completed" | "blocked";
-      }
-  >;
-  /** Freshly checked PR metadata prepared by the authenticated saved-goal service. */
-  initialPrs?: { prs: GoalPr[]; checks: GoalCheck[] };
-  reviewTitle?: string;
-  reviewTarget?: string;
-  reviewRole?: "source" | "deliverable";
-  taskId?: string;
-  waitsFor?: string[];
-  blockerReason?: string;
-  blockerEvidence?: string;
-  blockerTaskId?: string;
-  blockerId?: string;
-  questionId?: string;
-  questionRevision?: number;
-  workerEpoch?: string;
-  answer?: GoalQuestionReply["answer"];
-  continuationLimits?: Partial<GoalContinuationLimits>;
-  user_authorized?: boolean;
-  summary?: string;
-  /** Set only by the Work tab service: the user marks the goal complete as an
-   * override, regardless of open tasks, blockers, questions or PRs. */
-  userOverride?: boolean;
-  /** Fresh merge-gate results for every recorded PR, run by the saved-goal service. */
-  checkedPrs?: { prs: GoalPr[]; checks: GoalCheck[] };
-  /** Explicit parent verification for existing tasks; never an implicit blanket completion. */
-  taskEvidence?: Array<{ taskId: string; evidence: string }>;
-  taskEdits?: Array<{ id?: string; text?: string; before_task_id?: string | null }>;
-  removeTaskIds?: string[];
-};
-/** Child execution is deliberately injected: this registry never runs a parent goal. */
-export type DelegatedGoalObservation = Partial<
-  Pick<
-    DelegatedGoalEntry,
-    | "status"
-    | "tasks"
-    | "tokensUsed"
-    | "automaticTurns"
-    | "noProgressTurns"
-    | "summary"
-    | "waiting"
-    | "story"
-    | "diagnostics"
-    | "review"
-    | "prs"
-    | "checks"
-  > & { executionStopped?: boolean }
->;
+import type {
+  DelegatedGoalStopProof,
+  DelegatedGoalChild,
+  GoalOriginBinding,
+  DelegatedGoalStartPreparation,
+  DelegatedGoalResumePreparation,
+  RequiredGoalPr,
+  DelegatedGoalCompletionVerification,
+  PiAutoGoalView,
+  DelegatedGoalEntry,
+  ClearRecoveryReceipt,
+  HumanForgetCommitReceipt,
+  DelegatedGoals,
+  DelegatedGoalAction,
+  DelegatedGoalRequest,
+  DelegatedGoalObservation,
+  DelegatedGoalClearVerification,
+  DelegatedGoalIntent,
+  DelegatedGoalExecutor,
+} from "./delegated-goal-contract.ts";
 type ReadonlyEntry = Readonly<DelegatedGoalEntry>;
-export type DelegatedGoalClearVerification = Readonly<{
-  entry: ReadonlyEntry;
-  child: Readonly<DelegatedGoalChild>;
-  intent: Readonly<DelegatedGoalIntent>;
-  entryRevision: number;
-}>;
 function savedGoalContractUpdate(previous: DelegatedGoalEntry, next: DelegatedGoalEntry) {
   const oldTasks = new Map(previous.tasks.map((task) => [task.id, task]));
   const newTasks = new Map(next.tasks.map((task) => [task.id, task]));
@@ -284,68 +68,6 @@ function savedGoalContractUpdate(previous: DelegatedGoalEntry, next: DelegatedGo
     sections.push(`The goal brief changed to: ${next.brief ?? "(cleared)"}`);
   return sections.join("\n\n");
 }
-
-export interface DelegatedGoalExecutor {
-  /** Live preflight; object presence alone does not authorize executable tools. */
-  executionAvailable?(entry?: ReadonlyEntry): boolean;
-  executionUnavailableReason?(entry?: ReadonlyEntry): string | null;
-  preflight?(entry: ReadonlyEntry, action: "goals.start" | "goals.resume"): Promise<void>;
-  prepareStart?(entry: ReadonlyEntry): Promise<DelegatedGoalStartPreparation>;
-  start(
-    entry: ReadonlyEntry,
-    preparation?: DelegatedGoalStartPreparation,
-  ): Promise<DelegatedGoalChild>;
-  prepareResume?(entry: ReadonlyEntry): Promise<DelegatedGoalResumePreparation | undefined>;
-  resume(
-    entry: ReadonlyEntry,
-    preparation?: DelegatedGoalResumePreparation,
-  ): Promise<DelegatedGoalChild>;
-  /** Runs the Goal in the attempt Start or Resume returned, once the registry saved it. A restore
-   * repeats that for a saved active Goal whose attempt may not have started or resumed it yet. */
-  activate?(entry: ReadonlyEntry, how: "start" | "resume" | "restore"): void;
-  pause(entry: ReadonlyEntry): Promise<void | DelegatedGoalObservation>;
-  updateLimits?(entry: ReadonlyEntry): Promise<void>;
-  steer?(entry: ReadonlyEntry, message: string): Promise<void>;
-  observe?(entry: ReadonlyEntry): Promise<DelegatedGoalObservation | null>;
-  /** Read-only diagnostics, including inactive attempts. No stop or recovery effects. */
-  piAutoGoalView?(entry: ReadonlyEntry): Promise<PiAutoGoalView>;
-  answer?(
-    entry: ReadonlyEntry,
-    reply: GoalQuestionReply,
-    requestId: string,
-  ): Promise<DelegatedGoalObservation>;
-  verifyStopped?(entry: ReadonlyEntry): Promise<void>;
-  /** The newest coordinator attempt assigned to this Goal, linked or not. Null when none. */
-  findLaunch?(entry: ReadonlyEntry): Promise<DelegatedGoalChild | null>;
-  /** Clear-only proof for an exact unresolved initial pi-auto Start. */
-  verifyClearable?(context: DelegatedGoalClearVerification): Promise<void>;
-  /** Read-only eligibility after automatic recovery refuses. This is not cleanup proof. */
-  verifyLegacyForget?(
-    entry: ReadonlyEntry,
-    pendingIntent: Readonly<DelegatedGoalIntent> | null,
-  ): Promise<void>;
-  /** Read-only resource report for the human UI. Never authorizes cleanup or Forget. */
-  humanForgetReport?(entry: ReadonlyEntry): Promise<HumanForgetReport>;
-  verifyCleanup?(entry: ReadonlyEntry): Promise<void>;
-  verifyCompletion?(entry: ReadonlyEntry): Promise<void | DelegatedGoalCompletionVerification>;
-  registerPr?(entry: ReadonlyEntry, ref: string): Promise<{ pr: GoalPr; check: GoalCheck }>;
-  requiredPrs?(entry: ReadonlyEntry): Promise<RequiredGoalPr[]>;
-  reviewRoot?(entry: ReadonlyEntry): Promise<string>;
-  registerReview?(
-    entry: ReadonlyEntry,
-    title: string,
-    target: string,
-    role: "source" | "deliverable",
-  ): Promise<GoalReviewReference>;
-}
-export type DelegatedGoalIntent = {
-  requestId: string;
-  action: string;
-  entryId: string;
-  expectedEntryRevision: number;
-  previousChild?: DelegatedGoalChild | null;
-  writerEpoch?: string;
-};
 
 /** Runs a child effect behind the write-ahead journal. */
 type EffectFence = <T>(call: () => Promise<T>) => Promise<T>;
@@ -1452,7 +1174,7 @@ export class DelegatedGoalRegistry {
       if (r.userOverride !== true) {
         if (!this.executor.verifyCompletion)
           throw new Error("Pi Auto host completion verification is unavailable");
-        const verification = await this.executor.verifyCompletion(copy(entry));
+        const verification = (await this.executor.verifyCompletion(copy(entry))) || undefined;
         if (verification?.hostChecks) entry.hostChecks = copy(verification.hostChecks);
         if (verification?.hostPrs) entry.hostPrs = copy(verification.hostPrs);
       }

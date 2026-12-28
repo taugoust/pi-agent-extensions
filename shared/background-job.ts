@@ -5,7 +5,13 @@ import { initial as cleanupInitial, step as cleanupStep } from "./worker-job-cle
 
 /** Trusted in-process controller, permanently bound to the actual local Pi
  * session. Never accepts a model-selected session or delegated owner override. */
-export const LOCAL_JOB_CONTROLLER_KEY = "__paeLocalJobControllerV1";
+let controller: LocalJobController | undefined;
+export function installLocalJobController(value: LocalJobController): () => void {
+  controller = value;
+  return () => {
+    if (controller === value) controller = undefined;
+  };
+}
 /** A worker can cancel only its own active command jobs, never adopted observations or panes. */
 export function isWorkerOwnedActiveJob(
   record: {
@@ -66,7 +72,6 @@ export function countOwnedActiveJobs(
 }
 
 export type LocalJobController = {
-  protocol: 1;
   sessionId: string;
   execute(callId: string, params: TuiWorkerJobParams, signal?: AbortSignal): Promise<any>;
   activeJobs?(): Promise<number>;
@@ -80,19 +85,22 @@ export type LocalJobController = {
     jobId?: string,
   ): Promise<string | null | undefined>;
   attestVerification?(
-    run: import("../subagent/acceptance.ts").VerificationRun,
-    identity: import("../subagent/acceptance.ts").VerificationIdentity,
+    run: import("./verification-contract.ts").VerificationRun,
+    identity: import("./verification-contract.ts").VerificationIdentity,
   ): Promise<boolean>;
   prepareReap?(preserve: (records: unknown) => Promise<void>): Promise<() => void>;
 };
 export function localJobController(sessionId: string): LocalJobController | undefined {
-  const controller = (globalThis as any)[LOCAL_JOB_CONTROLLER_KEY] as
-    | LocalJobController
-    | undefined;
-  return controller?.protocol === 1 && controller.sessionId === sessionId ? controller : undefined;
+  return controller?.sessionId === sessionId ? controller : undefined;
 }
 
-export const JOB_BROKER_KEY = "__paeParentJobBrokerV1";
+let broker: ParentJobBroker | undefined;
+export function installParentJobBroker(value: ParentJobBroker): () => void {
+  broker = value;
+  return () => {
+    if (broker === value) broker = undefined;
+  };
+}
 export const JOB_REQUEST_TITLE = "pi-parent-background-job-v1";
 export type JobParams = {
   action:
@@ -145,7 +153,6 @@ export type ParentJobIdentity = {
   placement?: JobPlacement;
 };
 export type ParentJobBroker = {
-  protocol: 1;
   sessionId: string;
   execute(
     identity: ParentJobIdentity,
@@ -156,8 +163,7 @@ export type ParentJobBroker = {
   ): Promise<any>;
 };
 export function parentJobBroker(sessionId: string): ParentJobBroker | undefined {
-  const broker = (globalThis as any)[JOB_BROKER_KEY] as ParentJobBroker | undefined;
-  return broker?.protocol === 1 && broker.sessionId === sessionId ? broker : undefined;
+  return broker?.sessionId === sessionId ? broker : undefined;
 }
 export function backgroundJobStartAvailable(platform = process.platform): boolean {
   return platform === "linux";

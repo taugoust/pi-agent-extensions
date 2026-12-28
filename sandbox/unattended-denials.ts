@@ -1,5 +1,6 @@
 import { closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { constants } from "node:fs";
+import { userInfo } from "node:os";
 
 export const UNATTENDED_ENV = "PI_AGENTSH_UNATTENDED";
 export const EGRESS_EVENTS_FILE_ENV = "PI_AGENTSH_EGRESS_EVENTS_FILE";
@@ -85,6 +86,7 @@ function transition(state: UnattendedDenialState, event: Event) {
 
 /** Read only newly appended records from the wrapper-provided host audit file. */
 export function pollHostEgressAudit(state: UnattendedDenialState): AuditPoll {
+  const uid = userInfo().uid;
   let pathStat;
   try {
     pathStat = lstatSync(state.auditFile);
@@ -96,7 +98,7 @@ export function pollHostEgressAudit(state: UnattendedDenialState): AuditPoll {
   if (
     !pathStat.isFile() ||
     pathStat.isSymbolicLink() ||
-    pathStat.uid !== process.geteuid() ||
+    pathStat.uid !== uid ||
     (pathStat.mode & 0o077) !== 0 ||
     pathStat.size > MAX_AUDIT_BYTES
   )
@@ -108,7 +110,7 @@ export function pollHostEgressAudit(state: UnattendedDenialState): AuditPoll {
     if (
       !parent.isDirectory() ||
       parent.isSymbolicLink() ||
-      (directParent && parent.uid !== process.geteuid()) ||
+      (directParent && parent.uid !== uid) ||
       ((parent.mode & 0o022) !== 0 && !stickyRootTemp)
     )
       throw new Error("AgentSH host egress audit parent directory is unsafe");
@@ -123,7 +125,7 @@ export function pollHostEgressAudit(state: UnattendedDenialState): AuditPoll {
     const opened = fstatSync(descriptor);
     if (
       !opened.isFile() ||
-      opened.uid !== process.geteuid() ||
+      opened.uid !== uid ||
       (opened.mode & 0o077) !== 0 ||
       opened.dev !== pathStat.dev ||
       opened.ino !== pathStat.ino

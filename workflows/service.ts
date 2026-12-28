@@ -18,34 +18,13 @@ import {
 import type { WorktreeSettingsRuntime } from "./worktree/settings.js";
 import type { GoalRuntime } from "./goal/runtime.js";
 import type { GoalCommandController } from "./goal/commands.js";
-import type { DelegatedGoalEntry } from "./delegated-goals.ts";
+import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
 import { createWorkflowGoals, GOAL_ACTIONS, uuid } from "./service-goals.ts";
 import { validateGoalManagement } from "./saved-goal-control.ts";
 import { createWorkflowWorktrees } from "./service-worktrees.ts";
 
-type Dialog = {
-  id: string;
-  operationId: string;
-  kind: "input" | "select" | "confirm";
-  title: string;
-  message: string;
-  options: string[];
-};
-export type Operation = {
-  worktreeRemovalPreview?: import("./worktree/removal-preview.ts").WorktreeRemovalPreview;
-  confirmedLoss?: string;
-  id: string;
-  action: string;
-  protectedPaths: string[];
-  expectedGoalId: string | null;
-  wasWaiting: boolean;
-  controller: AbortController;
-  policyCheck?: () => boolean;
-  worktreeCwd?: string;
-  dialog?: Dialog;
-  reply?: (value: unknown) => void;
-  reject?: (error: Error) => void;
-};
+import type { Operation } from "./service-contract.ts";
+type Dialog = NonNullable<Operation["dialog"]>;
 const actions = [
   ...GOAL_ACTIONS,
   "worktree.add",

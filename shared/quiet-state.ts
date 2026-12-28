@@ -1,5 +1,6 @@
 import { readExtensionDefaults } from "./extension-defaults.js";
 import { sessionLifetime, type RuntimeLifetime } from "./runtime-lifetime.ts";
+import { handoffRuntime, receiveRuntime } from "./runtime-handoff.ts";
 import { setStatusIfChanged } from "./status-line.ts";
 import {
   MAX_QUIET_STATE_BATCH_BYTES,
@@ -11,16 +12,19 @@ import { createHash } from "node:crypto";
 import { admitHarnessWake, reportWakeAdmissionFailure } from "./idle-admission.js";
 import type { BrokerCandidate, Diagnostic } from "./quiet-state-policy-machine.js";
 import {
-  step,
-  type Event as QuietEvent,
   type Item,
   type HistoryEntry,
-  type MachineState,
   activityInvalidatesOpenCompletion,
   completionIdentity,
   hasSequence,
   isWakeNotice,
 } from "./quiet-state-machine.js";
+import { step, type Event as QuietEvent, type MachineState } from "./quiet-state-transition.ts";
+import type {
+  QuietStateReceipt,
+  QuietStateReceiptState,
+  QuietUpdate,
+} from "./quiet-state-contract.ts";
 
 // Quiet harness state.
 //
@@ -38,61 +42,6 @@ import {
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
-
-export type QuietUpdate = {
-  kind: "job" | "subagent" | "watch" | "notification";
-  id: string;
-  state?: string;
-  child_id?: string;
-  job_id?: string;
-  displayName?: string;
-  message?: string;
-  requires_guidance?: boolean;
-  /** Wakes the parent without entering guidance. Set on a worker's turn-end report, or by the
-   * producer for a note the parent must act on. */
-  wake_parent?: boolean;
-  stall?: import("../background-job/progress.ts").JobStall;
-  stalled_jobs?: import("../background-job/progress.ts").JobProgress[];
-  /** Authenticated broker identity; supplied only by the owning launch adapter. */
-  guidance?: {
-    ownerSessionId: string;
-    ownerRuntimeEpoch: string;
-    taskId: string;
-    childId: string;
-    attempt: number;
-    workerEpoch: string;
-    workerRuntimeEpoch: string;
-    requestId: string;
-    goalId?: string;
-  };
-  /** Producer-confirmed background execution terminal state, not task delivery. */
-  completion?: boolean;
-  /** The finished worker is reaped on its own after it exits; others need an explicit reap. */
-  auto_reap?: boolean;
-  /** Owning-controller generated idle-decision request only, never model input. */
-  admission_control?: {
-    kind: "idle-decision" | "idle-decision-resolved";
-    request_id: string;
-    worker_epoch: string;
-  };
-  /** New running generation, scoped by job_id + child_id (worker attempt). */
-  activity?: boolean;
-  outcomes?: Array<{ child: number; task_id?: string; attempt?: number; state: string }>;
-  through_sequence?: number;
-  count?: number;
-  overflow?: boolean;
-};
-
-export type QuietStateReceiptState = "recorded" | "queued" | "delivered" | "consumed";
-
-export type QuietStateReceipt = {
-  v: 1;
-  key: string;
-  revision: string;
-  state: QuietStateReceiptState;
-  at: number;
-  update: QuietUpdate;
-};
 
 type DeliveryCallback = () => void | Promise<void>;
 type DeliveryDecision = "send" | "retry later" | "already delivered";
@@ -114,9 +63,7 @@ type Stats = {
   circuitBreaks: number;
 };
 
-/** Last delivery failure, persisted so status survives a restart. */
-/** Per-session state. It lives on globalThis so it survives an extension reload, so
- * field names must stay stable across versions. */
+/** Per-session delivery state. */
 type Hub = {
   /** True after this process has started the session. Reload keeps Pi's queue. */
   started?: boolean;
@@ -160,8 +107,6 @@ type Hub = {
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-
-const KEY = "__paeQuietHarnessStateV2";
 
 // Custom entry and message types.
 const MESSAGE_CUSTOM = "harness-state";
@@ -370,9 +315,9 @@ function preview(message: string): string {
 // Per-session state (the Hub)
 // ---------------------------------------------------------------------------
 
+let sessionHubs = new Map<string, Hub>();
 function hubs(): Map<string, Hub> {
-  const root = globalThis as any;
-  return (root[KEY] ??= new Map<string, Hub>());
+  return sessionHubs;
 }
 function session(ctx: any): string {
   return ctx.sessionManager.getSessionId();
@@ -411,7 +356,13 @@ function hubFor(ctx: any): Hub {
   }
   return hub;
 }
-function active(hub: Hub, owner = hub.runtime): owner is RuntimeLifetime {
+function active(hub: Hub): hub is Hub & {
+  runtime: RuntimeLifetime;
+  pi: ExtensionAPI;
+  ctx: ExtensionContext;
+};
+function active(hub: Hub, owner: RuntimeLifetime | undefined): owner is RuntimeLifetime;
+function active(hub: Hub, owner = hub.runtime): boolean {
   return !!owner && hub.runtime === owner && !owner.closed;
 }
 type TimerField = "timer" | "completionTimer";
@@ -505,16 +456,18 @@ function appendReceipt(hub: Hub, item: Item, state: QuietStateReceiptState): boo
       reportFailure(hub, "Receipt persistence failed", [item.key], true, [item.data]);
     return false;
   };
+  const pi = hub.pi;
   if (
+    !pi ||
     !transition(hub, {
       type: "receipt-write-check",
       size: bytes(JSON.stringify(receipt)),
-      writerAvailable: typeof hub.pi?.appendEntry === "function",
+      writerAvailable: true,
     }).allowed
   )
     return failed();
   try {
-    hub.pi.appendEntry(QUIET_STATE_RECEIPT_CUSTOM_TYPE, receipt);
+    pi.appendEntry(QUIET_STATE_RECEIPT_CUSTOM_TYPE, receipt);
   } catch {
     return failed();
   }
@@ -792,8 +745,8 @@ function reportAdmissionFailure(hub: Hub, ctx: any, items: Item[], error: unknow
 }
 /** Ask the admission gate whether this batch may wake the model. */
 async function admitBatch(hub: Hub, items: Item[]): Promise<boolean> {
+  if (!active(hub) || hub.wakeAdmission) return false;
   const owner = hub.runtime;
-  if (!active(hub, owner) || hub.wakeAdmission) return false;
   const cancellation = (hub.wakeAdmission = new AbortController());
   const ctx = hub.ctx,
     ownerSession = session(ctx);
@@ -1175,9 +1128,9 @@ function dispatch(hub: Hub, kind: "guidance" | "completion", items: Item[], dela
 // Completion and watch alert delivery (idle only)
 // ---------------------------------------------------------------------------
 
-const WAKE_HOLD_KEY = "__paeQuietWakeHoldBySessionV1";
+const heldSessions = new Map<string, () => boolean>();
 function wakeHolds(): Map<string, () => boolean> {
-  return ((globalThis as any)[WAKE_HOLD_KEY] ??= new Map());
+  return heldSessions;
 }
 /**
  * While `held()` is true, worker wakes for this session stay pending instead of
@@ -1731,6 +1684,9 @@ export function installQuietState(
   };
 
   pi.on("session_start", async (event, ctx) => {
+    await receiveRuntime<Map<string, Hub>>(ctx.sessionManager, "quiet-state", (retained) => {
+      sessionHubs = retained;
+    });
     runtime = sessionLifetime(event);
     const hub = hubFor(ctx);
     hub.jobClaimSource = jobClaimSource ?? hub.jobClaimSource;
@@ -1793,6 +1749,7 @@ export function installQuietState(
   pi.on("session_shutdown", async (event, ctx) => {
     if (!ownedHub(ctx)) return;
     const report = await runtime!.stop({ reason: event.reason });
+    if (event.reason === "reload") handoffRuntime(ctx.sessionManager, "quiet-state", sessionHubs);
     const survivors = report.survivors.filter((item) => item.name.startsWith("quiet-state/"));
     if (survivors.length)
       console.error("Quiet state shutdown has unfinished runtime work.", survivors);
@@ -1981,7 +1938,7 @@ export function notifyParent(
     sameSession: live && !!hub.ctx && session(hub.ctx) === ownerSessionId,
     environmentDisabled: envDisabled(),
   });
-  if (!hub || !service.allowed)
+  if (!hub || !active(hub) || !service.allowed)
     throw new Error(
       "Parent notification service is unavailable. Preserve the finding for your final report",
     );

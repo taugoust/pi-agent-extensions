@@ -3,9 +3,9 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 export type WakeAdmission = {
   check(signal: AbortSignal, origin: "notification" | "autonomous"): Promise<"continue" | "cancel">;
 };
-const KEY = "__paeIdleAdmissionBySessionV1";
+const admissions = new Map<string, WakeAdmission>();
 function registry(): Map<string, WakeAdmission> {
-  return ((globalThis as any)[KEY] ??= new Map());
+  return admissions;
 }
 export function installWakeAdmission(session: string, service: WakeAdmission): () => void {
   registry().set(session, service);
@@ -15,9 +15,9 @@ export function installWakeAdmission(session: string, service: WakeAdmission): (
 }
 /** A wake that could not be admitted. `keys` names the pending updates it covered. */
 export type WakeAdmissionFailure = { cause: string; keys: string[] };
-const FAILURE_KEY = "__paeWakeAdmissionFailureBySessionV1";
+const listeners = new Map<string, (failure: WakeAdmissionFailure) => void>();
 function failureListeners(): Map<string, (failure: WakeAdmissionFailure) => void> {
-  return ((globalThis as any)[FAILURE_KEY] ??= new Map());
+  return listeners;
 }
 /** A worker forwards admission failures to its parent, so a blocked wake never goes unseen. */
 export function onWakeAdmissionFailure(

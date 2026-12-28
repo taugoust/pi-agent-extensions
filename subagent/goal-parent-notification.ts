@@ -3,14 +3,23 @@ import { initialState, step } from "./goal-parent-notification-machine.ts";
 import type { Event, StateRevision, Tasks } from "./goal-parent-notification-machine.ts";
 
 type ParentNotifier = (message: string, states: StateRevision[], wakeParent?: boolean) => boolean;
+export type GoalParentNotifier = ParentNotifier & {
+  hasDeliveredReport(state: StateRevision): boolean;
+};
+export let goalParentNotifier: GoalParentNotifier | undefined;
+export function installGoalParentNotifier(service: GoalParentNotifier): () => void {
+  goalParentNotifier = service;
+  return () => {
+    if (goalParentNotifier === service) goalParentNotifier = undefined;
+  };
+}
 type ToolResultRegistrar = (handler: (event: ToolResultEvent) => void) => () => void;
 type ToolCallRegistrar = (
   handler: (event: { toolCallId: string; toolName: string }) => void,
 ) => () => void;
 
 export function hasDeliveredGoalReport(state: StateRevision): boolean {
-  const service = (globalThis as any).__paeGoalParentNotifyV1;
-  return Boolean(service?.hasDeliveredReport?.(state));
+  return goalParentNotifier?.hasDeliveredReport(state) ?? false;
 }
 
 /** Observe extension facts and execute effects through the existing delivery hub producer API. */

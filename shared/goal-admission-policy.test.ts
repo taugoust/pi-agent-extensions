@@ -8,10 +8,10 @@ import {
   updateGoalAccountingPolicy,
 } from "./goal-admission-policy.ts";
 import type { GoalAdmissionEvent } from "./goal-admission-policy.ts";
-import type { GoalStatus } from "./goal-model.ts";
+import type { GoalStatus } from "./goal-state.ts";
 import { step } from "./goal-lifecycle-machine.ts";
 
-function admission(event: GoalAdmissionEvent) {
+function admission<E extends GoalAdmissionEvent>(event: E) {
   return step(undefined, { type: "admission", event });
 }
 

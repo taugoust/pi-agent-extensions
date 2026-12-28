@@ -55,8 +55,7 @@ pkgs.runCommand "pi-knowledge-search-behavior-check"
     test -f ${runtimeCheck}/passed
     test -f ${bundle}/knowledge-search/index.ts
     test -f ${bundle}/shared/extension-defaults.ts
-    test "$(jq '[.pi.extensions[] | select(. == "knowledge-search")] | length' \
-      ${bundle}/package.json)" -eq 1
+    test "$(jq -c '.pi.extensions' ${bundle}/package.json)" = '["index.ts"]'
     test -d ${bundle}/knowledge-search/node_modules
     test ! -e ${bundle}/knowledge-search/config.test.ts
     env -i \

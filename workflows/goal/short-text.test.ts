@@ -9,7 +9,7 @@ import {
   MAX_GOAL_OBJECTIVE_LENGTH,
   MAX_SAVED_GOAL_BRIEF_LENGTH,
 } from "../../shared/goal-text-limits.ts";
-import { goalControlFingerprint } from "../../shared/goal-model.ts";
+import { goalControlFingerprint } from "../../shared/goal-state.ts";
 
 registerHooks({
   resolve(specifier, context, next) {

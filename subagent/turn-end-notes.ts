@@ -1,4 +1,4 @@
-import type { QuietUpdate } from "../shared/quiet-state.ts";
+import type { QuietUpdate } from "../shared/quiet-state-contract.ts";
 import { isWakeNotice } from "../shared/quiet-state-machine.ts";
 
 /** How long a quiet note waits for its worker to settle or start another tool. */

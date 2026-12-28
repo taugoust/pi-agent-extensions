@@ -7,7 +7,7 @@ import type {
   DelegatedGoalIntent,
   DelegatedGoalRequest,
   DelegatedGoals,
-} from "./delegated-goals.ts";
+} from "./delegated-goal-contract.ts";
 import { processOwnerIdentity } from "../shared/process-owner.ts";
 import type { GoalQuestionHistoryEvent } from "../shared/goal-question-history.ts";
 

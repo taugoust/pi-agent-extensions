@@ -14,6 +14,7 @@ let
     name = "pi-workflows-only-runtime";
     extensions = [ "workflows" ];
   };
+  sdk = piPackage.override { useBun = false; };
   subagentOnly = bundle {
     inherit pkgs;
     name = "pi-subagent-only-runtime";
@@ -31,6 +32,10 @@ pkgs.runCommand "workflows-immutable-runtime-check"
     ];
   }
   ''
+    # Node24 Pi matches the production runtime.
     source ${./workflows-runtime-check.sh} \
-      ${self} ${piPackage} ${extensionBundle} ${workflowsOnly} ${subagentOnly}
+      ${self} ${sdk} ${extensionBundle} ${workflowsOnly} ${subagentOnly} \
+      ${sdk}/lib/node_modules/@earendil-works/pi-coding-agent
+    node ${self}/tests/extension-reload.mjs \
+      ${sdk}/lib/node_modules/@earendil-works/pi-coding-agent
   ''

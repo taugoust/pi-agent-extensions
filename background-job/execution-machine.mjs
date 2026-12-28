@@ -28,7 +28,7 @@
  * exitCode?: number, reason?: string, observationError?: string} |
  * {type: 'process' | 'command-process', alive: boolean | undefined} |
  * {type: 'owner', expired: boolean, alive: boolean | undefined} |
- * {type: 'runner', exists: boolean, dead: boolean} |
+ * ({type: 'runner'} & Pick<import('./tmux.ts').PaneState, 'exists'|'dead'>) |
  * {type: 'late-result', result?: any}} Event
  */
 import { startStep } from "./execution-start.mjs";
@@ -36,7 +36,12 @@ import { adoptionStep } from "./execution-adoption.mjs";
 
 const terminal = new Set(["completed", "failed", "cancelled", "lost"]);
 const reject = (reason) => ({ rejected: reason });
-/** @param {State} state @param {Event} event */
+/**
+ * @template {Event} E
+ * @param {State} state
+ * @param {E} event
+ * @returns {import('./model-result.ts').ExecutionResult<State, E>}
+ */
 export function step(state, event) {
   if (event.type === "adoption") return adoptionStep(state, event.event);
   if (event.type.startsWith("start-")) return startStep(state, event);

@@ -29,7 +29,12 @@ const OWNER_FIELDS = [
   "token",
 ];
 
-/** @param {object} state @param {object} event */
+/**
+ * @template {Event} E
+ * @param {State} state
+ * @param {E} event
+ * @returns {import('./model-result.ts').CompletionResult<State, State, E>}
+ */
 export function storeStep(state, event) {
   const accept = (phase, effect, value) => ({
     accepted: true,

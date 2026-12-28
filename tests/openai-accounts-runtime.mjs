@@ -12,6 +12,7 @@ const { createJiti } = createRequire(import.meta.resolve("@earendil-works/pi-cod
 
 const load = createJiti(import.meta.url);
 const accountModule = await load.import("../openai-accounts/accounts.ts");
+const controls = await load.import("../shared/account-controls.ts");
 const verificationModule = await load.import("../openai-accounts/model-auth-verification.ts");
 const oauthModule = await load.import("../openai-accounts/oauth.ts");
 const storageModule = await load.import("../openai-accounts/storage.ts");
@@ -437,7 +438,8 @@ async function fixture(options = {}) {
       startupError = error;
     }
   }
-  const service = globalThis.__paeAccountControlsV1;
+  const service = controls.accountControls;
+  assert.equal(globalThis.__paeAccountControlsV1, service);
   assert.equal(service?.protocol, 1);
   const initial =
     startupError || options.startSession === false
@@ -952,12 +954,12 @@ test(
     const previousFile = process.env[SESSION_ROUTING_FILE_ENV];
     const previousOwner = process.env[SESSION_ROUTING_OWNER_ENV];
     const asParent = async (action) => {
-      const active = globalThis.__paeAccountControlsV1;
-      globalThis.__paeAccountControlsV1 = parent.service;
+      const active = controls.accountControls;
+      controls.installAccountControls(parent.service);
       try {
         return await action();
       } finally {
-        globalThis.__paeAccountControlsV1 = active;
+        controls.installAccountControls(active);
       }
     };
     try {
@@ -1115,7 +1117,7 @@ test(
     const saved = {
       file: process.env[SESSION_ROUTING_FILE_ENV],
       owner: process.env[SESSION_ROUTING_OWNER_ENV],
-      service: globalThis.__paeAccountControlsV1,
+      service: controls.accountControls,
     };
     const all = [];
     const scope = async (f, parent, action) => {
@@ -1130,7 +1132,7 @@ test(
         delete process.env[SESSION_ROUTING_OWNER_ENV];
       }
       if (f) {
-        globalThis.__paeAccountControlsV1 = f.service;
+        controls.installAccountControls(f.service);
         process.env.PI_CODING_AGENT_DIR = f.root;
       }
       return action();
@@ -1289,7 +1291,8 @@ test(
       else process.env[SESSION_ROUTING_FILE_ENV] = saved.file;
       if (saved.owner === undefined) delete process.env[SESSION_ROUTING_OWNER_ENV];
       else process.env[SESSION_ROUTING_OWNER_ENV] = saved.owner;
-      globalThis.__paeAccountControlsV1 = saved.service;
+      if (saved.service) controls.installAccountControls(saved.service);
+      assert.equal(controls.accountControls, saved.service);
     }
   },
 );

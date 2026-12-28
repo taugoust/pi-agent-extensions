@@ -9,20 +9,22 @@
  * {type: 'process-paths', processWithin: boolean, logWithin: boolean} |
  * {type: 'process-facts', ownerUid: number, currentUid?: number, supervised: boolean,
  * logStat?: {uid: number, regular: boolean}} |
- * {type: 'process-reuse', records: any[], currentPid: number, startToken: string,
+ * {type: 'process-reuse', records: import('./types.ts').JobRecord[], currentPid: number,
+ * startToken: string,
  * logPath: string} |
  * {type: 'process-approval-refused', reason?: string} |
  * {type: 'process-approval-identity', originalToken: string, firstToken: string} |
  * {type: 'process-approved', currentToken: string, approvedSubject: Record<string, unknown>,
  * logPath: string} |
- * {type: 'process-deduplication', records: any[], startToken: string, logPath: string} |
+ * {type: 'process-deduplication', records: import('./types.ts').JobRecord[],
+ * startToken: string, logPath: string} |
  * {type: 'process-cwd', within: boolean, expectedToken: string, currentToken: string} |
  * {type: 'pane-host', currentPaneId?: string, currentSocket?: string, paneSocket: string} |
  * {type: 'pane-controller', piPid?: number, piPidToken?: string} |
  * {type: 'pane-owner-probe', owner?: string, controlToken?: string, currentPid: number} |
  * {type: 'pane-owner-result', ownerProcessToken?: string} |
  * {type: 'pane-authorization', gated: boolean,
- * records: any[], paneIdentity: any, paneDead: boolean,
+ * records: import('./types.ts').JobRecord[], paneIdentity: any, paneDead: boolean,
  * currentPid: number} |
  * {type: 'pane-job-owner', currentJob?: {pid: number, token: string}} |
  * {type: 'pane-approval-cwd', within: boolean} |
@@ -33,7 +35,8 @@
  * firstJob?: {pid: number, token: string}} |
  * {type: 'pane-approved', currentPane: any, currentJob?: {pid: number, token: string},
  * approvedSubject: Record<string, unknown>} |
- * {type: 'pane-deduplication', records: any[], excludeCompleted: boolean, paneIdentity: any,
+ * {type: 'pane-deduplication', records: import('./types.ts').JobRecord[],
+ * excludeCompleted: boolean, paneIdentity: any,
  * paneDead: boolean, lockedSessions: string[]} |
  * {type: 'pane-update-record', current: any} |
  * {type: 'pane-lock-candidate', metadata: any, paneIdentity: any} |
@@ -89,7 +92,12 @@ function approvedSubjectMismatch(approved, expected) {
   return Object.entries(expected).find(([key, value]) => approved[key] !== value)?.[0];
 }
 
-/** @param {AdoptionState} state @param {AdoptionEvent} event */
+/**
+ * @template {AdoptionEvent} E
+ * @param {AdoptionState} state
+ * @param {E} event
+ * @returns {import('./model-result.ts').ExecutionResult<AdoptionState, E>}
+ */
 export function adoptionStep(state, event) {
   const next = { ...state };
   if (event.type === "request") {

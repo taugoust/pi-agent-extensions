@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { installLocalSubagents } from "../../shared/local-subagents.ts";
 import { runGoalCompletionWorkerGate, unreapedWorkerIds } from "./worker-cleanup.ts";
 
 test("goal completion inventory reports only unreaped workers", () => {
@@ -25,11 +26,7 @@ test("goal completion inventory reports only unreaped workers", () => {
   ]);
   assert.deepEqual(
     unreapedWorkerIds({
-      details: {
-        groups: [],
-        descendants: [],
-        background: [],
-      },
+      details: { groups: [], descendants: [], background: [] },
     }),
     [],
   );
@@ -38,10 +35,7 @@ test("goal completion inventory reports only unreaped workers", () => {
 });
 
 test("standalone goals work without subagents but managed goals fail closed", async () => {
-  const globals = globalThis as any;
-  const previous = globals.__paeLocalSubagentControllerV1;
   const oldManaged = process.env.PI_DEDICATED_GOAL_CHILD;
-  delete globals.__paeLocalSubagentControllerV1;
   delete process.env.PI_DEDICATED_GOAL_CHILD;
   const ctx = { sessionManager: { getSessionId: () => "standalone" } };
   try {
@@ -49,7 +43,7 @@ test("standalone goals work without subagents but managed goals fail closed", as
       await runGoalCompletionWorkerGate(
         ctx,
         () => "completed",
-        (message) => message,
+        (value) => value,
       ),
       "completed",
     );
@@ -73,28 +67,25 @@ test("standalone goals work without subagents but managed goals fail closed", as
   } finally {
     if (oldManaged === undefined) delete process.env.PI_DEDICATED_GOAL_CHILD;
     else process.env.PI_DEDICATED_GOAL_CHILD = oldManaged;
-    if (previous !== undefined) globals.__paeLocalSubagentControllerV1 = previous;
   }
 });
 
 test("goal completion checks authenticated inventory without a subagent tool", async () => {
-  const globals = globalThis as any;
-  const previous = globals.__paeLocalSubagentControllerV1;
   const oldManaged = process.env.PI_DEDICATED_GOAL_CHILD;
   const ctx = { sessionManager: { getSessionId: () => "coordinator" } };
+  const controller = {
+    sessionId: "coordinator",
+    async goalCompletionWorkers() {
+      return {
+        groups: [{ job_id: "coordinator-job", children: [{ child_id: "idle", reaped: false }] }],
+        descendants: [],
+        background: [],
+      };
+    },
+  };
+  const release = installLocalSubagents(controller);
   try {
     process.env.PI_DEDICATED_GOAL_CHILD = "1";
-    globals.__paeLocalSubagentControllerV1 = {
-      protocol: 1,
-      sessionId: "coordinator",
-      async goalCompletionWorkers() {
-        return {
-          groups: [{ job_id: "coordinator-job", children: [{ child_id: "idle" }] }],
-          descendants: [],
-          background: [],
-        };
-      },
-    };
     let completions = 0;
     let rejections = 0;
     await runGoalCompletionWorkerGate(
@@ -110,13 +101,8 @@ test("goal completion checks authenticated inventory without a subagent tool", a
     );
     assert.equal(completions, 0);
     assert.equal(rejections, 1);
-    globals.__paeLocalSubagentControllerV1.goalCompletionWorkers = async () => ({
-      groups: [
-        {
-          job_id: "coordinator-job",
-          children: [{ child_id: "idle", reaped: true }],
-        },
-      ],
+    controller.goalCompletionWorkers = async () => ({
+      groups: [{ job_id: "coordinator-job", children: [{ child_id: "idle", reaped: true }] }],
       descendants: [],
       background: [],
     });
@@ -135,41 +121,38 @@ test("goal completion checks authenticated inventory without a subagent tool", a
     assert.equal(completions, 1);
     assert.equal(rejections, 1);
   } finally {
+    release();
     if (oldManaged === undefined) delete process.env.PI_DEDICATED_GOAL_CHILD;
     else process.env.PI_DEDICATED_GOAL_CHILD = oldManaged;
-    if (previous === undefined) delete globals.__paeLocalSubagentControllerV1;
-    else globals.__paeLocalSubagentControllerV1 = previous;
   }
 });
 
 test("goals outside delegated coordinators ignore unreaped workers", async () => {
-  const globals = globalThis as any;
-  const previous = globals.__paeLocalSubagentControllerV1;
   const oldManaged = process.env.PI_DEDICATED_GOAL_CHILD;
   const ctx = { sessionManager: { getSessionId: () => "main" } };
+  const release = installLocalSubagents({
+    sessionId: "main",
+    async goalCompletionWorkers() {
+      return {
+        groups: [{ job_id: "main-job", children: [{ child_id: "busy" }] }],
+        descendants: [],
+        background: [],
+      };
+    },
+  });
   try {
     delete process.env.PI_DEDICATED_GOAL_CHILD;
-    globals.__paeLocalSubagentControllerV1 = {
-      protocol: 1,
-      sessionId: "main",
-      async goalCompletionWorkers() {
-        return {
-          groups: [{ job_id: "main-job", children: [{ child_id: "busy" }] }],
-          descendants: [],
-          background: [],
-        };
-      },
-    };
-    const result = await runGoalCompletionWorkerGate(
-      ctx,
-      () => "complete",
-      (message) => message,
+    assert.equal(
+      await runGoalCompletionWorkerGate(
+        ctx,
+        () => "complete",
+        (value) => value,
+      ),
+      "complete",
     );
-    assert.equal(result, "complete");
   } finally {
+    release();
     if (oldManaged === undefined) delete process.env.PI_DEDICATED_GOAL_CHILD;
     else process.env.PI_DEDICATED_GOAL_CHILD = oldManaged;
-    if (previous === undefined) delete globals.__paeLocalSubagentControllerV1;
-    else globals.__paeLocalSubagentControllerV1 = previous;
   }
 });

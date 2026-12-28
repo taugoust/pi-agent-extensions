@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import type { DelegatedGoalEntry } from "./delegated-goals.ts";
+import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
 
 export function goalReviewRoot(
   owner: string,
@@ -30,23 +30,7 @@ export function goalReviewRoot(
   return record.spec.cwd;
 }
 
-export type GoalReviewReference = {
-  id: string;
-  goalId: string;
-  taskId: string;
-  childId: string;
-  attempt: number;
-  title: string;
-  role: "source" | "deliverable";
-  kind: "text" | "image" | "link";
-  at: number;
-  target: string;
-  sha256?: string;
-  bytes?: number;
-  mime?: string;
-  workerEpoch?: string;
-  questionId?: string;
-};
+import type { GoalReviewReference } from "./goal-review-contract.ts";
 export type GoalReviewPreview =
   | { kind: "text"; text: string }
   | { kind: "image"; dataUri: string }

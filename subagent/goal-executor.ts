@@ -8,15 +8,15 @@ import type {
   DelegatedGoalResumePreparation,
   GoalOriginBinding,
   PiAutoGoalView,
-} from "../workflows/delegated-goals.ts";
+} from "../workflows/delegated-goal-contract.ts";
 import {
   validHumanForgetResourceViews,
   type HumanForgetReport,
 } from "../workflows/human-goal-forget.ts";
 import type { GoalWorkerIdentity } from "./goal-rpc.ts";
-import type { GoalQuestionReply } from "../workflows/goal-story.ts";
+import type { GoalQuestionReply } from "../workflows/goal-story-contract.ts";
 import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
-import type { GoalPr, PrEvent } from "../workflows/goal/prs.ts";
+import type { GoalRecord, GoalPr, PrEvent } from "../shared/goal-state.ts";
 import type { FinalRepositoryResult } from "./pi-auto-goal-receipt.ts";
 
 export type ChildGoalSnapshot = {
@@ -26,7 +26,7 @@ export type ChildGoalSnapshot = {
   status: DelegatedGoalEntry["status"];
   executionStopped: boolean;
   waiting: string | null;
-  tasks?: DelegatedGoalEntry["tasks"];
+  tasks?: GoalRecord["tasks"];
   tokensUsed?: number;
   automaticTurns?: number;
   noProgressTurns?: number;
@@ -475,7 +475,6 @@ export function createDelegatedGoalExecutor(options: {
     }
   }
   return {
-    protocol: 1 as const,
     sessionId: options.sessionId,
     executionAvailable: (entry?: Readonly<DelegatedGoalEntry>) => {
       if (entry && restorationFailures.has(entry.id)) return false;

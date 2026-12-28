@@ -81,6 +81,7 @@ export function initialReadLease(outcome, leaseTtlMs) {
 /**
  * The lease part of the next read: present the token (fallback "fail"), or after a refused or
  * ended lease, lease again for ttlMs through one approval.
+ * @returns {import('../sandbox/api.ts').AgentSHReadFileOptions['lease']}
  */
 export function nextReadLease(state, ttlMs = state?.leaseTtlMs ?? READ_LEASE_DEFAULT_MS) {
   if (!state?.leasing || state.leaseLimited) return undefined;

@@ -42,9 +42,6 @@ let
         ];
       };
   maintenance = cfg.hostMaintenance;
-  needsSharedRuntime = lib.any (
-    name: builtins.elem name registry.sharedRuntimeExtensionNames
-  ) selectedExtensions;
   modelDefaults = {
     inherit (cfg.extensions.subagent) defaultModel defaultThinkingLevel;
   };
@@ -149,37 +146,9 @@ let
     mcp = cfg.mcp;
   };
   nativeDefaults = json.generate "pi-native-defaults.json" nativeDocuments;
-  extensionFiles = lib.listToAttrs (
-    map (
-      name:
-      let
-        entry = registry.extensions.${name};
-        source =
-          "${bundle}/${entry.manifestPath}"
-          + lib.optionalString (entry ? installSubdir) "/${entry.installSubdir}";
-        indexFile = "${source}/index.ts";
-        indexSource = "export { default } from \"${indexFile}\"; export * from \"${indexFile}\";";
-        # Jiti can retain relative-import resolutions across a switch of the
-        # stable Home Manager symlinks. Enter local extensions through their
-        # immutable bundle path so /reload gets the entire new module graph.
-        autoloadSource = pkgs.runCommand "pi-${name}-autoload" { } ''
-          cp -rs ${lib.escapeShellArg source} "$out"
-          chmod u+w "$out"
-          rm "$out/index.ts"
-          printf '%s\n' ${lib.escapeShellArg indexSource} > "$out/index.ts"
-        '';
-      in
-      {
-        name = "${cfg.agentDir}/extensions/${entry.installName}";
-        value = {
-          source = if lib.elem name registry.localExtensionNames then autoloadSource else source;
-          # Link source files, never the containing directory: upstream Fast Mode
-          # persists config.json alongside its sources.
-          recursive = true;
-        };
-      }
-    ) selectedExtensions
-  );
+  extensionFiles = lib.optionalAttrs (selectedExtensions != [ ]) {
+    "${cfg.agentDir}/extensions/index.ts".source = "${bundle}/index.ts";
+  };
   defaultsFiles = lib.listToAttrs (
     map (name: {
       name = "${cfg.agentDir}/defaults/${name}.json";
@@ -731,7 +700,9 @@ in
         ];
       }
     ];
-    programs.pi.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.pi;
+    programs.pi.package = lib.mkDefault (
+      self.packages.${pkgs.stdenv.hostPlatform.system}.pi.override { useBun = false; }
+    );
     home.sessionVariables.PI_CODING_AGENT_DIR = "${config.home.homeDirectory}/${cfg.agentDir}";
     home.packages =
       lib.optional (cfg.package != null) cfg.package
@@ -757,12 +728,6 @@ in
           }
         ) nativeDocuments
       )
-      // lib.optionalAttrs needsSharedRuntime {
-        "${cfg.agentDir}/extensions/shared" = {
-          source = "${bundle}/shared";
-          recursive = true;
-        };
-      }
       // lib.mapAttrs' (
         name: source:
         lib.nameValuePair "${cfg.agentDir}/skills/${name}" {
@@ -846,13 +811,15 @@ in
               (
                 path:
                 let
-                  file = config.home.file.${path};
+                  file = config.home.file.${path} or { };
                 in
-                (file.enable or true) && file.recursive && (file.target or path) == path
+                (file.enable or true) && (file.target or path) == path
               )
               (
-                builtins.attrNames extensionFiles
-                ++ lib.optional needsSharedRuntime "${cfg.agentDir}/extensions/shared"
+                map (
+                  name: "${cfg.agentDir}/extensions/${registry.extensions.${name}.installName}"
+                ) selectedExtensions
+                ++ lib.optional (selectedExtensions != [ ]) "${cfg.agentDir}/extensions/shared"
               )
           )
         } || exit 1

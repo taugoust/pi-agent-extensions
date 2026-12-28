@@ -14,6 +14,7 @@ import {
   MAX_STATE_BYTES,
   sharedBackgroundSubagentChildTracker,
   sharedBackgroundSubagentManager,
+  handoffBackgroundRuntime,
 } from "./background.js";
 import { createSubagentChildId } from "./child-identity.js";
 
@@ -800,8 +801,7 @@ async function agentSHIdentityCheck() {
   const adapterReady = new Promise<void>((resolve) => {
     adapterStarted = resolve;
   });
-  const previousBridge = (globalThis as any).__AGENTSH_PI__;
-  (globalThis as any).__AGENTSH_PI__ = {
+  const releaseBridge = installAgentSH({
     getSupervisorState: () => ({ configured: true, active: true }),
     subagentAdapter: {
       async execute(_toolCallId: string, params: any) {
@@ -838,7 +838,7 @@ async function agentSHIdentityCheck() {
       renderCall() {},
       renderResult() {},
     },
-  };
+  });
 
   try {
     backgroundSubagentExtension(pi as any);
@@ -965,12 +965,67 @@ async function agentSHIdentityCheck() {
     );
     await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
   } finally {
-    if (previousBridge === undefined) delete (globalThis as any).__AGENTSH_PI__;
-    else (globalThis as any).__AGENTSH_PI__ = previousBridge;
+    releaseBridge();
     await rm(root, { recursive: true, force: true });
   }
 }
 
+async function reloadOwnershipCheck() {
+  const root = await mkdtemp(path.join(os.tmpdir(), "background-reload-"));
+  const owner = {};
+  const original = sharedBackgroundSubagentManager(root);
+  let manager = original;
+  const entered = Promise.withResolvers<void>();
+  let starts = 0,
+    aborts = 0;
+  try {
+    original.activateSession("reload-owner");
+    const record = await original.start(
+      {
+        sessionId: "reload-owner",
+        backend: "native",
+        mode: "single",
+        summary: "reload",
+      },
+      async (signal) => {
+        starts++;
+        entered.resolve();
+        await new Promise<void>((resolve) =>
+          signal.addEventListener(
+            "abort",
+            () => {
+              aborts++;
+              resolve();
+            },
+            { once: true },
+          ),
+        );
+        return { text: "finished", failed: false };
+      },
+    );
+    await entered.promise;
+    original.beginReloadAdoption("reload-owner");
+    handoffBackgroundRuntime(owner);
+    const replacement: typeof import("./background.js") = await import(
+      import.meta.url.replace(/background-wait\.test\.(ts|js)$/, "background.$1?replacement")
+    );
+    await replacement.restoreBackgroundRuntime(owner, () => {
+      manager = replacement.sharedBackgroundSubagentManager(root);
+    });
+    await manager.initialize();
+    manager.activateSession("reload-owner");
+    assert.equal((await manager.get(record.id)).status, "running");
+    await manager.cancel(record.id);
+    assert.equal((await manager.wait(record.id, 5000)).record.status, "cancelled");
+    assert.deepEqual([starts, aborts], [1, 1]);
+  } finally {
+    original.requestCancelSession("reload-owner");
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+import { installAgentSH } from "../sandbox/api.ts";
+await reloadOwnershipCheck();
 await operationCheck();
 await agentSHIdentityCheck();
 

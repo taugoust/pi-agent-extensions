@@ -1,6 +1,6 @@
 import { currentTokenTotal, formatTokenCount } from "./accounting.js";
 import { notifyTerminal, safeGoalMenuText } from "./errors.js";
-import type { ActiveGoal } from "./persistence.js";
+import type { ActiveGoal } from "../../shared/goal-state.ts";
 import { step } from "../../shared/goal-lifecycle-machine.ts";
 import {
   buildGoalPrompt,

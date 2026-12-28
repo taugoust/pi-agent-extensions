@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { AgentSHPiAPI, PiAutoGoalHostBinding } from "../sandbox/api.ts";
+import { agentSH, type AgentSHPiAPI, type PiAutoGoalHostBinding } from "../sandbox/api.ts";
 import { managedGoalBinding } from "./managed-goal.ts";
 import { validatePiAutoWorkerManifest } from "./pi-auto-goal-receipt.ts";
 import { privateDirectory, readPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
@@ -108,7 +108,7 @@ export function piAutoGoalHostBinding(
       typeof state.supervisor_sock !== "string" ||
       !isAbsolute(state.supervisor_sock) ||
       ![state.supervisor_sock, `unix://${state.supervisor_sock}`].includes(
-        env.AGENTSH_SESSION_SUPERVISOR,
+        env.AGENTSH_SESSION_SUPERVISOR ?? "",
       ) ||
       !Number.isSafeInteger(state.supervisor_generation) ||
       state.supervisor_generation <= 0 ||
@@ -158,7 +158,7 @@ export function usesAgentSHChildTransport(env: NodeJS.ProcessEnv = process.env):
 export function workerCommandAuthority(
   manifest: TuiWorkerManifest,
   nativeGuardActive: boolean,
-  bridge: AgentSHPiAPI | undefined = globalThis.__AGENTSH_PI__,
+  bridge: AgentSHPiAPI | undefined = agentSH,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   return manifest.assignedGoal?.backend === "pi-auto"
@@ -171,7 +171,7 @@ export function workerCommandAuthority(
  */
 export function piAutoGoalCommandAuthority(
   manifest: TuiWorkerManifest,
-  bridge: AgentSHPiAPI | undefined = globalThis.__AGENTSH_PI__,
+  bridge: AgentSHPiAPI | undefined = agentSH,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   try {

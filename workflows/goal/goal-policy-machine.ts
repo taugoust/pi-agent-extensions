@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ActiveGoal, SafetyPauseCause } from "./persistence.ts";
+import type { ActiveGoal, SafetyPauseCause } from "../../shared/goal-state.ts";
 import type { GoalContinuationLimits } from "../../shared/delegated-goal-policy.ts";
 import type { Recovery } from "./goal-run-machine.ts";
 export type { Recovery } from "./goal-run-machine.ts";

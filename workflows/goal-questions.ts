@@ -2,9 +2,8 @@ import { randomUUID, createHash } from "node:crypto";
 import type { RuntimeLifetime } from "../shared/runtime-lifetime.ts";
 import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
 import { validInteractionInput } from "../shared/task-interactions.ts";
-import type { GoalQuestion, GoalQuestionReply } from "./goal-story.ts";
+import type { GoalQuestion, GoalQuestionReply } from "./goal-story-contract.ts";
 import { initialState, step, type Event } from "./goal-questions-machine.ts";
-export { GOAL_QUESTION_RECORDER_KEY } from "../shared/goal-question-recorder.ts";
 export const GOAL_QUESTIONS_ENTRY = "delegated-goal-questions-v1";
 
 /** Persistence and promise ownership for the pure question machine. */
@@ -181,7 +180,7 @@ export function createGoalQuestions(
         }
       });
     },
-    async answer(reply: GoalQuestionReply, requestId: string) {
+    async answer(reply: GoalQuestionReply<TaskInteractionAnswer>, requestId: string) {
       const fingerprint = createHash("sha256").update(JSON.stringify(reply)).digest("hex");
       if (!dispatch({ type: "answer", reply, requestId, fingerprint, now: Date.now() })) return;
       const waiter = waiters.get(reply.questionId)!;

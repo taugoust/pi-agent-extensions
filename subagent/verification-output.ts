@@ -1,4 +1,4 @@
-import type { VerificationGate, VerificationRun } from "./acceptance.ts";
+import type { VerificationGate, VerificationRun } from "../shared/verification-contract.ts";
 
 const object = (v: unknown): v is Record<string, any> =>
   !!v && typeof v === "object" && !Array.isArray(v);

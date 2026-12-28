@@ -21,8 +21,7 @@ pkgs.runCommand "pi-session-search-behavior-check"
     test -f ${runtime}/LICENSE
     test -f ${bundle}/session-search/index-worker.js
     test -f ${bundle}/shared/extension-defaults.ts
-    test "$(jq '[.pi.extensions[] | select(. == "session-search")] | length' \
-      ${bundle}/package.json)" -eq 1
+    test "$(jq -c '.pi.extensions' ${bundle}/package.json)" = '["index.ts"]'
     cp -R ${runtime} "$TMPDIR/runtime"
     chmod -R u+w "$TMPDIR/runtime"
     cp ${self}/session-search/index.test.ts "$TMPDIR/runtime/index.test.ts"

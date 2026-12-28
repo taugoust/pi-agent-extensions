@@ -183,6 +183,8 @@ import {
   flushSubagentStdout,
 } from "./subagent-stream.js";
 import { normalizeSubagentTerminal } from "./subagent-terminal.js";
+import { installAgentSH } from "./api.js";
+import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 import type {
   AgentSHExecutionTarget,
   AgentSHApprovalRequest,
@@ -382,7 +384,7 @@ type SpawnSubagentOptions = {
   [SESSION_ROUTING_REQUEST]?: { agentDir: string; environment: Record<string, string> };
 };
 type ApprovalClient = {
-  listApprovals(): Promise<ApprovalRequest[]>;
+  listApprovals?(): Promise<ApprovalRequest[]>;
   resolveApproval(approvalId: string, resolution: ApprovalResolution): Promise<unknown>;
 };
 type SupervisorClient = MockSupervisorClient | RestSupervisorClient | LegacyApprovalUIClient;
@@ -436,7 +438,7 @@ type SupervisorState = ApprovalState<ApprovalClient, AbortController> &
   };
 
 const PROTOCOL_VERSION = 1;
-const RELOAD_RETAINED_CLIENTS_KEY = "__paeAgentSHReloadRetainedClientsV1";
+let retainedClients = new Set<ReloadRetainedRestClient>();
 const CONNECT_TIMEOUT_MS = Number(sandboxSetting("PI_AGENTSH_CONNECT_TIMEOUT_MS") || "10000");
 const START_TIMEOUT_MS = Number(sandboxSetting("PI_AGENTSH_START_TIMEOUT_MS") || "30000");
 const WATCH_RECONNECT_MS = Number(sandboxSetting("PI_AGENTSH_WATCH_RECONNECT_MS") || "1500");
@@ -3285,14 +3287,7 @@ type ReloadRetainedRestClient = {
 };
 
 function reloadRetainedClients(): Set<ReloadRetainedRestClient> {
-  const root = globalThis as Record<string, unknown>;
-  const existing = root[RELOAD_RETAINED_CLIENTS_KEY];
-  if (existing instanceof Set) return existing as Set<ReloadRetainedRestClient>;
-  if (existing !== undefined)
-    throw new Error("AgentSH reload-retained client registry is malformed");
-  const created = new Set<ReloadRetainedRestClient>();
-  root[RELOAD_RETAINED_CLIENTS_KEY] = created;
-  return created;
+  return retainedClients;
 }
 
 function disposeRetainedClientWhenIdle(
@@ -3523,7 +3518,7 @@ class RestApprovalWatcher {
   #timer?: ReturnType<typeof setTimeout>;
 
   constructor(
-    private readonly client: ApprovalClient,
+    private readonly client: Required<ApprovalClient>,
     private readonly onApprovals: (approvals: ApprovalRequest[]) => void,
     private readonly onError: (error: Error) => void,
     private readonly onConnected: () => void,
@@ -3668,7 +3663,7 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
       session: resolution.scope === "session",
     });
     if (resolved.rejection) return;
-    if (resolved.route === "reconcile") {
+    if (resolved.route === "reconcile" && approvalClient.listApprovals) {
       try {
         syncPendingApprovals(state, await approvalClient.listApprovals());
       } catch {
@@ -5150,7 +5145,7 @@ export default function sandbox(pi: ExtensionAPI) {
   };
 
   const api = createGlobalAPI(state);
-  globalThis.__AGENTSH_PI__ = api;
+  installAgentSH(api);
   const unattended = unattendedWorkerEnabled();
   let unattendedDenialState: UnattendedDenialState | undefined;
   let savedGoalBudget: { total: number; consecutive: number; stopped: boolean } | undefined;
@@ -5175,9 +5170,9 @@ export default function sandbox(pi: ExtensionAPI) {
       : reason;
     try {
       pi.appendEntry(UNATTENDED_ESCALATION_ENTRY, {
-        sessionId: unattendedDenialState.sessionId,
-        totalDenials: unattendedDenialState.totalDenials,
-        consecutiveDenials: unattendedDenialState.consecutiveDenials,
+        sessionId: report.budget.sessionId,
+        totalDenials: report.budget.totalDenials,
+        consecutiveDenials: report.budget.consecutiveDenials,
         reason: escalation,
         timestamp: Date.now(),
       });
@@ -5374,6 +5369,13 @@ export default function sandbox(pi: ExtensionAPI) {
   };
 
   pi.on("session_start", async (_event, ctx) => {
+    await receiveRuntime<Set<ReloadRetainedRestClient>>(
+      ctx.sessionManager,
+      "sandbox-clients",
+      (clients) => {
+        retainedClients = clients;
+      },
+    );
     approvalStep(state, { type: "start" });
     resetAutoApprovals();
     try {
@@ -5453,7 +5455,7 @@ export default function sandbox(pi: ExtensionAPI) {
     return { block: true, reason: `AgentSH supervisor is unavailable: ${reason}` };
   });
 
-  pi.on("session_shutdown", async (event) => {
+  pi.on("session_shutdown", async (event, ctx) => {
     approvalStep(state, { type: "shutdown" });
     if (unattendedAuditTimer) clearInterval(unattendedAuditTimer);
     unattendedAuditTimer = undefined;
@@ -5475,7 +5477,9 @@ export default function sandbox(pi: ExtensionAPI) {
         await restClient.dispose();
       }),
     );
-    if (event.reason !== "reload") await disposeReloadRetainedClients();
+    if (event.reason === "reload")
+      handoffRuntime(ctx.sessionManager, "sandbox-clients", retainedClients);
+    else await disposeReloadRetainedClients();
     await queueLifecycle(state, async () => {
       resetConnection(state);
       clearOwnedSessionBinding(state);
@@ -5758,8 +5762,10 @@ export default function sandbox(pi: ExtensionAPI) {
       }
       const hasSingle =
         typeof effectiveParams.task === "string" && effectiveParams.task.trim().length > 0;
-      const hasTasks = Array.isArray(effectiveParams.tasks) && effectiveParams.tasks.length > 0;
-      const hasChain = Array.isArray(effectiveParams.chain) && effectiveParams.chain.length > 0;
+      const tasks = effectiveParams.tasks,
+        chain = effectiveParams.chain;
+      const hasTasks = Array.isArray(tasks) && tasks.length > 0;
+      const hasChain = Array.isArray(chain) && chain.length > 0;
       const hasDisposition =
         typeof effectiveParams.action === "string" || typeof effectiveParams.draft_id === "string";
       if (Number(hasSingle) + Number(hasTasks) + Number(hasChain) + Number(hasDisposition) !== 1) {
@@ -5828,9 +5834,9 @@ export default function sandbox(pi: ExtensionAPI) {
       const launchedSpecs = hasDisposition
         ? []
         : hasTasks
-          ? effectiveParams.tasks
+          ? tasks
           : hasChain
-            ? effectiveParams.chain
+            ? chain
             : [effectiveParams];
       const launchedModels = launchedSpecs.map((spec: any) => spec.model);
       const routingEnvironment = subagentRequestRoutingEnvironment(
@@ -5937,7 +5943,7 @@ export default function sandbox(pi: ExtensionAPI) {
       );
     },
   };
-  if (globalThis.__AGENTSH_PI__) globalThis.__AGENTSH_PI__.subagentAdapter = agentSHSubagentAdapter;
+  api.subagentAdapter = agentSHSubagentAdapter;
 
   pi.on("tool_result", async (event, ctx) => {
     let content = event.content;

@@ -43,7 +43,7 @@ export function readInitialDispatch(
   expectedWorkerEpoch?: string,
 ): InitialDispatch {
   const requestId = `initial:${childId}`;
-  const state = new TuiWorkerStore(directory).readState(false);
+  const state = new TuiWorkerStore(directory).readState();
   // The protocol request ID is initial:<childId>. The server namespaces model requests.
   const key = `model:${requestId}`;
   if (!Object.hasOwn(state.receipts, key)) return "none";

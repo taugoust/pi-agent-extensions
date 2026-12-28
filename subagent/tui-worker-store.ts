@@ -18,7 +18,8 @@ import { basename, dirname, resolve, join, isAbsolute } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { validateManagedGoalAssignment } from "./managed-goal.ts";
 import { isPiAutoDraftId } from "./pi-auto-goal-environment.ts";
-import { validateVerification, type VerificationRecord } from "./acceptance.ts";
+import { validateVerification } from "./acceptance.ts";
+import type { VerificationRecord } from "../shared/verification-contract.ts";
 import { parseTuiWorkerPlacement, parseTuiWorkerRequest } from "../shared/tui-worker-protocol.ts";
 import type {
   TuiWorkerManifest,
@@ -29,50 +30,7 @@ import type {
 import type { ContinuationBudget } from "./continuation-budget-machine.ts";
 import { initialWorkerState, WORKER_RECEIPT_CAPACITY } from "./worker-turn-machine.ts";
 
-export type WorkerReceipt = { digest: string; response?: TuiWorkerResponse };
-export type WorkerState = {
-  version: 1;
-  sequence: number;
-  active: boolean;
-  sealed: boolean;
-  phase: "ready" | "running" | "settled" | "closing";
-  receipts: Record<string, WorkerReceipt>;
-  /** Bounded no-false-negative fence for IDs whose replay receipts were pruned. */
-  receiptFence?: string;
-  cleanupSequences?: Partial<Record<"cancel" | "exit" | "prepare_reap", number>>;
-  cleanupReceipts?: Partial<
-    Record<
-      "cancel" | "exit" | "prepare_reap",
-      { key: string; digest: string; generation: number; response?: TuiWorkerResponse }
-    >
-  >;
-  events: TuiWorkerEvent[];
-  notificationStates?: Record<string, string>;
-  lastReport?: string;
-  lastOutcome?: string;
-  reportOutcome?: string;
-  reportWake?: true;
-  waitingReport?: true;
-  waitingJobIds?: string[];
-  /** Idle-only cancellation determines the parent's displayed worker status. */
-  parentCancelledIdle?: true;
-  /** Cancellation blocks automatic turns until deliberate input. */
-  turnsCancelled?: true;
-  reapReservation?: string;
-  verification?: VerificationRecord;
-  verificationReport?: string;
-  verificationQuarantine?: string;
-  verificationBypasses?: Array<{
-    workerEpoch: string;
-    attempt: number;
-    reason: string;
-    at: string;
-    requestId: string;
-  }>;
-  /** Durable fail-closed budget: never replenished by reload, steering or repeated outcomes. */
-  autoContinuation?: ContinuationBudget;
-  jobCleanup?: { workerEpoch: string; artifact: string };
-};
+import type { WorkerState } from "./worker-state.ts";
 export const MAX_WORKER_STATE_BYTES = 16 * 1024 * 1024;
 // Pi Auto raw and launcher manifests also pass through AgentSH's 4 MiB reader.
 export const MAX_PI_AUTO_GOAL_STATE_BYTES = 4 * 1024 * 1024;

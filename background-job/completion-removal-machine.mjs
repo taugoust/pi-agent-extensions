@@ -29,7 +29,13 @@ import { storeStep } from "./completion-store-machine.mjs";
  * import('./completion-store-machine.mjs').Event} Event
  */
 
-/** @param {State} state @param {Event} event */
+/**
+ * @template {State} S
+ * @template {Event} E
+ * @param {S} state
+ * @param {E} event
+ * @returns {import('./model-result.ts').CompletionResult<State, S, E>}
+ */
 export function step(state, event) {
   if (state.kind === "manager") return managerStep(state, event);
   if (state.kind === "store") return storeStep(state, event);

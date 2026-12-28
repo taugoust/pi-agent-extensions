@@ -5,54 +5,7 @@ import { createInterface } from "node:readline";
 import { step, MAX_GOAL_PRS, commitOid } from "./pr-record-machine.ts";
 export { commitOid, withHead, MAX_GOAL_PRS } from "./pr-record-machine.ts";
 
-/** A pull or merge request that a goal produced. Its state comes from `forge-pr`. */
-export interface GoalPr {
-  /** Canonical reference: host/owner/repo#number. */
-  ref: string;
-  url: string;
-  title?: string;
-  /** The PR's source branch, used to find the worktree it came from. */
-  branch?: string;
-  /** The source branch's head commit as the forge last reported it. */
-  head?: string;
-  /** Retained pi-auto publication metadata; fresh checks always use head. */
-  headSha?: string;
-  state: "open" | "merged" | "closed";
-  ci: "green" | "pending" | "failed" | null;
-  checkedAt: number;
-}
-
-/** One run of the merge gate for one PR, as shown to the user. */
-export interface GoalCheck {
-  command: string;
-  verdict: PrCheck["verdict"];
-  /** Why it didn't pass, for example "CI failed". */
-  detail?: string;
-  at: number;
-}
-
-export interface PrCheck {
-  verdict: "ok" | "pending" | "failed" | "closed";
-  pr: string;
-  state: GoalPr["state"];
-  title?: string;
-  branch?: string;
-  /** `forge-pr check` currently emits this field name. */
-  head?: string;
-  headSha?: string;
-  /** Compatibility with forge-pr JSON that uses the raw API field name. */
-  head_sha?: string;
-  ci?: GoalPr["ci"];
-  checks?: Record<string, string>;
-}
-
-export interface PrEvent {
-  event: string;
-  pr?: string;
-  /** Stable only for this exact watcher line; persisted notifier receipts deduplicate retries. */
-  watchEventId?: string;
-  [key: string]: unknown;
-}
+import type { GoalPr, GoalCheck, PrCheck, PrEvent } from "../../shared/goal-state.ts";
 
 export const MAX_PI_AUTO_GOAL_PRS = 32;
 const CHECK_TIMEOUT_MS = 120_000;

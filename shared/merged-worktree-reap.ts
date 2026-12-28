@@ -1,6 +1,4 @@
-import type { OwnedWorktree } from "./subagent-worktrees.ts";
-import type { CompletionInspection } from "./worktree-completion.ts";
-import type { WorktreeReapHost } from "./worktree-completion-host.ts";
+import type { OwnedWorktree, CompletionInspection, WorktreeReapHost } from "./worktree-contract.ts";
 import {
   initial as initialWorktreeReap,
   step as worktreeReapStep,

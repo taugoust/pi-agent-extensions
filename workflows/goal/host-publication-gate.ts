@@ -1,4 +1,5 @@
-import { parsePrRef, type GoalPr, type GoalCheck } from "./prs.ts";
+import { parsePrRef } from "./prs.ts";
+import type { GoalPr, GoalCheck } from "../../shared/goal-state.ts";
 
 export type RequiredHostPr = { forgeRepository: string; branch: string; headSha: string };
 

@@ -3,7 +3,19 @@
  * remains a trusted-launcher responsibility, while this protocol provides the
  * child-hosted control socket and durable receipts.
  */
-import type { GuidanceBinding } from "../subagent/guidance.ts";
+import type { GuidanceBinding } from "./guidance-contract.ts";
+import type { DedicatedGoalPolicy } from "../subagent/goal-policy.ts";
+
+export type ManagedGoalAssignment = {
+  entryId: string;
+  backend?: "native" | "pi-auto";
+  piAutoWorkerBin?: string;
+  repos?: string[];
+  policy: DedicatedGoalPolicy;
+  goalTools: string[];
+  questionnaireEnabled?: boolean;
+  reviewEnabled?: boolean;
+};
 
 export const TUI_WORKER_PROTOCOL = 1 as const;
 export const TUI_WORKER_MAX_FRAME_BYTES = 128 * 1024;
@@ -46,18 +58,18 @@ type TuiWorkerManifestBase = {
   operatorCapabilityHash?: string;
   launchMode?: "guard-only" | "none" | "pi-auto-controller";
   acceptance?: string[];
-  verification?: import("../subagent/acceptance.ts").VerificationGate[];
+  verification?: import("./verification-contract.ts").VerificationGate[];
   tools?: string[];
   /** Trusted profile policy; absent in legacy manifests and therefore false. */
   cleanupWorktreesOnReap?: boolean;
   /** Trusted policy for launches made BY this worker, independently of Goals. */
   automaticWorktrees?: boolean;
-  worktreeIdentity?: import("./worker-worktree-context.ts").WorktreeIdentity;
+  worktreeIdentity?: import("./worktree-contract.ts").WorktreeIdentity;
   /** Physical launch-time effective checkout identity; absent only in legacy manifests. */
   activityCwd?: string;
   sessionFile: string;
   /** Private optional Goal binding on an otherwise ordinary managed worker. */
-  assignedGoal?: import("../subagent/managed-goal.ts").ManagedGoalAssignment;
+  assignedGoal?: ManagedGoalAssignment;
   /** Immutable host wrapper and repository snapshot for a retained pi-auto Goal. */
   piAutoGoal?: {
     workerExecutable: string;
@@ -73,7 +85,7 @@ type TuiWorkerManifestBase = {
     /** Raw continuation key copied from a trusted exact prior Draft receipt. */
     resumeDraftId?: string;
     /** Original Goal-lifetime host pins; never included in the guest-facing pi-auto manifest. */
-    originBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
+    originBindings?: import("../workflows/delegated-goal-contract.ts").GoalOriginBinding[];
     repositoryBindings: Array<{
       name: string;
       repository: string;
@@ -178,8 +190,13 @@ export type TuiWorkerOperation =
       choice: "ignore" | "compact" | "cancel";
     };
 
+type UnionKeys<T> = T extends unknown ? keyof T : never;
+type CompleteUnion<T, All = T> = T extends unknown
+  ? T & { [K in Exclude<UnionKeys<All>, keyof T>]?: never }
+  : never;
+
 export type TuiWorkerRequest = TuiWorkerIdentity &
-  TuiWorkerOperation & {
+  CompleteUnion<TuiWorkerOperation> & {
     protocol: typeof TUI_WORKER_PROTOCOL;
     requestId: string;
     token: string;
@@ -190,9 +207,17 @@ export type TuiWorkerResponse = {
   requestId: string;
   workerEpoch: string;
 } & (
-  | { ok: true; receipt: "queued" | "accepted" | "applied"; sequence: number; data?: unknown }
+  | {
+      ok: true;
+      receipt: "queued" | "accepted" | "applied";
+      sequence: number;
+      code?: never;
+      message?: never;
+      data?: unknown;
+    }
   | {
       ok: false;
+      sequence?: number;
       code:
         | "unauthorized"
         | "stale"
@@ -207,9 +232,7 @@ export type TuiWorkerResponse = {
         | "verification_cleanup_incomplete";
       message: string;
       receipt?: "failed";
-      data?:
-        | { abortRequested: true; replacementDispatched: false }
-        | { worktreeCleanupFailure: string };
+      data?: unknown;
     }
 );
 

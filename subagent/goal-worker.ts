@@ -2,27 +2,25 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import workflows from "../workflows/index.ts";
 import progress from "../progress/index.ts";
 import { sameGoalWorker, serveGoalWorker, type GoalWorkerIdentity } from "./goal-rpc.ts";
-import type { DelegatedGoalEntry } from "../workflows/delegated-goals.ts";
+import type { DelegatedGoalEntry } from "../workflows/delegated-goal-contract.ts";
 import { dirname, join } from "node:path";
-import { WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
+import { installWorkerInteractions } from "../shared/foreground-tasks.ts";
+import { installGoalQuestionRecorder } from "../shared/goal-question-recorder.ts";
 import { holdWakes, releaseHeldWakes } from "../shared/quiet-state.ts";
 import { sessionLifetime, type RuntimeLifetime } from "../shared/runtime-lifetime.ts";
-import {
-  createGoalQuestions,
-  GOAL_QUESTIONS_ENTRY,
-  GOAL_QUESTION_RECORDER_KEY,
-} from "../workflows/goal-questions.ts";
-import type { GoalQuestionReply } from "../workflows/goal-story.ts";
-import type { PrEvent } from "../workflows/goal/prs.ts";
+import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
+import { createGoalQuestions, GOAL_QUESTIONS_ENTRY } from "../workflows/goal-questions.ts";
+import type { GoalQuestionReply } from "../workflows/goal-story-contract.ts";
+import type { PrEvent } from "../shared/goal-state.ts";
 import { recordQuestionnaireQuestion } from "../shared/goal-question-journal.ts";
 import { dedicatedGoalPolicy, sameGoalLimits, type DedicatedGoalPolicy } from "./goal-policy.ts";
-import type { createDelegatedChildGoalService } from "../workflows/delegated-child.ts";
 import {
-  createWorkerGoalReview,
-  GOAL_REVIEW_ENTRY,
-  GOAL_REVIEW_WORKER_KEY,
-} from "../workflows/goal-review-worker.ts";
+  delegatedChildGoal,
+  type createDelegatedChildGoalService,
+} from "../workflows/delegated-child.ts";
+import { createWorkerGoalReview, GOAL_REVIEW_ENTRY } from "../workflows/goal-review-worker.ts";
 import {
+  goalParentNotifier,
   hasDeliveredGoalReport,
   registerGoalParentNotifications,
 } from "./goal-parent-notification.ts";
@@ -66,7 +64,8 @@ const PARENT_REQUEST_FIELDS = [
   "event",
 ];
 
-const globals = globalThis as any;
+import { installGoalReviewWorker } from "../workflows/goal-review-contract.ts";
+let retainedPolicy: RetainedPolicy | undefined;
 type RetainedPolicy = {
   sessionId: string;
   entryId: string;
@@ -75,7 +74,7 @@ type RetainedPolicy = {
   /** This exact worker process started or resumed the Goal. It survives an SDK reload. */
   activated?: true;
 };
-const childGoalService = () => globals.__paeDelegatedChildGoalV1 as ChildGoalService | undefined;
+const childGoalService = () => delegatedChildGoal;
 function retainPolicy(
   binding: Binding,
   sessionId: string,
@@ -89,10 +88,10 @@ function retainPolicy(
     policy: structuredClone(policy),
     ...(activated ? { activated: true } : {}),
   };
-  globals.__paeDedicatedGoalPolicyV1 = retained;
+  retainedPolicy = retained;
 }
 function restoredPolicy(binding: Binding, sessionId: string): RetainedPolicy | undefined {
-  const retained = globals.__paeDedicatedGoalPolicyV1 as RetainedPolicy | undefined;
+  const retained = retainedPolicy;
   if (
     retained?.sessionId !== sessionId ||
     retained.entryId !== binding.entryId ||
@@ -145,6 +144,9 @@ export default async function goalWorker(pi: ExtensionAPI) {
   let server: Awaited<ReturnType<typeof serveGoalWorker>> | undefined;
   let disposeWakeHold: (() => void) | undefined;
   let disposeGoalParentNotifications: (() => void) | undefined;
+  let releaseReview: (() => void) | undefined;
+  let releaseInteractions: (() => void) | undefined;
+  let releaseRecorder: (() => void) | undefined;
 
   function startReviews(ctx: ExtensionContext, lifetime: RuntimeLifetime): Reviews | undefined {
     if (!binding.reviewEnabled) return undefined;
@@ -165,12 +167,11 @@ export default async function goalWorker(pi: ExtensionAPI) {
       readEnabled: () =>
         pi.getActiveTools().includes("read") && pi.getActiveTools().includes("goal_reference"),
     });
-    globals[GOAL_REVIEW_WORKER_KEY] = {
-      protocol: 1,
+    releaseReview = installGoalReviewWorker({
       sessionId: ctx.sessionManager.getSessionId(),
       workerEpoch,
       register: review.register,
-    };
+    });
     return review;
   }
 
@@ -204,27 +205,22 @@ export default async function goalWorker(pi: ExtensionAPI) {
       },
     );
     if (binding.questionnaireEnabled) {
-      globals[WORKER_INTERACTIONS_KEY] = {
-        protocol: 1,
+      releaseInteractions = installWorkerInteractions({
         mode: "headless",
         workerEpoch,
         supportedKinds: ["questionnaire"],
         request: created.request,
-      };
-      globals[GOAL_QUESTION_RECORDER_KEY] = {
-        protocol: 1,
+      });
+      releaseRecorder = installGoalQuestionRecorder({
         sessionId: ctx.sessionManager.getSessionId(),
         workerEpoch,
-        request: (input: any, signal: AbortSignal | undefined, upstream: any) => {
+        request: (input, signal, upstream) => {
           if (!current || !questions) throw Error("Goal question recorder unavailable");
           const forward =
-            upstream.request === questions.request
-              ? undefined
-              : (request: any, forwardSignal?: AbortSignal) =>
-                  upstream.request(request, forwardSignal);
+            upstream.request === questions.request ? undefined : upstream.request.bind(upstream);
           return questions.request(input, signal, forward);
         },
-      };
+      });
     }
     return created;
   }
@@ -462,6 +458,9 @@ export default async function goalWorker(pi: ExtensionAPI) {
   }
 
   pi.on("session_start", async (event, ctx) => {
+    await receiveRuntime<RetainedPolicy>(ctx.sessionManager, "goal-policy", (retained) => {
+      retainedPolicy = retained;
+    });
     const lifetime = sessionLifetime(event);
     if (server) {
       current = false;
@@ -482,7 +481,7 @@ export default async function goalWorker(pi: ExtensionAPI) {
     );
     disposeGoalParentNotifications = registerGoalParentNotifications(
       (handler) => pi.on("tool_result", handler),
-      () => globals.__paeGoalParentNotifyV1,
+      () => goalParentNotifier,
       () => ctx.sessionManager.getBranch() as unknown[],
       () => {
         const tasks = childGoalService()?.snapshot().goal?.tasks;
@@ -522,11 +521,15 @@ export default async function goalWorker(pi: ExtensionAPI) {
   pi.on("agent_end", () => {
     if (current) childGoalService()?.recordState();
   });
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (event, ctx) => {
     stop();
-    for (const key of [GOAL_REVIEW_WORKER_KEY, GOAL_QUESTION_RECORDER_KEY, WORKER_INTERACTIONS_KEY])
-      if (globals[key]?.workerEpoch === workerEpoch) delete globals[key];
+    releaseReview?.();
+    releaseInteractions?.();
+    releaseRecorder?.();
     await server?.close();
     server = undefined;
+    if (event.reason === "reload" && retainedPolicy)
+      handoffRuntime(ctx.sessionManager, "goal-policy", retainedPolicy);
+    retainedPolicy = undefined;
   });
 }

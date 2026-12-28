@@ -1,4 +1,4 @@
-# Usage: source workflows-runtime-check.sh SOURCE PI_PACKAGE BUNDLE WORKFLOWS_ONLY SUBAGENT_ONLY
+# Usage: source workflows-runtime-check.sh SOURCE PI_PACKAGE BUNDLE WORKFLOWS_ONLY SUBAGENT_ONLY SDK
 set -euo pipefail
 
 source_root=$1
@@ -6,6 +6,7 @@ pi_package=$2
 bundle=$3
 workflows_only=$4
 subagent_only=$5
+export PI_WORKFLOWS_TEST_SDK=$6
 
 test -f "$bundle/workflows/index.ts"
 test -f "$bundle/workflows/goal/LICENSE"
@@ -99,19 +100,63 @@ tests=(
 for i in "${!tests[@]}"; do
   tests[$i]="$source_root/${tests[$i]}"
 done
-node --experimental-transform-types \
+# Match Pi's genuine SDK aliases for raw Node fixtures as well as loaded extensions.
+cat >"$TMPDIR/workflows-sdk-resolver.mjs" <<'JS'
+import { registerHooks } from "node:module";
+import { existsSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+const sdk = process.env.PI_WORKFLOWS_TEST_SDK;
+const aliases = new Map();
+for (const scope of ["@earendil-works", "@mariozechner"]) {
+  for (const name of ["pi-coding-agent", "pi-agent-core", "pi-tui"]) {
+    const root = name === "pi-coding-agent" ? sdk :
+      join(sdk, "node_modules", "@earendil-works", name);
+    aliases.set(`${scope}/${name}`, join(root, "dist/index.js"));
+  }
+  for (const [suffix, entry] of [
+    ["", "compat"], ["/compat", "compat"], ["/models", "models"],
+    ["/oauth", "oauth"], ["/providers/all", "providers/all"],
+  ]) aliases.set(`${scope}/pi-ai${suffix}`,
+    join(sdk, "node_modules/@earendil-works/pi-ai/dist", `${entry}.js`));
+}
+for (const name of ["typebox", "@sinclair/typebox"]) {
+  for (const [suffix, entry] of [
+    ["", "index"], ["/compile", "compile/index"], ["/value", "value/index"],
+  ])
+    aliases.set(`${name}${suffix}`, join(sdk, "node_modules/typebox/build", `${entry}.mjs`));
+}
+registerHooks({
+  resolve(specifier, context, next) {
+    const file = aliases.get(specifier);
+    let target = file ? pathToFileURL(file).href : specifier;
+    if (specifier.startsWith(".") && specifier.endsWith(".js") &&
+        context.parentURL?.startsWith("file:")) {
+      const runtime = new URL(specifier, context.parentURL);
+      const source = new URL(specifier.replace(/\.js$/, ".ts"), context.parentURL);
+      if (!existsSync(runtime) && existsSync(source))
+        target = pathToFileURL(realpathSync(source)).href;
+    }
+    const resolved = next(target, context);
+    return resolved.format === "json" && !Object.hasOwn(context.importAttributes, "type")
+      ? { ...resolved, importAttributes: { ...context.importAttributes, type: "json" } }
+      : resolved;
+  },
+});
+JS
+node --experimental-transform-types --import "$TMPDIR/workflows-sdk-resolver.mjs" \
   --import "$source_root/tests/taskwarrior-store-fixture.ts" --test "${tests[@]}"
 probe="$source_root/tests/package-load.mjs"
 timeout 150s node "$probe" "$pi_package/bin/pi" \
-  "$bundle/workflows" "$bundle/subagent" --expect goal worktree tasks !background
+  "$bundle/index.ts" --expect goal worktree tasks !background
 test -f "$workflows_only/subagent/tui-names.ts"
 test ! -f "$workflows_only/subagent/index.ts"
 test -f "$workflows_only/progress/progress-state.ts"
 test ! -f "$workflows_only/progress/index.ts"
 timeout 150s node "$probe" "$pi_package/bin/pi" \
-  "$workflows_only/workflows" --expect goal worktree
+  "$workflows_only/index.ts" --expect goal worktree !tasks
 timeout 150s node "$probe" "$pi_package/bin/pi" \
-  "$subagent_only/subagent" --expect tasks !background
+  "$subagent_only/index.ts" --expect tasks background-jobs !background !goal !worktree
 timeout 90s node "$source_root/tests/pi-auto-goal/guarded-host-runtime.mjs" \
-  "$pi_package/bin/pi" "$bundle/permission-gate/index.ts" "$(command -v bash)"
+  "$pi_package/bin/pi" "$bundle/index.ts" "$(command -v bash)"
 printf 'Worktree and Goal commands registered in the actual immutable Pi runtime.\n' >"$out"

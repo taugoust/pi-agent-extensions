@@ -5,20 +5,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { processStartToken } from "./tmux.ts";
 const exec = promisify(execFile);
-export type PaneIdentity = {
-  socket: string;
-  sessionId: string;
-  windowId: string;
-  serverPid: number;
-  serverToken: string;
-  paneId: string;
-  panePid: number;
-  paneToken?: string;
-  created: string;
-  controlToken?: string;
-  /** Supervised adoption: the foreground job (process group leader) the approval covered. */
-  job?: { pid: number; token: string };
-};
+import type { PaneIdentity } from "./types.ts";
 export type PaneObservation = {
   identity: PaneIdentity;
   dead: boolean;

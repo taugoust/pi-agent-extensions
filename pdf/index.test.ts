@@ -295,6 +295,8 @@ class FakeAgentSHAPI implements AgentSHPiAPI {
   }
 }
 
+import { installAgentSH } from "../sandbox/api.ts";
+let releaseAgentSH: (() => void) | undefined;
 function clearSupervisionEnv() {
   for (const name of [
     "PI_AUTO",
@@ -310,7 +312,8 @@ function clearSupervisionEnv() {
     "AGENTSH_PERMISSION_GATE_SOCKET",
   ])
     delete process.env[name];
-  delete globalThis.__AGENTSH_PI__;
+  releaseAgentSH?.();
+  releaseAgentSH = undefined;
 }
 
 async function assertRejects(action: () => Promise<unknown>) {
@@ -445,7 +448,7 @@ try {
     Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]),
   );
   const api = new FakeAgentSHAPI(supervisedWorkspace);
-  globalThis.__AGENTSH_PI__ = api;
+  releaseAgentSH = installAgentSH(api);
   process.env.PI_AUTO = "1";
   process.env.PI_AGENTSH_REMOTE = "ssh";
   process.env.PI_AGENTSH_REMOTE_CWD = "/workspace";

@@ -1,18 +1,11 @@
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { goalSessionBranch } from "../../shared/goal-session-state.ts";
-import {
-  checkPr,
-  gateResult,
-  MAX_GOAL_PRS,
-  parsePrRef,
-  prFromCheck,
-  type GoalPr,
-  type PrCheck,
-  type PrEvent,
-  withHead,
-} from "./prs.ts";
+import { workflowService } from "../service-contract.ts";
+import type { CompletionContext } from "../../shared/worktree-contract.ts";
+import { checkPr, gateResult, MAX_GOAL_PRS, parsePrRef, prFromCheck, withHead } from "./prs.ts";
 import { step } from "./pr-record-machine.ts";
+import type { GoalPr, PrCheck, PrEvent } from "../../shared/goal-state.ts";
 import { step as lifecycleStep } from "../../shared/goal-lifecycle-machine.ts";
 import type {
   CompletionQueryEvent,
@@ -24,7 +17,6 @@ import { findMergedPrWorktree } from "./merged-pr-worktree.ts";
 import {
   currentOwnerWorktreeSafety,
   ownedWorktreeCompletionHost,
-  type CompletionContext,
 } from "../../shared/worktree-completion-host.ts";
 import {
   cleanupCompletedWorktree,
@@ -33,6 +25,10 @@ import {
 } from "../../shared/worktree-completion.ts";
 
 export const GOAL_PR_EVENT_MESSAGE_TYPE = "goal-pr-event";
+
+function safeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value);
+}
 
 const DESCRIPTION = [
   "Record a pull or merge request this goal produced, as host/owner/repo#number or its URL.",
@@ -263,11 +259,10 @@ async function mergedPrCleanupStillAuthorized(
     // Saved pi-auto Goals never activate a main-pi Goal or write goal-state.
     // Their independently owned host checkouts still use this same guarded cleanup.
     try {
-      const service = (globalThis as any).__paeWorkflowsV1;
+      const service = workflowService;
       if (
-        service?.protocol !== 1 ||
+        !service ||
         service.sessionId !== session.getSessionId?.() ||
-        typeof service.savedGoalPrCleanupRevision !== "function" ||
         (binding.service !== undefined && binding.service !== service)
       )
         return false;
@@ -278,7 +273,7 @@ async function mergedPrCleanupStillAuthorized(
         ref,
         expectedRevision: binding.revision,
       });
-      if (!Number.isSafeInteger(revision) || revision < 1) return false;
+      if (!safeInteger(revision) || revision < 1) return false;
       binding.service = service;
       binding.revision = revision;
       return true;

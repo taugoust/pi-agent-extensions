@@ -1672,14 +1672,14 @@ test("a parent outside tmux gets one detached session on the default server", as
   }
 });
 
-test("workers launch with the installed agent directory's worker extension", async () => {
+test("workers launch with the installed agent directory's bundle entry", async () => {
   const agentDir = await mkdtemp(join(tmpdir(), "worker-extension-"));
   try {
-    const bundled = fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url));
+    const bundled = fileURLToPath(new URL("../index.ts", import.meta.url));
     assert.equal(workerExtensionPath(agentDir), bundled);
-    const deployed = join(agentDir, "extensions", "subagent", "tui-worker-extension.ts");
+    const deployed = join(agentDir, "extensions", "index.ts");
     await mkdir(dirname(deployed), { recursive: true });
-    await symlink(bundled, deployed);
+    await symlink(fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url)), deployed);
     assert.equal(workerExtensionPath(agentDir), deployed);
   } finally {
     await rm(agentDir, { recursive: true, force: true });

@@ -5,7 +5,6 @@ import {
   worktreesNeedingCleanup,
   saveOwnedWorktree,
   serialized,
-  type OwnedWorktree,
 } from "./subagent-worktrees.ts";
 import { initial, step, type Event } from "./worktree-reap-machine.ts";
 import {
@@ -15,77 +14,21 @@ import {
   type State as PlanState,
   type Event as PlanEvent,
 } from "./worktree-reap-plan-machine.ts";
-import {
-  ownedWorktreeReapHost,
-  type CompletionContext,
-  type CompletionSafety,
-  type WorktreeReapHost,
-} from "./worktree-completion-host.ts";
+import { ownedWorktreeReapHost } from "./worktree-completion-host.ts";
+import type {
+  OwnedWorktree,
+  CompletionContext,
+  CompletionSafety,
+  WorktreeReapHost,
+} from "./worktree-contract.ts";
 import { decideMergedWorktreeReap, type MergedReapDecision } from "./merged-worktree-reap.ts";
-import type { CompletionInspection } from "./worktree-completion.ts";
+import type { CompletionInspection } from "./worktree-contract.ts";
 import {
   initial as initialMergedReap,
   step as mergedReapStep,
 } from "./merged-worktree-reap-machine.ts";
 
-export type ReapTarget = {
-  ownerSessionId: string;
-  taskId: string;
-  childId: string;
-  reaped: boolean;
-  attempt?: number;
-  mergedRootPolicy?: boolean;
-};
-export type WorktreeReapRequest = {
-  actorSessionId: string;
-  /** Exact root identity supplied by the trusted manifest. */
-  root?: Pick<ReapTarget, "ownerSessionId" | "taskId" | "childId">;
-  /** Exact direct/nested targets from authenticated descendant ancestry. */
-  descendants: ReapTarget[];
-  /** All reachable owner sessions. Every registry record for these owners is accounted for. */
-  ownedSessionIds: string[];
-  context: Pick<CompletionContext, "cwd" | "isIdle" | "hasPendingMessages"> & {
-    safety?: CompletionSafety;
-    managedWorktreeActivity?: (path: string) => Promise<boolean>;
-    /** Reap-only controller evidence. Dead unreaped co-tenants require retaining the tree. */
-    managedWorktreeIdlePeers?: (path: string) => Promise<boolean>;
-  };
-  /** Apply dirty/merge cleanup policy to this authenticated root without narrowing descendants. */
-  mergedRootPolicy?: boolean;
-  /** The controller continuously proves this root was never launched and is still at its base. */
-  unusedRootBase?: string;
-  /** Automatic cleanup retains unfinished or unsafe trees and continues with independent ones. */
-  automatic?: boolean;
-  /** Explicit request to remove a borrowed physical root rather than release its attachment. */
-  cleanupBorrowedRoot?: boolean;
-  force?: boolean;
-  reason?: string;
-};
-export type ReapIdentity = {
-  ownerSessionId: string;
-  taskId: string;
-  childId: string;
-  path: string;
-  physicalIdentity?: OwnedWorktree["physicalIdentity"];
-};
-export type ReapReport = {
-  scope: "registered-harness-worktrees-only";
-  limitation: "Externally created or unregistered worktrees are not inventoried or removed";
-  removed: string[];
-  blocked: (ReapIdentity & {
-    requestedRoot?: Pick<ReapTarget, "ownerSessionId" | "taskId" | "childId">;
-    reason: string;
-    /** Raw dirty-file observations retained for refusal policy, never inferred from prose. */
-    remainingFiles?: boolean;
-    remainingPaths?: string[];
-  })[];
-  remaining: string[];
-  remainingWorktrees: ReapIdentity[];
-  retainedParentWorktrees: ReapIdentity[];
-  /** Refused worktrees kept while their dead owner was reaped. */
-  retainedWorktrees?: (ReapIdentity & { reason: string })[];
-  audited: boolean;
-};
+import type { ReapIdentity, ReapReport, WorktreeReapRequest } from "./worktree-contract.ts";
 export class WorktreeReapError extends Error {
   readonly report: ReapReport;
   constructor(message: string, report: ReapReport) {

@@ -1,5 +1,7 @@
 # Usage: source subagent-check.sh
-# Inputs (environment): srcRoot, fixtureRoot, sandboxOnlyBundle, subagentOnlyBundle, piAutoBundle,
+# Inputs (environment): srcRoot, fixtureRoot, sdkRoot, typeboxPackage, piAiPackage,
+# sandboxOnlyBundle,
+# subagentOnlyBundle, piAutoBundle,
 # mkfifoBin, piBin (empty to skip real-Pi tests), tuiRootLauncher, tuiRootMode, tier (fast/release).
 set -euo pipefail
 
@@ -9,6 +11,9 @@ export PI_TUI_WORKER_STATE_ROOT="$TMPDIR/tui-worker-state"
 workdir="$TMPDIR/subagent-check"
 mkdir -p "$PI_CODING_AGENT_DIR" "$PI_TUI_WORKER_STATE_ROOT" \
   "$workdir/src/subagent" "$workdir/src/shared" "$workdir/out"
+cp -R "$piAutoBundle/." "$workdir/src/"
+cp -R "$piAutoBundle/." "$workdir/out/"
+chmod -R u+rwX "$workdir/src" "$workdir/out"
 cp -R "$srcRoot/workflows" "$workdir/src/"
 sources=(
   subagent/worker-interactions-machine.ts
@@ -147,18 +152,9 @@ printf '%s\n' \
   >"$legacyPi/package.json"
 cp "$fixtureRoot/legacy-pi-stub.mjs" "$legacyPi/index.js"
 
-pi="$workdir/out/node_modules/@earendil-works/pi-coding-agent"
-mkdir -p "$pi"
-printf '%s\n' \
-  '{ "name": "@earendil-works/pi-coding-agent", "type": "module", "main": "./index.js" }' \
-  >"$pi/package.json"
-# Guidance registration needs schema helpers; real-Pi fixtures use the actual SDK.
-piAi="$workdir/out/node_modules/@earendil-works/pi-ai"
-mkdir -p "$piAi"
-printf '%s\n' \
-  '{ "name": "@earendil-works/pi-ai", "type": "module", "main": "./index.js" }' \
-  >"$piAi/package.json"
-cp "$fixtureRoot/pi-ai-stub.mjs" "$piAi/index.js"
+mkdir -p "$workdir/out/node_modules/@earendil-works"
+ln -s "$sdkRoot" "$workdir/out/node_modules/@earendil-works/pi-coding-agent"
+ln -s "$piAiPackage" "$workdir/out/node_modules/@earendil-works/pi-ai"
 # Loading subagent/index.ts directly also needs its render and schema packages.
 piTui="$workdir/out/node_modules/@mariozechner/pi-tui"
 mkdir -p "$piTui"
@@ -175,10 +171,9 @@ mkdir -p "$typebox"
 printf '%s\n' '{ "name": "@sinclair/typebox", "type": "module", "main": "./index.js" }' \
   >"$typebox/package.json"
 cp "$fixtureRoot/typebox-stub.mjs" "$typebox/index.js"
+ln -s "$typeboxPackage" "$workdir/out/node_modules/typebox"
 export PI_SUBAGENT_TEST_AGENT_DIR="$workdir/isolated-agent"
 mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
-# Deliberately narrow double; real-Pi integration below exercises the actual SDK/runtime.
-cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
 # Compiled units, reducers and bundle assertions never launch a real Pi.
 if [[ "$tier" = fast ]]; then
@@ -189,7 +184,7 @@ if [[ "$tier" = fast ]]; then
   node --test "$workdir/out/subagent/platform.test.js"
   node --test "$workdir/out/shared/root-prompt-relay.test.js"
   node --test "$workdir/out/subagent/config.test.js"
-  cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
+  cp -R "$srcRoot/subagent/agents/." "$workdir/out/subagent/agents/"
   node --test "$workdir/out/subagent/profiles.test.js"
   # Only Pi Auto bundles host saved-Goal coordinators and their account enforcement.
   for helper in accounts account-store storage account-activation account-controls \
@@ -201,8 +196,6 @@ if [[ "$tier" = fast ]]; then
   for dependency in proper-lockfile graceful-fs signal-exit; do
     [ -f "$piAutoBundle/openai-accounts/node_modules/$dependency/package.json" ]
   done
-  ! jq -e '.pi.extensions[] | strings | contains("openai-accounts")' \
-    "$piAutoBundle/package.json" >/dev/null
   node --test "$workdir/out/subagent/pi-auto-account-routing.test.js"
   node --test "$workdir/out/shared/session-routing.test.js"
   node --test "$workdir/out/shared/model-tiers.test.js"
@@ -219,6 +212,7 @@ fi
 # Native TUI tests need TS transformation, including constructor parameter properties.
 # The real Pi, when supplied, uses a local provider: no model/API requests.
 mkdir -p "$workdir/tui-runtime"
+cp -R --no-preserve=mode "$piAutoBundle/." "$workdir/tui-runtime/"
 runtimeSources=(
   tests
   subagent
@@ -377,12 +371,7 @@ if [[ "$tier" = fast ]]; then
     "$workdir/out/shared/subagent-permission.js" \
     "$workdir/out/subagent/permission-proxy.js"
   for bundle in "$sandboxOnlyBundle" "$subagentOnlyBundle"; do
-    test "$(jq '[.pi.extensions[] | select(. == "subagent")] | length' \
-      "$bundle/package.json")" -eq 1
-    test "$(jq '[.pi.extensions[] | select(. == "subagent-finalizer")] | length' \
-      "$bundle/package.json")" -eq 1
-    test "$(jq '[.pi.extensions[] | select(. == "background-job")] | length' \
-      "$bundle/package.json")" -eq 1
+    test "$(jq -c '.pi.extensions' "$bundle/package.json")" = '["index.ts"]'
     test -f "$bundle/background-job/index.ts"
     test -f "$bundle/subagent/index.ts"
     test -f "$bundle/subagent/background.ts"
@@ -395,10 +384,11 @@ if [[ "$tier" = fast ]]; then
     test -f "$bundle/workflows/worktree/git.ts"
     test -f "$bundle/workflows/worktree/settings.ts"
     test -f "$bundle/workflows/worktree/worktree.ts"
-    test "$(jq '[.pi.extensions[] | select(. == "workflows")] | length' \
-      "$bundle/package.json")" -eq 0
-    test "$(jq '[.pi.extensions[] | select(. == "progress")] | length' \
-      "$bundle/package.json")" -eq 0
+    sandbox_command='!sandbox'
+    if [[ "$bundle" == "$sandboxOnlyBundle" ]]; then sandbox_command=sandbox; fi
+    timeout 150s node "$srcRoot/tests/package-load.mjs" "$piBin" \
+      "$bundle/index.ts" --expect tasks background-jobs !goal !worktree !background \
+      "$sandbox_command"
   done
   # The Pi Auto host runs the goal worker, which loads workflows and progress at runtime.
   test -f "$piAutoBundle/workflows/index.ts"
@@ -408,13 +398,7 @@ if [[ "$tier" = fast ]]; then
   test -d "$piAutoBundle/openai-accounts/node_modules/proper-lockfile"
   test -d "$piAutoBundle/openai-accounts/node_modules/graceful-fs"
   test -d "$piAutoBundle/openai-accounts/node_modules/signal-exit"
-  test "$(jq '[.pi.extensions[] | select(. == "workflows")] | length' \
-    "$piAutoBundle/package.json")" -eq 0
-  test "$(jq '[.pi.extensions[] | select(. == "progress")] | length' \
-    "$piAutoBundle/package.json")" -eq 0
-  test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
-    "$sandboxOnlyBundle/package.json")" -eq 1
-  test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
-    "$subagentOnlyBundle/package.json")" -eq 0
+  timeout 150s node "$srcRoot/tests/package-load.mjs" "$piBin" \
+    "$piAutoBundle/index.ts" --expect sandbox tasks background-jobs !goal !worktree !accounts
 fi
 touch "$out"

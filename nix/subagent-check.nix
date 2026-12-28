@@ -7,6 +7,8 @@
 }:
 
 let
+  sdk = self.packages.${pkgs.stdenv.hostPlatform.system}.pi.override { useBun = false; };
+  sdkRoot = "${sdk}/lib/node_modules/@earendil-works/pi-coding-agent";
   mkExtensionBundle = import ./mk-extension-bundle.nix {
     inherit self;
     lib = pkgs.lib;
@@ -50,10 +52,13 @@ pkgs.runCommand (if tier == "fast" then "subagent-fast-check" else "subagent-che
       ];
       srcRoot = self;
       fixtureRoot = ./subagent-check;
+      typeboxPackage = "${sdkRoot}/node_modules/typebox";
+      piAiPackage = "${sdkRoot}/node_modules/@earendil-works/pi-ai";
       inherit
         sandboxOnlyBundle
         subagentOnlyBundle
         piAutoBundle
+        sdkRoot
         tier
         ;
       mkfifoBin = "${pkgs.coreutils}/bin/mkfifo";

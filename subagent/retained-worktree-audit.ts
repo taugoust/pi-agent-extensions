@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { ownedWorktrees, worktreeGit, type WorktreeInfo } from "../shared/subagent-worktrees.ts";
+import { ownedWorktrees, worktreeGit } from "../shared/subagent-worktrees.ts";
+import type { WorktreeInfo } from "../shared/worktree-contract.ts";
 import { atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
 
 type Worker = {

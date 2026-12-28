@@ -14,7 +14,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { GoalWorkerIdentity } from "./goal-rpc.ts";
 import type { PiAutoRepositoryBinding } from "./pi-auto-goal-receipt.ts";
-import type { GoalOriginBinding } from "../workflows/delegated-goals.ts";
+import type { GoalOriginBinding } from "../workflows/delegated-goal-contract.ts";
 
 export type PiAutoClearExpected = {
   nonce: string;

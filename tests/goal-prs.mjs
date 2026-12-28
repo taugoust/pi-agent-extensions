@@ -43,6 +43,7 @@ const { loadGoalStateFromSession } = await jiti.import("../workflows/goal/persis
 const { completeMergedWorktree } = await jiti.import("../workflows/goal/pr-tool.ts");
 const { saveOwnedWorktree, ownedWorktrees } = await jiti.import("../shared/subagent-worktrees.ts");
 const { ownedWorktreeCompletionHost } = await jiti.import("../shared/worktree-completion-host.ts");
+const { harnessReadOnly } = await jiti.import("../shared/harness-readonly.ts");
 const { markWorktreeComplete } = await jiti.import("../shared/worktree-completion.ts");
 
 // A fake forge-pr. `check` prints the verdict in $FAKE_DIR/<number>.json.
@@ -263,9 +264,8 @@ test("blocked merged cleanup retries after restore without another PR event", as
     async () => ({ active: false, retained: false }),
   );
   await markWorktreeComplete(manualHost, manualTaskId, "Human reviewed this tree");
-  const readonlyKey = "__paeHarnessReadOnlyV1";
-  const previousReadonly = globalThis[readonlyKey];
-  globalThis[readonlyKey] = {
+  const previousReadonly = harnessReadOnly.subagents;
+  Object.assign(harnessReadOnly, {
     protocol: 1,
     subagents: {
       protocol: 1,
@@ -292,8 +292,8 @@ test("blocked merged cleanup retries after restore without another PR event", as
         };
       },
     },
-  };
-  const readonlyService = globalThis[readonlyKey].subagents;
+  });
+  const readonlyService = harnessReadOnly.subagents;
   try {
     const f = fixture();
     f.create();
@@ -461,8 +461,8 @@ test("blocked merged cleanup retries after restore without another PR event", as
     f.dispose();
     restored.dispose();
   } finally {
-    if (previousReadonly === undefined) delete globalThis[readonlyKey];
-    else globalThis[readonlyKey] = previousReadonly;
+    if (previousReadonly === undefined) delete harnessReadOnly.subagents;
+    else harnessReadOnly.subagents = previousReadonly;
     rmSync(root, { recursive: true, force: true });
   }
 });

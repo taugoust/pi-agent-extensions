@@ -1,5 +1,6 @@
 import { closeSync, fstatSync, lstatSync, openSync, readSync, constants } from "node:fs";
 import * as http from "node:http";
+import { userInfo } from "node:os";
 import { isAbsolute, posix as posixPath } from "node:path";
 import type { ApprovalRequest, ApprovalResolution } from "./approval-model.js";
 import {
@@ -24,7 +25,7 @@ function object(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function assertPrivateParentDirectories(file: string) {
+function assertPrivateParentDirectories(file: string, uid: number) {
   let directParent = true;
   for (let directory = file.slice(0, file.lastIndexOf("/")); ; ) {
     const parent = lstatSync(directory || "/");
@@ -32,7 +33,7 @@ function assertPrivateParentDirectories(file: string) {
     if (
       !parent.isDirectory() ||
       parent.isSymbolicLink() ||
-      (directParent && parent.uid !== process.geteuid()) ||
+      (directParent && parent.uid !== uid) ||
       ((parent.mode & 0o022) !== 0 && !stickyRootTemp)
     )
       throw new Error("AgentSH host egress control parent directory is unsafe");
@@ -46,23 +47,24 @@ function assertPrivateParentDirectories(file: string) {
 function loadBinding(path: string) {
   if (!isAbsolute(path) || path.includes("\0") || Buffer.byteLength(path) > SOCKET_PATH_LIMIT)
     throw new Error("AgentSH host egress control file path is invalid");
+  const uid = userInfo().uid;
   const before = lstatSync(path);
   if (
     !before.isFile() ||
     before.isSymbolicLink() ||
-    before.uid !== process.geteuid() ||
+    before.uid !== uid ||
     (before.mode & 0o077) !== 0 ||
     before.size < 1 ||
     before.size > MAX_CONTROL_FILE_BYTES
   )
     throw new Error("AgentSH host egress control file has an unsafe owner, mode, type, or size");
-  assertPrivateParentDirectories(path);
+  assertPrivateParentDirectories(path, uid);
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const after = fstatSync(fd);
     if (
       !after.isFile() ||
-      after.uid !== process.geteuid() ||
+      after.uid !== uid ||
       (after.mode & 0o077) !== 0 ||
       !Object.is(after.dev, before.dev) ||
       !Object.is(after.ino, before.ino)

@@ -1,5 +1,5 @@
-import type { OwnedWorktree } from "./subagent-worktrees.ts";
-import type { CompletionInspection } from "./worktree-completion.ts";
+import type { OwnedWorktree } from "./worktree-contract.ts";
+import type { CompletionInspection } from "./worktree-contract.ts";
 import { formatRemainingPaths } from "./worktree-completion-machine.ts";
 import { sameWorktreeBranchIdentity } from "./worktree-physical-identity.ts";
 
@@ -101,7 +101,11 @@ function missing(
   if (!marker) {
     if (!/^[a-f0-9]{40,64}$/.test(record.baseCommit)) return false;
     if (state.branchOid === undefined) return true;
-    return /^[a-f0-9]{40,64}$/.test(state.branchOid) && /^[a-f0-9]{64}$/.test(state.branchIdentity);
+    return (
+      /^[a-f0-9]{40,64}$/.test(state.branchOid) &&
+      state.branchIdentity !== undefined &&
+      /^[a-f0-9]{64}$/.test(state.branchIdentity)
+    );
   }
   if (!/^[a-f0-9]{40,64}$/.test(marker.branchOid)) return false;
   return state.branchOid === undefined || sameWorktreeBranchIdentity(marker, state);

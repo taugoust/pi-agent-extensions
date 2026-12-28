@@ -1,39 +1,11 @@
-import { registerHooks } from "node:module";
+import { harnessReadOnly } from "./harness-readonly.ts";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { promises as fs, readFileSync } from "node:fs";
+import { promises as fs } from "node:fs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-registerHooks({
-  load(url, context, next) {
-    if (url.endsWith(".json"))
-      return {
-        shortCircuit: true,
-        format: "module",
-        source: `export default ${readFileSync(new URL(url), "utf8")}`,
-      };
-    return next(url, context);
-  },
-  resolve(specifier, context, next) {
-    if (specifier === "@earendil-works/pi-coding-agent")
-      return {
-        shortCircuit: true,
-        url: `data:text/javascript,${encodeURIComponent(
-          "export const getAgentDir=()" + "=>process.env.PI_WORKTREE_FIXTURE_AGENT_DIR;",
-        )}`,
-      };
-    if (specifier.endsWith(".js") && specifier.startsWith(".")) {
-      try {
-        return next(specifier.replace(/\.js$/, ".ts"), context);
-      } catch {}
-    }
-    if (specifier.endsWith(".json"))
-      return next(specifier, { ...context, importAttributes: { type: "json" } });
-    return next(specifier, context);
-  },
-});
 const {
   saveOwnedWorktree,
   ownedWorktrees,
@@ -87,7 +59,8 @@ async function addUninitializedSubmodule(path, directory = "submodule") {
 }
 async function fixture(action) {
   const root = await fs.mkdtemp(join(tmpdir(), "pi-reap-fixture-"));
-  process.env.PI_WORKTREE_FIXTURE_AGENT_DIR = join(root, "agent");
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
   try {
     const records = [];
     for (const [n, ownerSessionId] of [
@@ -161,7 +134,8 @@ async function fixture(action) {
     }
     await action(root, records);
   } finally {
-    delete process.env.PI_WORKTREE_FIXTURE_AGENT_DIR;
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
     await fs.rm(root, { recursive: true, force: true });
   }
 }
@@ -1752,7 +1726,8 @@ test("merged-PR completion adopts a durable guarded reap after the worktree is r
       isIdle: () => true,
       hasPendingMessages: () => false,
     };
-    globalThis.__paeHarnessReadOnlyV1 = {
+    const previousSubagents = harnessReadOnly.subagents;
+    Object.assign(harnessReadOnly, {
       protocol: 1,
       subagents: {
         protocol: 1,
@@ -1784,7 +1759,7 @@ test("merged-PR completion adopts a durable guarded reap after the worktree is r
           reaped: true,
         }),
       },
-    };
+    });
     try {
       const completionHost = ownedWorktreeCompletionHost(context, (record) =>
         currentOwnerWorktreeSafety(context, record),
@@ -1804,7 +1779,7 @@ test("merged-PR completion adopts a durable guarded reap after the worktree is r
       );
       assert.equal((await git(["branch", "--list", target.branch], target.repo)).trim(), "");
     } finally {
-      delete globalThis.__paeHarnessReadOnlyV1;
+      harnessReadOnly.subagents = previousSubagents;
     }
   }));
 test("marked completion reconciles an externally removed path and branch", async () =>

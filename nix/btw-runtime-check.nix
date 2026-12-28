@@ -22,6 +22,6 @@ pkgs.runCommand "btw-immutable-runtime-check"
     cp -r ${../btw} btw-test
     node --test btw-test/claude-bridge-prompt.test.mjs
     timeout 150s node ${../tests/package-load.mjs} ${piPackage}/bin/pi \
-      ${extensionBundle}/btw --expect btw
+      ${extensionBundle}/index.ts --expect btw
     printf 'BTW command registration verified offline in immutable Pi layout.\n' > "$out"
   ''

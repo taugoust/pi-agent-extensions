@@ -87,7 +87,6 @@ async function startParent(
       retry: { enabled: false },
       compaction: { enabled: false },
       defaultProjectTrust: "never",
-      extensions: [fixture],
     }),
   );
   await writeFile(
@@ -149,6 +148,13 @@ async function startParent(
         `fixture\n---\nPROJECT_PROFILE_INSTRUCTION\n`,
     );
   }
+  const entry = join(root, "parent-entry.ts");
+  await writeFile(
+    entry,
+    `import fixture from ${JSON.stringify(fixture)};\n` +
+      `import extensions from ${JSON.stringify(extension)};\n` +
+      "export default async function (pi) { await fixture(pi); await extensions(pi); }\n",
+  );
   const session = persist ? ["--session", join(root, "session.jsonl")] : ["--no-session"];
   const args = [
     "--mode",
@@ -156,10 +162,9 @@ async function startParent(
     "--offline",
     ...session,
     "--no-skills",
+    "--no-extensions",
     "--extension",
-    fixture,
-    "--extension",
-    extension,
+    entry,
     ...(startupDefault ? [] : ["--provider", "offline-profile-fixture", "--model", "parent"]),
   ];
   const child = spawn(binary, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });

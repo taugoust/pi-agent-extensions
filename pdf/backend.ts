@@ -8,6 +8,7 @@ import {
   type AgentSHRuntimeState,
   type AgentSHStartupClassification,
 } from "../shared/agentsh-mode.js";
+import { agentSH } from "../sandbox/api.js";
 import type {
   AgentSHActor,
   AgentSHExecResult,
@@ -472,7 +473,7 @@ function decodeAgentSHAttachment(
 }
 
 function sharedAgentSHAPI(): AgentSHPiAPI | undefined {
-  const api = globalThis.__AGENTSH_PI__;
+  const api = agentSH;
   if (!api || typeof api.getSupervisorState !== "function") return undefined;
   return api;
 }
@@ -483,7 +484,7 @@ export function createPdfBackend(
   toolName: string,
   startup: AgentSHStartupClassification = classifyAgentSHStartup(process.env),
 ): PdfBackend {
-  const publishedAPI = globalThis.__AGENTSH_PI__;
+  const publishedAPI = agentSH;
   const api = sharedAgentSHAPI();
   let state: AgentSHRuntimeState | undefined;
   try {

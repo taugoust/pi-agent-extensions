@@ -3,15 +3,14 @@ import { createLifetime } from "../shared/runtime-lifetime.ts";
 import assert from "node:assert/strict";
 import { createGoalStoryRecorder, GOAL_STORY_ENTRY } from "./goal-story-recorder.ts";
 import { createGoalQuestions, GOAL_QUESTIONS_ENTRY } from "./goal-questions.ts";
-import {
-  mergeGoalStory,
-  emptyGoalStory,
-  recordGoalEvent,
-  validateGoalStory,
-  readRecordedGoalStory,
-} from "./goal-story.ts";
+import { validateGoalStory } from "./goal-story.ts";
+import { emptyGoalStory } from "./goal-story-machine.ts";
+import { mergeGoalStory, recordGoalEvent, readRecordedGoalStory } from "./goal-story-updates.ts";
 import { DelegatedGoalRegistry } from "./delegated-goals.ts";
-import { workerInteractionsService, WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
+import {
+  workerInteractionsService,
+  installWorkerInteractions,
+} from "../shared/foreground-tasks.ts";
 
 test(
   "story records explicit state changes and updates, persists and deduplicates without " +
@@ -237,25 +236,23 @@ test(
   },
 );
 test("question-only interaction service never captures permission approvals", async () => {
-  const prior = (globalThis as any)[WORKER_INTERACTIONS_KEY];
   const service = createGoalQuestions("goal", "epoch", [], () => {}, {
     lifetime: createLifetime(),
   });
+  const release = installWorkerInteractions({
+    mode: "headless",
+    workerEpoch: "epoch",
+    supportedKinds: ["questionnaire"],
+    request: service.request,
+  });
   try {
-    (globalThis as any)[WORKER_INTERACTIONS_KEY] = {
-      protocol: 1,
-      mode: "headless",
-      workerEpoch: "epoch",
-      supportedKinds: ["questionnaire"],
-      request: service.request,
-    };
     assert.ok(workerInteractionsService("questionnaire"));
     assert.equal(workerInteractionsService("permission"), undefined);
     await assert.rejects(
       service.request({ kind: "permission", title: "Approve?", options: ["yes"] }),
     );
   } finally {
-    (globalThis as any)[WORKER_INTERACTIONS_KEY] = prior;
+    release();
     service.dispose();
   }
 });

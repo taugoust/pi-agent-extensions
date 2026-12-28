@@ -18,6 +18,7 @@ const { createJiti } = createRequire(import.meta.resolve("@earendil-works/pi-cod
 );
 const load = createJiti(import.meta.url);
 const accounts = await load.import("../openai-accounts/accounts.ts");
+const controls = await load.import("../shared/account-controls.ts");
 const oauth = await load.import("../openai-accounts/oauth.ts");
 const { AccountStore, InMemoryAccountStorageBackend } = accounts;
 const {
@@ -208,7 +209,7 @@ test(
         CODEX,
         "account startup retains the physical role provider",
       );
-      const snapshot = await globalThis.__paeAccountControlsV1.getSnapshot({
+      const snapshot = await controls.accountControls.getSnapshot({
         sessionId: rootSessionId,
         providerId: CODEX,
       });

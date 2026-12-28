@@ -1,4 +1,4 @@
-import type { GoalPr, PrCheck, PrEvent } from "./prs.ts";
+import type { GoalPr, PrCheck, PrEvent } from "../../shared/goal-state.ts";
 
 export interface State {
   prs: GoalPr[];

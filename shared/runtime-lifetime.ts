@@ -90,12 +90,9 @@ export function createLifetime() {
 }
 export type RuntimeLifetime = ReturnType<typeof createLifetime>;
 
-// Temporary: extensions load as separate module copies until they build as one bundle (#1046).
-const registryKey = Symbol.for("pi-agent-extensions.runtime-lifetimes.v1");
-const globals = globalThis as { [registryKey]?: WeakMap<object, RuntimeLifetime> };
+const registry = new WeakMap<object, RuntimeLifetime>();
 /** The lifetime every extension shares for one session_start event. */
 export function sessionLifetime(startEvent: object): RuntimeLifetime {
-  const registry = (globals[registryKey] ??= new WeakMap());
   let lifetime = registry.get(startEvent);
   if (!lifetime) registry.set(startEvent, (lifetime = createLifetime()));
   return lifetime;

@@ -4,7 +4,7 @@ import type {
   GuidanceBinding,
   GuidanceRecord,
   GuidanceTarget,
-} from "./guidance.ts";
+} from "../shared/guidance-contract.ts";
 
 export type State = GuidanceRecord | undefined;
 export type Event =

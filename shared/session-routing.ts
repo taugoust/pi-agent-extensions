@@ -32,23 +32,21 @@ interface Registry {
   owners: WeakMap<object, Registration>;
   listeners: WeakMap<object, Set<() => void>>;
   seen: WeakMap<object, RoutingProfile>;
-  overrides?: WeakSet<object>;
+  overrides: WeakSet<object>;
 }
-const key = Symbol.for("pi-agent-extensions.session-routing.v1");
-const globals = globalThis as unknown as Record<symbol, Registry | undefined>;
-const registry = (globals[key] ??= {
+const registry: Registry = {
   owners: new WeakMap(),
   listeners: new WeakMap(),
   seen: new WeakMap(),
-});
-registry.overrides ??= new WeakSet();
+  overrides: new WeakSet(),
+};
 
 function sessionStep(ctx: RoutingContext, event: Event) {
   const manager = ctx.sessionManager;
   const state: State = {
     owner: registry.owners.get(manager),
     seen: registry.seen.get(manager),
-    explicit: registry.overrides!.has(manager),
+    explicit: registry.overrides.has(manager),
   };
   const result = transition(state, event);
   const next = result.state;
@@ -56,8 +54,8 @@ function sessionStep(ctx: RoutingContext, event: Event) {
   else registry.owners.delete(manager);
   if (next.seen) registry.seen.set(manager, next.seen);
   else registry.seen.delete(manager);
-  if (next.explicit) registry.overrides!.add(manager);
-  else registry.overrides!.delete(manager);
+  if (next.explicit) registry.overrides.add(manager);
+  else registry.overrides.delete(manager);
   return result;
 }
 
@@ -127,9 +125,9 @@ export function inheritedSessionRoutingEnvironment(
 }
 export const SESSION_ROUTING_FILE_ENV = "PI_SESSION_ROUTING_FILE";
 export const SESSION_ROUTING_OWNER_ENV = "PI_SESSION_ROUTING_OWNER_SESSION";
-const requestProfileKey = Symbol.for("pi-agent-extensions.session-routing.request.v1");
+const requestProfileKey = Symbol.for("pi-agent-extensions.session-routing.request");
 
-/** Symbols survive internal model copies but are never serialized to a provider or transcript. */
+/** The request profile survives model copies but is never serialized to a provider. */
 export function bindSessionModelRequest<T extends object>(model: T, profile: RoutingProfile): T {
   return { ...model, [requestProfileKey]: validateRoutingProfile(profile) };
 }

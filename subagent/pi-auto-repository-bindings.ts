@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve } from "node:path";
 import { promisify } from "node:util";
-import type { GoalOriginBinding } from "../workflows/delegated-goals.ts";
+import type { GoalOriginBinding } from "../workflows/delegated-goal-contract.ts";
 
 const exec = promisify(execFile);
 async function gitValue(cwd: string, args: string[]): Promise<string> {

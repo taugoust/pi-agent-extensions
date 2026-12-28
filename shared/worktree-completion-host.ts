@@ -7,7 +7,6 @@ import {
   saveOwnedWorktree,
   serialized,
   worktreeGit,
-  type OwnedWorktree,
 } from "./subagent-worktrees.ts";
 import { listWorktrees, worktreeInventory } from "../workflows/worktree/git.ts";
 import { isNfsFileSystemType } from "./worktree-physical-identity.ts";
@@ -35,11 +34,15 @@ import {
   recordedPrFact,
   step as mergedReapStep,
 } from "./merged-worktree-reap-machine.ts";
-import {
-  type CompletionHost,
-  type CompletionInspection,
-  type WorktreeCompletion,
-} from "./worktree-completion.ts";
+import type {
+  OwnedWorktree,
+  CompletionHost,
+  CompletionInspection,
+  WorktreeCompletion,
+  CompletionContext,
+  CompletionSafety,
+  WorktreeReapHost,
+} from "./worktree-contract.ts";
 
 const within = (root: string, path: string) => {
   const part = relative(root, path);
@@ -99,14 +102,6 @@ export async function worktreeHasActiveUsers(
   }
   return false;
 }
-export type CompletionContext = {
-  sessionManager: { getSessionId(): string };
-  cwd: string;
-  isIdle(): boolean;
-  hasPendingMessages(): boolean;
-  /** Authenticated worker-controller observation used only by coordinator reap. */
-  managedWorktreeActivity?: (path: string) => Promise<boolean>;
-};
 /** Reaping proves the attempt ended. Its outcome alone is not retained worktree evidence. */
 export async function currentOwnerWorktreeSafety(ctx: CompletionContext, record: OwnedWorktree) {
   const owner = ctx.sessionManager.getSessionId(),
@@ -142,38 +137,6 @@ export async function currentOwnerWorktreeSafety(ctx: CompletionContext, record:
   }
   throw new Error("Worker activity/evidence record unavailable. Cleanup requires owner review");
 }
-export type CompletionSafety = (
-  record: OwnedWorktree,
-) => Promise<{ active: boolean; retained: boolean; activeReason?: string }>;
-/** Identity is captured from a real command/service context, never from request data. */
-export type WorktreeReapHost = CompletionHost & {
-  inspectForReap(
-    task: string,
-    reservedRoot?: boolean,
-    subjectOwner?: string,
-  ): Promise<CompletionInspection>;
-  removeForReap(
-    task: string,
-    oid: string,
-    allowReservedUnreleased: boolean,
-    subjectOwner?: string,
-    expectedBranchIdentity?: string,
-    requireMergedPolicy?: boolean,
-  ): Promise<void>;
-  commitMergedForReap(
-    subjectOwner: string,
-    task: string,
-    oid: string,
-    head?: string,
-  ): Promise<boolean>;
-  deleteBranchForReap(
-    task: string,
-    oid: string,
-    expectedBranchIdentity: string,
-    subjectOwner?: string,
-    unusedRootBase?: string,
-  ): Promise<void>;
-};
 export function ownedWorktreeCompletionHost(
   ctx: CompletionContext,
   safety: CompletionSafety,
@@ -182,7 +145,7 @@ export function ownedWorktreeCompletionHost(
   reapRoot?: { ownerSessionId: string; taskId: string; childId: string },
   reapAllowed: { ownerSessionId: string; taskId: string; childId: string }[] = [],
   reapOwnerIds: string[] = [],
-  reservedBorrower?: import("./worker-worktree-context.ts").WorktreeIdentity,
+  reservedBorrower?: import("./worktree-contract.ts").WorktreeIdentity,
   permissionGuard?: () => Promise<void>,
 ): WorktreeReapHost {
   const owner = ctx.sessionManager.getSessionId();
@@ -776,7 +739,7 @@ export function ownedWorktreeReapHost(
   root?: { ownerSessionId: string; taskId: string; childId: string },
   allowed: { ownerSessionId: string; taskId: string; childId: string }[] = [],
   ownerIds: string[] = [],
-  reservedBorrower?: import("./worker-worktree-context.ts").WorktreeIdentity,
+  reservedBorrower?: import("./worktree-contract.ts").WorktreeIdentity,
 ): WorktreeReapHost {
   return ownedWorktreeCompletionHost(
     ctx,

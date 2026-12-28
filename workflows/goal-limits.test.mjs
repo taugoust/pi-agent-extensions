@@ -2,12 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
 import { createLifetime } from "../shared/runtime-lifetime.ts";
-import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-// Exercise the real runtime/persistence/lifecycle. Only SDK presentation helpers
-// are seams; no model, network, live session or external settings are touched.
+// Exercise the real runtime, persistence and lifecycle without a model or live session.
 registerHooks({
   resolve(specifier, context, next) {
     if (
@@ -15,19 +13,6 @@ registerHooks({
       ["../workflows/index.ts", "../progress/index.ts"].includes(specifier)
     )
       return { url: "data:text/javascript,export default function(){}", shortCircuit: true };
-    const seams = {
-      "@earendil-works/pi-coding-agent": [
-        "export const getAgentDir=()=>'/unused-goal-limits-test';",
-        "export const buildSessionContext=()=>({messages:[]});",
-      ].join(" "),
-      "@earendil-works/pi-ai": [
-        "export const isContextOverflow=()=>false;",
-        "export const isRetryableAssistantError=()=>false;",
-        "export const StringEnum=values=>({enum:values});",
-      ].join(" "),
-      "@earendil-works/pi-tui": "export const stripTerminalSequences=x=>x;",
-      typebox: "export const Type=new Proxy({}, {get:(_,type)=>(...args)=>({type,args})});",
-    };
     if (specifier.endsWith("/shared/goal-progress.ts")) {
       const progressSeam = [
         "export const readGoalTasks=()=>[];",
@@ -41,36 +26,15 @@ registerHooks({
         shortCircuit: true,
       };
     }
-    if (seams[specifier])
-      return {
-        url: `data:text/javascript,${encodeURIComponent(seams[specifier])}`,
-        shortCircuit: true,
-      };
-    if (
-      specifier.startsWith(".") &&
-      specifier.endsWith(".js") &&
-      context.parentURL?.startsWith("file:")
-    ) {
-      const url = new URL(specifier.replace(/\.js$/, ".ts"), context.parentURL);
-      if (existsSync(url)) return { url: url.href, shortCircuit: true };
-    }
     return next(specifier, context);
-  },
-  load(url, context, next) {
-    if (url.endsWith(".json"))
-      return {
-        format: "module",
-        source: `export default ${readFileSync(new URL(url), "utf8")}`,
-        shortCircuit: true,
-      };
-    return next(url, context);
   },
 });
 globalThis.__goalLimitProgressWrites = 0;
 const { GoalRuntime, createGoal } = await import("./goal/runtime.ts");
 const { registerGoalLifecycle } = await import("./goal/lifecycle.ts");
 const { loadGoalStateFromSession } = await import("./goal/persistence.ts");
-const { createDelegatedChildGoalService } = await import("./delegated-child.ts");
+const { createDelegatedChildGoalService, installDelegatedChildGoal } =
+  await import("./delegated-child.ts");
 const { GoalCommandController } = await import("./goal/commands.ts");
 function fixture(status = "active") {
   const entries = [],
@@ -316,11 +280,8 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
       runtime.activeGoal.activationId = "resumed-activation";
     },
   };
-  globalThis.__paeDelegatedChildGoalV1 = createDelegatedChildGoalService(
-    f.pi,
-    ctx,
-    runtime,
-    goalCommands,
+  let releaseChild = installDelegatedChildGoal(
+    createDelegatedChildGoalService(f.pi, ctx, runtime, goalCommands),
   );
   const binding = {
     path: join(directory, "worker.sock"),
@@ -452,11 +413,9 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
     };
     restoredRuntime.activeGoal = restoredGoal;
     restoredRuntime.acquireWorkflow(ctx.sessionManager);
-    globalThis.__paeDelegatedChildGoalV1 = createDelegatedChildGoalService(
-      f.pi,
-      ctx,
-      restoredRuntime,
-      {
+    releaseChild();
+    releaseChild = installDelegatedChildGoal(
+      createDelegatedChildGoalService(f.pi, ctx, restoredRuntime, {
         pauseGoal: () => {
           restoredRuntime.activeGoal.status = "paused";
         },
@@ -465,7 +424,7 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
           const writes = globalThis.__goalLimitProgressWrites;
           restoredRuntime.activeGoal.activationId = `resumed-activation-${writes}`;
         },
-      },
+      }),
     );
     await startWorker();
     const reloaded = await request({ operation: "observe" });
@@ -523,28 +482,13 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
     assert.notEqual(again.activationId, repeated.activationId);
     assert.equal(globalThis.__goalLimitProgressWrites, 2);
 
-    await reloadWorker();
-    globalThis.__paeDedicatedGoalPolicyV1.sessionId = "other-session";
-    await reloadWorker();
-    await assert.rejects(request({ operation: "observe" }));
     await stopWorker();
-    globalThis.__paeDedicatedGoalPolicyV1.sessionId = ctx.sessionManager.getSessionId();
-    globalThis.__paeDedicatedGoalPolicyV1.identity.childId = "other-child";
-    await startWorker();
-    await assert.rejects(request({ operation: "observe" }));
-    await stopWorker();
-    globalThis.__paeDedicatedGoalPolicyV1.identity.childId = "c";
-    globalThis.__paeDedicatedGoalPolicyV1.entryId = "foreign-entry";
-    await startWorker();
-    await assert.rejects(request({ operation: "observe" }));
-    await stopWorker();
-    delete globalThis.__paeDedicatedGoalPolicyV1;
+    releaseChild();
     await startWorker();
     await assert.rejects(request({ operation: "observe" }));
   } finally {
     await workerHandlers.get("session_shutdown")?.({ reason: "quit" }, ctx);
-    delete globalThis.__paeDelegatedChildGoalV1;
-    delete globalThis.__paeDedicatedGoalPolicyV1;
+    releaseChild();
     delete globalThis.__goalLimitAllowProgress;
     delete globalThis.__goalLimitProgressWrites;
     for (const [key, value] of Object.entries(savedEnv)) {

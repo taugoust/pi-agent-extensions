@@ -279,7 +279,7 @@ test -f "$EXTENSION_PACKAGE/background-job/runner.mjs"
 test -f "$EXTENSION_PACKAGE/shared/agentsh-mode.ts"
 filter='[.pi.extensions[] | select(. == "background-job")] | length'
 test "$(jq "$filter" "$SOURCE_ROOT/package.json")" = 1
-test "$(jq "$filter" "$EXTENSION_PACKAGE/package.json")" = 1
+test "$(jq -c '.pi.extensions' "$EXTENSION_PACKAGE/package.json")" = '["index.ts"]'
 
 mkdir -p "$out"
 touch "$out/passed"

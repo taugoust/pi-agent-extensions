@@ -7,6 +7,7 @@
 # copied lifecycle predicates or a replacement GoalRuntime implementation.
 piPackage.overrideAttrs (old: {
   pname = "pi-goal-fresh-prompt-check";
+  EXTENSION_BUNDLE = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
   preBuild = (old.preBuild or "") + ''
     bash ${./goal-fresh-prompt-check.sh} ${self}
   '';

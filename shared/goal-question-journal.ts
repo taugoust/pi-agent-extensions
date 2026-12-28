@@ -1,11 +1,12 @@
+import { delegatedChildGoal } from "../workflows/delegated-child.ts";
 import { TaskwarriorGoalBackend } from "../workflows/taskwarrior-goal-backend.ts";
 import { goalBackendSettings } from "./goal-backend-settings.ts";
 import type { GoalQuestionHistoryEvent, GoalQuestionActor } from "./goal-question-history.ts";
-import type { GuidanceRecord, GuidanceScope } from "../subagent/guidance.ts";
-import type { GoalQuestion } from "../workflows/goal-story.ts";
+import type { GuidanceRecord, GuidanceScope } from "./guidance-contract.ts";
+import type { GoalQuestion } from "../workflows/goal-story-contract.ts";
 
 export async function currentGoalQuestionHistory(sessionId: string) {
-  const service = (globalThis as any).__paeDelegatedChildGoalV1;
+  const service = delegatedChildGoal;
   if (service?.sessionId !== sessionId) return undefined;
   const { entryId } = service.snapshot();
   return entryId
@@ -59,7 +60,8 @@ export async function recordGuidanceQuestion(record: GuidanceRecord) {
     childId: record.childId,
     workerEpoch: record.workerEpoch,
   };
-  const human = record.input.kind === "human";
+  const input = record.input;
+  const human = input.kind === "human";
   const base = { path: "guidance" as const, questionId: requestId };
   await recordGoalQuestionEvent(goalId, {
     ...base,
@@ -69,8 +71,8 @@ export async function recordGuidanceQuestion(record: GuidanceRecord) {
     actor,
     route: human ? "user" : "parent",
     text: human
-      ? record.input.questionnaire.questions.map((question) => question.prompt).join("\n")
-      : [record.input.prompt, record.input.context].filter(Boolean).join("\n\n"),
+      ? input.questionnaire.questions.map((question) => question.prompt).join("\n")
+      : [input.prompt, input.context].filter(Boolean).join("\n\n"),
   });
   if (record.forwarded)
     await recordGoalQuestionEvent(goalId, {

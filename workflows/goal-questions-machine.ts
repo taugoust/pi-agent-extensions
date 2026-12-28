@@ -1,11 +1,8 @@
-import type { TaskInteractionInput } from "../shared/foreground-tasks.ts";
+import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
 import { validInteractionInput, validInteractionAnswer } from "../shared/task-interactions.ts";
-import {
-  validateGoalStory,
-  boundQuestionHistory,
-  type GoalQuestion,
-  type GoalQuestionReply,
-} from "./goal-story.ts";
+import { validateGoalStory } from "./goal-story.ts";
+import { boundQuestionHistory } from "./goal-story-updates.ts";
+import type { GoalQuestion, GoalQuestionReply } from "./goal-story-contract.ts";
 
 export type State = {
   workerEpoch: string;
@@ -35,7 +32,7 @@ export type Event =
     }
   | {
       type: "answer";
-      reply: GoalQuestionReply;
+      reply: GoalQuestionReply<TaskInteractionAnswer>;
       requestId: string;
       fingerprint: string;
       now: number;
@@ -175,6 +172,7 @@ export function step(state: State, event: Event): Result {
     }
     case "answer": {
       const { reply, requestId, fingerprint } = event;
+      const answer = reply.answer;
       if (
         state.closed ||
         reply.workerEpoch !== state.workerEpoch ||
@@ -194,8 +192,8 @@ export function step(state: State, event: Event): Result {
         q.revision !== reply.questionRevision ||
         q.status !== "pending" ||
         !state.pending.includes(q.id) ||
-        reply.answer?.kind !== "questionnaire" ||
-        !validInteractionAnswer(q.request, reply.answer)
+        answer?.kind !== "questionnaire" ||
+        !validInteractionAnswer(q.request, answer)
       )
         return reject("Goal question changed or answer is invalid");
       if (receipts.size >= 256) return reject("Goal answer receipt limit reached");
@@ -207,8 +205,8 @@ export function step(state: State, event: Event): Result {
             ? {
                 ...item,
                 revision: item.revision + 1,
-                status: reply.answer.cancelled ? "cancelled" : "answered",
-                answer: structuredClone(reply.answer),
+                status: answer.cancelled ? "cancelled" : "answered",
+                answer: structuredClone(answer),
                 answeredAt: Math.max(event.now, item.at),
               }
             : item,

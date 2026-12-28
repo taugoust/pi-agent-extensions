@@ -1,5 +1,5 @@
 import type { JobAncestry } from "../shared/readonly-job-ancestry.ts";
-import type { DelegatedGoalEntry } from "./delegated-goals.ts";
+import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
 
 type Owner = { ownerSessionId: string; taskId: string; childId: string };
 type Goal = { sessionId: string; id: string; text: string };

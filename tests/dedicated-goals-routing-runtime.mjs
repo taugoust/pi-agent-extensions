@@ -56,6 +56,7 @@ const parent =
 import provider from "./fake-provider.ts";
 import accounts from "./openai-accounts/accounts.ts";
 import workflows from "./workflows/index.ts";
+import {workflowService} from "./workflows/service-contract.ts";
 import subagent from "./subagent/index.ts";
 import progress from "./progress/index.ts";
 import {getSessionRoutingProfile} from "./shared/session-routing.ts";
@@ -65,7 +66,7 @@ export default function(pi){provider(pi);accounts(pi);progress(pi);workflows(pi)
 pi.on("session_start",async(_e,ctx)=>{server=createServer(socket=>{socket.setEncoding("utf8");` +
   String.raw`let text="";socket.on("error",()=>{});socket.on("data",chunk=>{text+=chunk;if(` +
   String.raw`!text.includes("\n"))return;const r=JSON.parse(text.slice(0,text.indexOf("\n")));` +
-  String.raw`const service=globalThis.__paeWorkflowsV1;
+  String.raw`const service=workflowService;
 const run=async()=>r.fixture==="route"?getSessionRoutingProfile(ctx):await service.handle({...r,` +
   String.raw`sessionId:service.sessionId,serviceEpoch:service.serviceEpoch});
 run().then(result=>socket.end(JSON.stringify({ok:true,result})+"\n"),error=>socket.end(` +

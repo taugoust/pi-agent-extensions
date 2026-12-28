@@ -1,4 +1,4 @@
-import type { GoalRecord, GoalStatus } from "./goal-model.ts";
+import type { GoalRecord, GoalStatus } from "./goal-state.ts";
 import { MAX_GOAL_OBJECTIVE_LENGTH } from "./goal-text-limits.ts";
 
 export type GoalAdmissionEvent =
@@ -151,7 +151,24 @@ export type GoalAdmissionDecision =
     }
   | { accepted: false; reason: GoalAdmissionRejection; detail?: string };
 
+export type GoalAdmissionDecisionFor<E extends GoalAdmissionEvent> = E extends {
+  type: "mutation.create-status";
+}
+  ? Extract<GoalAdmissionDecision, { accepted: true }> & {
+      status: Extract<GoalStatus, "active" | "paused">;
+    }
+  : E extends { type: "command.edit" }
+    ?
+        | (Extract<GoalAdmissionDecision, { accepted: true }> & {
+            status: ReturnType<typeof editedStatus>;
+          })
+        | Extract<GoalAdmissionDecision, { accepted: false }>
+    : GoalAdmissionDecision;
+
 /** Decide command and mutation admission from observed facts without performing effects. */
+export function decideGoalAdmission<E extends GoalAdmissionEvent>(
+  event: E,
+): GoalAdmissionDecisionFor<E>;
 export function decideGoalAdmission(event: GoalAdmissionEvent): GoalAdmissionDecision {
   switch (event.type) {
     case "command.objective": {
@@ -482,7 +499,7 @@ export function transitionGoalRecordPolicy<T extends GoalRecord>(
   return checkpointGoalTimePolicy(next, now, status === "active" && !next.waiting);
 }
 
-function editedStatus(status: GoalStatus): GoalStatus {
+function editedStatus(status: GoalStatus) {
   return status === "paused" || status === "blocked" || status === "usage_limited"
     ? status
     : "active";

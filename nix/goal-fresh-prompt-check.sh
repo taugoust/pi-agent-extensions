@@ -3,13 +3,15 @@ set -euo pipefail
 
 source_root=$1
 mkdir goal-test-source
+cp -R "$EXTENSION_BUNDLE/." goal-test-source/
 sources=(workflows shared progress subagent tests)
 for i in "${!sources[@]}"; do
   sources[$i]="$source_root/${sources[$i]}"
 done
 cp -R "${sources[@]}" goal-test-source/
 chmod -R u+w goal-test-source
-ln -s "$PWD/node_modules" goal-test-source/node_modules
+mkdir -p goal-test-source/node_modules
+cp -rs "$PWD/node_modules/." goal-test-source/node_modules/
 timeout 30s node "$source_root/tests/goal-fresh-prompt.mjs" "$PWD/goal-test-source" "$PWD"
 timeout 30s node "$source_root/tests/goal-presentation.mjs" "$PWD/goal-test-source" "$PWD"
 timeout 30s node "$source_root/tests/human-goal-forget-command.mjs" "$PWD/goal-test-source" "$PWD"

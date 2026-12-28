@@ -1,39 +1,10 @@
-import { registerHooks } from "node:module";
+import { harnessReadOnly } from "./harness-readonly.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { promises as fs, readFileSync } from "node:fs";
+import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
-registerHooks({
-  load(url, context, next) {
-    if (url.endsWith(".json"))
-      return {
-        shortCircuit: true,
-        format: "module",
-        source: `export default ${readFileSync(new URL(url), "utf8")}`,
-      };
-    return next(url, context);
-  },
-  resolve(specifier, context, next) {
-    if (specifier === "@earendil-works/pi-coding-agent")
-      return {
-        shortCircuit: true,
-        url: `data:text/javascript,${encodeURIComponent(
-          "export const getAgentDir=()" +
-            "=>process.env.PI_WORKTREE_FIXTURE_AGENT_DIR; export const SessionManager={}",
-        )}`,
-      };
-    if (specifier.endsWith(".js") && specifier.startsWith(".")) {
-      try {
-        return next(specifier.replace(/\.js$/, ".ts"), context);
-      } catch {}
-    }
-    if (specifier.endsWith(".json"))
-      return next(specifier, { ...context, importAttributes: { type: "json" } });
-    return next(specifier, context);
-  },
-});
 const {
   saveOwnedWorktree,
   ownedWorktrees,
@@ -161,7 +132,8 @@ async function addUninitializedSubmodule(path, directory = "submodule") {
 }
 async function fixture(action, branch = "pi/fixture") {
   const root = await fs.mkdtemp(join(tmpdir(), "pi-completion-fixture-"));
-  process.env.PI_WORKTREE_FIXTURE_AGENT_DIR = join(root, "agent");
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
   try {
     const repo = join(root, "repo"),
       path = join(root, "worker");
@@ -223,7 +195,8 @@ async function fixture(action, branch = "pi/fixture") {
     const host = ownedWorktreeCompletionHost(ctx, async () => ({ active: false, retained: false }));
     await action({ root, repo, path, commonDir, row, ctx, host });
   } finally {
-    delete process.env.PI_WORKTREE_FIXTURE_AGENT_DIR;
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
     await fs.rm(root, { recursive: true, force: true });
   }
 }
@@ -523,11 +496,7 @@ test("worktree identity metadata rejects malformed optional fields", () =>
       saveOwnedWorktree({ ...row, completion: { ...completion, branchName: 26985 } }),
     );
     await assert.rejects(saveOwnedWorktree({ ...row, reap: { ...reap, branchFsType: 26985 } }));
-    const registry = join(
-        process.env.PI_WORKTREE_FIXTURE_AGENT_DIR,
-        "state",
-        "subagent-worktrees-v1",
-      ),
+    const registry = join(process.env.PI_CODING_AGENT_DIR, "state", "subagent-worktrees-v1"),
       [file] = (await fs.readdir(registry)).filter((name) => name.endsWith(".json")),
       filePath = join(registry, file);
     await fs.writeFile(
@@ -799,11 +768,11 @@ test("failure after actual fixture worktree removal is recoverable", () =>
 test("registry lock prevents concurrent mutation and preserves interrupted lock", () =>
   fixture(async (f) => {
     const files = await fs.readdir(
-      join(process.env.PI_WORKTREE_FIXTURE_AGENT_DIR, "state", "subagent-worktrees-v1"),
+      join(process.env.PI_CODING_AGENT_DIR, "state", "subagent-worktrees-v1"),
     );
     const file = files.find((n) => n.endsWith(".json"));
     const lock = join(
-      process.env.PI_WORKTREE_FIXTURE_AGENT_DIR,
+      process.env.PI_CODING_AGENT_DIR,
       "state",
       "subagent-worktrees-v1",
       file + ".lock",
@@ -835,7 +804,8 @@ test(
         {},
         () => ({ signal: new AbortController().signal, isCurrent: () => true }),
       );
-      globalThis.__paeHarnessReadOnlyV1 = {
+      const previousSubagents = harnessReadOnly.subagents;
+      Object.assign(harnessReadOnly, {
         protocol: 1,
         subagents: {
           protocol: 1,
@@ -867,7 +837,7 @@ test(
             };
           },
         },
-      };
+      });
       try {
         await command.handler(`complete ${task} Reviewed fixture`, ctx);
         assert.equal((await ownedWorktrees(owner))[0].completion, undefined);
@@ -877,7 +847,7 @@ test(
         await command.handler(`cleanup ${task}`, ctx);
         assert.equal((await ownedWorktrees(owner))[0].completion.phase, "cleaned");
       } finally {
-        delete globalThis.__paeHarnessReadOnlyV1;
+        harnessReadOnly.subagents = previousSubagents;
       }
     }),
 );
@@ -996,7 +966,8 @@ test("reaped failed and cancelled attempts do not retain a ready checkout", () =
   fixture(async (f) => {
     let status = "failed";
     let reaped = true;
-    globalThis.__paeHarnessReadOnlyV1 = {
+    const previousSubagents = harnessReadOnly.subagents;
+    Object.assign(harnessReadOnly, {
       protocol: 1,
       subagents: {
         protocol: 1,
@@ -1016,7 +987,7 @@ test("reaped failed and cancelled attempts do not retain a ready checkout", () =
           reaped,
         }),
       },
-    };
+    });
     try {
       for (status of ["failed", "cancelled"])
         assert.deepEqual(await currentOwnerWorktreeSafety(f.ctx, f.row), {
@@ -1029,7 +1000,7 @@ test("reaped failed and cancelled attempts do not retain a ready checkout", () =
       assert.equal(safety.active, true);
       assert.equal(safety.retained, false);
     } finally {
-      delete globalThis.__paeHarnessReadOnlyV1;
+      harnessReadOnly.subagents = previousSubagents;
     }
   }));
 test("failed worker/crash evidence and unavailable verified source remain retained", () =>
@@ -1061,7 +1032,7 @@ test(
   () =>
     fixture(async (f) => {
       await fs.writeFile(
-        join(process.env.PI_WORKTREE_FIXTURE_AGENT_DIR, "pi-worktree.json"),
+        join(process.env.PI_CODING_AGENT_DIR, "pi-worktree.json"),
         JSON.stringify({ worktreeRoot: join(f.root, "managed") }),
       );
       const managedTask = "subagent-task-" + "c".repeat(24),

@@ -1,5 +1,5 @@
 import type { State as ReceiptState, Item } from "./quiet-state-machine.js";
-import type { QuietUpdate } from "./quiet-state.js";
+import type { QuietUpdate } from "./quiet-state-contract.ts";
 import {
   completionIdentity,
   completionSuperseded,
@@ -15,7 +15,11 @@ export type State = ReceiptState & {
   lastGuidanceAt?: number;
   lastGuidanceChild?: string;
   retryAt?: number;
-  stats?: { guidanceBytes: number; schedulingAttempts: number; [key: string]: number };
+  stats?: {
+    guidanceBytes?: number;
+    schedulingAttempts?: number;
+    [key: string]: number | undefined;
+  };
 };
 
 type Gate = {
@@ -167,6 +171,7 @@ type FlatResult = State & {
   scheduleDelayMs?: number;
   abortAdmission?: boolean;
   consumeItems?: Item[];
+  items?: Item[];
   item?: Item;
   waitMs?: number;
   predicate?: boolean;

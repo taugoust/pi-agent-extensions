@@ -265,7 +265,13 @@ let stopped = { ...result.state, pendingDenials: [denial] };
 assert.deepEqual(run(stopped, { type: "report", enabled: false, reasons: [] }).effects, []);
 assert.deepEqual(run(monitoring(), { type: "report", enabled: true, reasons: [] }).effects, []);
 result = run(stopped, { type: "report", enabled: true, reasons: ["host reason", "local reason"] });
-assert.deepEqual(result.effects, [{ type: "report", reasons: ["host reason", "local reason"] }]);
+assert.deepEqual(result.effects, [
+  {
+    type: "report",
+    reasons: ["host reason", "local reason"],
+    budget: result.state.budget,
+  },
+]);
 assert.deepEqual(run(result.state, { type: "report", enabled: true, reasons: [] }).effects, []);
 
 result = run(monitoring(), { type: "tool-result", toolCallId: "call", localReason: "denied" });

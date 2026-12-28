@@ -50,10 +50,10 @@ import {
   runVerification,
   recoverVerification,
   verificationSummary,
-  type VerificationIdentity,
   type VerificationJobs,
 } from "./acceptance.ts";
-import type { WorkerState } from "./tui-worker-store.ts";
+import type { WorkerState } from "./worker-state.ts";
+import type { VerificationIdentity } from "../shared/verification-contract.ts";
 import {
   step as stepVerification,
   type Event as VerificationEvent,
@@ -202,7 +202,7 @@ export class TuiWorkerServer {
     this.store = store;
     this.adapter = adapter;
     this.manifest = store.readManifest();
-    this.state = store.readState(true);
+    this.state = store.readState();
     this.state.autoContinuation = stepContinuationBudget(this.state.autoContinuation, {
       type: "reload",
     }).state;
@@ -2087,17 +2087,15 @@ export class TuiWorkerServer {
           );
           return;
         }
-        const promptEnqueue = request.operation === "prompt" && request.mode === "enqueue";
-        if (!promptEnqueue)
-          socket.write(
-            `${JSON.stringify(
-              this.response(request, {
-                ok: true,
-                receipt: "queued",
-                sequence: this.state.sequence,
-              }),
-            )}\n`,
-          );
+        socket.write(
+          `${JSON.stringify(
+            this.response(request, {
+              ok: true,
+              receipt: "queued",
+              sequence: this.state.sequence,
+            }),
+          )}\n`,
+        );
         void this.handle(request).then(
           (response) => {
             if (!socket.destroyed) socket.end(`${JSON.stringify(response)}\n`);

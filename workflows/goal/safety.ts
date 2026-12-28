@@ -1,4 +1,4 @@
-import type { ActiveGoal } from "./persistence.js";
+import type { ActiveGoal } from "../../shared/goal-state.ts";
 import {
   fingerprintVisibleAssistantOutput as fingerprint,
   normalizeVisibleAssistantOutput as normalize,

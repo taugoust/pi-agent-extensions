@@ -1,4 +1,7 @@
-import type { SubagentPermissionRequest, SubagentPermissionResult } from "./subagent-permission.ts";
+import type {
+  SubagentPermissionRequest,
+  SubagentPermissionResult,
+} from "./subagent-permission-contract.ts";
 
 export type AuthorityPhase =
   | "unbound"

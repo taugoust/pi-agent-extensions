@@ -2,8 +2,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { GoalRuntime } from "./goal/runtime.js";
 import { goalSessionBranch } from "../shared/goal-session-state.ts";
 import type { GoalCommandController } from "./goal/commands.js";
-import type { DelegatedGoalEntry } from "./delegated-goals.ts";
-import type { PrEvent } from "./goal/prs.ts";
+import type { DelegatedGoalEntry } from "./delegated-goal-contract.ts";
+import type { PrEvent } from "../shared/goal-state.ts";
 import { readGoalTasks, writeProgress } from "../shared/goal-progress.ts";
 import { createGoalStoryRecorder, GOAL_STORY_ENTRY } from "./goal-story-recorder.ts";
 import {
@@ -12,8 +12,24 @@ import {
   step,
   type Event,
   type Observation,
+  type Result,
+  type ResumeResult,
 } from "./delegated-child-machine.ts";
 export { retainedGoalCompletion } from "./delegated-child-machine.ts";
+
+export let delegatedChildGoal: ReturnType<typeof createDelegatedChildGoalService> | undefined;
+export function installDelegatedChildGoal(
+  service: ReturnType<typeof createDelegatedChildGoalService>,
+): () => void {
+  delegatedChildGoal = service;
+  Object.assign(globalThis, { __paeDelegatedChildGoalV1: service });
+  return () => {
+    if (delegatedChildGoal !== service) return;
+    delegatedChildGoal = undefined;
+    if (Object.getOwnPropertyDescriptor(globalThis, "__paeDelegatedChildGoalV1")?.value === service)
+      Reflect.deleteProperty(globalThis, "__paeDelegatedChildGoalV1");
+  };
+}
 
 /** Trusted worker-only seam into the existing per-child engine. No parent registry. */
 export function createDelegatedChildGoalService(
@@ -38,7 +54,14 @@ export function createDelegatedChildGoalService(
     branch: goalSessionBranch(ctx.sessionManager),
     policyRevision: runtime.policyRevision,
   });
-  function send(event: Event) {
+  type DispatchResult = Exclude<Result, { rejection: string }> & {
+    tasks: ReturnType<typeof readGoalTasks>;
+  };
+  function send(
+    event: Extract<Event, { type: "resume" }>,
+  ): ResumeResult & Pick<DispatchResult, "tasks">;
+  function send(event: Event): DispatchResult;
+  function send(event: Event): DispatchResult {
     const result = step(state, event);
     state = result.state;
     if ("rejection" in result) throw new Error(result.message);

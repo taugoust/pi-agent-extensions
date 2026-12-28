@@ -5,14 +5,11 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import {
-  createWorkerGoalReview,
-  GOAL_REVIEW_ENTRY,
-  GOAL_REVIEW_WORKER_KEY,
-} from "./goal-review-worker.ts";
+import { createWorkerGoalReview, GOAL_REVIEW_ENTRY } from "./goal-review-worker.ts";
 import { createGoalQuestions, GOAL_QUESTIONS_ENTRY } from "./goal-questions.ts";
 import { previewGoalReview, mergeGoalReview } from "./goal-review.ts";
-import { emptyGoalStory } from "./goal-story.ts";
+import { emptyGoalStory } from "./goal-story-machine.ts";
+import { installGoalReviewWorker } from "./goal-review-contract.ts";
 import { registerGoalReferenceTool } from "./goal-reference-tool.ts";
 const entryId = "11111111-1111-4111-8111-111111111111",
   child = { taskId: "task", childId: "child", jobId: "job", attempt: 1 };
@@ -246,7 +243,11 @@ test(
     "authority",
   async () => {
     const f = await fixture();
-    const prior = (globalThis as any)[GOAL_REVIEW_WORKER_KEY];
+    const release = installGoalReviewWorker({
+      sessionId: "worker-session",
+      workerEpoch: "epoch",
+      register: f.review.register,
+    });
     try {
       let tool: any,
         reads = 0;
@@ -255,12 +256,6 @@ test(
         registerTool: (value: any) => (tool = value),
         getActiveTools: () => active,
       } as any);
-      (globalThis as any)[GOAL_REVIEW_WORKER_KEY] = {
-        protocol: 1,
-        sessionId: "worker-session",
-        register: f.review.register,
-        identity: f.review.identity,
-      };
       const ctx = {
         sessionManager: { getSessionId: () => "worker-session" },
         executeTool: async (name: string, args: any) => {
@@ -288,7 +283,7 @@ test(
       active.splice(0, 1);
       await assert.rejects(tool.execute("denied", request, undefined, undefined, ctx));
     } finally {
-      (globalThis as any)[GOAL_REVIEW_WORKER_KEY] = prior;
+      release();
       f.review.dispose();
       await f.close();
     }

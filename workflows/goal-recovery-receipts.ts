@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { HumanForgetCommitReceipt } from "./delegated-goals.ts";
+import type { HumanForgetCommitReceipt } from "./delegated-goal-contract.ts";
 
 export function humanForgetReceiptDigest(
   receipt: Omit<HumanForgetCommitReceipt, "receiptDigest">,

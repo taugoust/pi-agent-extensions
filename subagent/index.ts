@@ -66,12 +66,13 @@ import {
 } from "../shared/session-routing.ts";
 
 import { applyAutomaticWorktreePolicy } from "../shared/worker-worktree-context.ts";
+import { rootPromptEnvironment } from "../shared/root-prompt-relay.ts";
 
 import { verifyOwnedIntegrationWorktree } from "../shared/subagent-worktrees.ts";
 import { openRetainedSession } from "./retained-session.ts";
 
 import { Text } from "@mariozechner/pi-tui";
-import { Type } from "@sinclair/typebox";
+import { Type, type TSchema } from "@sinclair/typebox";
 
 import {
   agentSHRuntimeDisposition,
@@ -88,7 +89,6 @@ import {
   adaptiveDispositionError,
   nativeSubagentRequestSupported,
   selectSubagentBackend,
-  type AdaptiveSubagentBridge,
 } from "./backend.js";
 
 import {
@@ -96,19 +96,23 @@ import {
   MAX_BACKGROUND_SUBAGENTS,
   backgroundSubagentLine,
   backgroundSubagentsSurviveShutdown,
+  handoffBackgroundRuntime,
+  restoreBackgroundRuntime,
   isBackgroundSubagentActive,
   sharedBackgroundSubagentChildTracker,
   sharedBackgroundSubagentManager,
   sharedBackgroundSubagentNotificationState,
   applyBackgroundNotificationEvent,
   backgroundNotificationNeedsMarker,
-  type BackgroundSubagentChild,
-  type BackgroundSubagentChildDescriptor,
-  type BackgroundSubagentChildProgress,
-  type BackgroundSubagentChildStatus,
   type BackgroundSubagentManager,
-  type BackgroundSubagentRecord,
 } from "./background.js";
+import type {
+  BackgroundSubagentChild,
+  BackgroundSubagentChildDescriptor,
+  BackgroundSubagentChildProgress,
+  BackgroundSubagentChildStatus,
+  BackgroundSubagentRecord,
+} from "./background-contract.ts";
 import {
   MAX_SUBAGENT_CONTROL_MESSAGE_BYTES,
   SUBAGENT_CHILD_ID_PATTERN,
@@ -136,8 +140,8 @@ import { registerTaskDashboard } from "./dashboard.js";
 import { taskListText } from "../shared/task-presentation.js";
 import {
   HARNESS_READONLY_KEY,
+  harnessReadOnly,
   HARNESS_READONLY_PROTOCOL,
-  type HarnessReadOnlyRegistry,
   type HarnessReadOnlySubagents,
 } from "../shared/harness-readonly.ts";
 
@@ -185,9 +189,13 @@ import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 
 import { MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
 import { modeDeliveryNotice } from "./operator-mode.ts";
-import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goals.ts";
+import type {
+  DelegatedGoalEntry,
+  DelegatedGoalChild,
+} from "../workflows/delegated-goal-contract.ts";
 
-import { checkPr, type GoalPr } from "../workflows/goal/prs.ts";
+import { checkPr } from "../workflows/goal/prs.ts";
+import type { GoalPr } from "../shared/goal-state.ts";
 
 type Mode = "single" | "parallel" | "chain";
 
@@ -265,26 +273,16 @@ type BackgroundSubagentDetails = {
   }>;
 };
 
-type AgentSHBridge = AdaptiveSubagentBridge & {
-  subagentAdapter?: {
-    execute(
-      toolCallId: string,
-      params: Record<string, unknown>,
-      signal: AbortSignal | undefined,
-      onUpdate: ((partial: any) => void) | undefined,
-      ctx: any,
-    ): Promise<any>;
-    detailsFailed(details: unknown): boolean;
-    renderCall(args: any, theme: any): any;
-    renderResult(result: any, options: any, theme: any): any;
-  };
-};
+import { agentSH, type AgentSHPiAPI } from "../sandbox/api.ts";
+import { installDelegatedGoalExecutor } from "../workflows/goal-execution.ts";
+import { workflowService } from "../workflows/service-contract.ts";
+import { installLocalSubagents } from "../shared/local-subagents.ts";
 
-function agentSHBridge(): AgentSHBridge | undefined {
-  return (globalThis as any).__AGENTSH_PI__ as AgentSHBridge | undefined;
+function agentSHBridge(): AgentSHPiAPI | undefined {
+  return agentSH;
 }
 
-function bridgeSupervisorState(bridge: AgentSHBridge | undefined): AgentSHRuntimeState | undefined {
+function bridgeSupervisorState(bridge: AgentSHPiAPI | undefined): AgentSHRuntimeState | undefined {
   try {
     return bridge && typeof bridge.getSupervisorState !== "function"
       ? { configured: true, active: false }
@@ -471,7 +469,7 @@ export async function resolveSubagentProfiles(
   if (!items) return await resolve(params);
   // Keep profile-only fields off the existing backend wire contracts.
   const { agentScope: _scope, ...group } = params;
-  const resolved = [];
+  const resolved: Awaited<ReturnType<typeof resolve>>[] = [];
   for (const item of items) resolved.push(await resolve(item));
   return { ...group, ...(Array.isArray(params.tasks) ? { tasks: resolved } : { chain: resolved }) };
 }
@@ -1526,6 +1524,14 @@ function withoutDescriptions<T>(schema: T): T {
 const SubagentItemFields = withoutDescriptions(SubagentItem);
 
 function subagentParams(agentsh: boolean) {
+  const timeout: Record<string, TSchema> = {};
+  if (process.env.PI_AGENTSH_EXPOSE_SUBAGENT_TIMEOUT === "1")
+    timeout.timeout_ms = Type.Optional(
+      Type.Number({
+        minimum: 1,
+        description: "Launch only. Optional shorter AgentSH execution timeout in milliseconds.",
+      }),
+    );
   // Keep a flat object for provider/tool-schema compatibility. Advertise the
   // operation-specific shapes in descriptions; validate before any dispatch.
   // Launch overrides must never be silently dropped from a resume/control call.
@@ -1772,17 +1778,7 @@ function subagentParams(agentsh: boolean) {
           "(task and acceptance required). Max 8. Each task may use {previous}.",
       }),
     ),
-    ...(process.env.PI_AGENTSH_EXPOSE_SUBAGENT_TIMEOUT === "1"
-      ? {
-          timeout_ms: Type.Optional(
-            Type.Number({
-              minimum: 1,
-              description:
-                "Launch only: optional shorter AgentSH execution timeout in milliseconds.",
-            }),
-          ),
-        }
-      : {}),
+    ...timeout,
   });
 }
 
@@ -1791,8 +1787,8 @@ export default function (pi: ExtensionAPI) {
   registerSubagentRoutingControls(pi);
   const quietState = installQuietState(pi);
   const guidanceUpdate = (
-    record: import("./guidance.ts").GuidanceRecord,
-  ): import("../shared/quiet-state.js").QuietUpdate => {
+    record: import("../shared/guidance-contract.ts").GuidanceRecord,
+  ): import("../shared/quiet-state-contract.ts").QuietUpdate => {
     const { expectedRevision: _revision, ...identity } = guidanceTarget(record);
     const prompt =
       record.input.kind === "guidance" ? record.input.prompt : "Human questionnaire pending";
@@ -1819,11 +1815,10 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     if (!extensionShutDown) quietState.reconcile(ctx);
   });
-  const delegatedGoalGlobal = globalThis as typeof globalThis & {
-    __paeDelegatedGoalExecutorV1?: ReturnType<typeof createDelegatedGoalExecutor>;
-  };
+  let releaseExecutor: (() => void) | undefined;
+  let releaseLocalSubagents: (() => void) | undefined;
   const agentSHStartup = classifyAgentSHStartup(process.env);
-  const bridgeDisposition = (bridge: AgentSHBridge | undefined) =>
+  const bridgeDisposition = (bridge: AgentSHPiAPI | undefined) =>
     agentSHRuntimeDisposition(agentSHStartup, bridgeSupervisorState(bridge));
   let backgroundManager = sharedBackgroundSubagentManager(
     path.join(getAgentDir(), "state", "background-subagents-v1"),
@@ -1893,6 +1888,7 @@ export default function (pi: ExtensionAPI) {
           );
         },
         hasLocalAuthenticatedFullBridge,
+        () => (sessionContext ? rootPromptEnvironment(sessionContext.sessionManager) : {}),
       );
       manager.activate(
         stableSessionId(ctx),
@@ -1974,10 +1970,10 @@ export default function (pi: ExtensionAPI) {
   let pollRunning = false;
   let completionCheckArmed = false;
   let lifecycleClosing = false;
-  const notificationState = sharedBackgroundSubagentNotificationState();
-  const { idlePending, idleInFlight, deliveryClaims, consumed, consumptionPending } =
+  let notificationState = sharedBackgroundSubagentNotificationState();
+  let { idlePending, idleInFlight, deliveryClaims, consumed, consumptionPending } =
     notificationState;
-  const childTracker = sharedBackgroundSubagentChildTracker();
+  let childTracker = sharedBackgroundSubagentChildTracker();
   const createChildProgressBridge = (descriptors: BackgroundSubagentChildDescriptor[]) => {
     const buffered = new Map<number, BackgroundSubagentChildProgress>();
     let jobId: string | undefined;
@@ -2183,8 +2179,18 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event, ctx) => {
     if (extensionShutDown) return;
+    await restoreBackgroundRuntime(ctx.sessionManager, () => {
+      backgroundManager = sharedBackgroundSubagentManager(
+        path.join(persistentAgentDir(ctx), "state", "background-subagents-v1"),
+      );
+      notificationState = sharedBackgroundSubagentNotificationState();
+      ({ idlePending, idleInFlight, deliveryClaims, consumed, consumptionPending } =
+        notificationState);
+      childTracker = sharedBackgroundSubagentChildTracker();
+    });
+    if (extensionShutDown) return;
     lifecycleClosing = true;
-    delete delegatedGoalGlobal.__paeDelegatedGoalExecutorV1;
+    releaseExecutor?.();
     sessionGeneration += 1;
     const generation = sessionGeneration;
     lifecycleClosing = false;
@@ -2305,7 +2311,7 @@ export default function (pi: ExtensionAPI) {
           `${sessionId}:${generation}:${entry.id}:${entry.revision}:${backend}:` +
           `${JSON.stringify(entry.repos ?? [])}:${previous?.taskId ?? "new"}:` +
           `${previous?.childId ?? ""}:${previous?.attempt ?? 0}`;
-        delegatedGoalGlobal.__paeDelegatedGoalExecutorV1 = createDelegatedGoalExecutor({
+        const executor = createDelegatedGoalExecutor({
           sessionId,
           runtimeId,
           async preflight(entry, previous, backend) {
@@ -2446,7 +2452,7 @@ export default function (pi: ExtensionAPI) {
                 );
               const disposition = nativeDisposition();
               const authority = currentSubagentPermissionAuthority();
-              const workflows = (globalThis as any).__paeWorkflowsV1;
+              const workflows = workflowService;
               const selectedBackend =
                 entry?.child?.backend ??
                 (workflows?.piAutoCoordinatorEnabled?.() === true ? "pi-auto" : "native");
@@ -2678,7 +2684,7 @@ export default function (pi: ExtensionAPI) {
             const completed = retainedGoalCompletion(branch, entry.id, binding.data.progressId);
             if (!completed) return null;
             const goal = completed.state;
-            const { readRecordedGoalStory } = await import("../workflows/goal-story.ts");
+            const { readRecordedGoalStory } = await import("../workflows/goal-story-updates.ts");
             const story = readRecordedGoalStory(branch, entry.id);
             const { readRecordedGoalReview } = await import("../workflows/goal-review-worker.ts");
             const review = readRecordedGoalReview(branch, entry.id);
@@ -2697,7 +2703,7 @@ export default function (pi: ExtensionAPI) {
             };
           },
           selectBackend() {
-            const workflows = (globalThis as any).__paeWorkflowsV1;
+            const workflows = workflowService;
             return workflows?.piAutoCoordinatorEnabled?.() === true ? "pi-auto" : "native";
           },
           async preparePiAutoStart(entry) {
@@ -2825,13 +2831,13 @@ export default function (pi: ExtensionAPI) {
             return await managedHandle(entry, child);
           },
         });
+        releaseExecutor = installDelegatedGoalExecutor(executor);
       }
       const native = nativeTui(ctx);
       const revision = createReadRevision();
       if (native) native.onInventoryChange = revision.bump;
       if (extensionShutDown || generation !== sessionGeneration || lifecycleClosing) return;
-      (globalThis as any).__paeLocalSubagentControllerV1 = {
-        protocol: 1,
+      releaseLocalSubagents = installLocalSubagents({
         sessionId,
         goalCompletionWorkers: async () => {
           if (lifecycleClosing || activeSessionId !== sessionId)
@@ -2902,15 +2908,14 @@ export default function (pi: ExtensionAPI) {
           await retain({ groups: [] });
           return () => {};
         },
-      };
+      });
       const readonlyGeneration = generation;
       const assertReadonlyOwner = () => {
         if (
           sessionContext !== ctx ||
           activeSessionId !== sessionId ||
           sessionGeneration !== readonlyGeneration ||
-          (globalThis as any)[HARNESS_READONLY_KEY]?.subagents !==
-            readonlySubagentsByContext.get(ctx as object)
+          harnessReadOnly.subagents !== readonlySubagentsByContext.get(ctx as object)
         )
           throw new Error("Read-only subagents service is stale or unavailable");
       };
@@ -3106,14 +3111,9 @@ export default function (pi: ExtensionAPI) {
               };
         },
       } as HarnessReadOnlySubagents;
-      const registry = ((globalThis as any)[HARNESS_READONLY_KEY] ?? {
-        protocol: HARNESS_READONLY_PROTOCOL,
-      }) as HarnessReadOnlyRegistry;
-      if (registry.protocol === HARNESS_READONLY_PROTOCOL) {
-        readonlySubagentsByContext.set(ctx as object, readonlySubagents);
-        registry.subagents = readonlySubagents;
-        (globalThis as any)[HARNESS_READONLY_KEY] = registry;
-      }
+      readonlySubagentsByContext.set(ctx, readonlySubagents);
+      harnessReadOnly.subagents = readonlySubagents;
+      Object.assign(globalThis, { [HARNESS_READONLY_KEY]: harnessReadOnly });
       await manager.initialize();
       if (
         generation !== sessionGeneration ||
@@ -3213,21 +3213,21 @@ export default function (pi: ExtensionAPI) {
     lifecycleClosing = true;
     releaseForwardedSubagent?.();
     releaseForwardedSubagent = undefined;
-    delete delegatedGoalGlobal.__paeDelegatedGoalExecutorV1;
-    const readonlyRegistry = (globalThis as any)[HARNESS_READONLY_KEY] as
-      | HarnessReadOnlyRegistry
-      | undefined;
-    const readonlySubagents = readonlySubagentsByContext.get(ctx as object);
-    if (readonlySubagents && readonlyRegistry?.subagents === readonlySubagents) {
-      delete readonlyRegistry.subagents;
-      if (!readonlyRegistry.jobs) delete (globalThis as any)[HARNESS_READONLY_KEY];
+    releaseExecutor?.();
+    const readonlySubagents = readonlySubagentsByContext.get(ctx);
+    if (readonlySubagents && harnessReadOnly.subagents === readonlySubagents) {
+      delete harnessReadOnly.subagents;
+      if (
+        !harnessReadOnly.jobs &&
+        Object.getOwnPropertyDescriptor(globalThis, HARNESS_READONLY_KEY)?.value === harnessReadOnly
+      )
+        Reflect.deleteProperty(globalThis, HARNESS_READONLY_KEY);
     }
     readonlySubagentsByContext.delete(ctx as object);
     sessionGeneration += 1;
     const generation = sessionGeneration;
     lifecycleClosing = true;
-    if ((globalThis as any).__paeLocalSubagentControllerV1?.sessionId === activeSessionId)
-      delete (globalThis as any).__paeLocalSubagentControllerV1;
+    releaseLocalSubagents?.();
     completionCheckArmed = false;
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = undefined;
@@ -3238,12 +3238,16 @@ export default function (pi: ExtensionAPI) {
     const shutdownClaims = [...deliveryClaims.entries()];
     try {
       const sessionId = activeSessionId ?? stableSessionId(ctx);
-      if (survivingReload) backgroundManager.beginReloadAdoption(sessionId);
-      else {
+      if (survivingReload) {
+        backgroundManager.beginReloadAdoption(sessionId);
+        handoffBackgroundRuntime(ctx.sessionManager);
+      } else {
         backgroundManager.requestCancelSession(sessionId);
         childTracker.removeSession(sessionId);
       }
-    } catch {}
+    } catch (error) {
+      console.error("Subagent shutdown failed", error);
+    }
     if (!survivingReload) {
       applyBackgroundNotificationEvent(notificationState, {
         type: "notify",
@@ -3858,7 +3862,7 @@ export default function (pi: ExtensionAPI) {
       const adaptedUpdate = onUpdate
         ? (partial: any) => {
             const backendDetails = withBackend(partial?.details, "agentsh");
-            let details = backendDetails;
+            let details: unknown = backendDetails;
             try {
               details = decorateChildResultIdentities(backendDetails, executionChildren);
             } catch {

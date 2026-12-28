@@ -18,7 +18,7 @@ function cleanupGeneration(
   manifest: TuiWorkerManifest,
   operation: "cancel" | "exit" | "prepare_reap",
 ): number {
-  const state = new TuiWorkerStore(dirname(manifest.sessionFile)).readState(false);
+  const state = new TuiWorkerStore(dirname(manifest.sessionFile)).readState();
   return (state.cleanupSequences?.[operation] ?? 0) + 1;
 }
 export function workerRequest(
@@ -122,7 +122,7 @@ async function callTuiWorkerUnserialized(
       ...(options.enqueueAck && operation.operation === "prompt"
         ? {
             readProgress: () =>
-              new TuiWorkerStore(dirname(manifest.sessionFile)).readState(false).sequence,
+              new TuiWorkerStore(dirname(manifest.sessionFile)).readState().sequence,
           }
         : {}),
     });

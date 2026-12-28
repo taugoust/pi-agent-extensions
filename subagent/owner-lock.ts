@@ -44,9 +44,8 @@ export function takeOwnerLock(
   );
 }
 
-const observerKey = Symbol.for("pi.native-observer-locks.v1");
 type ObserverLock = { borrowers: number; release: () => void };
-const observerLocks: Map<string, ObserverLock> = ((globalThis as any)[observerKey] ??= new Map());
+const observerLocks = new Map<string, ObserverLock>();
 
 /** Only observation locks are shared. A live scheduler's lifetime lock is never borrowable. */
 export function borrowObserverLock(path: string): (() => void) | undefined {

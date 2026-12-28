@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { withDeadline } from "../shared/deadline.ts";
+import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 import { atomicPrivateJson, privateDirectory, readPrivateJson } from "./tui-worker-store.ts";
 import { validInteractionInput, validInteractionAnswer } from "../shared/task-interactions.ts";
 import {
@@ -23,61 +24,20 @@ import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/fore
 import type { GoalQuestionActor } from "../shared/goal-question-history.ts";
 
 // Internal authenticated transport provenance. JSON/model answer fields remain unchanged.
-const ANSWERING_ACTOR = Symbol.for("pae.guidance-answering-actor.v1");
+const ANSWERING_ACTOR = Symbol.for("pi-agent-extensions.guidance-answering-actor");
 
 export const GUIDANCE_HISTORY_CUSTOM = "coordinator-guidance-history-v1";
-export type GuidanceHistory = {
-  observe?(record: GuidanceRecord): void | Promise<void>;
-  archive(record: GuidanceRecord): void;
-  hasRequest(requestId: string): boolean;
-};
-export const GUIDANCE_ENV = "PI_SUBAGENT_GUIDANCE_V1";
-export const GUIDANCE_HUMAN_KEY = "__paeGuidanceHumanV1";
-export type GuidanceScope = {
-  ownerSessionId: string;
-  ownerRuntimeEpoch: string;
-  taskId: string;
-  childId: string;
-  attempt: number;
-  workerEpoch: string;
-  goalId?: string;
-};
-export type GuidanceInput =
-  | { kind: "guidance"; prompt: string; context?: string }
-  | { kind: "human"; questionnaire: TaskInteractionInput };
-export type GuidanceRecord = GuidanceScope & {
-  version: 1;
-  requestId: string;
-  workerRuntimeEpoch: string;
-  revision: number;
-  createdAt: string;
-  input: GuidanceInput;
-  status: "pending" | "answered" | "cancelled" | "unavailable";
-  reason?: string;
-  forwarded?: { requestId: string; scope?: GuidanceScope };
-  receipt?: {
-    replyId: string;
-    fingerprint: string;
-    answer: GuidanceAnswer;
-    answeredBy?: GoalQuestionActor;
-    revision?: number;
-    at: string;
-  };
-};
-export type GuidanceAnswer =
-  | { kind: "guidance"; guidance: string }
-  | { kind: "human"; answer: TaskInteractionAnswer };
-export type GuidanceTarget = GuidanceScope & {
-  requestId: string;
-  workerRuntimeEpoch: string;
-  expectedRevision: number;
-};
-export type GuidanceBinding = { socket: string; token: string; scope: GuidanceScope };
-export type GuidanceUpstream = ((
-  input: GuidanceInput,
-  signal?: AbortSignal,
-  requestId?: string,
-) => Promise<GuidanceAnswer>) & { scope?: GuidanceScope };
+import {
+  GUIDANCE_ENV,
+  type GuidanceHistory,
+  type GuidanceScope,
+  type GuidanceInput,
+  type GuidanceRecord,
+  type GuidanceAnswer,
+  type GuidanceTarget,
+  type GuidanceBinding,
+  type GuidanceUpstream,
+} from "../shared/guidance-contract.ts";
 const scopeKeys = [
   "ownerSessionId",
   "ownerRuntimeEpoch",
@@ -197,17 +157,21 @@ type RuntimeCallbacks = {
   upstream?: GuidanceUpstream;
   history?: GuidanceHistory;
 };
-// Only live, authenticated waiters cross an in-process reload. Never reconstruct them
-// from the journal. Keep the handoff contract versioned for replacement bundles.
+// Only live, authenticated waiters cross an in-process reload, never journal reconstructions.
 type ReloadHandoff = {
-  version: number;
   broker: GuidanceBroker;
   finish(): void;
   close(): Promise<void>;
 };
-const RELOAD_HANDOFFS = Symbol.for("pae.guidance-reload-handoffs");
-const reloadHandoffs: Map<string, ReloadHandoff> = ((globalThis as any)[RELOAD_HANDOFFS] ??=
-  new Map());
+let reloadHandoffs = new Map<string, ReloadHandoff>();
+export function handoffGuidance(owner: object): void {
+  handoffRuntime(owner, "guidance", reloadHandoffs);
+}
+export function restoreGuidance(owner: object): Promise<boolean> {
+  return receiveRuntime<Map<string, ReloadHandoff>>(owner, "guidance", (retained) => {
+    reloadHandoffs = retained;
+  });
+}
 const reloadKey = (root: string, owner: string) => JSON.stringify([resolve(root), owner]);
 export function retainGuidanceForReload(root: string, broker: GuidanceBroker): void {
   const key = reloadKey(root, broker.ownerSessionId);
@@ -216,7 +180,6 @@ export function retainGuidanceForReload(root: string, broker: GuidanceBroker): v
   let finish!: () => void;
   const adopted = new Promise<void>((resolve) => (finish = resolve));
   const handoff: ReloadHandoff = {
-    version: 1,
     broker,
     finish,
     close: () => broker.close(),
@@ -242,10 +205,6 @@ export async function adoptGuidanceAfterReload(
   if (!handoff) return undefined;
   reloadHandoffs.delete(key);
   handoff.finish();
-  if (handoff.version !== 1) {
-    await handoff.close();
-    return undefined;
-  }
   const broker = handoff.broker;
   try {
     if (owners.has(owner)) throw new Error("Guidance owner already active");
@@ -888,16 +847,17 @@ export class GuidanceBroker {
     try {
       // Retain the exact upstream request link before its own durable notification.
       // Each explicit new escalation has a new identity; transport never retries.
+      const forwarded = {
+        requestId: `guidance:${nonce()}`,
+        ...(this.upstream.scope ? { scope: structuredClone(this.upstream.scope) } : {}),
+      };
       this.transition(record, {
         type: "forward",
         target,
         epoch: this.epoch,
         available: !!this.upstream,
         inFlight: false,
-        forwarded: {
-          requestId: `guidance:${nonce()}`,
-          ...(this.upstream.scope ? { scope: structuredClone(this.upstream.scope) } : {}),
-        },
+        forwarded,
       });
       this.persist();
       const waiterSignal = this.waiters.get(record.requestId)!.abort.signal;
@@ -905,7 +865,7 @@ export class GuidanceBroker {
       const answer = await this.upstream(
         structuredClone(record.input),
         signal ? AbortSignal.any([signal, waiterSignal]) : waiterSignal,
-        record.forwarded.requestId,
+        forwarded.requestId,
       );
       if (record.input.kind === "human") {
         if (

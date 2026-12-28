@@ -6,8 +6,9 @@ import type {
   DelegatedGoalChild,
   DelegatedGoalObservation,
   DelegatedGoals,
-} from "./delegated-goals.ts";
-import { resolveGoalTransitionStatus, type GoalStatus } from "../shared/goal-model.ts";
+} from "./delegated-goal-contract.ts";
+import { resolveGoalTransitionStatus } from "../shared/goal-model.ts";
+import type { GoalStatus } from "../shared/goal-state.ts";
 
 import { control, type ControlEvent, type ControlResult } from "./delegated-goal-control.ts";
 import {
@@ -139,6 +140,7 @@ export type Result =
   | ({
       ok: true;
       state: State;
+      reason?: never;
       replay?: boolean;
       registry?: DelegatedGoals;
       entry?: DelegatedGoalEntry;
@@ -482,8 +484,9 @@ export function step(state: State, event: Event): Result {
         if (event.observed.status === "active" || event.observed.executionStopped !== true)
           return { ok: true, state, launchPlan: { type: "none", intent: item.intent } };
         const entry = structuredClone(event.entry);
-        const restorePrevious = item.intent.previousChild !== undefined && entry.child;
-        if (restorePrevious) entry.child = structuredClone(item.intent.previousChild);
+        const previousChild = item.intent.previousChild;
+        const restorePrevious = previousChild !== undefined && entry.child;
+        if (restorePrevious) entry.child = structuredClone(previousChild);
         return {
           ok: true,
           state: {

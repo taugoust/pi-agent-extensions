@@ -1,5 +1,5 @@
 import {
-  validateGoalStory,
+  GOAL_STORY_LIMIT,
   type GoalStory,
   type GoalQuestion,
   type GoalCoverage,
@@ -7,13 +7,13 @@ import {
   type GoalActivityEvent,
   type GoalTaskStatus,
   type GoalTimelineKind,
-} from "./goal-story.ts";
-
-export const GOAL_STORY_LIMIT = 200;
+} from "./goal-story-contract.ts";
+import { validateGoalStory } from "./goal-story.ts";
 export const GOAL_STORY_ENTRY = "delegated-goal-story-v1";
+import type { ProgressStep } from "../shared/goal-checklist.ts";
 export type Observation = {
   status: string;
-  tasks: { id: string; text: string; status: string }[];
+  tasks: ProgressStep[];
 };
 export type State = {
   entryId: string;
@@ -215,14 +215,15 @@ export function step(current: State, event: Event): Result {
     const story = (state.story ??= emptyGoalStory());
     switch (event.type) {
       case "observe": {
+        const { ids, at } = event;
         const before = JSON.stringify(story);
         let nextId = 0;
         function append(kind: GoalTimelineKind, text: string, taskId?: string, status?: string) {
-          const id = event.ids[nextId++];
+          const id = ids[nextId++];
           if (!id) throw new Error("Missing goal story event ID");
           record(story, {
             id,
-            at: event.at,
+            at,
             kind,
             text,
             ...(taskId ? { taskId } : {}),

@@ -82,11 +82,6 @@ let
 
   pinnedExtensionNames = [ "openai-fast-mode" ];
 
-  # Local extensions may import the classifier, defaults loader, or other
-  # package-level helpers. Include the small shared tree for every local
-  # selection so adding a helper import never creates a missing-file install.
-  sharedRuntimeExtensionNames = localExtensionNames;
-
   upstreamExtensions = {
     openai-fast-mode = {
       source = pi-openai-fast-mode;
@@ -157,7 +152,6 @@ in
     skills
     localExtensionNames
     pinnedExtensionNames
-    sharedRuntimeExtensionNames
     localSkillNames
     ;
 }

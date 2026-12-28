@@ -1,5 +1,9 @@
 import { applyTypedVerifyOutput } from "./verification-output.ts";
-import type { VerificationGate, VerificationIdentity, VerificationRecord } from "./acceptance.ts";
+import type {
+  VerificationGate,
+  VerificationIdentity,
+  VerificationRecord,
+} from "../shared/verification-contract.ts";
 
 /** Observations only. No path resolution, supervisor access or receipt authority lives here. */
 export type State = { record: VerificationRecord; generation?: number };

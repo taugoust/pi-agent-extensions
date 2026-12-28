@@ -5,7 +5,7 @@ import type {
   DelegatedGoalChild,
   DelegatedGoals,
   GoalOriginBinding,
-} from "./delegated-goals.ts";
+} from "./delegated-goal-contract.ts";
 import {
   MAX_GOAL_PRS,
   MAX_PI_AUTO_GOAL_PRS,
@@ -20,19 +20,15 @@ import {
 } from "../shared/goal-text-limits.ts";
 import {
   createGoalRecord,
-  goalControlFingerprint,
   isFinalGoalStatus,
   mergeGoalChecklist,
   resolveGoalTransitionStatus,
-  type GoalStatus,
 } from "../shared/goal-model.ts";
-import {
-  emptyGoalStory,
-  recordGoalEvent,
-  validateGoalStory,
-  mergeGoalStory,
-  type GoalTimelineKind,
-} from "./goal-story.ts";
+import { goalControlFingerprint, type GoalStatus } from "../shared/goal-state.ts";
+import type { GoalTimelineKind } from "./goal-story-contract.ts";
+import { emptyGoalStory } from "./goal-story-machine.ts";
+import { recordGoalEvent, mergeGoalStory } from "./goal-story-updates.ts";
+import { validateGoalStory } from "./goal-story.ts";
 import {
   validateGoalPlanning,
   pruneGoalDependencies,
@@ -43,7 +39,8 @@ import {
   type GoalPlanning,
 } from "./goal-planning.ts";
 import { validateGoalDiagnostics, type GoalDiagnostics } from "./goal-diagnostics.ts";
-import { validateGoalReview, mergeGoalReview, type GoalReviewReference } from "./goal-review.ts";
+import { validateGoalReview, mergeGoalReview } from "./goal-review.ts";
+import type { GoalReviewReference } from "./goal-review-contract.ts";
 import {
   validateGoalLimitOverrides,
   type GoalContinuationLimits,
@@ -707,7 +704,7 @@ export function verifiedTaskEvidence(
     throw new Error("Completion evidence exceeds request budget");
   if (entry.planning?.blockers.some((blocker) => blocker.clearedAt === undefined))
     throw new Error("Resolve recorded blockers before completion");
-  if (entry.story?.questions.some((question) => question.status === "pending"))
+  if (entry.story?.questions?.some((question) => question.status === "pending"))
     throw new Error("Resolve pending questions before completion");
   const evidence = request.taskEvidence ?? [];
   if (!Array.isArray(evidence) || evidence.length > MAX_GOAL_TASKS)

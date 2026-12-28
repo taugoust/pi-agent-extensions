@@ -1,11 +1,9 @@
 import { createHash } from "node:crypto";
+import type { GoalCheck, GoalPr, PrEvent } from "../shared/goal-state.ts";
+import type { DelegatedGoalEntry, DelegatedGoalExecutor } from "./delegated-goal-contract.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { RuntimeLifetime } from "../shared/runtime-lifetime.ts";
-import {
-  type DelegatedGoalEntry,
-  type DelegatedGoalExecutor,
-  type DelegatedGoalRegistry,
-} from "./delegated-goals.ts";
+import { type DelegatedGoalRegistry } from "./delegated-goals.ts";
 import { savedGoalPrNotificationToolCallId } from "./saved-goal-notifications.ts";
 import { verifyHostPrCompletion } from "./goal/host-publication-gate.ts";
 import {
@@ -15,9 +13,6 @@ import {
   parsePrRef,
   prFromCheck,
   PrWatchers,
-  type GoalCheck,
-  type GoalPr,
-  type PrEvent,
 } from "./goal/prs.ts";
 
 function truncateServiceTextUtf8(text: string, maxBytes: number): string {
@@ -136,7 +131,7 @@ export function createWorkflowPrTracking(
     }
   }
   async function recoverSavedPrFailures(excludeRef?: string, excludeEventId?: string) {
-    const failures = new Map<string, PrEvent>();
+    const failures = new Map<string, PrEvent & Required<Pick<PrEvent, "pr">>>();
     for (const entry of delegated.snapshot().entries) {
       for (const failure of entry.hostPrFailures ?? []) {
         if (failure.ref === excludeRef && failure.eventId === excludeEventId) continue;

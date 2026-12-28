@@ -13,5 +13,30 @@ export XDG_CONFIG_HOME="$HOME/config"
 export XDG_CACHE_HOME="$HOME/cache"
 export PI_TUI_WORKER_STATE_ROOT="$fixture_root/worker-state"
 export PROFILE_FIXTURE_LOG="$fixture_root/dispatch.jsonl"
-# Explicitly add only the synthetic provider, including for managed Goal workers.
-exec "$pi" "$@" --extension "$fixture" 2>>"$PROFILE_FIXTURE_LOG.stderr"
+extensions=()
+arguments=()
+while (($#)); do
+  case "$1" in
+  --extension)
+    extensions+=("$2")
+    shift 2
+    ;;
+  *)
+    arguments+=("$1")
+    shift
+    ;;
+  esac
+done
+entry=$(mktemp --tmpdir="$fixture_root" --suffix=.ts worker-entry.XXXXXX)
+node --input-type=module - "$entry" "${extensions[@]}" "$fixture" <<'JS'
+import { writeFileSync } from "node:fs";
+const [entry, ...extensions] = process.argv.slice(2);
+writeFileSync(entry,
+  extensions.map((path, index) =>
+    `import extension${index} from ${JSON.stringify(path)};\n`).join("") +
+  "export default async function (pi) {\n" +
+  extensions.map((_path, index) => `await extension${index}(pi);\n`).join("") +
+  "}\n");
+JS
+exec "$pi" "${arguments[@]}" --no-extensions --extension "$entry" \
+  2>>"$PROFILE_FIXTURE_LOG.stderr"

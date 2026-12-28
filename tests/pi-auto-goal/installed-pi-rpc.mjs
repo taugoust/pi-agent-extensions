@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const forbiddenInheritedKeys = /(?:API_KEY|TOKEN|PASSWORD|CREDENTIAL|SSH_AUTH_SOCK|AGENTSH)/i;
 
@@ -128,7 +128,10 @@ export class InstalledPiRpc {
     const delegatedState = join(root, "delegated-goals");
     const scripts = join(root, "provider");
     const bin = join(root, "bin");
-    const observerPath = join(root, "fixture-observer.mjs");
+    const observerPath = join(root, "fixture-observer.ts");
+    const workflowPath = extensionPaths.find((path) => path.endsWith("/workflows/index.ts"));
+    assert.ok(workflowPath, "the selected workflow entry is required");
+    const workflowContract = join(dirname(workflowPath), "service-contract.ts");
     await Promise.all(
       [agentDir, state, config, cache, data, workerState, delegatedState, scripts, bin].map(
         (path) => mkdir(path, { recursive: true, mode: 0o700 }),
@@ -208,19 +211,25 @@ export class InstalledPiRpc {
     await chmod(forgePrPath, 0o700);
     await writeFile(
       observerPath,
-      `import { appendFileSync } from "node:fs";\n` +
+      extensionPaths
+        .map((path, index) => `import extension${index} from ${JSON.stringify(path)};\n`)
+        .join("") +
+        `import provider from ${JSON.stringify(providerPath)};\n` +
+        `import { workflowService } from ${JSON.stringify(workflowContract)};\n` +
+        `import { appendFileSync } from "node:fs";\n` +
         `import { randomUUID } from "node:crypto";\n` +
         `const append = (key, value) => {\n` +
         `  const path = process.env[key];\n` +
         `  if (path) appendFileSync(path, JSON.stringify(value) + "\\n", { mode: 0o600 });\n` +
         `};\n` +
         `async function snapshot() {\n` +
-        `  const service = globalThis.__paeWorkflowsV1;\n` +
+        `  const service = workflowService;\n` +
         `  if (!service) throw new Error("host workflows service unavailable");\n` +
         `  return service.handle({ operation: "snapshot", sessionId: service.sessionId,\n` +
         `    serviceEpoch: service.serviceEpoch });\n` +
         `}\n` +
-        `export default function (pi) {\n` +
+        `export default async function (pi) {\n` +
+        extensionPaths.map((_path, index) => `  await extension${index}(pi);\n`).join("") +
         `  pi.on("session_start", async () => append("PI_AUTO_GOAL_EVENT_LOG", {\n` +
         `    type: "host-session-start", snapshot: await snapshot() }));\n` +
         `  for (const type of ["agent_start", "agent_settled", "tool_execution_end"]) {\n` +
@@ -244,7 +253,7 @@ export class InstalledPiRpc {
         `      const state = await snapshot();\n` +
         `      const entry = state.delegatedGoals.entries.find((item) => item.id === id);\n` +
         `      if (entry?.status === "active") {\n` +
-        `        await globalThis.__paeWorkflowsV1.manageSavedGoal({\n` +
+        `        await workflowService.manageSavedGoal({\n` +
         `          scope: "saved", action: "pause", goal_id: id, request_id: randomUUID(),\n` +
         `        }, ctx);\n` +
         `      }\n` +
@@ -256,6 +265,7 @@ export class InstalledPiRpc {
         `    description: "Test-only host workflow snapshot",\n` +
         `    handler: async () => append("PI_AUTO_GOAL_SNAPSHOT_LOG", await snapshot()),\n` +
         `  });\n` +
+        `  provider(pi);\n` +
         `}\n`,
       { mode: 0o600 },
     );
@@ -369,10 +379,16 @@ export class InstalledPiRpc {
       PI_AUTO_STATE_DIR: join(root, "pi-auto-state"),
     });
 
-    const args = ["--mode", "rpc", "--session", sessionFile, "--no-extensions", "--no-skills"];
-    for (const extensionPath of [...extensionPaths, observerPath, providerPath].filter(Boolean)) {
-      args.push("--extension", extensionPath);
-    }
+    const args = [
+      "--mode",
+      "rpc",
+      "--session",
+      sessionFile,
+      "--no-extensions",
+      "--no-skills",
+      "--extension",
+      observerPath,
+    ];
     args.push("--provider", "pi-auto-goal-fixture", "--model", "offline-coordinator");
     let child;
     try {

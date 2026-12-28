@@ -1,4 +1,5 @@
-import { constants, createReadStream, realpathSync, statSync } from "node:fs";
+import { constants, realpathSync, statSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 
 const MAX_OUTPUT_BYTES = 50 * 1024;
@@ -85,10 +86,8 @@ async function readPage(
 }
 
 async function* readBoundedLines(filePath: string): AsyncGenerator<string | null> {
-  const stream = createReadStream(filePath, {
-    encoding: "utf8",
-    flags: constants.O_RDONLY | constants.O_NOFOLLOW,
-  });
+  const file = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const stream = file.createReadStream({ encoding: "utf8" });
   let pending = "";
   let discarding = false;
   for await (const chunk of stream) {

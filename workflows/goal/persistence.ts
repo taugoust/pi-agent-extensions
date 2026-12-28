@@ -3,15 +3,9 @@ import { step as lifecycleStep } from "../../shared/goal-lifecycle-machine.ts";
 import type {
   ActiveGoal,
   LoadedGoalState,
+  RestoreEntry,
   RestoreSessionEntry,
-} from "../../shared/goal-restore-policy.ts";
-
-export type {
-  ActiveGoal,
-  LoadedGoalState,
-  RestoreSessionEntry,
-  SafetyPauseCause,
-} from "../../shared/goal-restore-policy.ts";
+} from "../../shared/goal-state.ts";
 
 export interface GoalStateEntryData {
   goal: ActiveGoal | null;
@@ -29,8 +23,8 @@ export type GoalAccountingCheckpoint = Pick<
 interface SessionContext {
   sessionManager?: {
     getSessionId?: () => string;
-    getBranch?: () => RestoreSessionEntry[];
-    getEntries?: () => RestoreSessionEntry[];
+    getBranch?: () => RestoreEntry[];
+    getEntries?: () => RestoreEntry[];
   };
 }
 

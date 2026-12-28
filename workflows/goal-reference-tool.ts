@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { GOAL_REVIEW_WORKER_KEY, type GoalReferenceRequest } from "./goal-review-worker.ts";
+import { goalReviewWorker, type GoalReferenceRequest } from "./goal-review-contract.ts";
 
 type ReferenceInput = Omit<GoalReferenceRequest, "request_id">;
 
@@ -30,12 +30,10 @@ export function registerGoalReferenceTool(pi: ExtensionAPI) {
       additionalProperties: false,
     } as any,
     async execute(toolCallId, input: ReferenceInput, signal, _update, ctx) {
-      const worker = (globalThis as any)[GOAL_REVIEW_WORKER_KEY];
+      const worker = goalReviewWorker;
       const tools = pi.getActiveTools();
       const available =
-        worker?.protocol === 1 &&
-        worker.sessionId === ctx.sessionManager.getSessionId() &&
-        typeof worker.register === "function" &&
+        worker?.sessionId === ctx.sessionManager.getSessionId() &&
         tools.includes("read") &&
         tools.includes("goal_reference");
       if (!available)

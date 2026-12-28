@@ -40,7 +40,11 @@ pkgs.runCommand "agentsh-mode-check"
     FIXTURES = ./agentsh-mode-check;
     BUNDLE_ROOTS = bundles;
     MODULE_SHARED_ROOTS = map (
-      name: (homeFilesFor name).".pi/agent/extensions/shared".source
+      name:
+      let
+        entry = (homeFilesFor name).".pi/agent/extensions/index.ts".source;
+      in
+      "${builtins.dirOf (toString entry)}/shared"
     ) consumerNames;
     nativeBuildInputs = [
       pkgs.nodejs

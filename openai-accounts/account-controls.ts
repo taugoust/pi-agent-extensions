@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { getAgentDir, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AccountControlsSnapshot, SafeAccountLabel } from "../shared/account-controls.js";
 import type { AccountStore, StoredCredential } from "./account-store.js";
-import type { SessionSelectionOwner } from "./accounts.js";
+import type { SessionSelectionOwner } from "./session-owner.ts";
 
 export async function createAccountControlsSnapshot(
   owner: SessionSelectionOwner,

@@ -1,5 +1,5 @@
 import { randomBytes, createHash } from "node:crypto";
-import { step } from "./watch-machine.mjs";
+import { step, initialLeaseRequest, grantView } from "./watch-machine.mjs";
 import { releaseWatchedOutput, retainWatchedOutput, retainedOutput } from "./watch-output.mjs";
 import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, saveSupervisorAuthentication } from "./supervisor-auth.mjs";
@@ -152,17 +152,14 @@ export class WatchManager {
       // read leases it also leases the file to the watch for the watch's own timeout, or four
       // hours without one, capped at the server's maximum.
       const leases = access.leases?.supported === true;
-      const initial = step(
-        {},
-        {
-          type: "lease-initial-request",
-          supported: leases,
-          timeout: p.watch_timeout_ms,
-          serverMax: access.leases?.maxTtlMs,
-          maxTtl: READ_LEASE_MAX_MS,
-          now: Date.now(),
-        },
-      );
+      const initial = initialLeaseRequest({
+        type: "lease-initial-request",
+        supported: leases,
+        timeout: p.watch_timeout_ms,
+        serverMax: access.leases?.maxTtlMs,
+        maxTtl: READ_LEASE_MAX_MS,
+        now: Date.now(),
+      });
       const leaseTtlMs = initial.ttl;
       const first = await access.read(file, 0, 1, {
         actor: { label: WATCH_READ_LABEL },
@@ -193,16 +190,13 @@ export class WatchManager {
         path: file,
       };
       // The grant ends with the watch, at its timeout or after a day, or when the file changes.
-      const grantTiming = step(
-        {},
-        {
-          type: "lease-initial-request",
-          supported: leases,
-          timeout: p.watch_timeout_ms,
-          maxTtl: WATCH_GRANT_MS,
-          now: Date.now(),
-        },
-      );
+      const grantTiming = initialLeaseRequest({
+        type: "lease-initial-request",
+        supported: leases,
+        timeout: p.watch_timeout_ms,
+        maxTtl: WATCH_GRANT_MS,
+        now: Date.now(),
+      });
       // Without read leases, or once AgentSH's lease limit is reached, Pi keeps an identity-bound
       // grant for the watch instead.
       grant = {
@@ -291,8 +285,7 @@ export class WatchManager {
   running(id: string): boolean {
     try {
       const file = this.file(id);
-      return step(readWatch(file), { type: "grant-view", stop: existsSync(file + ".stop") })
-        .running;
+      return grantView(readWatch(file), existsSync(file + ".stop")).running;
     } catch {
       return false;
     }
@@ -301,7 +294,7 @@ export class WatchManager {
   granting(id: string): boolean {
     try {
       const w = readWatch(this.file(id));
-      return step(w, { type: "grant-view" }).granting;
+      return grantView(w).granting;
     } catch {
       return false;
     }
@@ -310,7 +303,7 @@ export class WatchManager {
   identity(id: string): string | undefined {
     try {
       const w = readWatch(this.file(id));
-      return step(w, { type: "grant-view", stop: !this.running(id) }).identity;
+      return grantView(w, !this.running(id)).identity;
     } catch {
       return undefined;
     }
@@ -373,7 +366,7 @@ export class WatchManager {
       if (strict && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return [];
     }
-    const result = [];
+    const result: ReturnType<WatchManager["summary"]>[] = [];
     for (const name of names.filter((n) => /^watch-[0-9a-f]{24}\.json$/.test(n))) {
       try {
         result.push(this.summary(this.load(name.slice(0, -5), childId)));

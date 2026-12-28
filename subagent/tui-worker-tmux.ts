@@ -1,4 +1,5 @@
-import { rootPromptEnvironment } from "../shared/root-prompt-relay.ts";
+import { ROOT_PROMPT_SOCKET_ENV, ROOT_PROMPT_TOKEN_ENV } from "../shared/root-prompt-relay.ts";
+import type { GoalOriginBinding } from "../workflows/delegated-goal-contract.ts";
 import { LaunchFailedBeforeProcess } from "./launch-record.ts";
 import { LaunchCommitProtocol } from "./launch-commit.ts";
 import {
@@ -100,16 +101,15 @@ function workerStateEnvironment(): { remove: string[]; forward: Record<string, s
     },
   };
 }
-/**
- * The worker extension to launch. A Nix install links it under the agent directory, and a
- * deploy relinks that path to the new bundle. Pi resolves the path again on every reload, so a
- * reloaded worker runs the deployed code. The bundle path this module runs from never changes.
+/** Launch the selected bundle entry so worker helpers share its module graph.
+ * Pi deduplicates this entry against autoload by canonical path. The stable agent-directory
+ * link also follows Home Manager upgrades when an existing worker reloads.
  */
 export function workerExtensionPath(agentDir = getAgentDir()): string {
-  const deployed = join(agentDir, "extensions", "subagent", "tui-worker-extension.ts");
+  const deployed = join(agentDir, "extensions", "index.ts");
   return existsSync(deployed)
     ? deployed
-    : fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url));
+    : join(dirname(fileURLToPath(import.meta.url)), "..", "index.ts");
 }
 const WORKER_STATUS_TIMEOUT_MS = 10_000;
 const WORKER_CONTROL_TOOLS = ["notify_parent", "task_outcome", "request_guidance", "guidance"];
@@ -198,13 +198,7 @@ const pathWithin = (root: string, path: string) => {
   const part = relative(root, path);
   return !part || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
 };
-// Reloaded extension factories and separate backend instances must share ordering.
-const aliasQueueKey = Symbol.for("pi-agent-extensions.worker-tmux-alias-queue.v1");
-const aliasGlobals = globalThis as unknown as Record<
-  symbol,
-  Map<string, Promise<void>> | undefined
->;
-const aliasQueues = (aliasGlobals[aliasQueueKey] ??= new Map<string, Promise<void>>());
+const aliasQueues = new Map<string, Promise<void>>();
 
 /** Best-effort presentation: coalesce edits, retry unchanged desired aliases, stop on reload. */
 /** Running background jobs a worker session started. Workers share the parent's
@@ -402,14 +396,14 @@ export type TuiWorkerLaunch = {
   directory: string;
   /** Trusted reservation fence. Rechecked before allocation and before releasing Pi. */
   launchAllowed?: () => boolean;
-  assignedGoal?: import("./managed-goal.ts").ManagedGoalAssignment;
+  assignedGoal?: import("../shared/tui-worker-protocol.ts").ManagedGoalAssignment;
   piAutoRepositories?: string[];
   piAutoStateDirectory?: string;
   piAutoResumeDraftId?: string;
   piAutoPriorResourceRecordPath?: string;
   piAutoPriorManifestPath?: string;
-  piAutoResumeRepositoryBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
-  piAutoOriginBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
+  piAutoResumeRepositoryBindings?: GoalOriginBinding[];
+  piAutoOriginBindings?: GoalOriginBinding[];
   ownerSessionId: string;
   taskId: string;
   groupId: string;
@@ -435,15 +429,18 @@ export type TuiWorkerLaunch = {
   model?: string;
   /** Captured from the owning runtime, never accepted from model tool arguments. */
   routingEnvironment?: Record<string, string>;
+  /** Captured only from the actual SDK session owner's relay. */
+  rootPromptEnvironment?: Record<string, string>;
   systemPrompt?: string;
   acceptance?: string[];
-  verification?: import("./acceptance.ts").VerificationGate[];
+  verification?: import("../shared/verification-contract.ts").VerificationGate[];
   cleanupWorktreesOnReap?: boolean;
   automaticWorktrees?: boolean;
-  worktreeIdentity?: import("../shared/worker-worktree-context.ts").WorktreeIdentity;
+  worktreeIdentity?: import("../shared/worktree-contract.ts").WorktreeIdentity;
   resumeSessionFile?: string;
   tools?: string[];
   operatorCapabilityHash?: string;
+  /** Trusted selected entry override for launchers with an explicit extension configuration. */
   workerExtension?: string;
 };
 
@@ -469,7 +466,7 @@ export function tuiWorkerLaunchContract(
 
 export function piAutoControllerLaunchContract(
   parentDisposition: TuiWorkerLaunch["parentDisposition"],
-  assignedGoal: import("./managed-goal.ts").ManagedGoalAssignment | undefined,
+  assignedGoal: import("../shared/tui-worker-protocol.ts").ManagedGoalAssignment | undefined,
   authenticatedFullBridge: boolean,
   env: NodeJS.ProcessEnv = process.env,
 ): { launcher: string; launchMode: "pi-auto-controller" } {
@@ -701,7 +698,7 @@ export class TuiWorkerTmux {
       }
       protocol.completed("sessionPrepared");
       const manifestPath = store.path("manifest.json");
-      const extension = input.workerExtension ?? workerExtensionPath();
+      const entry = input.workerExtension ?? workerExtensionPath();
       const piAuto = input.assignedGoal?.backend === "pi-auto";
       let launchCwd = cwd;
       let piAutoWorker: string | undefined;
@@ -774,7 +771,7 @@ export class TuiWorkerTmux {
           piAutoManifestPath,
         ];
       } else {
-        argv = [launcher, "--session", sessionFile, "--extension", extension];
+        argv = [launcher, "--session", sessionFile, "--extension", entry];
         // New tasks arrive with their configured model resolved by the router.
         // Legacy resumes without a recorded model must retain Pi's session choice.
         if (input.model) argv.push("--model", input.model);
@@ -798,6 +795,8 @@ export class TuiWorkerTmux {
       const stateEnvironment = workerStateEnvironment();
       const remove = [
         ...stateEnvironment.remove,
+        ROOT_PROMPT_SOCKET_ENV,
+        ROOT_PROMPT_TOKEN_ENV,
         "AGENTSH_PERMISSION_GATE_SOCKET",
         "PI_SUBAGENT_PERMISSION_SOCKET",
         "PI_SUBAGENT_PERMISSION_TOKEN",
@@ -834,7 +833,7 @@ export class TuiWorkerTmux {
         // Use caller state roots, not values retained by the tmux server.
         ...stateEnvironment.forward,
         // Lets this worker's prompts reach the main session instead of its unwatched pane.
-        ...rootPromptEnvironment(),
+        ...(input.rootPromptEnvironment ?? {}),
         ...routing,
         ...(piAutoStateDirectory ? { PI_AUTO_STATE_DIR: piAutoStateDirectory } : {}),
         ...(piAuto ? piAutoGoalHostConfigurationEnvironment(cwd) : {}),

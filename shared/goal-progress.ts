@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { ActiveGoal } from "../workflows/goal/persistence.js";
+import type { ActiveGoal } from "./goal-state.ts";
 import {
   cloneProgressSteps,
   readScopedProgress,

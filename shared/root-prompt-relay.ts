@@ -3,13 +3,14 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { handoffRuntime, receiveRuntime } from "./runtime-handoff.ts";
 
 /**
  * Lets subagents ask the main session's user a permission question.
  *
- * The main session runs a private Unix socket and puts its path and a secret token in its
- * environment. Subagent launchers forward both, so every descendant reaches the main session
- * directly. Only the person at the main session answers. A subagent can't grant itself anything.
+ * Each main session owns a private Unix socket. Its launchers pass that socket and secret token
+ * only to its own children. Only the person at that main session answers. A subagent can't grant
+ * itself anything.
  */
 export const ROOT_PROMPT_SOCKET_ENV = "PI_ROOT_PROMPT_SOCKET";
 export const ROOT_PROMPT_TOKEN_ENV = "PI_ROOT_PROMPT_TOKEN";
@@ -17,7 +18,11 @@ export const ROOT_PROMPT_TOKEN_ENV = "PI_ROOT_PROMPT_TOKEN";
 /** How long a relayed prompt waits for an answer before it counts as declined. */
 export const ROOT_PROMPT_TIMEOUT_MS = 5 * 60 * 1000;
 
-const RELAY_KEY = "__paeRootPromptRelayV1";
+const bindings = new WeakMap<object, RelayBinding>();
+const parentSocket = process.env[ROOT_PROMPT_SOCKET_ENV];
+const parentToken = process.env[ROOT_PROMPT_TOKEN_ENV];
+const inheritedEndpoint =
+  parentSocket && parentToken ? { socket: parentSocket, token: parentToken } : undefined;
 const MAX_FRAME_BYTES = 32 * 1024;
 const MAX_OPTIONS = 8;
 
@@ -34,12 +39,17 @@ export type RootPromptPresenter = (
   signal: AbortSignal,
 ) => Promise<string | undefined>;
 
-type Relay = {
+type Endpoint = { socket: string; token: string };
+type Relay = Endpoint & {
   server: Server;
   directory: string;
-  socket: string;
-  token: string;
   presenter?: RootPromptPresenter;
+};
+type RelayBinding = {
+  endpoint: Endpoint;
+  relay?: Relay;
+  detach?: () => void;
+  handoff?: () => void;
 };
 
 /** True in a subagent process, false in the main session. */
@@ -47,12 +57,12 @@ export function isSubagentProcess(): boolean {
   return Boolean(process.env.PI_SUBAGENT_ID);
 }
 
-/** The relay environment to hand to a subagent launch, if the relay is running. */
-export function rootPromptEnvironment(): Record<string, string> {
-  const socket = process.env[ROOT_PROMPT_SOCKET_ENV];
-  const token = process.env[ROOT_PROMPT_TOKEN_ENV];
-  if (!socket || !token) return {};
-  return { [ROOT_PROMPT_SOCKET_ENV]: socket, [ROOT_PROMPT_TOKEN_ENV]: token };
+/** Only the specified SDK session owner's children receive its relay capability. */
+export function rootPromptEnvironment(owner: object): Record<string, string> {
+  const endpoint = bindings.get(owner)?.endpoint;
+  return endpoint
+    ? { [ROOT_PROMPT_SOCKET_ENV]: endpoint.socket, [ROOT_PROMPT_TOKEN_ENV]: endpoint.token }
+    : {};
 }
 
 function validPrompt(value: any): value is RootPrompt {
@@ -153,14 +163,16 @@ function removeStaleDirectories(base: string): void {
 
 /**
  * Start the relay in the main session, or point an existing one at a new presenter.
- * The relay survives extension reloads, so one socket serves the whole process.
+ * The same SDK session owner keeps its socket across extension reloads.
  */
-export function startRootPromptRelay(presenter: RootPromptPresenter): void {
-  if (isSubagentProcess()) return;
-  const globals = globalThis as Record<string, unknown>;
-  const existing = globals[RELAY_KEY] as Relay | undefined;
+export function startRootPromptRelay(owner: object, presenter: RootPromptPresenter): void {
+  const existing = bindings.get(owner);
   if (existing) {
-    existing.presenter = presenter;
+    if (existing.relay) existing.relay.presenter = presenter;
+    return;
+  }
+  if (isSubagentProcess()) {
+    if (inheritedEndpoint) attachRelay(owner, { endpoint: inheritedEndpoint });
     return;
   }
   const base = process.env.XDG_RUNTIME_DIR || tmpdir();
@@ -174,25 +186,59 @@ export function startRootPromptRelay(presenter: RootPromptPresenter): void {
     presenter,
   };
   relay.server.on("connection", (socket) => serve(relay, socket));
-  relay.server.on("error", () => stopRootPromptRelay());
+  attachRelay(owner, { endpoint: relay, relay });
   relay.server.listen(relay.socket);
   relay.server.unref();
-  globals[RELAY_KEY] = relay;
-  process.env[ROOT_PROMPT_SOCKET_ENV] = relay.socket;
-  process.env[ROOT_PROMPT_TOKEN_ENV] = relay.token;
-  process.once("exit", stopRootPromptRelay);
+}
+
+function attachRelay(owner: object, binding: RelayBinding): void {
+  binding.handoff?.();
+  binding.handoff = undefined;
+  binding.detach?.();
+  const relay = binding.relay;
+  const stop = () => stopRootPromptRelay(owner);
+  if (relay) {
+    relay.server.on("error", stop);
+    process.once("exit", stop);
+  }
+  binding.detach = () => {
+    if (relay) {
+      relay.server.off("error", stop);
+      process.off("exit", stop);
+    }
+    if (bindings.get(owner) === binding) bindings.delete(owner);
+  };
+  bindings.set(owner, binding);
+}
+
+export function handoffRootPromptRelay(owner: object): void {
+  const binding = bindings.get(owner);
+  if (binding) binding.handoff = handoffRuntime(owner, "root-prompt", binding);
+}
+
+export async function rebindRootPromptRelay(
+  owner: object,
+  presenter: RootPromptPresenter,
+): Promise<void> {
+  await receiveRuntime<RelayBinding>(owner, "root-prompt", (binding) => {
+    attachRelay(owner, binding);
+    if (binding.relay) binding.relay.presenter = presenter;
+  });
+  startRootPromptRelay(owner, presenter);
 }
 
 /** Stop the relay and remove its socket directory. */
-export function stopRootPromptRelay(): void {
-  const globals = globalThis as Record<string, unknown>;
-  const relay = globals[RELAY_KEY] as Relay | undefined;
-  if (!relay) return;
-  delete globals[RELAY_KEY];
-  delete process.env[ROOT_PROMPT_SOCKET_ENV];
-  delete process.env[ROOT_PROMPT_TOKEN_ENV];
-  relay.server.close();
-  rmSync(relay.directory, { recursive: true, force: true });
+export function stopRootPromptRelay(owner: object): void {
+  const binding = bindings.get(owner);
+  if (!binding) return;
+  bindings.delete(owner);
+  binding.handoff?.();
+  binding.handoff = undefined;
+  binding.detach?.();
+  if (binding.relay) {
+    binding.relay.server.close();
+    rmSync(binding.relay.directory, { recursive: true, force: true });
+  }
 }
 
 export type RootPromptResult =
@@ -204,10 +250,14 @@ export type RootPromptResult =
  * Ask the main session's user. "declined" covers no answer within the time limit too.
  * "unavailable" means there is no relay to reach.
  */
-export function askRootPrompt(prompt: RootPrompt, signal?: AbortSignal): Promise<RootPromptResult> {
-  const socketPath = process.env[ROOT_PROMPT_SOCKET_ENV];
-  const token = process.env[ROOT_PROMPT_TOKEN_ENV];
-  if (!socketPath || !token) return Promise.resolve({ kind: "unavailable" });
+export function askRootPrompt(
+  owner: object,
+  prompt: RootPrompt,
+  signal?: AbortSignal,
+): Promise<RootPromptResult> {
+  const endpoint = bindings.get(owner)?.endpoint;
+  if (!endpoint) return Promise.resolve({ kind: "unavailable" });
+  const { socket: socketPath, token } = endpoint;
   return new Promise((resolve) => {
     let settled = false;
     let connected = false;

@@ -29,15 +29,20 @@ let
   };
   decode = config: name: builtins.fromJSON config.home.file.".pi/agent/defaults/${name}.json".text;
   runtime = import ./progress-settings-check.nix { inherit self pkgs; };
-  shared = configured.home.file.".pi/agent/extensions/shared".source;
+  bundle =
+    config:
+    let
+      entry = config.home.file.".pi/agent/extensions/index.ts".source;
+    in
+    builtins.dirOf (toString entry);
+  shared = "${bundle configured}/shared";
 in
 assert valid disabled && valid configured && lib.all (name: valid enabled.${name}) names;
 assert lib.all (
   name:
-  enabled.${name}.home.file ? ${".pi/agent/extensions/${name}"}
-  && enabled.${name}.home.file ? ".pi/agent/extensions/shared"
+  enabled.${name}.home.file ? ".pi/agent/extensions/index.ts"
   && enabled.${name}.home.file ? ${".pi/agent/defaults/${name}.json"}
-  && !(disabled.home.file ? ${".pi/agent/extensions/${name}"})
+
   && !(disabled.home.file ? ${".pi/agent/defaults/${name}.json"})
 ) names;
 assert !(decode enabled.stamp "stamp").visibleByDefault;
@@ -57,9 +62,7 @@ assert lib.all (file: !(configured.home.file ? ${".pi/agent/${file}"})) [
   "cache-hit-monitor-display.json"
 ];
 pkgs.runCommand "pi-observability-contract-check" { } ''
-  ${lib.concatMapStringsSep "\n" (
-    name: "test -f ${enabled.${name}.home.file.${".pi/agent/extensions/${name}"}.source}/index.ts"
-  ) names}
+  ${lib.concatMapStringsSep "\n" (name: "test -f ${bundle enabled.${name}}/${name}/index.ts") names}
   test -f ${shared}/observability.ts
   test -f ${shared}/extension-defaults.ts
   test -f ${shared}/extension-config-manifest.json

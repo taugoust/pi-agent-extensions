@@ -9,17 +9,7 @@ import { validatePersistedRepositoryRoots } from "../workflows/goal/repositories
  * cannot set it. The bearer remains in the private ordinary worker manifest. */
 export const MANAGED_GOAL_ACCEPTANCE =
   "Complete the assigned Goal with an accepted goal_complete receipt and completed checklist.";
-export type ManagedGoalAssignment = {
-  entryId: string;
-  /** Pinned for the lifetime of this retained child; legacy manifests mean native. */
-  backend?: "native" | "pi-auto";
-  piAutoWorkerBin?: string;
-  repos?: string[];
-  policy: DedicatedGoalPolicy;
-  goalTools: string[];
-  questionnaireEnabled?: boolean;
-  reviewEnabled?: boolean;
-};
+import type { ManagedGoalAssignment } from "../shared/tui-worker-protocol.ts";
 export function validateManagedGoalAssignment(value: ManagedGoalAssignment): ManagedGoalAssignment {
   if (
     !value ||

@@ -11,6 +11,16 @@ import {
 import { ownerIsDead, type OwnerProof } from "./owned-lock-machine.ts";
 import { sweepWatchedOutput } from "./watch-output.mjs";
 import { createHash, randomBytes } from "node:crypto";
+let deliveryToken = randomBytes(16).toString("hex");
+import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
+export function handoffJobDelivery(owner: object): void {
+  handoffRuntime(owner, "job-delivery", deliveryToken);
+}
+export function restoreJobDelivery(owner: object): Promise<boolean> {
+  return receiveRuntime<string>(owner, "job-delivery", (token) => {
+    deliveryToken = token;
+  });
+}
 import { processStartToken } from "./tmux.ts";
 import { validatePaneIdentity } from "./external-pane.ts";
 import {
@@ -766,8 +776,7 @@ export class JobStore {
     sessionId: string,
     sessionFile: string | undefined,
   ): Promise<"send" | "retry later" | "already delivered"> {
-    const root = globalThis as { __paeJobDeliveryTokenV1?: string };
-    const token = (root.__paeJobDeliveryTokenV1 ??= randomBytes(16).toString("hex"));
+    const token = deliveryToken;
     const owner = await this.createLockOwner();
     owner.token = token;
     return await this.withJobLock(id, async (assertOwned) => {
@@ -1153,19 +1162,20 @@ export class JobStore {
         { type: "intent-admission", intent: !!intent, verification: !!verification },
       );
     if (admitIntent().effects.includes("verify-intent")) {
+      const admittedIntent = intent!;
       const verificationDecision = completionStep(
         { kind: "store", phase: "intent" },
         {
           type: "verify-intent",
-          matches: matchesRemovalVerification(intent!, verification!),
-          reapVerified: !!intent!.reapVerified,
+          matches: matchesRemovalVerification(admittedIntent, verification!),
+          reapVerified: !!admittedIntent.reapVerified,
         },
       );
       if (verificationDecision.effects.includes("remove-intent")) {
         await rm(intentPath, { force: true });
         intent = undefined;
       } else if (verificationDecision.effects.includes("upgrade-intent")) {
-        intent = { ...intent, reapVerified: true };
+        intent = { ...admittedIntent, reapVerified: true };
         await writeAtomic(intentPath, intent);
       }
     }

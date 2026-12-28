@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { step, type State, type Event } from "./goal-boundary-machine.ts";
-import type { ActiveGoal } from "./persistence.ts";
+import type { ActiveGoal } from "../../shared/goal-state.ts";
 const goal = { id: "goal", activationId: "activation", status: "active" } as ActiveGoal;
 const state = (patch: Partial<State> = {}): State => ({
   activeGoal: goal,

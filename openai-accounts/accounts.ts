@@ -33,7 +33,8 @@ import {
   type RoutingProfile,
 } from "../shared/session-routing.js";
 import {
-  ACCOUNT_CONTROLS_KEY,
+  accountControls,
+  installAccountControls,
   ACCOUNT_CONTROLS_PROTOCOL,
   type AccountControlsService,
   type AccountManagementRequest,
@@ -286,57 +287,12 @@ export type AccountsDependencies = {
   };
 };
 
-type SessionEntryWriter = {
-  appendCustomEntry(customType: string, data?: unknown): string;
-};
-
-export type SessionSelectionOwner = {
-  context: ExtensionContext;
-  sessionManager: ExtensionContext["sessionManager"] & SessionEntryWriter;
-  sessionId: string;
-  /** Covers queued account-control operations; UI state only, also checked by admission. */
-  switchReserved: number;
-  openAIRequestCount: number;
-  selections: ProviderAccountSelections;
-  selectionRevisions: Map<AccountProviderId, number>;
-  activationRequests: Map<AccountProviderId, number>;
-  error?: string;
-  controller: AbortController;
-  signal: AbortSignal;
-  ready: Promise<void>;
-  coordinators: Map<AccountProviderId, RuntimeAuthCoordinator>;
-  results: Map<AccountProviderId, EnsureActiveProviderAuthResult>;
-  appliedIdentities: Map<AccountProviderId, string>;
-  abortProviders: Set<AccountProviderId>;
-  syncTasks: Map<AccountProviderId, Promise<EnsureActiveProviderAuthResult>>;
-  pendingSyncTasks: Map<AccountProviderId, Promise<EnsureActiveProviderAuthResult>>;
-  startupTask: Promise<void>;
-  startupTasks: Map<AccountProviderId, Promise<EnsureActiveProviderAuthResult>>;
-  startupCompletedProviders: Set<AccountProviderId>;
-  routingProfile?: RoutingProfile;
-  routingRevisionFloor?: number;
-  parentRouting?: Record<string, string>;
-  routingProviderId?: string;
-  routingPublicationFailed?: boolean;
-  disposeFollower?: () => void;
-  unregisterRouting?: () => void;
-  routingFile: string;
-};
-
-export type SyncProvider = (
-  providerId: AccountProviderId,
-  ctx: ExtensionContext,
-  owner: SessionSelectionOwner,
-  ownerSignal?: AbortSignal,
-  model?: ExtensionContext["model"],
-) => Promise<EnsureActiveProviderAuthResult>;
-
-export type PersistSelection = (
-  owner: SessionSelectionOwner,
-  providerId: AccountProviderId,
-  accountName: string | null,
-  isCurrent: () => boolean,
-) => boolean;
+import type {
+  SessionEntryWriter,
+  SessionSelectionOwner,
+  SyncProvider,
+  PersistSelection,
+} from "./session-owner.ts";
 
 export default function accountsExtension(
   pi: ExtensionAPI,
@@ -371,8 +327,7 @@ export default function accountsExtension(
     getSnapshot: async (request) => {
       const providerId = requireManagedProvider(request?.providerId);
       const sessionId = request.sessionId;
-      if ((globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY] !== accountControlsService)
-        throw new Error("stale-service");
+      if (accountControls !== accountControlsService) throw new Error("stale-service");
       const owner = activeOwner;
       if (!owner || owner.sessionId !== sessionId || !isOwnerCurrent(owner))
         throw new Error("stale-session");
@@ -384,12 +339,11 @@ export default function accountsExtension(
     switchAccount: async (request) => switchViaService(request),
     manageAccount: async (request) => manageViaService(request),
   };
-  (globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY] = accountControlsService;
+  const releaseAccountControls = installAccountControls(accountControlsService);
 
   const manageViaService = async (request: AccountManagementRequest) => {
     const providerId = requireManagedProvider(request?.providerId);
-    if ((globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY] !== accountControlsService)
-      throw new Error("stale-service");
+    if (accountControls !== accountControlsService) throw new Error("stale-service");
     const owner = activeOwner;
     if (!owner || request.sessionId !== owner.sessionId || !isOwnerCurrent(owner))
       throw new Error("stale-session");
@@ -575,8 +529,7 @@ export default function accountsExtension(
   };
 
   const switchViaService = async (request: AccountSwitchRequest): Promise<AccountSwitchResult> => {
-    if ((globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY] !== accountControlsService)
-      throw new Error("stale-service");
+    if (accountControls !== accountControlsService) throw new Error("stale-service");
     const raw = (request ?? {}) as unknown as Record<string, unknown>;
     const providerId = requireManagedProvider(raw.providerId);
     const requestId =
@@ -1973,11 +1926,9 @@ export default function accountsExtension(
     const owner = sessionOwners.get(ctx.sessionManager);
     if (!owner) {
       setStatus(ctx, undefined);
-      if (
-        (globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY] === accountControlsService
-      ) {
+      if (accountControls === accountControlsService) {
         accountControlsService.sessionId = "";
-        delete (globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY];
+        releaseAccountControls();
       }
       return;
     }
@@ -2009,9 +1960,7 @@ export default function accountsExtension(
     );
     restoreCodexGate(ctx);
     setStatus(ctx, undefined);
-    if ((globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY] === accountControlsService) {
-      delete (globalThis as Record<string, unknown>)[ACCOUNT_CONTROLS_KEY];
-    }
+    releaseAccountControls();
   });
 }
 

@@ -1,6 +1,10 @@
-import { goalControlFingerprint, type GoalRecord, type GoalStatus } from "./goal-model.ts";
-import type { GoalStopRequest } from "../workflows/goal/runtime.ts";
-import type { ActiveGoal } from "../workflows/goal/persistence.ts";
+import {
+  goalControlFingerprint,
+  type GoalRecord,
+  type GoalStatus,
+  type ActiveGoal,
+  type GoalStopRequest,
+} from "./goal-state.ts";
 import {
   step as restoreStep,
   type Event as RestoreEvent,
@@ -20,7 +24,7 @@ import {
   transitionGoalRecordPolicy,
   goalStaleReason,
   type GoalAdmissionEvent,
-  type GoalAdmissionDecision,
+  type GoalAdmissionDecisionFor,
   type GoalRecordCreationInput,
   type GoalAccountingRecordPolicy,
 } from "./goal-admission-policy.ts";
@@ -133,8 +137,8 @@ export type ExecutionEvent =
   | { type: "edit" }
   | { type: "complete"; unfinishedTasks: readonly string[]; userOverride: boolean };
 export type Event = ExecutionEvent | RuntimeEvent | AdditionalEvent;
-export type Result =
-  | { accepted: true; status: GoalStatus }
+export type Result<S extends GoalStatus = GoalStatus> =
+  | { accepted: true; status: S }
   | { accepted: false; reason: "terminal" | "unfinished_tasks"; tasks?: readonly string[] };
 
 export function step<E extends RestoreEvent>(
@@ -145,10 +149,10 @@ export function step<E extends CompletionQueryEvent>(
   state: unknown,
   event: { type: "completion_query"; event: E },
 ): CompletionQueryResultFor<E>;
-export function step(
+export function step<E extends GoalAdmissionEvent>(
   state: unknown,
-  event: Extract<AdditionalEvent, { type: "admission" }>,
-): GoalAdmissionDecision;
+  event: { type: "admission"; event: E },
+): GoalAdmissionDecisionFor<E>;
 export function step(
   state: unknown,
   event: Extract<AdditionalEvent, { type: "create" }>,
@@ -170,6 +174,13 @@ export function step<T extends GoalRecord>(
   event: Extract<AdditionalEvent, { type: "transition_record" }>,
 ): { accepted: true; goal: T } | { accepted: false; reason: "terminal" };
 export function step<E extends RuntimeEvent>(state: unknown, event: E): RuntimeResults[E["type"]];
+export function step(
+  state: Pick<State, "status" | "tokensUsed" | "tokenBudget">,
+  event: Extract<ExecutionEvent, { type: "edit" }>,
+): Extract<
+  Result<Exclude<GoalStatus, "complete" | "cleared" | "budget_limited">>,
+  { accepted: true }
+>;
 export function step(
   state: Pick<State, "status" | "tokensUsed" | "tokenBudget">,
   event: ExecutionEvent,

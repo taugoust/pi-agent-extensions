@@ -9,7 +9,7 @@ import {
   requireCleanup,
   type Owner as CleanupOwner,
 } from "../shared/worker-job-cleanup-machine.ts";
-import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
+import { agentSH, type AgentSHPiAPI, type AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
 import { homedir } from "node:os";
 import {
@@ -49,7 +49,7 @@ import {
 import { normalizeByteRead, releaseReadLease } from "./supervised-read.mjs";
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { reapExpiredRetrieved } from "./retention.ts";
-import { JobStore } from "./store.ts";
+import { JobStore, handoffJobDelivery, restoreJobDelivery } from "./store.ts";
 import { WatchManager, type SupervisedWatchAccess } from "./watch.ts";
 import {
   jobStatusLabel,
@@ -66,8 +66,8 @@ import { processStartToken } from "./tmux.ts";
 import { SystemdBackend } from "./systemd.ts";
 import type { JobMetadata, JobRecord } from "./types.ts";
 import {
-  JOB_BROKER_KEY,
-  LOCAL_JOB_CONTROLLER_KEY,
+  installParentJobBroker,
+  installLocalJobController,
   JobParameters,
   validateJobParams,
   type JobParams,
@@ -78,9 +78,9 @@ import {
 import {
   HARNESS_READONLY_KEY,
   HARNESS_READONLY_PROTOCOL,
+  harnessReadOnly,
   truncateUtf8,
   type HarnessReadOnlyJobs,
-  type HarnessReadOnlyRegistry,
 } from "../shared/harness-readonly.ts";
 const INTERNAL_JOB_CALL = Symbol("parent-job-call");
 const INTERNAL_VERIFICATION_START = Symbol("supervised-verification-start");
@@ -93,25 +93,12 @@ const JOB_PATTERN = "^job-[0-9a-f]{24}$";
 const POLL_MS = 2000;
 // How long a later page may reuse the first page's job listing; ancestry is still rechecked.
 const READONLY_LIST_REUSE_MS = 30_000;
-const COMMAND_AUTHORITY_KEY = "__paeCommandAuthorityV1";
-
-type CommandAuthority = {
-  protocol: 1;
-  active: boolean;
-  consume(toolCallId: string, command: string, cwd: string): boolean;
-  authorize?(
-    toolCallId: string,
-    command: string,
-    cwd: string,
-    ownerSessionId: string,
-    signal?: AbortSignal,
-  ): Promise<void>;
-};
+import { commandAuthority } from "../shared/command-authority.ts";
 
 type Params = JobParams;
 
 function runtimeState(): AgentSHRuntimeState | undefined {
-  const api = (globalThis as Record<string, any>).__AGENTSH_PI__;
+  const api = agentSH;
   if (!api) return undefined;
   try {
     return api.getSupervisorState?.() ?? { configured: true, active: false };
@@ -123,7 +110,7 @@ function runtimeState(): AgentSHRuntimeState | undefined {
 type ExecutionMode = "native" | "supervised" | "unavailable";
 
 function supervisorAPI(): SupervisorAPI | undefined {
-  return (globalThis as Record<string, any>).__AGENTSH_PI__;
+  return agentSH;
 }
 
 /**
@@ -147,54 +134,18 @@ class AgentSHApprovalDeniedError extends Error {
   }
 }
 
-export type SupervisorAPI = {
-  getSupervisorState(): {
-    active: boolean;
-    protocol: string;
-    socketPath: string;
-    sessionId: string;
-    metadata?: Record<string, unknown>;
-  };
-  getSupervisorMetadata(): Record<string, unknown> | undefined;
-  getSupervisorTransportAuthentication?(): AgentSHTransportAuthentication;
-  piAutoGoalHostBinding?(token: string): AgentSHTransportAuthentication["ownedPiAutoGoalHost"];
-  toSupervisorPath(path: string, cwd?: string, purpose?: "file" | "execution-cwd"): string;
-  readFile?(
-    path: string,
-    options?: {
-      byteOffset?: number;
-      maxBytes?: number;
-      expectDevice?: number;
-      expectInode?: number;
-      lease?: { ttl_ms?: number; token?: string; fallback?: "fail" | "approval" };
-      actor?: Record<string, unknown>;
-      signal?: AbortSignal;
-    },
-  ): Promise<unknown>;
-  /** AgentSH's request_approval, which reaches the parent's approval relay. */
-  requestApproval?(
-    request: AdoptionSubject & { actor?: Record<string, unknown> },
-    options?: { signal?: AbortSignal },
-  ): Promise<{
-    approved: boolean;
-    kind?: string;
-    approval_id?: string;
-    reason?: string;
-    /** The subject AgentSH approved, which must match the one Pi sent. */
-    subject?: Record<string, unknown>;
-  }>;
-  grantWatchReads?(grant: {
-    watchId: string;
-    toolCallId: string;
-    path: string;
-    realPath?: string;
-    expiresAt: number;
-    identity: string;
-    active: () => boolean;
-    current: () => string | undefined;
-  }): boolean;
-  endWatchReads?(watchId: string): void;
-};
+export type SupervisorAPI = Pick<
+  AgentSHPiAPI,
+  | "getSupervisorState"
+  | "getSupervisorMetadata"
+  | "getSupervisorTransportAuthentication"
+  | "piAutoGoalHostBinding"
+  | "toSupervisorPath"
+  | "readFile"
+  | "requestApproval"
+  | "grantWatchReads"
+  | "endWatchReads"
+>;
 
 /**
  * A native Pi child may hand its parent credential to helpers only as the host of its own
@@ -410,10 +361,8 @@ function requireStartAuthorization(
   command: string,
   cwd: string,
 ): void {
-  const authority = (globalThis as Record<string, unknown>)[COMMAND_AUTHORITY_KEY] as
-    | CommandAuthority
-    | undefined;
-  if (authority?.protocol === 1) {
+  const authority = commandAuthority;
+  if (authority) {
     if (!authority.active)
       throw new Error("Permission Gate command authority is inactive. Refusing background start");
     if (!authority.consume(toolCallId, command, cwd)) {
@@ -797,6 +746,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
   let runningReminderArmed = false;
   let broker: ParentJobBroker | undefined;
   let localController: LocalJobController | undefined;
+  let releaseBroker: (() => void) | undefined;
+  let releaseController: (() => void) | undefined;
   const readonlyJobsByContext = new WeakMap<object, HarnessReadOnlyJobs>();
   const reapReservation = new ReapReservation();
   const watchNotified = new Map<string, number>();
@@ -909,12 +860,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
     record: JobRecord,
   ): Promise<void> => {
     const id = record.metadata.id;
-    const current = () =>
+    const current = (
+      candidate: JobRecord,
+    ): candidate is JobRecord & Required<Pick<JobRecord, "result">> =>
       sessionContext === ctx &&
-      record.metadata.sessionId === sessionId(ctx) &&
-      Boolean(record.result) &&
-      !record.metadata.infrastructure;
-    if (!current() || (await service.store.isNotified(id))) return;
+      candidate.metadata.sessionId === sessionId(ctx) &&
+      Boolean(candidate.result) &&
+      !candidate.metadata.infrastructure;
+    if (!current(record) || (await service.store.isNotified(id))) return;
     let output = "";
     try {
       output = sanitizeOutput(readFileSync(service.store.path(id, "output.log"), "utf8"));
@@ -1026,6 +979,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
   };
 
   pi.on("session_start", async (event, ctx) => {
+    await restoreJobDelivery(ctx.sessionManager);
     const ownerLifetime = (lifetime = sessionLifetime(event));
     const owner = sessionId(ctx);
     sessionContext = ctx;
@@ -1044,7 +998,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
       if (
         sessionContext !== ctx ||
         sessionId(ctx) !== owner ||
-        (globalThis as any)[HARNESS_READONLY_KEY]?.jobs !== readonlyJobs
+        harnessReadOnly.jobs !== readonlyJobs
       )
         throw new Error("Read-only jobs service is stale or unavailable");
     };
@@ -1269,16 +1223,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
         };
       },
     } as HarnessReadOnlyJobs;
-    const registry = ((globalThis as any)[HARNESS_READONLY_KEY] ?? {
-      protocol: HARNESS_READONLY_PROTOCOL,
-    }) as HarnessReadOnlyRegistry;
-    if (registry.protocol === HARNESS_READONLY_PROTOCOL) {
-      readonlyJobsByContext.set(ctx as object, readonlyJobs);
-      registry.jobs = readonlyJobs;
-      (globalThis as any)[HARNESS_READONLY_KEY] = registry;
-    }
+    readonlyJobsByContext.set(ctx, readonlyJobs);
+    harnessReadOnly.jobs = readonlyJobs;
+    Object.assign(globalThis, { [HARNESS_READONLY_KEY]: harnessReadOnly });
     broker = {
-      protocol: 1,
       sessionId: owner,
       async execute(identity, callId, params, signal, authorize) {
         if (sessionContext?.sessionManager.getSessionId() !== owner || identity.sessionId !== owner)
@@ -1304,7 +1252,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
         );
       },
     };
-    (globalThis as any)[JOB_BROKER_KEY] = broker;
+    releaseBroker = installParentJobBroker(broker);
     const verificationDispatches = new Map<
       string,
       { command: string; cwd: string; launching: boolean }
@@ -1360,7 +1308,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
       return candidates[0];
     };
     localController = {
-      protocol: 1,
       sessionId: owner,
       async resolveVerification(callId, command, jobId) {
         verificationManifest(callId);
@@ -1412,10 +1359,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
           const tools = pi.getActiveTools();
           if (!tools.includes("bash"))
             throw new Error("Verification cannot expand the worker's command tool authority");
-          const authority = (globalThis as any)[COMMAND_AUTHORITY_KEY] as
-            | CommandAuthority
-            | undefined;
-          if (authority?.protocol !== 1 || !authority.active || !authority.authorize)
+          const authority = commandAuthority;
+          if (!authority?.active)
             throw new Error("Live verification command permission authority unavailable");
           verificationManifest(callId);
           const id = `verification-job-${createHash("sha256").update(callId).digest("hex")}`;
@@ -1572,7 +1517,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
         );
       },
     };
-    (globalThis as any)[LOCAL_JOB_CONTROLLER_KEY] = localController;
+    releaseController = installLocalJobController(localController);
     await updateStatus(ctx);
     await ownerLifetime.background("background-job/poll", () => poll(ctx, ownerLifetime));
     ownerLifetime.every("background-job/poll", POLL_MS, () => poll(ctx, ownerLifetime));
@@ -1611,16 +1556,17 @@ export default function backgroundJob(pi: ExtensionAPI) {
   };
 
   pi.on("session_shutdown", async (event, ctx) => {
-    if ((globalThis as any)[JOB_BROKER_KEY] === broker) delete (globalThis as any)[JOB_BROKER_KEY];
-    if ((globalThis as any)[LOCAL_JOB_CONTROLLER_KEY] === localController)
-      delete (globalThis as any)[LOCAL_JOB_CONTROLLER_KEY];
-    const registry = (globalThis as any)[HARNESS_READONLY_KEY] as
-      | HarnessReadOnlyRegistry
-      | undefined;
-    const readonlyJobs = readonlyJobsByContext.get(ctx as object);
-    if (readonlyJobs && registry?.jobs === readonlyJobs) {
-      delete registry.jobs;
-      if (!registry.subagents) delete (globalThis as any)[HARNESS_READONLY_KEY];
+    if (event.reason !== "quit") handoffJobDelivery(ctx.sessionManager);
+    releaseBroker?.();
+    releaseController?.();
+    const readonlyJobs = readonlyJobsByContext.get(ctx);
+    if (readonlyJobs && harnessReadOnly.jobs === readonlyJobs) {
+      delete harnessReadOnly.jobs;
+      if (
+        !harnessReadOnly.subagents &&
+        Object.getOwnPropertyDescriptor(globalThis, HARNESS_READONLY_KEY)?.value === harnessReadOnly
+      )
+        Reflect.deleteProperty(globalThis, HARNESS_READONLY_KEY);
     }
     readonlyJobsByContext.delete(ctx as object);
 
@@ -1790,11 +1736,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
         if (params.action === "start" && internal && !internal.authorize) {
           // Brokered calls have no parent tool_call event. Obtain a receipt from
           // the same gate rather than treating delegation itself as approval.
-          const authority = (globalThis as Record<string, unknown>)[COMMAND_AUTHORITY_KEY] as
-            | CommandAuthority
-            | undefined;
-          if (authority?.protocol === 1) {
-            if (!authority.active || !authority.authorize)
+          const authority = commandAuthority;
+          if (authority) {
+            if (!authority.active)
               throw new Error(
                 "Parent Permission Gate lacks active delegated job authorization. Reload the " +
                   "parent",
@@ -1959,7 +1903,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
                   (!internal || record.metadata.childId === internal.childId),
               )
               .slice(0, params.limit ?? 20);
-            const present = [];
+            const present: JobRecord[] = [];
             for (const record of records) {
               if (record.result) {
                 const marked = await service.store.markNotified(record.metadata.id);

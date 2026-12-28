@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { delegatedGoalExecutor } from "./goal-execution.ts";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -16,12 +17,14 @@ import {
   DelegatedGoalRegistry,
   DelegatedGoalRevisionError,
   validateDelegatedGoals,
-  type DelegatedGoals,
-  type DelegatedGoalEntry,
-  type DelegatedGoalExecutor,
-  type DelegatedGoalRequest,
-  type DelegatedGoalStopProof,
 } from "./delegated-goals.ts";
+import type {
+  DelegatedGoals,
+  DelegatedGoalEntry,
+  DelegatedGoalRequest,
+  DelegatedGoalStopProof,
+  DelegatedGoalExecutor,
+} from "./delegated-goal-contract.ts";
 import { registerGoalReview, previewGoalReview } from "./goal-review.ts";
 import { confirmHumanLegacyForget } from "./human-goal-forget.ts";
 import { defaultSavedGoalRepository, validateSavedGoalRepositories } from "./goal/repositories.ts";
@@ -34,8 +37,9 @@ import {
 import { readGoalHistory } from "./goal/history.js";
 import type { GoalRuntime } from "./goal/runtime.js";
 import type { GoalCommandController } from "./goal/commands.js";
-import { parsePrRef, type GoalPr, type GoalCheck } from "./goal/prs.ts";
-import type { Operation } from "./service.ts";
+import { parsePrRef } from "./goal/prs.ts";
+import type { GoalPr, GoalCheck } from "../shared/goal-state.ts";
+import type { Operation, SavedGoalPrBinding } from "./service-contract.ts";
 import { createWorkflowPrTracking } from "./service-prs.ts";
 
 /** Delegated-goal actions that only edit metadata and never start or stop a child. */
@@ -176,14 +180,8 @@ export async function createWorkflowGoals(
   }
   function childExecutor(): DelegatedGoalExecutor {
     current();
-    const executor = (globalThis as any).__paeDelegatedGoalExecutorV1;
-    if (
-      executor?.protocol !== 1 ||
-      executor.sessionId !== sessionId ||
-      !["start", "resume", "activate", "pause"].every(
-        (method) => typeof executor[method] === "function",
-      )
-    )
+    const executor = delegatedGoalExecutor;
+    if (executor?.sessionId !== sessionId)
       throw new Error("Dedicated goal child execution is unavailable for this session");
     return executor;
   }
@@ -239,7 +237,7 @@ export async function createWorkflowGoals(
         return executor.prepareStart(withResolvedLimits(entry));
       },
       start: (entry, preparation) => childExecutor().start(withResolvedLimits(entry), preparation),
-      prepareResume: (entry) => {
+      prepareResume: async (entry) => {
         const executor = childExecutor();
         if (entry.child?.backend === "pi-auto" && !executor.prepareResume)
           throw new Error("Trusted Pi Auto continuation preparation is unavailable");
@@ -496,7 +494,7 @@ export async function createWorkflowGoals(
     completedGoalsCache = readGoalHistory(context());
     return completedGoalsCache;
   }
-  let delegatedRefresh: Promise<void> | undefined;
+  let delegatedRefresh: Promise<unknown> | undefined;
   function refreshDelegatedGoalsInBackground(initial = false) {
     if (delegatedRefresh) return;
     delegatedRefresh = lifetime
@@ -526,8 +524,9 @@ export async function createWorkflowGoals(
   /** Confirmation text for the read-only legacy parent goal flow. */
   function legacyGoalLaunchMessage(r: any) {
     const objective = r.objective ?? runtime.activeGoal?.text ?? "";
-    const model = context().model
-      ? `${context().model.provider}/${context().model.id}`
+    const selectedModel = context().model;
+    const model = selectedModel
+      ? `${selectedModel.provider}/${selectedModel.id}`
       : "the current Pi model";
     const automatic = runtime.settings.continuationLimits.automaticTurns ?? "unlimited";
     const budget = r.tokenBudget ?? runtime.activeGoal?.tokenBudget ?? "unlimited";
@@ -606,7 +605,8 @@ export async function createWorkflowGoals(
     caller: ExtensionContext,
     signal?: AbortSignal,
   ) {
-    if (runtime.agentRunOrigin === "automatic") {
+    const automatic = () => runtime.agentRunOrigin === "automatic";
+    if (automatic()) {
       throw new Error(
         "Saved-Goal controls require a new user instruction, " + "not automatic continuation",
       );
@@ -721,7 +721,7 @@ export async function createWorkflowGoals(
         fence.check();
         const fresh = findDelegatedEntry(params.goal_id);
         if (
-          runtime.agentRunOrigin === "automatic" ||
+          automatic() ||
           uiBusy() ||
           readyGoals ||
           externalBusy() ||
@@ -735,13 +735,7 @@ export async function createWorkflowGoals(
         if (fresh.repos !== undefined) await validateSavedGoalRepositories(fresh.repos, signal);
         current();
         fence.check();
-        if (
-          runtime.agentRunOrigin === "automatic" ||
-          uiBusy() ||
-          readyGoals ||
-          externalBusy() ||
-          toolMutation !== fence
-        )
+        if (automatic() || uiBusy() || readyGoals || externalBusy() || toolMutation !== fence)
           throw error;
         entry = fresh;
         result = await mutateGoal({
@@ -850,10 +844,11 @@ export async function createWorkflowGoals(
     };
     checkGoal();
     if (["goal.edit", "goal.resume"].includes(r.action)) {
+      const selectedModel = context().model;
       if (
-        !context().model ||
-        context().model.provider === "unknown" ||
-        !context().modelRegistry.find(context().model.provider, context().model.id)
+        !selectedModel ||
+        selectedModel.provider === "unknown" ||
+        !context().modelRegistry.find(selectedModel.provider, selectedModel.id)
       )
         throw new Error("Select a configured Pi model before starting Goal");
       const policy = () =>
@@ -1258,13 +1253,7 @@ export async function createWorkflowGoals(
     },
     forgetLegacyGoalFromHumanUi,
     /** Internal read-only PR provenance. Not an RPC action or physical cleanup proof. */
-    async savedGoalPrCleanupRevision(binding: {
-      sessionId: string;
-      serviceEpoch: string;
-      entryId: string;
-      ref: string;
-      expectedRevision?: number;
-    }): Promise<number | undefined> {
+    async savedGoalPrCleanupRevision(binding: SavedGoalPrBinding): Promise<number | undefined> {
       try {
         if (binding.sessionId !== sessionId || binding.serviceEpoch !== serviceEpoch) return;
         if (parsePrRef(binding.ref).ref !== binding.ref) return;

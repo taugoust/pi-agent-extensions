@@ -1009,11 +1009,12 @@ function mergeConfigHeaders(
 }
 
 function validateModelAuth(
-  auth: unknown,
+  input: unknown,
   provider: AccountProviderAdapter,
 ): { auth: ModelAuth; runtimeApiKey: string } {
   const providerName = provider.displayName;
-  if (!isRecord(auth)) throw new Error(`${providerName} OAuth returned invalid request auth.`);
+  if (!isRecord(input)) throw new Error(`${providerName} OAuth returned invalid request auth.`);
+  let auth = input;
   if (auth.baseUrl !== undefined) {
     if (typeof auth.baseUrl !== "string") {
       throw new Error(`${providerName} OAuth returned an invalid endpoint.`);
