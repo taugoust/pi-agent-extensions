@@ -149,6 +149,15 @@ export function ownedWorktreeCompletionHost(
   permissionGuard?: () => Promise<void>,
 ): WorktreeReapHost {
   const owner = ctx.sessionManager.getSessionId();
+  const reapRemoteRefreshes = new Map<string, Promise<void>>();
+  const refreshReapRemotes = (repository: string) => {
+    let refresh = reapRemoteRefreshes.get(repository);
+    if (!refresh) {
+      refresh = fetchRemoteDefaults(repository, signal);
+      reapRemoteRefreshes.set(repository, refresh);
+    }
+    return refresh;
+  };
   const hostState = { owner, root: reapRoot, allowed: reapAllowed, ownerIds: reapOwnerIds };
   const decide = (event: HostEvent) => classify(event, hostState);
   const current = () => {
@@ -468,6 +477,8 @@ export function ownedWorktreeCompletionHost(
       current();
       const r = await record(task, subjectOwner, true);
       if (head) return isAncestor(oid, head, r.commonDir, signal);
+      await refreshReapRemotes(r.commonDir);
+      current();
       return inRemoteDefaultBranch(oid, r.commonDir, signal);
     },
   };
@@ -679,7 +690,31 @@ async function treeChangesContained(
   }
 }
 
-/** Use locally recorded remote defaults, not a provisioning selected base or a remote fetch. */
+/** Refresh only configured remote defaults. The host shares this bounded fetch across a reap. */
+async function fetchRemoteDefaults(repository: string, signal?: AbortSignal): Promise<void> {
+  const remotes = (await worktreeGit(["remote"], repository, signal)).split("\n").filter(Boolean);
+  for (const remote of remotes) {
+    const prefix = `refs/remotes/${remote}/`;
+    const branch = (
+      await worktreeGit(["for-each-ref", "--format=%(symref)", `${prefix}HEAD`], repository, signal)
+    ).trim();
+    if (!branch) continue;
+    await worktreeGit(
+      [
+        "fetch",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--",
+        remote,
+        `+refs/heads/${branch.slice(prefix.length)}:${branch}`,
+      ],
+      repository,
+      signal,
+    );
+  }
+}
+
+/** Use remote defaults, not a provisioning selected base. Reap refreshes these first. */
 async function inRemoteDefaultBranch(
   oid: string,
   repository: string,
