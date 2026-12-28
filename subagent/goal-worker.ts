@@ -123,7 +123,10 @@ function readBinding(): Binding {
 /** Explicit helper extension, including guarded workers. It grants no additional
  * filesystem authority: optional review registration delegates to the inherited
  * read tool/hooks and never widens the parent/profile/retained allowlist. */
-export default async function goalWorker(pi: ExtensionAPI) {
+export default async function goalWorker(
+  pi: ExtensionAPI,
+  host: { releaseCancellation?: () => void } = {},
+) {
   const binding = readBinding();
   const { workerEpoch } = binding.identity;
   let policy = dedicatedGoalPolicy(binding.policy);
@@ -302,6 +305,8 @@ export default async function goalWorker(pi: ExtensionAPI) {
           throw new Error(
             "Dedicated goal restore must be resumable and idle before explicit Resume",
           );
+        // The parent's pause before Resume cancels any run. Resume is deliberate parent input.
+        host.releaseCancellation?.();
         const resumed = await service.resume(
           snapshot.entryId,
           r.expectedGoalId!,
