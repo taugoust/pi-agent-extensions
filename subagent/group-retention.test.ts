@@ -1487,11 +1487,10 @@ test("final group reread cannot redirect deletion to a replacement worker path",
     const victim = join(root, "victim");
     mkdirSync(victim, { mode: 0o700 });
     writeFileSync(join(victim, "keep"), "preserve", { mode: 0o600 });
-    const ownsLease = manager.ownsObserverLease.bind(manager);
-    let checks = 0;
-    manager.ownsObserverLease = (owner: string) => {
-      const result = ownsLease(owner);
-      if (++checks === 2) {
+    const dependency = manager.hasWorktreeRegistryDependency.bind(manager);
+    manager.hasWorktreeRegistryDependency = async (candidate: any) => {
+      const result = await dependency(candidate);
+      if (candidate.cleanupPending) {
         persist(root, {
           ...record,
           children: [{ ...record.children[0], directory: victim }],

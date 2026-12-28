@@ -884,102 +884,55 @@ test("finished plain coordinators persist accepted idle descendant cancellation"
   }
 });
 
-for (const ownerProof of ["finished", "stopped"] as const)
-  test(
-    `root refuses Pending descendant cancellation while a ${ownerProof} owner holds its lock`,
-    async () => {
-      const f = await fixture();
-      let coordinatorServer: TuiWorkerServer | undefined;
-      try {
-        const coordinator = f.groups[0];
-        const target = f.groups[1];
-        const pending = target.children[0];
-        const assignment = {
-          entryId: "11111111-1111-4111-8111-111111111111",
-          policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
-          goalTools: [
-            "goal_manage",
-            "goal_complete",
-            "goal_blocked",
-            "goal_wait",
-            "update_progress",
-          ],
-        };
-        if (ownerProof === "stopped") {
-          coordinator.children[0].spec.assignedGoal = assignment;
-          f.manifests[0].assignedGoal = assignment;
-          f.manifests[0].tools = assignment.goalTools;
-          f.stores[0].writeManifest(f.manifests[0]);
-        }
-        coordinator.children[0].reaped = false;
-        coordinator.children[0].state = "completed";
-        coordinator.children[0].report = f.stores[0].report(2, {
-          assistant: { stopReason: "stop", content: "coordinator done" },
-        });
-        pending.state = "pending";
-        pending.reaped = false;
-        pending.started = false;
-        pending.report = undefined;
-        pending.lastOutcome = undefined;
-        pending.reportOutcome = undefined;
-        pending.launch = { rec: "failed", started: false, noEffect: false };
-        atomicPrivateJson(join(f.root, "groups", `${coordinator.id}.json`), coordinator);
-        atomicPrivateJson(join(f.root, "groups", `${target.id}.json`), target);
-        await rm(pending.directory, { recursive: true, force: true });
-        f.manager.groups.set(coordinator.id, coordinator);
-        f.manager.tmux.inspect = async () => ({ dead: false });
-        coordinatorServer = new TuiWorkerServer(f.stores[0], {
-          isIdle: () => true,
-          goalState: () => ({ entryId: assignment.entryId, status: "paused" }),
-          send() {},
-          abort() {},
-          shutdown() {},
-        });
-        await coordinatorServer.start();
-        coordinatorServer.settled({
-          assistant: { stopReason: "stop", content: "coordinator done" },
-        });
-        const releaseOwner = f.hold(target.owner);
-        assert.equal(ownerLockHeld(ownerLockPath(f.root, target.owner)), true);
-        const targetPath = join(f.root, "groups", `${target.id}.json`);
-        const before = await readFile(targetPath, "utf8");
-        await assert.rejects(
-          f.manager.operation(
-            { operation: "cancel", job_id: target.id, child_id: pending.childId },
-            "session-0",
-          ),
-          Error,
-        );
-        assert.equal(await readFile(targetPath, "utf8"), before);
-        assert.equal(existsSync(pending.directory), false, "no child worker was allocated");
-        await assert.rejects(
-          f.manager.operation({ operation: "reap", job_id: target.id }, "session-0"),
-          Error,
-        );
-        const retained = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
-        assert.equal(retained.children[0].reaped, false);
-        releaseOwner();
-        const cancelled = await f.manager.operation(
-          { operation: "cancel", job_id: target.id, child_id: pending.childId },
-          "session-0",
-        );
-        assert.equal(cancelled.details.child_id, pending.childId);
-        assert.equal(cancelled.details.worker_allocated, false);
-        assert.equal(cancelled.details.child_status, "cancelled");
-        const savedCancelled = readPrivateJson(targetPath) as any;
-        assert.equal(savedCancelled.children[0].state, "cancelled");
-        f.manager.tmux.inspect = async (manifest: any) => ({
-          dead: manifest.childId === f.manifests[0].childId,
-        });
-        await f.manager.operation({ operation: "reap", job_id: target.id }, "session-0");
-        const savedReaped = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
-        assert.equal(savedReaped.children[0].reaped, true);
-      } finally {
-        await coordinatorServer?.close();
-        await f.close();
-      }
-    },
-  );
+test("root refuses Pending cancellation until its owner dies, then cancels and reaps", async () => {
+  const f = await fixture();
+  try {
+    const coordinator = f.groups[0];
+    coordinator.children[0].reaped = false;
+    coordinator.children[0].state = "running";
+    coordinator.children[0].report = undefined;
+    atomicPrivateJson(join(f.root, "groups", `${coordinator.id}.json`), coordinator);
+    const target = f.groups[1];
+    const pending = target.children[0];
+    pending.state = "pending";
+    pending.reaped = false;
+    pending.started = false;
+    pending.report = undefined;
+    pending.launch = { rec: "failed", started: false, noEffect: false };
+    const path = join(f.root, "groups", `${target.id}.json`);
+    atomicPrivateJson(path, target);
+    await rm(pending.directory, { recursive: true, force: true });
+    const releaseOwner = f.hold(target.owner);
+    assert.equal(ownerLockHeld(ownerLockPath(f.root, target.owner)), true);
+    const before = await readFile(path, "utf8");
+    await assert.rejects(
+      f.manager.operation(
+        { operation: "cancel", job_id: target.id, child_id: pending.childId },
+        "session-0",
+      ),
+      Error,
+    );
+    assert.equal(await readFile(path, "utf8"), before);
+    assert.equal(existsSync(pending.directory), false);
+    await assert.rejects(
+      f.manager.operation({ operation: "reap", job_id: target.id }, "session-0"),
+      Error,
+    );
+    releaseOwner();
+    const cancelled = await f.manager.operation(
+      { operation: "cancel", job_id: target.id, child_id: pending.childId },
+      "session-0",
+    );
+    assert.equal(cancelled.details.child_id, pending.childId);
+    assert.equal(cancelled.details.worker_allocated, false);
+    assert.equal(cancelled.details.child_status, "cancelled");
+    assert.equal((readPrivateJson(path) as any).children[0].state, "cancelled");
+    await f.manager.operation({ operation: "reap", job_id: target.id }, "session-0");
+    assert.equal((readPrivateJson(path) as any).children[0].reaped, true);
+  } finally {
+    await f.close();
+  }
+});
 
 test("interrupted plain coordinator gates do not block idle descendant cancellation", async () => {
   const f = await fixture();
