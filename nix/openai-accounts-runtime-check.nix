@@ -12,7 +12,7 @@ pkgs.runCommand "openai-accounts-immutable-runtime-check"
     nativeBuildInputs = [
       pkgs.coreutils
       pkgs.nodejs_24
-      pkgs.util-linux
+      (if pkgs.stdenv.hostPlatform.isDarwin then pkgs.flock else pkgs.util-linux)
     ];
   }
   ''
