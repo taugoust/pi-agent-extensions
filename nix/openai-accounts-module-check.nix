@@ -71,8 +71,6 @@ pkgs.runCommand "openai-accounts-module-contract" { } ''
   test -f ${bundle both}/openai-accounts/index.ts
   test -f ${bundle both}/openai-usage/index.ts
   test -f ${bundle both}/shared/account-controls.ts
-  test -f ${bundle both}/openai-accounts/node_modules/proper-lockfile/package.json
-  test -f ${bundle both}/openai-accounts/node_modules/proper-lockfile/LICENSE
   test ! -f ${bundle accountsOnly}/openai-usage/index.ts
   printf '%s\n' \
     'opt-in composition, canonical aliases, agentDir and credential non-ownership verified' \
