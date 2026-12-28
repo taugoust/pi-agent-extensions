@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdtemp, lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, lstat, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +26,9 @@ const held = (path) => spawnSync("flock", ["-n", "-E", "75", path, "true"]).stat
 
 test("delivery lifetime survives job removal but not owner exit or job children", async () => {
   await isolated(async (root) => {
-    const store = new JobStore(root);
+    await symlink(root, join(root, "alias"));
+    const store = new JobStore(join(root, "store"));
+    const alias = new JobStore(join(root, "alias", "store"));
     await store.initialize(false);
     const id = "job-000000000000000000000001",
       sessionFile = join(root, "session.jsonl");
@@ -45,6 +47,8 @@ test("delivery lifetime survives job removal but not owner exit or job children"
       ":",
       Buffer.alloc(0),
     );
+    assert.equal(await alias.claimDelivery(id, "owner", sessionFile), "send");
+    await rm(store.path(id, "delivery-claim.json"));
     const child = spawn(
       process.execPath,
       [
@@ -54,7 +58,7 @@ test("delivery lifetime survives job removal but not owner exit or job children"
       import { JobStore } from ${JSON.stringify(storeModule.href)};
       import { spawn } from 'node:child_process';
       import { once } from 'node:events';
-      const store = new JobStore(${JSON.stringify(root)});
+      const store = new JobStore(${JSON.stringify(join(root, "store"))});
       const claim = await store.claimDelivery('${id}', 'owner', ${JSON.stringify(sessionFile)});
       const job = spawn(process.execPath, ['-e',
         'require("net").createServer().listen(process.argv[1], () => console.log("ready"))',
@@ -76,7 +80,7 @@ test("delivery lifetime survives job removal but not owner exit or job children"
       await rename(directory, retired);
       await cp(retired, directory, { recursive: true });
       await rm(retired, { recursive: true });
-      assert.equal(await store.claimDelivery(id, "owner", sessionFile), "retry later");
+      assert.equal(await alias.claimDelivery(id, "owner", sessionFile), "retry later");
       const exit = once(child, "exit");
       child.kill("SIGKILL");
       await exit;
@@ -92,6 +96,13 @@ test("delivery lifetime survives job removal but not owner exit or job children"
         assert.equal(await store.claimDelivery(id, "owner", sessionFile), "retry later");
       }
       await writeFile(path, JSON.stringify(prior), { mode: 0o600 });
+      const retained = new JobStore(join(root, "retained"));
+      await retained.initialize(false);
+      await retained.create(await store.readMetadata(id), ":", Buffer.alloc(0));
+      await writeFile(retained.path(id, "delivery-claim.json"), JSON.stringify(prior), {
+        mode: 0o600,
+      });
+      assert.equal(await retained.claimDelivery(id, "owner", sessionFile), "send");
       assert.equal(
         await store.claimDelivery(id, "wrong-session", sessionFile),
         "already delivered",

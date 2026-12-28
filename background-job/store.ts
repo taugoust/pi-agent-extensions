@@ -35,6 +35,7 @@ import {
   open,
   readFile,
   readdir,
+  realpath,
   rename,
   rm,
   writeFile,
@@ -1287,22 +1288,24 @@ export class JobStore {
     }
   }
 
-  private deliveryLockRoot(): string {
+  private async deliveryLockRoot(): Promise<string> {
+    const canonicalRoot = await realpath(this.root);
     const key = createHash("sha256")
-      .update(JSON.stringify([this.root, delivery.owner.hostname, delivery.owner.machineId]))
+      .update(JSON.stringify([canonicalRoot, delivery.owner.hostname, delivery.owner.machineId]))
       .digest("hex");
-    return `/tmp/pi-job-delivery-${process.getuid!()}-${key}`;
+    const root = `/tmp/pi-job-delivery-${process.getuid!()}-${key}`;
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    await this.assertPrivateDirectory(root);
+    return root;
   }
 
   private async holdDeliveryOwner(): Promise<void> {
-    const root = this.deliveryLockRoot();
+    const root = await this.deliveryLockRoot();
     let held = delivery.locks.get(root);
     if (!held) {
       held = (async () => {
         if (!delivery.owner.machineId || !delivery.owner.hostname)
           throw new Error("Background-job delivery needs a host identity");
-        await mkdir(root, { recursive: true, mode: 0o700 });
-        await this.assertPrivateDirectory(root);
         const release = await takeOwnerLockAsync(ownerLockPath(root, delivery.owner.token));
         if (!release) throw new Error("Background-job delivery owner lock is already held");
         // This descriptor belongs to the Pi process, including across runtime reloads.
@@ -1315,8 +1318,7 @@ export class JobStore {
   private async deliveryOwnerIsDead(owner: CompletionClaim["owner"]): Promise<boolean> {
     if (owner.machineId !== delivery.owner.machineId || owner.hostname !== delivery.owner.hostname)
       return false;
-    const root = this.deliveryLockRoot();
-    await this.assertPrivateDirectory(root);
+    const root = await this.deliveryLockRoot();
     const release = await takeOwnerLockAsync(ownerLockPath(root, owner.token));
     release?.();
     return !!release;
