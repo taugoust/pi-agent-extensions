@@ -226,20 +226,19 @@ export async function capturePane(tmux: string, identity: PaneIdentity): Promise
   await requireSameJob(identity);
   return output;
 }
-function expectedPane(id: PaneIdentity): PaneMutationCondition {
-  return {
-    serverProcessId: id.serverPid,
-    processId: id.panePid,
-    ...(id.windowId ? { containerId: id.windowId } : {}),
-    tags: { "@pi_managed_job_token": id.controlToken ?? "" },
-  };
-}
 async function guardedPaneMutation(
   tmux: string,
   id: PaneIdentity,
   operation: (terminal: TerminalBackend, expected: PaneMutationCondition) => Promise<boolean>,
 ): Promise<void> {
-  if (!(await operation(terminal(tmux), expectedPane(id))))
+  if (
+    !(await operation(terminal(tmux), {
+      serverProcessId: id.serverPid,
+      processId: id.panePid,
+      containerId: id.windowId,
+      tags: { "@pi_managed_job_token": id.controlToken ?? "" },
+    }))
+  )
     throw new PaneGoneError("Pane management identity changed. Command was not sent");
 }
 export async function claimPane(

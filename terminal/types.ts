@@ -33,7 +33,7 @@ export type PaneDetails = PaneObservation & {
 export type PaneMutationCondition = {
   serverProcessId: number;
   processId: number;
-  containerId?: string;
+  containerId: string;
   tags: Record<string, string>;
 };
 /** Identity-conditioned close is optional. Unsupported backends must refuse before mutation. */
