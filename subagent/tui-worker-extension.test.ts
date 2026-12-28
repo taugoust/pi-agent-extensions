@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtemp, readFile, readdir, rm, mkdir, writeFile } from "node:fs/promises";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
+import { installLocalJobController } from "../shared/background-job.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import workerExtension, {
@@ -105,7 +106,6 @@ test("verification tools await final verdict and abort only a flight they starte
   const previous = {
     manifest: process.env.PI_TUI_WORKER_MANIFEST,
     canonicalNames: process.env.PI_SUBAGENT_CANONICAL_NAMES,
-    jobs: (globalThis as any).__paeLocalJobControllerV1,
   };
   delete process.env.PI_SUBAGENT_CANONICAL_NAMES;
   process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
@@ -113,8 +113,7 @@ test("verification tools await final verdict and abort only a flight they starte
   const states = new Map<string, string>(),
     abortedJobs = new Set<string>(),
     cancelledJobs = new Set<string>();
-  (globalThis as any).__paeLocalJobControllerV1 = {
-    protocol: 1,
+  const releaseJobs = installLocalJobController({
     sessionId: "child-session",
     async startVerification(_callId: string, _command: string, signal?: AbortSignal) {
       const jobId = `job-${String(++starts).padStart(24, "0")}`;
@@ -156,7 +155,7 @@ test("verification tools await final verdict and abort only a flight they starte
     async attestVerification() {
       return true;
     },
-  };
+  });
   const handlers = new Map<string, Function>(),
     tools = new Map<string, any>(),
     startupErrors: string[] = [];
@@ -273,8 +272,7 @@ test("verification tools await final verdict and abort only a flight they starte
     else process.env.PI_TUI_WORKER_MANIFEST = previous.manifest;
     if (previous.canonicalNames === undefined) delete process.env.PI_SUBAGENT_CANONICAL_NAMES;
     else process.env.PI_SUBAGENT_CANONICAL_NAMES = previous.canonicalNames;
-    if (previous.jobs === undefined) delete (globalThis as any).__paeLocalJobControllerV1;
-    else (globalThis as any).__paeLocalJobControllerV1 = previous.jobs;
+    releaseJobs();
     await rm(root, { recursive: true, force: true });
   }
 });

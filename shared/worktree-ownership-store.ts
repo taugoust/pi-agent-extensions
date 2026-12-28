@@ -1,6 +1,6 @@
 /** The worktree ownership registry on disk. Callers pass its directory, so it needs no Pi SDK. */
 import { createHash } from "node:crypto";
-import { constants, promises as fs } from "node:fs";
+import { constants, promises as fs, type Stats } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { pathIdentity } from "../workflows/worktree/git.ts";
 import { validateWorktreeCompletion } from "./worktree-completion-machine.ts";
@@ -86,7 +86,7 @@ export async function syncRegistry(path: string) {
     await directory.close();
   }
 }
-export function privateRecord(stat: Awaited<ReturnType<typeof fs.lstat>>) {
+export function privateRecord(stat: Stats) {
   return (
     stat.isFile() &&
     !stat.isSymbolicLink() &&

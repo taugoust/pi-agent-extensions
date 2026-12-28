@@ -530,9 +530,9 @@ function parseCompleteResponse(
 /** Reject duplicate object names before JSON.parse can choose a last-key winner. */
 function parseStrictJSON(text: string): unknown {
   let index = 0;
-  const fail = (message: string): never => {
+  function fail(message: string): never {
     throw new Error(`AgentSH Permission Gate returned malformed JSON (${message})`);
-  };
+  }
   const whitespace = () => {
     while (index < text.length && /[\t\n\r ]/.test(text[index]!)) index += 1;
   };

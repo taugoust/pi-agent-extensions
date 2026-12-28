@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { sessionLifetime } from "../shared/runtime-lifetime.ts";
-import { JOB_BROKER_KEY } from "../shared/background-job.ts";
+import { parentJobBroker } from "../shared/background-job.ts";
 import backgroundJob from "./index.ts";
 import { SystemdBackend } from "./systemd.ts";
 
@@ -40,7 +40,9 @@ test("a stopped job extension cannot admit queued or new starts", async (t) => {
   const entered = Promise.withResolvers<void>(),
     release = Promise.withResolvers<void>();
   const launch = t.mock.method(SystemdBackend.prototype, "launch", async () => {});
-  const queued = (globalThis as any)[JOB_BROKER_KEY].execute(
+  const broker = parentJobBroker("owner");
+  assert.ok(broker);
+  const queued = broker.execute(
     { sessionId: "owner", childId: `subagent-child-${"a".repeat(24)}`, cwd: directory },
     "queued",
     { action: "start", command: ":" },

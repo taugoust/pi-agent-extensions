@@ -1,4 +1,6 @@
 import { test } from "node:test";
+import { installAccountControls } from "./account-controls.ts";
+let releaseAccounts: (() => void) | undefined;
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -73,9 +75,10 @@ function fixture(t: any) {
     return commands.get("subagent-provider").handler(args, ctx);
   }
 
-  t.after(() => {
-    delete globals[SUBAGENT_ROUTING_KEY];
-    delete globals.__paeAccountControlsV1;
+  t.after(async () => {
+    await handlers.get("session_shutdown")?.({}, ctx);
+    releaseAccounts?.();
+    releaseAccounts = undefined;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -94,9 +97,9 @@ function fixture(t: any) {
 }
 
 function fakeAccounts(ids: string[]) {
-  globals.__paeAccountControlsV1 = {
+  releaseAccounts = installAccountControls({
     getSnapshot: async () => ({ accounts: ids.map((id) => ({ id })) }),
-  };
+  });
 }
 
 /** Sets a selection against the service's current revision. */
@@ -277,12 +280,12 @@ test("a slow account lookup cannot overwrite a newer choice", async (t) => {
   const f = fixture(t);
   const service = await f.start();
   let finishLookup!: Function;
-  globals.__paeAccountControlsV1 = {
+  releaseAccounts = installAccountControls({
     getSnapshot: () =>
       new Promise((resolve) => {
         finishLookup = resolve;
       }),
-  };
+  });
 
   const pending = set(service, { providerId: CODEX, accountId: "alpha" });
   await new Promise((resolve) => setImmediate(resolve));

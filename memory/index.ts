@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   applyExtracted,
   buildConsolidationPrompt,
@@ -227,7 +227,7 @@ async function learnFromInputs(
 
 async function requestTriage(
   store: MemoryStore,
-  ctx: any,
+  ctx: ExtensionContext,
   signal: AbortSignal,
   isCurrent: () => boolean,
   configuredModel: string,
@@ -679,7 +679,7 @@ export default function memoryExtension(
         try {
           if (activeStore!.countPending() >= TRIAGE_THRESHOLD) {
             const existing =
-              preparedTriage?.store === activeStore ? preparedTriage.batch : undefined;
+              preparedTriage && preparedTriage.store === activeStore ? preparedTriage.batch : undefined;
             const currentSnapshot = activeStore!.pendingSnapshot();
             if (!existing || !sameTriageSnapshot(currentSnapshot, existing.snapshot)) {
               try {

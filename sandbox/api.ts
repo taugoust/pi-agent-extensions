@@ -413,6 +413,9 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
 
 export let agentSH: AgentSHPiAPI | undefined;
 
-export function installAgentSH(api: AgentSHPiAPI): void {
+export function installAgentSH(api: AgentSHPiAPI): () => void {
   agentSH = api;
+  return () => {
+    if (agentSH === api) agentSH = undefined;
+  };
 }

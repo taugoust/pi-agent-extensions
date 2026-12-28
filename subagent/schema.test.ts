@@ -37,6 +37,7 @@ function subagentTool(commands = new Set<string>()) {
   return tool;
 }
 
+import { installAgentSH } from "../sandbox/api.ts";
 function subagentParameters() {
   return subagentTool().parameters;
 }
@@ -57,11 +58,11 @@ test("publish uses the supervised adapter and exact Draft identity", async () =>
       renderResult() {},
     },
   };
+  const releaseBridge = installAgentSH(bridge);
   try {
     process.env.PI_SUPERVISED = "1";
     const tool = subagentTool();
     assert.ok(tool.parameters.properties.background);
-    (globalThis as any).__AGENTSH_PI__ = bridge;
     const draftId = "session-12345678-1234-4234-9234-123456789abc";
     await tool.execute(
       "public-publish-regression",
@@ -81,7 +82,7 @@ test("publish uses the supervised adapter and exact Draft identity", async () =>
     ]);
   } finally {
     delete process.env.PI_SUPERVISED;
-    delete (globalThis as any).__AGENTSH_PI__;
+    releaseBridge();
   }
 });
 

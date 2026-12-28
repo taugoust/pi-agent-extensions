@@ -14,9 +14,6 @@ import {
   requestGuidance,
   guidanceRebinding,
   guidanceChildScope,
-  type GuidanceBinding,
-  type GuidanceRecord,
-  type GuidanceUpstream,
 } from "../subagent/guidance.ts";
 import {
   recordGuidanceQuestion,
@@ -30,7 +27,10 @@ import {
   type GoalQuestionHistoryEvent,
 } from "../shared/goal-question-history.ts";
 import { createGoalQuestions } from "./goal-questions.ts";
-import { emptyGoalStory, mergeGoalStory } from "./goal-story.ts";
+import { emptyGoalStory } from "./goal-story-machine.ts";
+import { mergeGoalStory } from "./goal-story-updates.ts";
+import type { GuidanceBinding, GuidanceRecord, GuidanceUpstream } from "../shared/guidance-contract.ts";
+import { installDelegatedChildGoal } from "./delegated-child.ts";
 
 const input = {
   kind: "questionnaire" as const,
@@ -182,20 +182,19 @@ test("questionnaires append actual ask and answer before promise resolution", as
 
 test("current history uses the initial child binding before any policy edits", async () => {
   const f = await fixture();
-  const globals = globalThis as any;
+  let release: (() => void) | undefined;
   try {
     const broker = await f.broker(f.owner);
     const binding = f.bind(broker, "coord", f.id);
     await recordLegacyQuestion(binding.scope, "question", "Actual initial question");
-    assert.equal(globals.__paeDedicatedGoalPolicyV1, undefined);
-    globals.__paeDelegatedChildGoalV1 = {
+    release = installDelegatedChildGoal({
       sessionId: "coordinator",
       snapshot: () => ({ entryId: f.id }),
-    };
+    });
     assert.deepEqual(await currentGoalQuestionHistory("coordinator"), await f.history());
     assert.equal(await currentGoalQuestionHistory("unrelated-session"), undefined);
   } finally {
-    delete globals.__paeDelegatedChildGoalV1;
+    release?.();
     await f.close();
   }
 });

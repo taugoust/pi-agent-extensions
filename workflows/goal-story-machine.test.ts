@@ -9,7 +9,7 @@ import {
   type Event,
   type Observation,
 } from "./goal-story-machine.ts";
-import type { GoalStory, GoalQuestion, GoalTimelineEvent } from "./goal-story.ts";
+import type { GoalStory, GoalQuestion, GoalTimelineEvent } from "./goal-story-contract.ts";
 
 const observation: Observation = {
   status: "active",

@@ -9,10 +9,9 @@ import {
   guidanceLaunchEnvironment,
   guidanceTarget,
   requestGuidance,
-  GUIDANCE_ENV,
-  GUIDANCE_HUMAN_KEY,
 } from "./guidance.ts";
-import { workerInteractionsService, WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
+import { workerInteractionsService, installWorkerInteractions, type WorkerInteractionsService } from "../shared/foreground-tasks.ts";
+import { GUIDANCE_ENV } from "../shared/guidance-contract.ts";
 import guidanceWorker from "./guidance-worker.ts";
 import { currentGuidanceScope, rebindGuidance } from "./guidance-binding.ts";
 import { guidanceRebinding } from "./guidance.ts";
@@ -94,10 +93,7 @@ const identity = (ownerSessionId: string, n = 1) => ({
 async function setup(t: any) {
   const root = await mkdtemp(join(tmpdir(), "guidance-integration-")),
     savedEnv = process.env[GUIDANCE_ENV];
-  const savedHuman = (globalThis as any)[GUIDANCE_HUMAN_KEY],
-    savedInteractions = (globalThis as any)[WORKER_INTERACTIONS_KEY];
   delete process.env[GUIDANCE_ENV];
-  delete (globalThis as any)[GUIDANCE_HUMAN_KEY];
   const owner = harness("owner"),
     notices = inbox();
   installGuidance(owner.pi, root, (_ctx, record) => notices.put(record));
@@ -111,8 +107,6 @@ async function setup(t: any) {
     await owner.event("session_shutdown");
     if (savedEnv === undefined) delete process.env[GUIDANCE_ENV];
     else process.env[GUIDANCE_ENV] = savedEnv;
-    (globalThis as any)[GUIDANCE_HUMAN_KEY] = savedHuman;
-    (globalThis as any)[WORKER_INTERACTIONS_KEY] = savedInteractions;
     await rm(root, { recursive: true, force: true });
   });
   const execute = (
@@ -269,12 +263,9 @@ for (const cancelled of [false, true])
         humanCalls++;
         // Simulate the root process's existing authenticated human interaction,
         // isolated from the worker process global/environment in this one-process test.
-        const binding = process.env[GUIDANCE_ENV],
-          workerService = (globalThis as any)[GUIDANCE_HUMAN_KEY];
+        const binding = process.env[GUIDANCE_ENV];
         delete process.env[GUIDANCE_ENV];
-        delete (globalThis as any)[GUIDANCE_HUMAN_KEY];
-        (globalThis as any)[WORKER_INTERACTIONS_KEY] = {
-          protocol: 1,
+        const releaseRoot = installWorkerInteractions({
           mode: "headless",
           workerEpoch: "root-human-ui",
           request: async () => ({
@@ -282,13 +273,12 @@ for (const cancelled of [false, true])
             cancelled,
             answers: cancelled ? [] : [{ id: "format", value: "compact", wasCustom: false }],
           }),
-        };
+        });
         try {
           return { isError: false, result: await execute(owner, name, params, options.signal) };
         } finally {
           process.env[GUIDANCE_ENV] = binding;
-          (globalThis as any)[GUIDANCE_HUMAN_KEY] = workerService;
-          delete (globalThis as any)[WORKER_INTERACTIONS_KEY];
+          releaseRoot();
         }
       };
       const settled = await execute(owner, "guidance", {
@@ -396,17 +386,13 @@ test("unavailable top-level questionnaire is not fabricated as human cancellatio
   });
   const record = await notices.next();
   owner.ctx.executeTool = async (name: string, params: any) => {
-    const binding = process.env[GUIDANCE_ENV],
-      capability = (globalThis as any)[GUIDANCE_HUMAN_KEY];
+    const binding = process.env[GUIDANCE_ENV];
     delete process.env[GUIDANCE_ENV];
-    delete (globalThis as any)[GUIDANCE_HUMAN_KEY];
-    delete (globalThis as any)[WORKER_INTERACTIONS_KEY];
     try {
       const result = await execute(owner, name, params);
       return { result, isError: result.isError === true };
     } finally {
       process.env[GUIDANCE_ENV] = binding;
-      (globalThis as any)[GUIDANCE_HUMAN_KEY] = capability;
     }
   };
   await assert.rejects(
@@ -433,16 +419,13 @@ test(
     "stale/foreign/absent worker capability fails closed",
   async (t) => {
     const { worker } = await setup(t);
-    const legacy = { protocol: 1, mode: "headless", workerEpoch: "legacy", request() {} };
-    (globalThis as any)[WORKER_INTERACTIONS_KEY] = legacy;
+    const legacy: WorkerInteractionsService = {
+      mode: "headless", workerEpoch: "legacy",
+      async request() { throw new Error("Direct human fallback must not run"); },
+    };
+    t.after(installWorkerInteractions(legacy));
     assert.equal(workerInteractionsService("permission"), legacy);
     assert.notEqual(workerInteractionsService("questionnaire"), legacy);
-    const original = (globalThis as any)[GUIDANCE_HUMAN_KEY];
-    delete (globalThis as any)[GUIDANCE_HUMAN_KEY];
-    assert.throws(() => workerInteractionsService("questionnaire"), { name: "Error" });
-    (globalThis as any)[GUIDANCE_HUMAN_KEY] = { ...original, isCurrentWorker: () => false };
-    assert.throws(() => workerInteractionsService("questionnaire"), { name: "Error" });
-    (globalThis as any)[GUIDANCE_HUMAN_KEY] = original;
     worker.ctx.sessionManager.getSessionId = () => "foreign-session";
     assert.throws(() => workerInteractionsService("questionnaire"), { name: "Error" });
     worker.ctx.sessionManager.getSessionId = () => "worker-session";
@@ -457,7 +440,6 @@ test(
     );
     process.env[GUIDANCE_ENV] = saved;
     await worker.event("session_shutdown");
-    assert.equal((globalThis as any)[GUIDANCE_HUMAN_KEY], undefined);
     assert.throws(() => workerInteractionsService("questionnaire"), { name: "Error" });
   },
 );
@@ -471,14 +453,14 @@ test(
     guidanceWorker(unavailable.pi);
     await unavailable.event("session_start");
     let legacyCalls = 0;
-    (globalThis as any)[WORKER_INTERACTIONS_KEY] = {
-      protocol: 1,
+    t.after(installWorkerInteractions({
       mode: "headless",
       workerEpoch: "legacy",
-      request() {
+      async request() {
         legacyCalls++;
+        throw new Error("Direct human fallback must not run");
       },
-    };
+    }));
     await assert.rejects(
       execute(unavailable, "request_guidance", { prompt: "Implementation question" }),
       Error,

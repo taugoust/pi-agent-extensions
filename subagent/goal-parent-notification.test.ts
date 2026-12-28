@@ -10,14 +10,6 @@ import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { installQuietState, QUIET_STATE_RECEIPT_CUSTOM_TYPE } from "../shared/quiet-state.ts";
 import * as goalParentNotifications from "./goal-parent-notification.ts";
 
-// Main has no delivery lookup yet. This baseline-only shim lets the behavioral tests
-// execute there while the old registration path ignores the optional argument.
-const hasDeliveredGoalReport =
-  goalParentNotifications.hasDeliveredGoalReport ??
-  ((state: { key: string; revision: string }) => {
-    const service = (globalThis as any).__paeGoalParentNotifyV1;
-    return Boolean(service?.hasDeliveredReport?.(state));
-  });
 const { registerGoalParentNotifications } = goalParentNotifications;
 
 function manifestAt(directory: string): TuiWorkerManifest {
@@ -88,20 +80,7 @@ function notifyThroughToolResult(
         toolCallHandler = undefined;
       };
     },
-    (state) => {
-      const globals = globalThis as any;
-      const previous = globals.__paeGoalParentNotifyV1;
-      globals.__paeGoalParentNotifyV1 = {
-        hasDeliveredReport: (deliveredState: { key: string; revision: string }) =>
-          server.state.notificationStates?.[deliveredState.key] === deliveredState.revision,
-      };
-      try {
-        return hasDeliveredGoalReport(state);
-      } finally {
-        if (previous === undefined) delete globals.__paeGoalParentNotifyV1;
-        else globals.__paeGoalParentNotifyV1 = previous;
-      }
-    },
+    (state) => server.hasNotificationState(state),
   );
   const onToolResult = ((event: ToolResultEvent) => handler?.(event)) as ReturnType<
     typeof notifyThroughToolResult

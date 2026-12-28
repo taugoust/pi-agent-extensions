@@ -104,7 +104,8 @@ export async function beforeCompact(
   try {
     restoreFileTracking(event);
     const settings = readSettings();
-    const forcedCheap = forcedCompaction?.sessionId === ctx.sessionManager.getSessionId();
+    const forced = forcedCompaction;
+    const forcedCheap = forced?.sessionId === ctx.sessionManager.getSessionId();
     if (
       !forcedCheap &&
       (settings.cheapCompactionModel == null ||

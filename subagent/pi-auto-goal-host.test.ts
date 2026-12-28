@@ -268,18 +268,16 @@ test("native operator bypass needs an authenticated private VM launch", async ()
   }
 });
 
+import { installAgentSH } from "../sandbox/api.ts";
+import { installLocalJobController } from "../shared/background-job.ts";
+
 test("VM RPC readiness preserves attachment and startup diagnostics", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const kind of ["vm", "resumed", "vm-without-auth", "vm-stale-auth", "native"] as const) {
     const f = await fixture();
     const previousEnv = { ...process.env };
-    const globals = new Map(
-      Object.getOwnPropertyNames(globalThis)
-        .filter(
-          (key) => key.startsWith("__pae") || key.startsWith("__PAE") || key === "__AGENTSH_PI__",
-        )
-        .map((key) => [key, (globalThis as any)[key]]),
-    );
+    let releaseBridge: (() => void) | undefined;
+    let releaseJobs: (() => void) | undefined;
     const handlers = new Map<string, Function>();
     let shutdowns = 0;
     let selected: string[] = [];
@@ -321,13 +319,11 @@ test("VM RPC readiness preserves attachment and startup diagnostics", async (t) 
         f.auth.incarnationId = "incarnation-2";
       }
       // A later sandbox session_start handler has not attached yet.
-      delete (globalThis as any).__AGENTSH_PI__;
-      (globalThis as any).__paeLocalJobControllerV1 = {
-        protocol: 1,
+      releaseJobs = installLocalJobController({
         sessionId: "child-session",
         activeJobs: async () => 0,
         cancelOwnedActiveJobs: async () => 0,
-      };
+      });
       const pi: any = new Proxy(
         {
           on: (name: string, handler: Function) => handlers.set(name, handler),
@@ -369,7 +365,7 @@ test("VM RPC readiness preserves attachment and startup diagnostics", async (t) 
       if (kind !== "native") {
         assert.equal(shutdowns, 0);
         assert.equal(selected.length, 0, "no readiness or tools before sandbox attachment");
-        if (kind !== "vm-without-auth") (globalThis as any).__AGENTSH_PI__ = f.bridge;
+        if (kind !== "vm-without-auth") releaseBridge = installAgentSH(f.bridge);
         if (kind === "vm-stale-auth") f.auth.generation++;
         await handlers.get("resources_discover")!({}, ctx);
       }
@@ -409,13 +405,8 @@ test("VM RPC readiness preserves attachment and startup diagnostics", async (t) 
       for (const key of Object.keys(process.env))
         if (!(key in previousEnv)) delete process.env[key];
       Object.assign(process.env, previousEnv);
-      for (const key of Object.getOwnPropertyNames(globalThis))
-        if (
-          (key.startsWith("__pae") || key.startsWith("__PAE") || key === "__AGENTSH_PI__") &&
-          !globals.has(key)
-        )
-          delete (globalThis as any)[key];
-      for (const [key, value] of globals) (globalThis as any)[key] = value;
+      releaseBridge?.();
+      releaseJobs?.();
       await rm(f.root, { recursive: true, force: true });
     }
   }
