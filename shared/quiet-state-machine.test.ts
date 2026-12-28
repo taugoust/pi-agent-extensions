@@ -366,6 +366,51 @@ test("activity and handled terminals supersede older completion wakes", () => {
   assertPriorUnchanged(prior, before);
 });
 
+test("worker activity does not supersede a guidance notification (#1143)", () => {
+  const question = item("question", {
+    kind: "notification",
+    id: "question",
+    child_id: "child",
+    requires_guidance: true,
+    wake_parent: true,
+    through_sequence: 4,
+  });
+  const activity = item("activity", {
+    kind: "subagent",
+    id: "activity",
+    child_id: "child",
+    activity: true,
+    through_sequence: 5,
+  });
+  for (const prior of [state([], [receipt(activity, "recorded")]), state([], [], [activity])]) {
+    assert.equal(completionSuperseded(prior, question.data), false);
+    const offered = step(prior, {
+      type: "offer",
+      item: question,
+      resolved: false,
+      disabled: false,
+      oversized: false,
+    });
+    assert.equal(offered.decision, "write");
+    assert.deepEqual(offered.effects, [{ type: "write", item: question, state: "queued" }]);
+  }
+  const prior = state([question], [receipt(activity, "recorded")]);
+  assert.equal(step(prior, { type: "supersede" }).state.pending.has(question.key), true);
+  assert.equal(
+    step(prior, { type: "activity-written", item: activity, success: true }).state.pending.has(
+      question.key,
+    ),
+    true,
+  );
+  const batch = step(prior, {
+    type: "guidance-batch",
+    admission: false,
+    offered: new Map(),
+    prefixBytes: { structured: 0, legacy: 0 },
+  });
+  assert.deepEqual(batch.items, [question]);
+});
+
 test(
   "consume failures preserve pending entries; success removes exact and optionally superseded " +
     "entries",
