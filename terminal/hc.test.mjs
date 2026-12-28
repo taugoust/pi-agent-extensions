@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { dirname } from "node:path";
 import test from "node:test";
 import { HcTerminal } from "./dist/hc.js";
 import { resolveHcEndpoint } from "./dist/hc-endpoint.js";
@@ -11,7 +12,8 @@ setInterval(() => console.log(line), 50);`;
 test("private hc argv and diagnostics", async () => {
   const socketPath = await resolveHcEndpoint();
   assert.equal(socketPath, env.HC_SOCKET);
-  assert.equal(await resolveHcEndpoint({ ...env, HC_SOCKET: "" }), socketPath);
+  const defaults = { ...env, HC_SOCKET: "", XDG_RUNTIME_DIR: dirname(dirname(socketPath)) };
+  assert.equal(await resolveHcEndpoint(defaults), socketPath);
   const host = await HcTerminal.discover({ socketPath });
   const expected = ["a b;$HOME λ", env.HOME, "literal"];
   const id = await host.run({
