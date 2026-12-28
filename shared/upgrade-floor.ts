@@ -50,7 +50,8 @@ const taskLine = (task: unknown) =>
     .slice(0, 120);
 
 function alive(pid: unknown, token: unknown): boolean {
-  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || typeof token !== "string") return false;
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || typeof token !== "string")
+    return false;
   try {
     return processStartToken(pid) === token;
   } catch (error) {
