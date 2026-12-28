@@ -16,14 +16,13 @@ import {
   type WorkerInteractionsService,
 } from "../shared/foreground-tasks.ts";
 import { GUIDANCE_ENV } from "../shared/guidance-contract.ts";
-import guidanceWorker from "./guidance-worker.ts";
+import guidanceWorker, { upstreamGuidance } from "./guidance-worker.ts";
 import { currentGuidanceScope, rebindGuidance } from "./guidance-binding.ts";
 import { guidanceRebinding } from "./guidance.ts";
 import { installGuidance } from "./guidance-extension.ts";
 
-// Repository legacy imports normally resolve through Pi's loader. The Nix check
-// supplies narrow SDK/render doubles. Keep the real broker, questionnaire tool
-// execution and foreground scheduler, with source-relative TS siblings here.
+// The Nix check supplies the SDK and render fixtures. Load source-relative TS
+// siblings and JSON imports without Pi's extension loader.
 registerHooks({
   load(url, context, next) {
     return next(
@@ -134,14 +133,13 @@ test("direct and escalated guidance share the worker runtime epoch", async (t) =
   });
   await direct;
 
-  const secondEntry = await import("./guidance-worker.ts?second-entry");
   const root = await mkdtemp(join(tmpdir(), "guidance-runtime-epoch-"));
   const forwarded = inbox();
   const middle = new GuidanceBroker(
     "middle",
     root,
     (record) => forwarded.put(record),
-    secondEntry.upstreamGuidance(),
+    upstreamGuidance(),
   );
   await middle.start();
   t.after(async () => {
