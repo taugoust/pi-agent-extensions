@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { createReadStream } from "node:fs";
+import { closeSync, constants, createReadStream, fstatSync, openSync } from "node:fs";
 
 const BUSY = 75;
 const args = (waitMs: number) => [
@@ -9,6 +9,20 @@ const args = (waitMs: number) => [
   "0",
 ];
 const failure = (detail: unknown) => new Error(`flock failed: ${detail}`);
+
+/** Open a retained private lock inode. The caller owns its descriptor and acquisition. */
+export function openPrivateFlock(path: string): number {
+  const fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid!())
+      throw new Error("Unsafe private lock file");
+    return fd;
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
 
 /** Lock the shared open file description. The caller retains and closes it, never unlinks it. */
 export function acquireFlockSync(fd: number, waitMs = 0): boolean {

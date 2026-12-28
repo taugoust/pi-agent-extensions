@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { TuiNativeManager } from "./tui-native.ts";
 import { ownerLockPath } from "./owner-lock.ts";
+import { updatePrivateJson, updatePrivateJsonSync } from "../shared/update-private-json.ts";
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "native-owner-lock-"));
@@ -59,7 +60,7 @@ test("an owner is alive while its process holds the lock and gone once it is kil
   }
 });
 
-test("a reconciliation lease excludes activation until it is released", async () => {
+test("a reconciliation lease retains authority across fresh JSON transactions", async () => {
   const { root, manager } = fixture();
   const observer = manager();
   const refused = manager();
@@ -68,11 +69,17 @@ test("a reconciliation lease excludes activation until it is released", async ()
     const release = observer.observerLease("observed-session");
     const borrowed = resumed.observerLease("observed-session");
     assert.equal(typeof borrowed, "function");
+    const path = join(root, "record.json"),
+      lock = ownerLockPath(root, "observed-session");
+    const advance = (current: unknown) => ({ result: current, next: Number(current ?? 0) + 1 });
+    const waiting = updatePrivateJson(path, lock, advance, { waitMs: 5000 });
+    updatePrivateJsonSync(path, lock, advance, { authority: "held" });
     assert.equal(observer.ownerGone("observed-session"), true);
     assert.throws(() => refused.activate("observed-session"), Error);
     release();
     assert.throws(() => refused.activate("observed-session"), Error);
     borrowed();
+    assert.equal(await waiting, 1);
     resumed.activate("observed-session");
     assert.equal(observer.ownerGone("observed-session"), false);
   } finally {
