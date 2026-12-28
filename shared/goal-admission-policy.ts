@@ -157,7 +157,13 @@ export type GoalAdmissionDecisionFor<E extends GoalAdmissionEvent> = E extends {
   ? Extract<GoalAdmissionDecision, { accepted: true }> & {
       status: Extract<GoalStatus, "active" | "paused">;
     }
-  : GoalAdmissionDecision;
+  : E extends { type: "command.edit" }
+    ?
+        | (Extract<GoalAdmissionDecision, { accepted: true }> & {
+            status: ReturnType<typeof editedStatus>;
+          })
+        | Extract<GoalAdmissionDecision, { accepted: false }>
+    : GoalAdmissionDecision;
 
 /** Decide command and mutation admission from observed facts without performing effects. */
 export function decideGoalAdmission<E extends GoalAdmissionEvent>(
@@ -493,7 +499,7 @@ export function transitionGoalRecordPolicy<T extends GoalRecord>(
   return checkpointGoalTimePolicy(next, now, status === "active" && !next.waiting);
 }
 
-function editedStatus(status: GoalStatus): GoalStatus {
+function editedStatus(status: GoalStatus) {
   return status === "paused" || status === "blocked" || status === "usage_limited"
     ? status
     : "active";

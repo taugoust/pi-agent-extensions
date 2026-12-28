@@ -16,7 +16,7 @@ import {
 import type { GoalWorkerIdentity } from "./goal-rpc.ts";
 import type { GoalQuestionReply } from "../workflows/goal-story-contract.ts";
 import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
-import type { GoalPr, PrEvent } from "../shared/goal-state.ts";
+import type { GoalRecord, GoalPr, PrEvent } from "../shared/goal-state.ts";
 import type { FinalRepositoryResult } from "./pi-auto-goal-receipt.ts";
 
 export type ChildGoalSnapshot = {
@@ -26,7 +26,7 @@ export type ChildGoalSnapshot = {
   status: DelegatedGoalEntry["status"];
   executionStopped: boolean;
   waiting: string | null;
-  tasks?: DelegatedGoalEntry["tasks"];
+  tasks?: GoalRecord["tasks"];
   tokensUsed?: number;
   automaticTurns?: number;
   noProgressTurns?: number;

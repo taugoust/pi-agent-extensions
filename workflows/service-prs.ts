@@ -131,7 +131,7 @@ export function createWorkflowPrTracking(
     }
   }
   async function recoverSavedPrFailures(excludeRef?: string, excludeEventId?: string) {
-    const failures = new Map<string, PrEvent>();
+    const failures = new Map<string, PrEvent & Required<Pick<PrEvent, "pr">>>();
     for (const entry of delegated.snapshot().entries) {
       for (const failure of entry.hostPrFailures ?? []) {
         if (failure.ref === excludeRef && failure.eventId === excludeEventId) continue;

@@ -140,6 +140,7 @@ export type Result =
   | ({
       ok: true;
       state: State;
+      reason?: never;
       replay?: boolean;
       registry?: DelegatedGoals;
       entry?: DelegatedGoalEntry;
@@ -483,8 +484,9 @@ export function step(state: State, event: Event): Result {
         if (event.observed.status === "active" || event.observed.executionStopped !== true)
           return { ok: true, state, launchPlan: { type: "none", intent: item.intent } };
         const entry = structuredClone(event.entry);
-        const restorePrevious = item.intent.previousChild !== undefined && entry.child;
-        if (restorePrevious) entry.child = structuredClone(item.intent.previousChild);
+        const previousChild = item.intent.previousChild;
+        const restorePrevious = previousChild !== undefined && entry.child;
+        if (restorePrevious) entry.child = structuredClone(previousChild);
         return {
           ok: true,
           state: {

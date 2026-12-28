@@ -215,14 +215,15 @@ export function step(current: State, event: Event): Result {
     const story = (state.story ??= emptyGoalStory());
     switch (event.type) {
       case "observe": {
+        const { ids, at } = event;
         const before = JSON.stringify(story);
         let nextId = 0;
         function append(kind: GoalTimelineKind, text: string, taskId?: string, status?: string) {
-          const id = event.ids[nextId++];
+          const id = ids[nextId++];
           if (!id) throw new Error("Missing goal story event ID");
           record(story, {
             id,
-            at: event.at,
+            at,
             kind,
             text,
             ...(taskId ? { taskId } : {}),

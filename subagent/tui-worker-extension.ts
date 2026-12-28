@@ -685,7 +685,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           return await service.applyMode(ctx.sessionManager.getSessionId(), enabled);
         },
       });
-      await worker.start();
+      const startedWorker = worker;
+      await startedWorker.start();
       disposeWakeFailure?.();
       disposeWakeFailure = forwardWakeAdmissionFailures(
         ctx.sessionManager.getSessionId(),
@@ -720,8 +721,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
             details: { model: string; idleMinutes: number; contextPercent: number },
             decisionSignal?: AbortSignal,
           ) =>
-            !worker?.sealed
-              ? worker.requestIdleDecision(details, decisionSignal)
+            !startedWorker.sealed
+              ? startedWorker.requestIdleDecision(details, decisionSignal)
               : Promise.reject(new Error("Parent idle-decision channel unavailable")),
         });
         pi.events.emit("idle-context:decision-channel-ready", {});

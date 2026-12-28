@@ -135,6 +135,10 @@ function observationDecision(state: ObservationState, event: ObservationEvent) {
 }
 function lifecycleTransition(
   state: Extract<LifecycleState, { kind: "child" }>,
+  event: Extract<LifecycleEvent, { type: "markExited" }>,
+): Extract<LifecycleState, { kind: "child" }> & { exited: true };
+function lifecycleTransition(
+  state: Extract<LifecycleState, { kind: "child" }>,
   event: LifecycleEvent,
 ): Extract<LifecycleState, { kind: "child" }>;
 function lifecycleTransition(
@@ -270,7 +274,7 @@ import {
   rmdirSync,
 } from "node:fs";
 import { join, resolve, basename, dirname, relative, sep, isAbsolute } from "node:path";
-import { validateAcceptance, validateTaskOutcome } from "./outcome.ts";
+import { validateAcceptance, validateTaskOutcome, type TaskOutcome } from "./outcome.ts";
 import {
   validateVerification,
   currentVerification,
@@ -369,6 +373,20 @@ function nativeLaunchPolicy(state: NativeLaunchState, event: NativeLaunchEvent) 
 }
 function nativeLaunchAuthorized(state: NativeLaunchState, event: NativeLaunchEvent): boolean {
   return nativeLaunchPolicy(state, event).accepted;
+}
+function startupPromptFailed(
+  response: TuiWorkerResponse,
+): response is Extract<TuiWorkerResponse, { ok: false }> {
+  return (
+    nativeLaunchPolicy(
+      {},
+      {
+        type: "authorize",
+        action: "afterStartPromptResult",
+        facts: { queuedOk: response.ok },
+      },
+    ).decision === "failPrompt"
+  );
 }
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** How long a prompt or read waits for the shared refresh before going ahead without it. */
@@ -583,8 +601,8 @@ type Child = {
   terminalNotification?: string;
   terminalNotificationRetry?: TerminalNotificationFailure;
   terminalNotificationFailure?: TerminalNotificationFailure;
-  lastOutcome?: unknown;
-  reportOutcome?: unknown;
+  lastOutcome?: TaskOutcome;
+  reportOutcome?: TaskOutcome;
   terminalOutcomeArtifact?: string;
   requiresCompaction?: boolean;
   /** This failed attempt is certified to have never passed the Pi launch gate. */
@@ -3363,9 +3381,9 @@ export class TuiNativeManager {
             if (!sameSnapshot(groupSnapshot(), expectedGroups))
               throw new Error("Descendant activity changed after worktree observation");
             const activity = activityByPath.get(path);
-            if (activity === undefined || !headSnapshots.has(path))
-              throw new Error("New worktree activity path was not observed before cleanup");
             const observedHead = headSnapshots.get(path);
+            if (activity === undefined || observedHead === undefined)
+              throw new Error("New worktree activity path was not observed before cleanup");
             const currentHead = this.worktreeHead(path);
             if (currentHead !== observedHead) {
               const authorizedRemoval =
@@ -4347,9 +4365,10 @@ export class TuiNativeManager {
     state: any,
     observationOnly: boolean,
   ): void {
-    c.stalledJobs = state.stalledJobs ?? [];
-    const stallIdentity = c
-      .stalledJobs!.map((job) => `${job.job_id}:${job.stall?.identity}`)
+    const stalledJobs: NonNullable<Child["stalledJobs"]> = state.stalledJobs ?? [];
+    c.stalledJobs = stalledJobs;
+    const stallIdentity = stalledJobs
+      .map((job) => `${job.job_id}:${job.stall?.identity}`)
       .sort()
       .join(",");
     if (!observationOnly && stallIdentity && c.stalledJobsNotified !== stallIdentity) {
@@ -4370,9 +4389,7 @@ export class TuiNativeManager {
       )
         c.stalledJobsNotified = stallIdentity;
     }
-    c.needsAttention = !!(
-      c.stalledJobs.length || state.idleDecision?.workerEpoch === m.workerEpoch
-    );
+    c.needsAttention = !!(stalledJobs.length || state.idleDecision?.workerEpoch === m.workerEpoch);
     if (
       !observationOnly &&
       state.idleDecision?.requestId &&
@@ -4720,7 +4737,7 @@ export class TuiNativeManager {
         { type: "markExited", processProof: true },
       );
       if (finalized.kind !== "child") throw new Error("Invalid child exit finalization");
-      c.exited = finalized.exited === true;
+      c.exited = finalized.exited;
     }
   }
   /** Starts the next attempt of a task whose current attempt can no longer run. That attempt's
@@ -5174,7 +5191,7 @@ export class TuiNativeManager {
           },
         },
       );
-      if (receiptPolicy.decision === "failPrompt")
+      if (startupPromptFailed(queued))
         throw new Error(`Startup prompt was not queued. ${queued.code ?? "unavailable"}`);
       if (receiptPolicy.decision === "return") return;
       c.promptsAfterStart.shift();
@@ -6370,20 +6387,25 @@ export class TuiNativeManager {
       await pause(GOAL_STOP_RETRY_MS);
     }
   }
+  private ownedGoalChild(
+    owner: string,
+    child: Child,
+  ): child is Child & { spec: Spec & Required<Pick<Spec, "assignedGoal">> } {
+    return (
+      goalEvidenceDecision({
+        type: "ownerCandidate",
+        owner,
+        workerSessionId: child.workerSessionId,
+        assigned: !!child.spec.assignedGoal,
+        reaped: child.reaped === true,
+        kind: "goal",
+      }) === true
+    );
+  }
   private async finishedGoalOwner(owner: string): Promise<boolean> {
     for (const group of this.groups.values())
       for (const child of group.children) {
-        if (
-          goalEvidenceDecision({
-            type: "ownerCandidate",
-            owner,
-            workerSessionId: child.workerSessionId,
-            assigned: !!child.spec.assignedGoal,
-            reaped: child.reaped === true,
-            kind: "goal",
-          }) !== true
-        )
-          continue;
+        if (!this.ownedGoalChild(owner, child)) continue;
         await withDeadline(this.observe(group, child, true), DESCENDANT_OBSERVE_MS, {
           what: `Observing Goal coordinator ${group.id}/${child.childId} before reap`,
         });

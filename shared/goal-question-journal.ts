@@ -60,7 +60,8 @@ export async function recordGuidanceQuestion(record: GuidanceRecord) {
     childId: record.childId,
     workerEpoch: record.workerEpoch,
   };
-  const human = record.input.kind === "human";
+  const input = record.input;
+  const human = input.kind === "human";
   const base = { path: "guidance" as const, questionId: requestId };
   await recordGoalQuestionEvent(goalId, {
     ...base,
@@ -70,8 +71,8 @@ export async function recordGuidanceQuestion(record: GuidanceRecord) {
     actor,
     route: human ? "user" : "parent",
     text: human
-      ? record.input.questionnaire.questions.map((question) => question.prompt).join("\n")
-      : [record.input.prompt, record.input.context].filter(Boolean).join("\n\n"),
+      ? input.questionnaire.questions.map((question) => question.prompt).join("\n")
+      : [input.prompt, input.context].filter(Boolean).join("\n\n"),
   });
   if (record.forwarded)
     await recordGoalQuestionEvent(goalId, {

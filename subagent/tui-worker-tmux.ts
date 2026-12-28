@@ -1,4 +1,5 @@
 import { ROOT_PROMPT_SOCKET_ENV, ROOT_PROMPT_TOKEN_ENV } from "../shared/root-prompt-relay.ts";
+import type { GoalOriginBinding } from "../workflows/delegated-goal-contract.ts";
 import { LaunchFailedBeforeProcess } from "./launch-record.ts";
 import { LaunchCommitProtocol } from "./launch-commit.ts";
 import {
@@ -401,8 +402,8 @@ export type TuiWorkerLaunch = {
   piAutoResumeDraftId?: string;
   piAutoPriorResourceRecordPath?: string;
   piAutoPriorManifestPath?: string;
-  piAutoResumeRepositoryBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
-  piAutoOriginBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
+  piAutoResumeRepositoryBindings?: GoalOriginBinding[];
+  piAutoOriginBindings?: GoalOriginBinding[];
   ownerSessionId: string;
   taskId: string;
   groupId: string;

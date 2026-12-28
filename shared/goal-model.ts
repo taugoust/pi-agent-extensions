@@ -25,10 +25,9 @@ export function createGoalRecord(input: {
 }
 
 /** The one lifecycle policy used by both execution and catalog adapters. */
-export function resolveGoalTransitionStatus(
-  goal: Pick<GoalRecord, "status" | "tokensUsed" | "tokenBudget">,
-  requestedStatus: GoalStatus,
-): GoalStatus {
+export function resolveGoalTransitionStatus<
+  T extends Pick<GoalRecord, "status" | "tokensUsed" | "tokenBudget">,
+>(goal: T, requestedStatus: GoalStatus): GoalStatus {
   const result = step(goal, { type: "transition", status: requestedStatus });
   if (!result.accepted) throw new Error("Goal is terminal");
   return result.status;

@@ -704,7 +704,7 @@ export function verifiedTaskEvidence(
     throw new Error("Completion evidence exceeds request budget");
   if (entry.planning?.blockers.some((blocker) => blocker.clearedAt === undefined))
     throw new Error("Resolve recorded blockers before completion");
-  if (entry.story?.questions.some((question) => question.status === "pending"))
+  if (entry.story?.questions?.some((question) => question.status === "pending"))
     throw new Error("Resolve pending questions before completion");
   const evidence = request.taskEvidence ?? [];
   if (!Array.isArray(evidence) || evidence.length > MAX_GOAL_TASKS)

@@ -139,6 +139,12 @@ export function loadClassifierPolicy(
   }
 }
 
+function loadedPromptSlots(
+  slots: Record<string, string | undefined>,
+): slots is Record<string, string> {
+  return !Object.values(slots).some((slot) => typeof slot !== "string");
+}
+
 /** Loads the system prompt once; a full prompt file replaces the template and all slots. */
 export function classifierPromptLoader(
   path: () => string | undefined,
@@ -176,7 +182,7 @@ export function classifierPromptLoader(
         return [name, custom ?? loadDefaultSlot(defaultPath, name, warn)];
       }),
     );
-    if (Object.values(slots).some((slot) => typeof slot !== "string")) {
+    if (!loadedPromptSlots(slots)) {
       prompt = classifierSystemPrompt(LAST_RESORT_POLICY);
       return prompt;
     }
@@ -191,17 +197,15 @@ export function classifierPromptLoader(
       prompt = classifierSystemPrompt(LAST_RESORT_POLICY);
       return prompt;
     }
+    const replacements: Record<string, string> = {
+      ENVIRONMENT: slots.environment,
+      BLOCK_CATEGORIES: slots.blockCategories,
+      ALLOW_EXCEPTIONS: slots.allowExceptions,
+    };
     prompt = classifierSystemPrompt(
       template.replace(
         /\{\{(ENVIRONMENT|BLOCK_CATEGORIES|ALLOW_EXCEPTIONS)\}\}/g,
-        (_match, slot: string) => {
-          const key = {
-            ENVIRONMENT: "environment",
-            BLOCK_CATEGORIES: "blockCategories",
-            ALLOW_EXCEPTIONS: "allowExceptions",
-          }[slot] as keyof typeof slots;
-          return slots[key];
-        },
+        (_match, slot: string) => replacements[slot],
       ),
     );
     return prompt;

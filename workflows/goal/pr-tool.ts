@@ -26,6 +26,10 @@ import {
 
 export const GOAL_PR_EVENT_MESSAGE_TYPE = "goal-pr-event";
 
+function safeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value);
+}
+
 const DESCRIPTION = [
   "Record a pull or merge request this goal produced, as host/owner/repo#number or its URL.",
   "The goal can only complete once all its PRs are merged with green CI.",
@@ -269,7 +273,7 @@ async function mergedPrCleanupStillAuthorized(
         ref,
         expectedRevision: binding.revision,
       });
-      if (!Number.isSafeInteger(revision) || revision < 1) return false;
+      if (!safeInteger(revision) || revision < 1) return false;
       binding.service = service;
       binding.revision = revision;
       return true;

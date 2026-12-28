@@ -1174,7 +1174,7 @@ export class DelegatedGoalRegistry {
       if (r.userOverride !== true) {
         if (!this.executor.verifyCompletion)
           throw new Error("Pi Auto host completion verification is unavailable");
-        const verification = await this.executor.verifyCompletion(copy(entry));
+        const verification = (await this.executor.verifyCompletion(copy(entry))) || undefined;
         if (verification?.hostChecks) entry.hostChecks = copy(verification.hostChecks);
         if (verification?.hostPrs) entry.hostPrs = copy(verification.hostPrs);
       }

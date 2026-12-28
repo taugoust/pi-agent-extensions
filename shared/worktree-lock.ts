@@ -1,5 +1,5 @@
 import { spawn, type SpawnOptionsWithStdioTuple } from "node:child_process";
-import { constants, promises as fs } from "node:fs";
+import { constants, createReadStream, promises as fs, type ReadStream } from "node:fs";
 
 const BUSY = 75;
 
@@ -54,9 +54,10 @@ function flock(fd: number, waitMs: number, signal?: AbortSignal): Promise<boolea
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const wait = waitMs > 0 ? ["--wait", `${waitMs / 1000}`] : ["--nonblock"];
-    // Bun borrows standard stdin, leaving the parent FileHandle as sole owner.
-    const options: SpawnOptionsWithStdioTuple<number, "ignore", "pipe"> = {
-      stdio: [fd, "ignore", "pipe"],
+    // The stdin stream borrows the parent's open file description.
+    const stdin = createReadStream("", { fd, autoClose: false });
+    const options: SpawnOptionsWithStdioTuple<ReadStream, "ignore", "pipe"> = {
+      stdio: [stdin, "ignore", "pipe"],
       // flock parses the fractional wait with the locale's decimal separator.
       env: { ...process.env, LC_ALL: "C" },
     };

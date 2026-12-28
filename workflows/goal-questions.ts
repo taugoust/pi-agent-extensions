@@ -180,7 +180,7 @@ export function createGoalQuestions(
         }
       });
     },
-    async answer(reply: GoalQuestionReply, requestId: string) {
+    async answer(reply: GoalQuestionReply<TaskInteractionAnswer>, requestId: string) {
       const fingerprint = createHash("sha256").update(JSON.stringify(reply)).digest("hex");
       if (!dispatch({ type: "answer", reply, requestId, fingerprint, now: Date.now() })) return;
       const waiter = waiters.get(reply.questionId)!;

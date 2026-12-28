@@ -14,11 +14,13 @@ export type GoalQuestion = {
   answer?: Extract<TaskInteractionAnswer, { kind: "questionnaire" }>;
   answeredAt?: number;
 };
-export type GoalQuestionReply = {
+export type GoalQuestionReply<
+  Answer extends TaskInteractionAnswer = Extract<TaskInteractionAnswer, { kind: "questionnaire" }>,
+> = {
   questionId: string;
   questionRevision: number;
   workerEpoch: string;
-  answer: Extract<TaskInteractionAnswer, { kind: "questionnaire" }>;
+  answer: Answer;
 };
 export type GoalTimelineKind =
   | "created"

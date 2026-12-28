@@ -1,4 +1,4 @@
-import type { GoalStatus } from "../shared/goal-state.ts";
+import type { GoalRecord, GoalStatus } from "../shared/goal-state.ts";
 import type { GoalContinuationLimits } from "../shared/delegated-goal-policy.ts";
 import type { GoalStory, GoalQuestionReply } from "./goal-story-contract.ts";
 import type { GoalPlanning, GoalPlanningAction } from "./goal-planning.ts";
@@ -195,7 +195,6 @@ export type DelegatedGoalObservation = Partial<
   Pick<
     DelegatedGoalEntry,
     | "status"
-    | "tasks"
     | "tokensUsed"
     | "automaticTurns"
     | "noProgressTurns"
@@ -206,7 +205,8 @@ export type DelegatedGoalObservation = Partial<
     | "review"
     | "prs"
     | "checks"
-  > & { executionStopped?: boolean }
+  > &
+    Pick<GoalRecord, "tasks"> & { executionStopped?: boolean }
 >;
 export type DelegatedGoalClearVerification = Readonly<{
   entry: Readonly<DelegatedGoalEntry>;

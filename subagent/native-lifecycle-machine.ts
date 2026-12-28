@@ -194,6 +194,10 @@ export function step(
 ): { accepted: true; decision: "relaunch" | "reuse" | "stop-and-relaunch" };
 export function step(
   state: State,
+  event: Extract<Event, { type: "markExited" }>,
+): { accepted: true; state: Extract<State, { kind: "child" }> & { exited: true } } | Rejection;
+export function step(
+  state: State,
   event: ChildUpdate,
 ): { accepted: true; state: Extract<State, { kind: "child" }> } | Rejection;
 export function step(

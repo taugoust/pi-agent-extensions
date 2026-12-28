@@ -54,9 +54,14 @@ export function createDelegatedChildGoalService(
     branch: goalSessionBranch(ctx.sessionManager),
     policyRevision: runtime.policyRevision,
   });
-  function send(event: Extract<Event, { type: "resume" }>): ResumeResult;
-  function send(event: Event): Exclude<Result, { rejection: string }>;
-  function send(event: Event) {
+  type DispatchResult = Exclude<Result, { rejection: string }> & {
+    tasks: ReturnType<typeof readGoalTasks>;
+  };
+  function send(
+    event: Extract<Event, { type: "resume" }>,
+  ): ResumeResult & Pick<DispatchResult, "tasks">;
+  function send(event: Event): DispatchResult;
+  function send(event: Event): DispatchResult {
     const result = step(state, event);
     state = result.state;
     if ("rejection" in result) throw new Error(result.message);
