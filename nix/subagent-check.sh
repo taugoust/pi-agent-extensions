@@ -1,5 +1,6 @@
 # Usage: source subagent-check.sh
-# Inputs (environment): srcRoot, fixtureRoot, sandboxOnlyBundle, subagentOnlyBundle, piAutoBundle,
+# Inputs (environment): srcRoot, fixtureRoot, typeboxPackage, sandboxOnlyBundle,
+# subagentOnlyBundle, piAutoBundle,
 # mkfifoBin, piBin (empty to skip real-Pi tests), tuiRootLauncher, tuiRootMode, tier (fast/release).
 set -euo pipefail
 
@@ -178,6 +179,7 @@ mkdir -p "$typebox"
 printf '%s\n' '{ "name": "@sinclair/typebox", "type": "module", "main": "./index.js" }' \
   >"$typebox/package.json"
 cp "$fixtureRoot/typebox-stub.mjs" "$typebox/index.js"
+ln -s "$typeboxPackage" "$workdir/out/node_modules/typebox"
 export PI_SUBAGENT_TEST_AGENT_DIR="$workdir/isolated-agent"
 mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
 # Deliberately narrow double; real-Pi integration below exercises the actual SDK/runtime.
