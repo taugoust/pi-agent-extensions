@@ -50,6 +50,26 @@ module. Later PRs in #1127 add input and subscriptions as needed. Worker launch 
 atomic `scope-entered` file and `fs.watch` under a five-second deadline. External adoption lifetime
 changes require separate approval.
 
+## Herdr viewer placement
+
+`herdr.ts` is an independent placement adapter, not a runtime route or an ownership backend. Use an
+explicit socket and workspace reference and a configured absolute hc executable. `createViewerTab`
+launches only `[hc, "attach", address]` as argv in a fresh tab. Pass private hc socket/session
+settings through the launch environment when needed. The hc address stays separate from the returned
+Herdr placement reference.
+
+Save the created reference before `moveViewerToSplit`. It uses incremental `pane.move` to split
+right or down in an existing tab, preserving its occupied panes and removing the empty staging tab.
+A failed or unanswered move throws `HerdrPlacementError` with the last-known source and attempted
+destination. Either placement may need reconciliation. There are no retries or rollback closes.
+Creation with a lost reply also needs caller reconciliation of the workspace.
+
+`focusViewer` and `closeViewer` operate only on the explicit viewer reference. Close is
+unconditional and requires caller authorization. It is not stale-record cleanup, a worker stop, or
+an hc kill. Guarded close, metadata and input are unsupported. Generic ownership code must refuse
+those operations before mutation. Passing a close condition is rejected without a socket request. No
+pane or terminal observation is used to infer worker liveness. No user shell hooks are used.
+
 `tsc -p terminal` emits ESM and declarations into `terminal/dist`. The background-job check builds
 this artifact and exercises its implementation through the migrated placement consumer. The package
 publication and bridge/Paseo consumption mechanism are deferred.
