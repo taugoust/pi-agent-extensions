@@ -1,4 +1,5 @@
 import { MAX_GOAL_PRS, parsePrRef } from "./goal/prs.ts";
+import { savedGoalModel } from "./delegated-goal-transitions.ts";
 import {
   MAX_GOAL_OBJECTIVE_LENGTH,
   MAX_SAVED_GOAL_BRIEF_LENGTH,
@@ -30,6 +31,7 @@ export type SavedGoalControl = {
   objective?: string;
   repos?: string[];
   brief?: string;
+  model?: string;
   management?: GoalManagement;
   steps?: Pick<ProgressStep, "id" | "text" | "status">[];
   prs?: string[];
@@ -42,7 +44,16 @@ export type SavedGoalControl = {
   remove_task_ids?: string[];
 };
 
-const CREATE_FIELDS = ["objective", "brief", "steps", "prs", "token_budget", "repos", "management"];
+const CREATE_FIELDS = [
+  "objective",
+  "brief",
+  "model",
+  "steps",
+  "prs",
+  "token_budget",
+  "repos",
+  "management",
+];
 const EXISTING_GOAL_FIELDS = [
   "goal_id",
   "summary",
@@ -57,6 +68,7 @@ const EXISTING_GOAL_FIELDS = [
   "objective",
   "management",
   "token_budget",
+  "model",
 ];
 const MAX_NEW_STEPS = 50;
 const MAX_STEP_LENGTH = 503;
@@ -122,6 +134,7 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
       [
         params.objective,
         params.brief,
+        params.model,
         params.management,
         params.repos,
         params.task_edits,
@@ -146,6 +159,10 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
     if (!create && action !== "update") throw new Error("Saved-Goal brief is create/update-only");
     if (typeof params.brief !== "string" || params.brief.length > MAX_SAVED_GOAL_BRIEF_LENGTH)
       throw new Error(`Saved-Goal brief must be at most ${MAX_SAVED_GOAL_BRIEF_LENGTH} characters`);
+  }
+  if (params.model !== undefined) {
+    if (!create && action !== "update") throw new Error("Model is saved-Goal create/update-only");
+    savedGoalModel(params.model);
   }
   if (params.management !== undefined) {
     if (!create && action !== "update") throw new Error("Management fields are create/update-only");

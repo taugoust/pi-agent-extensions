@@ -101,6 +101,7 @@ const CREATE_REQUEST_FIELDS = [
   "expectedRegistryRevision",
   "objective",
   "brief",
+  "model",
   "tokenBudget",
   "continuationLimits",
   "initialTasks",
@@ -108,10 +109,10 @@ const CREATE_REQUEST_FIELDS = [
   "repos",
 ];
 const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
-  ["goals.edit", ["objective", "brief", "tokenBudget", "continuationLimits"]],
+  ["goals.edit", ["objective", "brief", "model", "tokenBudget", "continuationLimits"]],
   ["goals.limits", ["tokenBudget", "continuationLimits"]],
   ["goals.add_task", ["text"]],
-  ["goals.tasks", ["taskEdits", "removeTaskIds", "repos", "brief", "objective"]],
+  ["goals.tasks", ["taskEdits", "removeTaskIds", "repos", "brief", "objective", "model"]],
   ["goals.start", ["repos"]],
   ["goals.resume", ["repos"]],
   ["goals.pr", ["pr", "remove"]],
@@ -175,6 +176,7 @@ export function controlFingerprint(entry: DelegatedGoalEntry) {
     entry.story?.questions,
     entry.planning,
     entry.repos,
+    entry.model,
     entry.originBindings,
   ]);
 }
@@ -234,6 +236,13 @@ export function validateRequestFields(request: DelegatedGoalRequest): void {
   const allowed = allowedRequestFields(request.action);
   if (Object.keys(request).some((key) => !allowed.includes(key)))
     throw new Error("Unknown delegated goal request fields");
+}
+
+export function savedGoalModel(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value.trim() || value.length > MAX_MODEL_LENGTH)
+    throw new Error("Invalid saved Goal coordinator model");
+  return value;
 }
 
 export function createEntry(
@@ -297,6 +306,7 @@ export function createEntry(
     policyRevision: 1,
     text: record.text,
     ...(brief === undefined ? {} : { brief }),
+    ...(r.model === undefined ? {} : { model: savedGoalModel(r.model) }),
     status: record.status,
     tasks,
     child: null,
@@ -334,6 +344,7 @@ export function applyEntryAction(
         if (brief === undefined) delete entry.brief;
         else entry.brief = brief;
       }
+      if (r.model !== undefined) entry.model = savedGoalModel(r.model);
       if (r.tokenBudget !== undefined)
         entry.tokenBudget = r.tokenBudget === null ? null : budget(r.tokenBudget)!;
       if (r.continuationLimits !== undefined) entry.continuationLimits = copy(r.continuationLimits);
@@ -368,12 +379,14 @@ export function applyEntryAction(
       if (
         r.brief === undefined &&
         r.objective === undefined &&
+        r.model === undefined &&
         !taskChanges &&
         r.repos === undefined
       )
         throw new Error(
-          "Saved Goal update must change its objective, brief, repositories or tasks",
+          "Saved Goal update must change its objective, brief, model, repositories or tasks",
         );
+      if (r.model !== undefined) entry.model = savedGoalModel(r.model);
       if (r.objective !== undefined) entry.text = objective(r.objective, MAX_GOAL_OBJECTIVE_LENGTH);
       if (r.brief !== undefined) {
         const brief = savedGoalBrief(r.brief);
@@ -494,6 +507,7 @@ function validateEntry(e: DelegatedGoalEntry, ids: Set<string>, childTasks: Set<
     (typeof e.brief !== "string" || e.brief.length > MAX_SAVED_GOAL_BRIEF_LENGTH)
   )
     throw new Error("Invalid saved Goal brief");
+  savedGoalModel(e.model);
   if (!GOAL_STATUSES.includes(e.status)) throw new Error("Invalid delegated status");
   budget(e.tokenBudget === null ? undefined : e.tokenBudget);
   validateGoalLimitOverrides(e.continuationLimits);
