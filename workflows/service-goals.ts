@@ -804,7 +804,6 @@ export async function createWorkflowGoals(
             initialPrs: checkedPrs ?? { prs: [], checks: [] },
             ...(params.token_budget === undefined ? {} : { tokenBudget: params.token_budget }),
             ...(scopedRepos === undefined ? {} : { repos: scopedRepos }),
-            expectedRegistryRevision: delegated.snapshot().revision,
           }
         : budgetUpdate
           ? { expectedGoalId: params.goal_id!, ...budgetUpdate }

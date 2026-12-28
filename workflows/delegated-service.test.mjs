@@ -198,6 +198,43 @@ async function discoveryFixture(t, busy = true) {
   };
 }
 
+test("saved create waits behind another Goal clear without a stale registry fence", async (t) => {
+  const f = await discoveryFixture(t, true);
+  const control = (params) => f.service.manageSavedGoal({ scope: "saved", ...params }, f.ctx);
+  const first = await control({ action: "create", objective: "First", request_id: "first" });
+  const clearing = deferred();
+  const release = deferred();
+  const creating = deferred();
+  const save = TaskwarriorGoalBackend.prototype.save;
+  t.mock.method(TaskwarriorGoalBackend.prototype, "save", async function (state, ...args) {
+    if (state.entries.find((entry) => entry.id === first.goal.id)?.status === "cleared") {
+      clearing.resolve();
+      await release.promise;
+    }
+    return save.call(this, state, ...args);
+  });
+  const mutate = DelegatedGoalRegistry.prototype.mutate;
+  t.mock.method(DelegatedGoalRegistry.prototype, "mutate", function (owner, request) {
+    const result = mutate.call(this, owner, request);
+    if (request.action === "goals.create") creating.resolve();
+    return result;
+  });
+  const clear = control({ action: "clear", goal_id: first.goal.id, request_id: "clear" });
+  await bounded(clearing.promise);
+  const create = control({ action: "create", objective: "Second", request_id: "second" });
+  await bounded(creating.promise);
+  release.resolve();
+  const [cleared, created] = await Promise.all([clear, create]);
+  assert.equal(cleared.goal.status, "cleared");
+  assert.equal(created.goal.objective, "Second");
+  assert.equal(created.goal.status, "paused");
+  assert.notEqual(created.goal.id, first.goal.id);
+  assert.equal(f.starts(), 0);
+  const replay = await control({ action: "create", objective: "Second", request_id: "second" });
+  assert.equal(replay.goal.id, created.goal.id);
+  assert.equal((await control({ action: "list" })).goals.length, 1);
+});
+
 test("saved tools distinguish queued and paused Goals without changing the wire", async (t) => {
   const f = await discoveryFixture(t, false);
   const manage = (params) =>
