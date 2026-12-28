@@ -11,6 +11,7 @@ import {
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { TerminalBackend } from "../terminal/types.ts";
 import { TmuxWorkerTerminal } from "./tui-worker-tmux-terminal.ts";
+import { HcWorkerTerminal } from "./tui-worker-hc-terminal.ts";
 import { TmuxTerminal } from "../terminal/tmux.ts";
 import { access, readFile, readdir, realpath, writeFile, copyFile, chmod } from "node:fs/promises";
 import { constants, existsSync, watch } from "node:fs";
@@ -25,8 +26,13 @@ import { SystemdBackend } from "../background-job/systemd.ts";
 import {
   TUI_WORKER_DISCOVERY_ENV,
   TUI_WORKER_MANIFEST_ENV,
+  hcRoute,
 } from "../shared/tui-worker-protocol.ts";
-import type { TuiWorkerManifest, TuiWorkerPlacement } from "../shared/tui-worker-protocol.ts";
+import type {
+  TuiWorkerCaller,
+  TuiWorkerManifest,
+  TuiWorkerPlacement,
+} from "../shared/tui-worker-protocol.ts";
 import {
   TuiWorkerStore,
   MAX_PI_AUTO_GOAL_STATE_BYTES,
@@ -407,7 +413,7 @@ export type TuiWorkerLaunch = {
   activityCwd?: string;
   /** Exact provisioned root when activityCwd is selected from worktreeInfo. */
   worktreeRoot?: string;
-  caller: TuiWorkerPlacement;
+  caller: TuiWorkerCaller;
   /** Join a verified same-group window. */
   groupWindowId?: string;
   /** Presentation only; supplied at creation, never used to locate workers. */
@@ -479,6 +485,29 @@ export function piAutoControllerLaunchContract(
   return { launcher, launchMode: "pi-auto-controller" };
 }
 
+/** A terminal route. Each route receives only its own callers and records. */
+interface WorkerTerminal {
+  preflightMutations(): void;
+  revalidateCaller(caller: TuiWorkerCaller): Promise<void>;
+  allocate(
+    launch: {
+      caller: TuiWorkerCaller;
+      shell: string;
+      cwd: string;
+      nonce: string;
+      windowName: string;
+    },
+    input: { groupId: string; groupWindowId?: string },
+    requestPane: () => void,
+    processCreated: () => void,
+  ): Promise<{ placement: { paneId: string }; panePid: number; paneProcessToken: string }>;
+  present(allocated: object, groupId: string, paneTitle: string): Promise<TuiWorkerPlacement>;
+  applyAlias(p: TuiWorkerPlacement, groupId: string, alias: string, window: boolean): Promise<void>;
+  removePane(placement: TuiWorkerPlacement): Promise<void>;
+  startupExitDetails(p: TuiWorkerPlacement): Promise<{ exitStatus?: number; exitSignal?: number }>;
+  capture(placement: TuiWorkerPlacement, lines: number): Promise<string>;
+}
+
 export class TuiWorkerTmux {
   private readonly terminal: TmuxWorkerTerminal;
   private readonly workerStatusTimeoutMs = WORKER_STATUS_TIMEOUT_MS;
@@ -503,7 +532,13 @@ export class TuiWorkerTmux {
     if (process.platform !== "linux") throw new Error("Durable native TUI workers are Linux-only");
     this.terminal = new TmuxWorkerTerminal(backend);
   }
-  async resolveCaller(env: NodeJS.ProcessEnv = process.env): Promise<TuiWorkerPlacement> {
+  /** Records choose their own route. Only new placements depend on the environment. */
+  private terminalFor(placement: { backend?: "hc"; socketPath: string }): WorkerTerminal {
+    return placement.backend === "hc" ? new HcWorkerTerminal(placement.socketPath) : this.terminal;
+  }
+  async resolveCaller(env: NodeJS.ProcessEnv = process.env): Promise<TuiWorkerCaller> {
+    const route = await hcRoute(env);
+    if (route) return await HcWorkerTerminal.resolveCaller(env, route.worker);
     return await this.terminal.resolveCaller(env);
   }
   /** Whether Pi has exited. Scope leftovers do not hold its lifetime lock. */
@@ -519,7 +554,7 @@ export class TuiWorkerTmux {
       paneRequested = true;
     };
     try {
-      this.terminal.preflightMutations();
+      this.terminalFor(input.caller).preflightMutations();
       if (input.assignedGoal) validateManagedGoalAssignment(input.assignedGoal);
       const windowName = input.windowName ?? subagentTmuxName("");
       const paneTitle = input.paneTitle ?? windowName;
@@ -571,7 +606,7 @@ export class TuiWorkerTmux {
       await writeFile(store.path("launch.lock"), "allocated\n", { flag: "wx", mode: 0o600 });
       protocol.completed("locked");
       const caller = input.caller;
-      await this.terminal.revalidateCaller(caller);
+      await this.terminalFor(caller).revalidateCaller(caller);
       const nonce = randomBytes(32).toString("hex");
       const runtimeId = `tui-${randomBytes(12).toString("hex")}`;
       const workerEpoch = randomBytes(16).toString("hex");
@@ -789,6 +824,7 @@ export class TuiWorkerTmux {
         nonce,
         runtimeId,
         socketPath: caller.socketPath,
+        backend: caller.backend,
         serverEpoch: caller.serverEpoch,
         workerEpoch,
         // Paseo's tmux topology reads these to show the gate pane before its manifest exists.
@@ -908,12 +944,13 @@ export class TuiWorkerTmux {
       piAutoRepositoryBindings,
     } = launch;
     launch.protocol.authorize("processCreated");
-    const allocated = await this.terminal.allocate(launch, input, requestPane, () =>
+    const terminal = this.terminalFor(launch.caller);
+    const allocated = await terminal.allocate(launch, input, requestPane, () =>
       launch.protocol.completed("processCreated"),
     );
-    const { placement, panePid, paneProcessToken } = allocated;
-    atomicPrivateJson(store.path("launch-pane.json"), placement);
-    await this.terminal.present(allocated, input.groupId, paneTitle);
+    const { panePid, paneProcessToken } = allocated;
+    atomicPrivateJson(store.path("launch-pane.json"), allocated.placement);
+    const placement = await terminal.present(allocated, input.groupId, paneTitle);
     const m: TuiWorkerManifest = {
       protocol: 1,
       ownerSessionId: input.ownerSessionId,
@@ -929,7 +966,7 @@ export class TuiWorkerTmux {
       placement,
       panePid,
       paneProcessToken,
-      execution: "tmux",
+      execution: placement.backend ?? "tmux",
       launchMode: input.launchMode,
       acceptance: input.acceptance ?? [],
       verification: input.verification,
@@ -992,7 +1029,7 @@ export class TuiWorkerTmux {
     return m;
   }
   async rename(manifest: TuiWorkerManifest, alias: string, nameWindow = true): Promise<void> {
-    this.terminal.preflightMutations();
+    this.terminalFor(manifest.placement).preflightMutations();
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(alias) || alias.length > 40)
       throw new Error("Invalid canonical tmux alias");
     const target = structuredClone(manifest);
@@ -1024,7 +1061,8 @@ export class TuiWorkerTmux {
     // Locate after prior work settles: never reuse an earlier placement snapshot.
     if ((await this.inspect(manifest)).dead)
       throw new Error("Cannot rename stale worker placement");
-    await this.terminal.applyAlias(manifest.placement, manifest.groupId, alias, nameWindow);
+    const terminal = this.terminalFor(manifest.placement);
+    await terminal.applyAlias(manifest.placement, manifest.groupId, alias, nameWindow);
   }
   /** Records scope entry only. Worker liveness still comes from its flock. */
   private async scopeStarted(manifest: TuiWorkerManifest): Promise<void> {
@@ -1112,7 +1150,7 @@ export class TuiWorkerTmux {
     manifest: TuiWorkerManifest,
     apply: (event: LaunchEvent) => Readiness,
   ): Promise<never> {
-    const exit = await this.terminal.startupExitDetails(manifest.placement);
+    const exit = await this.terminalFor(manifest.placement).startupExitDetails(manifest.placement);
     const reason = apply({ type: "readyExitDiagnosed", ...exit }).exitReason!;
     const failurePath = new TuiWorkerStore(dirname(manifest.sessionFile)).path(
       "startup-failure.json",
@@ -1139,7 +1177,7 @@ export class TuiWorkerTmux {
       ...(exit.exitStatus !== undefined ? { exitStatus: exit.exitStatus } : {}),
       ...(exit.exitSignal !== undefined ? { exitSignal: exit.exitSignal } : {}),
       launch: {
-        execution: "tmux",
+        execution: manifest.execution ?? "tmux",
         launchMode:
           manifest.launchMode === "guard-only" ||
           manifest.launchMode === "none" ||
@@ -1162,7 +1200,7 @@ export class TuiWorkerTmux {
     apply: (event: LaunchEvent) => Readiness,
   ) {
     // Preserve a bounded diagnosis, never terminal contents (which may contain credentials).
-    const pane = await this.terminal.capture(manifest.placement, 80);
+    const pane = await this.terminalFor(manifest.placement).capture(manifest.placement, 80);
     const trustPrompt = /Trust project folder\?/.test(pane);
     const reason = apply({ type: "readyTimeoutDiagnosed", trustPrompt }).timeoutReason!;
     atomicPrivateJson(
@@ -1209,16 +1247,16 @@ export class TuiWorkerTmux {
   }
   /** Stops a failed launch before its receipt is read, and removes its pane. */
   async stopFailedStartup(manifest: TuiWorkerManifest) {
-    this.terminal.preflightMutations();
+    const terminal = this.terminalFor(manifest.placement);
+    terminal.preflightMutations();
     await stopWorkerScope(manifest);
-    await this.terminal.removePane(manifest.placement);
+    await terminal.removePane(manifest.placement);
   }
   /** Stops a launch that never wrote its manifest. Its intent names the attempt's scope. */
   async stopUncommittedStartup(directory: string): Promise<void> {
-    this.terminal.preflightMutations();
     const store = new TuiWorkerStore(directory);
     await readdir(directory);
-    let intent: { workerEpoch?: unknown };
+    let intent: { workerEpoch?: unknown; backend?: "hc"; socketPath: string };
     try {
       intent = readPrivateJson(store.path("launch-intent.json")) as typeof intent;
     } catch (error) {
@@ -1226,6 +1264,8 @@ export class TuiWorkerTmux {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
+    const terminal = this.terminalFor(intent);
+    terminal.preflightMutations();
     await writeFile(store.path("launch-abort"), "abort\n", { mode: 0o600 });
     if (typeof intent.workerEpoch !== "string" || !/^[a-f0-9]{32}$/.test(intent.workerEpoch))
       throw new Error("Launch intent names no worker scope");
@@ -1236,7 +1276,7 @@ export class TuiWorkerTmux {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    if (pane) await this.terminal.removePane(pane);
+    if (pane) await terminal.removePane(pane);
   }
   private async jobManager(): Promise<BackgroundJobManager> {
     const root = join(getAgentDir(), "state", "background-jobs-v1");
@@ -1337,7 +1377,8 @@ export class TuiWorkerTmux {
       ) => void | Promise<void>;
     } = {},
   ): Promise<TuiWorkerStopProof | undefined> {
-    this.terminal.preflightMutations();
+    const terminal = this.terminalFor(manifest.placement);
+    terminal.preflightMutations();
     const store = new TuiWorkerStore(dirname(manifest.sessionFile));
     const placement = manifest.placement;
     // A finished reap is idempotent. No other pane is sought by name.
@@ -1484,7 +1525,7 @@ export class TuiWorkerTmux {
     // while the retained coordinator pane is still available on failure.
     await options.beforeRemove?.();
     await this.reapDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
-    await this.terminal.removePane(placement);
+    await terminal.removePane(placement);
     atomicPrivateJson(store.path("reaped.json"), {
       workerEpoch: manifest.workerEpoch,
       paneId: placement.paneId,

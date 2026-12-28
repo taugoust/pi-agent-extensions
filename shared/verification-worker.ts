@@ -59,8 +59,8 @@ export function readNativeVerificationManifest(path: string): TuiWorkerManifest 
     operation: "status",
   });
   if (
-    (m.execution !== undefined && m.execution !== "tmux") ||
     !m.placement ||
+    (m.execution ?? "tmux") !== (parseTuiWorkerPlacement(m.placement).backend ?? "tmux") ||
     m.sessionFile !== join(directory, "session.jsonl") ||
     m.controlSocket !== join(directory, "control.sock") ||
     Buffer.byteLength(m.controlSocket) > 100 ||
@@ -68,7 +68,6 @@ export function readNativeVerificationManifest(path: string): TuiWorkerManifest 
     (m.operatorCapabilityHash !== undefined && !/^[a-f0-9]{64}$/.test(m.operatorCapabilityHash))
   )
     throw new Error("Invalid native verification worker identity");
-  parseTuiWorkerPlacement(m.placement);
   if (
     (m.panePid === undefined) !== (m.paneProcessToken === undefined) ||
     (m.panePid !== undefined && (!Number.isSafeInteger(m.panePid) || m.panePid < 1)) ||

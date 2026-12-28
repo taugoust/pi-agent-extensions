@@ -160,10 +160,9 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
     workerEpoch: m.workerEpoch,
     operation: "status",
   });
-  if (m.execution !== undefined && m.execution !== "tmux")
-    throw new Error("Invalid execution kind");
   if (!m.placement) throw new Error("TUI worker placement is required");
-  parseTuiWorkerPlacement(m.placement);
+  if ((m.execution ?? "tmux") !== (parseTuiWorkerPlacement(m.placement).backend ?? "tmux"))
+    throw new Error("Invalid execution kind");
   validateWorkerPaths(m.controlSocket, m.sessionFile);
   if (
     m.activityCwd !== undefined &&

@@ -68,7 +68,10 @@ starts a missing core. Neither command is suitable for discovery.
 Resolution makes no connection, creates no directories and never invokes hc. There is no Python,
 TOML parser, new runtime dependency or PATH lookup. The caller must pass the chosen path to the host
 for socket checks and protocol probing and refuse unreachable hc with a start-or-point-at-hc error.
-There is no backend selection, autostart, silent tmux fallback or workload-liveness claim here.
+`reachHc` is that refusal. `hcLaunchEnvironment` passes the caller's `PATH`, `XDG_RUNTIME_DIR` and
+user bus to programs that run `systemctl --user`, because hc terminals start from the core's
+environment. There is no backend selection, autostart, silent tmux fallback or workload-liveness
+claim here.
 
 ## Herdr viewer placement
 
@@ -84,12 +87,14 @@ A failed or unanswered move throws `HerdrPlacementError` with the last-known sou
 destination. Either placement may need reconciliation. There are no retries or rollback closes.
 Creation with a lost reply also needs caller reconciliation of the workspace.
 
-`locatePane` reads the current workspace and tab of an existing pane, such as the caller's
-`HERDR_PANE_ID`. `focusViewer` and `closeViewer` operate only on the explicit viewer reference.
-Close is unconditional and requires caller authorization. It is not stale-record cleanup, a worker
-stop, or an hc kill. Guarded close, metadata and input are unsupported. Generic ownership code must
-refuse those operations before calling this unconditional primitive. No pane or terminal observation
-is used to infer worker liveness. No user shell hooks are used.
+`createViewerTab` can label the new tab and pane. A split target without a pane lets Herdr pick one
+in the tab. `hasTab` reports whether a tab exists, for placement only. `locatePane` reads the
+current workspace and tab of an existing pane, such as the caller's `HERDR_PANE_ID`. `focusViewer`
+and `closeViewer` operate only on the explicit viewer reference. Close is unconditional and requires
+caller authorization. It is not stale-record cleanup, a worker stop, or an hc kill. Guarded close,
+metadata and input are unsupported. Generic ownership code must refuse those operations before
+calling this unconditional primitive. No pane or terminal observation is used to infer worker
+liveness. No user shell hooks are used.
 
 `herdr.test.mjs` exercises one composed split against external private servers. Build
 `terminal/dist` first. Run it with `env -i` and private HOME, XDG paths and sessions. Set
@@ -104,6 +109,22 @@ reap therefore has no hc or Herdr cleanup. `background-job/herdr-viewer.test.mjs
 compiled background-job tree against the same private servers. It also needs `HERDR_PANE_ID`, `hc`
 on `PATH`, and `nix/fake-systemd.py` as `systemd-run` and `systemctl` with `TEST_SYSTEMD_STATE`.
 
+## Native workers in Herdr
+
+Pi inside Herdr (`HERDR_ENV=1`) or inside an hc worker launches native workers through
+`subagent/tui-worker-hc-terminal.ts`. A worker's own manifest decides, so a tmux worker stays on
+tmux. An unreachable hc refuses before any unit, scope or manifest exists. The unchanged launch gate
+runs as `/bin/sh -c GATE` in an hc terminal with nonce and group labels. A Herdr pane runs only
+`hc attach ADDRESS`. A group's first worker opens a tab named after the window and later workers
+split it to the right. Closing the pane or detaching never stops the worker. Its systemd scope and
+flock keep their meaning. The record is
+`{backend:"hc", socketPath, paneId, ownershipNonce, windowId, herdr}`, where `paneId` is the hc
+address and `windowId` the group tab. Owned reap and startup stop call `kill` and then `rm` only
+after the scope stop. Rename changes only the registry alias. Jobs started inside an hc worker show
+their viewer next to the worker's Herdr pane. Once the user closed that pane, the viewer opens its
+own tab in the worker's workspace. `subagent/hc-worker.test.mjs` runs a real Pi worker this way in
+the herdr check. It also needs `PI_TUI_TEST_PI`, `tmux` on `PATH` and the Pi SDK in `node_modules`.
+
 ## Flat hc hosting
 
 `HcTerminal.discover({socketPath})` requires an explicit absolute same-user socket in a private
@@ -111,8 +132,10 @@ same-user directory and probes the generation and required methods. It never sta
 accepts absolute argv, cwd, environment overrides and create-time labels and returns the hc address.
 Parent coupling, notifications and kept-terminal shell recovery are disabled. `removeOnExit` drops
 the terminal when its program exits. hc then reports a later `kill` as removed. `get` reports
-observations only. `read` always requests zero history for passive startup diagnostics. `kill` is
-unconditional and requires caller authorization. Owned reap must follow systemd stop or death.
+observations only, including the exit code and signal. `read` always requests zero history for
+passive startup diagnostics. `kill` is unconditional and requires caller authorization. Owned reap
+must follow systemd stop or death. A stopped program leaves a finished record that `kill` keeps.
+`remove` drops it and refuses a live terminal.
 
 Each operation uses one plain UTF-8 newline JSON-RPC connection with a five-second deadline,
 configurable up to sixty seconds, and a 16 MiB reply limit. Disconnect or timeout may leave a

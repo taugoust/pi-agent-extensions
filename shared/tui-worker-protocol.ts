@@ -5,6 +5,7 @@
  */
 import type { GuidanceBinding } from "./guidance-contract.ts";
 import type { DedicatedGoalPolicy } from "../subagent/goal-policy.ts";
+import { readFile } from "node:fs/promises";
 
 export type ManagedGoalAssignment = {
   entryId: string;
@@ -33,7 +34,8 @@ export const TUI_WORKER_DISCOVERY_ENV = {
 } as const;
 
 /** Resolve from the actual calling agent, never tmux's currently focused pane. */
-export type TuiWorkerPlacement = {
+export type TmuxWorkerPlacement = {
+  backend?: undefined;
   socketPath: string;
   serverEpoch: string;
   sessionId: string;
@@ -41,6 +43,37 @@ export type TuiWorkerPlacement = {
   paneId: string;
   ownershipNonce: string;
 };
+/** paneId is the hc address and windowId the group's Herdr tab. The Herdr pane only views it. */
+export type HcWorkerPlacement = {
+  backend: "hc";
+  socketPath: string;
+  paneId: string;
+  ownershipNonce: string;
+  windowId: string;
+  herdr: { socketPath: string; workspaceId: string; paneId: string };
+};
+export type TuiWorkerPlacement = TmuxWorkerPlacement | HcWorkerPlacement;
+/** Where an hc route places new workers. */
+export type HcWorkerCaller = {
+  backend: "hc";
+  socketPath: string;
+  serverEpoch?: undefined;
+  herdr: { socketPath: string; workspaceId: string };
+};
+export type TuiWorkerCaller = TmuxWorkerPlacement | HcWorkerCaller;
+
+/**
+ * Inside Herdr, or inside an hc worker, workers and job viewers go through hc. A worker's own
+ * manifest decides, so a tmux worker stays on tmux. Returns the hc worker this process runs in.
+ */
+export async function hcRoute(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ worker?: HcWorkerPlacement } | undefined> {
+  const path = env[TUI_WORKER_MANIFEST_ENV];
+  if (!path) return env.HERDR_ENV === "1" ? {} : undefined;
+  const placement = parseTuiWorkerPlacement(JSON.parse(await readFile(path, "utf8")).placement);
+  return placement.backend === "hc" ? { worker: placement } : undefined;
+}
 
 /** Private discovery data: never include controlToken in tool results or logs. */
 type TuiWorkerManifestBase = {
@@ -96,7 +129,7 @@ type TuiWorkerManifestBase = {
   };
 };
 export type TuiWorkerManifest = TuiWorkerManifestBase & {
-  execution?: "tmux";
+  execution?: "tmux" | "hc";
   placement: TuiWorkerPlacement;
   panePid?: number;
   paneProcessToken?: string;
@@ -292,6 +325,24 @@ function integer(value: unknown, minimum: number): number {
 
 export function parseTuiWorkerPlacement(value: unknown): TuiWorkerPlacement {
   const data = object(value);
+  if (data.backend === "hc") {
+    exactKeys(data, ["backend", "socketPath", "paneId", "ownershipNonce", "windowId", "herdr"]);
+    const herdr = object(data.herdr);
+    exactKeys(herdr, ["socketPath", "workspaceId", "paneId"]);
+    const id = (value: unknown) => text(value, 128, /^[a-zA-Z0-9:._-]+$/);
+    return {
+      backend: "hc",
+      socketPath: text(data.socketPath, 4096, /^\//),
+      paneId: id(data.paneId),
+      ownershipNonce: text(data.ownershipNonce, 64, /^[a-f0-9]{64}$/),
+      windowId: id(data.windowId),
+      herdr: {
+        socketPath: text(herdr.socketPath, 4096, /^\//),
+        workspaceId: id(herdr.workspaceId),
+        paneId: id(herdr.paneId),
+      },
+    };
+  }
   exactKeys(data, [
     "socketPath",
     "serverEpoch",

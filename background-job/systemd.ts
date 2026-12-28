@@ -3,10 +3,10 @@ import { randomBytes } from "node:crypto";
 import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import type { JobPlacement } from "../shared/background-job.ts";
-import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
-import { resolveHcEndpoint } from "../terminal/hc-endpoint.ts";
-import { HcTerminal } from "../terminal/hc.ts";
-import { HerdrPlacement, type HerdrViewerRef } from "../terminal/herdr.ts";
+import { hcRoute, type HcWorkerPlacement } from "../shared/tui-worker-protocol.ts";
+import { hcLaunchEnvironment, reachHc, resolveHcEndpoint } from "../terminal/hc-endpoint.ts";
+import type { HcTerminal } from "../terminal/hc.ts";
+import { HerdrPlacement, type HerdrViewerRef, type HerdrWorkspaceRef } from "../terminal/herdr.ts";
 import { TmuxTerminal } from "../terminal/tmux.ts";
 import { requireAtomicMutations, type TerminalBackend } from "../terminal/types.ts";
 import { resolveExecutable } from "./manager.ts";
@@ -39,40 +39,39 @@ function follower(id: string, jobDir: string): string {
   ].join("; ");
 }
 
-type HerdrViewer = { host: HcTerminal; socketPath: string; hc: string; caller: HerdrViewerRef };
+type HerdrViewer = {
+  host: HcTerminal;
+  socketPath: string;
+  hc: string;
+  caller: HerdrWorkspaceRef | HerdrViewerRef;
+};
 
-/** Resolve everything before the unit starts, so an unreachable hc starts no job. */
-async function herdrViewer(): Promise<HerdrViewer> {
-  const socketPath = await resolveHcEndpoint();
-  let host: HcTerminal;
-  try {
-    host = await HcTerminal.discover({ socketPath });
-  } catch (cause) {
-    throw new Error(
-      `Cannot reach hc at ${socketPath}. Start hc or set HC_SOCKET to its socket. ` +
-        "Pi does not start hc or fall back to tmux.",
-      { cause },
-    );
-  }
+/**
+ * Resolve everything before the unit starts, so an unreachable hc starts no job. Inside an hc
+ * worker the viewer goes next to the worker's Herdr pane, or in its own tab once the user closed
+ * that pane.
+ */
+async function herdrViewer(worker?: HcWorkerPlacement): Promise<HerdrViewer> {
+  const socketPath = worker?.socketPath ?? (await resolveHcEndpoint());
+  const host = await reachHc(socketPath);
   const hc = await resolveExecutable("hc");
-  const caller = await new HerdrPlacement(hc).locatePane(
-    process.env.HERDR_SOCKET_PATH!,
-    process.env.HERDR_PANE_ID!,
-  );
+  const herdrSocket = worker?.herdr.socketPath ?? process.env.HERDR_SOCKET_PATH!;
+  const caller = await new HerdrPlacement(hc)
+    .locatePane(herdrSocket, worker?.herdr.paneId ?? process.env.HERDR_PANE_ID!)
+    .catch((error) => {
+      if (!worker || error.code !== "pane_not_found") throw error;
+      const { workspaceId } = worker.herdr;
+      return { backend: "herdr" as const, socketPath: herdrSocket, workspaceId };
+    });
   return { host, socketPath, hc, caller };
 }
 
 /** The hc terminal and its Herdr pane both end with the follower. Nothing needs reaping. */
 async function openHerdrViewer(id: string, jobDir: string, viewer: HerdrViewer): Promise<void> {
-  const bus = process.env.DBUS_SESSION_BUS_ADDRESS;
   const address = await viewer.host.run({
     argv: ["/bin/sh", "-c", follower(id, jobDir)],
     cwd: jobDir,
-    env: {
-      PATH: process.env.PATH!,
-      XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR!,
-      ...(bus ? { DBUS_SESSION_BUS_ADDRESS: bus } : {}),
-    },
+    env: hcLaunchEnvironment(),
     labels: { "pi.job": id },
     removeOnExit: true,
   });
@@ -82,6 +81,7 @@ async function openHerdrViewer(id: string, jobDir: string, viewer: HerdrViewer):
     cwd: jobDir,
     env: { HC_SOCKET: viewer.socketPath },
   });
+  if (!("paneId" in viewer.caller)) return;
   const { tabId, paneId } = viewer.caller;
   await herdr.moveViewerToSplit(staged, { tabId, paneId, direction: "down" });
 }
@@ -201,13 +201,8 @@ export class SystemdBackend implements JobProcessBackend {
   ): Promise<JobLaunch> {
     if (process.platform !== "linux") throw new Error("Systemd background jobs require Linux");
     let placement = options?.placement;
-    const herdr =
-      !placement &&
-      !options?.infrastructure &&
-      process.env.HERDR_ENV === "1" &&
-      !process.env[TUI_WORKER_MANIFEST_ENV]
-        ? await herdrViewer()
-        : undefined;
+    const route = placement || options?.infrastructure ? undefined : await hcRoute();
+    const herdr = route && (await herdrViewer(route.worker));
     if (!options?.infrastructure && !herdr) {
       placement ??= await resolveLocalPlacement(this.tmuxPath);
       await validatePlacement(this.tmuxPath, placement);
