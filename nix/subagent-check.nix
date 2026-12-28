@@ -7,7 +7,7 @@
 }:
 
 let
-  sdk = self.packages.${pkgs.stdenv.hostPlatform.system}.pi;
+  sdk = self.packages.${pkgs.stdenv.hostPlatform.system}.pi.override { useBun = false; };
   sdkRoot = "${sdk}/lib/node_modules/@earendil-works/pi-coding-agent";
   mkExtensionBundle = import ./mk-extension-bundle.nix {
     inherit self;
