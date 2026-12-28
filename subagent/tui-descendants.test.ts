@@ -68,7 +68,7 @@ async function waitForBarrier(entered: Promise<void>, flight: Promise<unknown>) 
   }
 }
 
-async function fixture() {
+async function fixture(parallel = false) {
   const root = await mkdtemp(join(tmpdir(), "pi-tree-"));
   const groups: any[] = [],
     stores: TuiWorkerStore[] = [],
@@ -141,6 +141,14 @@ async function fixture() {
     groups.push(group);
     stores.push(store);
     manifests.push(manifest);
+  }
+  if (parallel) {
+    const sibling = groups.pop()!;
+    const group = groups[2];
+    group.mode = "parallel";
+    group.children.push({ ...sibling.children[0], state: "completed", reaped: true });
+    manifests[3] = { ...manifests[3], ownerSessionId: group.owner, groupId: group.id };
+    stores[3].writeManifest(manifests[3]);
   }
   // Create the private group directory through the production constructor.
   const initial = new TuiNativeManager(
@@ -1951,6 +1959,56 @@ test(
     }
   },
 );
+
+test("delayed descendant observation preserves normal reap and its final report", async () => {
+  const f = await fixture(true);
+  const reaper: any = new TuiNativeManager(
+    f.root,
+    () => "native",
+    () => true,
+    16,
+  );
+  reaper.owner = "session-2";
+  reaper.tmux.inspect = f.manager.tmux.inspect;
+  reaper.tmux.reap = f.manager.tmux.reap;
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let observation: Promise<any> | undefined;
+  try {
+    const group = f.groups[2];
+    const manifest = f.manifests[3];
+    const path = join(f.root, "groups", `${group.id}.json`);
+    const observe = f.manager.observe.bind(f.manager);
+    f.manager.observe = async (...args: any[]) => {
+      if (args[1].childId === manifest.childId) {
+        entered.resolve();
+        await resume.promise;
+      }
+      return observe(...args);
+    };
+    observation = f.manager.operation({ operation: "status", job_id: group.id }, "session-0");
+    await waitForBarrier(entered.promise, observation);
+    f.server.settled({ assistant: { stopReason: "stop", content: "final result" } });
+    await reaper.operation({ operation: "reap", job_id: group.id }, group.owner);
+    const report = f.stores[2].readState().lastReport;
+    assert.ok(report);
+    const expected = { state: "completed", reaped: true, report };
+    const retained = () => {
+      const saved = (readPrivateJson(path) as any).children[0];
+      return { state: saved.state, reaped: saved.reaped, report: saved.report };
+    };
+    assert.deepEqual(retained(), expected);
+    resume.resolve();
+    await observation;
+    assert.deepEqual(retained(), expected);
+    assert.equal((readPrivateJson(report) as any).assistant.content, "final result");
+  } finally {
+    resume.resolve();
+    await observation?.catch(() => undefined);
+    await reaper.shutdown(false);
+    await f.close();
+  }
+});
 
 test("one root reap settles two foreign siblings and preserves a disk update (#1048)", async () => {
   const f = await fixture();
