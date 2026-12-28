@@ -68,6 +68,20 @@ test("the migration retires only records old versions wrote", async () => {
   );
 });
 
+test("old owner directories are retired without touching current owner flocks", async () => {
+  const { paths, file, exists, proc } = fixture();
+  const owner = `owner-${"a".repeat(32)}`;
+  file(`tui/${owner}.lock/${owner}`, { pid: 999_999_999, processToken: "dead" });
+  file(`tui/${owner}.flock`);
+  const retired = await migrateUpgradeFloor(paths, proc);
+  assert.equal(exists(`tui/${owner}.lock`), false);
+  assert.equal(exists(`tui/${owner}.flock`), true);
+  assert.equal(
+    retired.some((record) => record.id === join(paths.tuiRoot, `${owner}.lock`)),
+    true,
+  );
+});
+
 test("retained current records become readable by normal opens", async () => {
   const { paths, file, proc } = fixture();
   const group = { version: 1, id: `subagent-job-${"d".repeat(24)}`, owner: "o", children: [] };

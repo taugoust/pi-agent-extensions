@@ -478,6 +478,7 @@ test("a Goal worker that never starts is blocked, notified and cleared after rel
   const notices: any[] = [];
   let notified = Promise.withResolvers<void>();
   let launches = 0;
+  const launchError = new Error(`Launch failed in ${root}`);
   /** A real manager, executor and registry over the same saved state. Only tmux and the parent
    * are fixtures. After `answered` calls the tmux server answers only once `reach` is called. */
   const runtime = (answered: number) => {
@@ -502,7 +503,7 @@ test("a Goal worker that never starts is blocked, notified and cleared after rel
     };
     manager.tmux.launch = async () => {
       launches++;
-      throw new Error("The tmux launcher failed");
+      throw launchError;
     };
     manager.tmux.stopUncommittedStartup = async () => {};
     manager.activate("owner", (notice: unknown) => {
@@ -513,7 +514,7 @@ test("a Goal worker that never starts is blocked, notified and cleared after rel
     const executor = createDelegatedGoalExecutor({
       sessionId: "owner",
       runtimeId: "runtime",
-      launch: (goal) =>
+      launch: (goal, previous) =>
         manager.launchGoal(
           "owner",
           root,
@@ -523,6 +524,7 @@ test("a Goal worker that never starts is blocked, notified and cleared after rel
             policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
             goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
           },
+          previous,
         ),
       async attach(_goal, child) {
         await manager.awaitGoalReady("owner", child);
@@ -593,6 +595,14 @@ test("a Goal worker that never starts is blocked, notified and cleared after rel
     );
     await assert.rejects(act(second.registry, "goals.start", "retry-failed"));
     const third = await reload(Infinity);
+    await assert.rejects(act(third.registry, "goals.resume", "resume-failed"), (error) => {
+      assert.ok(isDelegatedGoalNoEffectError(error));
+      assert.ok(error.message.includes(launchError.message));
+      return true;
+    });
+    assert.equal(store.load().entries[0].status, "blocked");
+    assert.deepEqual(store.load().entries[0].child, child);
+    assert.equal(launches, 1);
     const cleared = await act(third.registry, "goals.clear", "clear");
     assert.equal(cleared.entries[0].status, "cleared");
     assert.equal(launches, 1, "the failed attempt is never launched again");

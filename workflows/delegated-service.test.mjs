@@ -198,6 +198,43 @@ async function discoveryFixture(t, busy = true) {
   };
 }
 
+test("saved tools distinguish queued and paused Goals without changing the wire", async (t) => {
+  const f = await discoveryFixture(t, false);
+  const manage = (params) =>
+    f.service.manageSavedGoal({ scope: "saved", request_id: randomUUID(), ...params }, f.ctx);
+  const first = (await manage({ action: "create", objective: "Prerequisite" })).goal;
+  const dependent = (
+    await manage({
+      action: "create",
+      objective: "Dependent",
+      management: { depends: [first.id] },
+    })
+  ).goal;
+  const scheduled = (
+    await manage({
+      action: "create",
+      objective: "Scheduled",
+      management: { scheduled: "2999-01-01T00:00:00Z" },
+    })
+  ).goal;
+  assert.equal(first.status, "paused");
+  assert.equal(dependent.status, "paused");
+  for (const goal of [dependent, scheduled]) {
+    assert.equal((await manage({ action: "start", goal_id: goal.id })).goal.status, "queued");
+    assert.equal((await manage({ action: "status", goal_id: goal.id })).goal.status, "queued");
+  }
+  assert.deepEqual(
+    (await manage({ action: "list" })).goals.map((goal) => goal.status),
+    ["paused", "queued", "queued"],
+  );
+  assert.ok((await f.snapshot()).delegatedGoals.entries.every((goal) => goal.status === "paused"));
+  assert.equal((await manage({ action: "pause", goal_id: scheduled.id })).goal.status, "paused");
+  await manage({ action: "complete", goal_id: first.id, summary: "Prerequisite verified" });
+  await f.service.startReadyGoals();
+  assert.equal((await manage({ action: "status", goal_id: dependent.id })).goal.status, "active");
+  assert.equal(f.starts(), 1);
+});
+
 test("saved Goal views and requested snapshots expose selected host VM diagnostics", async (t) => {
   const f = await discoveryFixture(t, false);
   const created = await f.service.manageSavedGoal(
@@ -3410,7 +3447,7 @@ if (process.env.TASK_BINARY)
     await f.service.startReadyGoals();
     assert.equal(f.starts(), 0);
     const queued = await manage({ action: "start", goal_id: second.id });
-    assert.equal(queued.goal.status, "paused");
+    assert.equal(queued.goal.status, "queued");
     const backend = new TaskwarriorGoalBackend(f.ctx.sessionManager.getSessionId(), settings);
     assert.deepEqual(await backend.ready(), []);
     await manage({

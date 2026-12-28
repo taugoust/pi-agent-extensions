@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { sessionLifetime } from "../../shared/runtime-lifetime.ts";
+import { watchProcessQuit } from "../../shared/process-quit.ts";
 import { currentTokenTotal } from "./accounting.js";
 import { notifyTerminal } from "./errors.js";
 import {
@@ -83,6 +84,7 @@ export function registerGoalLifecycle(
   pi.on("session_start", async (event, ctx) => {
     if (runtime.lifetime) await runtime.lifetime.stop();
     const owner = (runtime.lifetime = sessionLifetime(event));
+    owner.defer("process-quit", watchProcessQuit());
     const shutdownSession = ctx.sessionManager;
     // Closes synchronously at stop, so late old work can never clear a replacement session.
     owner.defer("goal-session", () => {

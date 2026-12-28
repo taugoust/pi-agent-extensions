@@ -2,44 +2,39 @@
  * Tracks whether this Pi process was told to quit. Pi's shutdown aborts the current run and
  * waits for the agent to go idle, so nothing may start a new turn once a quit signal arrived.
  */
-let installedState: QuitState | undefined;
-
-type QuitState = { quitting: boolean };
+type QuitState = { quitting: boolean; retire?: () => void };
+const ownerKey = Symbol.for("pi-agent-extensions.process-quit");
+const owners = globalThis as typeof globalThis & { [ownerKey]?: QuitState };
+const state = (owners[ownerKey] ??= { quitting: false });
 
 function quitSignals(): NodeJS.Signals[] {
   return process.platform === "win32" ? ["SIGTERM"] : ["SIGTERM", "SIGHUP"];
 }
 
-/**
- * Notes the quit, then steps aside. A listener of its own would stop Node's default exit, so it
- * removes itself first. With no other listener left, it sends the signal again to exit as usual.
- */
-function watchSignal(state: QuitState, signal: NodeJS.Signals): void {
-  const onSignal = () => {
-    state.quitting = true;
-    for (const each of quitSignals()) process.off(each, handlers.get(each)!);
-    if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+/** Starts watching for quit signals. Replaces the old owner and returns this owner's cleanup. */
+export function watchProcessQuit(): () => void {
+  state.retire?.();
+  const handlers = new Map<NodeJS.Signals, () => void>();
+  const retire = () => {
+    for (const [signal, handler] of handlers) process.off(signal, handler);
+    handlers.clear();
+    if (state.retire === retire) delete state.retire;
   };
-  handlers.set(signal, onSignal);
-  // Run first, so other handlers that count listeners no longer see this one.
-  process.prependListener(signal, onSignal);
-}
-
-const handlers = new Map<NodeJS.Signals, () => void>();
-
-function quitState(): QuitState {
-  if (installedState) return installedState;
-  const state: QuitState = { quitting: false };
-  installedState = state;
-  for (const signal of quitSignals()) watchSignal(state, signal);
-  return state;
-}
-
-/** Starts watching for quit signals. Safe to call more than once. */
-export function watchProcessQuit(): void {
-  quitState();
+  state.retire = retire;
+  for (const signal of quitSignals()) {
+    const onSignal = () => {
+      state.quitting = true;
+      // A listener of our own stops Node's default exit. Step aside before Pi's handler runs,
+      // or send the signal again if there is no other handler to finish the shutdown.
+      retire();
+      if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+    };
+    handlers.set(signal, onSignal);
+    process.prependListener(signal, onSignal);
+  }
+  return retire;
 }
 
 export function processIsQuitting(): boolean {
-  return quitState().quitting;
+  return state.quitting;
 }

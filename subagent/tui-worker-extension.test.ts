@@ -379,15 +379,16 @@ test(
           const receipt = await tools
             .get("notify_parent")
             .execute("notify", { message: modelSizedMessage, requires_guidance: true });
-          // Same receipt shape as the RPC path; the ID is the one the parent retains the finding
-          // under.
+          // The receipt ID is the one the parent retains the finding under.
           assert.deepEqual(Object.keys(receipt.details).sort(), [
             "accepted",
             "notification_id",
             "requires_guidance",
+            "wake_requested",
           ]);
           assert.equal(receipt.details.accepted, true);
           assert.equal(receipt.details.requires_guidance, true);
+          assert.equal(receipt.details.wake_requested, true);
           const notificationFile = (await readdir(root)).find((name) =>
             name.startsWith("notification-"),
           );
@@ -397,6 +398,13 @@ test(
             receipt.details.notification_id,
             `${manifest.groupId}:${manifest.childId}:${store.readState().sequence}`,
           );
+          const quiet = await tools.get("notify_parent").execute("quiet", { message: "Saved" });
+          const waking = await tools
+            .get("notify_parent")
+            .execute("wake", { message: "PR ready for merge", wake_parent: true });
+          assert.equal(quiet.details.wake_requested, false);
+          assert.equal(waking.details.wake_requested, true);
+          assert.notDeepEqual(quiet.content, waking.content);
         }
         if (scenario === "ui") handlers.get("ui_prompt_start")!({}, ctx);
         if (scenario === "user-input") {
