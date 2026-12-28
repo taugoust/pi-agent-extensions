@@ -1184,7 +1184,7 @@ test("persisted pre-gate resume failure does not become the current task attempt
     assert.equal(next.attempt, 2);
     assert.notEqual(next.jobId, failedGroupId);
     assert.equal(restored.byChild(owner, taskId).child.childId, next.childId);
-    await restored.refresh(owner);
+    await restored.awaitGoalReady(owner, next);
     assert.equal(launches, 1);
   } finally {
     if (previousLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
