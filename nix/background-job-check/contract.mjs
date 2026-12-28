@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { commandAuthority, installCommandAuthority } from "./out/shared/command-authority.js";
+import { localJobController, parentJobBroker } from "./out/shared/background-job.js";
 
 process.env.PI_SUPERVISED = "1";
 const module = await import("./out/background-job/index.js");
@@ -53,7 +55,7 @@ if (!blocked)
 await handlers.get("session_shutdown")({ reason: "quit" }, initialContext);
 
 delete process.env.PI_SUPERVISED;
-globalThis.__paeCommandAuthorityV1 = { protocol: 1, active: true, consume: () => false };
+installCommandAuthority({ active: true, consume: () => false });
 const nativeExtension = (await import("./out/background-job/index.js?native-contract")).default;
 const nativeTools = new Map();
 const nativeHandlers = new Map();
@@ -94,7 +96,7 @@ try {
 }
 if (!receiptBlocked)
   throw new Error("background start was not bound to an exact Permission Gate receipt");
-delete globalThis.__paeCommandAuthorityV1;
+installCommandAuthority(undefined);
 for (const handler of nativeHandlers.get("session_shutdown") ?? [])
   await handler({ reason: "quit" }, nativeContext);
 
@@ -166,7 +168,7 @@ const terminalOutput = async (execute, job_id) => {
 const beforeReload = await loadHarness("before-reload");
 const { initialVerification, runVerification, recoverVerification } =
   await import("./out/subagent/acceptance.js");
-const controller = globalThis.__paeLocalJobControllerV1;
+const controller = localJobController(reloadContext.sessionManager.getSessionId());
 await assert.rejects(controller.startVerification("readonly", "printf forbidden"), /cannot expand/);
 verificationTools = ["bash"];
 await assert.rejects(
@@ -174,8 +176,7 @@ await assert.rejects(
   /permission authority unavailable/,
 );
 const receipts = new Map();
-globalThis.__paeCommandAuthorityV1 = {
-  protocol: 1,
+installCommandAuthority({
   active: true,
   async authorize(id, command, cwd, owner) {
     assert.equal(owner, "reload-session");
@@ -187,7 +188,7 @@ globalThis.__paeCommandAuthorityV1 = {
     receipts.delete(id);
     return receipt?.command === command && receipt.cwd === cwd;
   },
-};
+});
 const { mkdtemp, rm } = await import("node:fs/promises");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
@@ -265,8 +266,8 @@ try {
     assert.equal(record.runs[0].stdout, " literal stdout\n");
     assert.equal(record.runs[0].stderr, " literal stderr\n");
   }
-  const authorize = globalThis.__paeCommandAuthorityV1.authorize;
-  globalThis.__paeCommandAuthorityV1.authorize = async () => {
+  const authorize = commandAuthority.authorize;
+  commandAuthority.authorize = async () => {
     throw new Error("explicit permission denial");
   };
   const deniedGates = [{ command: "printf MUST_NOT_RUN" }],
@@ -274,7 +275,7 @@ try {
   await runVerification(denied, deniedGates, supervised, () => {});
   assert.equal(denied.status, "unavailable");
   assert.equal(denied.runs[0].dispatchState, "not-dispatched");
-  globalThis.__paeCommandAuthorityV1.authorize = authorize;
+  commandAuthority.authorize = authorize;
   // A real supervised process exists even when the launch receipt is lost.
   const lostGates = [{ command: "printf 'before lost receipt'; sleep 30", timeoutMs: 10000 }];
   const lost = initialVerification(verifyIdentity, lostGates);
@@ -354,7 +355,7 @@ try {
   );
 } finally {
   reloadContext.cwd = originalCwd;
-  delete globalThis.__paeCommandAuthorityV1;
+  installCommandAuthority(undefined);
   if (previousManifest === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
   else process.env.PI_TUI_WORKER_MANIFEST = previousManifest;
   delete reloadContext.sessionManager.getSessionFile;
@@ -370,14 +371,17 @@ const started = await beforeReload.tool.execute(
 );
 if (!started.details?.job_id || started.details.status !== "running")
   throw new Error("reload fixture did not start");
-const oldReadonly = globalThis.__paeHarnessReadOnlyV1;
-if (oldReadonly?.protocol !== 1 || oldReadonly.jobs?.sessionId !== "reload-session")
+const oldReadonly = globalThis.__paeHarnessReadOnlyV1?.jobs;
+if (
+  globalThis.__paeHarnessReadOnlyV1?.protocol !== 1 ||
+  oldReadonly?.sessionId !== "reload-session"
+)
   throw new Error("read-only jobs API was not published for the owner session");
-const ownedSnapshot = await oldReadonly.jobs.list({ sessionId: "reload-session", limit: 10 });
+const ownedSnapshot = await oldReadonly.list({ sessionId: "reload-session", limit: 10 });
 if (!ownedSnapshot.items.some((job) => job.jobId === started.details.job_id))
   throw new Error("read-only list omitted owner job");
 await new Promise((resolve) => setTimeout(resolve, 300));
-const ownerOutput = await oldReadonly.jobs.output({
+const ownerOutput = await oldReadonly.output({
   sessionId: "reload-session",
   jobId: started.details.job_id,
   maxBytes: 100,
@@ -386,7 +390,7 @@ if (!ownerOutput.item?.text.includes("before-reload"))
   throw new Error("read-only output omitted job output");
 let foreignOutputBlocked = false;
 try {
-  await oldReadonly.jobs.output({ sessionId: "other-session", jobId: started.details.job_id });
+  await oldReadonly.output({ sessionId: "other-session", jobId: started.details.job_id });
 } catch {
   foreignOutputBlocked = true;
 }
@@ -396,7 +400,7 @@ await beforeReload.handlers.get("session_shutdown")({ reason: "reload" }, reload
 const afterReload = await loadHarness("after-reload");
 let staleServiceRejected = false;
 try {
-  await oldReadonly.jobs.list({ sessionId: "reload-session", limit: 10 });
+  await oldReadonly.list({ sessionId: "reload-session", limit: 10 });
 } catch {
   staleServiceRejected = true;
 }
@@ -406,7 +410,7 @@ const recovered = await terminalOutput(
     afterReload.tool.execute("reload-output", params, undefined, undefined, reloadContext),
   started.details.job_id,
 );
-const broker = globalThis.__paeParentJobBrokerV1;
+const broker = parentJobBroker(reloadContext.sessionManager.getSessionId());
 const { resolveLocalPlacement } = await import("./out/background-job/tmux.js");
 const identity = {
   sessionId: "reload-session",

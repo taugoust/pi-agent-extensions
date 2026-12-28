@@ -8,7 +8,17 @@ import { once } from "node:events";
 import { mock } from "node:test";
 import { fileURLToPath } from "node:url";
 import gate from "./out/permission-gate/index.js";
+import { installAgentSH } from "./out/sandbox/api.js";
+import { installWorkerInteractions } from "./out/shared/foreground-tasks.js";
 import { registerBashCommandTransform } from "./out/shared/bash-command-transform.js";
+import {
+  commandAuthority as installedCommandAuthority,
+  installCommandAuthority,
+} from "./out/shared/command-authority.js";
+import {
+  currentSubagentPermissionAuthority,
+  currentSubagentPermissionSelection,
+} from "./out/shared/subagent-permission.js";
 
 const assert = (condition, message) => {
   if (!condition) throw new Error(message);
@@ -59,7 +69,9 @@ function createContext(options = {}) {
   return {
     cwd: "/exact/workspace",
     mode: "tui",
-    sessionManager: { getSessionId: () => options.sessionId || "permission-gate-test-session" },
+    sessionManager: options.sessionManager || {
+      getSessionId: () => options.sessionId || "permission-gate-test-session",
+    },
     hasUI: options.hasUI !== false,
     signal: controller.signal,
     controller,
@@ -144,13 +156,13 @@ async function runInheritedChild(name) {
   }
 
   let ctx = createContext(contextOptions);
+  let disposeWorkerInteractions;
   if (name.startsWith("structured-")) {
     ctx.mode = "rpc";
     ctx.ui.select = async () => {
       throw new Error("Structured headless permission used terminal UI");
     };
-    globalThis.__paeWorkerInteractionsV1 = {
-      protocol: 1,
+    disposeWorkerInteractions = installWorkerInteractions({
       mode: "headless",
       workerEpoch: "test-worker",
       async request(input, signal) {
@@ -183,7 +195,7 @@ async function runInheritedChild(name) {
           value: name === "structured-deny" ? "Deny" : "Allow",
         };
       },
-    };
+    });
   }
   if (name === "transform-order") {
     registerBashCommandTransform(
@@ -203,8 +215,8 @@ async function runInheritedChild(name) {
   }
   gate(pi);
   assert(
-    JSON.stringify(globalThis.__paeSubagentPermissionSelectionV1) ===
-      JSON.stringify({ protocol: 1, selected: true, conflict: false }),
+    JSON.stringify(currentSubagentPermissionSelection()) ===
+      JSON.stringify({ selected: true, conflict: false }),
     "guard selection was not published before session start",
   );
   const operator = globalThis.__PAE_PERMISSION_GATE_OPERATOR_V1__;
@@ -217,7 +229,7 @@ async function runInheritedChild(name) {
   await pi.handlers.get("session_start")({}, ctx);
   if (
     !["bad-hello", "transport-eof"].includes(name) &&
-    globalThis.__paeSubagentPermissionAuthorityV1.active
+    currentSubagentPermissionAuthority().active
   ) {
     assert(operator.status(sessionId).enabled, "independent session did not default on");
     rejectsMode(() => operator.status("stale-session"));
@@ -225,19 +237,19 @@ async function runInheritedChild(name) {
     rejectsMode(() => operator.applyMode(sessionId, "off"));
   }
   if (name === "operator-off") {
-    const commandAuthority = globalThis.__paeCommandAuthorityV1;
+    const commandAuthority = installedCommandAuthority;
     commandAuthority.active = false;
     rejectsMode(() => operator.applyMode(sessionId, false));
     commandAuthority.active = true;
-    globalThis.__paeCommandAuthorityV1 = {};
+    installCommandAuthority({});
     rejectsMode(() => operator.status(sessionId));
-    globalThis.__paeCommandAuthorityV1 = commandAuthority;
-    globalThis.__AGENTSH_PI__ = {
+    installCommandAuthority(commandAuthority);
+    const disposeAgentSH = installAgentSH({
       getSupervisorState: () => ({ configured: true, active: true, protocol: "rest" }),
       exec() {},
-    };
+    });
     rejectsMode(() => operator.applyMode(sessionId, false));
-    delete globalThis.__AGENTSH_PI__;
+    disposeAgentSH();
     assert(operator.status(sessionId).enabled, "authority loss changed prompt mode");
     assert(pi.modeEvents.length === 0, "rejected mode operation emitted an event");
     assert(operator.applyMode(sessionId, false).enabled === false, "operator mode not applied");
@@ -293,10 +305,7 @@ async function runInheritedChild(name) {
         denied?.block === true && denied.terminate !== true,
         "invalid Bash did not return a recoverable rejection",
       );
-      assert(
-        globalThis.__paeSubagentPermissionAuthorityV1.active,
-        "invalid Bash poisoned child authority",
-      );
+      assert(currentSubagentPermissionAuthority().active, "invalid Bash poisoned child authority");
     }
     for (const command of [undefined, null, 42, "", " \n\t", ...oversized]) {
       const denied = await tool(
@@ -311,10 +320,7 @@ async function runInheritedChild(name) {
         denied?.block === true && denied.terminate !== true,
         "invalid job did not return a recoverable rejection",
       );
-      assert(
-        globalThis.__paeSubagentPermissionAuthorityV1.active,
-        "invalid job poisoned child authority",
-      );
+      assert(currentSubagentPermissionAuthority().active, "invalid job poisoned child authority");
     }
     assert(operator.status(sessionId).enabled, "invalid input disabled the operator service");
   }
@@ -369,7 +375,7 @@ async function runInheritedChild(name) {
       }
     }
   } else if (name === "oversized-child") {
-    const authority = globalThis.__paeSubagentPermissionAuthorityV1;
+    const authority = currentSubagentPermissionAuthority();
     for (const command of ["x".repeat(32 * 1024 + 1), "é".repeat(16 * 1024 + 1)]) {
       const denied = await authority.authorize(
         {
@@ -403,7 +409,7 @@ async function runInheritedChild(name) {
       );
     }
   } else if (name === "child-allow") {
-    const authority = globalThis.__paeSubagentPermissionAuthorityV1;
+    const authority = currentSubagentPermissionAuthority();
     assert(authority?.active === true, "child authority was not published after session start");
     childAuthorization = await authority.authorize(
       {
@@ -417,7 +423,7 @@ async function runInheritedChild(name) {
       ctx.signal,
     );
   } else if (name === "reload-child") {
-    const authority = globalThis.__paeSubagentPermissionAuthorityV1;
+    const authority = currentSubagentPermissionAuthority();
     assert(authority?.active === true, "reload child authority was not active initially");
     await pi.handlers.get("session_shutdown")({ reason: "reload" }, ctx);
     assert(authority.active === false, "reload-suspended child authority remained launchable");
@@ -443,10 +449,10 @@ async function runInheritedChild(name) {
 
     const reloadedGate = (await import("./out/permission-gate/index.js?hot-reload")).default;
     pi = createPi();
-    ctx = createContext({ ...contextOptions, sessionId: "permission-gate-test-session" });
+    ctx = createContext({ ...contextOptions, sessionManager: ctx.sessionManager });
     reloadedGate(pi);
-    authorityStable = globalThis.__paeSubagentPermissionAuthorityV1 === authority;
     await pi.handlers.get("session_start")({ reason: "reload" }, ctx);
+    authorityStable = currentSubagentPermissionAuthority() === authority;
     rejectsMode(() => operator.applyMode(sessionId, true));
     assert(
       globalThis.__PAE_PERMISSION_GATE_OPERATOR_V1__ !== operator,
@@ -458,7 +464,7 @@ async function runInheritedChild(name) {
     );
     childAuthorization = await pending;
   } else if (name === "new-session-child") {
-    const oldAuthority = globalThis.__paeSubagentPermissionAuthorityV1;
+    const oldAuthority = currentSubagentPermissionAuthority();
     await pi.handlers.get("session_shutdown")({ reason: "new" }, ctx);
     oldAuthorityActive = oldAuthority.active;
     ctx = createContext({ ...contextOptions, sessionId: "permission-gate-second-session" });
@@ -469,7 +475,7 @@ async function runInheritedChild(name) {
         .enabled,
       "new session inherited off mode",
     );
-    const newAuthority = globalThis.__paeSubagentPermissionAuthorityV1;
+    const newAuthority = currentSubagentPermissionAuthority();
     authorityStable = newAuthority === oldAuthority;
     childAuthorization = await newAuthority.authorize(
       {
@@ -491,7 +497,7 @@ async function runInheritedChild(name) {
     );
   }
   delete globalThis.__piPaseoRemoteUiV1;
-  delete globalThis.__paeWorkerInteractionsV1;
+  disposeWorkerInteractions?.();
   process.stdout.write(
     JSON.stringify({
       structuredSelections,
@@ -501,7 +507,7 @@ async function runInheritedChild(name) {
       childAuthorization,
       authorityStable,
       oldAuthorityActive,
-      childAuthorityActive: globalThis.__paeSubagentPermissionAuthorityV1?.active,
+      childAuthorityActive: currentSubagentPermissionAuthority()?.active,
       selections: ctx.selections.map((selection) => ({
         title: selection.title,
         choices: selection.choices,
@@ -1370,14 +1376,14 @@ async function runLegacyChecks() {
   }
 
   process.env.PI_SUPERVISED = "1";
-  globalThis.__AGENTSH_PI__ = {
+  const disposeAgentSH = installAgentSH({
     getSupervisorState() {
       return { configured: true, active: true, protocol: "rest", status: "connected" };
     },
     async exec() {
       return { exitCode: 0 };
     },
-  };
+  });
   const activePi = createPi();
   gate(activePi);
   const activeResult = await activePi.handlers.get("tool_call")(dangerous, createContext());
@@ -1398,7 +1404,7 @@ async function runLegacyChecks() {
     "active full AgentSH background start was blocked by the duplicate permission gate " +
       "rather than its own backend guard",
   );
-  delete globalThis.__AGENTSH_PI__;
+  disposeAgentSH();
   delete process.env.PI_SUPERVISED;
 }
 

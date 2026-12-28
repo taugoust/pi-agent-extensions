@@ -2,34 +2,26 @@
 set -euo pipefail
 
 workdir="$TMPDIR/permission-gate-check"
-mkdir -p "$workdir/src/permission-gate" "$workdir/src/shared" "$workdir/out"
-cp "$src"/permission-gate/index.ts "$workdir/src/permission-gate/index.ts"
-cp "$src"/permission-gate/settings.ts "$workdir/src/permission-gate/settings.ts"
-cp "$src"/permission-gate/wire-machine.ts "$workdir/src/permission-gate/"
-cp "$src"/permission-gate/wire-machine.test.ts "$workdir/src/permission-gate/"
-cp "$src"/shared/extension-defaults.ts "$workdir/src/shared/extension-defaults.ts"
-mkdir -p "$workdir/out/shared"
-cp "$src"/shared/extension-config-manifest.json "$workdir/out/shared/extension-config-manifest.json"
-cp "$src"/shared/agentsh-mode.ts "$workdir/src/shared/agentsh-mode.ts"
-cp "$src"/shared/bash-command-transform.ts "$workdir/src/shared/bash-command-transform.ts"
-cp "$src"/shared/subagent-permission.ts "$workdir/src/shared/subagent-permission.ts"
-cp "$src"/shared/subagent-permission-machine.ts "$workdir/src/shared/"
-cp "$src"/shared/subagent-permission-machine.test.ts "$workdir/src/shared/"
-cp "$src"/shared/foreground-tasks.ts "$workdir/src/shared/foreground-tasks.ts"
-cp "$src"/shared/root-prompt-relay.ts "$workdir/src/shared/root-prompt-relay.ts"
-printf '%s\n' '{"type":"module"}' >"$workdir/src/package.json"
+mkdir -p "$workdir/src" "$workdir/out"
 sources=(
-  "$workdir/src/permission-gate/index.ts"
-  "$workdir/src/permission-gate/settings.ts"
-  "$workdir/src/permission-gate/wire-machine.test.ts"
-  "$workdir/src/shared/extension-defaults.ts"
-  "$workdir/src/shared/agentsh-mode.ts"
-  "$workdir/src/shared/bash-command-transform.ts"
-  "$workdir/src/shared/subagent-permission.ts"
-  "$workdir/src/shared/subagent-permission-machine.test.ts"
-  "$workdir/src/shared/foreground-tasks.ts"
-  "$workdir/src/shared/root-prompt-relay.ts"
+  permission-gate/index.ts
+  permission-gate/wire-machine.test.ts
+  shared/subagent-permission-machine.test.ts
 )
+node "$IMPORT_CLOSURE" "$src" "${sources[@]}" >"$workdir/closure.files"
+while IFS= read -r -d '' file; do
+  mkdir -p "$workdir/src/$(dirname "$file")"
+  cp "$src/$file" "$workdir/src/$file"
+  case "$file" in
+  *.ts | *.mts | *.cts) ;;
+  *)
+    mkdir -p "$workdir/out/$(dirname "$file")"
+    cp "$workdir/src/$file" "$workdir/out/$file"
+    chmod u+w "$workdir/out/$file"
+    ;;
+  esac
+done <"$workdir/closure.files"
+printf '%s\n' '{"type":"module"}' >"$workdir/src/package.json"
 tsc \
   --noCheck \
   --skipLibCheck \
@@ -39,7 +31,7 @@ tsc \
   --target es2022 \
   --rootDir "$workdir/src" \
   --outDir "$workdir/out" \
-  "${sources[@]}"
+  "${sources[@]/#/$workdir/src/}"
 
 cp "$fixtures/check.test.mjs" "$workdir/test.mjs"
 
