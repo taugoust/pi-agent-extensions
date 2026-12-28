@@ -20,6 +20,8 @@
 
 let
   registry = import ./extension-registry.nix { inherit self pi-mcp-adapter pi-openai-fast-mode; };
+  # The JS compiler API is required; callers may ship the native TypeScript 7 instead.
+  typescript = self.inputs.nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system}.typescript;
   sdk = (self.packages.${pkgs.stdenv.hostPlatform.system}.pi.override { useBun = false; });
   sdkRoot = "${sdk}/lib/node_modules/@earendil-works/pi-coding-agent";
   typeDependencies = import ./production-type-dependencies.nix { inherit pkgs; };
@@ -142,7 +144,7 @@ else
     {
       nativeBuildInputs = [
         pkgs.nodejs_24
-        pkgs.typescript
+        typescript
       ];
     }
     ''
@@ -164,7 +166,7 @@ else
 
       ${copyExtensionCommands}
       ${lib.optionalString (entryRoots != [ ]) ''
-        export NODE_PATH=${pkgs.typescript}/lib/node_modules
+        export NODE_PATH=${typescript}/lib/node_modules
         node ${./import-closure.mjs} "$sourceRoot" ${
           lib.concatMapStringsSep " " lib.escapeShellArg entryRoots
         } "''${generatedArguments[@]}" > closure.files
@@ -190,7 +192,7 @@ else
       cat > "$out/package.json" <<'EOF'
       ${builtins.toJSON manifest}
       EOF
-      export NODE_PATH=${pkgs.typescript}/lib/node_modules
+      export NODE_PATH=${typescript}/lib/node_modules
       node --preserve-symlinks ${checkTools}/production-check.mjs \
         "$out" ${sdkRoot} ${typeDependencies} "''${generatedArguments[@]}"
     ''
