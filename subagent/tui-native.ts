@@ -765,8 +765,9 @@ function noticeSummary(child: Child): string | undefined {
     } catch {
       text = "";
     }
-  // A failed run leads with its error, so the parent sees why without a result call.
-  if (child.state === "failed" && child.error)
+  // A resumable Goal worker can be waiting after a failed provider request.
+  // Lead with that error too, rather than describing it as ordinary idle work.
+  if (child.error && !text.startsWith(child.error))
     text = text ? `${child.error}\n\n${text}` : child.error;
   if (!text) return undefined;
   if (text.length <= NOTICE_SUMMARY_CHARS) return text;
@@ -873,6 +874,7 @@ const reportText = (child: Child, report: any) => {
     .join("\n\n");
   return (
     result ||
+    settledReportError(report) ||
     (child.state === "waiting"
       ? "The worker is idle and has not reported completion. " +
         "Wait for its descendants or send a follow-up."

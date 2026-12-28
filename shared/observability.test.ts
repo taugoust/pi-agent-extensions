@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import { EventEmitter } from "node:events";
 import { GoalRuntime } from "../workflows/goal/runtime.ts";
+import { createLifetime } from "./runtime-lifetime.ts";
 import { bindGoalMutations } from "../workflows/goal/mutations.ts";
 import stamp, { stampRecords } from "../stamp/index.ts";
 import progress from "../progress/index.ts";
@@ -133,6 +134,7 @@ test(
   async () => {
     const f = fixture();
     const runtime = new GoalRuntime(f.pi);
+    runtime.lifetime = createLifetime();
     runtime.bindWorkflowSession(f.ctx.sessionManager);
     bindGoalMutations(f.pi, f.ctx, runtime, { child: false, busy: () => false });
     progress(f.pi);
@@ -159,14 +161,11 @@ test(
       expect((await f.service.progress.snapshot({ sessionId: "session-1" })).data.steps).toEqual(
         params.steps,
       );
-      expect(() =>
-        prepareProgressArguments({
-          steps: [
-            { text: "one", status: "in_progress" },
-            { text: "two", status: "in_progress" },
-          ],
-        }),
-      ).toThrow();
+      const concurrentSteps = [
+        { text: "one", status: "in_progress" },
+        { text: "two", status: "in_progress" },
+      ];
+      expect(prepareProgressArguments({ steps: concurrentSteps }).steps).toEqual(concurrentSteps);
       f.setBranch([]);
       await f.emit("session_tree");
       expect((await f.service.progress.snapshot({ sessionId: "session-1" })).data.steps).toEqual(
@@ -174,6 +173,7 @@ test(
       );
     } finally {
       await f.emit("session_shutdown");
+      await runtime.lifetime.stop();
     }
   },
 );
