@@ -77,6 +77,9 @@ async function first(pi, name, ...args) {
 
 const modulePath = path.join(process.argv[2], "ssh/index.js");
 const imported = await import(pathToFileURL(modulePath).href);
+const { installAgentSH } = await import(
+  pathToFileURL(path.join(process.argv[2], "sandbox/api.js")).href
+);
 const transforms = await import(
   pathToFileURL(path.join(process.argv[2], "shared/bash-command-transform.js")).href
 );
@@ -100,7 +103,7 @@ process.env.PI_AGENTSH_RETARGET_REQUEST = requestPath;
 process.env.PI_AGENTSH_RETARGET_LOCAL_SUPPORTED = "1";
 let published;
 const execCalls = [];
-globalThis.__AGENTSH_PI__ = {
+const releaseAgentSH = installAgentSH({
   setExecutionTarget(target) {
     published = target;
   },
@@ -114,7 +117,7 @@ globalThis.__AGENTSH_PI__ = {
     execCalls.push({ command, options });
     return { exitCode: 0 };
   },
-};
+});
 
 const supervisedPi = createPi(undefined);
 extension(supervisedPi);
@@ -151,7 +154,7 @@ assert(
 );
 assert((fs.statSync(requestPath).mode & 0o777) === 0o600, "retarget request is not private");
 
-delete globalThis.__AGENTSH_PI__;
+releaseAgentSH();
 const unavailablePi = createPi(undefined);
 extension(unavailablePi);
 for (const toolName of ["bash", "write", "edit", "read"]) {
@@ -193,7 +196,6 @@ for (const name of [
   "PI_AGENTSH_RETARGET_LOCAL_SUPPORTED",
 ])
   delete process.env[name];
-delete globalThis.__AGENTSH_PI__;
 const legacyPi = createPi("legacy:/repo");
 extension(legacyPi);
 const legacyCtx = createContext(root, sessionFile);

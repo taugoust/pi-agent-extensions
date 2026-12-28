@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 const imported = await import(pathToFileURL(join(process.argv[2], "questionnaire/index.js")).href);
+const { installWorkerInteractions } = await import(
+  pathToFileURL(join(process.argv[2], "shared/foreground-tasks.js")).href
+);
 const questionnaire = imported.default?.default ?? imported.default;
 let tool;
 questionnaire({
@@ -11,6 +14,7 @@ questionnaire({
 });
 let requests = [],
   localCalls = 0;
+let releaseInteractions = () => {};
 const questions = [
   {
     id: "scope",
@@ -24,6 +28,7 @@ const ctx = {
   mode: "rpc",
   hasUI: true,
   cwd: "/fixture",
+  sessionManager: { getSessionId: () => "fixture-session" },
   ui: {
     custom() {
       throw Error("RPC must not invoke custom TUI");
@@ -32,15 +37,15 @@ const ctx = {
   abort() {},
 };
 function service(answer) {
-  globalThis.__paeWorkerInteractionsV1 = {
-    protocol: 1,
+  releaseInteractions();
+  releaseInteractions = installWorkerInteractions({
     mode: "headless",
     workerEpoch: "fixture-epoch",
     async request(input, signal) {
       requests.push({ input, signal });
       return typeof answer === "function" ? await answer(input, signal) : answer;
     },
-  };
+  });
 }
 const good = {
   kind: "questionnaire",
@@ -136,7 +141,7 @@ try {
   assert.equal(transportFailure.details.cancelledByHuman, undefined);
   assert.equal(transportFailure.details.failure?.code, "interaction_unavailable");
   assert.equal(transportFailure.isError, true);
-  delete globalThis.__paeWorkerInteractionsV1;
+  releaseInteractions();
   const serviceFailure = await execute();
   assert.equal(serviceFailure.details.failure?.code, "interaction_unavailable");
   assert.equal(serviceFailure.isError, true);
@@ -161,5 +166,5 @@ try {
   assert.equal(localCalls, 1, "existing TUI path was not used");
   console.log("headless questionnaire adapter tests passed");
 } finally {
-  delete globalThis.__paeWorkerInteractionsV1;
+  releaseInteractions();
 }

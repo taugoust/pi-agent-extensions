@@ -38,16 +38,14 @@ Optional:x=>x,Array:items=>({items})};
 const { default: questionnaire } = await import("./index.ts");
 const { QUESTIONNAIRE_TIMEOUT_MS, QUESTIONNAIRE_TIMEOUT_REASON, withQuestionnaireTimeout } =
   await import("./timeout.ts");
-const { createGoalQuestions, GOAL_QUESTION_RECORDER_KEY } =
-  await import("../workflows/goal-questions.ts");
+const { createGoalQuestions } = await import("../workflows/goal-questions.ts");
+const { installGoalQuestionRecorder } = await import("../shared/goal-question-recorder.ts");
+const { installWorkerInteractions } = await import("../shared/foreground-tasks.ts");
 const { createLifetime } = await import("../shared/runtime-lifetime.ts");
 const keys = [
-  "__paeWorkerInteractionsV1",
-  "__paeGuidanceHumanV1",
   "__piPaseoRemoteUiV1",
   "__PI_AGENTSH_PUBLISH_EVENT__",
   "__PI_AGENTSH_GET_QUESTION_ANSWER__",
-  GOAL_QUESTION_RECORDER_KEY,
 ];
 const questions = [
   {
@@ -148,15 +146,16 @@ test(
   async (t) => {
     const f = fixture(t);
     let forwardedSignal;
-    globalThis.__paeWorkerInteractionsV1 = {
-      protocol: 1,
-      mode: "headless",
-      workerEpoch: "worker",
-      request(_input, signal) {
-        forwardedSignal = signal;
-        return new Promise(() => {});
-      },
-    };
+    t.after(
+      installWorkerInteractions({
+        mode: "headless",
+        workerEpoch: "worker",
+        request(_input, signal) {
+          forwardedSignal = signal;
+          return new Promise(() => {});
+        },
+      }),
+    );
     const agent = new AbortController();
     const pending = f.execute(questions, agent.signal);
     let settled = false;
@@ -328,23 +327,26 @@ test(
       { lifetime: createLifetime() },
     );
     t.after(() => recorder.dispose());
-    globalThis.__paeWorkerInteractionsV1 = {
-      protocol: 1,
-      mode: "headless",
-      workerEpoch: "epoch",
-      request(_input, signal) {
-        forwarded = signal;
-        return new Promise(() => {});
-      },
-    };
-    globalThis[GOAL_QUESTION_RECORDER_KEY] = {
-      protocol: 1,
-      sessionId: "timeout-session",
-      request: (input, signal, upstream) =>
-        recorder.request(input, signal, (request, forwardedSignal) =>
-          upstream.request(request, forwardedSignal),
-        ),
-    };
+    t.after(
+      installWorkerInteractions({
+        mode: "headless",
+        workerEpoch: "epoch",
+        request(_input, signal) {
+          forwarded = signal;
+          return new Promise(() => {});
+        },
+      }),
+    );
+    t.after(
+      installGoalQuestionRecorder({
+        sessionId: "timeout-session",
+        workerEpoch: "epoch",
+        request: (input, signal, upstream) =>
+          recorder.request(input, signal, (request, forwardedSignal) =>
+            upstream.request(request, forwardedSignal),
+          ),
+      }),
+    );
     const pending = f.execute();
     const question = recorder.snapshot()[0];
     assert.equal(question.status, "pending");
@@ -402,15 +404,16 @@ test(
   async (t) => {
     const f = fixture(t);
     let forwarded;
-    globalThis.__paeWorkerInteractionsV1 = {
-      protocol: 1,
-      mode: "headless",
-      workerEpoch: "epoch",
-      request(_input, signal) {
-        forwarded = signal;
-        return new Promise(() => {});
-      },
-    };
+    t.after(
+      installWorkerInteractions({
+        mode: "headless",
+        workerEpoch: "epoch",
+        request(_input, signal) {
+          forwarded = signal;
+          return new Promise(() => {});
+        },
+      }),
+    );
     const parent = new AbortController();
     const pending = f.execute(questions, parent.signal);
     parent.abort();

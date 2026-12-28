@@ -46,6 +46,10 @@ async function emit(pi, event, payload, ctx) {
 async function main() {
   const moduleUrl = pathToFileURL(path.join(process.argv[2], "direnv/index.js")).href;
   const imported = await import(moduleUrl);
+  const { installAgentSH } = await import(
+    pathToFileURL(path.join(process.argv[2], "sandbox/api.js")).href
+  );
+  let releaseAgentSH = () => {};
   const direnv = imported.default?.default ?? imported.default ?? imported;
   assert(typeof direnv === "function", "direnv module did not export a function");
 
@@ -79,7 +83,7 @@ async function main() {
     "AGENTSH_PERMISSION_GATE_SOCKET",
   ])
     delete process.env[name];
-  delete globalThis.__AGENTSH_PI__;
+  releaseAgentSH();
   process.env.DIRENV_CHECK_UNSET = "remove-me";
   {
     const pi = createPi();
@@ -112,14 +116,14 @@ async function main() {
   // Discovery must refresh once after all startup hooks, or refuse a failed/missing
   // attachment without ever falling back to project code in the trusted parent.
   for (const attachment of ["connected", "error", "missing"]) {
-    delete globalThis.__AGENTSH_PI__;
+    releaseAgentSH();
     const pi = createPi();
     direnv(pi);
     const ctx = createContext(tempRoot);
     let status = "inactive";
     let refreshes = 0;
     if (attachment !== "missing") {
-      globalThis.__AGENTSH_PI__ = {
+      releaseAgentSH = installAgentSH({
         getSupervisorState() {
           return { configured: true, active: status === "connected", protocol: "rest", status };
         },
@@ -128,7 +132,7 @@ async function main() {
           refreshes += 1;
           return { state: "loaded" };
         },
-      };
+      });
     }
     pi.on("session_start", async () => {
       await Promise.resolve();
@@ -162,7 +166,7 @@ async function main() {
   let active = 0;
   let maxActive = 0;
   let nextState = "loaded";
-  globalThis.__AGENTSH_PI__ = {
+  releaseAgentSH = installAgentSH({
     getSupervisorState() {
       return { configured: true, active: true, protocol: "rest", status: "connected" };
     },
@@ -181,7 +185,7 @@ async function main() {
         duration_ms: 1,
       };
     },
-  };
+  });
   {
     const pi = createPi();
     direnv(pi);
@@ -243,7 +247,7 @@ async function main() {
   }
 
   // Missing/old sandbox integration fails closed: no trusted-parent fallback.
-  delete globalThis.__AGENTSH_PI__;
+  releaseAgentSH();
   fs.writeFileSync(spawnMarker, "");
   {
     const pi = createPi();
