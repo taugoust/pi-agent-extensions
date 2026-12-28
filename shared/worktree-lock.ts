@@ -1,7 +1,5 @@
-import { spawn, type SpawnOptionsWithStdioTuple } from "node:child_process";
-import { constants, createReadStream, promises as fs, type ReadStream } from "node:fs";
-
-const BUSY = 75;
+import { constants, promises as fs } from "node:fs";
+import { acquireFlock } from "./flock.ts";
 
 /**
  * Take an exclusive flock on `path`. The kernel drops it when the returned release runs or this
@@ -24,7 +22,7 @@ export async function worktreeLock(
       const opened = await handle.stat();
       if (!opened.isFile() || opened.uid !== process.getuid?.() || (opened.mode & 0o777) !== 0o600)
         throw new Error(`Unsafe worktree lock. Inspect ${path}`);
-      if (!(await flock(handle.fd, deadline - Date.now(), options.signal))) {
+      if (!(await acquireFlock(handle.fd, deadline - Date.now(), options.signal))) {
         await handle.close();
         return undefined;
       }
@@ -47,32 +45,4 @@ export async function worktreeLock(
       throw error;
     }
   }
-}
-
-/** Lock the open file description `fd` that this process shares with the flock(1) child. */
-function flock(fd: number, waitMs: number, signal?: AbortSignal): Promise<boolean> {
-  signal?.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const wait = waitMs > 0 ? ["--wait", `${waitMs / 1000}`] : ["--nonblock"];
-    // The stdin stream borrows the parent's open file description.
-    const stdin = createReadStream("", { fd, autoClose: false });
-    const options: SpawnOptionsWithStdioTuple<ReadStream, "ignore", "pipe"> = {
-      stdio: [stdin, "ignore", "pipe"],
-      // flock parses the fractional wait with the locale's decimal separator.
-      env: { ...process.env, LC_ALL: "C" },
-    };
-    const child = spawn("flock", [...wait, "-E", `${BUSY}`, "0"], options);
-    let errors = "";
-    child.stderr.on("data", (data) => (errors += data));
-    const abort = () => child.kill();
-    signal?.addEventListener("abort", abort, { once: true });
-    child.on("error", reject);
-    child.on("exit", (code) => {
-      signal?.removeEventListener("abort", abort);
-      if (signal?.aborted) reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
-      else if (code === 0) resolve(true);
-      else if (code === BUSY) resolve(false);
-      else reject(new Error(`flock failed: ${errors.trim() || code}`));
-    });
-  });
 }
