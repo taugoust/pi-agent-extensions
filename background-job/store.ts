@@ -40,7 +40,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { processIdentityEnvironment } from "../shared/process-identity.mjs";
 import {
   JOB_ID_PATTERN,
@@ -1289,11 +1289,15 @@ export class JobStore {
   }
 
   private async deliveryLockRoot(): Promise<string> {
+    const runtime = process.env.XDG_RUNTIME_DIR;
+    if (!runtime || !isAbsolute(runtime))
+      throw new Error("Background-job delivery needs an absolute XDG_RUNTIME_DIR");
+    await this.assertPrivateDirectory(runtime);
     const canonicalRoot = await realpath(this.root);
     const key = createHash("sha256")
       .update(JSON.stringify([canonicalRoot, delivery.owner.hostname, delivery.owner.machineId]))
       .digest("hex");
-    const root = `/tmp/pi-job-delivery-${process.getuid!()}-${key}`;
+    const root = join(runtime, `pi-job-delivery-${process.getuid!()}-${key}`);
     await mkdir(root, { recursive: true, mode: 0o700 });
     await this.assertPrivateDirectory(root);
     return root;

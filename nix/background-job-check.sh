@@ -7,6 +7,8 @@ workdir="$TMPDIR/background-job-check"
 srcdir="$workdir/src"
 outdir="$workdir/out"
 mkdir -p "$workdir/home" "$workdir/tmp"
+mkdir -m 700 "$workdir/runtime"
+export XDG_RUNTIME_DIR="$workdir/runtime"
 
 sources=(
   background-job/index.ts

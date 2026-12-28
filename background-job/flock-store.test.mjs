@@ -47,6 +47,12 @@ test("delivery lifetime survives job removal but not owner exit or job children"
       ":",
       Buffer.alloc(0),
     );
+    const runtime = process.env.XDG_RUNTIME_DIR;
+    delete process.env.XDG_RUNTIME_DIR;
+    await assert.rejects(alias.claimDelivery(id, "owner", sessionFile));
+    process.env.XDG_RUNTIME_DIR = join(root, "alias");
+    await assert.rejects(alias.claimDelivery(id, "owner", sessionFile));
+    process.env.XDG_RUNTIME_DIR = runtime;
     assert.equal(await alias.claimDelivery(id, "owner", sessionFile), "send");
     await rm(store.path(id, "delivery-claim.json"));
     const child = spawn(
