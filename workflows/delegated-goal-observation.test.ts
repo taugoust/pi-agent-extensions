@@ -6,7 +6,6 @@ import { DelegatedGoalRegistry, type DelegatedGoalEntry } from "./delegated-goal
 const entry: DelegatedGoalEntry = {
   id: "00000000-0000-4000-8000-000000000001",
   revision: 1,
-  policyRevision: 1,
   text: "Goal",
   status: "active",
   tasks: [],
@@ -105,7 +104,6 @@ test("observation merges fields, revisions, restart proof and retryable pause ev
   });
   assert.equal(stopped.entry?.status, "paused");
   assert.equal(stopped.entry?.tokensUsed, 7);
-  assert.equal(stopped.entry?.policyRevision, 2);
   assert.equal(stopped.entry?.revision, 2);
   assert.equal(stopped.reconcilePause, true);
   assert.equal(stopped.retryablePause, false);

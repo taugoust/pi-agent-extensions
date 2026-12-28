@@ -177,7 +177,6 @@ test(
               assert.equal(updated.status, "paused");
               assert.equal(updated.child, null);
               assert.equal(updated.revision, original.revision + 1);
-              assert.equal(updated.policyRevision, original.policyRevision);
               assert.equal(updated.tasks[0].text, "Create isolated worktrees before editing");
               assert.equal(updated.tasks[0].status, "pending");
               assert.equal(updated.tasks[1].id, original.tasks[0].id);

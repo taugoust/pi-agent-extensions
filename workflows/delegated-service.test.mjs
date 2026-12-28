@@ -215,7 +215,6 @@ test("saved model selection persists and reaches new coordinator launch entries"
   const updated = (await manage({ action: "update", goal_id: created.id, model: changedModel }))
     .goal;
   assert.equal(updated.model, changedModel);
-  assert.ok(updated.policyRevision > created.policyRevision);
   const combined = (
     await manage({
       action: "update",
@@ -226,7 +225,6 @@ test("saved model selection persists and reaches new coordinator launch entries"
     })
   ).goal;
   assert.equal(combined.model, initialModel);
-  assert.ok(combined.policyRevision > updated.policyRevision);
   assert.equal(combined.tasks.length, 1);
   assert.equal((await manage({ action: "status", goal_id: created.id })).goal.model, initialModel);
   assert.equal((await backend.load()).entries[0].model, initialModel);
@@ -953,7 +951,6 @@ test("saved PR cleanup reads exact Taskwarrior provenance without changing it", 
     "diagnostics",
     "story",
     "observation",
-    "policyRevision",
     "id",
     "revision",
     "text",
@@ -2189,7 +2186,6 @@ test(
     assert.equal(updated.status, "paused");
     assert.equal(updated.child, null);
     assert.equal(updated.revision, e.revision + 1);
-    assert.equal(updated.policyRevision, e.policyRevision);
     assert.equal(updated.tasks.length, 4);
     assert.equal(updated.tasks[0].text, "Create dedicated worktrees and branches before edits");
     assert.equal(updated.tasks[0].status, "pending");
@@ -3287,7 +3283,7 @@ test(
 );
 
 test(
-  "assigned limits API is available while busy and fences identity, revision, extra fields " +
+  "assigned limits API is available while busy and fences identity, activation, extra fields " +
     "and replays",
   async () => {
     const root = mkdtempSync(join(tmpdir(), "assigned-limit-service-"));
@@ -3305,15 +3301,12 @@ test(
           status: "active",
           tokensUsed: 50,
         },
-        policyRevision: 4,
         continuationLimits: { automaticTurns: 8, noProgressTurns: 3 },
         settings: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
         snapshotSettingsApplicationState: () => ({}),
-        updateGoalLimits(ctx, id, revision, budget, limits) {
-          if (id !== this.activeGoal.id || revision !== this.policyRevision)
-            throw Error("Goal identity or policy revision changed");
-          calls.push({ id, revision, budget, limits });
-          this.policyRevision++;
+        updateGoalLimits(ctx, id, budget, limits) {
+          if (id !== this.activeGoal.id) throw Error("Goal identity changed");
+          calls.push({ id, budget, limits });
         },
       };
       const ctx = {
@@ -3350,24 +3343,23 @@ test(
         action: "goal.limits",
         expectedGoalId: "assigned",
         expectedActivationId: "assigned-activation",
-        expectedPolicyRevision: 4,
         tokenBudget: null,
         continuationLimits: { automaticTurns: 5, noProgressTurns: null },
       };
       await assert.rejects(service.handle({ ...request, serviceEpoch: randomUUID() }));
       await assert.rejects(service.handle({ ...request, objective: "not allowed" }));
       await assert.rejects(service.handle({ ...request, expectedActivationId: "stale" }));
-      await assert.rejects(service.handle({ ...request, expectedPolicyRevision: 3 }));
+      await assert.rejects(service.handle({ ...request, expectedGoalId: "foreign" }));
       const snapshot = await service.handle(request);
       assert.equal(snapshot.capabilities.goalLimitEditing, true);
-      assert.equal(snapshot.goal.policyRevision, 5);
       assert.deepEqual(snapshot.goal.effectiveLimits, runtime.continuationLimits);
       assert.equal(calls.length, 1);
       assert.equal(calls[0].budget, null);
       await service.handle(request);
       assert.equal(calls.length, 1);
-      await assert.rejects(service.handle({ ...request, requestId: randomUUID() }));
       await assert.rejects(service.handle({ ...request, tokenBudget: 100 }));
+      await service.handle({ ...request, requestId: randomUUID() });
+      assert.equal(calls.length, 2);
     } finally {
       service?.dispose();
       rmSync(root, { recursive: true, force: true });

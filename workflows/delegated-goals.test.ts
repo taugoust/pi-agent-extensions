@@ -167,19 +167,16 @@ test("saved goal brief creation, atomic replacement and legacy absence", async (
   let entry = f.registry.snapshot().entries[0];
   assert.equal(entry.brief, initialBrief);
   assert.equal(entry.brief?.length, 4_000, "the runtime accepts the full brief limit");
-  const initialPolicyRevision = entry.policyRevision;
 
   const briefOnly = await f.act(entry, "goals.tasks", { brief: "Brief-only replacement" });
   entry = briefOnly.entries[0];
   assert.equal(entry.brief, "Brief-only replacement");
-  assert.equal(entry.policyRevision, initialPolicyRevision + 1);
 
   const taskOnly = await f.act(entry, "goals.tasks", {
     taskEdits: [{ text: "Add a task" }],
   });
   entry = taskOnly.entries[0];
   assert.equal(entry.brief, "Brief-only replacement", "task-only updates preserve the brief");
-  assert.equal(entry.policyRevision, initialPolicyRevision + 1);
 
   const replaced = await f.act(entry, "goals.tasks", {
     brief: "Replacement instructions",
@@ -188,12 +185,10 @@ test("saved goal brief creation, atomic replacement and legacy absence", async (
   entry = replaced.entries[0];
   assert.equal(entry.brief, "Replacement instructions");
   assert.equal(entry.tasks.length, 2, "brief and checklist edits apply together");
-  assert.equal(entry.policyRevision, initialPolicyRevision + 2);
 
   const cleared = await f.act(entry, "goals.tasks", { brief: "" });
   entry = cleared.entries[0];
   assert.equal(entry.brief, undefined, "an empty brief clears it");
-  assert.equal(entry.policyRevision, initialPolicyRevision + 3);
 
   const beforeFailure = f.registry.snapshot();
   await assert.rejects(f.act(entry, "goals.tasks", { brief: "b".repeat(4_001) }));
@@ -1290,7 +1285,6 @@ test("usage-only observations share the execution control-fence semantics", asyn
   await f.registry.refresh();
   const usage = f.registry.snapshot();
   assert.equal(usage.entries[0].revision, before.entries[0].revision);
-  assert.equal(usage.entries[0].policyRevision, before.entries[0].policyRevision);
   assert.ok(usage.revision > before.revision);
   assert.equal(usage.entries[0].tokensUsed, 123);
   f.executor.observe = async () => ({

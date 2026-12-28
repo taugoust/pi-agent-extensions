@@ -21,7 +21,6 @@ import {
   mergeObservedMetadata,
   OBSERVED_FIELDS,
   nextStatus,
-  bumpPolicyRevision,
   controlFingerprint,
   normalizeTaskDescriptions,
   type MutationFacts,
@@ -309,7 +308,6 @@ export function step(state: State, event: Event): Result {
           const facts = event.normalization[entry.id];
           if (!facts) return reject("Missing delegated goal normalization facts");
           normalizeTaskDescriptions(entry, facts);
-          entry.policyRevision ??= entry.revision;
           delete entry.observation;
           delete entry.piAuto;
         }
@@ -321,7 +319,6 @@ export function step(state: State, event: Event): Result {
         const entry = structuredClone(event.entry);
         const previous = JSON.stringify(entry);
         const previousControl = controlFingerprint(entry);
-        const previousStatus = entry.status;
         applyObservedFields(entry, event.observed, OBSERVED_FIELDS);
         mergeObservedMetadata(entry, event.observed);
         normalizeTaskDescriptions(entry, event.normalization);
@@ -344,10 +341,7 @@ export function step(state: State, event: Event): Result {
           }
         }
         const changed = JSON.stringify(entry) !== previous;
-        if (changed) {
-          if (entry.status !== previousStatus) bumpPolicyRevision(entry);
-          if (controlFingerprint(entry) !== previousControl) entry.revision++;
-        }
+        if (changed && controlFingerprint(entry) !== previousControl) entry.revision++;
         return {
           ok: true,
           state: {
@@ -378,11 +372,9 @@ export function step(state: State, event: Event): Result {
               !Number.isFinite(Date.parse(proof.stoppedAt))))
         )
           return { ok: false, reason: "Verified Goal stop identity does not match" };
-        const previousStatus = entry.status;
         entry.status = nextStatus(entry, "paused");
         if (proof) entry.stopProof = structuredClone(proof);
         entry.waiting = null;
-        if (entry.status !== previousStatus) bumpPolicyRevision(entry);
         entry.revision++;
         return {
           ok: true,
@@ -547,10 +539,7 @@ export function step(state: State, event: Event): Result {
       // Only Pi Auto host PR registration is bound to the revision it was checked against. Its
       // stopped attempt and origins must not change under it (Draft isolation).
       case "revision": {
-        const matches =
-          event.request.action === "goals.limits"
-            ? event.entry?.policyRevision === event.request.expectedPolicyRevision
-            : event.entry?.revision === event.request.expectedEntryRevision;
+        const matches = event.entry?.revision === event.request.expectedEntryRevision;
         return event.entry && matches ? accept() : reject("Goal identity or revision changed");
       }
       case "pause":

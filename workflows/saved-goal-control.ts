@@ -218,7 +218,7 @@ export function savedGoalBudgetUpdate(
   if (!entry) throw new Error("Saved Goal not found for this budget update");
   return {
     action: "goals.limits" as const,
-    expectedPolicyRevision: entry.policyRevision ?? entry.revision,
+    expectedEntryRevision: entry.revision,
     tokenBudget: params.token_budget,
     continuationLimits: structuredClone(entry.continuationLimits ?? {}),
   };

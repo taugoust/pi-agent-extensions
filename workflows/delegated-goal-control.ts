@@ -23,7 +23,6 @@ import {
   PAUSE_OBSERVED_FIELDS,
   belongsToAttempt,
   budget,
-  bumpPolicyRevision,
   mayHaveCompleted,
 } from "./delegated-goal-transitions.ts";
 
@@ -51,8 +50,6 @@ export type ControlEvent =
   | {
       type: "entry-revised";
       entry: DelegatedGoalEntry;
-      action: string;
-      configurationChanged?: boolean;
     }
   | { type: "child-completed"; entry: DelegatedGoalEntry; observed: DelegatedGoalObservation }
   | {
@@ -154,14 +151,12 @@ export function control(event: ControlEvent): ControlResult {
       return { entry, directive: "apply" };
     }
     case "entry-revised":
-      if (event.action !== "goals.tasks" || event.configurationChanged) bumpPolicyRevision(entry);
       entry.revision++;
       break;
     case "child-completed":
       applyObservedFields(entry, event.observed, OBSERVED_FIELDS);
       mergeObservedMetadata(entry, event.observed);
       entry.waiting = null;
-      bumpPolicyRevision(entry);
       entry.revision++;
       break;
     case "pause-observed":
