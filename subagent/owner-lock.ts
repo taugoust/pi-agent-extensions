@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync } from "node:fs";
+import { closeSync, constants, openSync } from "node:fs";
 import { join } from "node:path";
-import { acquireFlock, acquireFlockSync } from "../shared/flock.ts";
+import { acquireFlock, acquireFlockSync, openPrivateFlock } from "../shared/flock.ts";
 
 /** The lock a live owning Pi holds for `owner` in the subagent state root. */
 export function ownerLockPath(root: string, owner: string): string {
@@ -44,11 +44,8 @@ export async function takeOwnerLockAsync(
   { waitMs = 0, signal }: { waitMs?: number; signal?: AbortSignal } = {},
 ): Promise<(() => void) | undefined> {
   signal?.throwIfAborted();
-  const fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  const fd = openPrivateFlock(path);
   try {
-    const info = fstatSync(fd);
-    if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid!())
-      throw new Error("Unsafe private lock file");
     if (await acquireFlock(fd, waitMs, signal)) return () => closeSync(fd);
   } catch (error) {
     closeSync(fd);
