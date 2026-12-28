@@ -5,11 +5,13 @@ import { atomicPrivateJson, readPrivateJson } from "./private-json.ts";
 type Options = {
   waitMs?: number;
   maximum?: number;
+  write?: typeof atomicPrivateJson;
 };
 type Mutation<T> = (current: unknown) => { result: T; next?: unknown };
 const locked = () => Object.assign(new Error("Private JSON file is locked"), { code: "ELOCKED" });
 
-function apply<T>(path: string, mutate: Mutation<T>, maximum?: number): T {
+function apply<T>(path: string, mutate: Mutation<T>, options: Options): T {
+  const { maximum, write = atomicPrivateJson } = options;
   let current: unknown;
   try {
     current = readPrivateJson(path, maximum);
@@ -17,7 +19,7 @@ function apply<T>(path: string, mutate: Mutation<T>, maximum?: number): T {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   const { result, next } = mutate(current);
-  if (next !== undefined) atomicPrivateJson(path, next, maximum);
+  if (next !== undefined) write(path, next, maximum);
   return result;
 }
 
@@ -33,11 +35,11 @@ export function updatePrivateJsonSync<T>(
   mutate: Mutation<T>,
   options: Options & { authority?: "held" } = {},
 ): T {
-  if (options.authority === "held") return apply(path, mutate, options.maximum);
+  if (options.authority === "held") return apply(path, mutate, options);
   const fd = openPrivateFlock(lockPath);
   try {
     if (!acquireFlockSync(fd, options.waitMs)) throw locked();
-    return apply(path, mutate, options.maximum);
+    return apply(path, mutate, options);
   } finally {
     closeSync(fd);
   }
@@ -53,7 +55,7 @@ export async function updatePrivateJson<T>(
   const fd = openPrivateFlock(lockPath);
   try {
     if (!(await acquireFlock(fd, options.waitMs, options.signal))) throw locked();
-    return apply(path, mutate, options.maximum);
+    return apply(path, mutate, options);
   } finally {
     closeSync(fd);
   }

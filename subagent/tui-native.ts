@@ -23,6 +23,7 @@ import {
   step as verificationProjectionStep,
   type Event as VerificationProjectionEvent,
 } from "./verification-projection-machine.ts";
+import { updatePrivateJsonSync } from "../shared/update-private-json.ts";
 import {
   borrowObserverLock,
   observerLockHeld,
@@ -636,6 +637,10 @@ type Group = {
     signature: string;
   };
 };
+type ObservationProjection = (
+  project: (fresh: Group, target: Child) => void,
+  workerEpoch?: string,
+) => void;
 /** One pass shares disk inventory, never cached process evidence or destructive fences. */
 type GroupInventory = Map<string, Group>;
 type AutoReapChild = { group: Group; child: Child };
@@ -991,7 +996,6 @@ export class TuiNativeManager {
   /** How long a new attempt waits for an automatic reap of the attempt it replaces. */
   successorReapWaitMs = OBSERVATION_TIMEOUT_MS;
   private groups = new Map<string, Group>();
-  private groupDiskSnapshots = new WeakMap<Group, string>();
   private cancellingChildren = new Map<string, Promise<number>>();
   private reapingChildren = new Set<string>();
   /** Settles when the automatic reap reserved in reapingChildren ends. */
@@ -1179,70 +1183,18 @@ export class TuiNativeManager {
       }
     }
   }
-  private save(g: Group, expectedSnapshot?: string) {
-    const file = join(this.root, "groups", `${g.id}.json`);
+  private save(g: Group) {
     const text = JSON.stringify(g);
-    if (g.owner !== this.owner) {
-      const baseline = expectedSnapshot ?? this.groupDiskSnapshots.get(g);
-      if (baseline === undefined) throw new Error("Foreign group snapshot is unavailable");
-      const current = this.readGroupFromDisk(g.id);
-      if (JSON.stringify(current) !== baseline)
-        throw new Error("Foreign group changed before persistence");
-      if (text === baseline) {
-        this.savedGroups.set(g.id, text);
-        this.groupDiskSnapshots.set(g, text);
-        return;
-      }
-      publishNativeGroupMembership(this.root, g);
-      this.persistenceWriter(file, g);
-      this.onInventoryChange?.();
-      this.savedGroups.set(g.id, text);
-      this.groupDiskSnapshots.set(g, text);
-      this.groupIndex.set(g.id, g.owner);
-      if (this.canEvictRetainedGroup(g)) {
-        this.groups.delete(g.id);
-        this.savedGroups.delete(g.id);
-      }
-      return;
-    }
-    if (this.savedGroups.get(g.id) === text) {
-      this.groupDiskSnapshots.set(g, text);
-      return;
-    }
-    this.refuseStaleOwnWrite(g, expectedSnapshot);
+    if (g.owner === this.owner && this.savedGroups.get(g.id) === text) return;
     publishNativeGroupMembership(this.root, g);
-    this.persistenceWriter(file, g);
+    this.persistenceWriter(join(this.root, "groups", `${g.id}.json`), g);
     this.onInventoryChange?.();
     this.savedGroups.set(g.id, text);
-    this.groupDiskSnapshots.set(g, text);
     this.groupIndex.set(g.id, g.owner);
-  }
-  /**
-   * Another process of the same session (the terminal and the Paseo side) may have written this
-   * group since this process last read or wrote it. Writing the in-memory copy would undo that
-   * change, so adopt the newer file and make the caller retry instead (#666).
-   */
-  private refuseStaleOwnWrite(g: Group, expectedSnapshot?: string): void {
-    const known = expectedSnapshot ?? this.groupDiskSnapshots.get(g) ?? this.savedGroups.get(g.id);
-    if (known === undefined) return;
-    let current: Group;
-    try {
-      current = readPrivateJson(join(this.root, "groups", `${g.id}.json`)) as Group;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-      throw error;
+    if (g.owner !== this.owner && this.canEvictRetainedGroup(g)) {
+      this.groups.delete(g.id);
+      this.savedGroups.delete(g.id);
     }
-    const currentText = JSON.stringify(current);
-    if (currentText === known) return;
-    if (current.id !== g.id || current.owner !== g.owner)
-      throw new Error("Group identity changed on disk. Refusing to overwrite it");
-    for (const key of Object.keys(g)) delete (g as any)[key];
-    Object.assign(g, current);
-    this.savedGroups.set(g.id, currentText);
-    this.groupDiskSnapshots.set(g, currentText);
-    throw new Error(
-      `Group ${g.id} changed on disk since this process read it. Reloaded it. Retry the operation`,
-    );
   }
   private reapingCompletionPath(groupId: string, token: string): string {
     if (!/^subagent-job-[a-f0-9]{24}$/.test(groupId) || !/^[a-f0-9]{24}$/.test(token))
@@ -1376,7 +1328,10 @@ export class TuiNativeManager {
   }
   private readGroupFromDisk(id: string): Group {
     if (!/^subagent-job-[a-f0-9]{24}$/.test(id)) throw new Error("Invalid native group identity");
-    const group = readPrivateJson(join(this.root, "groups", `${id}.json`)) as Group;
+    return this.validateGroup(id, readPrivateJson(join(this.root, "groups", `${id}.json`)));
+  }
+  private validateGroup(id: string, value: unknown): Group {
+    const group = value as Group;
     if (
       group.version !== 1 ||
       group.id !== id ||
@@ -1406,7 +1361,6 @@ export class TuiNativeManager {
       )
     )
       throw new Error("Invalid retained group identity");
-    this.groupDiskSnapshots.set(group, JSON.stringify(group));
     return group;
   }
   private refreshGroupIndexEntry(name: string) {
@@ -1919,27 +1873,51 @@ export class TuiNativeManager {
       return read();
     });
   }
-  private persistDeadOwnerGroup(group: Group, expectedSnapshot?: string): boolean {
+  private updateGroup<T>(group: Group, mutate: (fresh: Group) => T): T {
     if (this.owner === group.owner) {
+      group = this.groups.get(group.id) ?? group;
+      const result = mutate(group);
       this.save(group);
-      return true;
+      return result;
     }
-    let saved = false;
+    let result!: T;
     const acquired = this.withDeadOwnerLease(group.owner, () => {
-      const current = this.readGroupFromDisk(group.id);
-      const persisted = JSON.stringify(current);
-      const baseline = expectedSnapshot ?? this.groupDiskSnapshots.get(group);
-      if (
-        !current ||
-        current.owner !== group.owner ||
-        baseline === undefined ||
-        persisted !== baseline
-      )
-        return;
-      this.save(group, baseline);
-      saved = true;
+      result = updatePrivateJsonSync(
+        join(this.root, "groups", `${group.id}.json`),
+        this.ownerLockPath(group.owner),
+        (value) => {
+          const fresh = this.validateGroup(group.id, value);
+          if (fresh.owner !== group.owner)
+            throw new Error("Descendant ownership changed before persistence");
+          return { result: mutate(fresh), next: fresh };
+        },
+        { authority: "held", write: (_path, next) => this.save(next as Group) },
+      );
     });
-    return acquired && saved;
+    if (!acquired) throw new Error("Descendant owner resumed before persistence");
+    return result;
+  }
+  private updateChild(
+    group: Group,
+    child: Child,
+    mutate: (fresh: Group, target: Child) => void,
+    workerEpoch?: string,
+  ): { group: Group; child: Child } {
+    return this.updateGroup(group, (fresh) => {
+      const target = fresh.children.find((candidate) => candidate.childId === child.childId);
+      if (
+        !target ||
+        target.taskId !== child.taskId ||
+        (target.attempt ?? 1) !== (child.attempt ?? 1) ||
+        target.directory !== child.directory ||
+        (group.reapingToken !== undefined &&
+          (fresh.reaping !== true || fresh.reapingToken !== group.reapingToken)) ||
+        (workerEpoch !== undefined && this.manifest(target)?.workerEpoch !== workerEpoch)
+      )
+        throw new Error("Descendant child identity changed before persistence");
+      mutate(fresh, target);
+      return { group: fresh, child: target };
+    });
   }
   /** Takes a gone owner's lock, so its groups can be reconciled until the release runs. */
   private observerLease(owner: string): (() => void) | undefined {
@@ -2795,23 +2773,28 @@ export class TuiNativeManager {
       targets ??
       this.descendantGroups(owner, undefined, undefined, false, freshInventory, inventory);
     if (!groups.length) return groups;
-    inventory ??= new Map(groups.map((group) => [group.id, group]));
-    for (const session of new Set(groups.map((g) => g.owner))) {
-      if (this.closed) break;
-      const processGone = this.ownerGone(session);
-      for (let index = 0; index < groups.length; index++) {
-        if (this.closed) break;
-        const g = groups[index];
-        if (g.owner !== session) continue;
-        const snapshot = this.groupDiskSnapshots.get(g) ?? JSON.stringify(g);
-        for (const c of g.children) {
-          if (this.closed) break;
-          await this.observe(g, c, true);
-        }
-        if (this.closed || !processGone) continue;
-        this.persistDeadOwnerGroup(g, snapshot);
+    for (const g of groups)
+      for (const c of g.children) {
+        if (this.closed) return groups;
+        const projections: Array<(fresh: Group, target: Child) => void> = [];
+        let workerEpoch: string | undefined;
+        await this.observe(g, c, true, (project, epoch) => {
+          project(g, c);
+          projections.push(project);
+          workerEpoch = epoch ?? workerEpoch;
+        });
+        if (this.closed) return groups;
+        this.withDeadOwnerLease(g.owner, () => {
+          this.updateChild(
+            g,
+            c,
+            (fresh, target) => {
+              for (const project of projections) project(fresh, target);
+            },
+            workerEpoch,
+          );
+        });
       }
-    }
     return groups;
   }
   private worktreeReapPolicy(g: Group, c: Child, requested = false) {
@@ -2849,11 +2832,14 @@ export class TuiNativeManager {
       })
     )
       throw new Error(`Active child blocks reap: ${g.id}/${c.childId}`);
-    const persistGroup = () => this.persistDeadOwnerGroup(g);
-    if (options.cleanupWorktree && !c.cleanupWorktreeRequested) {
-      c.cleanupWorktreeRequested = true;
-      await persistGroup();
-    }
+    let workerEpoch: string | undefined;
+    const persist = (mutate: (fresh: Group, target: Child) => void) => {
+      ({ group: g, child: c } = this.updateChild(g, c, mutate, workerEpoch));
+    };
+    if (options.cleanupWorktree && !c.cleanupWorktreeRequested)
+      persist((_fresh, target) => {
+        target.cleanupWorktreeRequested = true;
+      });
     const worktreePolicy = this.worktreeReapPolicy(g, c);
     const cleanup = worktreePolicy.cleanup && !options.deferWorktrees;
     const reconcile = () =>
@@ -2868,9 +2854,13 @@ export class TuiNativeManager {
       );
     if (!c.reaped) {
       const manifest = this.manifest(c);
+      workerEpoch = manifest?.workerEpoch;
       if (manifest?.assignedGoal && !c.workerSessionId) {
-        c.workerSessionId = workerSessionId(manifest.sessionFile);
-        if (c.workerSessionId) await persistGroup();
+        const sessionId = workerSessionId(manifest.sessionFile);
+        if (sessionId)
+          persist((_fresh, target) => {
+            target.workerSessionId ??= sessionId;
+          });
       }
       if (manifest) {
         const reapOperationKey = `reap:${manifest.workerEpoch}:${
@@ -2878,54 +2868,62 @@ export class TuiNativeManager {
             ? createHash("sha256").update(options.reason!).digest("hex").slice(0, 12)
             : "verify"
         }`;
-        const priorReapRequest = c.cleanupRequests?.prepare_reap;
-        const sameReapIdentity =
-          priorReapRequest !== undefined &&
-          priorReapRequest.workerEpoch === manifest.workerEpoch &&
-          priorReapRequest.attempt === (c.attempt ?? 1);
-        const unresolvedReapRequest = sameReapIdentity && !priorReapRequest.settled;
-        const preservePriorReapRequest =
-          unresolvedReapRequest && priorReapRequest?.operationKey !== reapOperationKey;
-        const logicalReapRequestId =
-          unresolvedReapRequest && priorReapRequest
-            ? priorReapRequest.logicalRequestId
-            : `native-prepare-reap:${manifest.workerEpoch}:${randomBytes(12).toString("hex")}`;
-        const reapControl =
-          unresolvedReapRequest && priorReapRequest
-            ? priorReapRequest
-            : {
-                operationKey: reapOperationKey,
-                logicalRequestId: logicalReapRequestId,
-                requestId: logicalReapRequestId,
-                workerEpoch: manifest.workerEpoch,
-                attempt: c.attempt ?? 1,
-                settled: false,
-              };
-        c.cleanupRequests = { ...c.cleanupRequests, prepare_reap: reapControl };
-        if (!unresolvedReapRequest && !(await persistGroup()))
-          throw new Error("Reap identity changed before cleanup request persistence");
+        persist((_fresh, target) => {
+          const prior = target.cleanupRequests?.prepare_reap;
+          if (
+            prior !== undefined &&
+            prior.workerEpoch === manifest.workerEpoch &&
+            prior.attempt === (target.attempt ?? 1) &&
+            !prior.settled
+          )
+            return;
+          const logicalRequestId =
+            `native-prepare-reap:${manifest.workerEpoch}:` + randomBytes(12).toString("hex");
+          target.cleanupRequests = {
+            ...target.cleanupRequests,
+            prepare_reap: {
+              operationKey: reapOperationKey,
+              logicalRequestId,
+              requestId: logicalRequestId,
+              workerEpoch: manifest.workerEpoch,
+              attempt: target.attempt ?? 1,
+              settled: false,
+            },
+          };
+        });
+        const reapControl = c.cleanupRequests!.prepare_reap!;
+        const logicalReapRequestId = reapControl.logicalRequestId;
+        const request = (target: Child) => {
+          const current = target.cleanupRequests?.prepare_reap;
+          if (
+            !current ||
+            current.logicalRequestId !== logicalReapRequestId ||
+            current.workerEpoch !== manifest.workerEpoch ||
+            current.attempt !== (target.attempt ?? 1)
+          )
+            throw new Error("Reap request identity changed before persistence");
+          return current;
+        };
         const persistReapRequestId = async (requestId: string) => {
           // An unresolved request of another kind keeps its ID, so the worker never gets a
           // second cleanup request for one generation.
-          if (preservePriorReapRequest)
-            throw new Error(
-              "An earlier reap request of this worker is unresolved. Reap it the same way again.",
-            );
-          reapControl.requestId = requestId;
-          if (!(await persistGroup()))
-            throw new Error("Reap identity changed before canonical ID persistence");
+          persist((_fresh, target) => {
+            const current = request(target);
+            if (current.operationKey !== reapOperationKey)
+              throw new Error(
+                "An earlier reap request of this worker is unresolved. Reap it the same way again.",
+              );
+            current.requestId = requestId;
+          });
         };
         const recordReapReceipt = async (response: Awaited<ReturnType<typeof callTuiWorker>>) => {
           if (
             response.ok ||
             (response.receipt === "failed" && !["ambiguous", "stale"].includes(response.code ?? ""))
           ) {
-            const current = c.cleanupRequests?.prepare_reap;
-            if (current && current.logicalRequestId === logicalReapRequestId) {
-              current.settled = true;
-              if (!(await persistGroup()))
-                throw new Error("Reap receipt identity changed before persistence");
-            }
+            persist((_fresh, target) => {
+              request(target).settled = true;
+            });
           }
         };
         const beforeRemove = async () => {
@@ -2934,30 +2932,27 @@ export class TuiNativeManager {
           if (cleanup) await reconcile();
         };
         const recordVerifiedStop = async (stopProof: TuiWorkerStopProof) => {
-          const recorded = lifecycleControlTransition(lifecycleControlState(c, g), {
-            type: "verifiedForceStop",
-            identityVerified: true,
-            processDead: true,
-            cancelGroup: false,
-            publishCancellation: false,
-            ...(c.runSequence === undefined ? {} : { lastSequence: c.runSequence }),
+          persist((fresh, target) => {
+            const recorded = lifecycleControlTransition(lifecycleControlState(target, fresh), {
+              type: "verifiedForceStop",
+              identityVerified: true,
+              processDead: true,
+              cancelGroup: false,
+              publishCancellation: false,
+              ...(target.runSequence === undefined ? {} : { lastSequence: target.runSequence }),
+            });
+            if (recorded.decision !== "forceStopPublished")
+              throw new Error("Verified reap stop was not accepted by lifecycle policy");
+            applyLifecycleControl(recorded, target, fresh);
+            target.forceStopProof = stopProof;
+            request(target).settled = true;
           });
-          if (recorded.decision !== "forceStopPublished")
-            throw new Error("Verified reap stop was not accepted by lifecycle policy");
-          applyLifecycleControl(recorded, c, g);
-          c.forceStopProof = stopProof;
-          const cleanupRequest = c.cleanupRequests?.prepare_reap;
-          if (
-            cleanupRequest &&
-            cleanupRequest.workerEpoch === manifest.workerEpoch &&
-            cleanupRequest.attempt === (c.attempt ?? 1)
-          )
-            cleanupRequest.settled = true;
-          if (!(await persistGroup()))
-            throw new Error(
-              "Descendant owner changed before stop reconciliation. Retry from its controller",
-            );
-          if (c.spec.assignedGoal) await this.reconcileVerifiedStoppedGoal(g, c, stopProof);
+          if (c.spec.assignedGoal) {
+            await this.reconcileVerifiedStoppedGoal(g, c, stopProof);
+            persist((_fresh, target) => {
+              target.assignedGoalStatus = "paused";
+            });
+          }
         };
         await this.tmux.reap(manifest, undefined, {
           ...options,
@@ -2967,17 +2962,10 @@ export class TuiNativeManager {
           onCleanupReceipt: recordReapReceipt,
           onVerifiedStop: recordVerifiedStop,
         });
-        const completedReapRequest = c.cleanupRequests?.prepare_reap;
-        if (
-          completedReapRequest &&
-          completedReapRequest.workerEpoch === manifest.workerEpoch &&
-          completedReapRequest.attempt === (c.attempt ?? 1) &&
-          !completedReapRequest.settled
-        ) {
-          completedReapRequest.settled = true;
-          if (!(await persistGroup()))
-            throw new Error("Completed reap identity changed before persistence");
-        }
+        if (!c.cleanupRequests!.prepare_reap!.settled)
+          persist((_fresh, target) => {
+            request(target).settled = true;
+          });
       } else if (c.started)
         throw new Error(`Descendant manifest unavailable: ${g.id}/${c.childId}`);
       else {
@@ -3001,23 +2989,24 @@ export class TuiNativeManager {
         }
       }
       // Audit only after all worker cleanup and ownership checks have succeeded.
-      if (options.force && c.spec.verification?.length) {
-        c.verificationBypasses ??= [];
-        c.verificationBypasses.push({
-          workerEpoch: manifest?.workerEpoch ?? "unavailable",
-          attempt: c.attempt ?? 1,
-          reason: options.reason!,
-          at: new Date().toISOString(),
-        });
-      }
-      // Terminal children cancelled/skipped before launch have no pane to reap.
-      const finalized = lifecycleTransition(
-        { kind: "child", status: c.state, reaped: c.reaped, exited: c.exited },
-        { type: "markReaped", cleanupComplete: true },
-      );
-      if (finalized.kind !== "child") throw new Error("Invalid child reap finalization");
-      c.reaped = finalized.reaped === true;
-      await persistGroup();
+      persist((_fresh, target) => {
+        if (options.force && target.spec.verification?.length) {
+          target.verificationBypasses ??= [];
+          target.verificationBypasses.push({
+            workerEpoch: manifest?.workerEpoch ?? "unavailable",
+            attempt: target.attempt ?? 1,
+            reason: options.reason!,
+            at: new Date().toISOString(),
+          });
+        }
+        // Terminal children cancelled/skipped before launch have no pane to reap.
+        const finalized = lifecycleTransition(
+          { kind: "child", status: target.state, reaped: target.reaped, exited: target.exited },
+          { type: "markReaped", cleanupComplete: true },
+        );
+        if (finalized.kind !== "child") throw new Error("Invalid child reap finalization");
+        target.reaped = finalized.reaped === true;
+      });
     } else {
       // A forced prior reap deliberately retained discoverable worktrees. A
       // later normal retry still reconciles them instead of silently succeeding.
@@ -3096,6 +3085,13 @@ export class TuiNativeManager {
     },
     inventory?: GroupInventory,
   ) {
+    const persistReport = (report: ReapReport) => {
+      this.updateChild(g, c, (_fresh, target) => {
+        target.worktreeCleanup = report;
+      });
+      c.worktreeCleanup = report;
+      return report;
+    };
     inventory ??= this.refreshGroupIndex([g.owner]);
     const owners = new Set<string>();
     // Cleanup ancestry is a target-specific safety fence, not another host-wide scan.
@@ -3407,16 +3403,12 @@ export class TuiNativeManager {
         },
         ...options,
       });
-      c.worktreeCleanup = await withoutMissingWorktrees(report);
-      this.persistDeadOwnerGroup(g);
-      return c.worktreeCleanup;
+      return persistReport(await withoutMissingWorktrees(report));
     } catch (error) {
       if (error instanceof WorktreeReapError) {
         const report = await withoutMissingWorktrees(error.report);
         if (!report.blocked.length && !report.remaining.length) {
-          c.worktreeCleanup = report;
-          this.persistDeadOwnerGroup(g);
-          return report;
+          return persistReport(report);
         }
         error = new WorktreeReapError(error.message, report);
       }
@@ -3428,15 +3420,14 @@ export class TuiNativeManager {
         /* Retain the original refusal even when evidence storage fails. */
       }
       if (!(error instanceof WorktreeReapError)) throw error;
-      c.worktreeCleanup = keptWorktreeReapReport(error.report);
-      for (const row of c.worktreeCleanup.retainedWorktrees ?? [])
+      const report = keptWorktreeReapReport(error.report);
+      for (const row of report.retainedWorktrees ?? [])
         if (activityErrors.has(row.path)) {
           const cause = activityErrors.get(row.path);
           const reason = cause instanceof Error ? cause.message : String(cause);
           if (!row.reason.includes(reason)) row.reason += `. ${reason}`;
         }
-      this.persistDeadOwnerGroup(g);
-      return c.worktreeCleanup;
+      return persistReport(report);
     } finally {
       releaseOwnerLeases();
     }
@@ -3606,18 +3597,14 @@ export class TuiNativeManager {
         if (release) {
           let cleared = false;
           try {
-            const current = this.readGroupFromDisk(group.id);
-            if (
-              current?.owner === group.owner &&
-              current.reaping === true &&
-              current.reapingToken === token
-            ) {
-              delete current.reaping;
-              delete current.reapingOwner;
-              delete current.reapingToken;
-              this.save(current);
-              cleared = true;
-            }
+            this.updateGroup(group, (current) => {
+              if (current.reaping === true && current.reapingToken === token) {
+                delete current.reaping;
+                delete current.reapingOwner;
+                delete current.reapingToken;
+                cleared = true;
+              }
+            });
           } catch {
             /* Publish completion below so the owner can release its own fence. */
           } finally {
@@ -3647,25 +3634,27 @@ export class TuiNativeManager {
             }
             releases.set(nested.owner, release);
           }
-          const fresh = this.readGroupFromDisk(nested.id);
-          this.restoreGroup(fresh);
-          if (!fresh || fresh.owner !== nested.owner)
-            throw new Error("Descendant ownership changed before reap");
-          if (
-            fresh.children.some(
-              (child) =>
-                lifecycleDecision({
-                  type: "reapChildAdmission",
-                  status: child.state,
-                  allowFinishedWaiter: this.idleFinishedWaiter(child, options.allowFinishedWaiters),
-                }) !== true,
+          const fresh = this.updateGroup(nested, (current) => {
+            this.restoreGroup(current);
+            if (
+              current.children.some(
+                (child) =>
+                  lifecycleDecision({
+                    type: "reapChildAdmission",
+                    status: child.state,
+                    allowFinishedWaiter: this.idleFinishedWaiter(
+                      child,
+                      options.allowFinishedWaiters,
+                    ),
+                  }) !== true,
+              )
             )
-          )
-            throw new Error(`Active descendant blocks reap: ${fresh.id}`);
-          fresh.reaping = true;
-          fresh.reapingOwner = { session: this.owner!, process: parentEpoch() };
-          fresh.reapingToken = randomBytes(12).toString("hex");
-          this.save(fresh);
+              throw new Error(`Active descendant blocks reap: ${current.id}`);
+            current.reaping = true;
+            current.reapingOwner = { session: this.owner!, process: parentEpoch() };
+            current.reapingToken = randomBytes(12).toString("hex");
+            return current;
+          });
           prepared.push(fresh);
         }
       } finally {
@@ -3689,7 +3678,10 @@ export class TuiNativeManager {
               // The ancestor or maintenance pass reports this refusal once.
               this.notifyAutomaticReapRefusal(nested, child, error, true);
               try {
-                this.persistDeadOwnerGroup(nested);
+                this.updateChild(nested, child, (_fresh, target) => {
+                  target.autoReapRefusalState = this.autoReapState(target);
+                  this.refusedAutoReaps.set(target.childId, target.autoReapRefusalState);
+                });
               } catch {
                 /* The in-memory refusal still prevents an unchanged automatic retry. */
               }
@@ -3712,7 +3704,7 @@ export class TuiNativeManager {
       if (fenceErrors.length) throw fenceErrors[0];
     }
   }
-  private verificationProjection(c: Child, event: VerificationProjectionEvent) {
+  private verificationProjection(c: Child, event: VerificationProjectionEvent, cache = true) {
     const result = verificationProjectionStep(
       {
         configured: !!c.spec.verification?.length,
@@ -3728,25 +3720,32 @@ export class TuiNativeManager {
     c.verification = result.state.verification;
     c.historicalVerification = result.state.historicalVerification;
     c.acceptedDelivery = result.state.acceptedDelivery;
-    this.verificationObservations.delete(c);
-    if (result.state.observation) this.verificationObservations.set(c, result.state.observation);
-    if (result.state.turn !== undefined)
-      this.verificationObservationTurns.set(c, result.state.turn);
+    if (cache) {
+      this.verificationObservations.delete(c);
+      if (result.state.observation) this.verificationObservations.set(c, result.state.observation);
+      if (result.state.turn !== undefined)
+        this.verificationObservationTurns.set(c, result.state.turn);
+    }
     return result;
   }
   private invalidateVerification(
     c: Child,
     status: "unavailable" | "interrupted" | "stale",
     reason: string,
+    cache = true,
   ) {
-    this.verificationProjection(c, {
-      type: "invalidate",
-      status,
-      reason,
-      digest: createHash("sha256")
-        .update(JSON.stringify(c.verification ?? null))
-        .digest("hex"),
-    });
+    this.verificationProjection(
+      c,
+      {
+        type: "invalidate",
+        status,
+        reason,
+        digest: createHash("sha256")
+          .update(JSON.stringify(c.verification ?? null))
+          .digest("hex"),
+      },
+      cache,
+    );
   }
   private verificationManifestIdentity(m: TuiWorkerManifest) {
     return verificationProjectionStep({ configured: false }, { type: "manifest", manifest: m })
@@ -3758,36 +3757,50 @@ export class TuiNativeManager {
     m: TuiWorkerManifest,
     state: any,
     observationTurn?: number,
+    paths?: { workerCwd?: string; expectedCwd?: string },
+    cache = true,
   ) {
-    const observed = this.verificationProjection(c, {
-      type: "observe",
-      snapshot: state,
-      observationTurn,
-    });
+    const observed = this.verificationProjection(
+      c,
+      {
+        type: "observe",
+        snapshot: state,
+        observationTurn,
+      },
+      cache,
+    );
     if (!observed.effects.includes("identity")) return;
+    const { workerCwd, expectedCwd } = paths ?? this.verificationPaths(c, state);
+    this.verificationProjection(
+      c,
+      {
+        type: "identity",
+        manifest: m,
+        owner: g.owner,
+        group: g.id,
+        task: c.taskId,
+        child: c.childId,
+        attempt: c.attempt,
+        contract: verificationContract(c.spec.verification!),
+        gates: c.spec.verification!,
+        workerCwd,
+        expectedCwd,
+        digest: createHash("sha256").update(JSON.stringify(c.verification)).digest("hex"),
+        snapshot: state,
+      },
+      cache,
+    );
+  }
+  private verificationPaths(c: Child, state: any) {
     let workerCwd: string | undefined;
     let expectedCwd: string | undefined;
     try {
-      workerCwd = realpathSync((c.verification as any).identity.cwd);
+      workerCwd = realpathSync(state.verification.identity.cwd);
       expectedCwd = realpathSync(c.spec.cwd);
     } catch {
       /* Path observation unavailable. The reducer fails closed. */
     }
-    this.verificationProjection(c, {
-      type: "identity",
-      manifest: m,
-      owner: g.owner,
-      group: g.id,
-      task: c.taskId,
-      child: c.childId,
-      attempt: c.attempt,
-      contract: verificationContract(c.spec.verification!),
-      gates: c.spec.verification!,
-      workerCwd,
-      expectedCwd,
-      digest: createHash("sha256").update(JSON.stringify(c.verification)).digest("hex"),
-      snapshot: state,
-    });
+    return { workerCwd, expectedCwd };
   }
   private currentVerification(c: Child, manifest?: TuiWorkerManifest) {
     const digest = createHash("sha256")
@@ -4000,25 +4013,40 @@ export class TuiNativeManager {
    * Applies the settlement a worker saved before it ended. Returns false when it saved none.
    * With requireIdle it also returns false for a worker that ended in the middle of a turn.
    */
-  private settleFromRetained(g: Group, c: Child, requireIdle = false): boolean {
+  private readRetainedSettlement(g: Group, c: Child) {
     const state = new TuiWorkerStore(c.directory).readState();
-    if (!state.lastReport || (requireIdle && state.active)) return false;
-    const report = this.retainedArtifact(c, state.lastReport, "report");
+    if (!state.lastReport) return null;
+    return {
+      state,
+      report: this.retainedArtifact(c, state.lastReport, "report"),
+      lastOutcome: state.lastOutcome
+        ? this.retainedArtifact(c, state.lastOutcome, "outcome")
+        : undefined,
+      reportOutcome: state.reportOutcome
+        ? taskOutcome(
+            this.retainedArtifact(c, state.reportOutcome, "outcome"),
+            c.spec.acceptance ?? [],
+          )
+        : undefined,
+      verification: c.spec.verification?.length ? this.retainedVerification(g, c) : undefined,
+    };
+  }
+  private settleFromRetained(
+    g: Group,
+    c: Child,
+    requireIdle = false,
+    evidence = this.readRetainedSettlement(g, c),
+  ): boolean {
+    if (!evidence || (requireIdle && evidence.state.active)) return false;
+    const { state, report, lastOutcome, reportOutcome, verification } = evidence;
     c.report = state.lastReport;
     c.error = settledReportError(report);
-    c.lastOutcome = state.lastOutcome
-      ? this.retainedArtifact(c, state.lastOutcome, "outcome")
-      : undefined;
-    c.reportOutcome = state.reportOutcome
-      ? taskOutcome(
-          this.retainedArtifact(c, state.reportOutcome, "outcome"),
-          c.spec.acceptance ?? [],
-        )
-      : c.lastOutcome;
+    c.lastOutcome = lastOutcome;
+    c.reportOutcome = reportOutcome ?? c.lastOutcome;
     c.terminalOutcomeArtifact =
       c.reportOutcome || c.lastOutcome ? (state.reportOutcome ?? state.lastOutcome) : undefined;
     if (c.spec.verification?.length) {
-      c.verification = this.retainedVerification(g, c);
+      c.verification = verification;
       if (verificationFailedForDelivery(c))
         c.error =
           `Runtime verification ${(c.verification as any)?.status}. ` + `Accepted delivery blocked`;
@@ -4153,20 +4181,38 @@ export class TuiNativeManager {
     // A different queue head or child attempt never inherits the old gate.
     if (!code || !c.observationError?.startsWith(code)) c.observationError = error;
   }
-  private async observe(g: Group, c: Child, observationOnly = false): Promise<void> {
+  private observationProjection(g: Group, c: Child, persist = false): ObservationProjection {
+    return (project, workerEpoch) => {
+      if (this.closed) return;
+      if (persist && g.owner !== this.owner)
+        this.withDeadOwnerLease(g.owner, () => this.updateChild(g, c, project, workerEpoch));
+      project(g, c);
+    };
+  }
+  private async observe(
+    g: Group,
+    c: Child,
+    observationOnly = false,
+    projection?: ObservationProjection,
+  ): Promise<void> {
+    const project = projection ?? this.observationProjection(g, c);
+    const recordError = (error?: string) =>
+      project((_fresh, target) => this.recordObservationError(target, error));
     const observationEpoch = this.observationEpochs?.get(c.childId) ?? 0;
     const cancellationSuperseded = () => this.cancellationSuperseded(c, observationEpoch);
     if (cancellationSuperseded()) return;
-    c.stalledJobs = [];
-    // Revoke cached acceptance BEFORE awaiting any observation. A disconnect,
-    // non-ok response or missing manifest must never leave a prior pass current.
-    this.invalidateVerification(
-      c,
-      c.reaped ? "interrupted" : "unavailable",
-      c.reaped
-        ? "Worker reaped. Evidence is historical"
-        : "Fresh worker verification observation pending/unavailable",
-    );
+    // Revoke cached acceptance before awaiting any observation.
+    project((_fresh, target) => {
+      target.stalledJobs = [];
+      this.invalidateVerification(
+        target,
+        target.reaped ? "interrupted" : "unavailable",
+        target.reaped
+          ? "Worker reaped. Evidence is historical"
+          : "Fresh worker verification observation pending/unavailable",
+        target === c,
+      );
+    });
     const observationTurn = this.verificationObservationTurns.get(c);
     // Retry even if the worker settled, died, or was reaped since observation.
     if (!observationOnly && c.pendingActivitySequence !== undefined)
@@ -4189,21 +4235,21 @@ export class TuiNativeManager {
     )
       return;
     if (this.failingLaunches.has(c))
-      return await this.retryFailingLaunch(g, c, observationOnly, cancellationSuperseded);
+      return await this.retryFailingLaunch(g, c, observationOnly, cancellationSuperseded, project);
     let dispatch: InitialDispatch | undefined;
     try {
-      dispatch = this.confirmLaunch(g, c, false, observationOnly);
+      dispatch = this.confirmLaunch(g, c, false, observationOnly, project);
     } catch (error) {
-      this.recordObservationError(c, String(error).slice(0, 300));
+      recordError(String(error).slice(0, 300));
     }
     try {
       if (
         (!observationOnly || this.ownsObserverLease(g.owner)) &&
-        (await this.expireLaunch(g, c, observationOnly))
+        (await this.expireLaunch(g, c, observationOnly, projection))
       )
         return;
     } catch (error) {
-      this.recordObservationError(c, String(error).slice(0, 300));
+      recordError(String(error).slice(0, 300));
       return;
     }
     if (cancellationSuperseded()) return;
@@ -4211,17 +4257,31 @@ export class TuiNativeManager {
     try {
       m = this.manifest(c);
     } catch {
-      this.invalidateVerification(c, "unavailable", "Worker manifest unavailable");
+      project((_fresh, target) =>
+        this.invalidateVerification(
+          target,
+          "unavailable",
+          "Worker manifest unavailable",
+          target === c,
+        ),
+      );
       return;
     }
-    if (!m) return await this.observeMissingManifest(g, c, observationOnly, cancellationSuperseded);
+    if (!m)
+      return await this.observeMissingManifest(
+        g,
+        c,
+        observationOnly,
+        cancellationSuperseded,
+        project,
+      );
     try {
       if (await this.consumeOwnForceStopProof(g, c, m)) return;
       if (cancellationSuperseded()) return;
-      if (this.settleReapTombstone(g, c, m)) return;
+      if (this.settleReapTombstone(g, c, m, project)) return;
       if (c.exited) return;
       if ((await this.tmux.inspect(m)).dead) {
-        await this.workerGone(g, c, observationOnly);
+        await this.workerGone(g, c, observationOnly, project, m.workerEpoch);
         return;
       }
       const status = callTuiWorker(
@@ -4234,17 +4294,22 @@ export class TuiNativeManager {
       if (await this.consumeOwnForceStopProof(g, c, m)) return;
       if (cancellationSuperseded()) return;
       if (!result.ok) {
-        this.recordObservationError(c, result.code);
+        recordError(result.code);
         if (!observationOnly) this.failFromSettledError(g, c);
         return;
       }
       if (isRetainedWorkerStatus(result)) {
-        this.invalidateVerification(c, "unavailable", "Worker stopped. Verification is retained");
-        await this.workerGone(g, c, observationOnly);
+        project((_fresh, target) =>
+          this.invalidateVerification(
+            target,
+            "unavailable",
+            "Worker stopped. Verification is retained",
+            target === c,
+          ),
+        );
+        await this.workerGone(g, c, observationOnly, project, m.workerEpoch);
         return;
       }
-      this.recordObservationError(c);
-      c.error = undefined;
       const state = result.data as any;
       if (
         state.workerEpoch !== m.workerEpoch ||
@@ -4256,30 +4321,55 @@ export class TuiNativeManager {
       if (this.observationSuperseded(g, c, state.sequence)) return;
       await this.rebindStaleGuidance(m, state.guidance?.scope);
       if (cancellationSuperseded() || this.observationSuperseded(g, c, state.sequence)) return;
-      c.lastOutcome = state.lastOutcome
+      const lastOutcome = state.lastOutcome
         ? taskOutcome(
             this.retainedArtifact(c, state.lastOutcome, "outcome"),
             c.spec.acceptance ?? [],
           )
         : undefined;
-      c.reportOutcome = state.reportOutcome
+      const reportOutcome = state.reportOutcome
         ? taskOutcome(
             this.retainedArtifact(c, state.reportOutcome, "outcome"),
             c.spec.acceptance ?? [],
           )
-        : c.lastOutcome;
-      c.terminalOutcomeArtifact =
-        c.reportOutcome || c.lastOutcome ? (state.reportOutcome ?? state.lastOutcome) : undefined;
-      // Use this authenticated snapshot's current verdict before deciding
-      // whether a delivered claim failed; a prior cached status may be stale.
-      this.observeVerification(g, c, m, state, observationTurn);
-      this.noteWorkerAttention(g, c, m, state, observationOnly);
-      this.applyWorkerTurn(g, c, m, state, observationOnly);
+        : lastOutcome;
+      const report = state.lastReport
+        ? this.retainedArtifact(c, state.lastReport, "report")
+        : undefined;
+      const paths = this.verificationPaths(c, state);
+      project((fresh, target) => {
+        if (this.observationSuperseded(fresh, target, state.sequence)) return;
+        this.recordObservationError(target);
+        target.error = undefined;
+        target.lastOutcome = lastOutcome;
+        target.reportOutcome = reportOutcome;
+        target.terminalOutcomeArtifact =
+          reportOutcome || lastOutcome ? (state.reportOutcome ?? state.lastOutcome) : undefined;
+        this.observeVerification(
+          fresh,
+          target,
+          m!,
+          state,
+          target === c ? observationTurn : undefined,
+          paths,
+          target === c,
+        );
+        this.noteWorkerAttention(fresh, target, m!, state, observationOnly);
+        this.applyWorkerTurn(fresh, target, m!, state, observationOnly, report);
+      }, m.workerEpoch);
       // Ancestor observation never consumes/reroutes notifications or dispatches work.
       if (observationOnly || cancellationSuperseded()) return;
       await this.continueObservedWorker(g, c, m, state, dispatch, cancellationSuperseded);
     } catch (error) {
-      await this.observationFailed(g, c, m, error, observationOnly, cancellationSuperseded);
+      await this.observationFailed(
+        g,
+        c,
+        m,
+        error,
+        observationOnly,
+        cancellationSuperseded,
+        project,
+      );
     }
   }
   private async retryFailingLaunch(
@@ -4287,6 +4377,7 @@ export class TuiNativeManager {
     c: Child,
     observationOnly: boolean,
     cancellationSuperseded: () => boolean,
+    project: ObservationProjection,
   ): Promise<void> {
     const failurePolicy = nativeLaunchPolicy(
       {},
@@ -4300,10 +4391,25 @@ export class TuiNativeManager {
       },
     );
     if (failurePolicy.accepted && failurePolicy.decision === "retryFailure") {
+      const expected = c.launch;
       const reason = c.error?.split("\n")[0] || "Launch stop is pending";
       const failure = await this.failLaunch(c, new Error(reason));
       if (cancellationSuperseded()) return;
-      c.error = failure.slice(0, 1000);
+      const launch = c.launch!;
+      project((_fresh, target) => {
+        if (
+          expected?.rec === "launching" &&
+          target !== c &&
+          (target.launch?.rec !== "launching" || target.launch.epoch !== expected.epoch)
+        )
+          throw new Error("Launch identity changed before failure persistence");
+        setLaunchRecord(target, launch);
+        target.state = observationDecision(
+          { kind: "child", status: target.state },
+          { type: "launchFailurePublished", stopped: launch.rec === "failed" },
+        ).state.status;
+        target.error = failure.slice(0, 1000);
+      });
     }
   }
   private async observeMissingManifest(
@@ -4311,6 +4417,7 @@ export class TuiNativeManager {
     c: Child,
     observationOnly: boolean,
     cancellationSuperseded: () => boolean,
+    project: ObservationProjection,
   ): Promise<void> {
     if (observationOnly && !this.ownsObserverLease(g.owner)) return;
     try {
@@ -4330,30 +4437,39 @@ export class TuiNativeManager {
       if (missingManifestPolicy.decision === "keepUncommitted") return;
       await this.tmux.stopUncommittedStartup(c.directory);
       if (cancellationSuperseded()) return;
-      this.confirmLaunch(g, c, true, observationOnly);
+      this.confirmLaunch(g, c, true, observationOnly, project);
     } catch (error) {
-      this.recordObservationError(c, String(error).slice(0, 300));
+      project((_fresh, target) => this.recordObservationError(target, String(error).slice(0, 300)));
     }
   }
-  private settleReapTombstone(g: Group, c: Child, m: TuiWorkerManifest): boolean {
+  private settleReapTombstone(
+    g: Group,
+    c: Child,
+    m: TuiWorkerManifest,
+    project = this.observationProjection(g, c),
+  ): boolean {
     try {
       const tombstone = readPrivateJson(new TuiWorkerStore(c.directory).path("reaped.json")) as any;
       if (tombstone.workerEpoch !== m.workerEpoch || tombstone.paneId !== m.placement?.paneId)
         throw new Error("Reap tombstone identity mismatch");
-      const tombstoneState = lifecycleTransition(
-        { kind: "child", status: c.state, reaped: c.reaped, exited: c.exited },
-        { type: "markReaped", cleanupComplete: true },
-      );
-      if (tombstoneState.kind !== "child") throw new Error("Invalid reap tombstone state");
-      c.reaped = tombstoneState.reaped === true;
-      // The report remains independently retained after pane cleanup.
-      const wasActive = active(c);
-      const retainedSettled = wasActive && this.settleFromRetained(g, c);
-      c.state = observationDecision(
-        { kind: "child", status: c.state },
-        { type: "reaped", active: wasActive, retainedSettled },
-      ).state.status;
-      if (wasActive && c.state === "lost") c.error = "Reaped worker has no retained settlement";
+      const evidence = active(c) ? this.readRetainedSettlement(g, c) : null;
+      project((fresh, target) => {
+        const tombstoneState = lifecycleTransition(
+          { kind: "child", status: target.state, reaped: target.reaped, exited: target.exited },
+          { type: "markReaped", cleanupComplete: true },
+        );
+        if (tombstoneState.kind !== "child") throw new Error("Invalid reap tombstone state");
+        target.reaped = tombstoneState.reaped === true;
+        const wasActive = active(target);
+        const retainedSettled =
+          wasActive && this.settleFromRetained(fresh, target, false, evidence);
+        target.state = observationDecision(
+          { kind: "child", status: target.state },
+          { type: "reaped", active: wasActive, retainedSettled },
+        ).state.status;
+        if (wasActive && target.state === "lost")
+          target.error = "Reaped worker has no retained settlement";
+      }, m.workerEpoch);
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -4427,6 +4543,7 @@ export class TuiNativeManager {
     m: TuiWorkerManifest,
     state: any,
     observationOnly: boolean,
+    report = state.lastReport ? this.retainedArtifact(c, state.lastReport, "report") : undefined,
   ): void {
     if (state.active) {
       c.state = observationDecision(
@@ -4435,7 +4552,6 @@ export class TuiNativeManager {
       ).state.status;
       c.runSequence = state.sequence;
     } else if (state.lastReport) {
-      const report = this.retainedArtifact(c, state.lastReport, "report");
       c.report = state.lastReport;
       c.requiresCompaction =
         Number.isFinite(report.contextTokens) &&
@@ -4664,24 +4780,30 @@ export class TuiNativeManager {
     error: unknown,
     observationOnly: boolean,
     cancellationSuperseded: () => boolean,
+    project: ObservationProjection,
   ): Promise<void> {
     if (cancellationSuperseded()) return;
     if (c.state === "cancelled") {
       try {
-        if ((await this.tmux.inspect(m)).dead) await this.workerGone(g, c, observationOnly);
+        if ((await this.tmux.inspect(m)).dead)
+          await this.workerGone(g, c, observationOnly, project, m.workerEpoch);
       } catch {
         /* Retain the cancelled state when process-death evidence is unavailable. */
       }
       return;
     }
-    this.invalidateVerification(
-      c,
-      "unavailable",
-      "Fresh worker verification observation failed. Retained evidence is historical",
-    );
-    this.recordObservationError(c, `Worker unavailable: ${String(error).slice(0, 300)}`);
+    project((_fresh, target) => {
+      this.invalidateVerification(
+        target,
+        "unavailable",
+        "Fresh worker verification observation failed. Retained evidence is historical",
+        target === c,
+      );
+      this.recordObservationError(target, `Worker unavailable: ${String(error).slice(0, 300)}`);
+    }, m.workerEpoch);
     try {
-      if ((await this.tmux.inspect(m)).dead) await this.workerGone(g, c, observationOnly);
+      if ((await this.tmux.inspect(m)).dead)
+        await this.workerGone(g, c, observationOnly, project, m.workerEpoch);
     } catch {
       /* Retain the causal error and the separate observation failure. */
     }
@@ -4690,7 +4812,13 @@ export class TuiNativeManager {
   }
   /** The worker's process is provably gone, so its saved state is final and a failed
    * observation no longer means it might still run. */
-  private async workerGone(g: Group, c: Child, observationOnly = false): Promise<void> {
+  private async workerGone(
+    g: Group,
+    c: Child,
+    observationOnly = false,
+    project = this.observationProjection(g, c),
+    workerEpoch?: string,
+  ): Promise<void> {
     const admission = () =>
       lifecycleControlDecision({
         type: "observationAdmission",
@@ -4699,7 +4827,6 @@ export class TuiNativeManager {
         processDead: true,
       });
     if (admission() !== "observeProcessDeath" || this.cancellationPending(c)) return;
-    c.stalledJobs = [];
     let cleanupError: string | undefined;
     if (!observationOnly || this.ownsObserverLease(g.owner)) {
       try {
@@ -4713,34 +4840,48 @@ export class TuiNativeManager {
       }
     }
     if (admission() !== "observeProcessDeath" || this.cancellationPending(c)) return;
-    this.confirmLaunch(g, c, true, observationOnly);
-    const wasActive = active(c);
-    // A worker that settled and saved its report before it ended finished its work.
-    // One that was still waiting can't be woken any more, so it is lost. A coordinator's
-    // goal decides whether it is done, so a stopped coordinator stays lost here.
-    const retainedSettled =
-      wasActive && !c.spec.assignedGoal && this.settleFromRetained(g, c, true);
-    const gone = observationDecision(
-      { kind: "child", status: c.state },
-      {
-        type: "workerGone",
-        active: wasActive,
-        assignedGoal: !!c.spec.assignedGoal,
-        retainedSettled,
-        retainedWaiting: c.state === "waiting",
-      },
-    );
-    c.state = gone.state.status;
-    if (wasActive && c.state === "lost") c.error = "Pi exited before reporting settlement";
-    this.recordObservationError(c, cleanupError);
-    if (gone.exited) {
-      const finalized = lifecycleTransition(
-        { kind: "child", status: c.state, reaped: c.reaped, exited: c.exited },
-        { type: "markExited", processProof: true },
+    this.confirmLaunch(g, c, true, observationOnly, project);
+    const evidence = active(c) && !c.spec.assignedGoal ? this.readRetainedSettlement(g, c) : null;
+    project((fresh, target) => {
+      if (
+        lifecycleControlDecision({
+          type: "observationAdmission",
+          childStatus: target.state,
+          verifiedProcessStopped: target.verifiedProcessStopped === true,
+          processDead: true,
+        }) !== "observeProcessDeath" ||
+        this.cancellationPending(target)
+      )
+        return;
+      target.stalledJobs = [];
+      const wasActive = active(target);
+      const retainedSettled =
+        wasActive &&
+        !target.spec.assignedGoal &&
+        this.settleFromRetained(fresh, target, true, evidence);
+      const gone = observationDecision(
+        { kind: "child", status: target.state },
+        {
+          type: "workerGone",
+          active: wasActive,
+          assignedGoal: !!target.spec.assignedGoal,
+          retainedSettled,
+          retainedWaiting: target.state === "waiting",
+        },
       );
-      if (finalized.kind !== "child") throw new Error("Invalid child exit finalization");
-      c.exited = finalized.exited;
-    }
+      target.state = gone.state.status;
+      if (wasActive && target.state === "lost")
+        target.error = "Pi exited before reporting settlement";
+      this.recordObservationError(target, cleanupError);
+      if (gone.exited) {
+        const finalized = lifecycleTransition(
+          { kind: "child", status: target.state, reaped: target.reaped, exited: target.exited },
+          { type: "markExited", processProof: true },
+        );
+        if (finalized.kind !== "child") throw new Error("Invalid child exit finalization");
+        target.exited = finalized.exited;
+      }
+    }, workerEpoch);
   }
   /** Starts the next attempt of a task whose current attempt can no longer run. That attempt's
    * worktree lease passes to the new one. */
@@ -5209,6 +5350,7 @@ export class TuiNativeManager {
     c: Child,
     processGone = false,
     observationOnly = false,
+    project = this.observationProjection(g, c),
   ): InitialDispatch | undefined {
     if (!c.launch) return;
     const legacy = c.launch.rec === "failed" && !c.launch.started && !c.launch.noEffect;
@@ -5272,27 +5414,37 @@ export class TuiNativeManager {
       },
     );
     if (confirmOutcome.decision === "retain") return dispatch;
-    setLaunchRecord(c, launch);
-    if (confirmOutcome.decision === "unstartedFailure") {
-      c.state = observationDecision(
-        { kind: "child", status: c.state },
-        { type: "unstartedLaunchPublished", policyStatus: confirmOutcome.childState },
-      ).state.status;
-      if (c.state !== "cancelled")
-        c.error = "The previous launch ended without dispatching its prompt";
-      if (!observationOnly) this.save(g);
-      return dispatch;
-    }
-    const sequence = new TuiWorkerStore(c.directory).readState().sequence;
-    delete c.heldPrompts;
-    c.state = observationDecision(
-      { kind: "child", status: c.state },
-      { type: "initialLaunchPublished", confirmed: true },
-    ).state.status;
+    const expected = c.launch;
+    const sequence =
+      confirmOutcome.decision === "unstartedFailure"
+        ? undefined
+        : new TuiWorkerStore(c.directory).readState().sequence;
+    project((_fresh, target) => {
+      if (
+        target.launch?.rec !== expected.rec ||
+        (expected.rec === "launching" &&
+          (target.launch.rec !== "launching" || target.launch.epoch !== expected.epoch))
+      )
+        throw new Error("Launch identity changed before confirmation");
+      setLaunchRecord(target, launch);
+      if (confirmOutcome.decision === "unstartedFailure") {
+        target.state = observationDecision(
+          { kind: "child", status: target.state },
+          { type: "unstartedLaunchPublished", policyStatus: confirmOutcome.childState },
+        ).state.status;
+        if (target.state !== "cancelled")
+          target.error = "The previous launch ended without dispatching its prompt";
+      } else {
+        delete target.heldPrompts;
+        target.state = observationDecision(
+          { kind: "child", status: target.state },
+          { type: "initialLaunchPublished", confirmed: true },
+        ).state.status;
+      }
+    });
     if (!observationOnly) {
       this.save(g);
-      // Initial activity is reported after dispatch, not at queue time.
-      this.notifyActivity(g, c, sequence);
+      if (sequence !== undefined) this.notifyActivity(g, c, sequence);
     }
     return dispatch;
   }
@@ -5790,8 +5942,32 @@ export class TuiNativeManager {
     this.groupRefreshes.set(g, flight);
     return flight;
   }
-  private async expireLaunch(g: Group, c: Child, observationOnly = false): Promise<boolean> {
+  private async expireLaunch(
+    g: Group,
+    c: Child,
+    observationOnly = false,
+    project = this.observationProjection(g, c, true),
+  ): Promise<boolean> {
     if (c.launch?.rec !== "launching" || Date.now() < c.launch.deadline) return false;
+    const expected = c.launch;
+    const persist = () => {
+      if (g.owner === this.owner) return this.save(g);
+      const launch = c.launch!;
+      const error = c.error;
+      project((_fresh, target) => {
+        if (
+          target !== c &&
+          (target.launch?.rec !== "launching" || target.launch.epoch !== expected.epoch)
+        )
+          throw new Error("Launch identity changed before timeout persistence");
+        setLaunchRecord(target, launch);
+        target.state = observationDecision(
+          { kind: "child", status: target.state },
+          { type: "launchFailurePublished", stopped: launch.rec === "failed" },
+        ).state.status;
+        target.error = error;
+      });
+    };
     const timeoutPolicy = nativeLaunchPolicy(
       {},
       {
@@ -5819,14 +5995,16 @@ export class TuiNativeManager {
         if (manifestPolicy.decision === "stopUncommitted") {
           await this.tmux.stopUncommittedStartup(c.directory);
           stopped = true;
-          this.confirmLaunch(g, c, true, observationOnly);
+          this.confirmLaunch(g, c, true, observationOnly, project);
         } else if (manifestPolicy.decision === "stopWorker") {
           stopped = true;
-          await this.workerGone(g, c, observationOnly);
+          await this.workerGone(g, c, observationOnly, project, manifest?.workerEpoch);
         }
       } catch (error) {
         if (!stopped) {
-          c.observationError = String(error).slice(0, 300);
+          project((_fresh, target) =>
+            this.recordObservationError(target, String(error).slice(0, 300)),
+          );
           return false;
         }
         setLaunchRecord(c, { rec: "failed", started: false, noEffect: false });
@@ -5835,14 +6013,15 @@ export class TuiNativeManager {
           { type: "launchFailurePublished", stopped: true },
         ).state.status;
         c.error = "The launch was stopped. Its first prompt could not be read.";
+        persist();
       }
       if (stopped) {
-        this.save(g);
+        if (g.owner === this.owner) this.save(g);
         return true;
       }
     }
     c.error = await this.failLaunch(c, new Error("Launch deadline passed"));
-    this.save(g);
+    persist();
     return true;
   }
   /** Keep an unconfirmed launch tracked until its process has ended. */
@@ -8735,8 +8914,17 @@ export class TuiNativeManager {
               `${group.owner}/${group.id}/${child.childId}`,
           );
         if (child.activityCwd === undefined && manifest?.activityCwd) {
+          this.withDeadOwnerLease(group.owner, () => {
+            this.updateChild(
+              group,
+              child,
+              (_fresh, target) => {
+                target.activityCwd ??= activityCwd;
+              },
+              manifest.workerEpoch,
+            );
+          });
           child.activityCwd = activityCwd;
-          this.persistDeadOwnerGroup(group);
         }
         // Attribute by recorded launch identity before touching a possibly
         // removed, unrelated historical checkout.
@@ -9516,29 +9704,33 @@ export class TuiNativeManager {
         directory.isSymbolicLink() ||
         readdirSync(target.directory).length > 0;
     }
-    const launch = target.launch;
-    const launchAmbiguous =
-      launch !== undefined &&
-      !(launch.rec === "failed" && launch.started === false && launch.noEffect === false);
-    const pendingCancel = lifecycleControlTransition(lifecycleControlState(target, g), {
-      type: "cancelPendingDescendant",
-      exactGroup: g.id === params.job_id || params.job_id === undefined,
-      exactChild: target.childId === params.child_id && (target.attempt ?? 1) === expected.attempt,
-      ownerCannotSchedule: finishedOwner || stoppedOwner,
-      pending: target.state === "pending",
-      allocated: target.started || directoryAllocated,
-      hasManifest: !!manifest,
-      launchAmbiguous,
-      reaped: target.reaped === true,
-    });
-    if (!pendingCancel.accepted || pendingCancel.decision !== "cancelPending")
-      throw new Error("Only an exact unallocated Pending descendant can be cancelled by its root");
-    applyLifecycleControl(pendingCancel, target, g);
-    const discarded = (target.heldPrompts?.length ?? 0) + (target.promptsAfterStart?.length ?? 0);
-    delete target.heldPrompts;
-    delete target.promptsAfterStart;
-    delete target.error;
-    this.save(g);
+    let discarded = 0;
+    ({ group: g, child: target } = this.updateChild(g, target, (fresh, child) => {
+      const launch = child.launch;
+      const launchAmbiguous =
+        launch !== undefined &&
+        !(launch.rec === "failed" && launch.started === false && launch.noEffect === false);
+      const pendingCancel = lifecycleControlTransition(lifecycleControlState(child, fresh), {
+        type: "cancelPendingDescendant",
+        exactGroup: fresh.id === params.job_id || params.job_id === undefined,
+        exactChild: child.childId === params.child_id && (child.attempt ?? 1) === expected.attempt,
+        ownerCannotSchedule: finishedOwner || stoppedOwner,
+        pending: child.state === "pending",
+        allocated: child.started || directoryAllocated,
+        hasManifest: !!manifest,
+        launchAmbiguous,
+        reaped: child.reaped === true,
+      });
+      if (!pendingCancel.accepted || pendingCancel.decision !== "cancelPending")
+        throw new Error(
+          "Only an exact unallocated Pending descendant can be cancelled by its root",
+        );
+      applyLifecycleControl(pendingCancel, child, fresh);
+      discarded = (child.heldPrompts?.length ?? 0) + (child.promptsAfterStart?.length ?? 0);
+      delete child.heldPrompts;
+      delete child.promptsAfterStart;
+      delete child.error;
+    }));
     return response(
       `Pending descendant cancellation accepted. Discarded ${discarded} unsent prompts.`,
       {
