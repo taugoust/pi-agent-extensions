@@ -10,11 +10,22 @@ export type PaneObservation = {
 
 export type TerminalTarget = { kind: "pane" | "container"; id: string };
 export type NamedServer = { name: string; directory: string };
-export type PaneLaunch = { cwd: string; command: string };
-export type CreatedPane = { paneId: string; processId: number };
+export type TerminalServer = string | { address: string; configurationPath: string };
+export type PaneLaunch = { cwd: string; command: string; observeProcess?: boolean };
+export type CreatedPane = { paneId: string; processId?: number };
+/** Unvalidated terminal observations. Command is the exact backend-rendered value. */
+export type PaneSnapshot = {
+  serverProcessId: string;
+  paneId: string;
+  containerId: string;
+  processId: string;
+  command: string | undefined;
+};
+export type PaneCloseCondition = { tags: Record<string, string> } | { identity: PaneSnapshot };
 export type Presentation =
   | { kind: "container"; id: string; setting: "automaticName" | "allowNameChanges" }
-  | { kind: "pane"; id: string; setting: "allowTitleChanges" | "retainOnExit" };
+  | { kind: "pane"; id: string; setting: "allowTitleChanges" | "retainOnExit" }
+  | { kind: "server"; setting: "exitWhenEmpty" };
 
 export interface TerminalBackend {
   namedServer(server: NamedServer): string;
@@ -25,27 +36,35 @@ export interface TerminalBackend {
   ): Promise<string>;
   findRootPane(server: string, name: string): Promise<string>;
   /** Unvalidated process observation. The caller owns identity validation and retries. */
-  serverProcess(server: string): Promise<string>;
+  serverProcess(server: TerminalServer): Promise<string>;
+  hasRootContainer(server: TerminalServer, name: string): Promise<void>;
+  startServer(server: TerminalServer, keepEmpty: boolean): Promise<void>;
+  paneRootContainer(server: TerminalServer, paneId: string): Promise<string>;
+  listPanes(server: TerminalServer): Promise<PaneSnapshot[]>;
   inspectPane(server: string, paneId: string): Promise<PaneObservation>;
   readTag(server: string, container: string, tag: string): Promise<string>;
   /** Any requested focus restoration is part of the same backend request. */
   createPane(
-    server: string,
+    server: TerminalServer,
     container: string,
-    launch: PaneLaunch & { restorePreviousFocus: boolean },
+    launch: PaneLaunch & { restorePreviousFocus?: boolean; detached?: boolean },
   ): Promise<CreatedPane>;
   /** Any requested rename is part of the same backend request. */
   createContainer(
-    server: string,
+    server: TerminalServer,
     root: string,
-    launch: PaneLaunch & { name: string; renameTo?: string },
+    launch: PaneLaunch & { name?: string; renameTo?: string; newRoot?: boolean },
   ): Promise<CreatedPane>;
-  setPresentation(server: string, target: Presentation, enabled: boolean): Promise<void>;
+  setPresentation(server: TerminalServer, target: Presentation, enabled: boolean): Promise<void>;
   setTitle(server: string, target: TerminalTarget, title: string): Promise<void>;
   setTag(server: string, target: TerminalTarget, tag: string, value: string): Promise<void>;
   setLayout(server: string, container: string, layout: "tiled"): Promise<void>;
-  /** Compare nonempty pane-local expectedTags and close server-side in one request. */
-  closePane(server: string, paneId: string, expectedTags: Record<string, string>): Promise<void>;
+  /** A condition is compared atomically with close. Omit it for unconditional close. */
+  closePane(
+    server: TerminalServer,
+    paneId: string,
+    expected?: PaneCloseCondition,
+  ): Promise<boolean>;
   exitDetails(server: string, paneId: string): Promise<{ status: string; signal: string }>;
   capture(server: string, paneId: string, historyLines: number): Promise<string>;
 }

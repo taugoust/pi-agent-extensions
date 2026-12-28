@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
 import { SystemdBackend } from "./systemd.js";
+import { terminalFixture } from "../tests/terminal-fixture.js";
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "systemd-manager-"));
@@ -17,7 +18,7 @@ async function fixture(t) {
   const units = new Map();
   const paneKills = [];
   const commandCalls = [];
-  let rejectSplitWindows = false;
+  const viewerCommands = [];
   let environmentEvidence;
   const backend = new SystemdBackend(
     store,
@@ -62,20 +63,21 @@ async function fixture(t) {
         if (verb === "reset-failed") units.delete(unit);
         return { stdout: "", stderr: "", code: 0 };
       }
-      if (file === "tmux") {
-        if (args.includes("kill-pane")) paneKills.push(args.at(-1));
-        if (rejectSplitWindows && args.includes("split-window"))
-          return { stdout: "", stderr: "no space for a new pane", code: 1 };
-        if (args.includes("display-message"))
-          return {
-            stdout: `${args.includes("#{session_id}") ? "$1" : process.pid}\n`,
-            stderr: "",
-            code: 0,
-          };
-        return { stdout: args.includes("kill-pane") ? "" : "%42\n", stderr: "", code: 0 };
-      }
       throw new Error(`Unexpected command ${file}`);
     },
+    undefined,
+    terminalFixture({
+      hasRootContainer: async () => {},
+      startServer: async () => {},
+      createContainer: async (_server, _root, launch) => {
+        viewerCommands.push(launch.command);
+        return { paneId: "%42" };
+      },
+      closePane: async (_server, pane) => {
+        paneKills.push(pane);
+        return true;
+      },
+    }),
   );
   const manager = new BackgroundJobManager(store, backend);
   return {
@@ -86,9 +88,7 @@ async function fixture(t) {
     paneKills,
     commandCalls,
     environmentEvidence: () => environmentEvidence,
-    rejectSplitWindows: () => {
-      rejectSplitWindows = true;
-    },
+    viewerCommands,
   };
 }
 
@@ -104,32 +104,10 @@ function setTestSecret(t) {
   });
 }
 
-test("systemd falls back to a new viewer window when the target pane cannot split", async (t) => {
-  const { root, store, manager, commandCalls, rejectSplitWindows } = await fixture(t);
-  rejectSplitWindows();
-  const record = await start(manager, root, {
-    socketPath: store.socketPath,
-    sessionId: "$1",
-    windowId: "@1",
-    paneId: "%0",
-    panePid: 1,
-    paneStartToken: "test",
-  });
-  assert.equal(record.launch.paneId, "%42");
-  assert.equal(commandCalls.filter(({ args }) => args.includes("split-window")).length, 1);
-  const fallback = commandCalls.find(({ args }) => args.includes("new-window"));
-  assert.ok(fallback);
-  assert.equal(fallback.args[fallback.args.indexOf("-t") + 1], "$1");
-});
-
 test("systemd viewer command carries its launch evidence", async (t) => {
-  const { root, manager, commandCalls } = await fixture(t);
+  const { root, manager, viewerCommands } = await fixture(t);
   const record = await start(manager, root);
-  const createPane = commandCalls.find(
-    ({ file, args }) => file === "tmux" && args.includes("new-window"),
-  );
-  assert.ok(createPane);
-  const command = createPane.args.at(-1);
+  const [command] = viewerCommands;
   const match = /^PASEO_BACKGROUND_JOB_LAUNCH=([A-Za-z0-9_-]+)\.([a-f0-9]{64}) /.exec(command);
   assert.ok(match, "viewer command carries Paseo launch evidence");
   const intentPath = Buffer.from(match[1], "base64url").toString();

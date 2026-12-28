@@ -17,6 +17,10 @@ export function terminalFixture(overrides: Partial<TerminalBackend> = {}): Termi
     createRootContainer: unexpected,
     findRootPane: unexpected,
     serverProcess: async () => String(process.pid),
+    hasRootContainer: unexpected,
+    startServer: unexpected,
+    paneRootContainer: unexpected,
+    listPanes: unexpected,
     inspectPane: async (_server, paneId) => ({
       containerPath: ["$1", "@1"],
       paneId,

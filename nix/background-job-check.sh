@@ -12,6 +12,7 @@ export XDG_RUNTIME_DIR="$workdir/runtime"
 
 sources=(
   background-job/index.ts
+  tests/terminal-fixture.ts
   background-job/cleanup-owner.test.ts
   background-job/cancel-deadline.test.ts
   background-job/progress.test.ts

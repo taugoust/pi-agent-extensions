@@ -3,6 +3,8 @@ import { randomBytes } from "node:crypto";
 import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import type { JobPlacement } from "../shared/background-job.ts";
+import { TmuxTerminal } from "../terminal/tmux.ts";
+import type { TerminalBackend } from "../terminal/types.ts";
 import type { JobStore } from "./store.ts";
 import type { JobLaunch } from "./types.ts";
 import {
@@ -21,19 +23,29 @@ function shellQuote(value: string): string {
 type CommandResult = { stdout: string; stderr: string; code: number };
 type CommandRunner = (file: string, args: string[], options?: object) => Promise<CommandResult>;
 
+function commandFailure(error: unknown): CommandResult {
+  const failure = error as Error & { stdout?: string; stderr?: string; code?: number };
+  return {
+    stdout: failure.stdout ?? "",
+    stderr: failure.stderr ?? failure.message,
+    code: typeof failure.code === "number" ? failure.code : 1,
+  };
+}
 const defaultRunner: CommandRunner = async (file, args, options) => {
   try {
     const result = await exec(file, args, { ...options, encoding: "utf8" });
     return { stdout: result.stdout, stderr: result.stderr, code: 0 };
   } catch (error) {
-    const failure = error as Error & { stdout?: string; stderr?: string; code?: number };
-    return {
-      stdout: failure.stdout ?? "",
-      stderr: failure.stderr ?? failure.message,
-      code: typeof failure.code === "number" ? failure.code : 1,
-    };
+    return commandFailure(error);
   }
 };
+async function terminalResult<T>(operation: Promise<T>) {
+  try {
+    return { stdout: "", stderr: "", code: 0, value: await operation };
+  } catch (error) {
+    return { ...commandFailure(error), value: undefined };
+  }
+}
 
 /** Runs the existing runner in a transient user unit. The tmux pane is only an output viewer. */
 export class SystemdBackend implements JobProcessBackend {
@@ -45,6 +57,7 @@ export class SystemdBackend implements JobProcessBackend {
     private readonly run: CommandRunner = defaultRunner,
     private readonly readCpu: (group: string) => Promise<string> = (group) =>
       readFile(`/sys/fs/cgroup${group}/cpu.stat`, "utf8"),
+    private readonly terminal: TerminalBackend = new TmuxTerminal(tmuxPath, { maxBuffer: null }),
   ) {}
 
   private async systemctl(args: string[]): Promise<CommandResult> {
@@ -66,42 +79,22 @@ export class SystemdBackend implements JobProcessBackend {
       `printf '\\nJob ended with exit status %s. Closing viewer shortly.\\n' "$status"`,
       "sleep 3",
     ].join("; ");
-    const prefix = [
-      "-S",
-      socket,
-      ...(socket === this.store.socketPath ? ["-f", this.store.tmuxConfigPath] : []),
-    ];
-    let viewerCommand: string[];
-    if (target) {
-      viewerCommand = ["split-window", "-d", "-P", "-F", "#{pane_id}", "-t", target];
-    } else {
-      const existing = await this.run(this.tmuxPath, [...prefix, "has-session", "-t", "pi-jobs"], {
-        timeout: 5000,
-      });
-      viewerCommand =
-        existing.code === 0
-          ? ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "pi-jobs:"]
-          : ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "pi-jobs"];
-    }
-    const startedServer = await this.run(
-      this.tmuxPath,
-      [
-        ...prefix,
-        "start-server",
-        ...(socket === this.store.socketPath ? [";", "set-option", "-g", "exit-empty", "off"] : []),
-      ],
-      {
-        timeout: 5000,
-      },
+    const viewerServer =
+      socket === this.store.socketPath
+        ? { address: socket, configurationPath: this.store.tmuxConfigPath }
+        : socket;
+    const newRoot =
+      !target &&
+      (await terminalResult(this.terminal.hasRootContainer(viewerServer, "pi-jobs"))).code !== 0;
+    const startedServer = await terminalResult(
+      this.terminal.startServer(viewerServer, socket === this.store.socketPath),
     );
     if (startedServer.code !== 0)
       throw new Error(`Could not start systemd viewer tmux server: ${startedServer.stderr}`);
-    const server = await this.run(this.tmuxPath, [...prefix, "display-message", "-p", "#{pid}"], {
-      timeout: 5000,
-    });
-    if (server.code !== 0 || !/^\d+$/.test(server.stdout.trim()))
+    const server = await terminalResult(this.terminal.serverProcess(viewerServer));
+    if (server.code !== 0 || !/^\d+$/.test(server.value!))
       throw new Error(`Could not identify systemd viewer tmux server: ${server.stderr}`);
-    const serverPid = Number(server.stdout.trim());
+    const serverPid = Number(server.value);
     const serverToken = await processStartToken(serverPid);
     const ownerToken = await processStartToken(process.pid);
     const nonce = randomBytes(32).toString("hex");
@@ -123,36 +116,24 @@ export class SystemdBackend implements JobProcessBackend {
       }),
       { mode: 0o600, flag: "wx" },
     );
-    const viewerArgs = [...prefix, ...viewerCommand, "-c", jobDir, command];
-    let result = await this.run(this.tmuxPath, viewerArgs, { timeout: 5000 });
+    const launch = { cwd: jobDir, command, observeProcess: false };
+    let result = await terminalResult(
+      target
+        ? this.terminal.createPane(viewerServer, target, { ...launch, detached: true })
+        : this.terminal.createContainer(viewerServer, "pi-jobs", { ...launch, newRoot }),
+    );
     if (result.code !== 0 && target) {
-      const targetSession = await this.run(
-        this.tmuxPath,
-        [...prefix, "display-message", "-p", "-t", target, "#{session_id}"],
-        { timeout: 5000 },
+      const targetSession = await terminalResult(
+        this.terminal.paneRootContainer(viewerServer, target),
       );
-      if (targetSession.code === 0 && targetSession.stdout.trim()) {
-        result = await this.run(
-          this.tmuxPath,
-          [
-            ...prefix,
-            "new-window",
-            "-d",
-            "-P",
-            "-F",
-            "#{pane_id}",
-            "-t",
-            targetSession.stdout.trim(),
-            "-c",
-            jobDir,
-            command,
-          ],
-          { timeout: 5000 },
+      if (targetSession.code === 0 && targetSession.value) {
+        result = await terminalResult(
+          this.terminal.createContainer(viewerServer, targetSession.value, launch),
         );
       }
     }
     if (result.code !== 0) throw new Error(`Could not open systemd job viewer: ${result.stderr}`);
-    const pane = result.stdout.trim();
+    const pane = result.value!.paneId;
     if (!/^%[0-9]+$/.test(pane)) throw new Error("tmux returned no systemd viewer pane identity");
     return pane;
   }
@@ -184,10 +165,12 @@ export class SystemdBackend implements JobProcessBackend {
           try {
             return await this.openViewer(id, jobDir, placement);
           } finally {
-            await this.run(
-              this.tmuxPath,
-              ["-S", this.store.socketPath, "set-option", "-g", "exit-empty", "on"],
-              { timeout: 5000 },
+            await terminalResult(
+              this.terminal.setPresentation(
+                this.store.socketPath,
+                { kind: "server", setting: "exitWhenEmpty" },
+                true,
+              ),
             );
           }
         });
@@ -296,11 +279,7 @@ export class SystemdBackend implements JobProcessBackend {
 
   async reap(_id: string, launch: JobLaunch): Promise<void> {
     await this.systemctl(["reset-failed", launch.unit]);
-    await this.run(
-      this.tmuxPath,
-      ["-S", launch.viewerSocketPath, "kill-pane", "-t", launch.paneId],
-      { timeout: 5000 },
-    );
+    await terminalResult(this.terminal.closePane(launch.viewerSocketPath, launch.paneId));
   }
 
   async reapUnpublished(id: string): Promise<void> {
@@ -345,28 +324,7 @@ export class SystemdBackend implements JobProcessBackend {
       if ((await processStartToken(serverPid)) !== `linux-proc:${birth}`)
         throw new Error("Unpublished viewer server identity changed");
     };
-    const tmux = async (args: string[]) => {
-      const result = await this.run(this.tmuxPath, ["-S", socket, ...args], { timeout: 5000 });
-      if (result.code !== 0) throw new Error("Cannot verify unpublished viewer pane");
-      return result.stdout;
-    };
-    // Expand unsafe format delimiters as characters, not format syntax. In particular a job
-    // path containing #{...} or #(shell) must remain literal in both comparisons.
-    const literal = (value: string) =>
-      value.replace(/[#},]/g, (char) => `#{a:${char.charCodeAt(0)}}`);
-    const eq = (name: string, value: string) => `#{==:#{${name}},${literal(value)}}`;
-    const listing = await this.run(
-      this.tmuxPath,
-      [
-        "-S",
-        socket,
-        "list-panes",
-        "-a",
-        "-F",
-        "#{pid}|#{pane_id}|#{window_id}|#{pane_pid}|#{pane_start_command}",
-      ],
-      { timeout: 5000 },
-    );
+    const listing = await terminalResult(this.terminal.listPanes(socket));
     if (listing.code !== 0) {
       // kill-server can leave its socket briefly. Require both a dead original server and
       // an exact no-server response. Permission errors or a replacement never prove absence.
@@ -385,60 +343,46 @@ export class SystemdBackend implements JobProcessBackend {
       throw new Error("Cannot verify unpublished viewer server absence");
     }
     await sameServer();
-    const panes = listing.stdout
-      .trimEnd()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => {
-        const fields = line.split("|");
-        const [server, pane, window, panePid, ...commandFields] = fields;
-        const rendered = commandFields.join("|");
-        if (
-          fields.length < 5 ||
-          server !== pid ||
-          !/^%[0-9]+$/.test(pane) ||
-          !/^@[0-9]+$/.test(window) ||
-          !/^(?:[1-9][0-9]*)?$/.test(panePid)
-        )
-          throw new Error("Cannot verify unpublished viewer pane identity");
-        // tmux quotes the single command argument. Decode its vis escapes before comparing
-        // with the raw intent. Preserve that exact rendered value for the atomic guard.
-        let command;
-        if (rendered.startsWith(`"${marker}${intent.nonce} sh -c `))
-          command = JSON.parse(
-            rendered.replace(/\\(\\|[$`]|a|v|[0-7]{1,3})/g, (escape, code) => {
-              if (code === "\\") return escape;
-              if (code === "$" || code === "`") return code;
-              const value = code === "a" ? 7 : code === "v" ? 11 : parseInt(code, 8);
-              return `\\u${value.toString(16).padStart(4, "0")}`;
-            }),
-          );
-        return { pane, window, panePid, rendered, command };
-      });
-    for (const { pane, window, panePid, rendered, command } of panes) {
+    const panes = listing.value!.map((observation) => {
+      const {
+        serverProcessId: server,
+        paneId: pane,
+        containerId: window,
+        processId: panePid,
+        command: rendered,
+      } = observation;
+      if (
+        rendered === undefined ||
+        server !== pid ||
+        !/^%[0-9]+$/.test(pane) ||
+        !/^@[0-9]+$/.test(window) ||
+        !/^(?:[1-9][0-9]*)?$/.test(panePid)
+      )
+        throw new Error("Cannot verify unpublished viewer pane identity");
+      // tmux quotes the single command argument. Decode its vis escapes before comparing
+      // with the raw intent. Preserve that exact rendered value for the atomic guard.
+      let command;
+      if (rendered.startsWith(`"${marker}${intent.nonce} sh -c `))
+        command = JSON.parse(
+          rendered.replace(/\\(\\|[$`]|a|v|[0-7]{1,3})/g, (escape, code) => {
+            if (code === "\\") return escape;
+            if (code === "$" || code === "`") return code;
+            const value = code === "a" ? 7 : code === "v" ? 11 : parseInt(code, 8);
+            return `\\u${value.toString(16).padStart(4, "0")}`;
+          }),
+        );
+      return { observation, command };
+    });
+    for (const { observation, command } of panes) {
       if (command !== intent.command) continue;
-      const commandMatches = eq("pane_start_command", rendered);
       await sameServer();
-      const guard = [
-        eq("pid", pid),
-        eq("pane_id", pane),
-        eq("window_id", window),
-        eq("pane_pid", panePid),
-        commandMatches,
-      ].reduce((left, right) => `#{&&:${left},${right}}`);
-      // The command is checked again inside the server. A respawn between listing and reap
-      // must not turn ownership of the old follower into permission to kill replacement work.
-      const result = await tmux([
-        "if-shell",
-        "-F",
-        "-t",
-        pane,
-        guard,
-        `kill-pane -t ${pane}`,
-        "display-message -p pi-job-identity-mismatch",
-      ]);
-      if (result.includes("pi-job-identity-mismatch"))
-        throw new Error("Unpublished viewer pane identity changed");
+      const result = await terminalResult(
+        this.terminal.closePane(socket, observation.paneId, {
+          identity: observation,
+        }),
+      );
+      if (result.code !== 0) throw new Error("Cannot verify unpublished viewer pane");
+      if (!result.value) throw new Error("Unpublished viewer pane identity changed");
     }
   }
 
