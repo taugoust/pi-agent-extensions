@@ -50,6 +50,7 @@ import {
   type JobMetadata,
   type JobProcess,
   type JobResult,
+  type TmuxViewer,
 } from "./types.ts";
 
 const MAX_JSON_BYTES = 128 * 1024;
@@ -213,19 +214,23 @@ export function parseLaunch(value: unknown): JobLaunch {
   const data = object(value, "job launch");
   exactKeys(
     data,
-    ["schemaVersion", "launchedAt", "unit", "outputPath", "viewerSocketPath", "paneId"],
-    ["invocationId"],
+    ["schemaVersion", "launchedAt", "unit", "outputPath"],
+    ["invocationId", "viewerSocketPath", "paneId"],
   );
   if (data.schemaVersion !== JOB_SCHEMA_VERSION) throw new Error("unsupported job launch schema");
   const unit = string(data.unit, "systemd unit", 128);
   const outputPath = string(data.outputPath, "output path", 4096);
-  const viewerSocketPath = string(data.viewerSocketPath, "viewer socket path", 4096);
-  const paneId = string(data.paneId, "viewer pane id", 64);
+  const tmux: TmuxViewer =
+    "viewerSocketPath" in data || "paneId" in data
+      ? {
+          viewerSocketPath: string(data.viewerSocketPath, "viewer socket path", 4096),
+          paneId: string(data.paneId, "viewer pane id", 64),
+        }
+      : {};
   if (
     !/^pi-job-job-[0-9a-f]{24}\.service$/.test(unit) ||
     !outputPath.startsWith("/") ||
-    !viewerSocketPath.startsWith("/") ||
-    !/^%[0-9]+$/.test(paneId)
+    (tmux.paneId && (!tmux.viewerSocketPath.startsWith("/") || !/^%[0-9]+$/.test(tmux.paneId)))
   )
     throw new Error("invalid systemd launch identity");
   return {
@@ -235,8 +240,7 @@ export function parseLaunch(value: unknown): JobLaunch {
       ? {}
       : { invocationId: string(data.invocationId, "systemd invocation", 32) }),
     outputPath,
-    viewerSocketPath,
-    paneId,
+    ...tmux,
     launchedAt: iso(data.launchedAt, "launch time"),
   };
 }

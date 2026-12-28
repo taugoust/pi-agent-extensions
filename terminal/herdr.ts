@@ -80,6 +80,20 @@ export class HerdrPlacement {
     }
   }
 
+  /** Current placement of an existing pane. It attests neither ownership nor liveness. */
+  async locatePane(socketPath: string, paneId: string): Promise<HerdrViewerRef> {
+    const { pane } = await this.request<{ pane: PanePlacement }>(socketPath, "pane.get", {
+      pane_id: paneId,
+    });
+    return {
+      backend: "herdr",
+      socketPath,
+      workspaceId: pane.workspace_id,
+      tabId: pane.tab_id,
+      paneId: pane.pane_id,
+    };
+  }
+
   /** Always creates a fresh tab. Never pass an occupied tab to layout.apply. */
   async createViewerTab(
     workspace: HerdrWorkspaceRef,

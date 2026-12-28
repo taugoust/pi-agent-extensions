@@ -3,10 +3,15 @@ import { randomBytes } from "node:crypto";
 import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import type { JobPlacement } from "../shared/background-job.ts";
+import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
+import { resolveHcEndpoint } from "../terminal/hc-endpoint.ts";
+import { HcTerminal } from "../terminal/hc.ts";
+import { HerdrPlacement, type HerdrViewerRef } from "../terminal/herdr.ts";
 import { TmuxTerminal } from "../terminal/tmux.ts";
 import { requireAtomicMutations, type TerminalBackend } from "../terminal/types.ts";
+import { resolveExecutable } from "./manager.ts";
 import type { JobStore } from "./store.ts";
-import type { JobLaunch } from "./types.ts";
+import type { JobLaunch, TmuxViewer } from "./types.ts";
 import {
   processStartToken,
   resolveLocalPlacement,
@@ -19,6 +24,66 @@ const exec = promisify(execFile);
 
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+function follower(id: string, jobDir: string): string {
+  const unit = `pi-job-${id}.service`;
+  return [
+    `tail -n +1 -F ${shellQuote(`${jobDir}/output.log`)} & follower=$!`,
+    `while systemctl --user show -p ActiveState --value ${unit} | ` +
+      "grep -Eq '^(active|activating)$'; do sleep 1; done",
+    `kill "$follower" 2>/dev/null || true`,
+    `status=$(systemctl --user show -p ExecMainStatus --value ${unit})`,
+    `printf '\\nJob ended with exit status %s. Closing viewer shortly.\\n' "$status"`,
+    "sleep 3",
+  ].join("; ");
+}
+
+type HerdrViewer = { host: HcTerminal; socketPath: string; hc: string; caller: HerdrViewerRef };
+
+/** Resolve everything before the unit starts, so an unreachable hc starts no job. */
+async function herdrViewer(): Promise<HerdrViewer> {
+  const socketPath = await resolveHcEndpoint();
+  let host: HcTerminal;
+  try {
+    host = await HcTerminal.discover({ socketPath });
+  } catch (cause) {
+    throw new Error(
+      `Cannot reach hc at ${socketPath}. Start hc or set HC_SOCKET to its socket. ` +
+        "Pi does not start hc or fall back to tmux.",
+      { cause },
+    );
+  }
+  const hc = await resolveExecutable("hc");
+  const caller = await new HerdrPlacement(hc).locatePane(
+    process.env.HERDR_SOCKET_PATH!,
+    process.env.HERDR_PANE_ID!,
+  );
+  return { host, socketPath, hc, caller };
+}
+
+/** The hc terminal and its Herdr pane both end with the follower. Nothing needs reaping. */
+async function openHerdrViewer(id: string, jobDir: string, viewer: HerdrViewer): Promise<void> {
+  const bus = process.env.DBUS_SESSION_BUS_ADDRESS;
+  const address = await viewer.host.run({
+    argv: ["/bin/sh", "-c", follower(id, jobDir)],
+    cwd: jobDir,
+    env: {
+      PATH: process.env.PATH!,
+      XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR!,
+      ...(bus ? { DBUS_SESSION_BUS_ADDRESS: bus } : {}),
+    },
+    labels: { "pi.job": id },
+    removeOnExit: true,
+  });
+  const herdr = new HerdrPlacement(viewer.hc);
+  const staged = await herdr.createViewerTab(viewer.caller, {
+    address,
+    cwd: jobDir,
+    env: { HC_SOCKET: viewer.socketPath },
+  });
+  const { tabId, paneId } = viewer.caller;
+  await herdr.moveViewerToSplit(staged, { tabId, paneId, direction: "down" });
 }
 type CommandResult = { stdout: string; stderr: string; code: number };
 type CommandRunner = (file: string, args: string[], options?: object) => Promise<CommandResult>;
@@ -47,7 +112,7 @@ async function terminalResult<T>(operation: Promise<T>) {
   }
 }
 
-/** Runs the existing runner in a transient user unit. The tmux pane is only an output viewer. */
+/** Runs the existing runner in a transient user unit. Its tmux or hc terminal only views output. */
 export class SystemdBackend implements JobProcessBackend {
   constructor(
     private readonly store: JobStore,
@@ -68,17 +133,6 @@ export class SystemdBackend implements JobProcessBackend {
     const socket = placement?.socketPath ?? this.store.socketPath;
     const target = placement?.paneId;
     if (socket === this.store.socketPath) await this.store.initializeRuntime();
-    const output = shellQuote(`${jobDir}/output.log`);
-    const unit = `pi-job-${id}.service`;
-    const follower = [
-      `tail -n +1 -F ${output} & follower=$!`,
-      `while systemctl --user show -p ActiveState --value ${unit} | ` +
-        "grep -Eq '^(active|activating)$'; do sleep 1; done",
-      `kill "$follower" 2>/dev/null || true`,
-      `status=$(systemctl --user show -p ExecMainStatus --value ${unit})`,
-      `printf '\\nJob ended with exit status %s. Closing viewer shortly.\\n' "$status"`,
-      "sleep 3",
-    ].join("; ");
     const viewerServer =
       socket === this.store.socketPath
         ? { address: socket, configurationPath: this.store.tmuxConfigPath }
@@ -101,7 +155,7 @@ export class SystemdBackend implements JobProcessBackend {
     const intentPath = `${jobDir}/launch-intent.json`;
     const command =
       `PASEO_BACKGROUND_JOB_LAUNCH=${Buffer.from(intentPath).toString("base64url")}.${nonce} ` +
-      `sh -c ${shellQuote(follower)}`;
+      `sh -c ${shellQuote(follower(id, jobDir))}`;
     await writeFile(
       intentPath,
       JSON.stringify({
@@ -147,7 +201,14 @@ export class SystemdBackend implements JobProcessBackend {
   ): Promise<JobLaunch> {
     if (process.platform !== "linux") throw new Error("Systemd background jobs require Linux");
     let placement = options?.placement;
-    if (!options?.infrastructure) {
+    const herdr =
+      !placement &&
+      !options?.infrastructure &&
+      process.env.HERDR_ENV === "1" &&
+      !process.env[TUI_WORKER_MANIFEST_ENV]
+        ? await herdrViewer()
+        : undefined;
+    if (!options?.infrastructure && !herdr) {
       placement ??= await resolveLocalPlacement(this.tmuxPath);
       await validatePlacement(this.tmuxPath, placement);
     }
@@ -158,9 +219,10 @@ export class SystemdBackend implements JobProcessBackend {
     args.push(this.nodePath, this.runnerPath, jobDir, shell, "1048576");
     const started = await this.run("systemd-run", args, { timeout: 10000 });
     if (started.code !== 0) throw new Error(`systemd-run failed: ${started.stderr}`);
-    let paneId: string;
+    let paneId: string | undefined;
     try {
-      if (!placement || placement.socketPath === this.store.socketPath)
+      if (herdr) await openHerdrViewer(id, jobDir, herdr);
+      else if (!placement || placement.socketPath === this.store.socketPath)
         paneId = await this.store.withRuntimeLock(async () => {
           try {
             return await this.openViewer(id, jobDir, placement);
@@ -189,13 +251,15 @@ export class SystemdBackend implements JobProcessBackend {
       invocation.code === 0 && /^[a-f0-9]{32}$/.test(invocation.stdout.trim())
         ? invocation.stdout.trim()
         : undefined;
+    const viewer: TmuxViewer = paneId
+      ? { viewerSocketPath: placement?.socketPath ?? this.store.socketPath, paneId }
+      : {};
     return {
       schemaVersion: 1,
       ...(invocationId ? { invocationId } : {}),
-      viewerSocketPath: placement?.socketPath ?? this.store.socketPath,
+      ...viewer,
       unit: `${unit}.service`,
       outputPath: `${jobDir}/output.log`,
-      paneId,
       launchedAt: new Date().toISOString(),
     };
   }
@@ -279,7 +343,8 @@ export class SystemdBackend implements JobProcessBackend {
 
   async reap(_id: string, launch: JobLaunch): Promise<void> {
     await this.systemctl(["reset-failed", launch.unit]);
-    await terminalResult(this.terminal.closePane(launch.viewerSocketPath, launch.paneId));
+    if (launch.paneId)
+      await terminalResult(this.terminal.closePane(launch.viewerSocketPath, launch.paneId));
   }
 
   async reapUnpublished(id: string): Promise<void> {

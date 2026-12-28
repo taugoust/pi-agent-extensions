@@ -42,7 +42,10 @@ Extensions are **opt-in**, except `/issue`, which is enabled by default in the N
 | [Background jobs](background-job)     | Run, monitor and clean up durable shell jobs.                                                                                                                                                                                                                                                                                                                                             |
 
 Background jobs run in transient systemd user units on Linux and open a tmux output viewer. Paseo
-imports those viewer panes while the owning Pi process is alive.
+imports those viewer panes while the owning Pi process is alive. Inside Herdr, except in native tmux
+workers, the viewer is an hc terminal shown in a Herdr pane below Pi. hc uses `HC_SOCKET` or its
+default socket. Start hc yourself. Pi refuses the job when hc is unreachable and never starts hc or
+falls back to tmux. Closing the viewer does not stop the job. The viewer ends with the job.
 [Stall observation](docs/background-job-progress.md) reports five minutes without output or command
 CPU progress to the owner and surfaces workers waiting only on stalled jobs to their parent.
 

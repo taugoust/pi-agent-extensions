@@ -58,10 +58,13 @@ export type JobLaunch = {
   unit: string;
   invocationId?: string;
   outputPath: string;
-  viewerSocketPath: string;
-  paneId: string;
   launchedAt: string;
-};
+} & TmuxViewer;
+
+/** Herdr hc viewers end with the unit and need no record. */
+export type TmuxViewer =
+  | { viewerSocketPath: string; paneId: string }
+  | { viewerSocketPath?: undefined; paneId?: undefined };
 
 export type JobProcess = {
   schemaVersion: typeof JOB_SCHEMA_VERSION;
