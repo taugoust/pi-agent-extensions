@@ -19,15 +19,7 @@
  * maxRetries: number}} Event
  */
 
-const OWNER_FIELDS = [
-  "hostname",
-  "machineId",
-  "bootId",
-  "pidNamespace",
-  "pid",
-  "startToken",
-  "token",
-];
+const OWNER_FIELDS = ["hostname", "machineId", "token"];
 
 /**
  * @template {Event} E
@@ -66,8 +58,10 @@ export function storeStep(state, event) {
       state.phase,
       undefined,
       !prior ||
-        (prior.version === 1 &&
-          typeof prior.owner?.token === "string" &&
+        (prior.version === 2 &&
+          OWNER_FIELDS.every(
+            (field) => typeof prior.owner?.[field] === "string" && !!prior.owner[field].trim(),
+          ) &&
           (prior.sessionFile === undefined || typeof prior.sessionFile === "string")),
     );
   }
