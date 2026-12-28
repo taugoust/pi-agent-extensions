@@ -350,7 +350,6 @@ assert.equal(
         protocol: "rest",
         status: "connected",
       }),
-      subagentAdapter: {},
     },
     fullStartup,
   ).kind,
