@@ -50,7 +50,7 @@ const taskLine = (task: unknown) =>
     .slice(0, 120);
 
 function alive(pid: unknown, token: unknown): boolean {
-  if (!Number.isSafeInteger(pid) || typeof token !== "string") return false;
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || typeof token !== "string") return false;
   try {
     return processStartToken(pid) === token;
   } catch (error) {
@@ -367,7 +367,7 @@ export async function migrateUpgradeFloor(
     join(paths.goalTaskData, "runs"),
     checkpoints,
   );
-  const releases = [];
+  const releases: Array<() => Promise<void>> = [];
   const retired: Retired[] = [];
   try {
     for (const lock of [
