@@ -4,12 +4,13 @@
  * and start them again. It refuses while a Pi, Paseo or a pre-systemd job runner is alive, so
  * nothing that still runs old code can hold or recreate the records it retires.
  */
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { lstat, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { processStartToken } from "./process-identity.mjs";
 import { worktreeLock } from "./worktree-lock.ts";
+import { acquireFlock } from "./flock.ts";
 import { initializeNativeGroupStore } from "../subagent/native-group-store.ts";
 import { migrateBackgroundJobMembership } from "../background-job/store.ts";
 import { initializeWorktreePathMembership } from "./worktree-ownership-store.ts";
@@ -289,13 +290,7 @@ async function migrationLock(path: string) {
   if (!(await isDirectory(path))) return worktreeLock(path);
   const handle = await open(path, "r");
   try {
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn("flock", ["--nonblock", "0"], { stdio: [handle.fd, "ignore", "pipe"] });
-      child.once("error", reject);
-      child.once("exit", (code) =>
-        code === 0 ? resolve() : reject(new Error(`${path} is held or flock failed`)),
-      );
-    });
+    if (!(await acquireFlock(handle.fd))) throw new Error(`${path} is held`);
     return () => handle.close();
   } catch (error) {
     await handle.close();
