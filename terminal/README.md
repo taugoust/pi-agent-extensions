@@ -67,8 +67,15 @@ Creation with a lost reply also needs caller reconciliation of the workspace.
 `focusViewer` and `closeViewer` operate only on the explicit viewer reference. Close is
 unconditional and requires caller authorization. It is not stale-record cleanup, a worker stop, or
 an hc kill. Guarded close, metadata and input are unsupported. Generic ownership code must refuse
-those operations before mutation. Passing a close condition is rejected without a socket request. No
-pane or terminal observation is used to infer worker liveness. No user shell hooks are used.
+those operations before calling this unconditional primitive. No pane or terminal observation is
+used to infer worker liveness. No user shell hooks are used.
+
+`herdr.test.mjs` exercises one composed split against external private servers. Build
+`terminal/dist` first. Run it with `env -i` and private HOME, XDG paths and sessions. Set
+`HERDR_BIN`, `HERDR_SOCKET_PATH` and `HERDR_PANE_ID` to an occupied private destination. Set
+`HC_BIN`, `HC_SOCKET`, `HC_SESSION` and `HC_ADDRESS` to an existing private hc terminal. Run
+`node terminal/herdr.test.mjs` under a timeout. It preserves the destination and closes only the new
+viewer. The fixture owner stops the servers and removes private state.
 
 `tsc -p terminal` emits ESM and declarations into `terminal/dist`. The background-job check builds
 this artifact and exercises its implementation through the migrated placement consumer. The package

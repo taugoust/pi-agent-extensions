@@ -141,8 +141,7 @@ export class HerdrPlacement {
   }
 
   /** Unconditional viewer close. Caller authorizes it. Never use for stale-record cleanup. */
-  async closeViewer(viewer: HerdrViewerRef, expected?: never): Promise<void> {
-    if (expected !== undefined) throw new Error("Herdr has no atomic guarded viewer close.");
+  async closeViewer(viewer: HerdrViewerRef): Promise<void> {
     await this.request(viewer.socketPath, "pane.close", { pane_id: viewer.paneId });
   }
 }
