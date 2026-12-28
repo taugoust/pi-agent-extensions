@@ -92,9 +92,10 @@ mutation's outcome unknown. Nothing is retried. Disconnect does not kill hosted 
 advertises attach and guarded mutations as `none`. Viewers run the hc attach CLI through Herdr. No
 attach stream, subscriptions, routing or workload-liveness inference is implemented here.
 
-Build `terminal/dist`, then run `node --test terminal/hc.test.mjs` with `env -i`, private HOME and
-runtime paths and `HC_BINARY` pointing to the declared nixpkgs-pi hc binary. The single real test
-creates its own private session and socket, checks argv, labels and diagnostics, and stops its core.
+Build `terminal/dist`, then run `node --test terminal/hc.test.mjs` against an external private core.
+The fixture owner supplies `env -i`, private HOME and runtime paths, `HC_SOCKET` and `HC_BINARY`,
+and stops the core afterward. The single real test checks argv, labels, diagnostics and explicit
+kill.
 
 `tsc -p terminal` emits ESM and declarations into `terminal/dist`. The background-job check builds
 this artifact and exercises its implementation through the migrated placement consumer. The package
