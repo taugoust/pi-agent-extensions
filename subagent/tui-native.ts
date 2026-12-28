@@ -1904,20 +1904,29 @@ export class TuiNativeManager {
     workerEpoch?: string,
   ): { group: Group; child: Child } {
     return this.updateGroup(group, (fresh) => {
-      const target = fresh.children.find((candidate) => candidate.childId === child.childId);
-      if (
-        !target ||
-        target.taskId !== child.taskId ||
-        (target.attempt ?? 1) !== (child.attempt ?? 1) ||
-        target.directory !== child.directory ||
-        (group.reapingToken !== undefined &&
-          (fresh.reaping !== true || fresh.reapingToken !== group.reapingToken)) ||
-        (workerEpoch !== undefined && this.manifest(target)?.workerEpoch !== workerEpoch)
-      )
-        throw new Error("Descendant child identity changed before persistence");
+      const target = this.childForUpdate(group, fresh, child, workerEpoch);
       mutate(fresh, target);
       return { group: fresh, child: target };
     });
+  }
+  private childForUpdate(
+    group: Group,
+    fresh: Group,
+    child: Pick<Child, "childId" | "taskId" | "attempt" | "directory">,
+    workerEpoch?: string,
+  ): Child {
+    const target = fresh.children.find((candidate) => candidate.childId === child.childId);
+    if (
+      !target ||
+      target.taskId !== child.taskId ||
+      (target.attempt ?? 1) !== (child.attempt ?? 1) ||
+      target.directory !== child.directory ||
+      (group.reapingToken !== undefined &&
+        (fresh.reaping !== true || fresh.reapingToken !== group.reapingToken)) ||
+      (workerEpoch !== undefined && this.manifest(target)?.workerEpoch !== workerEpoch)
+    )
+      throw new Error("Descendant child identity changed before persistence");
+    return target;
   }
   /** Takes a gone owner's lock, so its groups can be reconciled until the release runs. */
   private observerLease(owner: string): (() => void) | undefined {
@@ -2773,9 +2782,12 @@ export class TuiNativeManager {
       targets ??
       this.descendantGroups(owner, undefined, undefined, false, freshInventory, inventory);
     if (!groups.length) return groups;
-    for (const g of groups)
+    for (const g of groups) {
+      const observations: Array<(fresh: Group) => void> = [];
       for (const c of g.children) {
         if (this.closed) return groups;
+        const { childId, taskId, attempt, directory } = c;
+        const identity = { childId, taskId, attempt, directory };
         const projections: Array<(fresh: Group, target: Child) => void> = [];
         let workerEpoch: string | undefined;
         await this.observe(g, c, true, (project, epoch) => {
@@ -2783,18 +2795,18 @@ export class TuiNativeManager {
           projections.push(project);
           workerEpoch = epoch ?? workerEpoch;
         });
-        if (this.closed) return groups;
-        this.withDeadOwnerLease(g.owner, () => {
-          this.updateChild(
-            g,
-            c,
-            (fresh, target) => {
-              for (const project of projections) project(fresh, target);
-            },
-            workerEpoch,
-          );
+        observations.push((fresh) => {
+          const target = this.childForUpdate(g, fresh, identity, workerEpoch);
+          for (const project of projections) project(fresh, target);
         });
       }
+      if (this.closed) return groups;
+      this.withDeadOwnerLease(g.owner, () => {
+        this.updateGroup(g, (fresh) => {
+          for (const project of observations) project(fresh);
+        });
+      });
+    }
     return groups;
   }
   private worktreeReapPolicy(g: Group, c: Child, requested = false) {
@@ -4013,9 +4025,9 @@ export class TuiNativeManager {
    * Applies the settlement a worker saved before it ended. Returns false when it saved none.
    * With requireIdle it also returns false for a worker that ended in the middle of a turn.
    */
-  private readRetainedSettlement(g: Group, c: Child) {
+  private readRetainedSettlement(g: Group, c: Child, requireIdle = false) {
     const state = new TuiWorkerStore(c.directory).readState();
-    if (!state.lastReport) return null;
+    if (!state.lastReport || (requireIdle && state.active)) return null;
     return {
       state,
       report: this.retainedArtifact(c, state.lastReport, "report"),
@@ -4035,7 +4047,7 @@ export class TuiNativeManager {
     g: Group,
     c: Child,
     requireIdle = false,
-    evidence = this.readRetainedSettlement(g, c),
+    evidence = this.readRetainedSettlement(g, c, requireIdle),
   ): boolean {
     if (!evidence || (requireIdle && evidence.state.active)) return false;
     const { state, report, lastOutcome, reportOutcome, verification } = evidence;
@@ -4183,7 +4195,6 @@ export class TuiNativeManager {
   }
   private observationProjection(g: Group, c: Child, persist = false): ObservationProjection {
     return (project, workerEpoch) => {
-      if (this.closed) return;
       if (persist && g.owner !== this.owner)
         this.withDeadOwnerLease(g.owner, () => this.updateChild(g, c, project, workerEpoch));
       project(g, c);
@@ -4841,7 +4852,8 @@ export class TuiNativeManager {
     }
     if (admission() !== "observeProcessDeath" || this.cancellationPending(c)) return;
     this.confirmLaunch(g, c, true, observationOnly, project);
-    const evidence = active(c) && !c.spec.assignedGoal ? this.readRetainedSettlement(g, c) : null;
+    const evidence =
+      active(c) && !c.spec.assignedGoal ? this.readRetainedSettlement(g, c, true) : null;
     project((fresh, target) => {
       if (
         lifecycleControlDecision({
