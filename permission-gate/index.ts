@@ -617,11 +617,12 @@ function subagentLabel(): string {
  * main session can't be reached.
  */
 async function askMainSession(
+  owner: object,
   title: string,
   options: string[],
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  const result = await askRootPrompt({ title, options, from: subagentLabel() }, signal);
+  const result = await askRootPrompt(owner, { title, options, from: subagentLabel() }, signal);
   return result.kind === "answered" ? result.choice : undefined;
 }
 
@@ -698,7 +699,10 @@ async function resolveAgentSHPrompt(
       return observed("worker", answer, failed);
     }
     if (isSubagentProcess()) {
-      return observed("subagent", await askMainSession(title, options, deadline.signal));
+      return observed(
+        "subagent",
+        await askMainSession(ctx.sessionManager, title, options, deadline.signal),
+      );
     }
     if (!ctx.hasUI) return observed("unavailable", undefined);
     const localSelect = (signal: AbortSignal) => ctx.ui.select(title, options, { signal });
@@ -1239,7 +1243,7 @@ export default function permissionGate(pi: ExtensionAPI) {
         if (inheritedGateClaim)
           handoffRuntime(ctx.sessionManager, "permission-gate", inheritedGateClaim);
         handoffRootPromptRelay(ctx.sessionManager);
-      } else stopRootPromptRelay();
+      } else stopRootPromptRelay(ctx.sessionManager);
       sessionContext = undefined;
       activePiSessionId = undefined;
     }
@@ -1385,7 +1389,7 @@ export default function permissionGate(pi: ExtensionAPI) {
         const title =
           `⚠️  Dangerous command detected (${safePromptText(labels)}):\n\n  ` +
           `${safePromptText(command)}\n\nAllow?`;
-        choice = await askMainSession(title, ["Yes", "No"], ctx.signal);
+        choice = await askMainSession(ctx.sessionManager, title, ["Yes", "No"], ctx.signal);
       } finally {
         pi.events.emit("permission-gate:resolved", undefined);
       }

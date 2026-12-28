@@ -1,4 +1,4 @@
-import { rootPromptEnvironment } from "../shared/root-prompt-relay.ts";
+import { ROOT_PROMPT_SOCKET_ENV, ROOT_PROMPT_TOKEN_ENV } from "../shared/root-prompt-relay.ts";
 import { LaunchFailedBeforeProcess } from "./launch-record.ts";
 import { LaunchCommitProtocol } from "./launch-commit.ts";
 import {
@@ -428,6 +428,8 @@ export type TuiWorkerLaunch = {
   model?: string;
   /** Captured from the owning runtime, never accepted from model tool arguments. */
   routingEnvironment?: Record<string, string>;
+  /** Captured only from the actual SDK session owner's relay. */
+  rootPromptEnvironment?: Record<string, string>;
   systemPrompt?: string;
   acceptance?: string[];
   verification?: import("../shared/verification-contract.ts").VerificationGate[];
@@ -792,6 +794,8 @@ export class TuiWorkerTmux {
       const stateEnvironment = workerStateEnvironment();
       const remove = [
         ...stateEnvironment.remove,
+        ROOT_PROMPT_SOCKET_ENV,
+        ROOT_PROMPT_TOKEN_ENV,
         "AGENTSH_PERMISSION_GATE_SOCKET",
         "PI_SUBAGENT_PERMISSION_SOCKET",
         "PI_SUBAGENT_PERMISSION_TOKEN",
@@ -828,7 +832,7 @@ export class TuiWorkerTmux {
         // Use caller state roots, not values retained by the tmux server.
         ...stateEnvironment.forward,
         // Lets this worker's prompts reach the main session instead of its unwatched pane.
-        ...rootPromptEnvironment(),
+        ...(input.rootPromptEnvironment ?? {}),
         ...routing,
         ...(piAutoStateDirectory ? { PI_AUTO_STATE_DIR: piAutoStateDirectory } : {}),
         ...(piAuto ? piAutoGoalHostConfigurationEnvironment(cwd) : {}),

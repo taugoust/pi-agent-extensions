@@ -1028,6 +1028,7 @@ export class TuiNativeManager {
     records: Array<{ id: string; kind: "pane" | "observed" }>,
   ) => Promise<boolean>;
   private piAutoControllerReady: () => boolean;
+  private rootPromptEnvironment: () => Record<string, string>;
   constructor(
     root: string,
     privateDisposition: () => Disposition,
@@ -1039,11 +1040,13 @@ export class TuiNativeManager {
       records: Array<{ id: string; kind: "pane" | "observed" }>,
     ) => Promise<boolean>,
     piAutoControllerReady: () => boolean = () => false,
+    rootPromptEnvironment: () => Record<string, string> = () => ({}),
   ) {
     this.routingEnvironment = routingEnvironment;
     this.resolveRoleModel = resolveRoleModel;
     this.confirmAdoptedCleanup = confirmAdoptedCleanup;
     this.piAutoControllerReady = piAutoControllerReady;
+    this.rootPromptEnvironment = rootPromptEnvironment;
     if (!Number.isSafeInteger(groupLimit) || groupLimit < 1)
       throw new Error("Invalid shared subagent group limit");
     this.groupLimit = groupLimit;
@@ -5688,6 +5691,7 @@ export class TuiNativeManager {
         launchMode: g.launchMode,
         model: roleModel,
         routingEnvironment: this.routingEnvironment(roleModel),
+        rootPromptEnvironment: this.rootPromptEnvironment(),
         tools: c.spec.tools,
         systemPrompt: c.spec.systemPrompt,
         acceptance: c.spec.acceptance,

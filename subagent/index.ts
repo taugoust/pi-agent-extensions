@@ -66,6 +66,7 @@ import {
 } from "../shared/session-routing.ts";
 
 import { applyAutomaticWorktreePolicy } from "../shared/worker-worktree-context.ts";
+import { rootPromptEnvironment } from "../shared/root-prompt-relay.ts";
 
 import { verifyOwnedIntegrationWorktree } from "../shared/subagent-worktrees.ts";
 import { openRetainedSession } from "./retained-session.ts";
@@ -1887,6 +1888,7 @@ export default function (pi: ExtensionAPI) {
           );
         },
         hasLocalAuthenticatedFullBridge,
+        () => (sessionContext ? rootPromptEnvironment(sessionContext.sessionManager) : {}),
       );
       manager.activate(
         stableSessionId(ctx),
