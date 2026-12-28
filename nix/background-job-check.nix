@@ -10,11 +10,14 @@ let
   modulePackages = moduleConfig.home.packages;
   flockPackage = if pkgs.stdenv.hostPlatform.isDarwin then pkgs.flock else pkgs.util-linux;
   package = self.packages.${pkgs.stdenv.hostPlatform.system}.extensions;
+  typescript = pkgs.typescript_5 or pkgs.typescript;
 in
 pkgs.runCommand "background-job-extension-check"
   {
     SOURCE_ROOT = self;
     FIXTURES = ./background-job-check;
+    IMPORT_CLOSURE = ./import-closure.mjs;
+    NODE_PATH = "${typescript}/lib/node_modules";
     EXTENSION_PACKAGE = package;
     MODULE_EXTENSION = "${moduleBundle}/background-job";
     MODULE_SHARED = "${moduleBundle}/shared";
@@ -32,7 +35,7 @@ pkgs.runCommand "background-job-extension-check"
       flockPackage
       pkgs.procps
       pkgs.python3
-      pkgs.typescript
+      typescript
     ];
   }
   ''

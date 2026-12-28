@@ -4,14 +4,21 @@ set -euo pipefail
 workdir="$TMPDIR/pdf-check"
 srcdir="$workdir/src"
 outdir="$workdir/out"
-mkdir -p "$srcdir/pdf" "$srcdir/sandbox" "$srcdir/shared" "$outdir/node_modules/@sinclair/typebox"
+mkdir -p "$outdir/node_modules/@sinclair/typebox"
 
-pdf_sources=(index.ts backend.ts index.test.ts)
-for file in "${pdf_sources[@]}"; do
-  cp "$SOURCE_ROOT/pdf/$file" "$srcdir/pdf/"
-done
-cp "$SOURCE_ROOT/sandbox/api.ts" "$srcdir/sandbox/api.ts"
-cp "$SOURCE_ROOT/shared/agentsh-mode.ts" "$srcdir/shared/agentsh-mode.ts"
+node "$IMPORT_CLOSURE" "$SOURCE_ROOT" pdf/index.test.ts >"$workdir/closure.files"
+while IFS= read -r -d '' file; do
+  mkdir -p "$srcdir/$(dirname "$file")"
+  cp "$SOURCE_ROOT/$file" "$srcdir/$file"
+  case "$file" in
+  *.ts | *.mts | *.cts) ;;
+  *)
+    mkdir -p "$outdir/$(dirname "$file")"
+    cp "$srcdir/$file" "$outdir/$file"
+    chmod u+w "$outdir/$file"
+    ;;
+  esac
+done <"$workdir/closure.files"
 printf '{"type":"module"}\n' >"$srcdir/package.json"
 printf '{"type":"module"}\n' >"$outdir/package.json"
 
@@ -29,14 +36,11 @@ tsc \
   --skipLibCheck \
   --module nodenext \
   --moduleResolution nodenext \
+  --rewriteRelativeImportExtensions \
   --target es2022 \
   --rootDir "$srcdir" \
   --outDir "$outdir" \
-  "$srcdir/pdf/index.ts" \
-  "$srcdir/pdf/backend.ts" \
-  "$srcdir/pdf/index.test.ts" \
-  "$srcdir/sandbox/api.ts" \
-  "$srcdir/shared/agentsh-mode.ts"
+  "$srcdir/pdf/index.test.ts"
 
 node "$outdir/pdf/index.test.js"
 mkdir -p "$out"

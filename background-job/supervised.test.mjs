@@ -21,7 +21,9 @@ import { SystemdBackend } from "./systemd.js";
 import { reapExpiredRetrieved } from "./retention.js";
 import { readWatch, saveWatch, scanSupervisedWatch, serveWatches } from "./watch-runner.mjs";
 import { OUTPUT_RETENTION_MS } from "./retention.js";
-import { LOCAL_JOB_CONTROLLER_KEY } from "../shared/background-job.js";
+import { localJobController, parentJobBroker } from "../shared/background-job.js";
+import { commandAuthority, installCommandAuthority } from "../shared/command-authority.js";
+import { agentSH, installAgentSH } from "../sandbox/api.js";
 
 const tmux = process.env.TEST_TMUX;
 const runner = process.env.TEST_RUNNER;
@@ -580,7 +582,7 @@ const approve = async (request) => ({
   subject: { ...request.subject },
 });
 let approvalAnswer = approve;
-globalThis.__AGENTSH_PI__ = {
+installAgentSH({
   getSupervisorState: () => supervisorState,
   getSupervisorMetadata: () => supervisorMetadata,
   getSupervisorTransportAuthentication: () =>
@@ -618,21 +620,17 @@ globalThis.__AGENTSH_PI__ = {
   endWatchReads(watchId) {
     endedGrants.push(watchId);
   },
-};
+});
 
 // The launch resolver refuses every unsupported supervisor state.
 assert.throws(() => supervisedLaunch(undefined, work, "call"));
 assert.throws(() =>
-  supervisedLaunch(
-    { ...globalThis.__AGENTSH_PI__, getSupervisorState: () => ({ active: false }) },
-    work,
-    "call",
-  ),
+  supervisedLaunch({ ...agentSH, getSupervisorState: () => ({ active: false }) }, work, "call"),
 );
 assert.throws(() =>
   supervisedLaunch(
     {
-      ...globalThis.__AGENTSH_PI__,
+      ...agentSH,
       getSupervisorState: () => ({ ...supervisorState, protocol: "mock-ndjson" }),
     },
     work,
@@ -640,18 +638,13 @@ assert.throws(() =>
   ),
 );
 assert.throws(
-  () =>
-    supervisedLaunch(
-      { ...globalThis.__AGENTSH_PI__, getSupervisorMetadata: () => ({}) },
-      work,
-      "call",
-    ),
+  () => supervisedLaunch({ ...agentSH, getSupervisorMetadata: () => ({}) }, work, "call"),
   { name: "Error" },
 );
 assert.throws(() =>
   supervisedLaunch(
     {
-      ...globalThis.__AGENTSH_PI__,
+      ...agentSH,
       getSupervisorMetadata: () => ({
         background_exec: { supported: false, reason: "ptrace is enabled" },
       }),
@@ -661,9 +654,9 @@ assert.throws(() =>
   ),
 );
 process.env.AGENTSH_CHILD_CAPABILITY = "child-token";
-assert.throws(() => supervisedLaunch(globalThis.__AGENTSH_PI__, work, "call"));
+assert.throws(() => supervisedLaunch(agentSH, work, "call"));
 delete process.env.AGENTSH_CHILD_CAPABILITY;
-assert.deepEqual(supervisedLaunch(globalThis.__AGENTSH_PI__, work, "call-1"), {
+assert.deepEqual(supervisedLaunch(agentSH, work, "call-1"), {
   socketPath: supervisorSocket,
   sessionId,
   authentication: transportAuthentication,
@@ -675,13 +668,9 @@ assert.deepEqual(supervisedLaunch(globalThis.__AGENTSH_PI__, work, "call-1"), {
 // The sandbox confirms that in process, and the launch records the binding for helpers.
 process.env.PI_SUBAGENT_ID = "subagent-child-fixture";
 try {
-  assert.throws(() => supervisedLaunch(globalThis.__AGENTSH_PI__, work, "call-child"));
+  assert.throws(() => supervisedLaunch(agentSH, work, "call-child"));
   assert.throws(() =>
-    supervisedLaunch(
-      { ...globalThis.__AGENTSH_PI__, piAutoGoalHostBinding: () => undefined },
-      work,
-      "call-child",
-    ),
+    supervisedLaunch({ ...agentSH, piAutoGoalHostBinding: () => undefined }, work, "call-child"),
   );
   const owned = {
     sessionId,
@@ -691,7 +680,7 @@ try {
   const tokens = [];
   const hosted = supervisedLaunch(
     {
-      ...globalThis.__AGENTSH_PI__,
+      ...agentSH,
       piAutoGoalHostBinding: (token) => (tokens.push(token), owned),
     },
     work,
@@ -707,7 +696,7 @@ try {
 assert.equal(
   supervisedLaunch(
     {
-      ...globalThis.__AGENTSH_PI__,
+      ...agentSH,
       getSupervisorMetadata: () => ({ background_exec: { supported: true } }),
     },
     work,
@@ -856,11 +845,10 @@ try {
   for (const handler of handlers.get("session_start") ?? []) await handler(startupEvent, ctx);
 
   const previousManifest = process.env.PI_TUI_WORKER_MANIFEST;
-  const previousAuthority = globalThis.__paeCommandAuthorityV1;
+  const previousAuthority = commandAuthority;
   const receipts = new Map();
   let rejectNextAuthorization = false;
-  globalThis.__paeCommandAuthorityV1 = {
-    protocol: 1,
+  installCommandAuthority({
     active: true,
     async authorize(id, command, cwd) {
       if (rejectNextAuthorization) {
@@ -874,9 +862,9 @@ try {
       receipts.delete(id);
       return receipt?.command === command && receipt.cwd === cwd;
     },
-  };
+  });
   process.env.PI_TUI_WORKER_MANIFEST = verificationManifestPath;
-  const localController = globalThis[LOCAL_JOB_CONTROLLER_KEY];
+  const localController = localJobController(ctx.sessionManager.getSessionId());
   assert.ok(localController, "session start registers the authenticated local controller");
   try {
     const throwingCall = `verify:${"c".repeat(32)}:${"1".repeat(24)}`;
@@ -933,8 +921,7 @@ try {
   } finally {
     if (previousManifest === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
     else process.env.PI_TUI_WORKER_MANIFEST = previousManifest;
-    if (previousAuthority === undefined) delete globalThis.__paeCommandAuthorityV1;
-    else globalThis.__paeCommandAuthorityV1 = previousAuthority;
+    installCommandAuthority(previousAuthority);
   }
 
   // Output and status come from the supervised command, not a native shell.
@@ -1936,7 +1923,7 @@ try {
   // through the supervisor.
   const childId = `subagent-child-${"a".repeat(24)}`;
   const childPane = newPane("sleep 300");
-  const brokered = await globalThis.__paeParentJobBrokerV1.execute(
+  const brokered = await parentJobBroker(ctx.sessionManager.getSessionId()).execute(
     { sessionId: "supervised-session", childId, cwd: work },
     "child-adopt-1",
     { action: "adopt", pane_id: childPane, tmux_socket: paneSocket, log_path: adoptedLog },
@@ -1948,7 +1935,7 @@ try {
   assert.equal(brokeredRecord.metadata.childId, childId);
   assert.equal(brokeredRecord.metadata.observed.supervised, true);
   // Its log reads name the subagent.
-  await globalThis.__paeParentJobBrokerV1.execute(
+  await parentJobBroker(ctx.sessionManager.getSessionId()).execute(
     { sessionId: "supervised-session", childId, cwd: work },
     "child-output-1",
     { action: "output", job_id: brokered.details.job_id },

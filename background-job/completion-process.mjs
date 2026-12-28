@@ -5,6 +5,7 @@ import backgroundJob from "./index.js";
 import { BackgroundJobManager } from "./manager.js";
 import { WatchManager } from "./watch.js";
 import { JobStore } from "./store.js";
+import { QUIET_STATE_RECEIPT_CUSTOM_TYPE } from "../shared/quiet-state.js";
 
 const nativeFs = createRequire(import.meta.url)("node:fs/promises");
 const nativeReadFile = nativeFs.readFile;
@@ -87,6 +88,14 @@ async function waitFor(condition) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+function pendingCompletions() {
+  const receipts = new Map();
+  for (const entry of entries) {
+    if (entry.type === "custom" && entry.customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE)
+      receipts.set(entry.data.key, entry.data);
+  }
+  return [...receipts.values()].filter((receipt) => receipt.state === "queued").length;
+}
 async function command(action) {
   if (action === "idle") idle = true;
   if (action === "save" || action === "save-and-crash") {
@@ -99,11 +108,9 @@ async function command(action) {
   }
   if (action === "try-send") await waitFor(() => claimAttempts > 0 || messages.length > 0);
   if (action === "drain") {
-    const hub = globalThis.__paeQuietHarnessStateV2.get(metadata.sessionId);
-    await waitFor(() => hub.pending.size === 0 || messages.length > 0);
+    await waitFor(() => pendingCompletions() === 0 || messages.length > 0);
   }
-  const hub = globalThis.__paeQuietHarnessStateV2.get(metadata.sessionId);
-  return { sent: messages.length, pending: hub.pending.size, producerPolled };
+  return { sent: messages.length, pending: pendingCompletions(), producerPolled };
 }
 let flight = Promise.resolve();
 process.on("message", (request) => {

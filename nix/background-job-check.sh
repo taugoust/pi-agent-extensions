@@ -6,73 +6,58 @@ set -euo pipefail
 workdir="$TMPDIR/background-job-check"
 srcdir="$workdir/src"
 outdir="$workdir/out"
-mkdir -p "$srcdir/background-job" "$srcdir/shared" "$srcdir/subagent" \
-  "$srcdir/workflows/goal" "$outdir/background-job" "$workdir/home" "$workdir/tmp"
+mkdir -p "$workdir/home" "$workdir/tmp"
 
-copy_sources() {
-  local dir=$1
-  shift
-  local file
-  for file in "$@"; do
-    cp "$SOURCE_ROOT/$dir/$file" "$srcdir/$dir/"
-  done
-}
-subagent_sources=(
-  readonly-job-ancestry.test.ts tui-worker-store.ts acceptance.ts managed-goal.ts goal-policy.ts
-  native-group-store.ts owner-lock.ts physical-path.ts
-  pi-auto-goal-environment.ts goal-rpc.ts
-  verification-machine.ts verification-output.ts
-  worker-turn-machine.ts continuation-budget-machine.ts worker-interactions-machine.ts outcome.ts
+sources=(
+  background-job/index.ts
+  background-job/cleanup-owner.test.ts
+  background-job/cancel-deadline.test.ts
+  background-job/progress.test.ts
+  background-job/progress-manager.test.ts
+  background-job/progress-systemd.test.ts
+  background-job/process-progress.test.ts
+  background-job/manager-publication-race.test.ts
+  background-job/output-selection.test.ts
+  background-job/dead-session-cleanup.test.ts
+  background-job/pane-read-race.test.ts
+  background-job/read-races.test.ts
+  background-job/reaped-watch.test.ts
+  background-job/bounded-work.test.ts
+  background-job/runtime-lifetime.test.ts
+  background-job/platform.test.ts
+  shared/worker-job-cleanup-machine.test.ts
+  shared/quiet-state-machine.test.ts
+  shared/quiet-state-control-machine.test.ts
+  shared/quiet-state-dispatch-machine.test.ts
+  shared/quiet-state-policy-machine.test.ts
+  shared/quiet-state-ack-machine.test.ts
+  shared/runtime-lifetime.test.ts
+  shared/verification-worker.test.ts
+  subagent/readonly-job-ancestry.test.ts
 )
-shared_sources=(
-  tui-worker-protocol.ts readonly-job-ancestry.ts verification-worker.ts verification-worker.test.ts
-  task-interactions.ts foreground-tasks.ts tool-presentation.ts worker-interrupt-machine.ts
-  agentsh-mode.ts background-job.ts job-reap-timeout.ts harness-readonly.ts read-revision.ts
-  worker-job-cleanup-machine.ts worker-job-cleanup-machine.test.ts
-  task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
-  process-identity.mjs process-identity.d.mts process-identity.test.mjs
-  quiet-state.ts idle-admission.ts extension-defaults.ts extension-config-manifest.json
-  notification-limits.ts deadline.ts runtime-lifetime.ts runtime-lifetime.test.ts
-  quiet-state-machine.ts quiet-state-machine.test.ts
-  quiet-state-control-machine.ts quiet-state-control-machine.test.ts
-  quiet-state-dispatch-machine.ts quiet-state-dispatch-machine.test.ts
-  quiet-state-policy-machine.ts quiet-state-policy-machine.test.ts
-  quiet-state-ack-machine.ts quiet-state-ack-machine.test.ts
-  status-line.ts worktree-lock.ts process-owner.ts process-owner-evidence.ts
+background_tests=(
+  execution-machine.test.mjs verification-launch-machine.test.mjs execution-adoption.test.mjs
+  systemd.test.mjs systemd-unpublished-reap.test.mjs streams.test.mjs retention-races.test.mjs
+  watch.test.mjs watch-job.test.mjs external-pane-reap.test.mjs failed-start.test.mjs
+  completion-delivery.test.mjs readonly-descendants.test.mjs yield.test.mjs flock-store.test.mjs
+  supervisor-auth.test.mjs supervised.test.mjs watch-machine.test.mjs
+  owned-lock-machine.test.mjs output-hints.test.mjs
 )
-background_sources=(
-  index.ts manager.ts cleanup-owner.ts cleanup-owner.test.ts publication.ts cancel-deadline.test.ts
-  systemd.ts systemd.test.mjs systemd-unpublished-reap.test.mjs
-  progress.ts progress-notification.ts progress.test.ts progress-manager.test.ts
-  progress-systemd.test.ts process-progress.ts process-progress.test.ts
-  manager-publication-race.test.ts output-selection.test.ts dead-session-cleanup.test.ts
-  retention.ts runtime-lifetime.test.ts
-  retention-races.test.mjs platform.test.ts store.ts tmux.ts
-  owned-lock-machine.ts owned-lock-machine.test.mjs
-  reader-gate-machine.ts
-  execution-machine.mjs execution-machine.test.mjs
-  execution-start.mjs
-  verification-launch-machine.mjs verification-launch-machine.test.mjs
-  execution-adoption.mjs execution-adoption.test.mjs
-  completion-removal-machine.mjs
-  completion-manager-machine.mjs
-  completion-store-machine.mjs
-  types.ts
-  streams.test.mjs runner.mjs watch.ts watch-runner.mjs watch.test.mjs watch-job.test.mjs
-  external-pane.ts external-pane-reap.test.mjs runtime-path.ts
-  failed-start.test.mjs
-  completion-process.mjs completion-race.mjs completion-delivery.test.mjs
-  readonly-descendants.test.mjs yield.test.mjs output-hints.ts
-  output-hints.test.mjs flock-store.test.mjs supervised-client.mjs
-  supervised-read.mjs
-  supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
-  pane-read-race.test.ts read-races.test.ts reaped-watch.test.ts bounded-work.test.ts
-  watch-output.mjs watch-machine.mjs watch-machine.test.mjs
-)
-copy_sources subagent "${subagent_sources[@]}"
-copy_sources workflows/goal repositories.ts
-copy_sources shared "${shared_sources[@]}"
-copy_sources background-job "${background_sources[@]}"
+entries=("${sources[@]}" "${background_tests[@]/#/background-job/}"
+  shared/process-identity.test.mjs)
+node "$IMPORT_CLOSURE" "$SOURCE_ROOT" "${entries[@]}" >"$workdir/closure.files"
+while IFS= read -r -d '' file; do
+  mkdir -p "$srcdir/$(dirname "$file")"
+  cp "$SOURCE_ROOT/$file" "$srcdir/$file"
+  case "$file" in
+  *.ts | *.mts | *.cts) ;;
+  *)
+    mkdir -p "$outdir/$(dirname "$file")"
+    cp "$srcdir/$file" "$outdir/$file"
+    chmod u+w "$outdir/$file"
+    ;;
+  esac
+done <"$workdir/closure.files"
 printf '%s\n' '{"type":"module"}' >"$srcdir/package.json"
 
 tsc \
@@ -84,65 +69,12 @@ tsc \
   --target es2022 \
   --rootDir "$srcdir" \
   --outDir "$outdir" \
-  "$srcdir/background-job/index.ts" \
-  "$srcdir/background-job/manager.ts" \
-  "$srcdir/background-job/cleanup-owner.test.ts" \
-  "$srcdir/background-job/cancel-deadline.test.ts" \
-  "$srcdir/background-job/progress.test.ts" \
-  "$srcdir/background-job/progress-manager.test.ts" \
-  "$srcdir/background-job/progress-systemd.test.ts" \
-  "$srcdir/background-job/process-progress.test.ts" \
-  "$srcdir/background-job/manager-publication-race.test.ts" \
-  "$srcdir/background-job/output-selection.test.ts" \
-  "$srcdir/background-job/dead-session-cleanup.test.ts" \
-  "$srcdir/background-job/pane-read-race.test.ts" \
-  "$srcdir/background-job/read-races.test.ts" \
-  "$srcdir/background-job/reaped-watch.test.ts" \
-  "$srcdir/background-job/bounded-work.test.ts" \
-  "$srcdir/background-job/runtime-lifetime.test.ts" \
-  "$srcdir/background-job/platform.test.ts" \
-  "$srcdir/background-job/retention.ts" \
-  "$srcdir/background-job/store.ts" \
-  "$srcdir/background-job/tmux.ts" \
-  "$srcdir/background-job/types.ts" \
-  "$srcdir/shared/agentsh-mode.ts" \
-  "$srcdir/shared/worker-job-cleanup-machine.test.ts" \
-  "$srcdir/shared/quiet-state-machine.test.ts" \
-  "$srcdir/shared/quiet-state-control-machine.test.ts" \
-  "$srcdir/shared/quiet-state-dispatch-machine.test.ts" \
-  "$srcdir/shared/quiet-state-policy-machine.test.ts" \
-  "$srcdir/shared/quiet-state-ack-machine.test.ts" \
-  "$srcdir/shared/runtime-lifetime.test.ts" \
-  "$srcdir/shared/verification-worker.test.ts" \
-  "$srcdir/subagent/readonly-job-ancestry.test.ts"
+  "${sources[@]/#/$srcdir/}"
 node --test "$outdir/subagent/readonly-job-ancestry.test.js"
-cp "$srcdir/shared/process-identity.mjs" "$outdir/shared/"
 node --test "$srcdir/shared/process-identity.test.mjs"
 node --test "$outdir/shared/verification-worker.test.js"
 node --test "$outdir/shared/worker-job-cleanup-machine.test.js"
 node --test "$outdir/background-job/cleanup-owner.test.js"
-background_tests=(
-  completion-manager-machine.mjs
-  completion-removal-machine.mjs
-  completion-store-machine.mjs
-  execution-machine.mjs execution-machine.test.mjs
-  execution-start.mjs
-  verification-launch-machine.mjs verification-launch-machine.test.mjs
-  execution-adoption.mjs execution-adoption.test.mjs
-  systemd.test.mjs systemd-unpublished-reap.test.mjs
-  streams.test.mjs retention-races.test.mjs
-  runner.mjs watch-runner.mjs
-  watch.test.mjs watch-job.test.mjs external-pane-reap.test.mjs
-  failed-start.test.mjs
-  completion-process.mjs completion-race.mjs completion-delivery.test.mjs
-  readonly-descendants.test.mjs yield.test.mjs flock-store.test.mjs
-  supervised-client.mjs
-  supervised-read.mjs supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
-  watch-output.mjs watch-machine.mjs watch-machine.test.mjs
-)
-for file in "${background_tests[@]}"; do
-  cp "$srcdir/background-job/$file" "$outdir/background-job/"
-done
 node --test "$outdir/background-job/progress.test.js"
 node --test "$outdir/background-job/progress-manager.test.js"
 node --test "$outdir/background-job/progress-systemd.test.js"
@@ -163,12 +95,9 @@ for helper in watch-runner.mjs supervised-read.mjs supervisor-auth.mjs; do
   HELPER="$outdir/background-job/$helper" node --no-experimental-strip-types \
     --input-type=module -e 'await import(process.env.HELPER)'
 done
-cp "$srcdir/background-job/owned-lock-machine.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/owned-lock-machine.test.mjs"
 node --test "$outdir/background-job/flock-store.test.mjs"
-cp "$srcdir/background-job/output-hints.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/output-hints.test.mjs"
-cp "$srcdir/shared/extension-config-manifest.json" "$outdir/shared/"
 substituteInPlace "$outdir/shared/extension-defaults.js" \
   --replace-fail 'from "./extension-config-manifest.json"' \
   'from "./extension-config-manifest.json" with { type: "json" }'
