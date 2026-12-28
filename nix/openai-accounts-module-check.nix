@@ -33,6 +33,13 @@ assert lib.all (config: (files config) ? ${entryPath}) [
   accountsOnly
   usageOnly
 ];
+assert lib.all
+  (cfg: lib.elem pkgs.util-linux cfg.home.packages && !(lib.elem pkgs.tmux cfg.home.packages))
+  [
+    both
+    accountsOnly
+    usageOnly
+  ];
 assert (files both) ? ${"${root}/defaults/openai-accounts.json"};
 assert (files both) ? ${"${root}/defaults/openai-usage.json"};
 assert (files accountsOnly) ? ${"${root}/defaults/openai-accounts.json"};
