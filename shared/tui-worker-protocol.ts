@@ -158,6 +158,11 @@ export function parseTuiWorkerJobParams(value: unknown): TuiWorkerJobParams {
   return { ...data } as TuiWorkerJobParams;
 }
 
+export type TuiWorkerPendingDescendant = Pick<
+  TuiWorkerManifest,
+  "groupId" | "childId" | "taskId" | "attempt"
+>;
+
 export type TuiWorkerOperation =
   /** Internal authenticated handshake; not exposed through the model tool schema. */
   | { operation: "capabilities" }
@@ -178,6 +183,7 @@ export type TuiWorkerOperation =
   /** Ends an idle worker's process without reaping it. Its records stay for resume and reap. */
   | { operation: "exit"; cleanupGeneration?: number }
   | { operation: "jobs"; params: TuiWorkerJobParams }
+  | { operation: "cancel_pending_descendant"; target: TuiWorkerPendingDescendant }
   // prepare_reap reserves input while the child controller preserves/cleans
   // owned terminal jobs, then seals the boundary before a launcher removes the
   // verified pane. It must reject a busy child; cancel is never implicit.
@@ -338,6 +344,7 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
     verify: [],
     exit: [],
     jobs: ["params"],
+    cancel_pending_descendant: ["target"],
     prepare_reap: [],
     rebind_guidance: ["binding"],
     idle_decision: ["decisionRequestId", "choice"],
@@ -384,6 +391,20 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
       return { ...identity, operation };
     case "jobs":
       return { ...identity, operation, params: parseTuiWorkerJobParams(data.params) };
+    case "cancel_pending_descendant": {
+      const target = object(data.target);
+      exactKeys(target, ["groupId", "childId", "taskId", "attempt"]);
+      return {
+        ...identity,
+        operation,
+        target: {
+          groupId: text(target.groupId, 64, /^subagent-job-[a-f0-9]{24}$/),
+          childId: text(target.childId, 64, /^subagent-child-[a-f0-9]{24}$/),
+          taskId: text(target.taskId, 128, /^subagent-task-[a-f0-9]{24}$/),
+          attempt: integer(target.attempt, 1),
+        },
+      };
+    }
     case "receipt":
       return {
         ...identity,

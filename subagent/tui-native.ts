@@ -336,6 +336,7 @@ import { QUIET_STATE_RECEIPT_CUSTOM_TYPE } from "../shared/quiet-state.ts";
 import type { QuietUpdate } from "../shared/quiet-state-contract.ts";
 import type {
   TuiWorkerManifest,
+  TuiWorkerPendingDescendant,
   TuiWorkerPlacement,
   TuiWorkerResponse,
 } from "../shared/tui-worker-protocol.ts";
@@ -1191,10 +1192,6 @@ export class TuiNativeManager {
     this.onInventoryChange?.();
     this.savedGroups.set(g.id, text);
     this.groupIndex.set(g.id, g.owner);
-    if (g.owner !== this.owner && this.canEvictRetainedGroup(g)) {
-      this.groups.delete(g.id);
-      this.savedGroups.delete(g.id);
-    }
   }
   private reapingCompletionPath(groupId: string, token: string): string {
     if (!/^subagent-job-[a-f0-9]{24}$/.test(groupId) || !/^[a-f0-9]{24}$/.test(token))
@@ -1891,7 +1888,17 @@ export class TuiNativeManager {
             throw new Error("Descendant ownership changed before persistence");
           return { result: mutate(fresh), next: fresh };
         },
-        { authority: "held", write: (_path, next) => this.save(next as Group) },
+        {
+          authority: "held",
+          write: (_path, next) => {
+            const persisted = next as Group;
+            this.save(persisted);
+            if (this.canEvictRetainedGroup(persisted)) {
+              this.groups.delete(persisted.id);
+              this.savedGroups.delete(persisted.id);
+            }
+          },
+        },
       );
     });
     if (!acquired) throw new Error("Descendant owner resumed before persistence");
@@ -2788,6 +2795,8 @@ export class TuiNativeManager {
         if (this.closed) return groups;
         const { childId, taskId, attempt, directory } = c;
         const identity = { childId, taskId, attempt, directory };
+        const reapingToken = g.reapingToken;
+        const cleanupRequest = c.cleanupRequests?.prepare_reap?.logicalRequestId;
         const projections: Array<(fresh: Group, target: Child) => void> = [];
         let workerEpoch: string | undefined;
         await this.observe(g, c, true, (project, epoch) => {
@@ -2797,6 +2806,14 @@ export class TuiNativeManager {
         });
         observations.push((fresh) => {
           const target = this.childForUpdate(g, fresh, identity, workerEpoch);
+          if (
+            target.reaped ||
+            target.exited ||
+            (target.runSequence ?? 0) > (c.runSequence ?? 0) ||
+            fresh.reapingToken !== reapingToken ||
+            target.cleanupRequests?.prepare_reap?.logicalRequestId !== cleanupRequest
+          )
+            return;
           for (const project of projections) project(fresh, target);
         });
       }
@@ -9689,6 +9706,43 @@ export class TuiNativeManager {
       prompts_discarded: discarded,
     });
   }
+  async cancelOwnedPendingDescendant(
+    owner: string,
+    coordinator: TuiWorkerManifest,
+    identity: TuiWorkerPendingDescendant,
+  ) {
+    if (!this.holdsOwnLease(owner) || !this.lifecycleContext(owner))
+      throw new Error("Subagent cancellation authority unavailable");
+    const parent = this.readGroupFromDisk(coordinator.groupId);
+    if (
+      parent.owner !== coordinator.ownerSessionId ||
+      workerSessionId(coordinator.sessionFile) !== owner
+    )
+      throw new Error("Coordinator cancellation identity changed");
+    const self = this.childForUpdate(
+      parent,
+      parent,
+      { ...coordinator, directory: dirname(coordinator.sessionFile) },
+      coordinator.workerEpoch,
+    );
+    self.workerSessionId = owner;
+    this.groups.set(parent.id, parent);
+    this.descendantGroups(coordinator.ownerSessionId);
+    this.loadRetainedTarget(owner, { job_id: identity.groupId });
+    const group = this.owned(owner, identity.groupId);
+    const target = group?.children.find(
+      (child) =>
+        child.childId === identity.childId &&
+        child.taskId === identity.taskId &&
+        (child.attempt ?? 1) === identity.attempt,
+    );
+    if (!group || !target)
+      throw new Error("Pending descendant identity changed before cancellation");
+    return await this.cancelPendingDescendant(owner, group, target, {
+      job_id: identity.groupId,
+      child_id: identity.childId,
+    });
+  }
   private async cancelPendingDescendant(owner: string, g: Group, target: Child, params: any) {
     const finishedOwner = await this.finishedCoordinatorOwner(g.owner);
     const stoppedOwner = !finishedOwner && (await this.stoppedGoalOwner(g.owner));
@@ -9697,16 +9751,40 @@ export class TuiNativeManager {
       taskId: target.taskId,
       attempt: target.attempt ?? 1,
     };
-    g = this.readGroupFromDisk(g.id);
+    g = g.owner === this.owner ? (this.groups.get(g.id) ?? g) : this.readGroupFromDisk(g.id);
     const latest = g.children.find((child) => child.childId === expected.childId);
     if (
-      g.owner === owner ||
+      (g.owner === owner && (!this.holdsOwnLease(owner) || !this.lifecycleContext(owner))) ||
       !latest ||
       latest.taskId !== expected.taskId ||
       (latest.attempt ?? 1) !== expected.attempt
     )
       throw new Error("Pending descendant identity changed before cancellation");
     target = latest;
+    if (g.owner !== owner && !this.ownerGone(g.owner)) {
+      if (!finishedOwner && !stoppedOwner)
+        throw new Error("Only a finished or stopped owner may cancel a Pending descendant");
+      const coordinator = [...this.groups.values()]
+        .flatMap((group) => group.children)
+        .find((child) => child.workerSessionId === g.owner && !child.reaped);
+      let result: TuiWorkerResponse;
+      try {
+        const manifest = coordinator && this.manifest(coordinator);
+        if (!manifest) throw new Error("Coordinator manifest unavailable");
+        result = await callTuiWorker(
+          manifest,
+          { operation: "cancel_pending_descendant", target: { groupId: g.id, ...expected } },
+          { timeoutMs: 5000 },
+        );
+      } catch {
+        throw new Error(`Pending descendant owner ${g.owner} did not respond`);
+      }
+      if (!result.ok)
+        throw new Error(
+          `Pending descendant owner ${g.owner} refused cancellation. ${result.message}`,
+        );
+      return result.data;
+    }
     const manifest = this.manifest(target);
     let directoryAllocated = false;
     if (existsSync(target.directory)) {

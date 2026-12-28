@@ -19,6 +19,7 @@ const effectfulRequest = (request: TuiWorkerRequest) =>
     "exit",
     "prepare_reap",
     "idle_decision",
+    "cancel_pending_descendant",
   ].includes(request.operation) ||
   (request.operation === "jobs" &&
     ["cancel", "reap", "ack", "unwatch"].includes(request.params.action));
