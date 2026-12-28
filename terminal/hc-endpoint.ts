@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { isAbsolute } from "node:path";
+import { HcTerminal } from "./hc.js";
 
 /** Linux hc defaults only. Configured nondefault sockets require HC_SOCKET. Never starts hc. */
 export async function resolveHcEndpoint(env: NodeJS.ProcessEnv = process.env): Promise<string> {
@@ -26,4 +27,27 @@ export async function resolveHcEndpoint(env: NodeJS.ProcessEnv = process.env): P
     socket = `${run ? `${run}/herdr-core` : state}/${session}.sock`;
   }
   return isAbsolute(socket) ? socket : `${process.cwd()}/${socket}`;
+}
+
+/** Refuses clearly when hc is unreachable. Pi never starts hc or falls back to tmux. */
+export async function reachHc(socketPath: string): Promise<HcTerminal> {
+  try {
+    return await HcTerminal.discover({ socketPath });
+  } catch (cause) {
+    throw new Error(
+      `Cannot reach hc at ${socketPath}. Start hc or set HC_SOCKET to its socket. ` +
+        "Pi does not start hc or fall back to tmux.",
+      { cause },
+    );
+  }
+}
+
+/** hc terminals start from the core's environment. Hosted programs need the caller's user bus. */
+export function hcLaunchEnvironment(env = process.env): Record<string, string> {
+  const bus = env.DBUS_SESSION_BUS_ADDRESS;
+  return {
+    PATH: env.PATH!,
+    XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR!,
+    ...(bus ? { DBUS_SESSION_BUS_ADDRESS: bus } : {}),
+  };
 }

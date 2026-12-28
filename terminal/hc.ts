@@ -82,7 +82,8 @@ export class HcTerminal implements TerminalHost {
           const reply = JSON.parse(buffer.slice(0, newline));
           if (reply.jsonrpc !== "2.0" || reply.id !== 1 || !("result" in reply || reply.error))
             throw new Error("hc returned an unexpected reply");
-          if (reply.error) throw new Error(reply.error.message);
+          if (reply.error)
+            throw Object.assign(new Error(reply.error.message), { kind: reply.error.data?.kind });
           finish(undefined, reply.result);
         } catch (error) {
           finish(error as Error);
@@ -109,11 +110,16 @@ export class HcTerminal implements TerminalHost {
   }
 
   async get(id: string): Promise<HostedTerminal> {
-    const r = await this.rpc<Omit<HostedTerminal, "processId"> & { pid?: number | null }>(
-      "terminal.get",
-      { terminal: id },
-    );
-    return { processId: r.pid ?? null, state: r.state, labels: r.labels };
+    const r = await this.rpc<
+      Pick<HostedTerminal, "state" | "labels"> & Record<"pid" | "exit_code" | "signal", number>
+    >("terminal.get", { terminal: id });
+    return {
+      processId: r.pid ?? null,
+      state: r.state,
+      labels: r.labels,
+      exitCode: r.exit_code ?? null,
+      signal: r.signal ?? null,
+    };
   }
 
   async read(id: string): Promise<string> {
@@ -122,5 +128,9 @@ export class HcTerminal implements TerminalHost {
 
   async kill(id: string): Promise<void> {
     await this.rpc("terminal.kill", { terminal: id });
+  }
+
+  async remove(id: string): Promise<void> {
+    await this.rpc("terminal.rm", { terminal: id });
   }
 }

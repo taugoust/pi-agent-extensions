@@ -10,13 +10,16 @@ export type HerdrWorkspaceRef = {
 export type HerdrViewerRef = HerdrWorkspaceRef & { tabId: string; paneId: string };
 export type HerdrSplitTarget = {
   tabId: string;
-  paneId: string;
+  /** Herdr picks a pane in the tab when this is absent. */
+  paneId?: string;
   direction: "right" | "down";
 };
 export type HcViewerLaunch = {
   address: string;
   cwd?: string;
   env?: Record<string, string>;
+  label?: string;
+  tabLabel?: string;
 };
 
 type PanePlacement = { workspace_id: string; tab_id: string; pane_id: string };
@@ -94,6 +97,17 @@ export class HerdrPlacement {
     };
   }
 
+  /** Whether a tab exists now. Placement only, never ownership. */
+  async hasTab(socketPath: string, tabId: string): Promise<boolean> {
+    try {
+      await this.request(socketPath, "tab.get", { tab_id: tabId });
+      return true;
+    } catch (error) {
+      if ((error as { code?: string }).code === "tab_not_found") return false;
+      throw error;
+    }
+  }
+
   /** Always creates a fresh tab. Never pass an occupied tab to layout.apply. */
   async createViewerTab(
     workspace: HerdrWorkspaceRef,
@@ -104,11 +118,13 @@ export class HerdrPlacement {
     }>(workspace.socketPath, "layout.apply", {
       workspace_id: workspace.workspaceId,
       focus: false,
+      tab_label: launch.tabLabel,
       root: {
         type: "pane",
         command: [this.hcExecutable, "attach", launch.address],
         cwd: launch.cwd,
         env: launch.env,
+        label: launch.label,
       },
     });
     return {

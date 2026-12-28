@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
-import type { TuiWorkerPlacement } from "../shared/tui-worker-protocol.ts";
+import type { TmuxWorkerPlacement } from "../shared/tui-worker-protocol.ts";
 import { requireAtomicMutations, type TerminalBackend } from "../terminal/types.ts";
 import { processIdentity } from "./process-identity.ts";
 
@@ -17,7 +17,7 @@ export class TmuxWorkerTerminal {
   preflightMutations(): void {
     requireAtomicMutations(this.backend);
   }
-  async resolveCaller(env: NodeJS.ProcessEnv): Promise<TuiWorkerPlacement> {
+  async resolveCaller(env: NodeJS.ProcessEnv): Promise<TmuxWorkerPlacement> {
     if (!env.TMUX) return await this.detachedCaller(env);
     if (!/^%[0-9]+$/.test(env.TMUX_PANE ?? ""))
       throw new Error("TUI workers require a calling tmux pane");
@@ -30,7 +30,7 @@ export class TmuxWorkerTerminal {
    * A parent outside tmux, such as Paseo's RPC Pi, places its workers in one detached session
    * on the default tmux server. `tmux attach -t pi-subagents` shows them.
    */
-  private async detachedCaller(env: NodeJS.ProcessEnv): Promise<TuiWorkerPlacement> {
+  private async detachedCaller(env: NodeJS.ProcessEnv): Promise<TmuxWorkerPlacement> {
     const directory = env.TMUX_TMPDIR || "/tmp";
     const server = { name: "default", directory };
     const socket = this.backend.namedServer(server);
@@ -68,7 +68,7 @@ export class TmuxWorkerTerminal {
     socketPath: string,
     paneId: string,
     ownershipNonce: string,
-  ): Promise<TuiWorkerPlacement> {
+  ): Promise<TmuxWorkerPlacement> {
     const observed = await this.backend.inspectPane(socketPath, paneId);
     const [sessionId, windowId] = observed.containerPath;
     const actualPane = observed.paneId;
@@ -87,14 +87,14 @@ export class TmuxWorkerTerminal {
       ownershipNonce,
     };
   }
-  async revalidateCaller(caller: TuiWorkerPlacement): Promise<void> {
+  async revalidateCaller(caller: TmuxWorkerPlacement): Promise<void> {
     if ((await this.currentPlacement(caller)).sessionId !== caller.sessionId)
       throw new Error("Calling pane moved before launch");
   }
   /** Starts the launch gate in a joined group window or in a new window of the caller's session. */
   async allocate(
     launch: {
-      caller: TuiWorkerPlacement;
+      caller: TmuxWorkerPlacement;
       shell: string;
       cwd: string;
       nonce: string;
@@ -141,10 +141,10 @@ export class TmuxWorkerTerminal {
   }
   /** Publishes pane ownership and presentation after the caller has recorded the placement. */
   async present(
-    { placement, joined }: { placement: TuiWorkerPlacement; joined: boolean },
+    { placement, joined }: { placement: TmuxWorkerPlacement; joined: boolean },
     groupId: string,
     paneTitle: string,
-  ): Promise<void> {
+  ): Promise<TmuxWorkerPlacement> {
     const server = placement.socketPath;
     const pane = { kind: "pane", id: placement.paneId } as const;
     const container = { kind: "container", id: placement.windowId } as const;
@@ -164,9 +164,10 @@ export class TmuxWorkerTerminal {
     await this.backend.setTag(server, container, GROUP, groupId);
     await this.backend.setPresentation(server, { ...pane, setting: "retainOnExit" }, true);
     await this.backend.setLayout(server, placement.windowId, "tiled");
+    return placement;
   }
   async applyAlias(
-    recorded: TuiWorkerPlacement,
+    recorded: TmuxWorkerPlacement,
     groupId: string,
     alias: string,
     nameWindow: boolean,
@@ -179,7 +180,7 @@ export class TmuxWorkerTerminal {
     if (ownedWindow) await this.backend.setTitle(p.socketPath, container, alias);
   }
   /** Where the worker's pane is now. Pane IDs are unique only within one tmux server. */
-  private async currentPlacement(p: TuiWorkerPlacement): Promise<TuiWorkerPlacement> {
+  private async currentPlacement(p: TmuxWorkerPlacement): Promise<TmuxWorkerPlacement> {
     const current = await this.locate(p.socketPath, p.paneId, p.ownershipNonce);
     if (current.serverEpoch !== p.serverEpoch) throw new Error("Tmux server identity changed");
     return current;
@@ -189,7 +190,7 @@ export class TmuxWorkerTerminal {
    * has removed it already. Pane IDs restart with a new server, so only this worker's nonce
    * marks its own pane.
    */
-  async removePane(placement: TuiWorkerPlacement): Promise<void> {
+  async removePane(placement: TmuxWorkerPlacement): Promise<void> {
     try {
       await this.backend.closePane(placement.socketPath, placement.paneId, {
         tags: { [NONCE]: placement.ownershipNonce },
@@ -201,7 +202,7 @@ export class TmuxWorkerTerminal {
   }
   /** The pane's exit status, a diagnosis only. */
   async startupExitDetails(
-    recorded: TuiWorkerPlacement,
+    recorded: TmuxWorkerPlacement,
   ): Promise<{ exitStatus?: number; exitSignal?: number }> {
     const p = await this.currentPlacement(recorded);
     const { status: rawStatus, signal: rawSignal } = await this.backend.exitDetails(
@@ -215,7 +216,7 @@ export class TmuxWorkerTerminal {
       ...(signal !== undefined && signal > 0 && signal <= 255 ? { exitSignal: signal } : {}),
     };
   }
-  async capture(recorded: TuiWorkerPlacement, lines: number): Promise<string> {
+  async capture(recorded: TmuxWorkerPlacement, lines: number): Promise<string> {
     const p = await this.currentPlacement(recorded);
     return await this.backend.capture(p.socketPath, p.paneId, lines);
   }

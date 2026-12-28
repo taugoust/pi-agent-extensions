@@ -321,6 +321,7 @@ import {
   applyTuiWorkerOperatorMode,
 } from "./tui-worker-client.ts";
 import {
+  hcRoute,
   publicTuiWorkerManifest,
   parseTuiWorkerJobParams,
   TUI_WORKER_MAX_MESSAGE_BYTES,
@@ -336,7 +337,7 @@ import { QUIET_STATE_RECEIPT_CUSTOM_TYPE } from "../shared/quiet-state.ts";
 import type { QuietUpdate } from "../shared/quiet-state-contract.ts";
 import type {
   TuiWorkerManifest,
-  TuiWorkerPlacement,
+  TuiWorkerCaller,
   TuiWorkerResponse,
 } from "../shared/tui-worker-protocol.ts";
 
@@ -620,7 +621,7 @@ type Group = {
   cancelled: boolean;
   cancelError?: string;
   children: Child[];
-  caller: TuiWorkerPlacement;
+  caller: TuiWorkerCaller;
   parentOwnerToken: string;
   operatorEnabled: boolean;
   launcher: string;
@@ -7356,10 +7357,11 @@ export class TuiNativeManager {
       try {
         await this.tmux.resolveCaller();
       } catch (cause) {
-        const refusal = new DelegatedGoalNoEffectError(
-          "The saved Goal could not start because its Pi tmux pane is unavailable. " +
-            "No coordinator or VM was started. Reopen Pi in its tmux session, then retry Start.",
-        );
+        const message = (await hcRoute())
+          ? (cause as Error).message
+          : "The saved Goal could not start because its Pi tmux pane is unavailable. " +
+            "No coordinator or VM was started. Reopen Pi in its tmux session, then retry Start.";
+        const refusal = new DelegatedGoalNoEffectError(message);
         Object.defineProperty(refusal, "cause", { value: cause });
         throw refusal;
       }

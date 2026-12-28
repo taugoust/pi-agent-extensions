@@ -376,11 +376,11 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       if (store.path("manifest.json") !== resolve(manifestPath))
         throw new Error("Invalid worker manifest filename");
       const manifest = store.readManifest();
-      // Pi Auto's controlling host Pi uses RPC while its ordinary owned tmux pane
+      // Pi Auto's controlling host Pi uses RPC while its ordinary owned tmux or hc terminal
       // retains delegation/jobs. An environment marker does not grant the exception
       // to an ordinary native launch.
       const vmRpcLaunch =
-        manifest.execution === "tmux" &&
+        (manifest.execution === "tmux" || manifest.execution === "hc") &&
         manifest.launchMode === "pi-auto-controller" &&
         ctx.mode === "rpc" &&
         isPiAutoGoalManagedLaunch(manifest);

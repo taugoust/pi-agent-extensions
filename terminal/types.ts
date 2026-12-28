@@ -58,6 +58,8 @@ export type HostedTerminal = {
   processId: number | null;
   state: "live" | "finished";
   labels: Readonly<Record<string, string>>;
+  exitCode: number | null;
+  signal: number | null;
 };
 export type TerminalRun = {
   /** Absolute executable followed by literal arguments. Never a shell line or template. */
@@ -78,6 +80,8 @@ export interface TerminalHost {
   read(id: string): Promise<string>;
   /** Unconditional. Caller authorization and systemd stop/death are required before owned reap. */
   kill(id: string): Promise<void>;
+  /** Drops a finished terminal's record. A live terminal is refused. */
+  remove(id: string): Promise<void>;
 }
 
 export class UnsupportedTerminalOperationError extends Error {}
