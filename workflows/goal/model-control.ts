@@ -45,6 +45,7 @@ import { readGoalSessionActivity } from "./activity.js";
 import { manageSavedGoal } from "../saved-goal-tool-control.ts";
 import type { ActiveGoal } from "../../shared/goal-state.ts";
 import { currentGoalQuestionHistory } from "../../shared/goal-question-journal.ts";
+import { delegatedChildGoal } from "../delegated-child.ts";
 
 const DESCRIPTION = [
   "Manage the current goal, or with scope saved, the saved goals of this session.",
@@ -417,12 +418,13 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
   async function status(action: string, ctx: ExtensionContext) {
     const sessionActivity =
       action === "status" ? await readGoalSessionActivity(ctx, runtime.lifetime) : undefined;
+    if (delegatedChildGoal?.sessionId === ctx.sessionManager.getSessionId())
+      await delegatedChildGoal.refreshSavedGoal();
     const goal = runtime.activeGoal;
     runtime.markGoalSeen(goal);
     const state = goal && {
       id: goal.id,
       revision: goal.revision,
-      policyRevision: runtime.policyRevision,
       objective: goal.text,
       status: goal.status,
       waiting: goal.waiting ?? null,

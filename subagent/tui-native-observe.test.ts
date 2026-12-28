@@ -834,7 +834,6 @@ test("hung Goal RPC force-stops, reconciles parent state, then reaps", async () 
         {
           id: entryId,
           revision: 1,
-          policyRevision: 1,
           text: "Stop the unresponsive coordinator",
           status: "active",
           tasks: [],

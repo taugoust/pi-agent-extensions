@@ -37,7 +37,6 @@ export type ChildGoalSnapshot = {
   checks?: DelegatedGoalEntry["checks"];
   diagnostics?: DelegatedGoalEntry["diagnostics"];
   limitsEditable?: boolean;
-  policyRevision?: number;
   tokenBudget?: number | null;
   limits?: DelegatedGoalEntry["continuationLimits"];
 };
@@ -65,7 +64,6 @@ export type GoalChildHandle = {
   updateLimits?(
     entry: Readonly<DelegatedGoalEntry>,
     expectedGoalId: string,
-    expectedPolicyRevision: number,
     expectedActivationId: string,
   ): Promise<ChildGoalSnapshot>;
   /** Resolves only after exact owned execution stop proof; a normal worker may remain idle. */
@@ -670,21 +668,11 @@ export function createDelegatedGoalExecutor(options: {
         const b = binding(entry);
         if (b.stopped) return;
         const before = validate(await b.handle.observe(), b.goalId, b.last.activationId);
-        if (
-          !before.limitsEditable ||
-          !Number.isSafeInteger(before.policyRevision) ||
-          !before.activationId ||
-          !b.handle.updateLimits
-        )
+        if (!before.limitsEditable || !before.activationId || !b.handle.updateLimits)
           throw new Error("Worker does not support live limit editing. Reload required");
         binding(entry);
         const observed = validate(
-          await b.handle.updateLimits(
-            entry,
-            b.goalId,
-            before.policyRevision!,
-            before.activationId!,
-          ),
+          await b.handle.updateLimits(entry, b.goalId, before.activationId!),
           b.goalId,
         );
         binding(entry);

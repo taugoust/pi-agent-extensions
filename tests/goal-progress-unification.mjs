@@ -397,13 +397,7 @@ test(
     assert.deepEqual(resumed.goal.tasks, started.goal.tasks);
     await assert.rejects(child.pause(entry.id, started.childGoalId, started.childActivationId));
     await assert.rejects(
-      child.updateLimits(
-        entry.id,
-        resumed.childGoalId,
-        resumed.policyRevision,
-        entry,
-        started.childActivationId,
-      ),
+      child.updateLimits(entry.id, resumed.childGoalId, entry, started.childActivationId),
     );
     assert.throws(() => f.create());
     assert.throws(() => f.update({ remove_task_ids: ["parent-task"] }));
@@ -825,38 +819,33 @@ test(
     assert.equal(f.messages.filter(([m]) => m.customType === "goal-continuation").length, 0);
   },
 );
-test(
-  "control and policy revisions ignore accounting while live limits survive task " + "updates",
-  () => {
-    const f = fixture();
-    f.create({ start: false });
-    f.runtime.activeGoal.automaticModelTurns = 5;
-    f.runtime.updateGoalLimits(f.ctx, f.runtime.activeGoal.id, f.runtime.policyRevision, null, {
-      automaticTurns: 12,
-      noProgressTurns: 6,
-    });
-    const policy = f.runtime.policyRevision,
-      revision = f.runtime.activeGoal.revision;
-    f.runtime.markGoalSeen();
-    Object.assign(f.runtime.activeGoal, {
-      tokensUsed: 19,
-      timeUsedSeconds: 12,
-      baselineTokens: 1,
-      activeStartedAt: Date.now(),
-      updatedAt: Date.now(),
-      iteration: 2,
-      toolFreeRepeatCount: 1,
-      lastToolFreeOutputFingerprint: "a".repeat(64),
-    });
-    f.runtime.persistGoal(f.runtime.activeGoal);
-    assert.equal(f.runtime.policyRevision, policy);
-    assert.equal(f.runtime.activeGoal.revision, revision);
-    const patched = f.update({ steps: [{ text: "extra", status: "pending" }] });
-    assert.equal(patched.revision, revision + 1);
-    assert.deepEqual(f.runtime.continuationLimits, { automaticTurns: 12, noProgressTurns: 6 });
-    assert.equal(f.runtime.activeGoal.automaticModelTurns, 5);
-  },
-);
+test("the control revision ignores accounting while live limits survive task updates", () => {
+  const f = fixture();
+  f.create({ start: false });
+  f.runtime.activeGoal.automaticModelTurns = 5;
+  f.runtime.updateGoalLimits(f.ctx, f.runtime.activeGoal.id, null, {
+    automaticTurns: 12,
+    noProgressTurns: 6,
+  });
+  const revision = f.runtime.activeGoal.revision;
+  f.runtime.markGoalSeen();
+  Object.assign(f.runtime.activeGoal, {
+    tokensUsed: 19,
+    timeUsedSeconds: 12,
+    baselineTokens: 1,
+    activeStartedAt: Date.now(),
+    updatedAt: Date.now(),
+    iteration: 2,
+    toolFreeRepeatCount: 1,
+    lastToolFreeOutputFingerprint: "a".repeat(64),
+  });
+  f.runtime.persistGoal(f.runtime.activeGoal);
+  assert.equal(f.runtime.activeGoal.revision, revision);
+  const patched = f.update({ steps: [{ text: "extra", status: "pending" }] });
+  assert.equal(patched.revision, revision + 1);
+  assert.deepEqual(f.runtime.continuationLimits, { automaticTurns: 12, noProgressTurns: 6 });
+  assert.equal(f.runtime.activeGoal.automaticModelTurns, 5);
+});
 test(
   "task, scope, lifecycle, activation and policy changes advance control revisions, and only " +
     "a new activation refuses an update",

@@ -902,8 +902,6 @@ export class DelegatedGoalRegistry {
       }
     }
     if (gate.directive === "noop") return null;
-    const previousBrief = entry.brief;
-    const previousModel = entry.model;
     if (r.action === "goals.start" || r.action === "goals.resume") {
       const preflightEntry = copy(entry);
       if (r.action === "goals.start" && r.repos !== undefined) preflightEntry.repos = copy(r.repos);
@@ -915,8 +913,6 @@ export class DelegatedGoalRegistry {
       this.transition({
         type: "entry-revised",
         entry,
-        action: r.action,
-        configurationChanged: entry.brief !== previousBrief || entry.model !== previousModel,
       }).entry,
     );
     return entry;

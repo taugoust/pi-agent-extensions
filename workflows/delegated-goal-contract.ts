@@ -68,7 +68,6 @@ export type PiAutoGoalView = {
 export type DelegatedGoalEntry = {
   id: string;
   revision: number;
-  policyRevision?: number;
   text: string;
   repos?: string[];
   originBindings?: GoalOriginBinding[];
@@ -158,7 +157,6 @@ export type DelegatedGoalRequest = {
   requestId: string;
   expectedGoalId: string | null;
   expectedEntryRevision?: number;
-  expectedPolicyRevision?: number;
   expectedRegistryRevision?: number;
   objective?: string;
   repos?: string[];

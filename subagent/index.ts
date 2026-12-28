@@ -2247,7 +2247,6 @@ export default function (pi: ExtensionAPI) {
                   entry,
                   expectedGoalId,
                   expectedActivationId,
-                  expectedPolicyRevision: before.policyRevision,
                 });
               // The worker checks that its Goal is stopped and resumable before it resumes.
               const resumed = await request("resume", {
@@ -2281,11 +2280,10 @@ export default function (pi: ExtensionAPI) {
                 throw new Error(result.content?.[0]?.text ?? "Coordinator prompt was rejected");
             },
             answer: (reply, requestId) => request("answer", { reply, requestId }),
-            updateLimits: (entry, expectedGoalId, expectedPolicyRevision, expectedActivationId) =>
+            updateLimits: (entry, expectedGoalId, expectedActivationId) =>
               request("limits", {
                 entry,
                 expectedGoalId,
-                expectedPolicyRevision,
                 expectedActivationId,
               }),
             stop: async (completion) => {

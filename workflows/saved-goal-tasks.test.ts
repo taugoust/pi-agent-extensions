@@ -90,8 +90,7 @@ test(
       task("mr", "Open a merge request", "in_progress"),
       task("confirmation", "Obtain explicit user merge confirmation", "blocked"),
     ]);
-    const beforePolicy = entry.policyRevision,
-      beforeRevision = entry.revision,
+    const beforeRevision = entry.revision,
       ids = ["implementation", "mr", "confirmation"];
     const result = await f.mutate(entry, {
       taskEdits: [{ text: "Inspect prerequisites", before_task_id: "implementation" }],
@@ -119,7 +118,6 @@ test(
       updated.tasks.slice(1).map((t) => t.id),
       ids,
     );
-    assert.equal(updated.policyRevision, beforePolicy);
     assert.equal(updated.revision, beforeRevision + 1);
     assert.ok(updated.story?.timeline.some((event) => event.kind === "edited"));
     const reordered = await f.mutate(updated, {

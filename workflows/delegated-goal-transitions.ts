@@ -183,9 +183,6 @@ export function controlFingerprint(entry: DelegatedGoalEntry) {
 export function nextStatus(entry: DelegatedGoalEntry, status: GoalStatus) {
   return resolveGoalTransitionStatus(goalRecord(entry), status);
 }
-export function bumpPolicyRevision(entry: DelegatedGoalEntry) {
-  entry.policyRevision = (entry.policyRevision ?? 1) + 1;
-}
 function checklist(
   previous: DelegatedGoalEntry["tasks"],
   additions: string[],
@@ -223,11 +220,9 @@ export function allowedRequestFields(action: string): string[] {
   const planning = goalPlanningFields(action);
   if (action === "goals.create")
     return [...BASE_REQUEST_FIELDS, ...CREATE_REQUEST_FIELDS, ...planning];
-  const revisionField =
-    action === "goals.limits" ? "expectedPolicyRevision" : "expectedEntryRevision";
   return [
     ...BASE_REQUEST_FIELDS,
-    revisionField,
+    "expectedEntryRevision",
     ...(ACTION_REQUEST_FIELDS.get(action) ?? []),
     ...planning,
   ];
@@ -303,7 +298,6 @@ export function createEntry(
   const entry: DelegatedGoalEntry = {
     id: record.id,
     revision: 1,
-    policyRevision: 1,
     text: record.text,
     ...(brief === undefined ? {} : { brief }),
     ...(r.model === undefined ? {} : { model: savedGoalModel(r.model) }),
@@ -498,8 +492,6 @@ function validateEntry(e: DelegatedGoalEntry, ids: Set<string>, childTasks: Set<
   const validIdentity =
     e && /^[a-f0-9-]{36}$/i.test(e.id) && !ids.has(e.id) && isPositiveInteger(e.revision);
   if (!validIdentity) throw new Error("Invalid delegated identity");
-  if (e.policyRevision !== undefined && !isPositiveInteger(e.policyRevision))
-    throw new Error("Invalid goal policy revision");
   ids.add(e.id);
   objective(e.text, MAX_OBJECTIVE_LENGTH);
   if (

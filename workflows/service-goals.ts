@@ -91,7 +91,6 @@ const GOAL_LIMIT_FIELDS = [
   "action",
   "expectedGoalId",
   "expectedActivationId",
-  "expectedPolicyRevision",
   "tokenBudget",
   "continuationLimits",
 ];
@@ -556,7 +555,6 @@ export async function createWorkflowGoals(
           ? "queued"
           : entry.status,
       revision: entry.revision,
-      policyRevision: entry.policyRevision,
       child: entry.child,
       ...(entry.piAuto ? { piAuto: entry.piAuto } : {}),
       repos: entry.repos ?? [],
@@ -1042,7 +1040,6 @@ export async function createWorkflowGoals(
               id: goal.id,
               activationId: goal.activationId ?? goal.id,
               revision: goal.revision,
-              policyRevision: runtime.policyRevision,
               continuationLimits: goal.continuationLimits,
               effectiveLimits: runtime.continuationLimits,
               text: goal.text,
@@ -1128,13 +1125,11 @@ export async function createWorkflowGoals(
     },
     mutateMetadata(r: any) {
       if (r.action === "goals.create") return mutateGoal(r);
-      const expectedRevision =
-        r.action === "goals.limits" ? r.expectedPolicyRevision : r.expectedEntryRevision;
       const validIdentity =
         typeof r.expectedGoalId === "string" &&
         uuid.test(r.expectedGoalId) &&
-        Number.isSafeInteger(expectedRevision) &&
-        expectedRevision >= 1;
+        Number.isSafeInteger(r.expectedEntryRevision) &&
+        r.expectedEntryRevision >= 1;
       if (!validIdentity) throw new Error("Expected delegated goal identity and revision");
       if (r.action === "goals.complete") {
         // The Work tab's Mark complete is the user's own override: no task
@@ -1230,18 +1225,11 @@ export async function createWorkflowGoals(
     updateParentGoalLimits(r: any) {
       const validRequest =
         Object.keys(r).every((key) => GOAL_LIMIT_FIELDS.includes(key)) &&
-        typeof r.expectedGoalId === "string" &&
-        Number.isSafeInteger(r.expectedPolicyRevision);
+        typeof r.expectedGoalId === "string";
       if (!validRequest) throw new Error("Invalid goal limit request");
       if (r.expectedActivationId !== activeActivationId())
         throw new Error("Goal activation changed");
-      runtime.updateGoalLimits(
-        context(),
-        r.expectedGoalId,
-        r.expectedPolicyRevision,
-        r.tokenBudget,
-        r.continuationLimits,
-      );
+      runtime.updateGoalLimits(context(), r.expectedGoalId, r.tokenBudget, r.continuationLimits);
     },
     addTask(r: any) {
       addGoalTask(pi, context(), runtime.activeGoal!, r.expectedGoalId, r.text);

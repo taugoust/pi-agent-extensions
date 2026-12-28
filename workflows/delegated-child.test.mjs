@@ -76,7 +76,6 @@ function controlledChildFixture() {
   const runtime = {
     lifetime: createLifetime(),
     activeGoal: undefined,
-    policyRevision: 1,
     settings: { continuationLimits: { automaticTurns: 9, noProgressTurns: 8 } },
     get continuationLimits() {
       return this.settings.continuationLimits;
@@ -200,7 +199,7 @@ test("crash Resume keeps durable progress and counters behind existing fences", 
       () => resume(owner, owner.id, "stale-activation"),
       () => resume({ ...owner, revision: 0 }),
       () => resume({ ...owner, tasks: owner.tasks.slice(1) }),
-      () => service.updateLimits(owner.id, owner.id, 0, owner, "lost-controller"),
+      () => service.updateLimits(owner.id, owner.id, owner, "stale-activation"),
     ]) {
       await assert.rejects(rejected);
       assert.deepEqual(f.runtime.activeGoal, recovered);

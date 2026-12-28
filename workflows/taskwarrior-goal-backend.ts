@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { GoalBackendSettings } from "../shared/goal-backend-settings.ts";
 import { localGoalDirectory } from "../shared/goal-backend-settings.ts";
 import type {
+  DelegatedGoalEntry,
   DelegatedGoalIntent,
   DelegatedGoalRequest,
   DelegatedGoals,
@@ -141,6 +142,11 @@ export class TaskwarriorGoalBackend {
     id?: string,
   ): Promise<{ state: DelegatedGoals; intents: DelegatedGoalIntent[]; pending: string[] }> {
     return this.transaction("inspection", { id });
+  }
+  /** Reads one saved Goal by ID from any owner session, for its own coordinator. */
+  async savedGoal(goalId: string): Promise<DelegatedGoalEntry | undefined> {
+    const { state } = await this.transaction<{ state: DelegatedGoals }>("inspection", { goalId });
+    return state.entries.find((entry) => entry.id === goalId);
   }
   edit(id: string, change: GoalManagement) {
     return this.transaction<void>("edit", { id, change });

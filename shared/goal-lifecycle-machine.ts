@@ -60,13 +60,6 @@ export type RuntimeEvent =
   | { type: "stopped_status"; status: GoalStatus }
   | { type: "replace_activation"; previous?: ActiveGoal; goal?: ActiveGoal }
   | { type: "same_stopped_state"; goal?: ActiveGoal; stopped: ActiveGoal }
-  | {
-      type: "policy_revision";
-      goal?: ActiveGoal;
-      goalId: string;
-      revision: number;
-      currentRevision: number;
-    }
   | { type: "retain_terminal_details"; goal: ActiveGoal; terminalGoalId?: string }
   | { type: "owns_workflow"; goal?: ActiveGoal; active?: ActiveGoal; owner: boolean }
   | {
@@ -110,7 +103,6 @@ export interface RuntimeResults {
   stopped_status: boolean;
   replace_activation: boolean;
   same_stopped_state: boolean;
-  policy_revision: boolean;
   retain_terminal_details: boolean;
   owns_workflow: boolean;
   record_usage: boolean;
@@ -262,13 +254,6 @@ export function step(inputState: unknown, event: Event): unknown {
       return !!event.previous && !sameActivation(event.previous, event.goal);
     case "same_stopped_state":
       return event.goal?.id === event.stopped.id && event.goal.status === event.stopped.status;
-    case "policy_revision":
-      return (
-        !!event.goal &&
-        event.goal.id === event.goalId &&
-        event.goal.status !== "complete" &&
-        event.revision === event.currentRevision
-      );
     case "retain_terminal_details":
       return event.goal.status !== "active" && event.terminalGoalId === event.goal.id;
     case "owns_workflow":

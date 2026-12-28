@@ -12,7 +12,6 @@ import { launched, launching } from "../tests/goal-launch-fixture.ts";
 const entry = (): DelegatedGoalEntry => ({
   id: randomUUID(),
   revision: 3,
-  policyRevision: 3,
   text: "Keep objective",
   status: "active",
   tasks: [{ id: "task", text: "Keep checklist", status: "in_progress" }],
@@ -43,7 +42,7 @@ test("saved budget raise preserves stopped state and cumulative usage", async ()
   validateSavedGoalControl(params);
   const request = savedGoalBudgetUpdate(params, original)!;
   assert.equal(request.action, "goals.limits");
-  assert.equal(request.expectedPolicyRevision, original.policyRevision);
+  assert.equal(request.expectedEntryRevision, original.revision);
   let deliveries = 0;
   const registry = new DelegatedGoalRegistry(
     "session",
@@ -121,7 +120,7 @@ test(
         action: "goals.limits" as const,
         requestId: randomUUID(),
         expectedGoalId: original.id,
-        expectedPolicyRevision: original.policyRevision,
+        expectedEntryRevision: original.revision,
         tokenBudget: 50,
         continuationLimits: { automaticTurns: 2, noProgressTurns: null },
       };
@@ -155,56 +154,11 @@ test(
         registry.mutate("session", {
           ...request,
           requestId: randomUUID(),
-          expectedPolicyRevision: updated.policyRevision,
           objective: "Scope change forbidden",
         }),
       );
       assert.equal(deliveries.length, delivered);
     }
-  },
-);
-test(
-  "accounting/task observations do not stale a limit editor, and policy changes bump the " +
-    "policy revision",
-  async () => {
-    const original = entry();
-    let status: "active" | "paused" = "active";
-    const registry = new DelegatedGoalRegistry(
-      "session",
-      {
-        start: async () => original.child!,
-        resume: async () => original.child!,
-        pause: async () => {},
-        updateLimits: async () => {},
-        observe: async () => ({
-          tokensUsed: 200,
-          automaticTurns: 10,
-          status,
-          tasks: [{ ...original.tasks[0], status: "completed" as const }],
-        }),
-      },
-      () => {},
-      { version: 1, revision: 1, entries: [original] },
-    );
-    const before = registry.snapshot().entries[0];
-    await registry.refresh();
-    const observed = registry.snapshot().entries[0];
-    assert.ok(observed.revision > before.revision);
-    assert.equal(observed.policyRevision, before.policyRevision);
-    const request = {
-      action: "goals.limits" as const,
-      requestId: randomUUID(),
-      expectedGoalId: original.id,
-      expectedPolicyRevision: before.policyRevision,
-      tokenBudget: null,
-      continuationLimits: {},
-    };
-    await registry.mutate("session", request);
-    const changed = registry.snapshot().entries[0];
-    assert.ok(changed.policyRevision! > before.policyRevision!);
-    status = "paused";
-    await registry.refresh();
-    assert.ok(registry.snapshot().entries[0].policyRevision! > changed.policyRevision!);
   },
 );
 test(
@@ -238,7 +192,7 @@ test(
         action: "goals.limits",
         requestId: randomUUID(),
         expectedGoalId: original.id,
-        expectedPolicyRevision: original.policyRevision,
+        expectedEntryRevision: original.revision,
         tokenBudget: null,
         continuationLimits: {},
       }),
@@ -286,14 +240,12 @@ test(
         return state;
       },
       stop: async () => {},
-      updateLimits: async (entry, goalId, revision, activationId) => {
+      updateLimits: async (entry, goalId, activationId) => {
         calls++;
         assert.equal(goalId, "contract");
-        assert.equal(revision, state.policyRevision);
         assert.equal(activationId, state.activationId);
         state = {
           ...state,
-          policyRevision: revision + 1,
           tokenBudget: entry.tokenBudget,
           limits: entry.continuationLimits,
         };
@@ -312,7 +264,7 @@ test(
     original.status = "active";
     await assert.rejects(executor.updateLimits(original));
     assert.equal(calls, 0);
-    state = { ...state, policyRevision: 1, limitsEditable: true };
+    state = { ...state, limitsEditable: true };
     original.tokenBudget = 50;
     original.continuationLimits = { automaticTurns: 2, noProgressTurns: null };
     await executor.updateLimits(original);
