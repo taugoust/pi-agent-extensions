@@ -1,28 +1,5 @@
-import { registerHooks } from "node:module";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-registerHooks({
-  resolve(specifier, context, next) {
-    if (
-      context.parentURL?.endsWith("/shared/subagent-worktrees.ts") &&
-      specifier !== "../subagent/tui-names.ts" &&
-      specifier !== "./worktree-completion.ts" &&
-      specifier !== "./worktree-physical-identity.ts" &&
-      specifier !== "./worktree-lock.ts" &&
-      specifier !== "./worktree-ownership-store.ts" &&
-      specifier !== "./deadline.ts" &&
-      specifier !== "./worktree-provision-machine.ts" &&
-      specifier !== "../workflows/worktree/git.ts" &&
-      !specifier.startsWith("node:")
-    ) {
-      const code = specifier.includes("settings")
-        ? "export function loadWorktreeSettings(){}"
-        : 'export function getAgentDir(){throw Error("live registry forbidden")}';
-      return { url: `data:text/javascript,${encodeURIComponent(code)}`, shortCircuit: true };
-    }
-    return next(specifier, context);
-  },
-});
 const { recordedWorktreeName, recordedWorktreeOwner } = await import("./subagent-worktrees.ts");
 const owner = {
   ownerSessionId: "parent",

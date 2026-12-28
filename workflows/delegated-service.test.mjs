@@ -67,6 +67,7 @@ registerHooks({
   },
 });
 const { createWorkflowService } = await import("./service.ts");
+const execution = await import("./goal-execution.ts");
 const { goalSummary, goalManagePresentation, normalizeGoalManageDisplay } =
   await import("./goal/presentation.ts");
 const { createDelegatedGoalExecutor } = await import("../subagent/goal-executor.ts");
@@ -135,7 +136,7 @@ async function discoveryFixture(t, busy = true) {
     ui: { setStatus() {} },
     model: null,
   };
-  globalThis.__paeDelegatedGoalExecutorV1 = {
+  const releaseExecutor = execution.installDelegatedGoalExecutor({
     protocol: 1,
     sessionId,
     activate() {},
@@ -154,7 +155,7 @@ async function discoveryFixture(t, busy = true) {
     async observe(entry) {
       return globalThis.__testChildObservation?.(entry) ?? null;
     },
-  };
+  });
   const service = await createWorkflowService(
     {
       appendEntry() {
@@ -175,7 +176,7 @@ async function discoveryFixture(t, busy = true) {
     delete globalThis.__testWorktreeRows;
     delete globalThis.__testWorktreeGit;
     delete globalThis.__testChildObservation;
-    delete globalThis.__paeDelegatedGoalExecutorV1;
+    releaseExecutor();
     rmSync(root, { recursive: true, force: true });
   });
   return {
@@ -187,6 +188,7 @@ async function discoveryFixture(t, busy = true) {
     starts: () => starts,
     startedEntries,
     settled,
+    releaseExecutor,
     snapshot: (includeWorktrees) =>
       bounded(service.handle({ ...identity, operation: "snapshot", includeWorktrees })),
     send: (r) =>
@@ -250,7 +252,7 @@ test("saved Goal views and requested snapshots expose selected host VM diagnosti
     summary: "VM resources were inspected.",
   };
   let inspections = 0;
-  globalThis.__paeDelegatedGoalExecutorV1.piAutoGoalView = async (observed) => {
+  execution.delegatedGoalExecutor.piAutoGoalView = async (observed) => {
     inspections++;
     assert.deepEqual(observed.child, entry.child);
     return view;
@@ -339,7 +341,7 @@ test("saved Goal views and requested snapshots expose selected host VM diagnosti
     await assert.rejects(service.handle({ ...snapshotRequest, ...fields }));
     assert.equal(inspections, 2);
   }
-  delete globalThis.__paeDelegatedGoalExecutorV1.piAutoGoalView;
+  delete execution.delegatedGoalExecutor.piAutoGoalView;
   const refused = await service.handle({ ...snapshotRequest, inspectGoalId: entry.id });
   const unavailable = refused.delegatedGoals.entries.find((goal) => goal.id === entry.id).piAuto;
   assert.equal(unavailable.draftId, null);
@@ -460,7 +462,7 @@ for (const refusal of ["missing", "refused"]) {
         return original(...args);
       };
     }
-    globalThis.__paeDelegatedGoalExecutorV1 = executor;
+    t.after(execution.installDelegatedGoalExecutor(executor));
     const control = (action) =>
       f.service.manageSavedGoal(
         { scope: "saved", action, goal_id: goalId, request_id: randomUUID() },
@@ -535,7 +537,7 @@ for (const changedDiagnostic of ["detail", "note", "rows", "rows-unchanged", nul
     const id = created.goal.id;
     let eligibilityChecks = 0;
     let reportReads = 0;
-    const backend = globalThis.__paeDelegatedGoalExecutorV1;
+    const backend = execution.delegatedGoalExecutor;
     backend.verifyLegacyForget = async () => {
       eligibilityChecks++;
     };
@@ -646,7 +648,7 @@ test("saved Clear service forwards the exact captured failed Start proof", async
   await store.save(initial);
   await store.saveIntent([intent]);
   let proofs = 0;
-  const backend = globalThis.__paeDelegatedGoalExecutorV1;
+  const backend = execution.delegatedGoalExecutor;
   backend.verifyClearable = async (context) => {
     proofs++;
     assert.deepEqual(context.child, entry.child);
@@ -722,7 +724,7 @@ test("saved Clear works after a pinned pi-auto repository was removed", async (t
       writerEpoch: "prior-runtime",
     },
   ]);
-  globalThis.__paeDelegatedGoalExecutorV1.verifyClearable = async () => {};
+  execution.delegatedGoalExecutor.verifyClearable = async () => {};
   rmSync(repository, { recursive: true, force: true });
   const reloaded = await createWorkflowService(
     {
@@ -1079,7 +1081,8 @@ test("Taskwarrior question history is read-only in status and bridge snapshots",
   const goal = state.entries.find((entry) => entry.id === id);
   assert.equal(goal.story.coverage.questionHistoryTruncated, true);
   // The canonical saved journal survives an observed child story with no journal.
-  const { mergeGoalStory, emptyGoalStory } = await import("./goal-story.ts");
+  const { mergeGoalStory } = await import("./goal-story-updates.ts");
+  const { emptyGoalStory } = await import("./goal-story-machine.ts");
   goal.story = mergeGoalStory(goal.story, emptyGoalStory());
   assert.equal(goal.story.coverage.questionHistoryTruncated, true);
   const status = await f.service.manageSavedGoal(
@@ -1148,7 +1151,7 @@ test("saved Start commits its child after caller cancellation (#894)", async (t)
     f.ctx,
   );
   const abort = new AbortController();
-  const executor = globalThis.__paeDelegatedGoalExecutorV1;
+  const executor = execution.delegatedGoalExecutor;
   const start = executor.start;
   executor.start = async (entry) => {
     const child = await start(entry);
@@ -1426,7 +1429,7 @@ test("host PR revision races retry once without changing the authorized Goal sco
       let stops = 0,
         publications = 0,
         coverage = 0;
-      const executor = globalThis.__paeDelegatedGoalExecutorV1;
+      const executor = execution.delegatedGoalExecutor;
       executor.verifyStopped = async (value) => {
         stops++;
         assert.deepEqual(value.child, exactChild);
@@ -1590,7 +1593,7 @@ test("budget-limited host PR registration preserves accounting and attempt fence
     let stops = 0,
       publications = 0,
       resumes = 0;
-    const executor = globalThis.__paeDelegatedGoalExecutorV1;
+    const executor = execution.delegatedGoalExecutor;
     executor.resume = async () => {
       resumes++;
       assert.fail("no model work");
@@ -1855,7 +1858,7 @@ test(
     assert.deepEqual(after, before);
     assert.equal(f.starts(), 0);
     assert.equal(f.runtime.activeGoal, undefined);
-    delete globalThis.__paeDelegatedGoalExecutorV1;
+    f.releaseExecutor();
     const result = await f.service.manageSavedGoal(p, f.ctx);
     assert.equal(result.goal.status, "paused", "Metadata creation needs no execution capability");
     assert.equal(result.goal.child, null);
@@ -1888,7 +1891,7 @@ test(
     assert.equal(second.goal.id, b.id);
     const paused = await control({ action: "pause", goal_id: a.id, request_id: "pause-first" });
     assert.equal(paused.goal.status, "paused");
-    globalThis.__paeDelegatedGoalExecutorV1.resume = async (e) => ({
+    execution.delegatedGoalExecutor.resume = async (e) => ({
       ...e.child,
       childId: "new-child",
       jobId: "new-job",
@@ -1919,7 +1922,7 @@ test("saved controls apply while the coordinator updates its checklist (#896)", 
   const other = await control({ action: "create", objective: "Unrelated Goal" });
   const id = created.goal.id;
   const steered = [];
-  globalThis.__paeDelegatedGoalExecutorV1.steer = async (_entry, message) => {
+  execution.delegatedGoalExecutor.steer = async (_entry, message) => {
     steered.push(message);
   };
   await control({ action: "start", goal_id: id });
@@ -2284,7 +2287,7 @@ test(
       summary: "Verified linked outcome.",
     };
     await assert.rejects(f.service.manageSavedGoal(complete, f.ctx));
-    globalThis.__paeDelegatedGoalExecutorV1.verifyStopped = async (entry) => {
+    execution.delegatedGoalExecutor.verifyStopped = async (entry) => {
       assert.deepEqual(entry.child, linked.goal.child);
     };
     const verified = await f.service.manageSavedGoal(
@@ -2581,7 +2584,7 @@ test(
     "cannot forge it",
   async () => {
     const root = mkdtempSync(join(tmpdir(), "delegated-user-complete-"));
-    let service;
+    let service, releaseExecutor;
     try {
       const sessionId = randomUUID(),
         runtime = {
@@ -2603,7 +2606,7 @@ test(
         ui: { setStatus() {} },
         model: null,
       };
-      globalThis.__paeDelegatedGoalExecutorV1 = {
+      const childExecutor = {
         protocol: 1,
         sessionId,
         activate() {},
@@ -2618,6 +2621,7 @@ test(
           throw Error("No child execution");
         },
       };
+      releaseExecutor = execution.installDelegatedGoalExecutor(childExecutor);
       service = await createWorkflowService(
         { appendEntry() {} },
         ctx,
@@ -2666,7 +2670,7 @@ test(
       );
     } finally {
       service?.dispose();
-      delete globalThis.__paeDelegatedGoalExecutorV1;
+      releaseExecutor?.();
       rmSync(root, { recursive: true, force: true });
     }
   },
@@ -2677,7 +2681,7 @@ test(
     "remains untouched",
   async () => {
     const root = mkdtempSync(join(tmpdir(), "delegated-parent-complete-"));
-    let service;
+    let service, releaseExecutor;
     try {
       const sessionId = randomUUID(),
         runtime = {
@@ -2700,7 +2704,7 @@ test(
         ui: { setStatus() {} },
         model: null,
       };
-      globalThis.__paeDelegatedGoalExecutorV1 = {
+      const childExecutor = {
         protocol: 1,
         sessionId,
         activate() {},
@@ -2715,6 +2719,7 @@ test(
           throw Error("No child execution");
         },
       };
+      releaseExecutor = execution.installDelegatedGoalExecutor(childExecutor);
       service = await createWorkflowService(
         {
           appendEntry() {
@@ -2771,7 +2776,7 @@ test(
       assert.deepEqual(runtime.activeGoal, before);
     } finally {
       service?.dispose();
-      delete globalThis.__paeDelegatedGoalExecutorV1;
+      releaseExecutor?.();
       rmSync(root, { recursive: true, force: true });
     }
   },
@@ -2782,7 +2787,7 @@ test(
     "actions",
   async () => {
     const root = mkdtempSync(join(tmpdir(), "delegated-service-"));
-    let service;
+    let service, releaseExecutor;
     try {
       const calls = [],
         sessionId = randomUUID();
@@ -2813,7 +2818,7 @@ test(
         },
         exec: async () => ({ code: 0, stdout: "", stderr: "" }),
       };
-      globalThis.__paeDelegatedGoalExecutorV1 = {
+      const childExecutor = {
         protocol: 1,
         sessionId,
         activate() {},
@@ -2849,6 +2854,7 @@ test(
           };
         },
       };
+      releaseExecutor = execution.installDelegatedGoalExecutor(childExecutor);
       service = await createWorkflowService(pi, ctx, runtime, {}, { get: () => ({}) }, () => true);
       const identity = { sessionId, serviceEpoch: service.serviceEpoch };
       const request = (data) =>
@@ -2940,7 +2946,7 @@ test(
         await new TaskwarriorGoalBackend(sessionId, goalBackendSettings()).loadIntent(),
         [],
       );
-      const executor = globalThis.__paeDelegatedGoalExecutorV1;
+      const executor = execution.delegatedGoalExecutor;
       const realExecutionUnavailableReason = executor.executionUnavailableReason;
       executor.executionAvailable = (entry) => !entry || entry.id !== first.id;
       executor.executionUnavailableReason = (entry) =>
@@ -2983,7 +2989,7 @@ test(
       });
       assert.equal(snapshot.dialog, null);
       assert.deepEqual(calls, []);
-      globalThis.__paeDelegatedGoalExecutorV1.executionAvailable = () => true;
+      execution.delegatedGoalExecutor.executionAvailable = () => true;
       snapshot = await request({
         action: "goals.start",
         expectedGoalId: first.id,
@@ -3060,7 +3066,7 @@ test(
         },
       };
       const observationEntered = deferred();
-      globalThis.__paeDelegatedGoalExecutorV1.observe = async () => {
+      execution.delegatedGoalExecutor.observe = async () => {
         observationEntered.resolve();
         return {
           story: { version: 1, timeline: [], activity: [], questions: [question] },
@@ -3150,7 +3156,7 @@ test(
       assert.equal(restored.delegatedGoals.entries[0].child.taskId, first.child.taskId);
     } finally {
       service?.dispose();
-      delete globalThis.__paeDelegatedGoalExecutorV1;
+      releaseExecutor?.();
       rmSync(root, { recursive: true, force: true });
     }
   },
@@ -3276,7 +3282,7 @@ test("a restarted parent settles a Goal start that never launched a child (#707)
   ]);
   const verified = [];
   const settled = workflowSettled(f.runtime.lifetime);
-  globalThis.__paeDelegatedGoalExecutorV1.findLaunch = async (candidate) => {
+  execution.delegatedGoalExecutor.findLaunch = async (candidate) => {
     verified.push(candidate.id);
     return null;
   };
@@ -3413,8 +3419,8 @@ if (process.env.TASK_BINARY)
       summary: "Prepared source and verified its contents.",
     });
     let claim;
-    const original = globalThis.__paeDelegatedGoalExecutorV1.start;
-    globalThis.__paeDelegatedGoalExecutorV1.start = async (entry) => {
+    const original = execution.delegatedGoalExecutor.start;
+    execution.delegatedGoalExecutor.start = async (entry) => {
       claim = await backend.loadIntent();
       return original(entry);
     };
