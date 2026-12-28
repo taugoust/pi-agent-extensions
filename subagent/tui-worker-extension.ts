@@ -1088,11 +1088,18 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           params.message,
           context?.sessionManager.getSessionId(),
         );
-      // Same receipt as the RPC path. Accepted means recorded, not delivered to or answered by the
-      // parent.
+      const wake_requested = requires_guidance || params.wake_parent === true;
       return {
-        content: [{ type: "text", text: "Queued for the parent. No reply yet." }],
-        details: { notification_id, accepted: true, requires_guidance },
+        content: [
+          {
+            type: "text",
+            text: wake_requested
+              ? "Recorded for the parent with a wake requested. No reply yet."
+              : "Recorded quietly without waking the parent. A turn-end report wakes the " +
+                "parent. Set wake_parent=true if the parent must act before you wait.",
+          },
+        ],
+        details: { notification_id, accepted: true, requires_guidance, wake_requested },
       };
     },
   });

@@ -549,7 +549,10 @@ export async function createWorkflowGoals(
     const brief = {
       id: entry.id,
       objective: tasks ? entry.text : entry.text.slice(0, 320),
-      status: entry.status,
+      status:
+        delegatedStore.loadedDetails[entry.id].startState.state === "queued"
+          ? "queued"
+          : entry.status,
       revision: entry.revision,
       policyRevision: entry.policyRevision,
       child: entry.child,
