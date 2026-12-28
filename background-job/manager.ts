@@ -11,6 +11,7 @@ import { step as completionStep } from "./completion-removal-machine.mjs";
 import type { AdoptionEvent } from "./execution-adoption.mjs";
 import { retainWatchedOutput } from "./watch-output.mjs";
 import { selectLines } from "./output-hints.ts";
+import { StringDecoder } from "node:string_decoder";
 import type { AgentSHReadFileOptions, AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
 import {
@@ -169,7 +170,7 @@ function readLeaseRefused(error: unknown): boolean {
   return READ_LEASE_REFUSED.some((refused) => refused === code);
 }
 
-const SUPERVISED_TAIL_BYTES = 64 * 1024;
+const LOG_READ_BYTES = 64 * 1024;
 
 /** Where and how AgentSH runs a supervised job's command. */
 export type SupervisedLaunch = {
@@ -365,6 +366,75 @@ export function boundedTail(
   return { text: value, truncated };
 }
 
+/** Select across the retained file without retaining the file or an unbounded line in memory. */
+async function selectLogChunks(
+  chunks: AsyncIterable<Buffer>,
+  options: { lines?: number; from?: "start" | "end"; match?: string } = {},
+): Promise<OutputSnapshot> {
+  const from = options.from ?? "end";
+  const decoder = new StringDecoder("utf8");
+  const kept: { text: string; bytes: number; truncated: boolean }[] = [];
+  const lineLimit = Math.min(options.lines ?? MAX_OUTPUT_LINES, MAX_OUTPUT_LINES);
+  let bytes = 0;
+  let matched = 0;
+  let line = "";
+  let overlap = "";
+  let matches = options.match === undefined;
+  let lineTruncated = false;
+  const part = (text: string) => {
+    if (options.match !== undefined) {
+      const window = overlap + text;
+      matches ||= window.includes(options.match);
+      overlap = options.match.length > 1 ? window.slice(1 - options.match.length) : "";
+    }
+    const points = Array.from(line + text);
+    if (points.length > MAX_OUTPUT_BYTES) lineTruncated = true;
+    line = (
+      from === "start" ? points.slice(0, MAX_OUTPUT_BYTES) : points.slice(-MAX_OUTPUT_BYTES)
+    ).join("");
+  };
+  const endLine = () => {
+    if (matches) {
+      matched++;
+      if (from === "end" || (kept.length < lineLimit && bytes <= MAX_OUTPUT_BYTES)) {
+        const entry = { text: line, bytes: Buffer.byteLength(line) + 1, truncated: lineTruncated };
+        kept.push(entry);
+        bytes += entry.bytes;
+        while (
+          kept.length > lineLimit ||
+          (from === "end" && kept.length > 1 && bytes - kept[0]!.bytes > MAX_OUTPUT_BYTES)
+        )
+          bytes -= kept.shift()!.bytes;
+      }
+    }
+    line = "";
+    overlap = "";
+    matches = options.match === undefined;
+    lineTruncated = false;
+  };
+  const accept = (text: string) => {
+    const lines = text.split("\n");
+    for (let index = 0; index < lines.length; index++) {
+      part(lines[index]!);
+      if (index < lines.length - 1) endLine();
+    }
+  };
+  for await (const chunk of chunks) accept(decoder.write(chunk));
+  accept(decoder.end());
+  endLine();
+  const bounded = boundedTail(kept.map((entry) => entry.text).join("\n"), from);
+  return {
+    ...bounded,
+    truncated:
+      bounded.truncated ||
+      kept.some((entry) => entry.truncated) ||
+      kept.length < Math.min(matched, options.lines ?? matched),
+    source: "log",
+    selected: true,
+    ...(options.match === undefined ? {} : { matched }),
+  };
+}
+
 export function snapshotEnvironment(environment: NodeJS.ProcessEnv = process.env): Buffer {
   const entries: Buffer[] = [];
   for (const [name, value] of Object.entries(environment).sort(([a], [b]) => a.localeCompare(b))) {
@@ -415,7 +485,7 @@ export class BackgroundJobNotFoundError extends Error {
 
 export class BackgroundJobManager {
   private readonly paneCaptureAt = new Map<string, number>();
-  /** Last known size of supervised adopted logs, so a tail read usually takes one request. */
+  /** Last authorized size of supervised adopted logs, reused by progress observations. */
   private readonly supervisedLogSize = new Map<string, number>();
   /** Set in supervised sessions: adopted logs are then only read through AgentSH. */
   supervisedLogs?: SupervisedLogReader;
@@ -1899,6 +1969,7 @@ export class BackgroundJobManager {
         },
         // Only a running job's output reads use and renew its lease.
         notify && !record.result,
+        selection,
       );
     if (record.metadata.observed) {
       const observed = record.metadata.observed;
@@ -1910,19 +1981,22 @@ export class BackgroundJobManager {
         const info = await fd.stat();
         if (!info.isFile() || info.dev !== observed.logDevice || info.ino !== observed.logInode)
           throw new Error("Adopted log identity changed. Re-adopt explicitly");
-        const bytes = Buffer.alloc(Math.min(info.size, 64 * 1024));
-        const { bytesRead } = await fd.read(
-          bytes,
-          0,
-          bytes.length,
-          Math.max(0, info.size - bytes.length),
-        );
-        const bounded = boundedTail(bytes.subarray(0, bytesRead).toString("utf8"));
-        return {
-          ...bounded,
-          truncated: bounded.truncated || info.size > bytes.length,
-          source: "log",
-        };
+        async function* chunks() {
+          const bytes = Buffer.alloc(LOG_READ_BYTES);
+          let offset = 0;
+          while (offset < info.size) {
+            const { bytesRead } = await fd.read(
+              bytes,
+              0,
+              Math.min(bytes.length, info.size - offset),
+              offset,
+            );
+            if (!bytesRead) break;
+            offset += bytesRead;
+            yield bytes.subarray(0, bytesRead);
+          }
+        }
+        return await selectLogChunks(chunks(), selection);
       } finally {
         await fd.close();
       }
@@ -1994,7 +2068,7 @@ export class BackgroundJobManager {
   }
 
   /**
-   * The tail of an adopted log, read through the supervisor. A log leased at adoption presents its
+   * An adopted log, read through the supervisor. A log leased at adoption presents its
    * token (fallback "fail"), so reads need no approvals. When AgentSH refuses the token (expired,
    * ended or a changed policy), one read leases the log again through the approval fallback.
    */
@@ -2003,6 +2077,7 @@ export class BackgroundJobManager {
     observed: NonNullable<JobMetadata["observed"]>,
     actor: Record<string, unknown>,
     leasing = false,
+    selection?: { lines?: number; from?: "start" | "end"; match?: string },
   ): Promise<OutputSnapshot> {
     const read = this.supervisedLogs;
     if (!read)
@@ -2012,7 +2087,7 @@ export class BackgroundJobManager {
     const state = leasing ? await this.store.readReadLease(id) : undefined;
     const leasedRead = async (offset: number) => {
       const once = (lease: ReturnType<typeof nextReadLease>) =>
-        read(observed.logPath, offset, SUPERVISED_TAIL_BYTES, {
+        read(observed.logPath, offset, LOG_READ_BYTES, {
           expect: { device: observed.logDevice, inode: observed.logInode },
           actor,
           ...(lease ? { lease } : {}),
@@ -2044,29 +2119,27 @@ export class BackgroundJobManager {
       }
       return chunk;
     };
-    const tail = async (offset: number) => {
+    const readChunk = async (offset: number) => {
       const chunk = await leasedRead(offset);
       if (chunk.device !== observed.logDevice || chunk.inode !== observed.logInode)
         throw new Error("Adopted log identity changed. Re-adopt explicitly");
       return chunk;
     };
-    let offset = Math.max(0, (this.supervisedLogSize.get(id) ?? 0) - SUPERVISED_TAIL_BYTES);
-    let chunk = await tail(offset);
-    // A shorter log or a longer one than last time: read the tail at its current size.
-    if (chunk.size < offset || chunk.size > chunk.nextByteOffset) {
-      offset = Math.max(0, chunk.size - SUPERVISED_TAIL_BYTES);
-      chunk = await tail(offset);
+    const first = await readChunk(0);
+    this.supervisedLogSize.set(id, first.size);
+    async function* chunks() {
+      let chunk = first;
+      let offset = 0;
+      // Freeze the read boundary. Appended output belongs to the next snapshot.
+      while (offset < first.size) {
+        const content = chunk.content.subarray(0, first.size - offset);
+        if (!content.length) break;
+        yield content;
+        offset += content.length;
+        if (offset < first.size) chunk = await readChunk(offset);
+      }
     }
-    this.supervisedLogSize.set(id, chunk.size);
-    let start = 0;
-    if (offset > 0)
-      while (start < chunk.content.length && (chunk.content[start]! & 0xc0) === 0x80) start++;
-    const bounded = boundedTail(chunk.content.subarray(start).toString("utf8"));
-    return {
-      ...bounded,
-      truncated: bounded.truncated || offset > 0,
-      source: "log",
-    };
+    return await selectLogChunks(chunks(), selection);
   }
 
   async signal(id: string, signal: "SIGINT" | "SIGTERM"): Promise<JobRecord> {
