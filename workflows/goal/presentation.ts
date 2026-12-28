@@ -67,6 +67,7 @@ export function goalManagePresentation(
 
 const STATUS_WORDS: Record<string, string> = {
   active: "Running",
+  queued: "Queued",
   paused: "Paused",
   blocked: "Blocked",
   usage_limited: "Stopped at the usage limit",
