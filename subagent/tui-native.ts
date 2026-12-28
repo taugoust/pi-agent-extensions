@@ -970,7 +970,7 @@ function unfinishedWorktree(c: Child): boolean {
   const state = (c.lastOutcome as { state?: string } | undefined)?.state;
   return (
     c.spec?.worktreeInfo !== undefined &&
-    (state === "partial" || state === "blocked" || state === "checkpointed")
+    (c.state === "failed" || state === "partial" || state === "blocked" || state === "checkpointed")
   );
 }
 export class TuiNativeManager {
@@ -3374,7 +3374,7 @@ export class TuiNativeManager {
             }
             if (options.automatic && unfinishedWorktree(c))
               throw new Error(
-                `Worktree ${path} is kept for unfinished ${c.lastOutcome?.state} work`,
+                `Worktree ${path} is kept for unfinished ${c.lastOutcome?.state ?? c.state} work`,
               );
             if (activityErrors.has(path)) throw activityErrors.get(path);
             const currentRecords = relevantRecords(await ownedWorktrees());
