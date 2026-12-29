@@ -3559,7 +3559,7 @@ if (process.env.TASK_BINARY)
   });
 
 if (process.env.TASK_BINARY)
-  test("Taskwarrior queued starts retain the explicitly authorized run policy", async (t) => {
+  test("Taskwarrior queued starts use recorded cwd and repos", async (t) => {
     const taskData = mkdtempSync(join(tmpdir(), "workflow-taskwarrior-policy-"));
     const settings = {
       taskData,

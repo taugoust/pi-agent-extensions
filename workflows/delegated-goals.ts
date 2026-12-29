@@ -503,7 +503,11 @@ export class DelegatedGoalRegistry {
     }
   }
 
-  mutate(sessionId: string, request: DelegatedGoalRequest, launchCwd?: string): Promise<DelegatedGoals> {
+  mutate(
+    sessionId: string,
+    request: DelegatedGoalRequest,
+    launchCwd?: string,
+  ): Promise<DelegatedGoals> {
     const r = copy(request);
     const key = fingerprint(r);
     const admission = step(
@@ -813,9 +817,14 @@ export class DelegatedGoalRegistry {
     } else {
       // Every action applies to the Goal as it is now. The revision a caller saw is not checked
       // (#896). A coordinator updates its checklist all the time.
-      changed = await this.changeEntry(next, r, () => {
-        performedEffect = true;
-      }, launchCwd);
+      changed = await this.changeEntry(
+        next,
+        r,
+        () => {
+          performedEffect = true;
+        },
+        launchCwd,
+      );
       if (r.action === "goals.clear") clearRecovery = this.pendingClearRecovery;
       if (!changed) return this.snapshot();
     }

@@ -770,8 +770,11 @@ export function createDelegatedGoalExecutor(options: {
       prepared.resumePreparation = structuredClone(resumePreparation);
       return resumePreparation;
     },
-    resume: (entry: Readonly<DelegatedGoalEntry>, preparation?: DelegatedGoalResumePreparation) =>
-      serialize(() => launch(entry, true, undefined, preparation)),
+    resume: (
+      entry: Readonly<DelegatedGoalEntry>,
+      preparation?: DelegatedGoalResumePreparation,
+      cwd?: string,
+    ) => serialize(() => launch(entry, true, undefined, preparation, cwd)),
     preflight: (
       entry: Readonly<DelegatedGoalEntry>,
       action: "goals.start" | "goals.resume",

@@ -223,9 +223,7 @@ export interface DelegatedGoalExecutor {
     action: "goals.start" | "goals.resume",
     cwd?: string,
   ): Promise<void>;
-  prepareStart?(
-    entry: Readonly<DelegatedGoalEntry>,
-  ): Promise<DelegatedGoalStartPreparation>;
+  prepareStart?(entry: Readonly<DelegatedGoalEntry>): Promise<DelegatedGoalStartPreparation>;
   start(
     entry: Readonly<DelegatedGoalEntry>,
     preparation?: DelegatedGoalStartPreparation,

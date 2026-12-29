@@ -245,8 +245,8 @@ export async function createWorkflowGoals(
           throw new Error("Trusted Pi Auto continuation preparation is unavailable");
         return executor.prepareResume?.(withResolvedLimits(entry));
       },
-      resume: (entry, preparation) =>
-        childExecutor().resume(withResolvedLimits(entry), preparation),
+      resume: (entry, preparation, cwd) =>
+        childExecutor().resume(withResolvedLimits(entry), preparation, cwd),
       activate: (entry, action) => childExecutor().activate!(withResolvedLimits(entry), action),
       pause: (entry) => childExecutor().pause(entry),
       registerReview: async (entry, title, target, role) => {
