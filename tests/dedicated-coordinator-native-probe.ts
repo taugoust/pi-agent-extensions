@@ -9,6 +9,8 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import workflows from "../workflows/index.ts";
 import progress from "../progress/index.ts";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
+import { delegatedGoalExecutor } from "../workflows/goal-execution.ts";
+import { workflowService } from "../workflows/service-contract.ts";
 
 async function dispatchRows(childId: string) {
   return (await readFile(process.env.PROFILE_FIXTURE_LOG!, "utf8"))
@@ -80,7 +82,7 @@ export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) =>
     description: "Test-owned dedicated coordinator launch and resume",
     parameters: { type: "object", properties: {}, additionalProperties: false },
     async execute(_id: string, _params: unknown, _signal: unknown, _update: unknown, ctx: any) {
-      const executor = (globalThis as any).__paeDelegatedGoalExecutorV1;
+      const executor = delegatedGoalExecutor as any;
       assert(executor, "actual subagent session_start must install the dedicated executor");
       const entry = {
         id: randomUUID(),
@@ -103,10 +105,11 @@ export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) =>
       assert.equal(taskData, join(fixtureRoot, "taskwarrior"));
       assert.equal(dirname(await realpath(taskData)), await realpath(fixtureRoot));
       assert.equal((await stat(taskData)).mode & 0o777, 0o700);
-      assert.equal((globalThis as any).__paeWorkflowsV1?.sessionId, owner);
+      assert.equal(workflowService?.sessionId, owner);
       await executor.preflight(entry, "goals.start");
       const startPreparation = await executor.prepareStart(entry);
       entry.child = await executor.start(entry, startPreparation);
+      executor.activate(entry, "start");
       await dispatched(entry.child.childId);
       const firstChild = structuredClone(entry.child);
       const first = await retainedManagedChild(firstChild, owner);
@@ -138,6 +141,7 @@ export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) =>
       await executor.preflight(entry, "goals.resume");
       const resumePreparation = await executor.prepareResume(entry);
       entry.child = await executor.resume(entry, resumePreparation);
+      executor.activate(entry, "resume");
       assert.equal(goalBackendSettings().taskData, taskData);
       // Pause ends the coordinator, so resume runs the same task as a later attempt
       // in a fresh worker. The task, model and spec stay; the goal activation changes.
