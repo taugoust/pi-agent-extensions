@@ -561,7 +561,7 @@ export async function createWorkflowGoals(
           : entry.status,
       revision: entry.revision,
       child: entry.child,
-      parent: parent ?? undefined,
+      parent,
       ...(entry.piAuto ? { piAuto: entry.piAuto } : {}),
       repos: entry.repos ?? [],
       taskCount: entry.tasks.length,

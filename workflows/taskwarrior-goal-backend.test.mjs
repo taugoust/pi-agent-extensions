@@ -98,7 +98,6 @@ test("dedicated Taskwarrior catalog preserves structured Goals and session owner
     scheduled: null,
     piAuto: true,
     linkedIssue: "https://github.com/taugoust/pi-agent-extensions/issues/625",
-    parent: null,
   });
   assert.deepEqual((await f.backend.load()).entries, [item]);
 });
@@ -218,25 +217,19 @@ test("cleared dependencies keep authorized Goals queued until explicitly replace
 for (const field of ["depends", "parent"])
   test(`Goal ${field} rejects cycles and foreign-session items atomically`, async () => {
     const f = await fixture();
-    const first = await f.create("First");
-    const second = await f.create("Second");
+    const [first, second] = [await f.create("First"), await f.create("Second")];
     const change = (id) => ({ [field]: field === "depends" ? [id] : id });
     await f.backend.edit(second.id, change(first.id));
-    await assert.rejects(() => f.backend.edit(first.id, change(second.id)));
-    await assert.rejects(() => f.backend.edit(first.id, change(first.id)));
-    await assert.rejects(() => f.backend.edit(first.id, change(randomUUID())));
+    const before = structuredClone(f.backend.loadedDetails);
+    for (const id of [second.id, first.id, randomUUID()])
+      await assert.rejects(() => f.backend.edit(first.id, change(id)));
     const other = new TaskwarriorGoalBackend(randomUUID(), f.settings);
-    await other.load();
     const foreign = { ...first, id: randomUUID() };
     await other.save({ version: 1, revision: 1, entries: [foreign] });
     await assert.rejects(() => f.backend.edit(first.id, change(foreign.id)));
     await assert.rejects(() => other.edit(second.id, change(foreign.id)));
     await f.backend.load();
-    assert.deepEqual(
-      f.backend.loadedDetails[first.id].management[field],
-      field === "depends" ? [] : null,
-    );
-    assert.deepEqual(f.backend.loadedDetails[second.id].management[field], change(first.id)[field]);
+    assert.deepEqual(f.backend.loadedDetails, before);
   });
 
 test("the journal claims a run before launching and refuses another owner", async () => {

@@ -173,7 +173,7 @@ function management(item) {
     scheduled: date(item.scheduled),
     piAuto: item.piauto === "true",
     linkedIssue: item.piissue ?? null,
-    parent: item.piparent || null,
+    parent: item.piparent,
   };
 }
 function editManagement(item, change, items, parentItems = items) {
@@ -190,7 +190,8 @@ function editManagement(item, change, items, parentItems = items) {
         if (ancestor.uuid === item.uuid) throw new Error("Goal parent cycle");
       }
     }
-    item.piparent = change.parent ?? "";
+    if (change.parent === null) delete item.piparent;
+    else item.piparent = change.parent;
   }
   if (change.repos !== undefined) {
     item.pirepos = JSON.stringify(change.repos);
