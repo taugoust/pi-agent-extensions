@@ -102,6 +102,26 @@ test("dedicated Taskwarrior catalog preserves structured Goals and session owner
   assert.deepEqual((await f.backend.load()).entries, [item]);
 });
 
+test("Goals stored before #1159 load and save without policyRevision", async () => {
+  const f = await fixture();
+  const item = await f.create();
+  const task = (args, input) =>
+    execFileSync(
+      f.settings.taskBinary,
+      ["rc:/dev/null", `rc.data.location=${f.settings.taskData}`, "rc.confirmation=off", ...args],
+      { input, encoding: "utf8", stdio: "pipe", timeout: 10_000 },
+    );
+  const [stored] = JSON.parse(task(["rc.uda.pientry.type=string", item.id, "export"]));
+  stored.pientry = JSON.stringify({ ...JSON.parse(stored.pientry), policyRevision: 2 });
+  task(["rc.uda.pientry.type=string", "import", "-"], JSON.stringify([stored]));
+  const backend = new TaskwarriorGoalBackend(f.sessionId, f.settings);
+  const loaded = await backend.load();
+  assert.deepEqual(loaded.entries, [item]);
+  await backend.save(loaded);
+  const [saved] = JSON.parse(task(["rc.uda.pientry.type=string", item.id, "export"]));
+  assert.equal("policyRevision" in JSON.parse(saved.pientry), false);
+});
+
 test("Goal denial budget survives saved Goal updates and stays stopped", async () => {
   const f = await fixture();
   const goal = await f.create("Carry denial budget");
