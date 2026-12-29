@@ -6348,7 +6348,7 @@ export class TuiNativeManager {
           !this.reapReserved && !this.resuming.has(c.taskId) && !this.reapingChildren.has(c.childId)
         );
       },
-      () => this.reapChild(g, c, { requireSeal: true }),
+      () => this.reapChild(g, c, { requireSeal: true, allowFinishedWaiters: true }),
     ).then((reaped) => {
       if (!reaped) throw new Error("The worker is being reaped or resumed. Try again shortly.");
     });
