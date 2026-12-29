@@ -41,7 +41,7 @@ export class HcWorkerTerminal {
     },
     input: { groupId: string; groupWindowId?: string },
     requestPane: () => void,
-    processCreated: () => void,
+    processCreated: (placement: HcTerminalRef) => void,
   ) {
     const { caller, shell, cwd, nonce, windowName } = launch;
     const host = await reachHc(this.socketPath);
@@ -57,14 +57,14 @@ export class HcWorkerTerminal {
       env: hcLaunchEnvironment(),
       labels: { "pi.worker.nonce": nonce, "pi.worker.group": input.groupId },
     });
-    processCreated();
-    const panePid = (await host.get(paneId)).processId!;
     const placement: HcTerminalRef = {
       backend: "hc",
       socketPath: this.socketPath,
       paneId,
       ownershipNonce: nonce,
     };
+    processCreated(placement);
+    const panePid = (await host.get(paneId)).processId!;
     return {
       placement,
       panePid,
