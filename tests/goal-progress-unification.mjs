@@ -29,12 +29,8 @@ const projectGoalState = await goalStateFixture(jiti);
 const { GoalRuntime, createGoal, nextGoalInstance, transitionGoal } = await jiti.import(
   "../workflows/goal/runtime.ts",
 );
-const {
-  createGoalRecord,
-  transitionGoalRecord,
-  mergeGoalChecklist,
-  updateGoalRecordAccounting,
-} = await jiti.import("../shared/goal-model.ts");
+const { createGoalRecord, transitionGoalRecord, mergeGoalChecklist, updateGoalRecordAccounting } =
+  await jiti.import("../shared/goal-model.ts");
 const { bindGoalMutations } = await jiti.import("../workflows/goal/mutations.ts");
 const { mutateProgress, readGoalTasks, addGoalTask } = await jiti.import(
   "../shared/goal-progress.ts",
