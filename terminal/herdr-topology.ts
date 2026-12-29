@@ -364,7 +364,7 @@ export class HerdrTopologyBackend implements TerminalTopologyBackend {
     };
   }
 
-  attach(server: string, pane: TopologyPane): import("./topology.js").TerminalAttachment {
+  attach(server: string, pane: TopologyPane): import("./topology-types.js").TerminalAttachment {
     if (pane.hosted)
       return {
         command: this.hcExecutable,
