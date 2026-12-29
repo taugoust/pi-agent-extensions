@@ -21,6 +21,7 @@ export type GoalSummary = {
   waiting: boolean;
   tasksDone: number;
   taskCount: number;
+  subGoals?: GoalSummary[];
   piAuto?: { draftId: string | null; checkedAt: number | null; summary: string };
 };
 
@@ -38,6 +39,9 @@ export function goalSummary(view: unknown): GoalSummary | undefined {
     waiting: !!goal.waiting,
     tasksDone: done ?? (Number(goal.completedTasks) || 0),
     taskCount: tasks?.length ?? (Number(goal.taskCount) || 0),
+    ...(Array.isArray(goal.subGoals)
+      ? { subGoals: goal.subGoals.map(goalSummary).filter(Boolean) as GoalSummary[] }
+      : {}),
     ...(piAuto &&
     (piAuto.draftId === null || typeof piAuto.draftId === "string") &&
     (piAuto.checkedAt === null ||
@@ -82,7 +86,12 @@ function progressLine(goal: GoalSummary): string {
   const tasks = goal.taskCount
     ? `${goal.tasksDone} of ${goal.taskCount} ${goal.taskCount === 1 ? "task" : "tasks"} done.`
     : "No tasks.";
-  return `${state ?? goal.status}. ${tasks}`;
+  const children = goal.subGoals;
+  const progress = children?.length
+    ? ` ${children.filter((child) => child.status === "complete").length} of ` +
+      `${children.length} subGoals done.`
+    : "";
+  return `${state ?? goal.status}. ${tasks}${progress}`;
 }
 
 /** The first line of an objective, cut to fit a list row. */

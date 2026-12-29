@@ -29,6 +29,8 @@ import { registerGoalReview, previewGoalReview } from "./goal-review.ts";
 import { confirmHumanLegacyForget } from "./human-goal-forget.ts";
 import { defaultSavedGoalRepository, validateSavedGoalRepositories } from "./goal/repositories.ts";
 import { TaskwarriorGoalBackend, type GoalManagement } from "./taskwarrior-goal-backend.ts";
+import { delegatedChildGoal } from "./delegated-child.ts";
+import { subGoalTree } from "./goal-subgoals.ts";
 import {
   validateSavedGoalControl,
   savedGoalBudgetUpdate,
@@ -124,8 +126,23 @@ function dedicatedLaunchMessage(
   ].join("\n");
 }
 
+/** Each saved Goal's parent and nested subGoals, read from the registry catalog. */
+function hierarchyOf(entries: DelegatedGoals["entries"], store: TaskwarriorGoalBackend) {
+  const parentOf = (id: string) => store.loadedDetails[id].management.parent!;
+  const tree = subGoalTree(
+    entries.filter((entry) => parentOf(entry.id)),
+    parentOf,
+  );
+  return (id: string) => {
+    const parent = parentOf(id);
+    const subGoals = tree.get(id);
+    return { ...(parent ? { parent } : {}), ...(subGoals ? { subGoals } : {}) };
+  };
+}
+
 /** Keep Paseo's strict saved-Goal wire schema independent of private execution metadata. */
-function bridgeGoals(snapshot: DelegatedGoals): DelegatedGoals {
+function bridgeGoals(snapshot: DelegatedGoals, store: TaskwarriorGoalBackend): DelegatedGoals {
+  const hierarchy = hierarchyOf(snapshot.entries, store);
   return {
     ...snapshot,
     entries: snapshot.entries.map(
@@ -144,6 +161,7 @@ function bridgeGoals(snapshot: DelegatedGoals): DelegatedGoals {
         ...entry
       }) => ({
         ...entry,
+        ...hierarchy(entry.id),
         child: child
           ? {
               taskId: child.taskId,
@@ -550,10 +568,15 @@ export async function createWorkflowGoals(
     return runtime.activeGoal?.activationId ?? runtime.activeGoal?.id;
   }
   type SavedEntry = ReturnType<typeof delegated.snapshot>["entries"][number];
-  function savedGoalView(entry: SavedEntry, tasks = true) {
-    const { parent, ...management } = delegatedStore.loadedDetails[entry.id].management;
+  function savedGoalView(
+    entry: SavedEntry,
+    tasks = true,
+    hierarchy = hierarchyOf(delegated.snapshot().entries, delegatedStore),
+  ) {
+    const { parent: _parent, ...management } = delegatedStore.loadedDetails[entry.id].management;
     const brief = {
       id: entry.id,
+      ...hierarchy(entry.id),
       objective: tasks ? entry.text : entry.text.slice(0, 320),
       status:
         delegatedStore.loadedDetails[entry.id].startState.state === "queued"
@@ -561,7 +584,6 @@ export async function createWorkflowGoals(
           : entry.status,
       revision: entry.revision,
       child: entry.child,
-      parent,
       ...(entry.piAuto ? { piAuto: entry.piAuto } : {}),
       repos: entry.repos ?? [],
       taskCount: entry.tasks.length,
@@ -603,12 +625,16 @@ export async function createWorkflowGoals(
       const live = entries.filter((entry) => !isFinalGoalStatus(entry.status));
       const offset = params.offset ?? 0;
       const end = offset + SAVED_GOAL_PAGE_SIZE;
-      const goals = live.slice(offset, end).map((entry) => savedGoalView(entry, false));
+      const hierarchy = hierarchyOf(entries, delegatedStore);
+      const goals = live.slice(offset, end).map((entry) => savedGoalView(entry, false, hierarchy));
       return { scope: "saved", goals, next_offset: end < live.length ? end : null };
     }
     const entry = entries.find((entry) => entry.id === params.goal_id);
     if (!entry) throw new Error("Saved Goal not found in this owner session");
-    return { scope: "saved", goal: savedGoalView(entry) };
+    return {
+      scope: "saved",
+      goal: savedGoalView(entry, true, hierarchyOf(entries, delegatedStore)),
+    };
   }
   async function mutateSavedGoal(
     params: SavedGoalControl,
@@ -1054,11 +1080,12 @@ export async function createWorkflowGoals(
           delegatedGoals: true,
           delegatedGoalExecution: executionUnavailableReason() === null,
         },
-        delegatedGoals: bridgeGoals(catalog),
+        delegatedGoals: bridgeGoals(catalog, delegatedStore),
         notice: delegated.blockedReason() ?? executionUnavailableReason(),
         goal: goal
           ? {
               id: goal.id,
+              ...delegatedChildGoal?.savedOverview(goal.id),
               activationId: goal.activationId ?? goal.id,
               revision: goal.revision,
               continuationLimits: goal.continuationLimits,

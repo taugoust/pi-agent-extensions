@@ -229,7 +229,7 @@ test("authenticated child seam confirms finite-to-unlimited limits", async () =>
   assert.equal(f.entries.filter((e) => e.customType === "progress").length, 0);
 });
 
-test("a running coordinator's next contract carries the edited objective and brief", async () => {
+test("a running coordinator's contract carries edits and its subGoals", async () => {
   const f = fixture(),
     { runtime, ctx } = f;
   const owner = await savedGoalStore("owner-session");
@@ -269,9 +269,11 @@ test("a running coordinator's next contract carries the edited objective and bri
     text: "Ship the edited scope",
     brief: "Second brief",
   });
+  const subGoal = { ...edited.entries[0], id: randomUUID(), status: "blocked", brief: undefined };
+  edited.entries.push(subGoal);
   edited.revision++;
-  await owner.save(edited);
-  await service.refreshSavedGoal();
+  await owner.save(edited, { id: subGoal.id, change: { parent: entryId } });
+  assert.equal((await service.refreshSavedGoal(ctx)).subGoals[0].status, "blocked");
   const next = contract();
   assert.ok(next.includes("Ship the edited scope"));
   assert.ok(next.includes("Second brief"));

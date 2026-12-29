@@ -8,6 +8,7 @@ import { readGoalTasks, writeProgress } from "../shared/goal-progress.ts";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
 import { TaskwarriorGoalBackend } from "./taskwarrior-goal-backend.ts";
 import { createGoalStoryRecorder, GOAL_STORY_ENTRY } from "./goal-story-recorder.ts";
+import type { SubGoal } from "./goal-subgoals.ts";
 import {
   BINDING,
   initialState,
@@ -258,22 +259,35 @@ export function createDelegatedChildGoalService(
     return observed;
   }
 
-  /** Takes the saved Goal's objective and brief so the next contract and status show edits. */
-  async function refreshSavedGoal() {
+  let overview: { parent?: string; subGoals?: SubGoal[] } = {};
+  let overviewGoalId: string | undefined;
+
+  /** Takes the saved Goal's objective and brief so the next contract and status show edits.
+   * Its parent and subGoals stay for the bridge snapshot. */
+  async function refreshSavedGoal(caller: ExtensionContext) {
     const goal = runtime.activeGoal;
-    if (!goal || goal.id !== state.binding) return;
+    if (caller.sessionManager.getSessionId() !== sessionId || !goal || goal.id !== state.binding)
+      return;
     const saved = await new TaskwarriorGoalBackend("", goalBackendSettings()).savedGoal(goal.id);
     if (!saved || runtime.activeGoal !== goal) return;
-    if (saved.text === goal.text && saved.brief === goal.brief) return;
-    goal.text = saved.text;
-    if (saved.brief === undefined) delete goal.brief;
-    else goal.brief = saved.brief;
-    runtime.persistGoal(goal);
+    overviewGoalId = goal.id;
+    overview = {
+      ...(saved.parent ? { parent: saved.parent } : {}),
+      ...(saved.subGoals.length ? { subGoals: saved.subGoals } : {}),
+    };
+    if (saved.text !== goal.text || saved.brief !== goal.brief) {
+      goal.text = saved.text;
+      if (saved.brief === undefined) delete goal.brief;
+      else goal.brief = saved.brief;
+      runtime.persistGoal(goal);
+    }
+    return overview;
   }
 
   return {
     protocol: 1 as const,
     refreshSavedGoal,
+    savedOverview: (goalId: string) => (overviewGoalId === goalId ? overview : {}),
     sessionId,
     snapshot,
     recordState,
