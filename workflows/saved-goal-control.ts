@@ -32,6 +32,7 @@ export type SavedGoalControl = {
   repos?: string[];
   brief?: string;
   model?: string;
+  parent?: string | null;
   management?: GoalManagement;
   steps?: Pick<ProgressStep, "id" | "text" | "status">[];
   prs?: string[];
@@ -53,6 +54,7 @@ const CREATE_FIELDS = [
   "token_budget",
   "repos",
   "management",
+  "parent",
 ];
 const EXISTING_GOAL_FIELDS = [
   "goal_id",
@@ -69,6 +71,7 @@ const EXISTING_GOAL_FIELDS = [
   "management",
   "token_budget",
   "model",
+  "parent",
 ];
 const MAX_NEW_STEPS = 50;
 const MAX_STEP_LENGTH = 503;
@@ -136,6 +139,7 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
         params.brief,
         params.model,
         params.management,
+        params.parent,
         params.repos,
         params.task_edits,
         params.remove_task_ids,
@@ -163,6 +167,14 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
   if (params.model !== undefined) {
     if (!create && action !== "update") throw new Error("Model is saved-Goal create/update-only");
     savedGoalModel(params.model);
+  }
+  if (params.parent !== undefined) {
+    if (!create && action !== "update") throw new Error("Parent is saved-Goal create/update-only");
+    if (
+      params.parent !== null &&
+      (typeof params.parent !== "string" || !params.parent.trim() || params.parent.length > 128)
+    )
+      throw new Error("Invalid saved Goal parent");
   }
   if (params.management !== undefined) {
     if (!create && action !== "update") throw new Error("Management fields are create/update-only");
