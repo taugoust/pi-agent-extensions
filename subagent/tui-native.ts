@@ -6329,26 +6329,39 @@ export class TuiNativeManager {
     const joined = find();
     await this.afterReaps(joined.group, [joined.child], "The archive");
     const { group: g, child: c } = find();
+    const validate = () => {
+      const manifest = this.manifest(c);
+      if (
+        !this.lifecycleContext(owner) ||
+        !current() ||
+        find().child !== c ||
+        !this.isCurrentTaskAttempt(owner, g, c) ||
+        manifest?.ownerSessionId !== owner ||
+        manifest.groupId !== g.id ||
+        (["taskId", "childId", "attempt", "runtimeId", "workerEpoch"] as const).some(
+          (key) => manifest[key] !== input[key],
+        )
+      )
+        throw new Error("The worker or its parent session was replaced. Nothing was reaped.");
+    };
     const flight = this.reapOneChild(
       owner,
       g,
       c,
       () => {
-        const manifest = this.manifest(c);
-        if (
-          !current() ||
-          !this.isCurrentTaskAttempt(owner, g, c) ||
-          manifest?.ownerSessionId !== owner ||
-          (["taskId", "childId", "attempt", "runtimeId", "workerEpoch"] as const).some(
-            (key) => manifest[key] !== input[key],
-          )
-        )
-          throw new Error("The worker or its parent session was replaced. Nothing was reaped.");
+        validate();
         return (
           !this.reapReserved && !this.resuming.has(c.taskId) && !this.reapingChildren.has(c.childId)
         );
       },
-      () => this.reapChild(g, c, { requireSeal: true, allowFinishedWaiters: true }),
+      () =>
+        this.groupSerial(g, async () => {
+          validate();
+          await this.observe(g, c, true);
+          validate();
+          if (c.observationError) throw new Error(c.observationError);
+          await this.reapChild(g, c, { requireSeal: true, allowFinishedWaiters: true });
+        }),
     ).then((reaped) => {
       if (!reaped) throw new Error("The worker is being reaped or resumed. Try again shortly.");
     });
