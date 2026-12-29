@@ -5,7 +5,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
+import { BackgroundJobManager, ReapReservation } from "../background-job/manager.ts";
+import { JobStore } from "../background-job/store.ts";
+import { SystemdBackend } from "../background-job/systemd.ts";
+import { processStartToken } from "../background-job/tmux.ts";
 import { once } from "node:events";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { TuiWorkerStore, atomicPrivateJson } from "./tui-worker-store.ts";
@@ -372,6 +376,60 @@ test("archive reaps only its exact worker and returns reap blockers", async () =
     placement: { ...base.placement, paneId: "%2" },
   };
   store.writeManifest(manifest);
+  const jobStore = new JobStore(join(f.root, "jobs"), join(f.root, "run"));
+  await jobStore.initialize();
+  await jobStore.initializeRuntime();
+  const [sessionId, windowId, paneId, pid] = execFileSync(
+    "tmux",
+    [
+      "-S",
+      jobStore.socketPath,
+      "-f",
+      "/dev/null",
+      "new-session",
+      "-d",
+      "-s",
+      "archive-job",
+      "-P",
+      "-F",
+      "#{session_id} #{window_id} #{pane_id} #{pane_pid}",
+    ],
+    { encoding: "utf8" },
+  )
+    .trim()
+    .split(" ");
+  const jobs = new BackgroundJobManager(
+    jobStore,
+    new SystemdBackend(
+      jobStore,
+      "tmux",
+      process.execPath,
+      new URL("../background-job/runner.mjs", import.meta.url).pathname,
+    ),
+  );
+  const ready = createServer();
+  ready.listen(join(f.root, "ready.sock"));
+  await once(ready, "listening");
+  const connected = once(ready, "connection");
+  const job = await jobs.start({
+    command:
+      `printf 'retained job output\\n'; ${process.execPath} -e ` +
+      `'require("node:net").connect(process.argv[1]).end()' ` +
+      `${join(f.root, "ready.sock")}; exec sleep 600`,
+    cwd: f.root,
+    sessionId: "archive-worker",
+    placement: {
+      socketPath: jobStore.socketPath,
+      sessionId,
+      windowId,
+      paneId,
+      panePid: Number(pid),
+      paneStartToken: await processStartToken(Number(pid)),
+    },
+  });
+  (await connected)[0].destroy();
+  ready.close();
+  const reservation = new ReapReservation();
   let dead = false;
   let prepares = 0;
   // A worker without recursive cleanup blocks reap until it is reloaded.
@@ -382,8 +440,11 @@ test("archive reaps only its exact worker and returns reap blockers", async () =
     recursiveCleanup: false,
     async prepareJobReap(preserve: (report: unknown) => Promise<void>) {
       prepares++;
-      await preserve({ jobs: [], subagents: { groups: [] } });
-      return () => {};
+      return reservation.prepare(() =>
+        jobs.reapSession("archive-worker", async (report) => {
+          await preserve({ ...(report as object), subagents: { groups: [] } });
+        }),
+      );
     },
     shutdown() {
       dead = true;
@@ -399,11 +460,14 @@ test("archive reaps only its exact worker and returns reap blockers", async () =
   f.manager.tmux.inspect = async () => ({ dead });
   const { taskId, childId, attempt, runtimeId, workerEpoch } = manifest;
   const identity = { taskId, childId, attempt, runtimeId, workerEpoch };
-  const target = { ...sibling, childId, taskId, directory, state: "completed" };
+  const target = { ...sibling, childId, taskId, directory };
   f.group.children.unshift(target);
   f.manager.save(f.group);
   const archive = (input = identity, current = () => true) =>
     f.manager.archive(f.owner, input, current);
+  worker.running();
+  worker.settled({ assistant: { stopReason: "stop" }, activeJobs: 1 });
+  await f.manager.observe(f.group, target);
   try {
     await assert.rejects(archive({ ...identity, workerEpoch: "5".repeat(32) }));
     await assert.rejects(archive({ ...identity, attempt: 2 }));
@@ -416,10 +480,31 @@ test("archive reaps only its exact worker and returns reap blockers", async () =
     f.manager.resuming.add(taskId);
     await assert.rejects(archive());
     f.manager.resuming.delete(taskId);
-    await archive();
-    await archive();
+    worker.running();
+    await assert.rejects(archive());
+    await f.manager.observe(f.group, target);
+    await assert.rejects(archive());
+    assert.equal(prepares, 0);
+    worker.settled({ assistant: { stopReason: "stop" }, activeJobs: 1 });
+    await f.manager.observe(f.group, target);
+    assert.equal(target.state, "waiting");
+    await assert.rejects(archive());
     assert.equal(prepares, 1);
+    assert.equal(worker.sealed, false);
+    assert.equal((await jobs.get(job.metadata.id)).status, "running");
+    assert.equal(await jobStore.exists(jobStore.path(job.metadata.id, "cancel-requested")), false);
+    assert.deepEqual(kills, []);
+    await jobs.cancel(job.metadata.id);
+    const output = (await jobs.output(job.metadata.id)).text;
+    await jobs.reap(job.metadata.id, "archive-worker");
+    await archive();
+    await archive();
+    assert.equal(prepares, 2);
+    assert.equal(output, "retained job output\n");
     assert.equal(worker.sealed, true);
+    const cleanup = JSON.parse(await readFile(store.readState().jobCleanup!.artifact, "utf8"));
+    assert.deepEqual(cleanup.report.jobs, []);
+    assert.equal(dead, true);
     assert.deepEqual(kills, ["%2"]);
     assert.equal(target.reaped, true);
     assert.equal(sibling.reaped, false);
@@ -429,6 +514,8 @@ test("archive reaps only its exact worker and returns reap blockers", async () =
     f.manager.save(f.group);
     await assert.rejects(archive());
   } finally {
+    if (await jobStore.exists(jobStore.jobDir(job.metadata.id))) await jobs.cancel(job.metadata.id);
+    execFileSync("tmux", ["-S", jobStore.socketPath, "kill-server"]);
     await worker.close();
     await f.worker.close();
     await f.manager.shutdown(false);
