@@ -2805,6 +2805,7 @@ export class TuiNativeManager {
       force?: true;
       reason?: string;
       automatic?: true;
+      requireSeal?: true;
       cleanupWorktree?: boolean;
       deferWorktrees?: true;
       allowFinishedWaiters?: true;
@@ -6310,36 +6311,44 @@ export class TuiNativeManager {
       this.notifyAutomaticReapRefusal(g, c, error);
     }
   }
-  /** Closing a managed worker's own tab reaps exactly that attempt. Its siblings keep running. */
+  /**
+   * Closing a managed worker's own tab reaps exactly that attempt. Its siblings keep running. A
+   * dead worker that never sealed its cleanup is refused, so none of its jobs are cancelled.
+   */
   async archive(
     owner: string,
     input: Pick<TuiWorkerManifest, "taskId" | "childId" | "attempt" | "runtimeId" | "workerEpoch">,
+    current: () => boolean,
   ): Promise<void> {
-    this.loadRetainedTarget(owner, { child_id: input.childId });
-    const found = this.byChild(owner, input.childId);
-    const manifest = found && this.manifest(found.child);
-    if (
-      manifest?.ownerSessionId !== owner ||
-      (["taskId", "childId", "attempt", "runtimeId", "workerEpoch"] as const).some(
-        (key) => manifest[key] !== input[key],
-      )
-    )
-      throw new Error("The worker was replaced. Nothing was reaped.");
-    const { group: g, child: c } = found!;
-    await this.afterReaps(g, [c], "The archive");
+    const find = () => {
+      this.loadRetainedTarget(owner, { child_id: input.childId });
+      const found = this.byChild(owner, input.childId);
+      if (!found) throw new Error("The worker was replaced. Nothing was reaped.");
+      return found;
+    };
+    const joined = find();
+    await this.afterReaps(joined.group, [joined.child], "The archive");
+    const { group: g, child: c } = find();
     const flight = this.reapOneChild(
       owner,
       g,
       c,
-      () =>
-        !this.reapReserved && !this.resuming.has(c.taskId) && !this.reapingChildren.has(c.childId),
-      async () => {
-        await this.reapStoppedDescendants(
-          this.descendantGroups(owner, [{ ...g, children: [c] }]),
-          this.worktreeReapPolicy(g, c).cleanup ? { deferWorktrees: true } : {},
+      () => {
+        const manifest = this.manifest(c);
+        if (
+          !current() ||
+          !this.isCurrentTaskAttempt(owner, g, c) ||
+          manifest?.ownerSessionId !== owner ||
+          (["taskId", "childId", "attempt", "runtimeId", "workerEpoch"] as const).some(
+            (key) => manifest[key] !== input[key],
+          )
+        )
+          throw new Error("The worker or its parent session was replaced. Nothing was reaped.");
+        return (
+          !this.reapReserved && !this.resuming.has(c.taskId) && !this.reapingChildren.has(c.childId)
         );
-        await this.reapChild(g, c);
       },
+      () => this.reapChild(g, c, { requireSeal: true }),
     ).then((reaped) => {
       if (!reaped) throw new Error("The worker is being reaped or resumed. Try again shortly.");
     });

@@ -1369,6 +1369,7 @@ export class TuiWorkerTmux {
       force?: true;
       reason?: string;
       automatic?: true;
+      requireSeal?: true;
       beforeRemove?: () => Promise<void>;
       confirmAdoptedCleanup?: (
         records: Array<{ id: string; kind: "pane" | "observed" }>,
@@ -1435,6 +1436,8 @@ export class TuiWorkerTmux {
       try {
         verifyCleanup();
       } catch (error) {
+        // An archive never cancels the jobs of a worker that died without sealing its cleanup.
+        if (options.requireSeal) throw error;
         let noCleanupRecord = false;
         if (!options.force) {
           const state = store.readState();
