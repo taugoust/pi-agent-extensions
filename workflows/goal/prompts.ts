@@ -131,6 +131,12 @@ function goalModeRules(goalLabel: string, goal: GoalPromptContext) {
       "plans, issues and user instructions it refers to.",
     "- Track required tasks with update_progress action:update. Keep task IDs when updating. " +
       "Omitted tasks stay and removal is explicit. Task updates never resume or complete a goal.",
+    "- As a dedicated coordinator, when the work splits naturally into independently " +
+      "coordinated outcomes, ask the main owner through request_guidance to create saved " +
+      "subGoals under your assigned Goal. Include each objective and brief and their dependency " +
+      "order. The main owner creates and starts them with parent and management.depends. Each " +
+      "gets its own coordinator. Keep ordinary tasks and workers for work within one outcome. " +
+      "Don't create another registry or manage another Goal yourself.",
     "- Don't use goal_manage to reset limits, replace the goal or resume yourself. Goal controls " +
       "need a new user instruction. Only the user can lift a safety pause.",
     "- Summaries and plans can be out of date. Check the current state of anything you act on " +

@@ -286,41 +286,43 @@ test("saved create waits behind another Goal clear without a stale registry fenc
   assert.equal((await control({ action: "list" })).goals.length, 1);
 });
 
-test("saved tools distinguish queued and paused Goals without changing the wire", async (t) => {
+test("main-owned subGoals retain dependency admission and independent coordinators", async (t) => {
+  const foreign = await discoveryFixture(t);
+  const { delegatedGoals } = await foreign.send({
+    action: "goals.create",
+    expectedGoalId: null,
+    objective: "Foreign master",
+  });
   const f = await discoveryFixture(t, false);
   const manage = (params) =>
     f.service.manageSavedGoal({ scope: "saved", request_id: randomUUID(), ...params }, f.ctx);
-  const first = (await manage({ action: "create", objective: "Prerequisite" })).goal;
-  const dependent = (
-    await manage({
+  const first = (await manage({ action: "create", objective: "First master" })).goal;
+  const second = (await manage({ action: "create", objective: "Second master" })).goal;
+  f.runtime.agentRunOrigin = "automatic";
+  for (const parent of [undefined, null, delegatedGoals.entries[0].id])
+    await assert.rejects(manage({ action: "create", objective: "Unauthorized", parent }));
+  const children = [];
+  for (const parent of [first.id, second.id]) {
+    const { goal: child } = await manage({
       action: "create",
-      objective: "Dependent",
-      management: { depends: [first.id] },
-    })
-  ).goal;
-  const scheduled = (
-    await manage({
-      action: "create",
-      objective: "Scheduled",
-      management: { scheduled: "2999-01-01T00:00:00Z" },
-    })
-  ).goal;
-  assert.equal(first.status, "paused");
-  assert.equal(dependent.status, "paused");
-  for (const goal of [dependent, scheduled]) {
-    assert.equal((await manage({ action: "start", goal_id: goal.id })).goal.status, "queued");
-    assert.equal((await manage({ action: "status", goal_id: goal.id })).goal.status, "queued");
+      objective: `Child of ${parent}`,
+      parent,
+      management: { depends: children.map((goal) => goal.id) },
+    });
+    assert.equal(child.parent, parent);
+    if (children.length)
+      assert.equal((await manage({ action: "start", goal_id: child.id })).goal.status, "queued");
+    children.push(child);
   }
-  assert.deepEqual(
-    (await manage({ action: "list" })).goals.map((goal) => goal.status),
-    ["paused", "queued", "queued"],
-  );
-  assert.ok((await f.snapshot()).delegatedGoals.entries.every((goal) => goal.status === "paused"));
-  assert.equal((await manage({ action: "pause", goal_id: scheduled.id })).goal.status, "paused");
-  await manage({ action: "complete", goal_id: first.id, summary: "Prerequisite verified" });
+  assert.equal(f.starts(), 0);
+  f.runtime.agentRunOrigin = "manual";
+  await manage({ action: "complete", goal_id: children[0].id, summary: "Prerequisite verified" });
   await f.service.startReadyGoals();
-  assert.equal((await manage({ action: "status", goal_id: dependent.id })).goal.status, "active");
-  assert.equal(f.starts(), 1);
+  f.runtime.agentRunOrigin = "automatic";
+  const { goal } = await manage({ action: "create", parent: children[1].id, objective: "Split" });
+  await manage({ action: "start", goal_id: goal.id });
+  assert.equal(f.starts(), 2);
+  assert.equal(new Set(f.startedEntries.map((entry) => entry.id)).size, 2);
 });
 
 test("saved Goal views and requested snapshots expose selected host VM diagnostics", async (t) => {

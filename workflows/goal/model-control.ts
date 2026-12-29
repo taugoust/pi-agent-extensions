@@ -63,7 +63,8 @@ const DESCRIPTION = [
   "Saved creation is always paused. Use a separate start action to begin it.",
   "Saved goal actions other than list and create take a goal_id. Nothing else takes an ID.",
   "A call is rejected if the goal changed since you last saw it. The error shows the new state.",
-  "Changing a goal needs a new instruction from the user.",
+  "Changing a goal needs a new user instruction, except creating and starting subGoals under " +
+    "saved Goals this session owns.",
 ].join(" ");
 
 const TaskId = Type.String({ minLength: 1, maxLength: 128 });
@@ -475,6 +476,10 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
           "summary. Don't resume it first.",
         "A running saved goal belongs to its coordinator, which completes it. Don't pause or " +
           "complete it yourself unless the user asks.",
+        "The main agent can own several master Goals. Use goal_manage saved create with parent " +
+          "set to an owned Goal ID for each subGoal, and management.depends for ordering. Then " +
+          "start each separately. Each gets an independent coordinator. Coordinators propose " +
+          "splits through request_guidance. The main owner creates and starts their subGoals.",
       ],
       parameters: Parameters,
       renderCall(args, theme) {

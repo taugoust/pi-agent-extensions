@@ -27,6 +27,7 @@ const seams = {
     "export function createWorkflowService(){" +
     "throw Error('not started in isolated registration test')}",
   "./delegated-child.ts":
+    "export function installDelegatedChildGoal(){};" +
     "export function createDelegatedChildGoalService(){" +
     "throw Error('not started in isolated registration test')}",
 };
@@ -79,12 +80,11 @@ test(
     try {
       const manage = f.tools.get("goal_manage");
       assert.deepEqual(await manage.execute("status", { action: "status" }), f.state);
-      for (const action of ["create", "update", "pause", "resume", "clear", "complete"]) {
-        await assert.rejects(
-          manage.execute("mutate", { action, goal_id: f.state.id, objective: "replace scope" }),
-        );
-        assert.deepEqual(f.data.state, f.state);
-      }
+      for (const scope of [undefined, "saved"])
+        for (const action of ["create", "update", "pause", "resume", "clear", "complete"]) {
+          await assert.rejects(manage.execute("mutate", { action, scope, parent: f.state.id }));
+          assert.deepEqual(f.data.state, f.state);
+        }
       for (const args of [
         "",
         "new objective",

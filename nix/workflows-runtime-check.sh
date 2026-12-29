@@ -44,6 +44,7 @@ tests=(
   workflows/worktree-completion-service.test.mjs
   workflows/worktree-goal-provenance.test.ts
   workflows/delegated-service.test.mjs
+  workflows/delegated-ownership.test.mjs
   workflows/worktree/repositories.test.ts
   workflows/worktree/session-machine.test.ts
   workflows/worktree/session.test.ts
