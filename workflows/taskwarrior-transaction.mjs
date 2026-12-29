@@ -84,8 +84,10 @@ const write = async (items) => {
   ];
 };
 function entry(item) {
+  // #1159 removed policyRevision. Goals stored before it still carry the field until saved.
+  const { policyRevision: _retired, ...stored } = parse(item.pientry, {});
   return {
-    ...parse(item.pientry, {}),
+    ...stored,
     id: item.uuid,
     text: item.description,
     ...(item.pibrief ? { brief: item.pibrief } : {}),
