@@ -509,10 +509,10 @@ export async function createWorkflowService(
             capabilities: { ...result.capabilities, goalManagementV1: true },
             delegatedGoals: {
               ...result.delegatedGoals,
-              entries: result.delegatedGoals.entries.map((entry: DelegatedGoalEntry) => ({
-                ...entry,
-                ...details[entry.id],
-              })),
+              entries: result.delegatedGoals.entries.map((entry: DelegatedGoalEntry) => {
+                const { parent: _parent, ...management } = details[entry.id].management;
+                return { ...entry, ...details[entry.id], management };
+              }),
             },
           };
         } finally {

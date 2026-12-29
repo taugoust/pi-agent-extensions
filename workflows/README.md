@@ -97,6 +97,11 @@ dependencies between Goals.
 Pi Auto Clear and Forget keep their recovery receipts in a private UDA on the same task. Forget
 hides a cleared Goal from the saved list but keeps its Taskwarrior task.
 
+`goal_manage` saved create/update accepts an optional `parent` Goal ID in the same owner session.
+Omit it to preserve the link or pass `null` to detach it. Self-parenting and ancestor cycles reject.
+Saved list and status expose the parent ID. The link stays in a Taskwarrior UDA and does not change
+ownership, execution or Forget behavior.
+
 `goal_manage` saved create/update accepts an optional `management` object with `repos`, `priority`,
 `depends` (Goal IDs), `wait`, `scheduled`, `piAuto` and `linkedIssue`. Dates use ISO 8601. These new
 management fields require Taskwarrior. Creation remains paused. Only a separate explicitly

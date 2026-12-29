@@ -88,6 +88,11 @@ const Parameters = Type.Object(
     goal_id: Type.Optional(
       Type.String({ minLength: 1, maxLength: 128, description: "Saved goals only." }),
     ),
+    parent: Type.Optional(
+      Type.Union([TaskId, Type.Null()], {
+        description: "Saved create/update only. Parent Goal ID in this session. Null detaches it.",
+      }),
+    ),
     offset: Type.Optional(
       Type.Integer({ minimum: 0, maximum: 1000, description: "Saved list paging." }),
     ),
@@ -259,6 +264,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       params.action === "start" ||
       params.action === "pr" ||
       params.goal_id !== undefined ||
+      params.parent !== undefined ||
       params.offset !== undefined ||
       params.task_evidence !== undefined ||
       params.task_edits !== undefined ||
