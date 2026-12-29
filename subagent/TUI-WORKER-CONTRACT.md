@@ -309,11 +309,13 @@ only, the worker emits:
 pi.events.emit("harness-runtime-reaping", { runtimeId, taskId, childId, attempt, workerEpoch });
 ```
 
-The parent publishes `__paeManagedArchiveV1` for the Paseo bridge. When the user closes a managed
-worker's own tab, `archive` reaps exactly that attempt through this normal reap. Its task, child,
-attempt, runtime and worker epoch must match the worker manifest. Siblings keep running. Reap
-blockers reach the caller and nothing is forced or cancelled. A worker already reaped archives again
-without another reap.
+The parent publishes `__paeManagedArchiveV1` for the Paseo bridge and revokes it when its session
+ends or is replaced. When the user closes a managed worker's own tab, `archive` reaps exactly that
+attempt through this normal reap. Its task, child, attempt, runtime and worker epoch must match the
+current attempt's manifest under the parent's current lease. Siblings keep running. Reap blockers
+reach the caller and nothing is forced or cancelled. A dead worker that never sealed its cleanup is
+refused, so its jobs are never cancelled. A worker already reaped archives again without another
+reap.
 
 Ordinary exit/failure/cancellation is not reap. Bridge/server owners handle the public tombstone and
 managed-agent archival. The launcher waits for real process exit; it will not kill a live Pi to
