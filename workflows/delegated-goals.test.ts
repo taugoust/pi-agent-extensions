@@ -76,7 +76,7 @@ function fixture(journal?: { save: () => void | Promise<void> }) {
   const registry = new DelegatedGoalRegistry(
     "parent",
     executor,
-    (s) => saves.push(s),
+    (s) => void saves.push(s),
     undefined,
     journal,
   );

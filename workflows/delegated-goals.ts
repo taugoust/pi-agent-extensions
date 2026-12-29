@@ -141,7 +141,11 @@ export class DelegatedGoalRegistry {
   constructor(
     readonly sessionId: string,
     private executor: DelegatedGoalExecutor,
-    private persist: (state: DelegatedGoals, request?: DelegatedGoalRequest) => unknown,
+    /** May return the stored catalog when the store changed it while writing. */
+    private persist: (
+      state: DelegatedGoals,
+      request?: DelegatedGoalRequest,
+    ) => DelegatedGoals | void | Promise<DelegatedGoals | void>,
     initial: DelegatedGoals = { version: 1, revision: 0, entries: [] },
     private journal: IntentJournal = { save() {} },
     private reload?: () => DelegatedGoals | Promise<DelegatedGoals>,
@@ -294,6 +298,10 @@ export class DelegatedGoalRegistry {
     if (!this.reload) return;
     const state = await this.reload();
     this.admit();
+    this.adopt(state);
+  }
+
+  private adopt(state: DelegatedGoals): void {
     validateDelegatedGoals(state);
     for (const entry of state.entries) delete entry.piAuto;
     this.state = state;
@@ -546,10 +554,10 @@ export class DelegatedGoalRegistry {
   private async commit(next: DelegatedGoals, request?: DelegatedGoalRequest): Promise<void> {
     this.decide({ type: "validate-registry", registry: next });
     // The store completes or holds masters with their subGoals in the same write.
-    const settled = await this.persist(copy(next), request);
-    this.state = next;
+    const stored = await this.persist(copy(next), request);
+    if (stored) this.adopt(stored);
+    else this.state = next;
     this.admit();
-    if (settled === true) await this.reloadCatalog();
   }
 
   private async observeActiveChildren(only?: string): Promise<void> {

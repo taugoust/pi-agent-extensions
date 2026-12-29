@@ -58,7 +58,7 @@ test("inactive VM diagnostics are transient and never become lifecycle observati
         return view;
       },
     },
-    (state) => saves.push(state),
+    (state) => void saves.push(state),
     {
       version: 1,
       revision: 1,

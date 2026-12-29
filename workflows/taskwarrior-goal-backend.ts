@@ -131,7 +131,7 @@ export class TaskwarriorGoalBackend {
     return this.transaction("load");
   }
   save(state: DelegatedGoals, management?: { id?: string; change: GoalManagement }) {
-    return this.transaction<boolean>("save", { state, management });
+    return this.transaction<DelegatedGoals | undefined>("save", { state, management });
   }
   loadIntent(): Promise<DelegatedGoalIntent[]> {
     return this.transaction("intents");

@@ -52,13 +52,14 @@ export function waitingForSubGoals(entry: Pick<DelegatedGoalEntry, "status" | "s
   return entry.status === "paused" && statusEvent?.kind === "completed";
 }
 
-/** A completed Goal with open subGoals waits for them. A waiting Goal whose own tasks and
- * subGoals are all complete completes. */
+/** A Goal completed in this write with open subGoals waits for them. A waiting Goal whose own
+ * tasks and subGoals are all complete completes. A Goal that was already complete stays so. */
 export function masterStatus(
   entry: DelegatedGoalEntry,
-  subGoals?: SubGoal[],
+  subGoals: SubGoal[] | undefined,
+  completedNow: boolean,
 ): "paused" | "complete" | undefined {
-  if (entry.status === "complete" && !finished(subGoals)) return "paused";
+  if (entry.status === "complete" && completedNow && !finished(subGoals)) return "paused";
   if (
     waitingForSubGoals(entry) &&
     finished(subGoals) &&

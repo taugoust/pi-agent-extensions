@@ -446,7 +446,8 @@ async function run() {
         for (const item of next) {
           if (!tree.has(item.uuid) && item.pistatus !== "paused") continue;
           const value = entry(item);
-          const status = masterStatus(value, tree.get(item.uuid));
+          const completedNow = originals.get(item.uuid)?.pistatus !== "complete";
+          const status = masterStatus(value, tree.get(item.uuid), completedNow);
           if (!status) continue;
           if (status === "paused") {
             // Loaded only here, so other transactions skip the story modules.
@@ -466,7 +467,9 @@ async function run() {
       if (!updates.length && revision(items) !== input.state.revision) updates.push(next[0]);
       for (const item of updates) item.piregistry = input.state.revision;
       await write(next);
-      return settled;
+      // The registry adopts the settled catalog without reading it back.
+      if (settled) return catalog(next.map(normalized));
+      return;
     }
     case "intents":
       return items.flatMap((item) => parse(item.piintent, []));

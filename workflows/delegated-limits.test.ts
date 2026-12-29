@@ -113,7 +113,7 @@ test(
             deliveries.push(structuredClone(updated));
           },
         },
-        (state) => persisted.push(state),
+        (state) => void persisted.push(state),
         { version: 1, revision: 1, entries: [original] },
       );
       const request = {

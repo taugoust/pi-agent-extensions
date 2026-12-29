@@ -227,6 +227,8 @@ test("a master waits for subGoals added before it completes and ends with the la
   await assert.rejects(manage({ action: "resume", goal_id: master.id }));
   await setStatus("complete", "complete");
   assert.equal((await status()).status, "complete");
+  await setStatus("paused", "complete");
+  assert.equal((await status()).status, "complete");
   await assert.rejects(manage({ action: "create", objective: "Late", parent: master.id }));
 });
 
