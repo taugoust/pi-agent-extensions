@@ -647,6 +647,7 @@ async function isAncestor(
 async function fetchReapRemotes(repository: string, signal?: AbortSignal): Promise<void> {
   const remotes = (await worktreeGit(["remote"], repository, signal)).split("\n").filter(Boolean);
   for (const remote of remotes) {
+    // Keep deleted remote branches as evidence that their commits were pushed.
     await worktreeGit(
       [
         "fetch",
