@@ -9,6 +9,7 @@ import { BackgroundJobManager } from "../background-job/manager.js";
 import { JobStore } from "../background-job/store.js";
 import { SystemdBackend } from "../background-job/systemd.js";
 import { HcTerminal } from "../terminal/hc.js";
+import { HerdrPlacement } from "../terminal/herdr.js";
 import { herdrProjectId, herdrWorkspaceId } from "../terminal/presentation.js";
 import { ownerLockPath, takeOwnerLock } from "./owner-lock.js";
 import { TuiWorkerTmux } from "./tui-worker-tmux.js";
@@ -56,6 +57,31 @@ test("closing the Herdr pane leaves an hc worker running and moves its job viewe
   const next = (await store.readLaunch(joined.metadata.id)).presentation;
   assert.equal(next.herdr.tabId, worker.placement.windowId);
   assert.equal(next.herdr.socketInode, worker.placement.herdr.socketInode);
+  const { herdr, windowId } = worker.placement;
+  const label = (kind, id) => json(env.HERDR_BIN, kind, "get", id).result[kind].label;
+  for (const alias of ["first-alias", "later-alias"]) {
+    await workers.rename(worker, alias);
+    assert.deepEqual([label("pane", herdr.paneId), label("tab", windowId)], [alias, alias]);
+  }
+  await workers.rename(worker, "pane-only", false);
+  assert.deepEqual(
+    [label("pane", herdr.paneId), label("tab", windowId)],
+    ["pane-only", "later-alias"],
+  );
+  const placement = new HerdrPlacement(env.HC_BIN);
+  const foreign = await placement.locatePane(herdr.socketPath, env.HERDR_PANE_ID);
+  const foreignLabel = label("tab", foreign.tabId);
+  const viewer = { backend: "herdr", ...herdr, tabId: windowId };
+  await placement.moveViewerToSplit(viewer, { tabId: foreign.tabId, direction: "right" });
+  await workers.rename(worker, "moved-alias");
+  assert.deepEqual(
+    [label("pane", herdr.paneId), label("tab", foreign.tabId), label("tab", windowId)],
+    ["moved-alias", foreignLabel, "later-alias"],
+  );
+  const stale = structuredClone(worker);
+  stale.placement.ownershipNonce = "0".repeat(64);
+  await assert.rejects(workers.rename(stale, "foreign-alias"));
+  assert.equal(label("pane", herdr.paneId), "moved-alias");
   json(env.HERDR_BIN, "pane", "close", worker.placement.herdr.paneId);
   // hc runs a terminal headless at 200 columns again once its last viewer has left.
   const events = spawn("hc", ["events", "--terminal", worker.placement.paneId, "--json"]);

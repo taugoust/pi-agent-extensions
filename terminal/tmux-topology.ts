@@ -7,7 +7,7 @@ import type {
   TopologyPane,
   TopologySnapshot,
   TopologyTarget,
-} from "./topology.js";
+} from "./topology-types.js";
 
 /** Server PID, process start time and socket inode, as in the existing public IDs. */
 async function incarnation(socket: string, pid: string): Promise<string> {
@@ -78,14 +78,14 @@ export class TmuxTopologyBackend implements TerminalTopologyBackend {
       serverId,
       sessionId: details.containerPath[0]!,
       containerId: details.containerPath[1]!,
-      paneId: details.paneId,
+      paneId: pane,
       tags: details.tags,
       presentation: {
         backend: "tmux",
         socketPath: server,
         serverPid: details.serverProcessId,
         serverStartToken: `linux-proc:${serverId.split(":")[1]}`,
-        paneId: details.paneId,
+        paneId: pane,
       },
     };
   };

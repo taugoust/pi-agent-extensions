@@ -4,6 +4,7 @@ import { resolveExecutable } from "../background-job/manager.ts";
 import { hcLaunchEnvironment, reachHc, resolveHcEndpoint } from "../terminal/hc-endpoint.ts";
 import { HcTerminal } from "../terminal/hc.ts";
 import { HerdrPlacement } from "../terminal/herdr.ts";
+import { HerdrTopologyBackend } from "../terminal/herdr-topology.ts";
 import { processIdentity } from "./process-identity.ts";
 
 type HcTerminalRef = Pick<
@@ -14,7 +15,7 @@ type HcTerminalRef = Pick<
 /**
  * Runs the launch gate as an hc terminal and shows it in a Herdr pane that runs only
  * `hc attach`. Groups map to Herdr tabs. Closing the pane never stops the worker. hc has no
- * guarded mutations, so this route never renames, adopts or cleans up by ownership.
+ * guarded mutations. Title updates use observations only, never adoption or cleanup authority.
  */
 export class HcWorkerTerminal {
   constructor(private readonly socketPath: string) {}
@@ -101,8 +102,34 @@ export class HcWorkerTerminal {
       herdr: { socketPath, socketInode, workspaceId, paneId },
     };
   }
-  /** Aliases stay canonical in the harness registry. Herdr labels have no guarded update. */
-  async applyAlias(): Promise<void> {}
+  /** Presentation only. Observed viewer ownership never authorizes control or cleanup. */
+  async applyAlias(
+    recorded: HcWorkerPlacement,
+    groupId: string,
+    alias: string,
+    nameWindow: boolean,
+  ): Promise<void> {
+    const backend = new HerdrTopologyBackend({ hcExecutable: await resolveExecutable("hc") });
+    const { herdr } = recorded;
+    const snapshot = await backend.snapshot(herdr.socketPath);
+    const pane = snapshot.panes.find(
+      (pane) =>
+        pane.id === herdr.paneId &&
+        pane.hosted?.socketPath === recorded.socketPath &&
+        pane.hosted.terminal.address === recorded.paneId &&
+        pane.hosted.terminal.labels["pi.worker.nonce"] === recorded.ownershipNonce &&
+        pane.hosted.terminal.labels["pi.worker.group"] === groupId,
+    );
+    if (snapshot.serverId !== herdr.socketInode || !pane)
+      throw new Error("Worker viewer no longer matches its recorded placement");
+    await backend.setTitle(herdr.socketPath, { kind: "pane", id: pane.id }, alias);
+    if (
+      nameWindow &&
+      pane.containerId === recorded.windowId &&
+      pane.sessionId === herdr.workspaceId
+    )
+      await backend.setTitle(herdr.socketPath, { kind: "container", id: pane.containerId }, alias);
+  }
   /**
    * Runs only after the worker's scope stopped. kill returns once hc has seen the exit and rm
    * drops the finished record. A missing server or terminal counts as removed, as with tmux.
