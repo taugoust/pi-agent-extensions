@@ -158,7 +158,9 @@ export class TaskwarriorGoalBackend {
   hasQueuedGoals(): boolean {
     return this.queuedGoals;
   }
-  ready(): Promise<Array<{ request: DelegatedGoalRequest; cwd: string; limits?: unknown }>> {
+  ready(): Promise<
+    Array<{ request: DelegatedGoalRequest; cwd: string; limits?: unknown; repos?: string[] }>
+  > {
     return this.transaction("ready");
   }
   cancel(id: string) {

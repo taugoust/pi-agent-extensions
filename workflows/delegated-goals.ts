@@ -503,7 +503,11 @@ export class DelegatedGoalRegistry {
     }
   }
 
-  mutate(sessionId: string, request: DelegatedGoalRequest): Promise<DelegatedGoals> {
+  mutate(
+    sessionId: string,
+    request: DelegatedGoalRequest,
+    launchCwd?: string,
+  ): Promise<DelegatedGoals> {
     const r = copy(request);
     const key = fingerprint(r);
     const admission = step(
@@ -530,7 +534,7 @@ export class DelegatedGoalRegistry {
     const promise = this.enqueue(async () => {
       this.activeRequestId = r.requestId;
       try {
-        return await this.apply(r);
+        return await this.apply(r, launchCwd);
       } finally {
         this.activeRequestId = undefined;
       }
@@ -763,7 +767,7 @@ export class DelegatedGoalRegistry {
     this.machine = result.state;
   }
 
-  private async apply(r: DelegatedGoalRequest): Promise<DelegatedGoals> {
+  private async apply(r: DelegatedGoalRequest, launchCwd?: string): Promise<DelegatedGoals> {
     await this.reloadCatalog();
     const plan = this.transition({
       type: "request-reconcile-plan",
@@ -813,9 +817,14 @@ export class DelegatedGoalRegistry {
     } else {
       // Every action applies to the Goal as it is now. The revision a caller saw is not checked
       // (#896). A coordinator updates its checklist all the time.
-      changed = await this.changeEntry(next, r, () => {
-        performedEffect = true;
-      });
+      changed = await this.changeEntry(
+        next,
+        r,
+        () => {
+          performedEffect = true;
+        },
+        launchCwd,
+      );
       if (r.action === "goals.clear") clearRecovery = this.pendingClearRecovery;
       if (!changed) return this.snapshot();
     }
@@ -879,6 +888,7 @@ export class DelegatedGoalRegistry {
     next: DelegatedGoals,
     r: DelegatedGoalRequest,
     onEffect: () => void,
+    launchCwd?: string,
   ): Promise<DelegatedGoalEntry | null> {
     const entry = next.entries.find((e) => e.id === r.expectedGoalId);
     if (!entry) throw new Error("Saved Goal not found");
@@ -902,9 +912,9 @@ export class DelegatedGoalRegistry {
     if (r.action === "goals.start" || r.action === "goals.resume") {
       const preflightEntry = copy(entry);
       if (r.action === "goals.start" && r.repos !== undefined) preflightEntry.repos = copy(r.repos);
-      await this.executor.preflight?.(preflightEntry, r.action);
+      await this.executor.preflight?.(preflightEntry, r.action, launchCwd);
     }
-    await this.applyEntryAction(entry, r, this.effectFence(r, entry, onEffect));
+    await this.applyEntryAction(entry, r, this.effectFence(r, entry, onEffect), launchCwd);
     Object.assign(
       entry,
       this.transition({
@@ -982,12 +992,13 @@ export class DelegatedGoalRegistry {
     entry: DelegatedGoalEntry,
     r: DelegatedGoalRequest,
     effect: EffectFence,
+    launchCwd?: string,
   ): Promise<void> | void {
     switch (r.action) {
       case "goals.start":
-        return this.start(entry, effect, r.repos);
+        return this.start(entry, effect, r.repos, launchCwd);
       case "goals.resume":
-        return this.resume(entry, effect, r.repos);
+        return this.resume(entry, effect, r.repos, launchCwd);
       case "goals.pause":
         return this.pause(entry, effect);
       case "goals.answer":
@@ -1045,6 +1056,7 @@ export class DelegatedGoalRegistry {
     entry: DelegatedGoalEntry,
     effect: EffectFence,
     repos?: string[],
+    launchCwd?: string,
   ): Promise<void> {
     this.decide({ type: "launch", action: "goals.start", entry });
     if (repos !== undefined) entry.repos = copy(repos);
@@ -1085,7 +1097,7 @@ export class DelegatedGoalRegistry {
       if ((entry.prs?.length ?? 0) > MAX_GOAL_PRS) throw new Error("Native Goal PR limit reached");
     }
     try {
-      const child = await effect(() => this.executor.start(copy(entry), preparation));
+      const child = await effect(() => this.executor.start(copy(entry), preparation, launchCwd));
       this.acceptLaunch(entry, child, "goals.start");
     } catch (error) {
       if (preparation.backend === "pi-auto" && !hadOrigins && isDelegatedGoalNoEffectError(error)) {
@@ -1100,6 +1112,7 @@ export class DelegatedGoalRegistry {
     entry: DelegatedGoalEntry,
     effect: EffectFence,
     repos?: string[],
+    launchCwd?: string,
   ): Promise<void> {
     this.decide({ type: "launch", action: "goals.resume", entry });
     if (repos !== undefined && JSON.stringify(repos) !== JSON.stringify(entry.repos ?? []))
@@ -1107,7 +1120,7 @@ export class DelegatedGoalRegistry {
     if (entry.child?.backend === "pi-auto" && !this.executor.prepareResume)
       throw new Error("Trusted Pi Auto continuation preparation is unavailable");
     const preparation = await this.executor.prepareResume?.(copy(entry));
-    const child = await effect(() => this.executor.resume(copy(entry), preparation));
+    const child = await effect(() => this.executor.resume(copy(entry), preparation, launchCwd));
     this.acceptLaunch(entry, child, "goals.resume");
   }
 

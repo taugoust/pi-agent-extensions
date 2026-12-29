@@ -226,10 +226,10 @@ export async function createWorkflowGoals(
     {
       executionAvailable: (entry) => executionUnavailableReason(entry) === null,
       executionUnavailableReason,
-      preflight: (entry, action) => {
+      preflight: (entry, action, cwd) => {
         const executor = childExecutor();
         if (!executor.preflight) throw new Error("Trusted Goal launch preflight is unavailable");
-        return executor.preflight(withResolvedLimits(entry), action);
+        return executor.preflight(withResolvedLimits(entry), action, cwd);
       },
       prepareStart: (entry) => {
         const executor = childExecutor();
@@ -237,15 +237,16 @@ export async function createWorkflowGoals(
           throw new Error("Trusted Goal backend and repository preflight is unavailable");
         return executor.prepareStart(withResolvedLimits(entry));
       },
-      start: (entry, preparation) => childExecutor().start(withResolvedLimits(entry), preparation),
+      start: (entry, preparation, cwd) =>
+        childExecutor().start(withResolvedLimits(entry), preparation, cwd),
       prepareResume: async (entry) => {
         const executor = childExecutor();
         if (entry.child?.backend === "pi-auto" && !executor.prepareResume)
           throw new Error("Trusted Pi Auto continuation preparation is unavailable");
         return executor.prepareResume?.(withResolvedLimits(entry));
       },
-      resume: (entry, preparation) =>
-        childExecutor().resume(withResolvedLimits(entry), preparation),
+      resume: (entry, preparation, cwd) =>
+        childExecutor().resume(withResolvedLimits(entry), preparation, cwd),
       activate: (entry, action) => childExecutor().activate!(withResolvedLimits(entry), action),
       pause: (entry) => childExecutor().pause(entry),
       registerReview: async (entry, title, target, role) => {
@@ -407,7 +408,7 @@ export async function createWorkflowGoals(
         try {
           for (const queued of await delegatedStore.ready()) {
             current();
-            if (queued.cwd !== context().cwd || executionUnavailableReason()) continue;
+            if (executionUnavailableReason()) continue;
             await delegated.refresh();
             const entry = delegated
               .snapshot()
@@ -415,17 +416,20 @@ export async function createWorkflowGoals(
             const fence = {
               check() {
                 if (
-                  context().cwd !== queued.cwd ||
                   JSON.stringify(queued.limits) !==
-                    JSON.stringify(withResolvedLimits(entry).continuationLimits)
+                  JSON.stringify(withResolvedLimits(entry).continuationLimits)
                 )
-                  throw new Error("Goal launch context or limits changed. Start it again.");
+                  throw new Error("Goal launch limits changed. Start it again.");
               },
             };
             toolMutation = fence;
             try {
               fence.check();
-              await delegated.mutate(sessionId, queued.request);
+              await delegated.mutate(
+                sessionId,
+                { ...queued.request, repos: queued.repos },
+                queued.cwd,
+              );
             } catch (error) {
               await delegatedStore.cancel(entry.id);
               notice.value = error instanceof Error ? error.message : String(error);

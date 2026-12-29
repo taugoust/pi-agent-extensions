@@ -116,6 +116,7 @@ async function discoveryFixture(t, busy = true) {
   const sessionId = randomUUID();
   let starts = 0;
   const startedEntries = [];
+  const startedCwds = [];
   const runtime = {
     lifetime: createLifetime(),
     activeGoal: undefined,
@@ -145,9 +146,10 @@ async function discoveryFixture(t, busy = true) {
     async prepareStart() {
       return { backend: "native" };
     },
-    async start(e) {
+    async start(e, _preparation, cwd) {
       starts++;
       startedEntries.push(structuredClone(e));
+      startedCwds.push(cwd);
       return { taskId: "task:" + e.id, childId: "child:" + e.id, jobId: "job:" + e.id, attempt: 1 };
     },
     async pause() {},
@@ -187,6 +189,7 @@ async function discoveryFixture(t, busy = true) {
     sessionId,
     starts: () => starts,
     startedEntries,
+    startedCwds,
     settled,
     releaseExecutor,
     snapshot: (includeWorktrees) =>
@@ -3517,7 +3520,7 @@ if (process.env.TASK_BINARY)
       await manage({
         action: "create",
         objective: "Build the delivery",
-        management: { repos: ["repo/a"], depends: [first.id], priority: "H" },
+        management: { repos: [f.root], depends: [first.id], priority: "H" },
       })
     ).goal;
     assert.deepEqual(second.management.depends, [first.id]);
@@ -3556,7 +3559,7 @@ if (process.env.TASK_BINARY)
   });
 
 if (process.env.TASK_BINARY)
-  test("Taskwarrior queued starts retain the explicitly authorized run policy", async (t) => {
+  test("Taskwarrior queued starts use recorded cwd and repos", async (t) => {
     const taskData = mkdtempSync(join(tmpdir(), "workflow-taskwarrior-policy-"));
     const settings = {
       taskData,
@@ -3571,27 +3574,30 @@ if (process.env.TASK_BINARY)
     const f = await discoveryFixture(t, false);
     const manage = (params) =>
       f.service.manageSavedGoal({ scope: "saved", request_id: randomUUID(), ...params }, f.ctx);
+    f.runtime.settings.continuationLimits = { automaticTurns: 3, noProgressTurns: 2 };
     const first = (await manage({ action: "create", objective: "Prepare the source" })).goal;
     const second = (
       await manage({
         action: "create",
         objective: "Build the delivery",
-        management: { depends: [first.id] },
+        management: { repos: ["/recorded/repo"], depends: [first.id] },
       })
     ).goal;
     await manage({ action: "start", goal_id: second.id });
-    f.runtime.settings.continuationLimits = { automaticTurns: 3, noProgressTurns: 2 };
     await manage({
       action: "complete",
       goal_id: first.id,
       summary: "Prepared source and verified its contents.",
     });
-    await f.service.startReadyGoals();
-    assert.equal(f.starts(), 0);
     const backend = new TaskwarriorGoalBackend(f.ctx.sessionManager.getSessionId(), settings);
-    assert.deepEqual(await backend.ready(), []);
-    await manage({ action: "start", goal_id: second.id });
+    const queued = await backend.ready();
+    assert.equal(queued[0].cwd, f.ctx.cwd);
+    assert.deepEqual(queued[0].repos, ["/recorded/repo"]);
+    f.ctx.cwd = join(f.ctx.cwd, "owner-moved");
+    await f.service.startReadyGoals();
     assert.equal(f.starts(), 1);
+    assert.equal(f.startedCwds[0], queued[0].cwd);
+    assert.deepEqual(f.startedEntries[0].repos, ["/recorded/repo"]);
     assert.deepEqual(f.startedEntries[0].continuationLimits, {
       automaticTurns: 3,
       noProgressTurns: 2,
