@@ -5,6 +5,7 @@ import { createConnection, createServer } from "node:net";
 import { relative } from "node:path";
 import test from "node:test";
 import { HerdrPlacement, HerdrPlacementError } from "./dist/herdr.js";
+import { HcTerminal } from "./dist/hc.js";
 import {
   HerdrTopologyBackend,
   TmuxTopologyBackend,
@@ -39,11 +40,18 @@ test("composed viewer split preserves the occupied destination", async () => {
   const before = cli("pane", "get", paneId).pane;
   const pid = cli("pane", "process-info", "--pane", paneId).process_info.shell_pid;
   const adapter = new HerdrPlacement(env.HC_BIN);
+  const host = await HcTerminal.discover({ socketPath: env.HC_SOCKET });
+  const address = await host.run({
+    argv: [process.execPath, "-e", 'process.stdin.on("data", d => console.log("ACK:" + d))'],
+    cwd: env.HOME,
+    labels: { name: "recorded-source" },
+  });
+  const source = await host.get(address);
   const hcAlias = `${env.TMPDIR}/hc.sock`;
   symlinkSync(env.HC_SOCKET, hcAlias);
   const staged = await adapter.createViewerTab(
     { backend: "herdr", socketPath: env.HERDR_SOCKET_PATH, workspaceId: before.workspace_id },
-    { address: env.HC_ADDRESS, env: { HC_SOCKET: hcAlias, HC_SESSION: env.HC_SESSION } },
+    { address, env: { HC_SOCKET: hcAlias, HC_SESSION: env.HC_SESSION } },
   );
   const target = { tabId: before.tab_id, paneId, direction: "right" };
   cli("pane", "zoom", paneId, "--on");
@@ -97,14 +105,22 @@ test("composed viewer split preserves the occupied destination", async () => {
   ]);
   assert.deepEqual(topology.attach(socket, hosted), {
     command: env.HC_BIN,
-    args: ["attach", env.HC_ADDRESS],
+    args: ["attach", address],
     env: { HC_SOCKET: env.HC_SOCKET },
   });
+  assert.deepEqual(
+    await topology.attachPresentation(current.presentation),
+    topology.attach(socket, native),
+  );
+  assert.equal(
+    await topology.attachPresentation({ ...current.presentation, socketInode: "stale" }),
+    undefined,
+  );
   assert.equal(topologyPaneId(observed, native), presentationTerminalId(current.presentation));
   for (const socketPath of [env.HC_SOCKET, relative(process.cwd(), hcAlias)]) {
     const ref = environmentPaneRef({
       HC_TERMINAL_SOCKET: socketPath,
-      HC_TERMINAL_ID: env.HC_ADDRESS,
+      HC_TERMINAL_ID: address,
     });
     assert.equal(findTopologyPane(observed, ref), hosted);
     assert.equal(presentationTerminalId(ref), topologyPaneId(observed, hosted));
@@ -130,6 +146,35 @@ test("composed viewer split preserves the occupied destination", async () => {
   await topology.closePane(socket, split.paneId);
   assert.equal(await topology.locatePane(socket, split.paneId), undefined);
   await adapter.closeViewer(viewer);
+  assert.equal(findTopologyPane(await topology.snapshot(socket), hosted.presentation), undefined);
+  assert.deepEqual(await host.get(address), source);
+  const attachment = await topology.attachPresentation(hosted.presentation);
+  assert.deepEqual(attachment, topology.attach(socket, hosted));
+  assert.equal(
+    await topology.attachPresentation({ ...hosted.presentation, socketPath: hcAlias }),
+    undefined,
+  );
+  await assert.rejects(
+    topology.attachPresentation({ ...hosted.presentation, address: "missing-recorded-source" }),
+  );
+  const reopened = await topology.createContainer(socket, before.workspace_id, {
+    argv: [attachment.command, ...attachment.args],
+    env: attachment.env,
+  });
+  execFileSync(env.HERDR_BIN, ["pane", "send-text", reopened.paneId, "recorded-reopen\n"]);
+  execFileSync(env.HERDR_BIN, [
+    "pane",
+    "wait-output",
+    reopened.paneId,
+    "--match",
+    "ACK:recorded-reopen",
+    "--timeout",
+    "3000",
+  ]);
+  assert.deepEqual(await host.get(address), source);
+  await topology.closePane(socket, reopened.paneId);
+  await host.kill(address);
+  await host.remove(address);
 
   const tmux = new TmuxTopologyBackend("tmux", { maxBuffer: null });
   const privateSocket = `${env.TMPDIR}/topology.sock`;
@@ -149,6 +194,18 @@ test("composed viewer split preserves the occupied destination", async () => {
     const tmuxRef = environmentPaneRef({ TMUX: `${tmuxAlias},1,0`, TMUX_PANE: created.paneId });
     assert.equal(findTopologyPane(snapshot, tmuxRef), snapshot.panes[0]);
     assert.equal(snapshot.serverId, location.serverId);
+    assert.deepEqual(
+      await tmux.attachPresentation(location.presentation),
+      tmux.attach(privateSocket, snapshot.panes[0]),
+    );
+    assert.equal(
+      await tmux.attachPresentation({ ...location.presentation, serverStartToken: "stale" }),
+      undefined,
+    );
+    assert.equal(
+      await tmux.attachPresentation({ ...location.presentation, paneId: "%99999" }),
+      undefined,
+    );
     assert.equal(
       topologyPaneId(snapshot, snapshot.panes[0]),
       presentationTerminalId(location.presentation),

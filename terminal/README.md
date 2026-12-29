@@ -98,6 +98,14 @@ configured pane proxy. Native Herdr panes use `herdr terminal attach TERMINAL_ID
 tmux and hc hashes and identifies native Herdr terminals by socket incarnation and terminal ID.
 Stale tmux presentation records return no terminal ID.
 
+`attachPresentation(ref, options?)` observes an existing `TerminalPresentation` and asynchronously
+returns the same attachment specification without requiring a current native viewer. It returns
+`undefined` for mismatched identity or a missing native pane. hc discovery and get errors propagate.
+An hc reference must use its canonical socket path and exact address. Its optional old Herdr viewer
+reference is not consulted. Native references must match the observed server incarnation and target.
+The helper never creates or closes terminals, grants ownership or proves workload liveness. The
+caller remains responsible for trusting the current recorded source and its lifetime.
+
 Creation, title, explicit close and agent placement environment are backend operations. Herdr split
 creation uses a fresh staging tab followed by the existing incremental move. A failed move retains
 its reconciliation references and never rolls back by closing a potentially moved pane. New Herdr

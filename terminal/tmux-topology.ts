@@ -2,6 +2,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { canonicalSocketPath } from "./socket-path.js";
 import { TmuxTerminal } from "./tmux.js";
+import { UnsupportedTerminalOperationError } from "./types.js";
 import type {
   TerminalTopologyBackend,
   TopologyPane,
@@ -174,6 +175,17 @@ export class TmuxTopologyBackend implements TerminalTopologyBackend {
       PASEO_TMUX_WINDOW_ID: target.containerId,
     };
   }
+
+  attachPresentation: TerminalTopologyBackend["attachPresentation"] = async (ref, options) => {
+    if (ref.backend !== "tmux")
+      throw new UnsupportedTerminalOperationError("Terminal presentation is not a tmux pane");
+    const snapshot = await this.snapshot(ref.socketPath);
+    const [pid, start] = snapshot.serverId.split(":");
+    const pane = snapshot.panes.find((pane) => pane.id === ref.paneId);
+    if (pid !== String(ref.serverPid) || `linux-proc:${start}` !== ref.serverStartToken || !pane)
+      return undefined;
+    return this.attach(snapshot.socket, pane, options);
+  };
 
   attach(server: string, pane: TopologyPane, options: { title?: string; proxy?: string } = {}) {
     return {

@@ -104,6 +104,11 @@ export interface TerminalTopologyBackend {
   closeContainer(server: string, container: string): Promise<void>;
   closeRootContainer(server: string, root: string): Promise<void>;
   agentEnvironment(server: string, target: TopologyTarget): Record<string, string>;
+  /** Observes an existing recorded target. Never creates a viewer or proves workload liveness. */
+  attachPresentation(
+    ref: TerminalPresentation,
+    options?: { title?: string; proxy?: string },
+  ): Promise<TerminalAttachment | undefined>;
   attach(
     server: string,
     pane: TopologyPane,

@@ -369,6 +369,34 @@ export class HerdrTopologyBackend implements TerminalTopologyBackend {
     };
   }
 
+  attachPresentation: TerminalTopologyBackend["attachPresentation"] = async (ref) => {
+    if (ref.backend === "hc") {
+      const socketPath = canonicalSocketPath(ref.socketPath);
+      if (socketPath !== ref.socketPath) return undefined;
+      const host = await HcTerminal.discover({ socketPath });
+      const terminal = await host.get(ref.address);
+      if (terminal.address !== ref.address) return undefined;
+      return {
+        command: this.hcExecutable,
+        args: ["attach", terminal.address],
+        env: { HC_SOCKET: socketPath },
+      };
+    }
+    if (ref.backend !== "herdr") return unsupported();
+    const current = (await this.locatePane(ref.socketPath, ref.paneId))?.presentation;
+    if (
+      current?.backend !== "herdr" ||
+      current.socketInode !== ref.socketInode ||
+      current.terminalId !== ref.terminalId
+    )
+      return undefined;
+    return {
+      command: this.options.executable ?? "herdr",
+      args: ["terminal", "attach", current.terminalId],
+      env: { HERDR_SOCKET_PATH: current.socketPath },
+    };
+  };
+
   attach(server: string, pane: TopologyPane): import("./topology-types.js").TerminalAttachment {
     if (pane.hosted)
       return {
