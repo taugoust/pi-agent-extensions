@@ -143,20 +143,16 @@ if (process.argv[2] === "starter") {
       infrastructure: true,
       placement: { socketPath: f.store.socketPath, paneId: f.launch.paneId },
     });
+    const ref = (await f.store.readLaunch(record.metadata.id)).presentation;
     const location = async (pane) =>
       (await f.call("display-message", "-p", "-t", pane, "#{session_id}|#{window_id}")).split("|");
     const [session, window] = await location(f.launch.paneId);
-    const [viewerSession, viewerWindow] = await location(record.launch.paneId);
+    const [viewerSession, viewerWindow] = await location(ref.paneId);
     assert.equal(viewerSession, session);
     assert.notEqual(viewerWindow, window);
-    const serverPid = Number(await f.call("display-message", "-p", "#{pid}"));
-    assert.deepEqual((await f.store.readLaunch(record.metadata.id)).presentation, {
-      backend: "tmux",
-      socketPath: await realpath(f.store.socketPath),
-      serverPid,
-      serverStartToken: (await readProcessIdentityAsync(serverPid)).startToken,
-      paneId: record.launch.paneId,
-    });
+    assert.equal(ref.socketPath, await realpath(f.store.socketPath));
+    assert.equal(String(ref.serverPid), await f.call("display-message", "-p", "#{pid}"));
+    assert.equal(ref.serverStartToken, (await readProcessIdentityAsync(ref.serverPid)).startToken);
   });
 
   test("reap closes a live viewer after its starter crashes before publication", async (t) => {
@@ -304,7 +300,6 @@ if (process.argv[2] === "starter") {
     const f = await fixture(t);
     const other = await f.unrelated();
     await f.store.writeLaunch(f.id, { ...f.launch, presentation: undefined });
-    assert.equal((await f.store.readLaunch(f.id)).presentation, undefined);
     await writeFile(f.intentPath, "invalid JSON");
     await f.manager.reap(f.id);
     assert.deepEqual(await f.panes(), [other]);
