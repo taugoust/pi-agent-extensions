@@ -154,7 +154,6 @@ async function fixture(mode = "text", existing) {
         }
         if (mode === "wait") {
           response.stopReason = "toolUse";
-          // goal_wait needs a visible reply in the same assistant message.
           response.content = [
             { type: "text", text: "Waiting for the test to wake this goal." },
             {
