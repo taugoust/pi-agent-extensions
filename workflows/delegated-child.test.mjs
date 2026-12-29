@@ -28,7 +28,7 @@ registerHooks({
     )
       return {
         url: `data:text/javascript,${encodeURIComponent(
-          "export function readGoalTasks(ctx,goal){return goal.tasks??goal.testTasks??[]};" +
+          "export function readGoalTasks(ctx,goal){return goal.tasks??ctx.testTasks??[]};" +
             "export function writeProgress(pi,ctx,tasks,id){" +
             "pi.appendEntry('progress-fixture',{tasks,id})}",
         )}`,
@@ -155,10 +155,7 @@ test("crash Resume keeps durable progress and counters behind existing fences", 
         baselineTokens: 0,
         automaticModelTurns: 7,
         toolFreeRepeatCount: 2,
-        tasks: owner.tasks.map((task, index) => ({
-          ...task,
-          status: index === 0 ? "completed" : "in_progress",
-        })),
+        tasks: owner.tasks.map((task) => ({ ...task, status: "pending" })),
       },
     });
     appendGoalCheckpoint(f.pi, "goal-accounting", {
@@ -176,6 +173,10 @@ test("crash Resume keeps durable progress and counters behind existing fences", 
       type: "message",
       message: { role: "assistant", usage: { totalTokens: 92761 } },
     });
+    f.ctx.testTasks = owner.tasks.map((task, i) => ({
+      ...task,
+      status: i ? "in_progress" : "completed",
+    }));
     const loaded = loadGoalStateFromSession(f.ctx).goal;
     assert.equal(loaded.tokensUsed, 4000);
     updateGoalUsage(loaded, f.ctx, false);
@@ -238,7 +239,7 @@ test("crash Resume keeps durable progress and counters behind existing fences", 
     const resumed = await resume(edited);
     const expectedTasks = edited.tasks.map((task) => ({
       ...task,
-      status: recovered.tasks.find((retained) => retained.id === task.id)?.status ?? task.status,
+      status: f.ctx.testTasks.find((retained) => retained.id === task.id)?.status ?? task.status,
     }));
     assert.deepEqual(resumed.goal.tasks, expectedTasks);
     const written = f.ctx.sessionManager

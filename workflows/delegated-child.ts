@@ -221,9 +221,16 @@ export function createDelegatedChildGoalService(
     entry: Readonly<DelegatedGoalEntry> | undefined,
     activationId: string,
   ) {
+    const active = runtime.activeGoal;
+    const durableTasks = active
+      ? readGoalTasks(ctx, { id: active.id, progressId: active.progressId })
+      : [];
     const prepared = send({
       type: "resume",
-      observation: observation(),
+      observation: {
+        ...observation(),
+        activeGoal: active && { ...active, tasks: durableTasks },
+      },
       entry,
       expected: { entryId, childGoalId, activationId },
       idle: ctx.isIdle(),
