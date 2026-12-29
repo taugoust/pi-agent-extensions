@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { symlinkSync } from "node:fs";
+import { symlinkSync, unlinkSync } from "node:fs";
+import { createConnection, createServer } from "node:net";
 import { relative } from "node:path";
 import test from "node:test";
 import { HerdrPlacement, HerdrPlacementError } from "./dist/herdr.js";
@@ -17,6 +18,22 @@ import { UnsupportedTerminalOperationError } from "./dist/types.js";
 const env = process.env;
 const paneId = env.HERDR_PANE_ID;
 const cli = (...args) => JSON.parse(execFileSync(env.HERDR_BIN, args, { encoding: "utf8" })).result;
+
+// Forward real server observations while controlling the list/read boundary.
+function exchange(socket, request) {
+  return new Promise((resolve, reject) => {
+    const upstream = createConnection(socket);
+    let buffer = "";
+    upstream.on("error", reject);
+    upstream.on("connect", () => upstream.write(request + "\n"));
+    upstream.on("data", (chunk) => {
+      buffer += chunk;
+      if (!buffer.includes("\n")) return;
+      upstream.destroy();
+      resolve(buffer);
+    });
+  });
+}
 
 test("composed viewer split preserves the occupied destination", async () => {
   const before = cli("pane", "get", paneId).pane;
@@ -147,4 +164,109 @@ test("composed viewer split preserves the occupied destination", async () => {
     await tmux.closeRootContainer(privateSocket, created.rootId);
   }
   assert.ok(tmux.isMissingServerError(await tmux.snapshot(missing).catch((e) => e), missing));
+});
+
+test("snapshot omits only a tab that disappears before its layout read", async () => {
+  const topology = new HerdrTopologyBackend({ hcExecutable: env.HC_BIN });
+  const socket = env.HERDR_SOCKET_PATH;
+  const before = await topology.snapshot(socket);
+  const root = before.panes.find((pane) => pane.id === paneId);
+  const launch = { argv: [process.execPath, "-e", "process.stdin.resume()"] };
+  const survivor = await topology.createContainer(socket, root.sessionId, {
+    ...launch,
+    name: "surviving-tab",
+  });
+  const worker = await topology.createContainer(socket, root.sessionId, launch);
+  const proxySocket = `${env.TMPDIR}/snapshot.sock`;
+  let boundary = true;
+  let failure;
+  let failureMethod = "layout.export";
+  let replaceSocket = false;
+  const requests = [];
+  const proxy = createServer((client) => {
+    let buffer = "";
+    client.on("data", async (chunk) => {
+      buffer += chunk;
+      if (!buffer.includes("\n")) return;
+      const request = buffer.slice(0, buffer.indexOf("\n"));
+      const { method, params } = JSON.parse(request);
+      requests.push({ method, params });
+      try {
+        if (
+          method === failureMethod &&
+          failure &&
+          (params.tab_id === root.containerId || params.pane_id === root.id)
+        ) {
+          if (failure === "disconnect") client.end();
+          else client.end(failure);
+          return;
+        }
+        const reply = await exchange(socket, request);
+        if (method === "session.snapshot" && boundary) {
+          boundary = false;
+          await topology.closeContainer(socket, worker.containerId);
+        }
+        if (method === "pane.process_info" && params.pane_id === root.id && replaceSocket) {
+          replaceSocket = false;
+          unlinkSync(proxySocket);
+          symlinkSync(socket, proxySocket);
+        }
+        client.end(reply);
+      } catch (error) {
+        client.destroy(error);
+      }
+    });
+    client.on("error", () => {});
+  });
+  await new Promise((resolve) => proxy.listen(proxySocket, resolve));
+  try {
+    const observed = await topology.snapshot(proxySocket);
+    assert.deepEqual(
+      observed.panes.map((pane) => pane.id).sort(),
+      [...before.panes.map((pane) => pane.id), survivor.paneId].sort(),
+    );
+    assert.equal(
+      observed.panes.find((pane) => pane.id === survivor.paneId).containerName,
+      "surviving-tab",
+    );
+    assert.deepEqual(observed.sessions, before.sessions);
+    assert.equal(await topology.locatePane(socket, worker.paneId), undefined);
+    assert.deepEqual(
+      requests
+        .filter(({ method }) => method === "layout.export")
+        .map(({ params }) => params.tab_id)
+        .sort(),
+      [
+        ...new Set(before.panes.map((pane) => pane.containerId)),
+        survivor.containerId,
+        worker.containerId,
+      ].sort(),
+    );
+    assert.equal(
+      requests.some(
+        ({ method, params }) => method === "pane.process_info" && params.pane_id === worker.paneId,
+      ),
+      false,
+    );
+    for (const code of ["unauthorized", "transport_error", "pane_not_found", 404]) {
+      failure = JSON.stringify({ error: { code, message: "layout target not found" } }) + "\n";
+      await assert.rejects(topology.snapshot(proxySocket), (error) => error.code === code);
+    }
+    for (const reply of ["not-json\n", '{"result":{}}\n', '{"result":null}\n', "disconnect"]) {
+      failure = reply;
+      await assert.rejects(topology.snapshot(proxySocket));
+    }
+    failureMethod = "pane.process_info";
+    failure = JSON.stringify({ error: { code: "layout_not_found", message: "gone" } }) + "\n";
+    await assert.rejects(
+      topology.snapshot(proxySocket),
+      (error) => error.code === "layout_not_found",
+    );
+    failure = undefined;
+    replaceSocket = true;
+    await assert.rejects(topology.snapshot(proxySocket));
+  } finally {
+    await new Promise((resolve) => proxy.close(resolve));
+    await topology.closeContainer(socket, survivor.containerId);
+  }
 });
