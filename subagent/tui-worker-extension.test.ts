@@ -563,7 +563,7 @@ test("Pi's exact too-small compaction error is an explicit idempotent no-op only
   }
 });
 
-test("cancelled worker aborts job exit turns until deliberate input", async () => {
+test("cancelled worker aborts synthetic turns until deliberate input", async () => {
   const root = await mkdtemp(join(tmpdir(), "worker-cancel-exit-"));
   const store = new TuiWorkerStore(root);
   const manifest = profileToolsManifest(root, ["bash"]);
@@ -600,27 +600,29 @@ test("cancelled worker aborts job exit turns until deliberate input", async () =
     assert.equal(cancelled.ok, true);
     const sequence = store.readState().sequence;
     const previousAborts = aborts;
-    handlers.get("before_agent_start")!(
-      {
-        messageType: "custom",
-        message: { customType: "harness-state", details: { updates: [] } },
-        systemPrompt: "fixture",
-      },
-      ctx,
-    );
-    handlers.get("agent_start")!({}, ctx);
+    for (const customType of ["subagent-finalizer", "goal-continuation", "goal-prompt"]) {
+      handlers.get("before_agent_start")!(
+        { messageType: "custom", message: { customType }, systemPrompt: "fixture" },
+        ctx,
+      );
+      handlers.get("agent_start")!({}, ctx);
+    }
     assert.equal(store.readState().active, false);
     assert.equal(store.readState().sequence, sequence);
     assert.ok(aborts > previousAborts);
     assert.equal(shutdowns, 0);
-    const synthetic = handlers.get("input")!({ text: "wake", source: "extension" }, ctx);
-    assert.equal(synthetic.action, "handled");
-    assert.equal(store.readState().turnsCancelled, true);
-    const input = handlers.get("input")!({ text: "Continue", source: "interactive" }, ctx);
-    assert.equal(input.action, "continue");
+    handlers.get("before_agent_start")!(
+      { messageType: "user", prompt: "Queued Paseo message", systemPrompt: "fixture" },
+      ctx,
+    );
+    handlers.get("agent_start")!({}, ctx);
+    assert.equal(aborts, previousAborts + 6);
     assert.equal(store.readState().active, true);
     assert.equal(store.readState().parentCancelledIdle, undefined);
     assert.equal(store.readState().turnsCancelled, undefined);
+    await callTuiWorker(manifest, { operation: "cancel" });
+    const input = handlers.get("input")!({ text: "Paseo reply", source: "extension" }, ctx);
+    assert.equal(input.action, "continue");
   } finally {
     await handlers.get("session_shutdown")?.({}, ctx);
     if (previous === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;

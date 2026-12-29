@@ -1,5 +1,5 @@
 import { extractGoalPromptMarker, extractContinuationMarker } from "./markers.ts";
-import { GOAL_CONTINUATION_MESSAGE_TYPE } from "./prompt-machine.ts";
+import { GOAL_CONTINUATION_MESSAGE_TYPE, GOAL_PROMPT_MESSAGE_TYPE } from "./prompt-machine.ts";
 import { step as runStep, type State, type RunOrigin } from "./goal-run-machine.ts";
 export type { State } from "./goal-run-machine.ts";
 
@@ -83,16 +83,17 @@ export function step(state: State, event: Event): Result {
   switch (event.type) {
     case "message": {
       const message = event.message;
+      const customType =
+        event.messageType === "custom" && message !== null && typeof message === "object"
+          ? Reflect.get(message, "customType")
+          : undefined;
       const custom =
-        event.messageType === "custom" &&
-        message !== null &&
-        typeof message === "object" &&
-        Reflect.get(message, "customType") === GOAL_CONTINUATION_MESSAGE_TYPE;
+        customType === GOAL_CONTINUATION_MESSAGE_TYPE || customType === GOAL_PROMPT_MESSAGE_TYPE;
       if (event.messageType === "custom" && !custom) return done({ action: "skip" });
       const content = custom ? Reflect.get(message as object, "content") : undefined;
       return done({
         action: "prompt",
-        customContinuation: custom,
+        customContinuation: customType === GOAL_CONTINUATION_MESSAGE_TYPE,
         prompt: custom ? (typeof content === "string" ? content : "") : event.prompt,
       });
     }

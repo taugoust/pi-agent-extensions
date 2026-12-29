@@ -88,7 +88,7 @@ test("registered Goal agent_end consumes the parent marker before idle cleanup",
     ownsWorkflow: (current: any) => current?.status === "active",
     canRecordGoalUsage: () => true,
     enforceGoalLimitsAtBoundary() {},
-    consumeSelfAbortedTurn: () => false,
+    cancelContinuationWork() {},
     finishAgentRun: () => ({
       goalId: "goal",
       activationId: "activation",
@@ -98,7 +98,6 @@ test("registered Goal agent_end consumes the parent marker before idle cleanup",
     hasActiveBudgetWrapUp: () => false,
     shouldHandleGoalBudgetWrapUpAtAgentEnd: () => false,
     hasContinuationWorkForGoal: () => false,
-    incrementGoal: (current: any) => ({ ...current, iteration: current.iteration + 1 }),
     recordGoalUsage: () => true,
     limitActiveGoalForBudget: () => false,
     goalToolsAvailable: () => true,
@@ -144,8 +143,9 @@ test("registered Goal agent_end consumes the parent marker before idle cleanup",
     // A later user abort goes through the same production hook but cannot reuse the marker.
     setWorkerTurnGeneration(sessionId, 9);
     endAbortedTurn();
-    assert.equal(stopCount, 1);
-    assert.equal(runtime.activeGoal.status, "paused");
+    assert.equal(stopCount, 0);
+    assert.equal(continuations, 1);
+    assert.equal(runtime.activeGoal.status, "active");
   } finally {
     clearContext();
   }

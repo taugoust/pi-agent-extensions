@@ -41,18 +41,16 @@ test("message phase selects custom continuation content and skips unrelated cust
       plan({ type: "message", messageType: "custom", message, prompt: "ignored" }).action,
       "skip",
     );
-  assert.equal(
-    plan({
+  for (const customType of ["goal-continuation", "goal-prompt"]) {
+    const result = plan({
       type: "message",
       messageType: "custom",
-      message: {
-        customType: "goal-continuation",
-        content: "automatic",
-      },
+      message: { customType, content: "owned" },
       prompt: "ignored",
-    }).prompt,
-    "automatic",
-  );
+    });
+    assert.equal(result.prompt, "owned");
+    assert.equal(result.customContinuation, customType === "goal-continuation");
+  }
   assert.equal(
     plan({
       type: "message",

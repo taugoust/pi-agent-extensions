@@ -76,6 +76,7 @@ export type {
 import {
   step as stepPrompt,
   GOAL_CONTINUATION_MESSAGE_TYPE,
+  GOAL_PROMPT_MESSAGE_TYPE,
   type Event as PromptEvent,
   type PendingGoalPrompt,
   type PendingNonGoalInput,
@@ -1319,7 +1320,7 @@ export class GoalRuntime {
     const pending = this.rememberPendingGoalPrompt(goalId, prompt, resetSafetyEpoch);
     const current = () =>
       sameGoalActivation(activation, this.activeGoal) && (isCurrent?.() ?? true);
-    const sent = await sendPrompt(this.pi, ctx, pending.prompt, current);
+    const sent = sendPrompt(this.pi, ctx, pending.prompt, current);
     if (
       !this.promptStep({
         type: "owned_sent",
@@ -1854,19 +1855,21 @@ function goalContractEntries(ctx: StatusContext) {
   };
 }
 
-async function sendPrompt(
+function sendPrompt(
   pi: ExtensionAPI,
   ctx: StatusContext,
   prompt: string,
-  isCurrent?: () => boolean,
+  isCurrent: () => boolean,
 ) {
   try {
-    await pi.sendUserMessage(prompt, { deliverAs: "followUp" });
+    pi.sendMessage(
+      { customType: GOAL_PROMPT_MESSAGE_TYPE, content: prompt, display: true },
+      { deliverAs: "followUp", triggerTurn: true },
+    );
     return true;
   } catch (error) {
-    if (!isCurrent || isCurrent()) {
+    if (isCurrent())
       notifyWhenSessionAlive(ctx, `Goal prompt failed: ${formatError(error)}`, "error");
-    }
     return false;
   }
 }

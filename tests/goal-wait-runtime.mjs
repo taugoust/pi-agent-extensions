@@ -135,13 +135,6 @@ async function fixture(directory, script, manager, options = {}) {
         contexts.push(context);
         assert.ok(calls < 30, "fixture runaway guard");
         const content = script({ calls, context, engine });
-        if (
-          !options.allowSilentWait &&
-          content.some((part) => part.type === "toolCall" && part.name === "goal_wait") &&
-          !content.some((part) => part.type === "text")
-        ) {
-          content.unshift({ type: "text", text: "Waiting for the arranged fixture result." });
-        }
         const message = {
           role: "assistant",
           provider: "goal-wait-test",
@@ -288,24 +281,31 @@ async function isolated(run) {
   }
 }
 
-test("silent wait retries until the goal is waiting", { timeout: 15000 }, () =>
+test("user Stop preserves the Goal and the next user message runs", { timeout: 15000 }, () =>
   isolated(async (directory) => {
-    const reply = "The check is still running. I will report its result.";
-    const f = await fixture(
-      directory,
-      (info) => {
-        if (info.calls <= 3) return startScript(info);
-        assert.equal(info.engine.activeGoal.waiting, undefined);
-        return [{ type: "text", text: reply }, call("goal_wait", waitArgs())];
-      },
-      undefined,
-      { allowSilentWait: true },
-    );
+    const f = await fixture(directory, startScript);
     try {
-      await f.session.prompt("Start the check and tell me its status before waiting.");
+      await f.session.prompt("Create and wait.");
+      await f.engine.sendOwnedGoalPrompt(f.ctx, f.engine.activeGoal.id, "Owned Goal work", false);
       await f.session.waitForIdle();
       assert.equal(f.calls, 4);
+      const activation = f.engine.activeGoal.activationId;
+      const off = f.session.subscribe((event) => {
+        if (event.type !== "turn_start") return;
+        off();
+        void f.session.abort();
+      });
+      await f.session.prompt("Start work that the user stops.");
+      await f.session.waitForIdle();
+      assert.equal(f.engine.activeGoal.status, "active");
+      assert.equal(f.engine.activeGoal.activationId, activation);
+      assert.equal(f.session.messages.at(-1).stopReason, "aborted");
+      const stoppedCalls = f.calls;
+      await f.session.prompt("Answer after Stop", { source: "extension" });
+      await f.session.waitForIdle();
+      assert.equal(f.calls, stoppedCalls + 1);
       assert.ok(f.engine.activeGoal.waiting);
+      assert.ok(JSON.stringify(f.contexts.at(-1)).includes("Answer after Stop"));
     } finally {
       await f.dispose();
     }
@@ -820,7 +820,7 @@ test(
 );
 
 test(
-  "queued user follow-up interrupts the accepted wait at its delivery boundary",
+  "sole goal_wait ends generation and delivers the queued bridge user message",
   { timeout: 15000 },
   () =>
     isolated(async (directory) => {
@@ -836,6 +836,8 @@ test(
         if (event.type === "tool_execution_end" && event.toolName === "goal_wait" && !queued) {
           queued = f.session.followUp(
             "Recheck and wait again after this queued user interruption.",
+            undefined,
+            { source: "extension" },
           );
         }
       });
@@ -845,8 +847,7 @@ test(
         await f.session.waitForIdle();
         assert.equal(f.calls, 4);
         assert.ok(f.engine.activeGoal.waiting);
-        await delay(20);
-        assert.equal(f.calls, 4);
+        assert.ok(JSON.stringify(f.contexts[3]).includes("Recheck and wait again"));
       } finally {
         off();
         await f.dispose();

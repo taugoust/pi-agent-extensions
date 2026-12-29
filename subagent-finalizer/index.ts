@@ -70,11 +70,16 @@ export default function (pi: ExtensionAPI) {
           deadlineTimer.unref?.();
           break;
         case "warn":
-          pi.sendUserMessage(
-            effect.reason === "context"
-              ? SUBAGENT_FINALIZE_MESSAGE
-              : SUBAGENT_DEADLINE_FINALIZE_MESSAGE,
-            { deliverAs: "steer" },
+          pi.sendMessage(
+            {
+              customType: "subagent-finalizer",
+              content:
+                effect.reason === "context"
+                  ? SUBAGENT_FINALIZE_MESSAGE
+                  : SUBAGENT_DEADLINE_FINALIZE_MESSAGE,
+              display: true,
+            },
+            { deliverAs: "steer", triggerTurn: true },
           );
           break;
       }

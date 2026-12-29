@@ -232,79 +232,30 @@ test("startup pause checkpoints time and preserves stopped metadata and usage", 
 });
 
 test("stop-cause policy consumes raw stop facts and preserves retry classification facts", () => {
-  assert.deepEqual(
-    restore({
-      type: "stop-cause",
-      stopReason: "aborted",
-      retryable: false,
-      usageLimited: false,
-      contextOverflow: false,
-    }),
-    { action: "pause", status: "paused" },
-  );
-  assert.deepEqual(
-    restore({
-      type: "stop-cause",
-      stopReason: "aborted",
-      selfAborted: true,
-      retryable: false,
-      usageLimited: false,
-      contextOverflow: false,
-    }),
-    { action: "continue" },
-  );
-  assert.deepEqual(
-    restore({
-      type: "stop-cause",
-      stopReason: "aborted",
-      parentInterrupt: true,
-      retryable: false,
-      usageLimited: false,
-      contextOverflow: false,
-    }),
-    { action: "continue" },
-  );
-  assert.deepEqual(
-    restore({
-      type: "stop-cause",
-      stopReason: "error",
-      errorMessage: "provider overloaded",
-      retryable: true,
-      usageLimited: false,
-      contextOverflow: true,
-    }),
-    { action: "retry", recoveryKind: "compaction_retry" },
-  );
-  assert.deepEqual(
-    restore({
-      type: "stop-cause",
-      stopReason: "error",
-      errorMessage: "quota exhausted",
-      retryable: false,
-      usageLimited: true,
-      contextOverflow: false,
-    }),
-    { action: "stop", status: "usage_limited" },
-  );
-  assert.deepEqual(
-    restore({
-      type: "stop-cause",
-      stopReason: "error",
-      errorMessage: "credentials invalid",
-      retryable: false,
-      usageLimited: false,
-      contextOverflow: false,
-    }),
-    { action: "stop", status: "blocked" },
-  );
-  assert.deepEqual(
-    restore({
-      type: "stop-cause",
-      stopReason: "stop",
-      retryable: false,
-      usageLimited: false,
-      contextOverflow: false,
-    }),
-    { action: "continue" },
-  );
+  for (const [facts, expected] of [
+    [{ stopReason: "aborted" }, { action: "interrupted" }],
+    [{ stopReason: "aborted", selfAborted: true }, { action: "continue" }],
+    [{ stopReason: "aborted", parentInterrupt: true }, { action: "continue" }],
+    [
+      { stopReason: "error", retryable: true, contextOverflow: true },
+      { action: "retry", recoveryKind: "compaction_retry" },
+    ],
+    [
+      { stopReason: "error", usageLimited: true },
+      { action: "stop", status: "usage_limited" },
+    ],
+    [{ stopReason: "error" }, { action: "stop", status: "blocked" }],
+    [{ stopReason: "stop" }, { action: "continue" }],
+  ] as const) {
+    assert.deepEqual(
+      restore({
+        type: "stop-cause",
+        retryable: false,
+        usageLimited: false,
+        contextOverflow: false,
+        ...facts,
+      }),
+      expected,
+    );
+  }
 });

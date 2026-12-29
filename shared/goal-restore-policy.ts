@@ -72,7 +72,7 @@ export interface NavigationResult {
 }
 
 export interface StopCauseResult {
-  action: "continue" | "pause" | "retry" | "stop";
+  action: "continue" | "interrupted" | "retry" | "stop";
   status?: "paused" | "blocked" | "usage_limited";
   recoveryKind?: "compaction_retry" | "provider_retry";
 }
@@ -322,7 +322,7 @@ function stopCause(event: Extract<Event, { type: "stop-cause" }>): StopCauseResu
   if (event.stopReason === "aborted")
     return event.parentInterrupt || event.selfAborted
       ? { action: "continue" }
-      : { action: "pause", status: "paused" };
+      : { action: "interrupted" };
   if (event.stopReason !== "error") return { action: "continue" };
   if (event.retryable) {
     return {
