@@ -44,6 +44,8 @@ stdenvNoCC.mkDerivation {
     import { HcTerminal } from "@taugoust/pi-terminal/hc";
     import { resolveHcEndpoint } from "@taugoust/pi-terminal/hc-endpoint";
     import { HerdrPlacement } from "@taugoust/pi-terminal/herdr";
+    import { TmuxTopologyBackend, HerdrTopologyBackend,
+      type TerminalTopologyBackend } from "@taugoust/pi-terminal/topology";
     import type { TerminalBackend, TerminalHost } from "@taugoust/pi-terminal/types";
     import { hcTerminalId, herdrProjectId, herdrWorkspaceId,
       type TerminalPresentation, type HerdrPresentation } from "@taugoust/pi-terminal/presentation";
@@ -51,6 +53,10 @@ stdenvNoCC.mkDerivation {
     const host = (): Promise<TerminalHost> => HcTerminal.discover({ socketPath: "/hc.sock" });
     const endpoint: () => Promise<string> = resolveHcEndpoint;
     const placement = new HerdrPlacement("/hc");
+    const topology: TerminalTopologyBackend[] = [
+      new TmuxTopologyBackend("/tmux"),
+      new HerdrTopologyBackend({ executable: "/herdr", hcExecutable: "/hc" }),
+    ];
     const presentationIds = (ref: TerminalPresentation, viewer: HerdrPresentation): string[] =>
       ref.backend === "hc"
         ? [hcTerminalId(ref), herdrProjectId(viewer), herdrWorkspaceId(viewer)] : [];

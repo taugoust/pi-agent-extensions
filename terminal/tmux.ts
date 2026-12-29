@@ -668,7 +668,7 @@ export class TmuxTerminal implements TerminalBackend {
       paneId,
       condition,
       `kill-pane -t ${paneId}`,
-      ...("identity" in expected ? ["display-message -p pi-job-identity-mismatch"] : []),
+      "display-message -p pi-job-identity-mismatch",
     ]);
     return !reply.includes("pi-job-identity-mismatch");
   }

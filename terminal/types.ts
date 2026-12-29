@@ -133,7 +133,7 @@ export interface TerminalHost {
 
 export class UnsupportedTerminalOperationError extends Error {}
 
-export function requireAtomicMutations(backend: TerminalBackend): void {
+export function requireAtomicMutations(backend: Pick<TerminalBackend, "capabilities">): void {
   if (backend.capabilities.guardedMutations !== "atomic")
     throw new UnsupportedTerminalOperationError("Terminal backend lacks atomic guarded mutations");
 }

@@ -36,19 +36,19 @@ External adoption retains raw stdout, a 256 KiB limit and five-second timeouts. 
 compares its nonce tag. Unpublished-viewer close compares server PID, pane ID, window ID, pane PID
 including an empty string, and the raw backend-rendered start command. All five comparisons and
 close run in one server operation. The command must remain literal even with format delimiters. A
-respawn after listing must fail the full command comparison. Identity mismatch returns false without
-closing. This exact identity-conditioned close is an optional tmux capability, not a requirement for
-herdr or every backend. An unsupported backend must throw before mutation. Generic cleanup must fail
-closed rather than substitute an unconditional close. Identity-conditioned tag, presentation and
-input mutations are likewise optional. Supported conditions and multi-tag updates run in one server
-operation. Adoption compares server PID, pane PID, window ID and the caller-selected control tag,
-including an empty tag. Client rechecks, a nonce-only check or document CAS followed by close are
-not equivalent. No condition means unconditional close, as used for completed viewers. These
-observations never attest process liveness. Do not expose raw commands or format strings. Group
-allocation, overflow, names, tag meaning, viewer commands, adoption and topology projection stay
-outside this module. Later PRs in #1127 add input and subscriptions as needed. Worker launch uses a
-private atomic `scope-entered` file and `fs.watch` under a five-second deadline. External adoption
-lifetime changes require separate approval.
+respawn after listing must fail the full command comparison. A tag or identity mismatch returns
+false without closing. This exact identity-conditioned close is an optional tmux capability, not a
+requirement for herdr or every backend. An unsupported backend must throw before mutation. Generic
+cleanup must fail closed rather than substitute an unconditional close. Identity-conditioned tag,
+presentation and input mutations are likewise optional. Supported conditions and multi-tag updates
+run in one server operation. Adoption compares server PID, pane PID, window ID and the
+caller-selected control tag, including an empty tag. Client rechecks, a nonce-only check or document
+CAS followed by close are not equivalent. No condition means unconditional close, as used for
+completed viewers. These observations never attest process liveness. Do not expose raw commands or
+format strings. Group allocation, overflow, names, tag meaning, viewer commands, adoption and
+topology projection stay outside this module. Later PRs in #1127 add input and subscriptions as
+needed. Worker launch uses a private atomic `scope-entered` file and `fs.watch` under a five-second
+deadline. External adoption lifetime changes require separate approval.
 
 ## Consumer observations and allocation
 
@@ -71,6 +71,41 @@ Transport options retain their existing defaults. Consumers can select `utf8`, `
 only to explicit-server new-session allocation. Failure propagates without an unscoped retry.
 Inherited server selection remains available on the bridge's inspection, creation, layout and
 pane-close operations without a discovery request.
+
+## Shared topology and attach
+
+`@taugoust/pi-terminal/topology` exports `TerminalTopologyBackend`, `TmuxTopologyBackend` and
+`HerdrTopologyBackend`. This bounded facade leaves the older placement interfaces unchanged.
+`topologyKinds` lists the backends at runtime. `discoverServers` never starts servers. Tmux keeps
+the existing candidate directories, `TMUX` and `PASEO_TMUX_SOCKETS`. Herdr reads
+`PASEO_HERDR_SOCKETS`, `HERDR_SOCKET_PATH`, the default socket and every named session socket under
+its config directory. Both environment lists are JSON arrays of socket paths. `defaultServer` picks
+the target for a new placement and `isMissingServerError` recognises an unreachable server. Herdr's
+executables default to `herdr` and `hc` on `PATH`. `hostPane` reads the current placement
+environment without I/O. `locatePane` observes one pane for bridge sampling. It returns `undefined`
+when a reachable server lacks the pane and throws other failures. `snapshot` observes root
+containers and panes, including linked tmux windows.
+
+Snapshots preserve raw commands, literal argv when available, selected tags, foreground processes,
+names, titles and working directories. Herdr roots are workspaces and its containers are tabs.
+Native panes expose their terminal ID. hc viewers expose the hosted terminal separately from their
+Herdr placement. Neither observation grants ownership. Consumers retain classification, private
+registry validation, trust publication and all lifetime policy. A detached viewer is not hc death.
+
+`attach` returns a literal executable, arguments and environment for a generic PTY. Tmux uses the
+configured pane proxy. Native Herdr panes use `herdr terminal attach TERMINAL_ID`. hc viewers use
+`hc attach ADDRESS` with their explicit `HC_SOCKET`. `presentationTerminalId` preserves the existing
+tmux and hc hashes and identifies native Herdr terminals by socket incarnation and terminal ID.
+Stale tmux presentation records return no terminal ID.
+
+Creation, title, explicit close and agent placement environment are backend operations. Herdr split
+creation uses a fresh staging tab followed by the existing incremental move. A failed move retains
+its reconciliation references and never rolls back by closing a potentially moved pane. New Herdr
+roots currently allocate the default shell. Custom argv and shell commands are supported in new tabs
+and splits. Guarded metadata and close are unsupported on Herdr and refuse before requests. Tmux
+delegates to its existing atomic operations and retains the caller's exact scope transport.
+Capabilities also distinguish optional tiled layout and server process-death proof. Herdr provides
+neither. Its missing socket never confirms server death. These are not workload liveness APIs.
 
 ## Linux hc endpoint discovery
 
@@ -181,7 +216,8 @@ this artifact and exercises its implementation through the migrated placement co
 `terminal/package.nix` builds `@taugoust/pi-terminal` without npm installation or runtime
 dependencies. `nix build .#terminal` produces a package root containing `package.json`, `dist`,
 `LICENSE` and a Nix setup hook. The typed subpaths are `@taugoust/pi-terminal/types`, `/tmux`,
-`/hc`, `/hc-endpoint` and `/herdr`. There is no root barrel or raw terminal command API.
+`/hc`, `/hc-endpoint`, `/herdr`, `/presentation` and `/topology`. There is no root barrel or raw
+terminal command API.
 
 Consumers call the derivation from an existing source input or an immutable `fetchFromGitHub`
 revision and hash. Neither needs a new flake input or a registry dependency in an npm lockfile. For
