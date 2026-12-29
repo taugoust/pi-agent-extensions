@@ -45,10 +45,32 @@ operation. Adoption compares server PID, pane PID, window ID and the caller-sele
 including an empty tag. Client rechecks, a nonce-only check or document CAS followed by close are
 not equivalent. No condition means unconditional close, as used for completed viewers. These
 observations never attest process liveness. Do not expose raw commands or format strings. Group
-allocation, overflow, names, tag meaning, viewer commands, adoption and topology stay outside this
-module. Later PRs in #1127 add input and subscriptions as needed. Worker launch uses a private
-atomic `scope-entered` file and `fs.watch` under a five-second deadline. External adoption lifetime
-changes require separate approval.
+allocation, overflow, names, tag meaning, viewer commands, adoption and topology projection stay
+outside this module. Later PRs in #1127 add input and subscriptions as needed. Worker launch uses a
+private atomic `scope-entered` file and `fs.watch` under a five-second deadline. External adoption
+lifetime changes require separate approval.
+
+## Consumer observations and allocation
+
+`listRootContainers` and `listTopologyPanes` each take one request and return caller-selected tags.
+Topology rows preserve linked windows across roots. `command` remains the raw start command, while
+`currentCommand` describes the foreground command. These new reads force UTF-8 for their internal
+separator. `listContainers` reads one root's membership in one request. No read proves liveness.
+`decodeTmuxLaunchCommand` conservatively decodes quoted start commands and returns `undefined` for
+malformed input. The older prefix-selected `commandText` behavior is unchanged.
+
+`PaneLaunch` accepts a shell `command`, literal `argv`, or neither for the default shell, plus
+environment overrides. `observePlacement` returns root and container IDs in the allocation reply.
+`createContainer` with `newRoot` and an undefined root asks tmux to allocate its own session name.
+Whole-container and whole-root close remain unconditional caller-authorized placement operations.
+Tag patches can be unconditional or atomically conditioned on either tags alone or the existing full
+observation. An expected empty tag matches both absent and empty values.
+
+Transport options retain their existing defaults. Consumers can select `utf8`, `timeoutMs`,
+`trimOutput: "end"` and an absolute `newSessionScope` systemd-run executable. That scope applies
+only to explicit-server new-session allocation. Failure propagates without an unscoped retry.
+Inherited server selection remains available on the bridge's inspection, creation, layout and
+pane-close operations without a discovery request.
 
 ## Linux hc endpoint discovery
 
@@ -131,8 +153,10 @@ the herdr check. It also needs `PI_TUI_TEST_PI`, `tmux` on `PATH` and the Pi SDK
 same-user directory and probes the generation and required methods. It never starts a daemon. `run`
 accepts absolute argv, cwd, environment overrides and create-time labels and returns the hc address.
 Parent coupling, notifications and kept-terminal shell recovery are disabled. `removeOnExit` drops
-the terminal when its program exits. hc then reports a later `kill` as removed. `get` reports
-observations only, including the exit code and signal. `read` always requests zero history for
+the terminal when its program exits. hc then reports a later `kill` as removed. `get` and `list`
+report observations only, including address, argv, cwd, name, labels, exit code and signal.
+`list({includeFinished: true})` includes finished records. Listing excludes remote-machine
+addresses, whose PIDs are not local process observations. `read` always requests zero history for
 passive startup diagnostics. `kill` is unconditional and requires caller authorization. Owned reap
 must follow systemd stop or death. A stopped program leaves a finished record that `kill` keeps.
 `remove` drops it and refuses a live terminal.
@@ -149,6 +173,29 @@ The fixture owner supplies `env -i`, private HOME and XDG paths, `HC_SESSION`, `
 explicit and default endpoint resolution. Stop the core afterward. The single real test also checks
 argv, labels, diagnostics and explicit kill.
 
+## Compiled package
+
 `tsc -p terminal` emits ESM and declarations into `terminal/dist`. The background-job check builds
-this artifact and exercises its implementation through the migrated placement consumer. The package
-publication and bridge/Paseo consumption mechanism are deferred.
+this artifact and exercises its implementation through the migrated placement consumer.
+
+`terminal/package.nix` builds `@taugoust/pi-terminal` without npm installation or runtime
+dependencies. `nix build .#terminal` produces a package root containing `package.json`, `dist`,
+`LICENSE` and a Nix setup hook. The typed subpaths are `@taugoust/pi-terminal/types`, `/tmux`,
+`/hc`, `/hc-endpoint` and `/herdr`. There is no root barrel or raw terminal command API.
+
+Consumers call the derivation from an existing source input or an immutable `fetchFromGitHub`
+revision and hash. Neither needs a new flake input or a registry dependency in an npm lockfile. For
+example, with `terminalSource` pointing to the pi-agent-extensions source tree,
+
+```nix
+piTerminal = pkgs.callPackage "${terminalSource}/terminal/package.nix" { };
+```
+
+Add `piTerminal` to a consumer's `nativeBuildInputs`. Its setup hook links
+`node_modules/@taugoust/pi-terminal` after configuration, so npm installation finishes first. Keep
+that link in the installed consumer tree for runtime imports. The package output contains compiled
+JavaScript and declarations only, not the terminal TypeScript sources or the extension framework.
+
+For a development shell, add `piTerminal` to `nativeBuildInputs` and call `linkPiTerminal` in
+`shellHook` from the repository root. Running `npm ci` removes the link. Re-enter the Nix shell or
+call `linkPiTerminal` again afterward. No npm dependency or lockfile change is needed.

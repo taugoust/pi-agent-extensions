@@ -1,13 +1,18 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type {
   CreatedPane,
+  ContainerLaunch,
+  ContainerObservation,
+  RootContainerObservation,
+  TopologyPane,
   NamedServer,
   PaneLaunch,
   PaneObservation,
   PaneDetails,
   PaneMutationCondition,
+  PaneTagCondition,
   PaneSnapshot,
   PaneCloseCondition,
   Presentation,
@@ -31,17 +36,75 @@ export function renderPresentationConfig(options: {
 }
 
 const exec = promisify(execFile);
-const createdPane = (reply: string, observeProcess = true): CreatedPane => {
-  if (!observeProcess) return { paneId: reply };
-  const [paneId, pid] = reply.split(" ");
-  return { paneId, processId: Number(pid) };
+const createdPane = (reply: string, launch: PaneLaunch): CreatedPane => {
+  const [paneId, ...fields] = reply.split(" ");
+  const process = launch.observeProcess === false ? {} : { processId: Number(fields.shift()) };
+  return {
+    paneId,
+    ...process,
+    ...(launch.observePlacement ? { rootId: fields[0], containerId: fields[1] } : {}),
+  };
 };
 const paneFormat = (launch: PaneLaunch) =>
-  launch.observeProcess === false ? "#{pane_id}" : "#{pane_id} #{pane_pid}";
+  (launch.observeProcess === false ? "#{pane_id}" : "#{pane_id} #{pane_pid}") +
+  (launch.observePlacement ? " #{session_id} #{window_id}" : "");
 // Expand format delimiters as characters so command text cannot introduce format syntax.
 const literal = (value: string) => value.replace(/[#},]/g, (char) => `#{a:${char.charCodeAt(0)}}`);
 const eq = (name: string, value: string) => `#{==:#{${name}},${literal(value)}}`;
 const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
+const launchArguments = (launch: PaneLaunch) => [
+  ...Object.entries(launch.env ?? {}).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
+  ...(launch.argv
+    ? ["--", launch.argv.map(quote).join(" ")]
+    : launch.command === undefined
+      ? []
+      : [launch.command]),
+];
+const rows = (reply: string, separator: string) =>
+  reply
+    .trimEnd()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split(separator));
+const tagsAt = (tags: string[], fields: string[]) =>
+  Object.fromEntries(tags.map((tag, index) => [tag, fields[index]]));
+
+/** Decode tmux's quoted C-style start command without evaluating shell syntax. */
+export function decodeTmuxLaunchCommand(value: string): string | undefined {
+  if (!value.startsWith('"') || !value.endsWith('"')) return undefined;
+  const escapes: Record<string, string> = {
+    a: "\u0007",
+    b: "\b",
+    f: "\f",
+    n: "\n",
+    r: "\r",
+    s: " ",
+    t: "\t",
+    v: "\v",
+    "\\": "\\",
+    '"': '"',
+    $: "$",
+  };
+  let result = "";
+  for (let index = 1; index < value.length - 1; index++) {
+    const char = value[index]!;
+    if (char === '"') return undefined;
+    if (char !== "\\") {
+      result += char;
+      continue;
+    }
+    const next = value[++index];
+    if (next === undefined || index >= value.length - 1) return undefined;
+    if (Object.hasOwn(escapes, next)) result += escapes[next];
+    else {
+      const octal = /^[0-7]{1,3}/.exec(value.slice(index, -1));
+      if (!octal) return undefined;
+      result += String.fromCharCode(Number.parseInt(octal[0], 8));
+      index += octal[0].length - 1;
+    }
+  }
+  return result;
+}
 
 export class TmuxTerminal implements TerminalBackend {
   readonly capabilities = { attach: "none", guardedMutations: "atomic" } as const;
@@ -51,16 +114,24 @@ export class TmuxTerminal implements TerminalBackend {
     private readonly transport: {
       maxBuffer?: number | null;
       clearTmuxEnvironment?: boolean | "explicitServer";
-      trimOutput?: boolean;
+      trimOutput?: boolean | "end";
+      timeoutMs?: number;
+      utf8?: boolean;
+      /** Absolute systemd-run. Only explicit-server new-session allocation enters this scope. */
+      newSessionScope?: string;
       explainTimeout?: boolean;
       commandError?: (error: unknown, server: string | undefined, target?: string) => Error;
     } = {},
-  ) {}
+  ) {
+    if (transport.newSessionScope && !isAbsolute(transport.newSessionScope))
+      throw new Error("Tmux root scope requires an absolute systemd-run executable");
+  }
 
   private async run(
     server: TerminalServer | undefined,
     args: string[],
-    trim = this.transport.trimOutput ?? true,
+    trim: boolean | "end" = this.transport.trimOutput ?? true,
+    utf8 = this.transport.utf8 ?? false,
   ): Promise<string> {
     const prefix =
       server === undefined
@@ -68,26 +139,33 @@ export class TmuxTerminal implements TerminalBackend {
         : typeof server === "string"
           ? ["-S", server]
           : ["-S", server.address, "-f", server.configurationPath];
+    const scope = args[0] === "new-session" ? this.transport.newSessionScope : undefined;
+    const command = [this.executable, ...(utf8 ? ["-u"] : []), ...prefix, ...args];
+    const timeout = this.transport.timeoutMs ?? 5_000;
     try {
-      const { stdout } = await exec(this.executable, [...prefix, ...args], {
-        timeout: 5_000,
-        ...(this.transport.maxBuffer === null
-          ? {}
-          : { maxBuffer: this.transport.maxBuffer ?? 4096 }),
-        ...(this.transport.clearTmuxEnvironment
-          ? {
-              env: {
-                ...process.env,
-                TMUX:
-                  this.transport.clearTmuxEnvironment === "explicitServer" && !server
-                    ? process.env.TMUX
-                    : undefined,
-                TMUX_PANE: undefined,
-              },
-            }
-          : {}),
-      });
-      return trim ? stdout.trim() : stdout;
+      const { stdout } = await exec(
+        scope ?? this.executable,
+        scope ? ["--user", "--scope", "--quiet", "--collect", "--", ...command] : command.slice(1),
+        {
+          timeout,
+          ...(this.transport.maxBuffer === null
+            ? {}
+            : { maxBuffer: this.transport.maxBuffer ?? 4096 }),
+          ...(this.transport.clearTmuxEnvironment
+            ? {
+                env: {
+                  ...process.env,
+                  TMUX:
+                    this.transport.clearTmuxEnvironment === "explicitServer" && !server
+                      ? process.env.TMUX
+                      : undefined,
+                  TMUX_PANE: undefined,
+                },
+              }
+            : {}),
+        },
+      );
+      return trim === "end" ? stdout.trimEnd() : trim ? stdout.trim() : stdout;
     } catch (error) {
       if (this.transport.commandError) {
         const targetIndex = args.indexOf("-t");
@@ -98,7 +176,9 @@ export class TmuxTerminal implements TerminalBackend {
         );
       }
       if (this.transport.explainTimeout && (error as { killed?: boolean }).killed)
-        throw new Error(`Tmux ${args[0]} did not answer within 5 seconds.`, { cause: error });
+        throw new Error(`Tmux ${args[0]} did not answer within ${timeout / 1000} seconds.`, {
+          cause: error,
+        });
       throw error;
     }
   }
@@ -120,7 +200,11 @@ export class TmuxTerminal implements TerminalBackend {
     return stdout.trim();
   }
 
-  private displayPane(server: TerminalServer, paneId: string, format: string): Promise<string> {
+  private displayPane(
+    server: TerminalServer | undefined,
+    paneId: string,
+    format: string,
+  ): Promise<string> {
     return this.run(server, ["display-message", "-p", "-t", paneId, format]);
   }
 
@@ -175,6 +259,85 @@ export class TmuxTerminal implements TerminalBackend {
       });
   }
 
+  async listRootContainers(
+    server: TerminalServer,
+    tags: string[],
+  ): Promise<RootContainerObservation[]> {
+    const format = ["session_id", "session_name", "session_path", ...tags]
+      .map((field) => `#{${field}}`)
+      .join("\u001f");
+    const reply = await this.run(server, ["list-sessions", "-F", format], false, true);
+    return rows(reply, "\u001f").map(([rootId, name, cwd, ...values]) => ({
+      rootId,
+      name,
+      cwd,
+      tags: tagsAt(tags, values),
+    }));
+  }
+
+  async listTopologyPanes(server: TerminalServer, tags: string[]): Promise<TopologyPane[]> {
+    const format = [
+      "pid",
+      "session_id",
+      "window_id",
+      "window_name",
+      "pane_id",
+      "pane_pid",
+      "pane_current_path",
+      "pane_current_command",
+      "pane_title",
+      "pane_dead",
+      ...tags,
+      "pane_start_command",
+    ]
+      .map((field) => `#{${field}}`)
+      .join("\u001f");
+    const reply = await this.run(server, ["list-panes", "-a", "-F", format], false, true);
+    return rows(reply, "\u001f").map((fields) => {
+      const [
+        serverProcessId,
+        rootId,
+        containerId,
+        containerName,
+        paneId,
+        processId,
+        cwd,
+        currentCommand,
+        title,
+        dead,
+      ] = fields;
+      return {
+        serverProcessId,
+        rootId,
+        containerId,
+        containerName,
+        paneId,
+        processId,
+        cwd,
+        currentCommand,
+        title,
+        exited: dead === "0" ? false : dead === "1" ? true : undefined,
+        tags: tagsAt(tags, fields.slice(10)),
+        command: fields.slice(10 + tags.length).join("\u001f"),
+      };
+    });
+  }
+
+  async listContainers(server: TerminalServer, rootId: string): Promise<ContainerObservation[]> {
+    const reply = await this.run(server, [
+      "list-windows",
+      "-t",
+      rootId,
+      "-F",
+      "#{pid}|#{session_id}|#{window_id}",
+    ]);
+    return rows(reply, "|").map(([serverProcessId, rootId, containerId]) => ({
+      serverProcessId,
+      rootId,
+      containerId,
+    }));
+  }
+
   commandText(pane: PaneSnapshot, prefix: string): string | undefined {
     const rendered = pane.command!;
     if (!rendered.startsWith(`"${prefix}`)) return undefined;
@@ -208,7 +371,7 @@ export class TmuxTerminal implements TerminalBackend {
   }
 
   async inspectPaneDetails(
-    server: string,
+    server: string | undefined,
     paneId: string,
     tags: string[],
   ): Promise<PaneDetails | undefined> {
@@ -286,7 +449,7 @@ export class TmuxTerminal implements TerminalBackend {
   }
 
   async createPane(
-    server: TerminalServer,
+    server: TerminalServer | undefined,
     container: string,
     launch: PaneLaunch & { restorePreviousFocus?: boolean; detached?: boolean },
   ): Promise<CreatedPane> {
@@ -301,17 +464,17 @@ export class TmuxTerminal implements TerminalBackend {
         container,
         "-c",
         launch.cwd,
-        launch.command,
+        ...launchArguments(launch),
         ...(launch.restorePreviousFocus ? [";", "last-pane", "-t", container] : []),
       ]),
-      launch.observeProcess,
+      launch,
     );
   }
 
   async createContainer(
-    server: TerminalServer,
-    root: string,
-    launch: PaneLaunch & { name?: string; renameTo?: string; newRoot?: boolean },
+    server: TerminalServer | undefined,
+    root: string | undefined,
+    launch: ContainerLaunch,
   ): Promise<CreatedPane> {
     return createdPane(
       await this.run(server, [
@@ -320,17 +483,20 @@ export class TmuxTerminal implements TerminalBackend {
         "-P",
         "-F",
         paneFormat(launch),
-        launch.newRoot ? "-s" : "-t",
-        launch.newRoot || (launch.name === undefined && root.startsWith("$")) ? root : `${root}:`,
+        ...(launch.newRoot
+          ? root === undefined
+            ? []
+            : ["-s", root]
+          : ["-t", launch.name === undefined && root!.startsWith("$") ? root! : `${root}:`]),
         ...(launch.name === undefined ? [] : ["-n", launch.name]),
         "-c",
         launch.cwd,
-        launch.command,
+        ...launchArguments(launch),
         ...(launch.renameTo === undefined
           ? []
           : [";", "rename-window", "-t", `${root}:${launch.name}`, launch.renameTo]),
       ]),
-      launch.observeProcess,
+      launch,
     );
   }
 
@@ -372,18 +538,23 @@ export class TmuxTerminal implements TerminalBackend {
   }
 
   private async guardedMutation(
-    server: TerminalServer,
+    server: TerminalServer | undefined,
     paneId: string,
-    expected: PaneMutationCondition,
+    expected: PaneMutationCondition | PaneTagCondition,
     commands: string[][],
   ): Promise<boolean> {
     const and = (left: string, right: string) => `#{&&:${left},${right}}`;
     const tags = Object.entries(expected.tags).map(([tag, value]) => eq(tag, value));
-    const guard = [
-      eq("pid", String(expected.serverProcessId)),
-      [eq("pane_pid", String(expected.processId)), ...tags].reduce(and),
-      eq("window_id", expected.containerId),
-    ].reduce(and);
+    const guard = (
+      "serverProcessId" in expected
+        ? [
+            eq("pid", String(expected.serverProcessId)),
+            eq("pane_pid", String(expected.processId)),
+            eq("window_id", expected.containerId),
+            ...tags,
+          ]
+        : tags
+    ).reduce(and);
     const command = commands.map((args) => args.map(quote).join(" ")).join(" ; ");
     const output = await this.run(server, [
       "if-shell",
@@ -397,25 +568,30 @@ export class TmuxTerminal implements TerminalBackend {
     return !output.includes("pi-job-identity-mismatch");
   }
 
-  setPaneTags(
+  async setPaneTags(
     server: string,
     paneId: string,
     tags: Record<string, string | null>,
-    expected: PaneMutationCondition,
+    expected?: PaneMutationCondition | PaneTagCondition,
   ): Promise<boolean> {
-    return this.guardedMutation(
-      server,
+    const commands = Object.entries(tags).map(([tag, value]) => [
+      "set-option",
+      value === null ? "-pu" : "-p",
+      "-t",
       paneId,
-      expected,
-      Object.entries(tags).map(([tag, value]) => [
-        "set-option",
-        value === null ? "-pu" : "-p",
-        "-t",
-        paneId,
-        tag,
-        ...(value === null ? [] : [value]),
+      tag,
+      ...(value === null ? [] : [value]),
+    ]);
+    if (expected) return this.guardedMutation(server, paneId, expected, commands);
+    if (!commands.length) return true;
+    await this.run(
+      server,
+      commands.flatMap((args, index) => [
+        ...(index ? [";"] : []),
+        ...args.map((arg) => arg.replace(/;$/, "\\;")),
       ]),
     );
+    return true;
   }
 
   sendKey(
@@ -449,12 +625,20 @@ export class TmuxTerminal implements TerminalBackend {
     ]);
   }
 
-  async setLayout(server: string, container: string, layout: "tiled"): Promise<void> {
+  async setLayout(server: string | undefined, container: string, layout: "tiled"): Promise<void> {
     await this.run(server, ["select-layout", "-t", container, layout]);
   }
 
+  async closeContainer(server: TerminalServer, container: string): Promise<void> {
+    await this.run(server, ["kill-window", "-t", container]);
+  }
+
+  async closeRootContainer(server: TerminalServer, root: string): Promise<void> {
+    await this.run(server, ["kill-session", "-t", root]);
+  }
+
   async closePane(
-    server: TerminalServer,
+    server: TerminalServer | undefined,
     paneId: string,
     expected?: PaneCloseCondition,
   ): Promise<boolean> {

@@ -22,6 +22,9 @@ export function terminalFixture(overrides: Partial<TerminalBackend> = {}): Termi
     startServer: unexpected,
     paneRootContainer: unexpected,
     listPanes: unexpected,
+    listRootContainers: unexpected,
+    listTopologyPanes: unexpected,
+    listContainers: unexpected,
     commandText: unexpected,
     inspectPane: async (_server, paneId) => ({
       containerPath: ["$1", "@1"],
@@ -43,6 +46,8 @@ export function terminalFixture(overrides: Partial<TerminalBackend> = {}): Termi
     setTag: async () => {},
     setLayout: async () => {},
     closePane: unexpected,
+    closeContainer: unexpected,
+    closeRootContainer: unexpected,
     exitDetails: unexpected,
     capture: async () => "",
     ...overrides,
