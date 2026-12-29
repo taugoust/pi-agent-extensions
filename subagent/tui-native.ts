@@ -6918,9 +6918,10 @@ export class TuiNativeManager {
         ? {
             backend: "pi-auto" as const,
             piAutoWorkerBin: child.spec.assignedGoal.piAutoWorkerBin,
-            repos: child.spec.assignedGoal.repos,
           }
         : {}),
+      // Native assignments carry repos too since #1195. A missing copy reads as a scope change.
+      ...(child.spec.assignedGoal?.repos ? { repos: child.spec.assignedGoal.repos } : {}),
     };
   }
   private loadRetainedGoal(owner: string, child: DelegatedGoalChild): void {
