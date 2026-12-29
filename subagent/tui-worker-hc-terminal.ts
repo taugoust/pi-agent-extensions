@@ -109,7 +109,7 @@ export class HcWorkerTerminal {
     alias: string,
     nameWindow: boolean,
   ): Promise<void> {
-    const backend = new HerdrTopologyBackend();
+    const backend = new HerdrTopologyBackend({ hcExecutable: await resolveExecutable("hc") });
     const { herdr } = recorded;
     const snapshot = await backend.snapshot(herdr.socketPath);
     const pane = snapshot.panes.find(
