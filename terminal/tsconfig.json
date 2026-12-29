@@ -9,5 +9,5 @@
     "rootDir": ".",
     "outDir": "dist"
   },
-  "files": ["types.ts", "tmux.ts", "herdr.ts", "hc.ts", "hc-endpoint.ts"]
+  "files": ["types.ts", "tmux.ts", "herdr.ts", "hc.ts", "hc-endpoint.ts", "presentation.ts"]
 }

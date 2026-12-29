@@ -67,7 +67,7 @@ test("closing the Herdr pane leaves an hc worker running and moves its job viewe
   assert.equal(await workerRunning(worker), true);
   const alone = await jobs.start({ command: "sleep 60", cwd: root });
   const own = (await store.readLaunch(alone.metadata.id)).presentation;
-  const actual = json(env.HERDR_BIN, "pane", "get", own.herdr.paneId).pane;
+  const actual = json(env.HERDR_BIN, "pane", "get", own.herdr.paneId).result.pane;
   assert.equal(actual.tab_id, own.herdr.tabId);
   assert.equal(herdrProjectId(next.herdr), herdrProjectId(own.herdr));
   assert.notEqual(herdrWorkspaceId(next.herdr), herdrWorkspaceId(own.herdr));
