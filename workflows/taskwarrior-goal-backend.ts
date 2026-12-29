@@ -20,6 +20,7 @@ export type GoalManagement = {
   scheduled?: string | null;
   piAuto?: boolean;
   linkedIssue?: string | null;
+  parent?: string | null;
 };
 
 type GoalDetails = Record<

@@ -551,6 +551,7 @@ export async function createWorkflowGoals(
   }
   type SavedEntry = ReturnType<typeof delegated.snapshot>["entries"][number];
   function savedGoalView(entry: SavedEntry, tasks = true) {
+    const { parent, ...management } = delegatedStore.loadedDetails[entry.id].management;
     const brief = {
       id: entry.id,
       objective: tasks ? entry.text : entry.text.slice(0, 320),
@@ -560,6 +561,7 @@ export async function createWorkflowGoals(
           : entry.status,
       revision: entry.revision,
       child: entry.child,
+      parent: parent ?? undefined,
       ...(entry.piAuto ? { piAuto: entry.piAuto } : {}),
       repos: entry.repos ?? [],
       taskCount: entry.tasks.length,
@@ -569,7 +571,7 @@ export async function createWorkflowGoals(
     return {
       ...brief,
       tasks: entry.tasks,
-      management: delegatedStore.loadedDetails[entry.id].management,
+      management,
       ...(entry.brief === undefined ? {} : { brief: entry.brief }),
       ...(entry.model === undefined ? {} : { model: entry.model }),
       waiting: entry.waiting,
@@ -702,8 +704,14 @@ export async function createWorkflowGoals(
       // Fresh authorization was supplied through the registered model tool,
       // not a fabricated UI-dialog response. All registry/executor fences,
       // durable intent, exact child identity and stop proofs are shared.
-      if (params.management) {
-        stageManagement(params.request_id!, { id: entry?.id, change: params.management });
+      if (params.management || params.parent !== undefined) {
+        stageManagement(params.request_id!, {
+          id: entry?.id,
+          change: {
+            ...params.management,
+            ...(params.parent === undefined ? {} : { parent: params.parent }),
+          },
+        });
       }
       // Every control applies to the Goal as it is now. What the model saw last is not checked
       // (#896). A coordinator updates its checklist all the time.
@@ -788,6 +796,7 @@ export async function createWorkflowGoals(
     const metadataOnly =
       params.action === "update" &&
       (params.management !== undefined ||
+        params.parent !== undefined ||
         params.objective !== undefined ||
         params.model !== undefined) &&
       params.repos === undefined &&

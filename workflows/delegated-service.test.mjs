@@ -3520,10 +3520,19 @@ if (process.env.TASK_BINARY)
       await manage({
         action: "create",
         objective: "Build the delivery",
+        parent: first.id,
         management: { repos: [f.root], depends: [first.id], priority: "H" },
       })
     ).goal;
     assert.deepEqual(second.management.depends, [first.id]);
+    assert.equal(second.parent, first.id);
+    assert.equal(
+      (await manage({ action: "list" })).goals.find((g) => g.id === second.id).parent,
+      first.id,
+    );
+    const detached = await manage({ action: "update", goal_id: second.id, parent: null });
+    assert.equal(detached.goal.parent, undefined);
+    await manage({ action: "update", goal_id: second.id, parent: first.id });
     assert.equal(second.status, "paused");
     assert.equal(f.starts(), 0);
     await f.service.startReadyGoals();
@@ -3552,6 +3561,7 @@ if (process.env.TASK_BINARY)
     assert.equal(f.starts(), 1);
     const current = (await manage({ action: "status", goal_id: second.id })).goal;
     assert.equal(current.status, "active");
+    assert.equal(current.parent, first.id);
     const snapshot = await f.snapshot();
     const bridgeEntry = snapshot.delegatedGoals.entries.find((entry) => entry.id === second.id);
     assert.equal(Object.hasOwn(bridgeEntry, "management"), false);
@@ -3633,6 +3643,7 @@ if (process.env.TASK_BINARY)
     assert.equal(aware.goalBackend, "taskwarrior");
     assert.equal(aware.capabilities.goalManagementV1, true);
     assert.equal(aware.delegatedGoals.entries[0].startState.state, "idle");
+    assert.equal(Object.hasOwn(aware.delegatedGoals.entries[0].management, "parent"), false);
     const legacy = await f.service.handle(request);
     assert.equal(Object.hasOwn(legacy, "goalBackend"), false);
     assert.equal(Object.hasOwn(legacy.capabilities, "goalManagementV1"), false);

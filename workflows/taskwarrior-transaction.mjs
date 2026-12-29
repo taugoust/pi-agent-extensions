@@ -17,6 +17,7 @@ const udas = {
   pibudget: "numeric",
   piauto: "string",
   piissue: "string",
+  piparent: "string",
   piprs: "string",
   pistory: "string",
   pistatus: "string",
@@ -65,7 +66,10 @@ const normalized = (item) =>
 const changed = (item) => !isDeepStrictEqual(normalized(item), originals.get(item.uuid));
 async function tasks() {
   const id = input.goalId ?? input.id ?? input.request?.expectedGoalId;
-  ownerRead = !id || (input.action === "edit" && input.change.depends !== undefined);
+  ownerRead =
+    !id ||
+    (input.action === "edit" &&
+      (input.change.depends !== undefined || input.change.parent != null));
   const filter = ownerRead ? `pisession:${input.session}` : id;
   sessionTasks = JSON.parse(await task([filter, "export"]))
     .filter((item) => (input.goalId ? item.pisession : item.pisession === input.session))
@@ -78,7 +82,7 @@ const revision = (items) => Math.max(0, ...items.map((item) => item.piregistry ?
 const orderedIntents = (intents) => [...intents].sort((a, b) => a.entryId.localeCompare(b.entryId));
 const write = async (items) => {
   const writes = items.filter(changed);
-  if (writes.length) await task(["import", "-"], JSON.stringify(writes));
+  if (writes.length) await task(["import", "-"], JSON.stringify(writes.map(normalized)));
   sessionTasks = [
     ...new Map([...sessionTasks, ...items].map((item) => [item.uuid, item])).values(),
   ];
@@ -169,9 +173,25 @@ function management(item) {
     scheduled: date(item.scheduled),
     piAuto: item.piauto === "true",
     linkedIssue: item.piissue ?? null,
+    parent: item.piparent || null,
   };
 }
-function editManagement(item, change, items) {
+function editManagement(item, change, items, parentItems = items) {
+  if (change.parent !== undefined) {
+    if (change.parent !== null) {
+      const parent = owned(parentItems, change.parent);
+      if (recovery(parent).forget.length)
+        throw new Error("Parent Goal is not in the saved catalog");
+      for (
+        let ancestor = parent;
+        ancestor;
+        ancestor = parentItems.find((task) => task.uuid === ancestor.piparent)
+      ) {
+        if (ancestor.uuid === item.uuid) throw new Error("Goal parent cycle");
+      }
+    }
+    item.piparent = change.parent ?? "";
+  }
   if (change.repos !== undefined) {
     item.pirepos = JSON.stringify(change.repos);
     item.project = change.repos[0] ?? "";
@@ -433,7 +453,7 @@ async function run() {
     }
     case "edit": {
       const item = owned(visible, input.id);
-      editManagement(item, input.change, visible);
+      editManagement(item, input.change, visible, items);
       await write([item]);
       return;
     }
