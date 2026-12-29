@@ -452,7 +452,12 @@ async function run() {
     case "ready": {
       const queued = visible.filter((item) => item.piauthorized && !item.pirunid);
       const readiness = await Promise.all(queued.map(ready));
-      return queued.filter((_, index) => readiness[index]).map((item) => parse(item.piauthorized));
+      return queued
+        .filter((_, index) => readiness[index])
+        .map((item) => {
+          const repos = management(item).repos;
+          return { ...parse(item.piauthorized), ...(repos.length ? { repos } : {}) };
+        });
     }
     case "cancel": {
       const item = owned(visible, input.id);

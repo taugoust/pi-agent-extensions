@@ -221,11 +221,15 @@ export interface DelegatedGoalExecutor {
   preflight?(
     entry: Readonly<DelegatedGoalEntry>,
     action: "goals.start" | "goals.resume",
+    cwd?: string,
   ): Promise<void>;
-  prepareStart?(entry: Readonly<DelegatedGoalEntry>): Promise<DelegatedGoalStartPreparation>;
+  prepareStart?(
+    entry: Readonly<DelegatedGoalEntry>,
+  ): Promise<DelegatedGoalStartPreparation>;
   start(
     entry: Readonly<DelegatedGoalEntry>,
     preparation?: DelegatedGoalStartPreparation,
+    cwd?: string,
   ): Promise<DelegatedGoalChild>;
   prepareResume?(
     entry: Readonly<DelegatedGoalEntry>,
@@ -233,6 +237,7 @@ export interface DelegatedGoalExecutor {
   resume(
     entry: Readonly<DelegatedGoalEntry>,
     preparation?: DelegatedGoalResumePreparation,
+    cwd?: string,
   ): Promise<DelegatedGoalChild>;
   activate?(entry: Readonly<DelegatedGoalEntry>, how: "start" | "resume" | "restore"): void;
   pause(entry: Readonly<DelegatedGoalEntry>): Promise<void | DelegatedGoalObservation>;

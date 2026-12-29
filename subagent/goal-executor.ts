@@ -81,6 +81,7 @@ export function createDelegatedGoalExecutor(options: {
     backend?: "native" | "pi-auto",
     resumePreparation?: DelegatedGoalResumePreparation,
     preflightPreparation?: unknown,
+    cwd?: string,
   ): Promise<DelegatedGoalChild>;
   /** Wait until the launched attempt's worker is ready, then return its handle. */
   attach(entry: Readonly<DelegatedGoalEntry>, child: DelegatedGoalChild): Promise<GoalChildHandle>;
@@ -95,6 +96,7 @@ export function createDelegatedGoalExecutor(options: {
     previous: DelegatedGoalChild | undefined,
     backend: "native" | "pi-auto",
     action: "goals.start" | "goals.resume",
+    cwd?: string,
   ): Promise<unknown>;
   recover?(entry: Readonly<DelegatedGoalEntry>): Promise<GoalChildHandle | null>;
   /** Whether the linked attempt's worker is pending or live, and the Goal status it last
@@ -253,6 +255,7 @@ export function createDelegatedGoalExecutor(options: {
     action: "goals.start" | "goals.resume",
     backend: "native" | "pi-auto",
     previous?: DelegatedGoalChild,
+    cwd?: string,
   ) {
     const key = preflightKey(entry, action, backend);
     if (completedPreflights.has(key)) return;
@@ -268,6 +271,7 @@ export function createDelegatedGoalExecutor(options: {
       previous ? structuredClone(previous) : undefined,
       backend,
       action,
+      cwd,
     );
     completedPreflights.set(key, { backend, result });
   }
@@ -276,6 +280,7 @@ export function createDelegatedGoalExecutor(options: {
     resume: boolean,
     preparedBackend?: "native" | "pi-auto",
     resumePreparation?: DelegatedGoalResumePreparation,
+    cwd?: string,
   ): Promise<DelegatedGoalChild> {
     const exactEntry = structuredClone(entry);
     const unavailable =
@@ -310,6 +315,7 @@ export function createDelegatedGoalExecutor(options: {
       backend,
       resumePreparation,
       preflight?.result,
+      cwd,
     );
     if (
       !child.taskId ||
@@ -742,8 +748,11 @@ export function createDelegatedGoalExecutor(options: {
           await attach(exact, child, status.goal !== null || child.attempt > 1, undefined, true);
       }).catch((error) => restorationFailures.set(exact.id, errorText(error)));
     },
-    start: (entry: Readonly<DelegatedGoalEntry>, preparation?: DelegatedGoalStartPreparation) =>
-      serialize(() => launch(entry, false, preparation?.backend)),
+    start: (
+      entry: Readonly<DelegatedGoalEntry>,
+      preparation?: DelegatedGoalStartPreparation,
+      cwd?: string,
+    ) => serialize(() => launch(entry, false, preparation?.backend, undefined, cwd)),
     prepareResume: async (entry: Readonly<DelegatedGoalEntry>) => {
       const backend = entry.child?.backend ?? "native";
       const key = preflightKey(entry, "goals.resume", backend);
@@ -763,7 +772,11 @@ export function createDelegatedGoalExecutor(options: {
     },
     resume: (entry: Readonly<DelegatedGoalEntry>, preparation?: DelegatedGoalResumePreparation) =>
       serialize(() => launch(entry, true, undefined, preparation)),
-    preflight: (entry: Readonly<DelegatedGoalEntry>, action: "goals.start" | "goals.resume") =>
+    preflight: (
+      entry: Readonly<DelegatedGoalEntry>,
+      action: "goals.start" | "goals.resume",
+      cwd?: string,
+    ) =>
       serialize(async () => {
         const preflightEntry = structuredClone(entry);
         const unavailable =
@@ -776,7 +789,7 @@ export function createDelegatedGoalExecutor(options: {
           action === "goals.resume"
             ? (previous!.backend ?? "native")
             : (options.selectBackend?.() ?? "native");
-        await runPreflight(preflightEntry, action, backend, previous);
+        await runPreflight(preflightEntry, action, backend, previous, cwd);
       }),
     pause: (entry: Readonly<DelegatedGoalEntry>) =>
       serialize(async () => {

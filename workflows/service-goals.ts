@@ -226,10 +226,10 @@ export async function createWorkflowGoals(
     {
       executionAvailable: (entry) => executionUnavailableReason(entry) === null,
       executionUnavailableReason,
-      preflight: (entry, action) => {
+      preflight: (entry, action, cwd) => {
         const executor = childExecutor();
         if (!executor.preflight) throw new Error("Trusted Goal launch preflight is unavailable");
-        return executor.preflight(withResolvedLimits(entry), action);
+        return executor.preflight(withResolvedLimits(entry), action, cwd);
       },
       prepareStart: (entry) => {
         const executor = childExecutor();
@@ -237,7 +237,8 @@ export async function createWorkflowGoals(
           throw new Error("Trusted Goal backend and repository preflight is unavailable");
         return executor.prepareStart(withResolvedLimits(entry));
       },
-      start: (entry, preparation) => childExecutor().start(withResolvedLimits(entry), preparation),
+      start: (entry, preparation, cwd) =>
+        childExecutor().start(withResolvedLimits(entry), preparation, cwd),
       prepareResume: async (entry) => {
         const executor = childExecutor();
         if (entry.child?.backend === "pi-auto" && !executor.prepareResume)
@@ -424,7 +425,11 @@ export async function createWorkflowGoals(
             toolMutation = fence;
             try {
               fence.check();
-              await delegated.mutate(sessionId, queued.request);
+              await delegated.mutate(
+                sessionId,
+                { ...queued.request, repos: queued.repos },
+                queued.cwd,
+              );
             } catch (error) {
               await delegatedStore.cancel(entry.id);
               notice.value = error instanceof Error ? error.message : String(error);

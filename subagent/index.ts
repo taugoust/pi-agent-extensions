@@ -2312,7 +2312,7 @@ export default function (pi: ExtensionAPI) {
         const executor = createDelegatedGoalExecutor({
           sessionId,
           runtimeId,
-          async preflight(entry, previous, backend) {
+          async preflight(entry, previous, backend, _action, launchCwd) {
             assertCurrentParent();
             const disposition = nativeDisposition();
             const authority = currentSubagentPermissionAuthority();
@@ -2418,7 +2418,7 @@ export default function (pi: ExtensionAPI) {
               backend === "native"
                 ? await manager.preflightGoalLaunch(
                     sessionId,
-                    retained?.spec.cwd ?? ctx.cwd,
+                    retained?.spec.cwd ?? launchCwd ?? ctx.cwd,
                     retainedIntegrationWorktree === true,
                   )
                 : undefined;
@@ -2748,6 +2748,7 @@ export default function (pi: ExtensionAPI) {
             backend = "native",
             resumePreparation,
             preflightPreparation,
+            launchCwd,
           ) {
             const preflightKey = coordinatorLaunchKey(entry, previous, backend);
             const prepared = preparedCoordinatorLaunches.get(preflightKey);
@@ -2799,7 +2800,7 @@ export default function (pi: ExtensionAPI) {
               throw new DelegatedGoalNoEffectError("Goal tool policy changed after preflight");
             return await prepared.manager.launchGoal(
               sessionId,
-              prepared.retained?.spec.cwd ?? ctx.cwd,
+              prepared.retained?.spec.cwd ?? launchCwd ?? ctx.cwd,
               {
                 task: entry.text,
                 acceptance: [MANAGED_GOAL_ACCEPTANCE],
@@ -2813,7 +2814,7 @@ export default function (pi: ExtensionAPI) {
                 entryId: entry.id,
                 backend,
                 piAutoWorkerBin,
-                repos: backend === "pi-auto" ? entry.repos : undefined,
+                repos: entry.repos,
                 policy: prepared.policy,
                 goalTools: prepared.goalTools,
                 questionnaireEnabled: prepared.goalTools.includes("questionnaire"),

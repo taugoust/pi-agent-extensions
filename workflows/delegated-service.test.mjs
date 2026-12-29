@@ -116,6 +116,7 @@ async function discoveryFixture(t, busy = true) {
   const sessionId = randomUUID();
   let starts = 0;
   const startedEntries = [];
+  const startedCwds = [];
   const runtime = {
     lifetime: createLifetime(),
     activeGoal: undefined,
@@ -145,9 +146,10 @@ async function discoveryFixture(t, busy = true) {
     async prepareStart() {
       return { backend: "native" };
     },
-    async start(e) {
+    async start(e, _preparation, cwd) {
       starts++;
       startedEntries.push(structuredClone(e));
+      startedCwds.push(cwd);
       return { taskId: "task:" + e.id, childId: "child:" + e.id, jobId: "job:" + e.id, attempt: 1 };
     },
     async pause() {},
@@ -187,6 +189,7 @@ async function discoveryFixture(t, busy = true) {
     sessionId,
     starts: () => starts,
     startedEntries,
+    startedCwds,
     settled,
     releaseExecutor,
     snapshot: (includeWorktrees) =>
@@ -3589,10 +3592,12 @@ if (process.env.TASK_BINARY)
     const backend = new TaskwarriorGoalBackend(f.ctx.sessionManager.getSessionId(), settings);
     const queued = await backend.ready();
     assert.equal(queued[0].cwd, f.ctx.cwd);
+    assert.deepEqual(queued[0].repos, ["/recorded/repo"]);
     f.ctx.cwd = join(f.ctx.cwd, "owner-moved");
     await f.service.startReadyGoals();
     assert.equal(f.starts(), 1);
-    assert.deepEqual(await backend.ready(), []);
+    assert.equal(f.startedCwds[0], queued[0].cwd);
+    assert.deepEqual(f.startedEntries[0].repos, ["/recorded/repo"]);
     assert.deepEqual(f.startedEntries[0].continuationLimits, {
       automaticTurns: 3,
       noProgressTurns: 2,
