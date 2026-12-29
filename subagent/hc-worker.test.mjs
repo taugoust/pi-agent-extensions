@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { BackgroundJobManager } from "../background-job/manager.js";
 import { JobStore } from "../background-job/store.js";
 import { SystemdBackend } from "../background-job/systemd.js";
+import { HcTerminal } from "../terminal/hc.js";
 import { ownerLockPath, takeOwnerLock } from "./owner-lock.js";
 import { TuiWorkerTmux } from "./tui-worker-tmux.js";
 import { workerRunning } from "./worker-scope.js";
@@ -36,15 +37,13 @@ test("closing the Herdr pane leaves an hc worker running and moves its job viewe
   const workers = new TuiWorkerTmux();
   const owner = { ownerSessionId: "parent-session", taskId: "task-1", attempt: 1, cwd: root };
   const pi = { parentDisposition: "native", launcher: env.PI_TUI_TEST_PI, launchMode: "none" };
+  const caller = await workers.resolveCaller();
+  const base = { ...owner, ...pi, caller, model: "harness-test/mock", workerExtension: entry };
   const worker = await workers.launch({
-    ...owner,
-    ...pi,
+    ...base,
     directory: join(root, "workers", "1"),
     groupId: `subagent-job-${"1".repeat(24)}`,
     childId: `subagent-child-${"2".repeat(24)}`,
-    caller: await workers.resolveCaller(),
-    model: "harness-test/mock",
-    workerExtension: entry,
   });
   await workers.waitReady(worker);
   env.PI_TUI_WORKER_MANIFEST = join(root, "workers", "1", "manifest.json");
@@ -78,4 +77,15 @@ test("closing the Herdr pane leaves an hc worker running and moves its job viewe
   assert.equal(await workerRunning(worker), false);
   const { terminals } = json("hc", "ls", "--all", "--json");
   assert.ok(!terminals.some((terminal) => terminal.address === worker.placement.paneId));
+
+  // A launch that fails after hc ran its terminal leaves no finished record behind.
+  const { get } = HcTerminal.prototype;
+  HcTerminal.prototype.get = () => Promise.reject(new Error("lost"));
+  const directory = join(root, "workers", "2");
+  const [groupId, childId] = [`subagent-job-${"3".repeat(24)}`, `subagent-child-${"4".repeat(24)}`];
+  await assert.rejects(workers.launch({ ...base, directory, groupId, childId }));
+  HcTerminal.prototype.get = get;
+  await workers.stopUncommittedStartup(directory);
+  const addresses = ({ terminals }) => terminals.map((terminal) => terminal.address);
+  assert.deepEqual(addresses(json("hc", "ls", "--all", "--json")), addresses({ terminals }));
 });

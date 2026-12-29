@@ -499,7 +499,7 @@ interface WorkerTerminal {
     },
     input: { groupId: string; groupWindowId?: string },
     requestPane: () => void,
-    processCreated: () => void,
+    processCreated: (placement?: { paneId: string }) => void,
   ): Promise<{ placement: { paneId: string }; panePid: number; paneProcessToken: string }>;
   present(allocated: object, groupId: string, paneTitle: string): Promise<TuiWorkerPlacement>;
   applyAlias(p: TuiWorkerPlacement, groupId: string, alias: string, window: boolean): Promise<void>;
@@ -945,11 +945,15 @@ export class TuiWorkerTmux {
     } = launch;
     launch.protocol.authorize("processCreated");
     const terminal = this.terminalFor(launch.caller);
-    const allocated = await terminal.allocate(launch, input, requestPane, () =>
-      launch.protocol.completed("processCreated"),
-    );
+    const record = (pane: { paneId: string }) =>
+      atomicPrivateJson(store.path("launch-pane.json"), pane);
+    // hc keeps a finished terminal's record, so its address is saved before anything can fail.
+    const allocated = await terminal.allocate(launch, input, requestPane, (pane) => {
+      launch.protocol.completed("processCreated");
+      if (pane) record(pane);
+    });
     const { panePid, paneProcessToken } = allocated;
-    atomicPrivateJson(store.path("launch-pane.json"), allocated.placement);
+    record(allocated.placement);
     const placement = await terminal.present(allocated, input.groupId, paneTitle);
     const m: TuiWorkerManifest = {
       protocol: 1,
