@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { BackgroundJobManager, ReapReservation } from "../background-job/manager.ts";
+import { JobStore } from "../background-job/store.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
@@ -107,45 +111,73 @@ test(
 );
 
 test(
-  "cleanup errors retain live control, expose blocking IDs, and require a new " +
-    "generation to retry",
+  "failed reap receipts retain live control until an adopted job is resolved and " +
+    "explicitly retried",
   async () => {
-    let fail = true;
+    let jobs!: BackgroundJobManager;
+    const reservation = new ReapReservation();
     await fixture(
       {
-        async prepareJobReap(preserve) {
-          if (fail)
-            throw new Error(
-              "Active jobs remain: job-123; adopted jobs require explicit resolution: job-456",
-            );
-          await preserve({ jobs: [] });
-          return () => {};
-        },
-        async jobs() {
-          return { jobs: ["job-123"] };
-        },
+        prepareJobReap: (preserve) =>
+          reservation.prepare(() => jobs.reapSession("worker", preserve)),
+        jobs: () => jobs.listReadOnlyOwners([{ sessionId: "worker" }]),
       },
       async (server, store, manifest, shutdowns) => {
-        const request = { operation: "prepare_reap" as const };
-        const firstRequestId = workerRequest(manifest, request, "repairable").requestId;
-        const response = await callTuiWorker(manifest, request, { requestId: firstRequestId });
-        assert.equal(response.ok, false);
-        assert.equal(server.sealed, false);
-        assert.equal(server.preparingReap, false);
-        assert.equal(store.readState().sealed, false);
-        assert.equal(shutdowns(), 0);
-        assert.equal(
-          (await callTuiWorker(manifest, { operation: "jobs", params: { action: "list" } })).ok,
-          true,
-        );
-        fail = false;
-        const repeated = await callTuiWorker(manifest, request, { requestId: firstRequestId });
-        assert.equal(repeated.ok, false, "same generation replays the original refusal");
-        const retryRequestId = workerRequest(manifest, request, "repairable-retry").requestId;
-        assert.equal(
-          (await callTuiWorker(manifest, request, { requestId: retryRequestId })).ok,
-          true,
-        );
+        const jobStore = new JobStore(join(store.directory, "jobs"), join(store.directory, "run"));
+        await jobStore.initialize();
+        jobs = new BackgroundJobManager(jobStore, {});
+        const log = join(store.directory, "job.log");
+        await writeFile(log, "retained output\n");
+        const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+          cwd: store.directory,
+          stdio: "pipe",
+        });
+        const exited = once(child, "exit");
+        try {
+          await once(child, "spawn");
+          const job = await jobs.adopt({
+            pid: child.pid!,
+            logPath: log,
+            cwd: store.directory,
+            sessionId: "worker",
+          });
+          const request = { operation: "prepare_reap" as const };
+          const firstRequestId = workerRequest(manifest, request, "repairable").requestId;
+          const response = await callTuiWorker(manifest, request, { requestId: firstRequestId });
+          assert.equal(response.ok, false);
+          assert.equal(response.code, "cleanup_failed");
+          assert.equal(response.receipt, "failed");
+          assert.equal(server.sealed, false);
+          assert.equal(server.preparingReap, false);
+          assert.equal(store.readState().sealed, false);
+          assert.equal(shutdowns(), 0);
+          assert.equal(child.exitCode, null);
+          assert.equal(child.signalCode, null);
+          const inventory = await callTuiWorker(manifest, {
+            operation: "jobs",
+            params: { action: "list" },
+          });
+          assert.equal(inventory.ok, true);
+          assert.deepEqual(
+            (inventory.data as any[]).map((record) => record.metadata.id),
+            [job.metadata.id],
+          );
+          child.stdin.end();
+          await exited;
+          await jobs.reap(job.metadata.id, "worker");
+          assert.deepEqual(
+            await callTuiWorker(manifest, request, { requestId: firstRequestId }),
+            response,
+          );
+          const retryRequestId = workerRequest(manifest, request, "repairable-retry").requestId;
+          assert.notEqual(retryRequestId, firstRequestId);
+          const retried = await callTuiWorker(manifest, request, { requestId: retryRequestId });
+          assert.equal(retried.ok, true);
+          assert.equal(server.sealed, true);
+        } finally {
+          child.kill();
+          await exited;
+        }
       },
     );
   },
