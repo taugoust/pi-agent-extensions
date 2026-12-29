@@ -8,6 +8,7 @@ import { HerdrPlacement } from "./herdr.js";
 import { requestHerdr } from "./herdr-rpc.js";
 import { UnsupportedTerminalOperationError, type HostedTerminal } from "./types.js";
 import type {
+  TerminalAttachment,
   TerminalTopologyBackend,
   TopologyPane,
   TopologySnapshot,
@@ -369,7 +370,9 @@ export class HerdrTopologyBackend implements TerminalTopologyBackend {
     };
   }
 
-  attachPresentation: TerminalTopologyBackend["attachPresentation"] = async (ref) => {
+  attachPresentation: TerminalTopologyBackend["attachPresentation"] = async (
+    ref,
+  ): Promise<TerminalAttachment | undefined> => {
     if (ref.backend === "hc") {
       const socketPath = canonicalSocketPath(ref.socketPath);
       if (socketPath !== ref.socketPath) return undefined;
