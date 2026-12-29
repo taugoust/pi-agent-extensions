@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { symlinkSync } from "node:fs";
+import { relative } from "node:path";
 import test from "node:test";
 import { HerdrPlacement, HerdrPlacementError } from "./dist/herdr.js";
-import { HerdrTopologyBackend, TmuxTopologyBackend, topologyPaneId } from "./dist/topology.js";
+import {
+  HerdrTopologyBackend,
+  TmuxTopologyBackend,
+  topologyPaneId,
+  environmentPaneRef,
+  findTopologyPane,
+} from "./dist/topology.js";
 import { presentationTerminalId } from "./dist/presentation.js";
 import { UnsupportedTerminalOperationError } from "./dist/types.js";
 
@@ -14,9 +22,11 @@ test("composed viewer split preserves the occupied destination", async () => {
   const before = cli("pane", "get", paneId).pane;
   const pid = cli("pane", "process-info", "--pane", paneId).process_info.shell_pid;
   const adapter = new HerdrPlacement(env.HC_BIN);
+  const hcAlias = `${env.TMPDIR}/hc.sock`;
+  symlinkSync(env.HC_SOCKET, hcAlias);
   const staged = await adapter.createViewerTab(
     { backend: "herdr", socketPath: env.HERDR_SOCKET_PATH, workspaceId: before.workspace_id },
-    { address: env.HC_ADDRESS, env: { HC_SOCKET: env.HC_SOCKET, HC_SESSION: env.HC_SESSION } },
+    { address: env.HC_ADDRESS, env: { HC_SOCKET: hcAlias, HC_SESSION: env.HC_SESSION } },
   );
   const target = { tabId: before.tab_id, paneId, direction: "right" };
   cli("pane", "zoom", paneId, "--on");
@@ -56,7 +66,9 @@ test("composed viewer split preserves the occupied destination", async () => {
       missing,
     ),
   );
-  const current = await topology.locatePane(socket, paneId);
+  const herdrAlias = `${env.TMPDIR}/herdr.sock`;
+  symlinkSync(socket, herdrAlias);
+  const current = await topology.locatePane(relative(process.cwd(), herdrAlias), paneId);
   assert.equal(current.presentation.terminalId, before.terminal_id);
   const observed = await topology.snapshot(socket);
   const native = observed.panes.find((pane) => pane.id === paneId);
@@ -72,7 +84,16 @@ test("composed viewer split preserves the occupied destination", async () => {
     env: { HC_SOCKET: env.HC_SOCKET },
   });
   assert.equal(topologyPaneId(observed, native), presentationTerminalId(current.presentation));
-  assert.equal(hosted.hosted.terminal.address, env.HC_ADDRESS);
+  for (const socketPath of [env.HC_SOCKET, relative(process.cwd(), hcAlias)]) {
+    const ref = environmentPaneRef({
+      HC_TERMINAL_SOCKET: socketPath,
+      HC_TERMINAL_ID: env.HC_ADDRESS,
+    });
+    assert.equal(findTopologyPane(observed, ref), hosted);
+    assert.equal(presentationTerminalId(ref), topologyPaneId(observed, hosted));
+  }
+  const nativeRef = environmentPaneRef({ ...env, HERDR_SOCKET_PATH: herdrAlias });
+  assert.equal(findTopologyPane(observed, nativeRef), native);
   assert.equal(await topology.serverConfirmedGone(observed.serverId), false);
   await assert.rejects(
     topology.closePane(socket, viewer.paneId, { tags: { owner: "other" } }),
@@ -102,9 +123,14 @@ test("composed viewer split preserves the occupied destination", async () => {
     argv: [process.execPath, "-e", "process.stdin.resume()"],
   });
   try {
-    const location = await tmux.locatePane(privateSocket, created.paneId);
+    const tmuxDir = `${env.TMPDIR}/tmux-alias`;
+    symlinkSync(env.TMPDIR, tmuxDir);
+    const tmuxAlias = relative(process.cwd(), `${tmuxDir}/topology.sock`);
+    const location = await tmux.locatePane(tmuxAlias, created.paneId);
     assert.equal(await tmux.locatePane(privateSocket, "%99999"), undefined);
     const snapshot = await tmux.snapshot(privateSocket);
+    const tmuxRef = environmentPaneRef({ TMUX: `${tmuxAlias},1,0`, TMUX_PANE: created.paneId });
+    assert.equal(findTopologyPane(snapshot, tmuxRef), snapshot.panes[0]);
     assert.equal(snapshot.serverId, location.serverId);
     assert.equal(
       topologyPaneId(snapshot, snapshot.panes[0]),
