@@ -3520,7 +3520,7 @@ if (process.env.TASK_BINARY)
       await manage({
         action: "create",
         objective: "Build the delivery",
-        management: { repos: ["repo/a"], depends: [first.id], priority: "H" },
+        management: { repos: [f.root], depends: [first.id], priority: "H" },
       })
     ).goal;
     assert.deepEqual(second.management.depends, [first.id]);
