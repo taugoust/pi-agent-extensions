@@ -12,7 +12,7 @@ import type {
   TopologyPane,
   TopologySnapshot,
   TopologyTarget,
-} from "./topology.js";
+} from "./topology-types.js";
 
 type Pane = {
   pane_id: string;
