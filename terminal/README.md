@@ -177,10 +177,14 @@ split it to the right. Closing the pane or detaching never stops the worker. Its
 flock keep their meaning. The record is
 `{backend:"hc", socketPath, paneId, ownershipNonce, windowId, herdr}`, where `paneId` is the hc
 address and `windowId` the group tab. Owned reap and startup stop call `kill` and then `rm` only
-after the scope stop. Rename changes only the registry alias. Jobs started inside an hc worker show
-their viewer next to the worker's Herdr pane. Once the user closed that pane, the viewer opens its
-own tab in the worker's workspace. `subagent/hc-worker.test.mjs` runs a real Pi worker this way in
-the herdr check. It also needs `PI_TUI_TEST_PI`, `tmux` on `PATH` and the Pi SDK in `node_modules`.
+after the scope stop. Later aliases update the current viewer's pane label after matching its server
+incarnation, hc socket/address and worker nonce/group labels through the shared topology snapshot.
+The group tab label changes only when requested and the viewer is still in its recorded tab and
+workspace. A moved viewer never renames a foreign tab. These are separate presentation writes, not
+atomic ownership mutations or cleanup authority. Jobs started inside an hc worker show their viewer
+next to the worker's Herdr pane. Once the user closed that pane, the viewer opens its own tab in the
+worker's workspace. `subagent/hc-worker.test.mjs` runs a real Pi worker this way in the herdr check.
+It also needs `PI_TUI_TEST_PI`, `tmux` on `PATH` and the Pi SDK in `node_modules`.
 
 ## Flat hc hosting
 
