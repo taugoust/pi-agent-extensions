@@ -359,6 +359,7 @@ test(
       continuationLimits: { automaticTurns: 8, noProgressTurns: 4 },
     };
     const started = await child.bootstrap(entry);
+    assert.ok(f.messages.some(([message]) => message.customType === "goal-prompt"));
     assert.equal(started.goal.tasks[0].id, "parent-task");
     assert.equal(started.goal.tasks[0].status, "completed");
     assert.equal(

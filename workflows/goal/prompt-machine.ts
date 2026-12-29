@@ -2,6 +2,7 @@ import { extractGoalPromptMarker, extractContinuationMarker } from "./markers.ts
 import { step as lifecycleStep } from "../../shared/goal-lifecycle-machine.ts";
 import type { ActiveGoal } from "../../shared/goal-state.ts";
 export const GOAL_CONTINUATION_MESSAGE_TYPE = "goal-continuation";
+export const GOAL_PROMPT_MESSAGE_TYPE = "goal-prompt";
 
 export interface ContinuationTicket {
   goalId: string;

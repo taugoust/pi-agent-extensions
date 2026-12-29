@@ -11,6 +11,7 @@ import {
   reconcileInactiveGoalContextContract,
 } from "./goal-contract.js";
 import { extractContinuationMarker, extractGoalPromptMarker } from "./markers.js";
+import { GOAL_PROMPT_MESSAGE_TYPE } from "./prompt-machine.ts";
 import { loadGoalStateFromSession } from "./persistence.js";
 import type { ActiveGoal } from "../../shared/goal-state.ts";
 import { step as lifecycleStep } from "../../shared/goal-lifecycle-machine.ts";
@@ -421,7 +422,9 @@ export function registerGoalLifecycle(
       abortGoalTurn(runtime, ctx);
       return;
     }
-    if (message.role === "custom") {
+    const ownedCustomPrompt =
+      message.role === "custom" && Reflect.get(message, "customType") === GOAL_PROMPT_MESSAGE_TYPE;
+    if (message.role === "custom" && !ownedCustomPrompt) {
       if (Reflect.get(message, "customType") === GOAL_CONTRACT_MESSAGE_TYPE) return;
       if (Reflect.get(message, "customType") === GOAL_CONTINUATION_MESSAGE_TYPE) {
         const prompt = typeof message.content === "string" ? message.content : "";
@@ -447,7 +450,7 @@ export function registerGoalLifecycle(
       beginNonGoalFollowUp(ctx, false);
       return;
     }
-    if (message.role !== "user") return;
+    if (message.role !== "user" && !ownedCustomPrompt) return;
     const prompt = Array.isArray(message.content)
       ? message.content
           .filter(

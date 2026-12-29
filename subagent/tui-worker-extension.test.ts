@@ -600,15 +600,13 @@ test("cancelled worker aborts synthetic turns until deliberate input", async () 
     assert.equal(cancelled.ok, true);
     const sequence = store.readState().sequence;
     const previousAborts = aborts;
-    handlers.get("before_agent_start")!(
-      {
-        messageType: "custom",
-        message: { customType: "subagent-finalizer" },
-        systemPrompt: "fixture",
-      },
-      ctx,
-    );
-    handlers.get("agent_start")!({}, ctx);
+    for (const customType of ["subagent-finalizer", "goal-continuation", "goal-prompt"]) {
+      handlers.get("before_agent_start")!(
+        { messageType: "custom", message: { customType }, systemPrompt: "fixture" },
+        ctx,
+      );
+      handlers.get("agent_start")!({}, ctx);
+    }
     assert.equal(store.readState().active, false);
     assert.equal(store.readState().sequence, sequence);
     assert.ok(aborts > previousAborts);
@@ -618,7 +616,7 @@ test("cancelled worker aborts synthetic turns until deliberate input", async () 
       ctx,
     );
     handlers.get("agent_start")!({}, ctx);
-    assert.equal(aborts, previousAborts + 2);
+    assert.equal(aborts, previousAborts + 6);
     assert.equal(store.readState().active, true);
     assert.equal(store.readState().parentCancelledIdle, undefined);
     assert.equal(store.readState().turnsCancelled, undefined);

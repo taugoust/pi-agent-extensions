@@ -286,6 +286,9 @@ test("user Stop preserves the Goal and the next user message runs", { timeout: 1
     const f = await fixture(directory, startScript);
     try {
       await f.session.prompt("Create and wait.");
+      await f.engine.sendOwnedGoalPrompt(f.ctx, f.engine.activeGoal.id, "Owned Goal work", false);
+      await f.session.waitForIdle();
+      assert.equal(f.calls, 4);
       const activation = f.engine.activeGoal.activationId;
       const off = f.session.subscribe((event) => {
         if (event.type !== "turn_start") return;
