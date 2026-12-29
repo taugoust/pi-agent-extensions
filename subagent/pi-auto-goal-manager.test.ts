@@ -904,6 +904,30 @@ test("pi-auto lifecycle references keep backend scope and validation", async () 
   }
 });
 
+test("native lifecycle references keep repository scope (#1195)", async () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  const assignment = {
+    entryId: "12345678-1234-4234-9234-123456789abc",
+    backend: "native",
+    repos: [repository.repository],
+  };
+  const retained = { ...child, spec: { model: "m", assignedGoal: assignment } };
+  const group = { id: child.jobId, children: [retained] };
+  const manifest = { assignedGoal: assignment };
+  Object.assign(manager, {
+    lifecycleContext: () => true,
+    evictRetainedGroups: () => {},
+    loadRetainedGoal: () => {},
+    owned: () => group,
+    isCurrentTaskAttempt: () => true,
+    goalRecordsAttempt: () => true,
+    manifest: () => manifest,
+  });
+  const ref = manager.goalChild(group, retained);
+  assert.deepEqual(ref.repos, assignment.repos);
+  assert.equal((await manager.goalManifest("owner", ref, assignment.entryId)).m, manifest);
+});
+
 test("pi-auto caller preflight is retryable before allocating a VM attempt", async () => {
   const manager: any = Object.create(TuiNativeManager.prototype);
   manager.ready = () => true;
