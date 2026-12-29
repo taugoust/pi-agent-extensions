@@ -45,10 +45,15 @@ stdenvNoCC.mkDerivation {
     import { resolveHcEndpoint } from "@taugoust/pi-terminal/hc-endpoint";
     import { HerdrPlacement } from "@taugoust/pi-terminal/herdr";
     import type { TerminalBackend, TerminalHost } from "@taugoust/pi-terminal/types";
+    import { hcTerminalId, herdrProjectId, herdrWorkspaceId,
+      type TerminalPresentation, type HerdrPresentation } from "@taugoust/pi-terminal/presentation";
     const backend: TerminalBackend = new TmuxTerminal("/tmux");
     const host = (): Promise<TerminalHost> => HcTerminal.discover({ socketPath: "/hc.sock" });
     const endpoint: () => Promise<string> = resolveHcEndpoint;
     const placement = new HerdrPlacement("/hc");
+    const presentationIds = (ref: TerminalPresentation, viewer: HerdrPresentation): string[] =>
+      ref.backend === "hc"
+        ? [hcTerminalId(ref), herdrProjectId(viewer), herdrWorkspaceId(viewer)] : [];
     TS
     tsc --strict --skipLibCheck --module nodenext --target es2022 consumer.mts
     node --no-experimental-strip-types consumer.mjs

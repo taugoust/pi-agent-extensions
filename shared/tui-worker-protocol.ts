@@ -6,6 +6,7 @@
 import type { GuidanceBinding } from "./guidance-contract.ts";
 import type { DedicatedGoalPolicy } from "../subagent/goal-policy.ts";
 import { readFile } from "node:fs/promises";
+import type { HerdrPresentation } from "../terminal/presentation.ts";
 
 export type ManagedGoalAssignment = {
   entryId: string;
@@ -50,7 +51,10 @@ export type HcWorkerPlacement = {
   paneId: string;
   ownershipNonce: string;
   windowId: string;
-  herdr: { socketPath: string; workspaceId: string; paneId: string };
+  herdr: Omit<HerdrPresentation, "backend" | "tabId" | "socketInode"> & {
+    /** Absent in retained manifests without a recorded presentation epoch. */
+    socketInode?: string;
+  };
 };
 export type TuiWorkerPlacement = TmuxWorkerPlacement | HcWorkerPlacement;
 /** Where an hc route places new workers. */
@@ -298,9 +302,13 @@ function object(value: unknown): Record<string, unknown> {
     throw new Error("Expected protocol object");
   return value as Record<string, unknown>;
 }
-function exactKeys(value: Record<string, unknown>, keys: readonly string[]): void {
+function exactKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+  optional: readonly string[] = [],
+): void {
   if (
-    Object.keys(value).some((key) => !keys.includes(key)) ||
+    Object.keys(value).some((key) => !keys.includes(key) && !optional.includes(key)) ||
     keys.some((key) => !Object.hasOwn(value, key))
   ) {
     throw new Error("Unexpected or missing protocol field");
@@ -328,7 +336,7 @@ export function parseTuiWorkerPlacement(value: unknown): TuiWorkerPlacement {
   if (data.backend === "hc") {
     exactKeys(data, ["backend", "socketPath", "paneId", "ownershipNonce", "windowId", "herdr"]);
     const herdr = object(data.herdr);
-    exactKeys(herdr, ["socketPath", "workspaceId", "paneId"]);
+    exactKeys(herdr, ["socketPath", "workspaceId", "paneId"], ["socketInode"]);
     const id = (value: unknown) => text(value, 128, /^[a-zA-Z0-9:._-]+$/);
     return {
       backend: "hc",
@@ -338,6 +346,9 @@ export function parseTuiWorkerPlacement(value: unknown): TuiWorkerPlacement {
       windowId: id(data.windowId),
       herdr: {
         socketPath: text(herdr.socketPath, 4096, /^\//),
+        ...(herdr.socketInode === undefined
+          ? {}
+          : { socketInode: text(herdr.socketInode, 64, /^[0-9]+$/) }),
         workspaceId: id(herdr.workspaceId),
         paneId: id(herdr.paneId),
       },

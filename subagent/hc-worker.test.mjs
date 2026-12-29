@@ -9,6 +9,7 @@ import { BackgroundJobManager } from "../background-job/manager.js";
 import { JobStore } from "../background-job/store.js";
 import { SystemdBackend } from "../background-job/systemd.js";
 import { HcTerminal } from "../terminal/hc.js";
+import { herdrProjectId, herdrWorkspaceId } from "../terminal/presentation.js";
 import { ownerLockPath, takeOwnerLock } from "./owner-lock.js";
 import { TuiWorkerTmux } from "./tui-worker-tmux.js";
 import { workerRunning } from "./worker-scope.js";
@@ -17,7 +18,6 @@ import { workerRunning } from "./worker-scope.js";
 const env = process.env;
 env.HERDR_ENV = "1";
 const json = (file, ...args) => JSON.parse(execFileSync(file, args, { encoding: "utf8" }));
-const panes = () => json(env.HERDR_BIN, "api", "snapshot").result.snapshot.panes;
 
 test("closing the Herdr pane leaves an hc worker running and moves its job viewers", async () => {
   const root = await mkdtemp(join(env.HOME, "hc-worker-"));
@@ -52,13 +52,10 @@ test("closing the Herdr pane leaves an hc worker running and moves its job viewe
   const runner = fileURLToPath(new URL("../background-job/runner.mjs", import.meta.url));
   const backend = new SystemdBackend(store, "tmux", process.execPath, runner);
   const jobs = new BackgroundJobManager(store, backend);
-  const startJob = async () => {
-    const before = panes().map((pane) => pane.pane_id);
-    const { metadata } = await jobs.start({ command: "sleep 60", cwd: root });
-    return [metadata.id, panes().find((pane) => !before.includes(pane.pane_id))];
-  };
-  const [joined, next] = await startJob();
-  assert.equal(next.tab_id, worker.placement.windowId);
+  const joined = await jobs.start({ command: "sleep 60", cwd: root });
+  const next = (await store.readLaunch(joined.metadata.id)).presentation;
+  assert.equal(next.herdr.tabId, worker.placement.windowId);
+  assert.equal(next.herdr.socketInode, worker.placement.herdr.socketInode);
   json(env.HERDR_BIN, "pane", "close", worker.placement.herdr.paneId);
   // hc runs a terminal headless at 200 columns again once its last viewer has left.
   const events = spawn("hc", ["events", "--terminal", worker.placement.paneId, "--json"]);
@@ -68,10 +65,13 @@ test("closing the Herdr pane leaves an hc worker running and moves its job viewe
   }
   events.kill();
   assert.equal(await workerRunning(worker), true);
-  const [alone, own] = await startJob();
-  assert.equal(own.workspace_id, next.workspace_id);
-  assert.notEqual(own.tab_id, worker.placement.windowId);
-  for (const id of [joined, alone]) await jobs.cancel(id);
+  const alone = await jobs.start({ command: "sleep 60", cwd: root });
+  const own = (await store.readLaunch(alone.metadata.id)).presentation;
+  const actual = json(env.HERDR_BIN, "pane", "get", own.herdr.paneId).result.pane;
+  assert.equal(actual.tab_id, own.herdr.tabId);
+  assert.equal(herdrProjectId(next.herdr), herdrProjectId(own.herdr));
+  assert.notEqual(herdrWorkspaceId(next.herdr), herdrWorkspaceId(own.herdr));
+  for (const job of [joined, alone]) await jobs.cancel(job.metadata.id);
 
   await workers.reap(worker);
   assert.equal(await workerRunning(worker), false);

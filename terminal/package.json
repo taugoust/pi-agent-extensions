@@ -29,6 +29,10 @@
     "./herdr": {
       "types": "./dist/herdr.d.ts",
       "default": "./dist/herdr.js"
+    },
+    "./presentation": {
+      "types": "./dist/presentation.d.ts",
+      "default": "./dist/presentation.js"
     }
   }
 }

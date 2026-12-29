@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readdir, readFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -31,11 +31,25 @@ test("closing the Herdr viewer leaves the job and its follower running", async (
   assert.equal(viewer.tab_id, herdr("pane", "get", env.HERDR_PANE_ID).pane.tab_id);
   const [follower, ...others] = hc("ls", "--label", `pi.job=${job.metadata.id}`).terminals;
   assert.deepEqual(others, []);
+  assert.deepEqual((await store.readLaunch(job.metadata.id)).presentation, {
+    backend: "hc",
+    socketPath: await realpath(env.HC_SOCKET),
+    address: follower.address,
+    herdr: {
+      backend: "herdr",
+      socketPath: await realpath(env.HERDR_SOCKET_PATH),
+      socketInode: (await stat(env.HERDR_SOCKET_PATH, { bigint: true })).ino.toString(),
+      workspaceId: viewer.workspace_id,
+      tabId: viewer.tab_id,
+      paneId: viewer.pane_id,
+    },
+  });
   const environ = await readFile(`/proc/${hc("get", follower.address).pid}/environ`, "utf8");
   assert.ok(environ.split("\0").includes(`XDG_RUNTIME_DIR=${env.XDG_RUNTIME_DIR}`));
   herdr("pane", "wait-output", viewer.pane_id, "--match", "tick");
   herdr("pane", "close", viewer.pane_id);
   assert.ok(!panes().some((pane) => pane.pane_id === viewer.pane_id));
+  assert.equal((await jobs.get(job.metadata.id)).status, "running");
   assert.equal(hc("wait", follower.address, "--output", "tick").reason, "output");
   await jobs.cancel(job.metadata.id);
   assert.equal(hc("wait", follower.address).reason, "exit");

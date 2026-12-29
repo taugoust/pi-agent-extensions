@@ -1,3 +1,4 @@
+import { realpath, stat } from "node:fs/promises";
 import type { HcWorkerCaller, HcWorkerPlacement } from "../shared/tui-worker-protocol.ts";
 import { resolveExecutable } from "../background-job/manager.ts";
 import { hcLaunchEnvironment, reachHc, resolveHcEndpoint } from "../terminal/hc-endpoint.ts";
@@ -21,12 +22,13 @@ export class HcWorkerTerminal {
     env: NodeJS.ProcessEnv,
     worker?: HcWorkerPlacement,
   ): Promise<HcWorkerCaller> {
-    const socketPath = worker?.socketPath ?? (await resolveHcEndpoint(env));
-    await reachHc(socketPath);
+    const selectedSocket = worker?.socketPath ?? (await resolveHcEndpoint(env));
+    await reachHc(selectedSocket);
+    const socketPath = await realpath(selectedSocket);
+    const herdrSocket = await realpath(worker?.herdr.socketPath ?? env.HERDR_SOCKET_PATH!);
     const herdr = new HerdrPlacement(await resolveExecutable("hc"));
     const { workspaceId } =
-      worker?.herdr ?? (await herdr.locatePane(env.HERDR_SOCKET_PATH!, env.HERDR_PANE_ID!));
-    const herdrSocket = worker?.herdr.socketPath ?? env.HERDR_SOCKET_PATH!;
+      worker?.herdr ?? (await herdr.locatePane(herdrSocket, env.HERDR_PANE_ID!));
     return { backend: "hc", socketPath, herdr: { socketPath: herdrSocket, workspaceId } };
   }
   preflightMutations(): void {}
@@ -44,6 +46,7 @@ export class HcWorkerTerminal {
     processCreated: (placement: HcTerminalRef) => void,
   ) {
     const { caller, shell, cwd, nonce, windowName } = launch;
+    const socketInode = (await stat(caller.herdr.socketPath, { bigint: true })).ino.toString();
     const host = await reachHc(this.socketPath);
     const herdr = new HerdrPlacement(await resolveExecutable("hc"));
     const groupTab =
@@ -70,7 +73,7 @@ export class HcWorkerTerminal {
       panePid,
       paneProcessToken: await processIdentity(panePid),
       joined: groupTab !== undefined,
-      view: { herdr, caller, windowName, groupTab },
+      view: { herdr, caller, socketInode, windowName, groupTab },
     };
   }
   /** Places the viewer after the caller has recorded the terminal. */
@@ -79,12 +82,12 @@ export class HcWorkerTerminal {
     _groupId: string,
     paneTitle: string,
   ): Promise<HcWorkerPlacement> {
-    const { herdr, caller, windowName, groupTab } = allocated.view;
+    const { herdr, caller, socketInode, windowName, groupTab } = allocated.view;
     let viewer = await herdr.createViewerTab(
       { backend: "herdr", ...caller.herdr },
       {
         address: allocated.placement.paneId,
-        env: { HC_SOCKET: this.socketPath },
+        env: { HC_SOCKET: allocated.placement.socketPath },
         label: paneTitle,
         tabLabel: windowName,
       },
@@ -95,7 +98,7 @@ export class HcWorkerTerminal {
     return {
       ...allocated.placement,
       windowId: viewer.tabId,
-      herdr: { socketPath, workspaceId, paneId },
+      herdr: { socketPath, socketInode, workspaceId, paneId },
     };
   }
   /** Aliases stay canonical in the harness registry. Herdr labels have no guarded update. */

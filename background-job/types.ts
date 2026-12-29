@@ -59,9 +59,9 @@ export type JobLaunch = {
   invocationId?: string;
   outputPath: string;
   launchedAt: string;
+  presentation?: import("../terminal/presentation.ts").TerminalPresentation;
 } & TmuxViewer;
 
-/** Herdr hc viewers end with the unit and need no record. */
 export type TmuxViewer =
   | { viewerSocketPath: string; paneId: string }
   | { viewerSocketPath?: undefined; paneId?: undefined };
