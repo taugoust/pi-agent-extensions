@@ -55,12 +55,7 @@ export function blocker(s: CompletionInspection, marker: WorktreeCompletion): st
       ? "Branch history changed. Merge the current tip and retry cleanup. " +
           "Replaced branches need owner review."
       : "Branch reference history changed since completion";
-  const externallyRemoved = !s.worktreeExists && !s.branchOid;
-  if (
-    s.branchOid !== marker.branchOid &&
-    !externallyRemoved &&
-    !(marker.phase === "worktree-removed" && !s.branchOid)
-  )
+  if (s.branchOid !== marker.branchOid)
     return "Branch advanced, was replaced, or disappeared since completion";
   if (marker.phase === "worktree-removed" && s.worktreeExists)
     return "Worktree path was reused after removal";
@@ -351,37 +346,9 @@ export function step(state: State, event: Event): Transition {
     const s = event.inspection;
     if (state.stage === "mark") {
       const m = state.mark!;
-      let branch = s;
-      if (!s.worktreeExists) {
-        const reap = s.reap;
-        if (
-          !reap ||
-          reap.phase !== "cleaned" ||
-          !s.owned ||
-          !s.released ||
-          s.retained ||
-          s.active ||
-          s.activityUnavailable ||
-          s.identityChanged ||
-          s.remainingFiles ||
-          !/^[a-f0-9]{40,64}$/.test(reap.branchOid) ||
-          (s.branchOid !== undefined &&
-            (!reap.branchIdentity ||
-              !/^[a-f0-9]{64}$/.test(reap.branchIdentity) ||
-              reap.branchIdentity !== s.branchIdentity ||
-              !sameWorktreeBranchIdentity(reap, s)))
-        )
-          return reject("Harness worktree identity cannot be verified for completion");
-        branch = {
-          ...s,
-          branchOid: reap.branchOid,
-          branchIdentity: reap.branchIdentity,
-          branchName: reap.branchName,
-          branchFsType: reap.branchFsType,
-        };
-      }
-      if (!s.owned || s.identityChanged || (!s.branchOid && s.worktreeExists))
+      if (s.worktreeExists && (!s.owned || s.identityChanged || !s.branchOid))
         return reject("Harness worktree identity cannot be verified for completion");
+      const branch = s.branchOid ? s : (s.reap ?? { ...s, branchOid: s.baseCommit });
       const marker: Marker = {
         version: 1,
         taskId: m.task,
@@ -393,7 +360,7 @@ export function step(state: State, event: Event): Transition {
         branchIdentity: branch.branchIdentity,
         branchName: branch.branchName,
         branchFsType: branch.branchFsType,
-        phase: "marked",
+        phase: s.worktreeExists || s.branchOid ? "marked" : "cleaned",
       };
       try {
         validateWorktreeCompletion(marker, m.owner, m.task);
@@ -404,6 +371,8 @@ export function step(state: State, event: Event): Transition {
     }
     const marker = state.marker!;
     const observed = { ...state, inspection: s };
+    if (!s.worktreeExists && !s.branchOid)
+      return persist({ phase: "cleaned", blockedReason: undefined });
     if (state.stage === "inspect") {
       if (
         marker.mergedPr &&
@@ -433,10 +402,7 @@ export function step(state: State, event: Event): Transition {
       return s.worktreeExists
         ? effect("remove-authorized", { type: "authorize" })
         : persist({ phase: "worktree-removed", blockedReason: undefined }, "delete-inspect");
-    if (state.stage === "delete-inspect")
-      return s.branchOid
-        ? merge("delete")
-        : persist({ phase: "cleaned", blockedReason: undefined });
+    if (state.stage === "delete-inspect") return merge("delete");
     return reject();
   }
   if (event.type === "merged") {

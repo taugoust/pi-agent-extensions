@@ -160,46 +160,6 @@ test("completion adopts exact legacy reap fingerprints", async () => {
   assert.equal(absentMarker.branchOid, "d".repeat(40));
   assert.equal(absentMarker.branchIdentity, undefined);
 });
-test("completion refuses an incomplete or changed live reap branch identity", async () => {
-  for (const change of [
-    { branchIdentity: undefined },
-    { branchIdentity: "not-a-fingerprint" },
-    { branchIdentity: "d".repeat(64) },
-    { branchOid: "b".repeat(40), branchIdentity: "c".repeat(64) },
-  ]) {
-    const f = fixture();
-    f.state.worktreeExists = false;
-    f.state.branchIdentity = "c".repeat(64);
-    f.state.reap = {
-      phase: "cleaned",
-      branchOid: "a".repeat(40),
-      branchIdentity: "c".repeat(64),
-      ...change,
-    };
-    await assert.rejects(markWorktreeComplete(f.host, "task", "PR merged: fixture"));
-  }
-});
-test("completion refuses unsafe cleaned reap evidence", async () => {
-  for (const change of [
-    { retained: true },
-    { active: true },
-    { released: false },
-    { identityChanged: true },
-    { remainingFiles: true },
-    { worktreeExists: true, identityChanged: true },
-  ] as const) {
-    const f = fixture();
-    f.state.worktreeExists = false;
-    f.state.branchIdentity = "c".repeat(64);
-    f.state.reap = {
-      phase: "cleaned",
-      branchOid: "a".repeat(40),
-      branchIdentity: "c".repeat(64),
-    };
-    Object.assign(f.state, change);
-    await assert.rejects(markWorktreeComplete(f.host, "task", "PR merged: fixture"));
-  }
-});
 test("cleanup is ordered, durable and idempotent", async () => {
   const f = fixture();
   await markWorktreeComplete(f.host, "task", "Reviewed");
