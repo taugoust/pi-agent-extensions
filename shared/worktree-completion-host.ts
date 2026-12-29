@@ -153,7 +153,7 @@ export function ownedWorktreeCompletionHost(
   const refreshReapRemotes = (repository: string) => {
     let refresh = reapRemoteRefreshes.get(repository);
     if (!refresh) {
-      refresh = fetchRemoteDefaults(repository, signal);
+      refresh = fetchReapRemotes(repository, signal);
       reapRemoteRefreshes.set(repository, refresh);
     }
     return refresh;
@@ -471,7 +471,7 @@ export function ownedWorktreeCompletionHost(
       current();
       const r = await record(task);
       if (head) return isAncestor(oid, head, r.commonDir, signal);
-      return inRemoteDefaultBranch(oid, r.commonDir, signal);
+      return inRemoteBranch(oid, r.commonDir, signal);
     },
     commitMergedForReap: async (subjectOwner, task, oid, head) => {
       current();
@@ -479,7 +479,7 @@ export function ownedWorktreeCompletionHost(
       if (head) return isAncestor(oid, head, r.commonDir, signal);
       await refreshReapRemotes(r.commonDir);
       current();
-      return inRemoteDefaultBranch(oid, r.commonDir, signal);
+      return inRemoteBranch(oid, r.commonDir, signal);
     },
   };
   async function requireMergedRemoval(r: OwnedWorktree, inspection: CompletionInspection) {
@@ -526,7 +526,7 @@ export function ownedWorktreeCompletionHost(
       genericAbsenceReconciled: false,
       baseMerged:
         inspection.branchOid !== undefined &&
-        (await inRemoteDefaultBranch(inspection.branchOid, r.commonDir, signal)),
+        (await inRemoteBranch(inspection.branchOid, r.commonDir, signal)),
     });
     if (!decision.ok) throw new Error(decision.error);
     if (decision.state.decision !== "remove")
@@ -616,7 +616,7 @@ export function ownedWorktreeCompletionHost(
         baseMerged:
           unused ||
           (inspection.branchOid !== undefined &&
-            (await inRemoteDefaultBranch(inspection.branchOid, r.commonDir, signal))),
+            (await inRemoteBranch(inspection.branchOid, r.commonDir, signal))),
       });
       if (!decision.ok) throw new Error(decision.error);
       if (decision.state.decision !== "delete-branch")
@@ -643,62 +643,10 @@ async function isAncestor(
   }
 }
 
-/** A squash is contained only when every changed path still has its exact final blob and mode.
- * Later edits to those paths, including reverted squashes, conservatively keep the worktree. */
-async function treeChangesContained(
-  oid: string,
-  head: string,
-  repository: string,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  try {
-    const trees = (
-      await worktreeGit(["rev-parse", `${oid}^{tree}`, `${head}^{tree}`], repository, signal)
-    )
-      .trim()
-      .split("\n");
-    if (trees[0] === trees[1]) return true;
-    const bases = (await worktreeGit(["merge-base", "--all", oid, head], repository, signal))
-      .trim()
-      .split("\n");
-    if (bases.length !== 1 || !bases[0]) return false;
-    const diffOptions = [
-      "--no-ext-diff",
-      "--no-textconv",
-      "--no-renames",
-      "--no-relative",
-      "--ignore-submodules=none",
-    ];
-    const changed = await worktreeGit(
-      ["diff", ...diffOptions, "--name-only", "-z", bases[0], oid, "--"],
-      repository,
-      signal,
-    );
-    // The Git transport decodes UTF-8. Never guess a path if decoding lost bytes.
-    if (changed.includes("\ufffd")) return false;
-    const paths = changed.split("\0").filter(Boolean);
-    if (paths.length === 0) return true;
-    await worktreeGit(
-      ["--literal-pathspecs", "diff", ...diffOptions, "--quiet", oid, head, "--", ...paths],
-      repository,
-      signal,
-    );
-    return true;
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    return false;
-  }
-}
-
-/** Refresh only configured remote defaults. The host shares this bounded fetch across a reap. */
-async function fetchRemoteDefaults(repository: string, signal?: AbortSignal): Promise<void> {
+/** Refresh remote branches once per repository during a reap. */
+async function fetchReapRemotes(repository: string, signal?: AbortSignal): Promise<void> {
   const remotes = (await worktreeGit(["remote"], repository, signal)).split("\n").filter(Boolean);
   for (const remote of remotes) {
-    const prefix = `refs/remotes/${remote}/`;
-    const branch = (
-      await worktreeGit(["for-each-ref", "--format=%(symref)", `${prefix}HEAD`], repository, signal)
-    ).trim();
-    if (!branch) continue;
     await worktreeGit(
       [
         "fetch",
@@ -706,41 +654,12 @@ async function fetchRemoteDefaults(repository: string, signal?: AbortSignal): Pr
         "--no-recurse-submodules",
         "--",
         remote,
-        `+refs/heads/${branch.slice(prefix.length)}:${branch}`,
+        `+refs/heads/*:refs/remotes/${remote}/*`,
       ],
       repository,
       signal,
     );
   }
-}
-
-/** Use remote defaults, not a provisioning selected base. Reap refreshes these first. */
-async function inRemoteDefaultBranch(
-  oid: string,
-  repository: string,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  const symrefs = await worktreeGit(
-    ["for-each-ref", "--format=%(symref)", "refs/remotes/"],
-    repository,
-    signal,
-  );
-  const defaults = symrefs.split("\n").filter(Boolean);
-  for (const branch of defaults) {
-    try {
-      const head = (
-        await worktreeGit(["rev-parse", "--verify", `${branch}^{commit}`], repository, signal)
-      ).trim();
-      if (
-        (await isAncestor(oid, head, repository, signal)) ||
-        (await treeChangesContained(oid, head, repository, signal))
-      )
-        return true;
-    } catch (error) {
-      if (signal?.aborted) throw error;
-    }
-  }
-  return false;
 }
 
 /** True when a remote-tracking branch contains the commit, so the work is pushed. */
