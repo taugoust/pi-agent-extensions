@@ -53,6 +53,8 @@ import {
   type TmuxViewer,
 } from "./types.ts";
 
+import type { TerminalPresentation } from "../terminal/presentation.ts";
+
 const MAX_JSON_BYTES = 128 * 1024;
 const MAX_START_RESERVATIONS = 128;
 const LOCK_WAIT_MS = 5_000;
@@ -215,7 +217,7 @@ export function parseLaunch(value: unknown): JobLaunch {
   exactKeys(
     data,
     ["schemaVersion", "launchedAt", "unit", "outputPath"],
-    ["invocationId", "viewerSocketPath", "paneId"],
+    ["invocationId", "viewerSocketPath", "paneId", "presentation"],
   );
   if (data.schemaVersion !== JOB_SCHEMA_VERSION) throw new Error("unsupported job launch schema");
   const unit = string(data.unit, "systemd unit", 128);
@@ -241,7 +243,53 @@ export function parseLaunch(value: unknown): JobLaunch {
       : { invocationId: string(data.invocationId, "systemd invocation", 32) }),
     outputPath,
     ...tmux,
+    ...(data.presentation === undefined
+      ? {}
+      : { presentation: parsePresentation(data.presentation) }),
     launchedAt: iso(data.launchedAt, "launch time"),
+  };
+}
+
+function parsePresentation(value: unknown): TerminalPresentation {
+  const data = object(value, "job presentation");
+  const socketPath = string(data.socketPath, "presentation socket path", 4096);
+  if (!socketPath.startsWith("/")) throw new Error("invalid presentation socket path");
+  if (data.backend === "tmux") {
+    exactKeys(data, ["backend", "socketPath", "serverPid", "serverStartToken", "paneId"]);
+    const paneId = string(data.paneId, "presentation pane id", 64);
+    if (!/^%[0-9]+$/.test(paneId)) throw new Error("invalid presentation pane id");
+    return {
+      backend: "tmux",
+      socketPath,
+      serverPid: integer(data.serverPid, "presentation server pid", 1),
+      serverStartToken: string(data.serverStartToken, "presentation server start token", 256),
+      paneId,
+    };
+  }
+  if (data.backend !== "hc") throw new Error("invalid presentation backend");
+  exactKeys(data, ["backend", "socketPath", "address"], ["herdr"]);
+  let herdr: Extract<TerminalPresentation, { backend: "hc" }>["herdr"];
+  if (data.herdr !== undefined) {
+    const ref = object(data.herdr, "Herdr viewer");
+    exactKeys(ref, ["backend", "socketPath", "socketInode", "workspaceId", "tabId", "paneId"]);
+    const socketPath = string(ref.socketPath, "Herdr socket path", 4096);
+    const socketInode = string(ref.socketInode, "Herdr socket inode", 64);
+    if (ref.backend !== "herdr" || !socketPath.startsWith("/") || !/^[0-9]+$/.test(socketInode))
+      throw new Error("invalid Herdr viewer");
+    herdr = {
+      backend: "herdr",
+      socketPath,
+      socketInode,
+      workspaceId: string(ref.workspaceId, "Herdr workspace id", 512),
+      tabId: string(ref.tabId, "Herdr tab id", 512),
+      paneId: string(ref.paneId, "Herdr pane id", 512),
+    };
+  }
+  return {
+    backend: "hc",
+    socketPath,
+    address: string(data.address, "hc address", 512),
+    ...(herdr ? { herdr } : {}),
   };
 }
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -149,6 +149,14 @@ if (process.argv[2] === "starter") {
     const [viewerSession, viewerWindow] = await location(record.launch.paneId);
     assert.equal(viewerSession, session);
     assert.notEqual(viewerWindow, window);
+    const serverPid = Number(await f.call("display-message", "-p", "#{pid}"));
+    assert.deepEqual((await f.store.readLaunch(record.metadata.id)).presentation, {
+      backend: "tmux",
+      socketPath: await realpath(f.store.socketPath),
+      serverPid,
+      serverStartToken: (await readProcessIdentityAsync(serverPid)).startToken,
+      paneId: record.launch.paneId,
+    });
   });
 
   test("reap closes a live viewer after its starter crashes before publication", async (t) => {
@@ -295,7 +303,8 @@ if (process.argv[2] === "starter") {
   test("recorded launch reap does not inspect unpublished launch evidence", async (t) => {
     const f = await fixture(t);
     const other = await f.unrelated();
-    await f.store.writeLaunch(f.id, f.launch);
+    await f.store.writeLaunch(f.id, { ...f.launch, presentation: undefined });
+    assert.equal((await f.store.readLaunch(f.id)).presentation, undefined);
     await writeFile(f.intentPath, "invalid JSON");
     await f.manager.reap(f.id);
     assert.deepEqual(await f.panes(), [other]);

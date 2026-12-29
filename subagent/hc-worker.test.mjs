@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
@@ -9,6 +9,7 @@ import { BackgroundJobManager } from "../background-job/manager.js";
 import { JobStore } from "../background-job/store.js";
 import { SystemdBackend } from "../background-job/systemd.js";
 import { HcTerminal } from "../terminal/hc.js";
+import { hcTerminalId, herdrProjectId, herdrWorkspaceId } from "../terminal/presentation.js";
 import { ownerLockPath, takeOwnerLock } from "./owner-lock.js";
 import { TuiWorkerTmux } from "./tui-worker-tmux.js";
 import { workerRunning } from "./worker-scope.js";
@@ -46,6 +47,12 @@ test("closing the Herdr pane leaves an hc worker running and moves its job viewe
     childId: `subagent-child-${"2".repeat(24)}`,
   });
   await workers.waitReady(worker);
+  assert.equal(worker.placement.socketPath, await realpath(env.HC_SOCKET));
+  assert.equal(worker.placement.herdr.socketPath, await realpath(env.HERDR_SOCKET_PATH));
+  assert.equal(
+    worker.placement.herdr.socketInode,
+    (await stat(env.HERDR_SOCKET_PATH, { bigint: true })).ino.toString(),
+  );
   env.PI_TUI_WORKER_MANIFEST = join(root, "workers", "1", "manifest.json");
   const store = new JobStore(join(root, "jobs"), join(root, "jobs-runtime"));
   await store.initialize();
@@ -54,10 +61,14 @@ test("closing the Herdr pane leaves an hc worker running and moves its job viewe
   const jobs = new BackgroundJobManager(store, backend);
   const startJob = async () => {
     const before = panes().map((pane) => pane.pane_id);
-    const { metadata } = await jobs.start({ command: "sleep 60", cwd: root });
-    return [metadata.id, panes().find((pane) => !before.includes(pane.pane_id))];
+    const { metadata, launch } = await jobs.start({ command: "sleep 60", cwd: root });
+    return [
+      metadata.id,
+      panes().find((pane) => !before.includes(pane.pane_id)),
+      launch.presentation,
+    ];
   };
-  const [joined, next] = await startJob();
+  const [joined, next, joinedPresentation] = await startJob();
   assert.equal(next.tab_id, worker.placement.windowId);
   json(env.HERDR_BIN, "pane", "close", worker.placement.herdr.paneId);
   // hc runs a terminal headless at 200 columns again once its last viewer has left.
@@ -68,9 +79,13 @@ test("closing the Herdr pane leaves an hc worker running and moves its job viewe
   }
   events.kill();
   assert.equal(await workerRunning(worker), true);
-  const [alone, own] = await startJob();
+  const [alone, own, alonePresentation] = await startJob();
   assert.equal(own.workspace_id, next.workspace_id);
   assert.notEqual(own.tab_id, worker.placement.windowId);
+  const [joinedGroup, ownGroup] = [joinedPresentation.herdr, alonePresentation.herdr];
+  assert.equal(herdrProjectId(joinedGroup), herdrProjectId(ownGroup));
+  assert.notEqual(herdrWorkspaceId(joinedGroup), herdrWorkspaceId(ownGroup));
+  assert.notEqual(hcTerminalId(joinedPresentation), hcTerminalId(alonePresentation));
   for (const id of [joined, alone]) await jobs.cancel(id);
 
   await workers.reap(worker);
