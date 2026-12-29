@@ -3571,27 +3571,28 @@ if (process.env.TASK_BINARY)
     const f = await discoveryFixture(t, false);
     const manage = (params) =>
       f.service.manageSavedGoal({ scope: "saved", request_id: randomUUID(), ...params }, f.ctx);
+    f.runtime.settings.continuationLimits = { automaticTurns: 3, noProgressTurns: 2 };
     const first = (await manage({ action: "create", objective: "Prepare the source" })).goal;
     const second = (
       await manage({
         action: "create",
         objective: "Build the delivery",
-        management: { depends: [first.id] },
+        management: { repos: ["/recorded/repo"], depends: [first.id] },
       })
     ).goal;
     await manage({ action: "start", goal_id: second.id });
-    f.runtime.settings.continuationLimits = { automaticTurns: 3, noProgressTurns: 2 };
     await manage({
       action: "complete",
       goal_id: first.id,
       summary: "Prepared source and verified its contents.",
     });
-    await f.service.startReadyGoals();
-    assert.equal(f.starts(), 0);
     const backend = new TaskwarriorGoalBackend(f.ctx.sessionManager.getSessionId(), settings);
-    assert.deepEqual(await backend.ready(), []);
-    await manage({ action: "start", goal_id: second.id });
+    const queued = await backend.ready();
+    assert.equal(queued[0].cwd, f.ctx.cwd);
+    f.ctx.cwd = join(f.ctx.cwd, "owner-moved");
+    await f.service.startReadyGoals();
     assert.equal(f.starts(), 1);
+    assert.deepEqual(await backend.ready(), []);
     assert.deepEqual(f.startedEntries[0].continuationLimits, {
       automaticTurns: 3,
       noProgressTurns: 2,

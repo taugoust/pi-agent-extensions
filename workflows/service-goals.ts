@@ -407,7 +407,7 @@ export async function createWorkflowGoals(
         try {
           for (const queued of await delegatedStore.ready()) {
             current();
-            if (queued.cwd !== context().cwd || executionUnavailableReason()) continue;
+            if (executionUnavailableReason()) continue;
             await delegated.refresh();
             const entry = delegated
               .snapshot()
@@ -415,11 +415,10 @@ export async function createWorkflowGoals(
             const fence = {
               check() {
                 if (
-                  context().cwd !== queued.cwd ||
                   JSON.stringify(queued.limits) !==
-                    JSON.stringify(withResolvedLimits(entry).continuationLimits)
+                  JSON.stringify(withResolvedLimits(entry).continuationLimits)
                 )
-                  throw new Error("Goal launch context or limits changed. Start it again.");
+                  throw new Error("Goal launch limits changed. Start it again.");
               },
             };
             toolMutation = fence;
