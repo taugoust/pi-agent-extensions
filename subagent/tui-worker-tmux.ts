@@ -774,7 +774,7 @@ export class TuiWorkerTmux {
           input.displayName ??
           paneTitle.replace(/^agt-/, "").replace(/-/g, " ").split(/\s+/).slice(0, 4).join(" "),
       };
-      const identity = { ...input, runtimeId, controlSocket };
+      const identity = { ...input, runtimeId, controlSocket, workerEpoch };
       for (const [key, name] of Object.entries(TUI_WORKER_DISCOVERY_ENV)) {
         if (piAuto && key === "childId") continue;
         identityEnv[name] = String(identity[key as keyof typeof identity]);

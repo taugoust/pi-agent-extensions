@@ -152,8 +152,8 @@ with the same request ID; persisted intent without confirmed dispatch returns `a
 automatic replay. Receipt capacity fails closed.
 
 Private manifests are 0600 under validated 0700 directories. Public discovery uses an explicit
-allowlist and omits control/operator credentials. Launcher-set
-`PI_HARNESS_{PARENT_SESSION_ID,TASK_ID,GROUP_ID,CHILD_ID,ATTEMPT,RUNTIME_ID,CONTROL_SOCKET}` are
+allowlist and omits control/operator credentials. Launcher-set `PI_HARNESS_*` variables for parent
+session, task, group, child, attempt, runtime, control socket and worker epoch are
 identity/discovery, not authorization.
 
 Root list/tasks merge native and retained legacy inventory. Public `yield` returns one immediate
@@ -308,6 +308,12 @@ only, the worker emits:
 ```ts
 pi.events.emit("harness-runtime-reaping", { runtimeId, taskId, childId, attempt, workerEpoch });
 ```
+
+The parent publishes `__paeManagedArchiveV1` for the Paseo bridge. When the user closes a managed
+worker's own tab, `archive` reaps exactly that attempt through this normal reap. Its task, child,
+attempt, runtime and worker epoch must match the worker manifest. Siblings keep running. Reap
+blockers reach the caller and nothing is forced or cancelled. A worker already reaped archives again
+without another reap.
 
 Ordinary exit/failure/cancellation is not reap. Bridge/server owners handle the public tombstone and
 managed-agent archival. The launcher waits for real process exit; it will not kill a live Pi to

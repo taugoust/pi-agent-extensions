@@ -8,6 +8,7 @@ let
     "__paeBtwV1"
     "__paeCanonicalTaskNameV1"
     "__paeHarnessReadOnlyV1"
+    "__paeManagedArchiveV1"
     "__paeObservabilityV1"
     "__PAE_PERMISSION_GATE_OPERATOR_V1__"
     "__paeSessionRoutingV1"

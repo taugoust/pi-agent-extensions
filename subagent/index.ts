@@ -1817,6 +1817,7 @@ export default function (pi: ExtensionAPI) {
   });
   let releaseExecutor: (() => void) | undefined;
   let releaseLocalSubagents: (() => void) | undefined;
+  let releaseManagedArchive: (() => void) | undefined;
   const agentSHStartup = classifyAgentSHStartup(process.env);
   const bridgeDisposition = (bridge: AgentSHPiAPI | undefined) =>
     agentSHRuntimeDisposition(agentSHStartup, bridgeSupervisorState(bridge));
@@ -2836,6 +2837,26 @@ export default function (pi: ExtensionAPI) {
       const revision = createReadRevision();
       if (native) native.onInventoryChange = revision.bump;
       if (extensionShutDown || generation !== sessionGeneration || lifecycleClosing) return;
+      if (native) {
+        // The Paseo bridge calls this when the user closes a managed worker's own tab.
+        const managedArchive = {
+          protocol: 1,
+          sessionId,
+          serviceEpoch: randomUUID(),
+          async archive(input: Parameters<TuiNativeManager["archive"]>[1]) {
+            await native.archive(sessionId, input);
+            return { archived: true as const };
+          },
+        };
+        Object.assign(globalThis, { __paeManagedArchiveV1: managedArchive });
+        releaseManagedArchive = () => {
+          if (
+            Object.getOwnPropertyDescriptor(globalThis, "__paeManagedArchiveV1")?.value ===
+            managedArchive
+          )
+            Reflect.deleteProperty(globalThis, "__paeManagedArchiveV1");
+        };
+      }
       releaseLocalSubagents = installLocalSubagents({
         sessionId,
         goalCompletionWorkers: async () => {
@@ -3227,6 +3248,7 @@ export default function (pi: ExtensionAPI) {
     const generation = sessionGeneration;
     lifecycleClosing = true;
     releaseLocalSubagents?.();
+    releaseManagedArchive?.();
     completionCheckArmed = false;
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = undefined;

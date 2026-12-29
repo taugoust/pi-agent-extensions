@@ -354,6 +354,51 @@ test(
   },
 );
 
+test("archive reaps only its exact worker and returns reap blockers", async () => {
+  const f = await stopFixture(1);
+  const sibling = f.group.children[0];
+  const directory = join(f.root, "workers", "1".repeat(24));
+  const manifest = {
+    ...new TuiWorkerStore(sibling.directory).readManifest(),
+    childId: `subagent-child-${"2".repeat(24)}`,
+    taskId: `subagent-task-${"3".repeat(24)}`,
+    workerEpoch: "4".repeat(32),
+    controlSocket: join(directory, "control.sock"),
+    sessionFile: join(directory, "session.jsonl"),
+  };
+  new TuiWorkerStore(directory, true).writeManifest(manifest);
+  const { taskId, childId, attempt, runtimeId, workerEpoch } = manifest;
+  const identity = { taskId, childId, attempt, runtimeId, workerEpoch };
+  const target = { ...sibling, childId, taskId, directory, state: "completed" };
+  f.group.children.unshift(target);
+  f.manager.save(f.group);
+  const reaps: string[] = [];
+  let blocker: Error | undefined = new Error("Running owned jobs block reap");
+  f.manager.tmux.reap = async (worker: any) => {
+    reaps.push(worker.childId);
+    if (blocker) throw blocker;
+  };
+  try {
+    await assert.rejects(f.manager.archive(f.owner, { ...identity, workerEpoch: "5".repeat(32) }));
+    await assert.rejects(f.manager.archive(f.owner, { ...identity, attempt: 2 }));
+    await assert.rejects(f.manager.archive(f.owner, identity), blocker);
+    blocker = undefined;
+    f.manager.resuming.add(taskId);
+    await assert.rejects(f.manager.archive(f.owner, identity));
+    f.manager.resuming.delete(taskId);
+    await f.manager.archive(f.owner, identity);
+    await f.manager.archive(f.owner, identity);
+    assert.deepEqual(reaps, [childId, childId]);
+    assert.equal(target.reaped, true);
+    assert.equal(sibling.reaped, false);
+    assert.equal(sibling.state, "running");
+  } finally {
+    await f.worker.close();
+    await f.manager.shutdown(false);
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
 test("a pre-cancel running status cannot resurrect a verified force stop", async () => {
   const fixture = await stopFixture(3, 100, true);
   fixture.manager.cancelTimeoutMs = 100;

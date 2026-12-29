@@ -6225,10 +6225,25 @@ export class TuiNativeManager {
   }
   private async reapSettledChild(owner: string, g: Group, c: Child): Promise<void> {
     if (this.autoReapRefused(c)) return;
-    let reserved = false;
+    await this.reapOneChild(
+      owner,
+      g,
+      c,
+      () => this.reapsOnItsOwn(owner, g, c),
+      () => this.reapSettledChildOnce(owner, g, c),
+    );
+  }
+  /** Reaps one child while resume, group reap and other child reaps of it wait or refuse. */
+  private async reapOneChild(
+    owner: string,
+    g: Group,
+    c: Child,
+    admit: () => boolean,
+    reap: () => Promise<void>,
+  ): Promise<boolean> {
     let endReap = () => {};
     const reapEnded = new Promise<void>((resolve) => (endReap = resolve));
-    await this.serial(async () => {
+    const reserved = await this.serial(async () => {
       if (
         lifecycleDecision(
           {
@@ -6238,15 +6253,33 @@ export class TuiNativeManager {
           },
           { kind: "group", reaping: g.reaping === true },
         ) !== true ||
-        !this.reapsOnItsOwn(owner, g, c)
+        !admit()
       )
-        return;
+        return false;
       this.reapingChildren.add(c.childId);
-      reserved = true;
       this.save(g);
       this.childReaps.set(c.childId, reapEnded);
+      return true;
     });
-    if (!reserved) return;
+    if (!reserved) return false;
+    try {
+      await reap();
+    } finally {
+      try {
+        await this.serial(async () => {
+          this.reapingChildren.delete(c.childId);
+          if (g.children.every((child) => child.reaped)) g.retainedAt ??= new Date().toISOString();
+          this.save(g);
+          this.evictRetainedGroups(owner);
+        });
+      } finally {
+        if (this.childReaps.get(c.childId) === reapEnded) this.childReaps.delete(c.childId);
+        endReap();
+      }
+    }
+    return true;
+  }
+  private async reapSettledChildOnce(owner: string, g: Group, c: Child): Promise<void> {
     try {
       if (!this.descendantsReaped(owner, { ...g, children: [c] })) {
         if (!(await this.canAutoReapDescendants(owner, g, c))) return;
@@ -6275,19 +6308,43 @@ export class TuiNativeManager {
     } catch (error) {
       // Descendant cleanup failures need the same idle retry fence as this child's reap.
       this.notifyAutomaticReapRefusal(g, c, error);
-    } finally {
-      try {
-        await this.serial(async () => {
-          this.reapingChildren.delete(c.childId);
-          if (g.children.every((child) => child.reaped)) g.retainedAt ??= new Date().toISOString();
-          this.save(g);
-          this.evictRetainedGroups(owner);
-        });
-      } finally {
-        if (this.childReaps.get(c.childId) === reapEnded) this.childReaps.delete(c.childId);
-        endReap();
-      }
     }
+  }
+  /** Closing a managed worker's own tab reaps exactly that attempt. Its siblings keep running. */
+  async archive(
+    owner: string,
+    input: Pick<TuiWorkerManifest, "taskId" | "childId" | "attempt" | "runtimeId" | "workerEpoch">,
+  ): Promise<void> {
+    this.loadRetainedTarget(owner, { child_id: input.childId });
+    const found = this.byChild(owner, input.childId);
+    const manifest = found && this.manifest(found.child);
+    if (
+      manifest?.ownerSessionId !== owner ||
+      (["taskId", "childId", "attempt", "runtimeId", "workerEpoch"] as const).some(
+        (key) => manifest[key] !== input[key],
+      )
+    )
+      throw new Error("The worker was replaced. Nothing was reaped.");
+    const { group: g, child: c } = found!;
+    await this.afterReaps(g, [c], "The archive");
+    const flight = this.reapOneChild(
+      owner,
+      g,
+      c,
+      () =>
+        !this.reapReserved && !this.resuming.has(c.taskId) && !this.reapingChildren.has(c.childId),
+      async () => {
+        await this.reapStoppedDescendants(
+          this.descendantGroups(owner, [{ ...g, children: [c] }]),
+          this.worktreeReapPolicy(g, c).cleanup ? { deferWorktrees: true } : {},
+        );
+        await this.reapChild(g, c);
+      },
+    ).then((reaped) => {
+      if (!reaped) throw new Error("The worker is being reaped or resumed. Try again shortly.");
+    });
+    this.lifecycleFlight({ type: "beginReap", flight });
+    await flight.finally(() => this.lifecycleFlight({ type: "endReap", flight }));
   }
   private descendantReapEvidence(
     owner: string,

@@ -32,6 +32,7 @@ export const TUI_WORKER_DISCOVERY_ENV = {
   attempt: "PI_HARNESS_ATTEMPT",
   runtimeId: "PI_HARNESS_RUNTIME_ID",
   controlSocket: "PI_HARNESS_CONTROL_SOCKET",
+  workerEpoch: "PI_HARNESS_WORKER_EPOCH",
 } as const;
 
 /** Resolve from the actual calling agent, never tmux's currently focused pane. */
