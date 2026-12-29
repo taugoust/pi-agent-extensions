@@ -90,22 +90,26 @@ export function addGoalTask(
   expectedGoalId: string,
   text: string,
 ) {
-  if (
-    goal.id !== expectedGoalId ||
-    goal.status === "complete" ||
-    goal.status === "active" ||
-    !ctx.isIdle() ||
-    ctx.hasPendingMessages()
-  )
-    throw new Error("Pause the goal and wait for the current turn before adding a task");
+  if (goal.id !== expectedGoalId || goal.status === "complete")
+    throw new Error("There is no current goal to add a task to");
   const steps = readGoalTasks(ctx, goal);
   const normalized = text.trim();
   if (steps.some((step) => step.text === normalized))
     throw new Error("That task is already in this goal");
-  return writeProgress(
+  const result = writeProgress(
     pi,
     ctx,
     [...steps, { text: normalized, status: "pending" }],
     expectedGoalId,
   );
+  if (goal.status === "active")
+    pi.sendMessage(
+      {
+        customType: "goal-task-added",
+        content: `Heads up. A task has been added to your goal.\n- ${normalized}`,
+        display: true,
+      },
+      { deliverAs: "followUp", triggerTurn: true },
+    );
+  return result;
 }

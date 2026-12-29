@@ -2272,7 +2272,7 @@ export default function (pi: ExtensionAPI) {
                   job_id: child.jobId,
                   child_id: child.childId,
                   message,
-                  control_mode: "steer",
+                  control_mode: "follow_up",
                 },
                 sessionId,
               );

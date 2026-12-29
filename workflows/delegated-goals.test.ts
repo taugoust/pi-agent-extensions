@@ -209,18 +209,14 @@ test("saved goal brief creation, atomic replacement and legacy absence", async (
 test("active saved Goal edits steer the coordinator without pausing", async () => {
   const f = fixture();
   await f.create("Saved outcome", "Original brief");
-  let entry = f.registry.snapshot().entries[0];
-  await f.act(entry, "goals.start");
-  entry = f.registry.snapshot().entries[0];
-  assert.equal(entry.status, "active");
-  const updated = await f.act(entry, "goals.tasks", {
-    taskEdits: [{ text: "Run the new verification" }],
-    brief: "Updated coordinator instructions",
+  const started = await f.act(f.registry.snapshot().entries[0], "goals.start");
+  const updated = await f.act(started.entries[0], "goals.add_task", {
+    text: "Run the new verification",
   });
-  entry = updated.entries[0];
+  const entry = updated.entries[0];
   assert.equal(entry.status, "active");
-  assert.equal(entry.brief, "Updated coordinator instructions");
-  assert.ok(f.steers[0]);
+  assert.ok(JSON.stringify(f.saves.at(-1)).includes("Run the new verification"));
+  assert.ok(f.steers[0].includes("Run the new verification"));
   const revised = await f.act(entry, "goals.edit", {
     objective: "Updated saved outcome",
     brief: "Updated coordinator instructions",
