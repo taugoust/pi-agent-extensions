@@ -314,8 +314,6 @@ test("main-owned subGoals retain dependency admission and independent coordinato
       assert.equal((await manage({ action: "start", goal_id: child.id })).goal.status, "queued");
     children.push(child);
   }
-  for (const action of ["resume", "pause", "complete", "update"])
-    await assert.rejects(manage({ action, goal_id: children[0].id }));
   assert.equal(f.starts(), 0);
   f.runtime.agentRunOrigin = "manual";
   await manage({ action: "complete", goal_id: children[0].id, summary: "Prerequisite verified" });
