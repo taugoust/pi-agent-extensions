@@ -391,19 +391,27 @@ mutation if the goal changed since; the error shows the new state, so a delibera
 through. The tool call ID is the registry request ID, and the current registry/entry revisions fill
 the registry's own fences.
 
-Mutations require a new user instruction, not automatic continuation. They reuse the existing
-serialized/idempotent registry, durable intent and native child executor, including execution
-availability, inherited account/model restrictions, stop proofs and context/limit fences. A pending
-workflow/permission operation blocks mutations. Dedicated children cannot use saved-scope controls.
-`steps` is saved create-only. Saved `update` accepts an optional objective and brief replacement,
-checklist edits and removals, and an unlinked Goal's explicit repository roots. Omit `objective` or
-`brief` to preserve them. Pass an empty brief to clear it. Active contract changes are applied
-without pausing, and the running coordinator receives a steer message with the changed contract.
-Paused Goals read the updated contract on Resume. Repository scope cannot change once linked. A
-token budget update must be sent separately and uses the revision-fenced limits route without
-resetting cumulative usage. Saved `update` cannot change status or lifecycle. Native/Paseo UI
-Start/Resume keeps its existing confirmation flow. The network protocol and capability schemas are
-unchanged. Neither deployment nor inspection automatically starts a saved Goal.
+Mutations require a new user instruction, except creating and starting subGoals under owned saved
+Goals. The main agent may own several master Goals and create subGoals under any of its saved Goals
+with `parent` and `management.depends`. Each subGoal uses its own existing coordinator. A dedicated
+coordinator proposes a split through `request_guidance`, including objectives, briefs and dependency
+order. The main owner creates and starts the subGoals under that coordinator's assigned Goal.
+Coordinators still have no saved registry or mutation authority. Queued launches still depend on the
+main owner's existing lifetime and readiness checks. No hierarchy scheduler is added.
+
+These controls reuse the existing serialized/idempotent registry, durable intent and native child
+executor, including execution availability, inherited account/model restrictions, stop proofs and
+context/limit fences. A pending workflow/permission operation blocks mutations. Dedicated children
+cannot use saved-scope controls. `steps` is saved create-only. Saved `update` accepts an optional
+objective and brief replacement, checklist edits and removals, and an unlinked Goal's explicit
+repository roots. Omit `objective` or `brief` to preserve them. Pass an empty brief to clear it.
+Active contract changes are applied without pausing, and the running coordinator receives a steer
+message with the changed contract. Paused Goals read the updated contract on Resume. Repository
+scope cannot change once linked. A token budget update must be sent separately and uses the
+revision-fenced limits route without resetting cumulative usage. Saved `update` cannot change status
+or lifecycle. Native/Paseo UI Start/Resume keeps its existing confirmation flow. The network
+protocol and capability schemas are unchanged. Neither deployment nor inspection automatically
+starts a saved Goal.
 
 ### Edit a saved checklist in place
 

@@ -613,17 +613,25 @@ export async function createWorkflowGoals(
     caller: ExtensionContext,
     signal?: AbortSignal,
   ) {
-    const automatic = () => runtime.agentRunOrigin === "automatic";
-    if (automatic()) {
-      throw new Error(
-        "Saved-Goal controls require a new user instruction, " + "not automatic continuation",
-      );
-    }
     // Controls never refuse because other work runs (#896). The registry lane serializes them,
     // and request IDs plus the launch admission stop a duplicate start.
     const create = params.action === "create";
     let entry = create ? undefined : findDelegatedEntry(params.goal_id);
     if (!create && !entry) throw new Error("Saved Goal not found in this owner session");
+    const parent = create
+      ? params.parent
+      : entry && delegatedStore.loadedDetails[entry.id].management.parent;
+    const subGoalLaunch =
+      (create || params.action === "start") &&
+      typeof parent === "string" &&
+      findDelegatedEntry(parent) !== undefined;
+    const automatic = () => runtime.agentRunOrigin === "automatic";
+    if (automatic() && !subGoalLaunch) {
+      throw new Error(
+        "Only creating or starting owned subGoals is allowed during automatic continuation. " +
+          "Other saved-Goal controls require a new user instruction",
+      );
+    }
     const lifecycle = ["pause", "resume", "complete"].includes(params.action);
     if (entry?.status === "active" && lifecycle) {
       // A coordinator that stopped or died reads active until it is observed.
