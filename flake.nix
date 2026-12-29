@@ -159,6 +159,7 @@
           knowledge-search = pkgs.callPackage ./nix/knowledge-search-package.nix {
             src = "${self}/knowledge-search";
           };
+          terminal = pkgs.callPackage ./terminal/package.nix { };
 
           example-auto-extensions = extensionBundle {
             inherit pkgs;

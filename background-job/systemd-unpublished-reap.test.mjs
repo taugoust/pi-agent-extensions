@@ -104,6 +104,36 @@ if (process.argv[2] === "starter") {
     return { root, store, manager, id, launch, intentPath, intent, call, panes, unrelated };
   }
 
+  test("shared topology preserves linked allocations and conditional tag batches", async (t) => {
+    const f = await fixture(t);
+    const terminal = new TmuxTerminal(tmux);
+    const server = f.store.socketPath;
+    const launch = { cwd: f.root, observeProcess: false, observePlacement: true };
+    const root = await terminal.createContainer(server, undefined, { ...launch, newRoot: true });
+    const window = await terminal.createContainer(server, root.rootId, launch);
+    const member = (await terminal.listContainers(server, root.rootId)).map((r) => r.containerId);
+    assert.deepEqual(member, [root.containerId, window.containerId]);
+    const patch = { "@owner": "#{pid},} ' literal;" };
+    const tags = terminal.setPaneTags.bind(terminal, server, window.paneId);
+    assert.equal(await tags({}), true);
+    await tags(patch);
+    assert.equal(await tags({ "@owner": null }, { tags: { "@owner": "foreign" } }), false);
+    assert.equal(await tags({ "@owner": null }, { tags: patch }), true);
+    assert.equal(await tags(patch, { tags: { "@owner": "" } }), true);
+    const roots = await terminal.listRootContainers(server, ["@missing"]);
+    const other = roots.find((r) => r.rootId !== root.rootId).rootId;
+    await f.call("link-window", "-s", window.containerId, "-t", `${other}:`);
+    const topology = await terminal.listTopologyPanes(server, ["@owner"]);
+    assert.equal(topology.filter((p) => p.paneId === window.paneId).length, 2);
+    assert.equal(topology.find((p) => p.paneId === root.paneId).command, "");
+    await terminal.closeRootContainer(server, root.rootId);
+    await terminal.closeContainer(server, window.containerId);
+    assert.equal(
+      (await terminal.listPanes(server)).some((p) => p.paneId === window.paneId),
+      false,
+    );
+  });
+
   test("a full target opens a viewer in another window of the same session", async (t) => {
     const f = await fixture(t);
     await f.call("resize-window", "-t", f.launch.paneId, "-x", "1", "-y", "1");

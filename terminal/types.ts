@@ -11,8 +11,38 @@ export type PaneObservation = {
 export type TerminalTarget = { kind: "pane" | "container"; id: string };
 export type NamedServer = { name: string; directory: string };
 export type TerminalServer = string | { address: string; configurationPath: string };
-export type PaneLaunch = { cwd: string; command: string; observeProcess?: boolean };
-export type CreatedPane = { paneId: string; processId?: number };
+export type PaneLaunch = {
+  cwd: string;
+  env?: Readonly<Record<string, string>>;
+  observeProcess?: boolean;
+  /** Include root and container IDs in the allocation reply, without another request. */
+  observePlacement?: boolean;
+} & (
+  | { command?: string; argv?: never }
+  | { argv: readonly [string, ...string[]]; command?: never }
+);
+export type CreatedPane = {
+  paneId: string;
+  processId?: number;
+  rootId?: string;
+  containerId?: string;
+};
+export type ContainerLaunch = PaneLaunch & {
+  name?: string;
+  renameTo?: string;
+  newRoot?: boolean;
+};
+export type ContainerObservation = {
+  serverProcessId: string;
+  rootId: string;
+  containerId: string;
+};
+export type RootContainerObservation = {
+  rootId: string;
+  name: string;
+  cwd: string;
+  tags: Record<string, string>;
+};
 /** Unvalidated terminal observations. Command is the exact backend-rendered value. */
 export type PaneSnapshot = {
   serverProcessId: string;
@@ -20,6 +50,15 @@ export type PaneSnapshot = {
   containerId: string;
   processId: string;
   command: string | undefined;
+};
+export type TopologyPane = PaneSnapshot & {
+  rootId: string;
+  containerName: string;
+  cwd: string;
+  currentCommand: string;
+  title: string;
+  exited: boolean | undefined;
+  tags: Record<string, string>;
 };
 /** Unvalidated extended observations. The caller chooses tags and owns process identity policy. */
 export type PaneDetails = PaneObservation & {
@@ -36,6 +75,8 @@ export type PaneMutationCondition = {
   containerId: string;
   tags: Record<string, string>;
 };
+/** Empty values compare equal to empty or absent tmux tags. */
+export type PaneTagCondition = { tags: Record<string, string> };
 /** Identity-conditioned close is optional. Unsupported backends must refuse before mutation. */
 export type PaneCloseCondition =
   | { tags: Record<string, string> }
@@ -55,6 +96,10 @@ export type TerminalCapabilities = Readonly<{
 
 /** Terminal observations only. Neither state nor processId establishes workload liveness. */
 export type HostedTerminal = {
+  address: string;
+  argv: readonly string[];
+  cwd: string;
+  name: string | null;
   processId: number | null;
   state: "live" | "finished";
   labels: Readonly<Record<string, string>>;
@@ -76,6 +121,8 @@ export interface TerminalHost {
   /** Returns the new terminal address. No parent coupling, notifications or shell recovery. */
   run(launch: TerminalRun): Promise<string>;
   get(id: string): Promise<HostedTerminal>;
+  /** Local endpoint observations only. Remote-machine records are excluded. */
+  list(options?: { includeFinished?: boolean }): Promise<HostedTerminal[]>;
   /** Passive screen diagnostics only. Never scrolls a live program. */
   read(id: string): Promise<string>;
   /** Unconditional. Caller authorization and systemd stop/death are required before owned reap. */
@@ -106,12 +153,15 @@ export interface TerminalBackend {
   startServer(server: TerminalServer, keepEmpty: boolean): Promise<void>;
   paneRootContainer(server: TerminalServer, paneId: string): Promise<string>;
   listPanes(server: TerminalServer): Promise<PaneSnapshot[]>;
+  listRootContainers(server: TerminalServer, tags: string[]): Promise<RootContainerObservation[]>;
+  listTopologyPanes(server: TerminalServer, tags: string[]): Promise<TopologyPane[]>;
+  listContainers(server: TerminalServer, rootId: string): Promise<ContainerObservation[]>;
   /** Decode only commands selected by a literal prefix. Malformed selected text throws. */
   commandText(pane: PaneSnapshot, prefix: string): string | undefined;
   inspectPane(server: string, paneId: string): Promise<PaneObservation>;
   discoverServer(): Promise<string>;
   inspectPaneDetails(
-    server: string,
+    server: string | undefined,
     paneId: string,
     tags: string[],
   ): Promise<PaneDetails | undefined>;
@@ -120,15 +170,15 @@ export interface TerminalBackend {
   readTag(server: string, container: string, tag: string): Promise<string>;
   /** Any requested focus restoration is part of the same backend request. */
   createPane(
-    server: TerminalServer,
+    server: TerminalServer | undefined,
     container: string,
     launch: PaneLaunch & { restorePreviousFocus?: boolean; detached?: boolean },
   ): Promise<CreatedPane>;
-  /** Any requested rename is part of the same backend request. */
+  /** Rename shares the request. An undefined root with newRoot allocates an unnamed root. */
   createContainer(
-    server: TerminalServer,
-    root: string,
-    launch: PaneLaunch & { name?: string; renameTo?: string; newRoot?: boolean },
+    server: TerminalServer | undefined,
+    root: string | undefined,
+    launch: ContainerLaunch,
   ): Promise<CreatedPane>;
   setPresentation(
     server: TerminalServer,
@@ -141,7 +191,7 @@ export interface TerminalBackend {
     server: string,
     paneId: string,
     tags: Record<string, string | null>,
-    expected: PaneMutationCondition,
+    expected?: PaneMutationCondition | PaneTagCondition,
   ): Promise<boolean>;
   sendKey(
     server: string,
@@ -151,13 +201,16 @@ export interface TerminalBackend {
   ): Promise<boolean>;
   setTitle(server: string, target: TerminalTarget, title: string): Promise<void>;
   setTag(server: string, target: TerminalTarget, tag: string, value: string): Promise<void>;
-  setLayout(server: string, container: string, layout: "tiled"): Promise<void>;
+  setLayout(server: string | undefined, container: string, layout: "tiled"): Promise<void>;
+  /** Unconditional placement close. Authorization remains with the caller. */
+  closeContainer(server: TerminalServer, container: string): Promise<void>;
+  closeRootContainer(server: TerminalServer, root: string): Promise<void>;
   /**
    * Supported conditions are compared atomically with close. Unsupported ones must throw without
    * mutation. A false result means mismatch. Omit the condition only for unconditional close.
    */
   closePane(
-    server: TerminalServer,
+    server: TerminalServer | undefined,
     paneId: string,
     expected?: PaneCloseCondition,
   ): Promise<boolean>;

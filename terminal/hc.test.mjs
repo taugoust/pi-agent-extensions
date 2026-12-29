@@ -25,7 +25,15 @@ test("private hc argv and diagnostics", async () => {
   const wait = ["wait", id, "--json", "--output", "literal", "--timeout", "3"];
   assert.notEqual(JSON.parse(execFileSync(env.HC_BIN, wait)).reason, "timeout");
   assert.deepEqual((await host.get(id)).labels, { test: "literal" });
+  const listed = (await host.list()).find((r) => r.address === id);
+  assert.deepEqual(listed.argv, [process.execPath, "-e", program, expected[0]]);
+  assert.equal(listed.cwd, env.HOME);
+  assert.equal(listed.name, null);
   assert.ok((await host.read(id)).includes(JSON.stringify(expected)));
   await host.kill(id);
   assert.equal((await host.get(id)).state, "finished");
+  const live = (await host.list()).map((r) => r.address);
+  const all = (await host.list({ includeFinished: true })).map((r) => r.address);
+  assert.ok(!live.includes(id));
+  assert.ok(all.includes(id));
 });

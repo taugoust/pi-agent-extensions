@@ -8,6 +8,22 @@ import {
   type TerminalRun,
 } from "./types.js";
 
+type HcObservation = Omit<HostedTerminal, "processId" | "exitCode"> & {
+  pid: number | null;
+  exit_code: number | null;
+};
+const observation = (r: HcObservation): HostedTerminal => ({
+  address: r.address,
+  argv: r.argv,
+  cwd: r.cwd,
+  name: r.name,
+  processId: r.pid ?? null,
+  state: r.state,
+  labels: r.labels,
+  exitCode: r.exit_code ?? null,
+  signal: r.signal ?? null,
+});
+
 /** Explicit local socket only. Never starts a daemon or retries an uncertain operation. */
 export class HcTerminal implements TerminalHost {
   readonly capabilities = { attach: "none", guardedMutations: "none" } as const;
@@ -43,8 +59,8 @@ export class HcTerminal implements TerminalHost {
     });
     if (
       hello.generation !== 1 ||
-      !["terminal.run", "terminal.get", "terminal.read", "terminal.kill"].every((method) =>
-        hello.methods.includes(method),
+      !["terminal.run", "terminal.get", "terminal.list", "terminal.read", "terminal.kill"].every(
+        (method) => hello.methods.includes(method),
       )
     )
       throw new UnsupportedTerminalOperationError("hc does not support the required API");
@@ -110,16 +126,14 @@ export class HcTerminal implements TerminalHost {
   }
 
   async get(id: string): Promise<HostedTerminal> {
-    const r = await this.rpc<
-      Pick<HostedTerminal, "state" | "labels"> & Record<"pid" | "exit_code" | "signal", number>
-    >("terminal.get", { terminal: id });
-    return {
-      processId: r.pid ?? null,
-      state: r.state,
-      labels: r.labels,
-      exitCode: r.exit_code ?? null,
-      signal: r.signal ?? null,
-    };
+    return observation(await this.rpc<HcObservation>("terminal.get", { terminal: id }));
+  }
+
+  async list({ includeFinished = false } = {}): Promise<HostedTerminal[]> {
+    const result = await this.rpc<{ terminals: HcObservation[] }>("terminal.list", {
+      all: includeFinished,
+    });
+    return result.terminals.filter((r) => !r.address.includes("/")).map(observation);
   }
 
   async read(id: string): Promise<string> {
