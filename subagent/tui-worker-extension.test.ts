@@ -563,7 +563,7 @@ test("Pi's exact too-small compaction error is an explicit idempotent no-op only
   }
 });
 
-test("cancelled worker aborts job exit turns until deliberate input", async () => {
+test("cancelled worker aborts synthetic turns until deliberate input", async () => {
   const root = await mkdtemp(join(tmpdir(), "worker-cancel-exit-"));
   const store = new TuiWorkerStore(root);
   const manifest = profileToolsManifest(root, ["bash"]);
@@ -603,7 +603,7 @@ test("cancelled worker aborts job exit turns until deliberate input", async () =
     handlers.get("before_agent_start")!(
       {
         messageType: "custom",
-        message: { customType: "harness-state", details: { updates: [] } },
+        message: { customType: "subagent-finalizer" },
         systemPrompt: "fixture",
       },
       ctx,
@@ -617,10 +617,8 @@ test("cancelled worker aborts job exit turns until deliberate input", async () =
       { messageType: "user", prompt: "Queued Paseo message", systemPrompt: "fixture" },
       ctx,
     );
-    const resumedAborts = aborts;
     handlers.get("agent_start")!({}, ctx);
-    assert.equal(aborts, resumedAborts);
-    assert.equal(resumedAborts, previousAborts + 2);
+    assert.equal(aborts, previousAborts + 2);
     assert.equal(store.readState().active, true);
     assert.equal(store.readState().parentCancelledIdle, undefined);
     assert.equal(store.readState().turnsCancelled, undefined);

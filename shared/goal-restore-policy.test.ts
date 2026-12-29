@@ -232,27 +232,21 @@ test("startup pause checkpoints time and preserves stopped metadata and usage", 
 });
 
 test("stop-cause policy consumes raw stop facts and preserves retry classification facts", () => {
-  assert.deepEqual(
-    restore({
-      type: "stop-cause",
-      stopReason: "aborted",
-      retryable: false,
-      usageLimited: false,
-      contextOverflow: false,
-    }),
-    { action: "interrupted" },
-  );
-  for (const cause of ["selfAborted", "parentInterrupt"]) {
+  for (const [cause, action] of [
+    [{}, "interrupted"],
+    [{ selfAborted: true }, "continue"],
+    [{ parentInterrupt: true }, "continue"],
+  ] as const) {
     assert.deepEqual(
       restore({
         type: "stop-cause",
         stopReason: "aborted",
-        [cause]: true,
+        ...cause,
         retryable: false,
         usageLimited: false,
         contextOverflow: false,
       }),
-      { action: "continue" },
+      { action },
     );
   }
   assert.deepEqual(

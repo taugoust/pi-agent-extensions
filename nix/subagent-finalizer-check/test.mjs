@@ -28,6 +28,9 @@ function createPi() {
     sendUserMessage(content, options) {
       sent.push({ content, options });
     },
+    sendMessage(message, options) {
+      sent.push({ ...message, options });
+    },
   };
 }
 
@@ -78,6 +81,8 @@ try {
   await handler(turn(), context(90.01));
   assert.equal(agentShPi.sent.length, 1);
   assert.equal(agentShPi.sent[0].options.deliverAs, "steer");
+  assert.equal(agentShPi.sent[0].customType, "subagent-finalizer");
+  assert.equal(agentShPi.sent[0].options.triggerTurn, true);
 
   await handler(turn(), context(99));
   assert.equal(agentShPi.sent.length, 1, "finalizer sent more than one urgent message");
