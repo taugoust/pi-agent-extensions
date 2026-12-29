@@ -485,6 +485,10 @@ test("archive reaps only its exact worker and returns reap blockers", async () =
     await f.manager.observe(f.group, target);
     await assert.rejects(archive());
     assert.equal(prepares, 0);
+    worker.settled({ assistant: { stopReason: "toolUse" }, activeJobs: 0 });
+    await assert.rejects(archive());
+    assert.equal(prepares, 0);
+    worker.running();
     worker.settled({ assistant: { stopReason: "stop" }, activeJobs: 1 });
     await f.manager.observe(f.group, target);
     assert.equal(target.state, "waiting");
@@ -497,7 +501,44 @@ test("archive reaps only its exact worker and returns reap blockers", async () =
     await jobs.cancel(job.metadata.id);
     const output = (await jobs.output(job.metadata.id)).text;
     await jobs.reap(job.metadata.id, "archive-worker");
-    await archive();
+    store.writeManifest({ ...manifest, controlToken: "9".repeat(64) });
+    await assert.rejects(archive());
+    store.writeManifest(manifest);
+    assert.equal(prepares, 1);
+    for (const replaced of [true, false]) {
+      f.manager.rebindStaleGuidance = async () => {};
+      worker.running();
+      await f.manager.observe(f.group, target);
+      assert.equal(target.state, "running");
+      const observed = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let observations = 0;
+      f.manager.rebindStaleGuidance = async () => {
+        if (++observations === 1) {
+          observed.resolve();
+          await release.promise;
+        } else if (replaced) {
+          store.writeManifest({ ...manifest, workerEpoch: "5".repeat(32) });
+        }
+      };
+      const stale = f.manager.groupSerial(f.group, () => f.manager.observe(f.group, target, true));
+      await observed.promise;
+      worker.settled({ assistant: { stopReason: "stop" }, activeJobs: 0 });
+      const closing = archive();
+      if (replaced) {
+        const refusal = assert.rejects(closing);
+        release.resolve();
+        await stale;
+        await refusal;
+        store.writeManifest(manifest);
+        assert.equal(worker.sealed, false);
+      } else {
+        release.resolve();
+        await stale;
+        await closing;
+        assert.equal(observations, 2);
+      }
+    }
     await archive();
     assert.equal(prepares, 2);
     assert.equal(output, "retained job output\n");
