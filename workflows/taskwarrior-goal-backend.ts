@@ -11,6 +11,7 @@ import type {
 } from "./delegated-goal-contract.ts";
 import { processOwnerIdentity } from "../shared/process-owner.ts";
 import type { GoalQuestionHistoryEvent } from "../shared/goal-question-history.ts";
+import type { SubGoal } from "./goal-subgoals.ts";
 
 export type GoalManagement = {
   repos?: string[];
@@ -130,7 +131,7 @@ export class TaskwarriorGoalBackend {
     return this.transaction("load");
   }
   save(state: DelegatedGoals, management?: { id?: string; change: GoalManagement }) {
-    return this.transaction<void>("save", { state, management });
+    return this.transaction<boolean>("save", { state, management });
   }
   loadIntent(): Promise<DelegatedGoalIntent[]> {
     return this.transaction("intents");
@@ -145,9 +146,10 @@ export class TaskwarriorGoalBackend {
     return this.transaction("inspection", { id });
   }
   /** Reads one saved Goal by ID from any owner session, for its own coordinator. */
-  async savedGoal(goalId: string): Promise<DelegatedGoalEntry | undefined> {
-    const { state } = await this.transaction<{ state: DelegatedGoals }>("inspection", { goalId });
-    return state.entries.find((entry) => entry.id === goalId);
+  savedGoal(
+    goalId: string,
+  ): Promise<(DelegatedGoalEntry & { parent?: string; subGoals: SubGoal[] }) | undefined> {
+    return this.transaction("saved-goal", { goalId });
   }
   edit(id: string, change: GoalManagement) {
     return this.transaction<void>("edit", { id, change });

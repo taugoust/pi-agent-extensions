@@ -545,9 +545,11 @@ export class DelegatedGoalRegistry {
 
   private async commit(next: DelegatedGoals, request?: DelegatedGoalRequest): Promise<void> {
     this.decide({ type: "validate-registry", registry: next });
-    await this.persist(copy(next), request);
+    // The store completes or holds masters with their subGoals in the same write.
+    const settled = await this.persist(copy(next), request);
     this.state = next;
     this.admit();
+    if (settled === true) await this.reloadCatalog();
   }
 
   private async observeActiveChildren(only?: string): Promise<void> {

@@ -201,6 +201,35 @@ async function discoveryFixture(t, busy = true) {
   };
 }
 
+test("a master waits for subGoals added before it completes and ends with the last", async (t) => {
+  const f = await discoveryFixture(t, false);
+  const manage = (params) =>
+    f.service.manageSavedGoal({ scope: "saved", request_id: randomUUID(), ...params }, f.ctx);
+  const status = async () => (await manage({ action: "status", goal_id: master.id })).goal;
+  const master = (await manage({ action: "create", objective: "Finished product" })).goal;
+  await manage({ action: "start", goal_id: master.id });
+  const child = (await manage({ action: "create", objective: "Bridge", parent: master.id })).goal;
+  await manage({ action: "create", objective: "Verify", parent: child.id });
+  const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+  const setStatus = async (...status) => {
+    const state = await store.load();
+    status.forEach((value, index) => (state.entries[index + 1].status = value));
+    state.revision++;
+    await store.save(state);
+  };
+  await setStatus("blocked", "cleared");
+  globalThis.__testChildObservation = (entry) => ({ ...entry, status: "complete" });
+  const held = await status();
+  delete globalThis.__testChildObservation;
+  const statuses = [held, held.subGoals[0], held.subGoals[0].subGoals[0]].map((g) => g.status);
+  assert.deepEqual(statuses, ["paused", "blocked", "cleared"]);
+  assert.deepEqual((await f.snapshot()).delegatedGoals.entries[0].subGoals, held.subGoals);
+  await assert.rejects(manage({ action: "resume", goal_id: master.id }));
+  await setStatus("complete", "complete");
+  assert.equal((await status()).status, "complete");
+  await assert.rejects(manage({ action: "create", objective: "Late", parent: master.id }));
+});
+
 test("saved model selection persists and reaches new coordinator launch entries", async (t) => {
   const f = await discoveryFixture(t, false);
   const manage = (params) =>
@@ -3517,20 +3546,21 @@ if (process.env.TASK_BINARY)
     const f = await discoveryFixture(t, false);
     const manage = (params) =>
       f.service.manageSavedGoal({ scope: "saved", request_id: randomUUID(), ...params }, f.ctx);
+    const master = (await manage({ action: "create", objective: "Ship the release" })).goal;
     const first = (await manage({ action: "create", objective: "Prepare the source" })).goal;
     const second = (
       await manage({
         action: "create",
         objective: "Build the delivery",
-        parent: first.id,
+        parent: master.id,
         management: { repos: [f.root], depends: [first.id], priority: "H" },
       })
     ).goal;
-    assert.deepEqual([second.management.depends, second.parent], [[first.id], first.id]);
-    assert.equal((await manage({ action: "list" })).goals[1].parent, first.id);
+    assert.deepEqual([second.management.depends, second.parent], [[first.id], master.id]);
+    assert.equal((await manage({ action: "list" })).goals[2].parent, master.id);
     const detached = await manage({ action: "update", goal_id: second.id, parent: null });
     assert.equal(detached.goal.parent, undefined);
-    await manage({ action: "update", goal_id: second.id, parent: first.id });
+    await manage({ action: "update", goal_id: second.id, parent: master.id });
     assert.equal(second.status, "paused");
     assert.equal(f.starts(), 0);
     await f.service.startReadyGoals();
@@ -3558,7 +3588,7 @@ if (process.env.TASK_BINARY)
     await f.service.startReadyGoals();
     assert.equal(f.starts(), 1);
     const current = (await manage({ action: "status", goal_id: second.id })).goal;
-    assert.deepEqual([current.status, current.parent], ["active", first.id]);
+    assert.deepEqual([current.status, current.parent], ["active", master.id]);
     const snapshot = await f.snapshot();
     const bridgeEntry = snapshot.delegatedGoals.entries.find((entry) => entry.id === second.id);
     assert.equal(Object.hasOwn(bridgeEntry, "management"), false);

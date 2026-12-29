@@ -425,12 +425,12 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
   async function status(action: string, ctx: ExtensionContext) {
     const sessionActivity =
       action === "status" ? await readGoalSessionActivity(ctx, runtime.lifetime) : undefined;
-    if (delegatedChildGoal?.sessionId === ctx.sessionManager.getSessionId())
-      await delegatedChildGoal.refreshSavedGoal();
+    const saved = await delegatedChildGoal?.refreshSavedGoal(ctx);
     const goal = runtime.activeGoal;
     runtime.markGoalSeen(goal);
     const state = goal && {
       id: goal.id,
+      ...saved,
       revision: goal.revision,
       objective: goal.text,
       status: goal.status,

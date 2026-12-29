@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { validHumanForgetReceipt } from "./goal-recovery-receipts.ts";
 import { processOwnerIsLive } from "../shared/process-owner.ts";
 import { appendQuestionHistory } from "../shared/goal-question-history.ts";
+import { masterStatus, subGoalTree, WAITING_FOR_SUBGOALS } from "./goal-subgoals.ts";
 
 const input = JSON.parse(readFileSync(0, "utf8"));
 const udas = {
@@ -70,10 +71,18 @@ async function tasks() {
     !id ||
     (input.action === "edit" &&
       (input.change.depends !== undefined || input.change.parent != null));
-  const filter = ownerRead ? `pisession:${input.session}` : id;
-  sessionTasks = JSON.parse(await task([filter, "export"]))
+  // A coordinator reads its saved Goal with every parented Goal in one export.
+  const subtree = input.action === "saved-goal";
+  const filter = subtree
+    ? ["(", `uuid:${id}`, "or", "piparent.any:", ")"]
+    : [ownerRead ? `pisession:${input.session}` : id];
+  sessionTasks = JSON.parse(await task([...filter, "export"]))
     .filter((item) => (input.goalId ? item.pisession : item.pisession === input.session))
     .sort((a, b) => a.piorder - b.piorder);
+  if (subtree) {
+    const owner = sessionTasks.find((item) => item.uuid === id)?.pisession;
+    sessionTasks = sessionTasks.filter((item) => item.pisession === owner);
+  }
   for (const item of sessionTasks) originals.set(item.uuid, structuredClone(normalized(item)));
   return sessionTasks;
 }
@@ -188,6 +197,8 @@ function editManagement(item, change, items, parentItems = items) {
         ancestor = parentItems.find((task) => task.uuid === ancestor.piparent)
       ) {
         if (ancestor.uuid === item.uuid) throw new Error("Goal parent cycle");
+        if (ancestor.pistatus === "complete" && item.pistatus !== "complete")
+          throw new Error("A complete Goal cannot take an unfinished subGoal");
       }
     }
     if (change.parent === null) delete item.piparent;
@@ -262,6 +273,11 @@ function catalog(items) {
     ...(humanForgetReceipts.length ? { humanForgetReceipts } : {}),
   };
 }
+function subGoals(items) {
+  const children = items.filter((item) => item.piparent && !recovery(item).forget.length);
+  const parents = new Map(children.map((item) => [item.uuid, item.piparent]));
+  return subGoalTree(children.map(entry), (id) => parents.get(id));
+}
 function details(items) {
   return Object.fromEntries(
     items
@@ -282,6 +298,16 @@ async function run() {
   const items = await tasks();
   const visible = items.filter((item) => !recovery(item).forget.length);
   switch (input.action) {
+    case "saved-goal": {
+      const item = visible.find((item) => item.uuid === input.goalId);
+      return (
+        item && {
+          ...entry(item),
+          ...(item.piparent ? { parent: item.piparent } : {}),
+          subGoals: subGoals(items).get(item.uuid) ?? [],
+        }
+      );
+    }
     case "question-history":
     case "question-event": {
       const item = items.find((item) => item.uuid === input.goalId && item.pisession);
@@ -391,6 +417,9 @@ async function run() {
             next.length,
           ),
         );
+        // Its surviving subGoals move up to its own parent.
+        for (const child of next)
+          if (child.piparent === previous.uuid) child.piparent = previous.piparent;
       }
       for (const item of next) {
         item.pirecovery = JSON.stringify({
@@ -409,11 +438,35 @@ async function run() {
         const item = owned(next, input.management.id ?? input.state.entries.at(-1).id);
         editManagement(item, input.management.change, next);
       }
+      // A master whose own work is done waits for open subGoals and completes with the last one.
+      let settled = false;
+      for (let moved = true; moved; ) {
+        moved = false;
+        const tree = subGoals(next);
+        for (const item of next) {
+          if (!tree.has(item.uuid) && item.pistatus !== "paused") continue;
+          const value = entry(item);
+          const status = masterStatus(value, tree.get(item.uuid));
+          if (!status) continue;
+          if (status === "paused") {
+            // Loaded only here, so other transactions skip the story modules.
+            const { emptyGoalStory } = await import("./goal-story-machine.ts");
+            const { recordGoalEvent } = await import("./goal-story-updates.ts");
+            value.story ??= emptyGoalStory();
+            recordGoalEvent(value.story, "completed", WAITING_FOR_SUBGOALS);
+          }
+          value.status = status;
+          value.waiting = status === "paused" ? WAITING_FOR_SUBGOALS : null;
+          value.revision++;
+          Object.assign(item, serialize(value, item, input.state.revision, item.piorder));
+          moved = settled = true;
+        }
+      }
       const updates = next.filter(changed);
       if (!updates.length && revision(items) !== input.state.revision) updates.push(next[0]);
       for (const item of updates) item.piregistry = input.state.revision;
       await write(next);
-      return;
+      return settled;
     }
     case "intents":
       return items.flatMap((item) => parse(item.piintent, []));

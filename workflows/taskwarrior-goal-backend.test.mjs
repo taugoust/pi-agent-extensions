@@ -415,6 +415,8 @@ test("Taskwarrior retains exact Clear and human Forget receipts across reload", 
   const { createHash } = await import("node:crypto");
   const f = await fixture();
   const item = await f.create();
+  const child = await f.create("Child");
+  await f.backend.edit(child.id, { parent: item.id });
   const intent = {
     requestId: "failed-start",
     action: "goals.start",
@@ -444,7 +446,7 @@ test("Taskwarrior retains exact Clear and human Forget receipts across reload", 
 
   const forgotten = await reloaded.load();
   forgotten.revision++;
-  forgotten.entries = [];
+  forgotten.entries = forgotten.entries.filter((entry) => entry.id !== item.id);
   const base = {
     owner: f.sessionId,
     entryId: item.id,
@@ -458,11 +460,11 @@ test("Taskwarrior retains exact Clear and human Forget receipts across reload", 
   await reloaded.save(forgotten);
   const restarted = new TaskwarriorGoalBackend(f.sessionId, f.settings);
   const restored = await restarted.initialize();
-  assert.deepEqual(restored.state.entries, []);
+  assert.equal(restored.state.entries[0].id, child.id);
   assert.deepEqual(restored.state.humanForgetReceipts, forgotten.humanForgetReceipts);
   assert.deepEqual(restored.state.clearRecoveryReceipts, [clear]);
   assert.deepEqual(restored.intents, [intent]);
-  assert.deepEqual(restarted.loadedDetails, {});
+  assert.equal(restarted.loadedDetails[child.id].management.parent, undefined);
   assert.deepEqual(await restarted.ready(), []);
   await assert.rejects(() => restarted.edit(item.id, { priority: "H" }));
   const registry = new DelegatedGoalRegistry(
@@ -478,7 +480,7 @@ test("Taskwarrior retains exact Clear and human Forget receipts across reload", 
   );
   await registry.refresh();
   assert.deepEqual(await restarted.loadIntent(), []);
-  assert.deepEqual((await restarted.load()).entries, []);
+  assert.equal((await restarted.load()).entries.length, 1);
   // Subsequent saves keep the existing deleted task and its private audit receipt.
   const next = await restarted.load();
   next.revision++;

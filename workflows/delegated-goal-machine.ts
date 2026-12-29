@@ -8,6 +8,7 @@ import type {
   DelegatedGoals,
 } from "./delegated-goal-contract.ts";
 import { resolveGoalTransitionStatus } from "../shared/goal-model.ts";
+import { waitingForSubGoals } from "./goal-subgoals.ts";
 import type { GoalStatus } from "../shared/goal-state.ts";
 
 import { control, type ControlEvent, type ControlResult } from "./delegated-goal-control.ts";
@@ -595,6 +596,8 @@ export function step(state: State, event: Event): Result {
         if (event.action === "goals.resume" && (entry.status === "active" || !entry.child))
           return reject("Resume requires an inactive linked goal");
         if (["complete", "cleared"].includes(entry.status)) return reject("Goal is terminal");
+        if (waitingForSubGoals(entry))
+          return reject("Goal finished its own work and waits for its subGoals");
         if (
           resolveGoalTransitionStatus(
             {

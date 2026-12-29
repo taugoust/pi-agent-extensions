@@ -102,6 +102,14 @@ Omit it to preserve the link or pass `null` to detach it. Self-parenting and anc
 Saved list and status expose the parent ID. The link stays in a Taskwarrior UDA and does not change
 ownership, execution or Forget behavior.
 
+Saved list and status, the bridge snapshot and a coordinator's own status nest each Goal's
+`subGoals` with their status, own task counts and waiting reason. A coordinator's completion means
+its own work is done. When the owner records it, or any other completion, while a subGoal is still
+open, the same Taskwarrior write pauses the Goal as waiting for its subGoals. Start and Resume
+refuse it. The write that completes its last open subGoal also completes it, once its own tasks are
+complete. A cleared subGoal keeps it waiting until that subGoal is detached or forgotten. Forget
+moves a forgotten Goal's subGoals to its parent. A complete Goal refuses new unfinished subGoals.
+
 `goal_manage` saved create/update accepts an optional `management` object with `repos`, `priority`,
 `depends` (Goal IDs), `wait`, `scheduled`, `piAuto` and `linkedIssue`. Dates use ISO 8601. These new
 management fields require Taskwarrior. Creation remains paused. Only a separate explicitly
@@ -410,11 +418,11 @@ context/limit fences. A pending workflow/permission operation blocks mutations. 
 cannot use saved-scope controls. `steps` is saved create-only. Saved `update` accepts an optional
 objective and brief replacement, checklist edits and removals, and an unlinked Goal's explicit
 repository roots. Omit `objective` or `brief` to preserve them. Pass an empty brief to clear it.
-Active contract changes are applied without pausing, and the running coordinator receives a steer
-message with the changed contract. Paused Goals read the updated contract on Resume. Repository
-scope cannot change once linked. A token budget update must be sent separately and uses the
-revision-fenced limits route without resetting cumulative usage. Saved `update` cannot change status
-or lifecycle. Native/Paseo UI Start/Resume keeps its existing confirmation flow. The network
+Active contract changes are applied without pausing, and the running coordinator receives a
+follow_up message with the changed contract. Paused Goals read the updated contract on Resume.
+Repository scope cannot change once linked. A token budget update must be sent separately and uses
+the revision-fenced limits route without resetting cumulative usage. Saved `update` cannot change
+status or lifecycle. Native/Paseo UI Start/Resume keeps its existing confirmation flow. The network
 protocol and capability schemas are unchanged. Neither deployment nor inspection automatically
 starts a saved Goal.
 

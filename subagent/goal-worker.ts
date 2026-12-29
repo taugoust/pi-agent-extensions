@@ -515,13 +515,13 @@ export default async function goalWorker(
     service.recordState();
   });
   // The saved Goal is the source of the objective and brief, so owner edits reach the next turn.
-  pi.on("turn_start", async () => {
-    if (current) await childGoalService()?.refreshSavedGoal();
+  pi.on("turn_start", async (_event, ctx) => {
+    if (current) await childGoalService()?.refreshSavedGoal(ctx);
   });
-  pi.on("agent_end", async () => {
+  pi.on("agent_end", async (_event, ctx) => {
     if (!current) return;
     // Refresh before the next automatic continuation prompt is built.
-    await childGoalService()?.refreshSavedGoal();
+    await childGoalService()?.refreshSavedGoal(ctx);
     childGoalService()?.recordState();
   });
   pi.on("session_shutdown", async (event, ctx) => {
