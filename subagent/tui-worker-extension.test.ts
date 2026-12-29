@@ -613,14 +613,20 @@ test("cancelled worker aborts job exit turns until deliberate input", async () =
     assert.equal(store.readState().sequence, sequence);
     assert.ok(aborts > previousAborts);
     assert.equal(shutdowns, 0);
-    const synthetic = handlers.get("input")!({ text: "wake", source: "extension" }, ctx);
-    assert.equal(synthetic.action, "handled");
-    assert.equal(store.readState().turnsCancelled, true);
-    const input = handlers.get("input")!({ text: "Continue", source: "interactive" }, ctx);
-    assert.equal(input.action, "continue");
+    handlers.get("before_agent_start")!(
+      { messageType: "user", prompt: "Queued Paseo message", systemPrompt: "fixture" },
+      ctx,
+    );
+    const resumedAborts = aborts;
+    handlers.get("agent_start")!({}, ctx);
+    assert.equal(aborts, resumedAborts);
+    assert.equal(resumedAborts, previousAborts + 2);
     assert.equal(store.readState().active, true);
     assert.equal(store.readState().parentCancelledIdle, undefined);
     assert.equal(store.readState().turnsCancelled, undefined);
+    await callTuiWorker(manifest, { operation: "cancel" });
+    const input = handlers.get("input")!({ text: "Paseo reply", source: "extension" }, ctx);
+    assert.equal(input.action, "continue");
   } finally {
     await handlers.get("session_shutdown")?.({}, ctx);
     if (previous === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;

@@ -240,30 +240,21 @@ test("stop-cause policy consumes raw stop facts and preserves retry classificati
       usageLimited: false,
       contextOverflow: false,
     }),
-    { action: "pause", status: "paused" },
+    { action: "interrupted" },
   );
-  assert.deepEqual(
-    restore({
-      type: "stop-cause",
-      stopReason: "aborted",
-      selfAborted: true,
-      retryable: false,
-      usageLimited: false,
-      contextOverflow: false,
-    }),
-    { action: "continue" },
-  );
-  assert.deepEqual(
-    restore({
-      type: "stop-cause",
-      stopReason: "aborted",
-      parentInterrupt: true,
-      retryable: false,
-      usageLimited: false,
-      contextOverflow: false,
-    }),
-    { action: "continue" },
-  );
+  for (const cause of ["selfAborted", "parentInterrupt"]) {
+    assert.deepEqual(
+      restore({
+        type: "stop-cause",
+        stopReason: "aborted",
+        [cause]: true,
+        retryable: false,
+        usageLimited: false,
+        contextOverflow: false,
+      }),
+      { action: "continue" },
+    );
+  }
   assert.deepEqual(
     restore({
       type: "stop-cause",

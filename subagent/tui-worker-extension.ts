@@ -754,7 +754,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     }
     try {
       if (worker!.state.phase !== "ready") worker!.inhibitAutoContinuation();
-      const accepted = event.source === "extension" ? worker!.running() : worker!.explicitInput();
+      const accepted = worker!.explicitInput();
       if (!accepted) return { action: "handled" as const };
     } catch (error) {
       fail(ctx, error);
@@ -777,10 +777,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       return;
     }
     try {
-      worker!.running(
-        true,
-        event.messageType === "custom" && event.message?.customType === "harness-state",
-      );
+      if (event.messageType === "user") worker!.explicitInput(true);
+      else worker!.running(true, event.message?.customType === "harness-state");
       if (worker!.manifest.assignedGoal)
         setWorkerTurnGeneration(ctx.sessionManager.getSessionId(), worker!.turnGeneration);
     } catch (error) {

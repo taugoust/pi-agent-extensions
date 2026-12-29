@@ -735,9 +735,11 @@ export function registerGoalLifecycle(
         contextOverflow: finalAssistant ? isGoalContextOverflow(finalAssistant) : false,
       },
     });
-    if (stopDecision.action === "pause" && finalAssistant) {
+    if (stopDecision.action === "interrupted") {
+      runtime.cancelContinuationWork();
       runtime.clearGoalRecoveryForGoal(goalId);
-      stopGoalAfterAgentEnd(ctx, runtime.activeGoal, finalAssistant, stopDecision.status!);
+      runtime.persistGoal(runtime.activeGoal);
+      runtime.updateStatus(ctx, runtime.activeGoal);
       return;
     }
 

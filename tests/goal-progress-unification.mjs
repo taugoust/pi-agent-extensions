@@ -723,11 +723,12 @@ test(
     }
   },
 );
-test("aborted assistant run restores the Goal as paused", async () => {
+test("user Stop leaves the Goal active without scheduling more work", async () => {
   const f = fixture();
   registerGoalLifecycle(f.pi, f.runtime, {});
   const created = f.create();
   f.runtime.beginAgentRun(created.goalId, "manual");
+  f.runtime.requestContinuation(f.runtime.activeGoal);
   for (const handler of f.handlers.get("agent_end")) {
     await handler(
       {
@@ -736,8 +737,9 @@ test("aborted assistant run restores the Goal as paused", async () => {
       f.ctx,
     );
   }
-  assert.equal(f.runtime.activeGoal.status, "paused");
-  assert.equal(f.runtime.ownsWorkflow(), false);
+  assert.equal(f.runtime.activeGoal.status, "active");
+  assert.equal(f.runtime.ownsWorkflow(), true);
+  assert.equal(f.runtime.hasContinuationWorkForGoal(created.goalId), false);
   assert.equal(f.runtime.activeGoal.id, created.goalId);
   f.dispose();
 });
