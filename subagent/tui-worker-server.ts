@@ -1892,6 +1892,7 @@ export class TuiWorkerServer {
       return this.response(r, {
         ok: false,
         code: "cleanup_failed",
+        receipt: "failed",
         message:
           bytes.subarray(0, end).toString("utf8") +
           (end < bytes.length ? " [truncated. Inspect retained cleanup report/inventory]" : "") +
