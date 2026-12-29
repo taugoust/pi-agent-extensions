@@ -1,6 +1,7 @@
-import { readdir, realpath, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { userInfo } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, join } from "node:path";
+import { canonicalSocketPath } from "./socket-path.js";
 import { HcTerminal } from "./hc.js";
 import { resolveHcEndpoint } from "./hc-endpoint.js";
 import { HerdrPlacement } from "./herdr.js";
@@ -93,18 +94,7 @@ export class HerdrTopologyBackend implements TerminalTopologyBackend {
       });
       if (observation?.isSocket()) sockets.add(socket);
     }
-    return [
-      ...new Set(
-        await Promise.all(
-          [...sockets].map((socket) =>
-            realpath(socket).catch((error) => {
-              if (error.code === "ENOENT") return resolve(socket);
-              throw error;
-            }),
-          ),
-        ),
-      ),
-    ].sort();
+    return [...new Set([...sockets].map(canonicalSocketPath))].sort();
   }
 
   hostPane(env: NodeJS.ProcessEnv = process.env) {
@@ -114,7 +104,7 @@ export class HerdrTopologyBackend implements TerminalTopologyBackend {
   }
 
   locatePane: TerminalTopologyBackend["locatePane"] = async (server, id, { tags = [] } = {}) => {
-    server = await realpath(server);
+    server = canonicalSocketPath(server);
     const before = await stat(server, { bigint: true });
     const reply = await requestHerdr<{ pane: Pane }>(server, "pane.get", { pane_id: id }).catch(
       (error) => {
@@ -146,7 +136,7 @@ export class HerdrTopologyBackend implements TerminalTopologyBackend {
   };
 
   async snapshot(socket: string, { tags = [] } = {}): Promise<TopologySnapshot> {
-    socket = await realpath(socket);
+    socket = canonicalSocketPath(socket);
     const before = await stat(socket, { bigint: true });
     if (!before.isSocket() || before.uid !== BigInt(process.getuid!()))
       throw new Error("Terminal observation requires a same-user socket");
@@ -221,20 +211,21 @@ export class HerdrTopologyBackend implements TerminalTopologyBackend {
           argv[1] === "attach" &&
           info.shell_pid !== null
         ) {
-          const socketPath =
+          const socketPath = canonicalSocketPath(
             this.options.hcSocketPath ??
-            (await resolveHcEndpoint(
-              Object.fromEntries(
-                (
-                  await readFile(`/proc/${info.shell_pid}/environ`, "utf8")
-                )
-                  .split("\0")
-                  .map((entry) => [
-                    entry.slice(0, entry.indexOf("=")),
-                    entry.slice(entry.indexOf("=") + 1),
-                  ]),
-              ),
-            ));
+              (await resolveHcEndpoint(
+                Object.fromEntries(
+                  (
+                    await readFile(`/proc/${info.shell_pid}/environ`, "utf8")
+                  )
+                    .split("\0")
+                    .map((entry) => [
+                      entry.slice(0, entry.indexOf("=")),
+                      entry.slice(entry.indexOf("=") + 1),
+                    ]),
+                ),
+              )),
+          );
           let pending = hosts.get(socketPath);
           if (!pending) {
             pending = HcTerminal.discover({ socketPath }).then((host) =>

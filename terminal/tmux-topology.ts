@@ -1,5 +1,6 @@
-import { readdir, realpath, readFile, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { canonicalSocketPath } from "./socket-path.js";
 import { TmuxTerminal } from "./tmux.js";
 import type {
   TerminalTopologyBackend,
@@ -59,18 +60,7 @@ export class TmuxTopologyBackend implements TerminalTopologyBackend {
         if (observation?.isSocket()) sockets.add(socket);
       }
     }
-    return [
-      ...new Set(
-        await Promise.all(
-          [...sockets].map((socket) =>
-            realpath(socket).catch((error) => {
-              if (error.code === "ENOENT") return resolve(socket);
-              throw error;
-            }),
-          ),
-        ),
-      ),
-    ].sort();
+    return [...new Set([...sockets].map(canonicalSocketPath))].sort();
   }
 
   hostPane(env: NodeJS.ProcessEnv = process.env) {
@@ -80,7 +70,7 @@ export class TmuxTopologyBackend implements TerminalTopologyBackend {
   }
 
   locatePane: TerminalTopologyBackend["locatePane"] = async (server, pane, { tags = [] } = {}) => {
-    server = await realpath(server);
+    server = canonicalSocketPath(server);
     const details = await this.terminal.inspectPaneDetails(server, pane, tags);
     if (!details) return undefined;
     const serverId = await incarnation(server, String(details.serverProcessId));
@@ -101,7 +91,7 @@ export class TmuxTopologyBackend implements TerminalTopologyBackend {
   };
 
   async snapshot(socket: string, { tags = [] } = {}): Promise<TopologySnapshot> {
-    socket = await realpath(socket);
+    socket = canonicalSocketPath(socket);
     const pid = await this.terminal.serverProcess(socket);
     if (!/^\d+$/.test(pid)) throw new Error("Invalid terminal server process observation");
     const serverId = await incarnation(socket, pid);

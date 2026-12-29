@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { canonicalSocketPath } from "./socket-path.js";
 import { presentationTerminalId, type TerminalPresentation } from "./presentation.js";
 import type {
   ContainerLaunch,
@@ -136,19 +137,19 @@ export function environmentPaneRef(
   if (env.HC_TERMINAL_SOCKET && env.HC_TERMINAL_ID)
     return {
       backend: "hc",
-      socketPath: env.HC_TERMINAL_SOCKET,
+      socketPath: canonicalSocketPath(env.HC_TERMINAL_SOCKET),
       address: env.HC_TERMINAL_ID,
     };
   if (env.HERDR_SOCKET_PATH && env.HERDR_PANE_ID)
     return {
       backend: "herdr",
-      socketPath: env.HERDR_SOCKET_PATH,
+      socketPath: canonicalSocketPath(env.HERDR_SOCKET_PATH),
       paneId: env.HERDR_PANE_ID,
     };
   if (env.TMUX && env.TMUX_PANE)
     return {
       backend: "tmux",
-      socketPath: env.TMUX.split(",")[0]!,
+      socketPath: canonicalSocketPath(env.TMUX.split(",")[0]!),
       paneId: env.TMUX_PANE,
     };
   return undefined;
