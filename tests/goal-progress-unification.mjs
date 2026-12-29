@@ -34,10 +34,11 @@ const {
   transitionGoalRecord,
   mergeGoalChecklist,
   updateGoalRecordAccounting,
-  goalControlFingerprint,
 } = await jiti.import("../shared/goal-model.ts");
 const { bindGoalMutations } = await jiti.import("../workflows/goal/mutations.ts");
-const { mutateProgress, readGoalTasks } = await jiti.import("../shared/goal-progress.ts");
+const { mutateProgress, readGoalTasks, addGoalTask } = await jiti.import(
+  "../shared/goal-progress.ts",
+);
 const { loadGoalStateFromSession } = await jiti.import("../workflows/goal/persistence.ts");
 const { readGoalHistory } = await jiti.import("../workflows/goal/history.ts");
 const {
@@ -82,22 +83,6 @@ test(
     );
     assert.equal(transitionGoalRecord(record, "paused", 2010).activeStartedAt, undefined);
     assert.throws(() => transitionGoalRecord({ ...record, status: "complete" }, "active", 30));
-    assert.equal(
-      goalControlFingerprint(record),
-      goalControlFingerprint({
-        ...record,
-        tokensUsed: 18,
-        timeUsedSeconds: 42,
-        iteration: 9,
-        automaticModelTurns: 3,
-      }),
-      "accounting and counters must not move the control fence",
-    );
-    assert.notEqual(
-      goalControlFingerprint(record),
-      goalControlFingerprint({ ...record, status: "paused" }),
-      "lifecycle control changes must move the fence",
-    );
     assert.equal(
       transitionGoalRecord(record, "paused", 2).timeUsedSeconds,
       0,
@@ -821,7 +806,7 @@ test(
 );
 test("the control revision ignores accounting while live limits survive task updates", () => {
   const f = fixture();
-  f.create({ start: false });
+  f.create();
   f.runtime.activeGoal.automaticModelTurns = 5;
   f.runtime.updateGoalLimits(f.ctx, f.runtime.activeGoal.id, null, {
     automaticTurns: 12,
@@ -841,8 +826,11 @@ test("the control revision ignores accounting while live limits survive task upd
   });
   f.runtime.persistGoal(f.runtime.activeGoal);
   assert.equal(f.runtime.activeGoal.revision, revision);
-  const patched = f.update({ steps: [{ text: "extra", status: "pending" }] });
+  const patched = addGoalTask(f.pi, f.ctx, f.runtime.activeGoal, f.runtime.activeGoal.id, "extra");
   assert.equal(patched.revision, revision + 1);
+  assert.equal(loadGoalStateFromSession(f.ctx).goal.tasks.at(-1).text, "extra");
+  assert.ok(f.messages.at(-1)[0].content.includes("extra"));
+  assert.deepEqual(f.messages.at(-1)[1], { deliverAs: "followUp", triggerTurn: true });
   assert.deepEqual(f.runtime.continuationLimits, { automaticTurns: 12, noProgressTurns: 6 });
   assert.equal(f.runtime.activeGoal.automaticModelTurns, 5);
 });

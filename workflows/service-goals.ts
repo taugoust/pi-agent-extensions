@@ -1094,12 +1094,6 @@ export async function createWorkflowGoals(
       if (r.action === "goal.add_task") {
         if (!runtime.activeGoal || runtime.activeGoal.status === "complete")
           throw new Error("There is no current goal to add a task to");
-        if (
-          !context().isIdle() ||
-          context().hasPendingMessages() ||
-          runtime.activeGoal.status === "active"
-        )
-          throw new Error("Pause the goal and wait for the current turn before adding a task");
         if (typeof r.text !== "string" || !r.text.trim() || [...r.text.trim()].length > 503)
           throw new Error("Provide a task of at most 503 characters");
       }

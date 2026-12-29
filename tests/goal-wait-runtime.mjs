@@ -38,6 +38,7 @@ const { default: progress } = await jiti.import(join(source, "progress/progress-
 const { DEFAULT_PROGRESS_SETTINGS } = await jiti.import(join(source, "progress/settings.ts"));
 const { validateProgressMutation } = await jiti.import(join(source, "progress/progress-state.ts"));
 const { bindGoalMutations } = await jiti.import(join(source, "workflows/goal/mutations.ts"));
+const { addGoalTask } = await jiti.import(join(source, "shared/goal-progress.ts"));
 const { installQuietState } = await jiti.import(join(source, "shared/quiet-state.ts"));
 const { harnessReadOnly } = await jiti.import(join(source, "shared/harness-readonly.ts"));
 const { GoalWaitTimer } = await jiti.import(join(source, "workflows/goal/wait.ts"));
@@ -63,12 +64,14 @@ async function fixture(directory, script, manager, options = {}) {
   let engine,
     ctx,
     quiet,
+    addTask,
     calls = 0,
     externalStarts = 0;
   const errors = [],
     tools = new Map(),
     contexts = [];
   const factory = (pi) => {
+    addTask = (text) => addGoalTask(pi, ctx, engine.activeGoal, engine.activeGoal.id, text);
     const wrapped = {
       ...pi,
       registerTool(tool) {
@@ -221,6 +224,7 @@ async function fixture(directory, script, manager, options = {}) {
     get ctx() {
       return ctx;
     },
+    addTask: (text) => addTask(text),
     invoke(name, args) {
       return tools
         .get(name)
@@ -569,7 +573,8 @@ test(
         if (mode === "start") return startScript(info);
         if (mode === "user") {
           assert.equal(info.engine.activeGoal.waiting, undefined);
-          assert.equal(info.engine.activeGoal.lastWake.reason, "user_input");
+          assert.equal(info.engine.activeGoal.lastWake.reason, "custom_message");
+          assert.ok(JSON.stringify(info.context).includes("Verify added scope"));
           mode = "rewait";
           return [call("goal_manage", { action: "status" })];
         }
@@ -584,7 +589,7 @@ test(
           return [
             call("update_progress", {
               action: "update",
-              steps: [{ ...g.tasks[0], status: "completed" }],
+              steps: g.tasks.map((task) => ({ ...task, status: "completed" })),
             }),
           ];
         }
@@ -599,8 +604,7 @@ test(
         await f.session.waitForIdle();
         await f.invoke("goal_wait", { ...waitArgs(f.engine), resume_after_ms: 10000 });
         mode = "user";
-        await f.session.prompt("Recheck the condition, then wait again.");
-        await f.session.waitForIdle();
+        await f.settledAfter(() => f.addTask("Verify added scope"));
         assert.equal(f.calls, 5);
         assert.equal(
           f.engine.activeGoal.waiting.resumeAt,
@@ -616,11 +620,10 @@ test(
         assert.equal(f.engine.activeGoal.status, "paused");
         assert.equal(f.calls, 6);
         assert.equal(f.engine.dispatchDueGoalWait(f.ctx), false);
-        const paused = f.engine.activeGoal;
         await f.invoke("goal_manage", { action: "resume" });
         assert.notEqual(f.engine.activeGoal.activationId, g.activationId);
         sawGoal(f.engine, g);
-        const stale = await f.invoke("goal_wait", { reason: "stale" });
+        await f.invoke("goal_wait", { reason: "stale" });
         mode = "finish-task";
         await f.session.prompt("Verify the external result and complete.");
         await f.session.waitForIdle();
