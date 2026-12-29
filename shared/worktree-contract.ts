@@ -107,6 +107,7 @@ export interface CompletionInspection {
   identityChanged: boolean;
   worktreeExists: boolean;
   registeredWorktree?: boolean;
+  baseCommit?: string;
   branchOid?: string;
   branchIdentity?: string;
   branchName?: string;

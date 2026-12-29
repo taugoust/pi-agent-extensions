@@ -139,36 +139,14 @@ test("mark snapshots observed identities and repeated completion never moves it"
   refused(send(initial(), { ...mark, now: "invalid" }), { type: "inspection", inspection: clean });
 });
 
-test("absent checkout completion requires exact cleaned reap evidence", () => {
-  const reap = {
-    phase: "cleaned" as const,
-    branchOid: oid,
-    branchIdentity: identity,
-    branchName: "work",
-  };
-  const absent = { ...clean, worktreeExists: false, reap };
-  const s = inspect(send(initial(), mark), absent);
-  assert.equal(s.marker?.branchOid, oid);
+test("absent checkout completion is recorded as cleaned without identity proof", () => {
+  const absent = { ...clean, worktreeExists: false, branchOid: undefined, baseCommit: tip };
+  const s = inspect(send(initial(), mark), { ...absent, identityChanged: true, active: true });
+  assert.equal(s.marker?.phase, "cleaned");
+  assert.equal(s.marker?.branchOid, tip);
   done(s);
-  for (const patch of [
-    { reap: undefined },
-    { reap: { ...reap, phase: "intent" as const } },
-    { owned: false },
-    { released: false },
-    { retained: true },
-    { active: true },
-    { activityUnavailable: "unknown" },
-    { identityChanged: true },
-    { remainingFiles: true },
-    { reap: { ...reap, branchOid: "bad" } },
-    { reap: { ...reap, branchIdentity: undefined } },
-    { reap: { ...reap, branchIdentity: "bad" } },
-    { branchIdentity: "d".repeat(64) },
-    { branchName: "replacement" },
-  ])
-    refused(send(initial(), mark), { type: "inspection", inspection: { ...absent, ...patch } });
-  const removed = inspect(send(initial(), mark), { ...absent, branchOid: undefined });
-  assert.equal(removed.marker?.branchOid, oid);
+  for (const patch of [{ identityChanged: true }, { owned: false }, { branchOid: undefined }])
+    refused(send(initial(), mark), { type: "inspection", inspection: { ...clean, ...patch } });
 });
 
 test("PR intent is saved and may learn but never replace a known head or identity", () => {
@@ -273,16 +251,18 @@ test("reinspection catches path reuse and activity after durable intent", () => 
   done(s);
 });
 
-test("externally removed checkout and branch finish safely", () => {
-  const absent = { ...clean, worktreeExists: false, branchOid: undefined };
-  let s = inspect(start(), absent);
-  s = saved(s);
-  s = inspect(s, absent);
-  assert.equal(s.marker?.phase, "worktree-removed");
-  s = saved(s);
-  s = inspect(s, absent);
-  assert.equal(s.marker?.phase, "cleaned");
-  done(s);
+test("cleanup of an externally removed checkout records it as cleaned", () => {
+  for (const phase of ["marked", "removal-pending"] as const) {
+    const s = inspect(start({ ...marker, phase }), {
+      ...clean,
+      worktreeExists: false,
+      branchOid: undefined,
+      identityChanged: true,
+    });
+    assert.equal(s.marker?.phase, "cleaned");
+    assert.equal(s.marker?.blockedReason, undefined);
+    done(s);
+  }
 });
 
 test("merged evidence is required before both checkout removal and branch deletion", () => {

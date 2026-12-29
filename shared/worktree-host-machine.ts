@@ -242,6 +242,7 @@ export function step(state: State, event: Event): Result {
           owned: true,
           released: r.released,
           reap: r.reap,
+          baseCommit: r.baseCommit,
           branchName: r.branch,
           activeReason: extra.activeReason,
           activityUnavailable: event.processFailed
