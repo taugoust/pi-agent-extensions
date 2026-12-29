@@ -7157,7 +7157,7 @@ export class TuiNativeManager {
   /** Ends a stopped coordinator's process so nothing idles while its Goal is paused or done.
    * Its records stay, so a later resume starts a fresh attempt and reap still cleans up. */
   async exitGoalWorker(owner: string, child: DelegatedGoalChild, entryId: string) {
-    const { m } = await this.goalManifest(owner, child, entryId, true);
+    const { g, c, m } = await this.goalManifest(owner, child, entryId, true);
     if (
       lifecycleControlDecision({
         type: "goalStop",
@@ -7167,6 +7167,9 @@ export class TuiNativeManager {
       return;
     await this.verifyGoalStopped(owner, child, entryId);
     await this.exitIdleWorker(m);
+    publishLifecycleControl(c, g, { type: "publishCancellation", cancelled: true });
+    publishLifecycleControl(c, g, { type: "publishExit", exited: true });
+    this.save(g);
   }
   /** Ask an idle worker to exit and stop any processes left in its scope. */
   private async exitIdleWorker(m: TuiWorkerManifest) {
@@ -7215,19 +7218,6 @@ export class TuiNativeManager {
     } catch (error) {
       return String(error instanceof Error ? error.message : error).slice(0, 300);
     }
-  }
-  /** A resumed Goal runs again in this worker, so a stop's cancelled mark no longer applies. */
-  async goalResumed(owner: string, child: DelegatedGoalChild, entryId: string) {
-    const { g, c } = await this.goalManifest(owner, child, entryId, true);
-    if (
-      publishLifecycleControl(c, g, {
-        type: "goalResume",
-        cancelled: g.cancelled,
-        childCancelled: c.state === "cancelled",
-      }) === "keepGoalState"
-    )
-      return;
-    this.save(g);
   }
   /** Stop the coordinator model so settle can reply before the pi-auto wrapper exits.
    * The managed handle must still shut down the backend and verify its receipt afterward.

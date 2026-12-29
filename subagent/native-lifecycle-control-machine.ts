@@ -102,7 +102,7 @@ export type Decision =
   | "reuseGoalWorker"
   | "resumeGoalSession"
   | "goalCompleted"
-  | "goalCancelled"
+  | "goalStopped"
   | "goalCancelConfirmed"
   | "goalCancelUnconfirmed"
   | "goalPromptAllowed"
@@ -205,10 +205,10 @@ export function step(state: State, event: Event): Result {
       );
     case "goalStopResult": {
       const completed = event.status === "complete";
-      return accepted(state, completed ? "goalCompleted" : "goalCancelled", {
+      return accepted(state, completed ? "goalCompleted" : "goalStopped", {
         ...state,
-        childStatus: completed ? "completed" : "cancelled",
-        groupCancelled: !completed,
+        childStatus: completed ? "completed" : "waiting",
+        groupCancelled: false,
       });
     }
     case "goalCancelResult":

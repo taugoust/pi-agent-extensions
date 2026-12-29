@@ -2249,13 +2249,11 @@ export default function (pi: ExtensionAPI) {
                   expectedActivationId,
                 });
               // The worker checks that its Goal is stopped and resumable before it resumes.
-              const resumed = await request("resume", {
+              return request("resume", {
                 entry,
                 expectedGoalId,
                 expectedActivationId,
               });
-              await manager.goalResumed(sessionId, child, entry.id);
-              return resumed;
             },
             pause: async (expectedGoalId, expectedActivationId) => {
               await request("pause", { expectedGoalId, expectedActivationId });

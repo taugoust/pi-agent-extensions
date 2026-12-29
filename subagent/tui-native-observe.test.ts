@@ -1002,11 +1002,15 @@ test("force reap keeps an unresolved normal cleanup identity while proving the s
   }
 });
 
-test("stopGoal waits for authoritative stop observation", async () => {
+test("stopGoal awaits stop proof without publishing a cancelled completion (#1146)", async () => {
   const fixture = await stopFixture(3);
+  const notices: any[] = [];
+  fixture.manager.notify = (notice: any) => (notices.push(notice), true);
   try {
     await fixture.manager.stopGoal(fixture.owner, fixture.child, "goal");
     assert.equal(fixture.observations(), 4);
+    await fixture.manager.refresh(fixture.owner, fixture.group);
+    assert.equal(notices.filter((notice) => notice.completion).length, 0);
   } finally {
     await fixture.worker.close();
     await fixture.manager.shutdown(false);
