@@ -460,6 +460,18 @@ test("#378 dead worker observation cancels its jobs before reap removes them", a
   }
 });
 
+test("an archive refuses a dead unsealed worker without cancelling its jobs", async () => {
+  const f = await deadJobFixture(false);
+  try {
+    await assert.rejects(f.tmux.reap(f.manifest, undefined, { requireSeal: true }));
+    assert.equal((await f.manager.get(f.id)).status, "running");
+    assert.deepEqual(f.calls, []);
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
 test("dead worker cleanup refuses a live job owner before cancelling anything", async () => {
   const f = await deadJobFixture(false);
   try {

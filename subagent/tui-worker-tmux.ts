@@ -774,7 +774,7 @@ export class TuiWorkerTmux {
           input.displayName ??
           paneTitle.replace(/^agt-/, "").replace(/-/g, " ").split(/\s+/).slice(0, 4).join(" "),
       };
-      const identity = { ...input, runtimeId, controlSocket };
+      const identity = { ...input, runtimeId, controlSocket, workerEpoch };
       for (const [key, name] of Object.entries(TUI_WORKER_DISCOVERY_ENV)) {
         if (piAuto && key === "childId") continue;
         identityEnv[name] = String(identity[key as keyof typeof identity]);
@@ -1369,6 +1369,7 @@ export class TuiWorkerTmux {
       force?: true;
       reason?: string;
       automatic?: true;
+      requireSeal?: true;
       beforeRemove?: () => Promise<void>;
       confirmAdoptedCleanup?: (
         records: Array<{ id: string; kind: "pane" | "observed" }>,
@@ -1435,6 +1436,8 @@ export class TuiWorkerTmux {
       try {
         verifyCleanup();
       } catch (error) {
+        // An archive never cancels the jobs of a worker that died without sealing its cleanup.
+        if (options.requireSeal) throw error;
         let noCleanupRecord = false;
         if (!options.force) {
           const state = store.readState();

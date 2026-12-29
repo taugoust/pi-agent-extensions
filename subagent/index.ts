@@ -1817,6 +1817,7 @@ export default function (pi: ExtensionAPI) {
   });
   let releaseExecutor: (() => void) | undefined;
   let releaseLocalSubagents: (() => void) | undefined;
+  let releaseManagedArchive: (() => void) | undefined;
   const agentSHStartup = classifyAgentSHStartup(process.env);
   const bridgeDisposition = (bridge: AgentSHPiAPI | undefined) =>
     agentSHRuntimeDisposition(agentSHStartup, bridgeSupervisorState(bridge));
@@ -2191,6 +2192,7 @@ export default function (pi: ExtensionAPI) {
     if (extensionShutDown) return;
     lifecycleClosing = true;
     releaseExecutor?.();
+    releaseManagedArchive?.();
     sessionGeneration += 1;
     const generation = sessionGeneration;
     lifecycleClosing = false;
@@ -2836,6 +2838,45 @@ export default function (pi: ExtensionAPI) {
       const revision = createReadRevision();
       if (native) native.onInventoryChange = revision.bump;
       if (extensionShutDown || generation !== sessionGeneration || lifecycleClosing) return;
+      if (native) {
+        // The Paseo bridge calls this when the user closes a managed worker's own tab.
+        const current = () =>
+          !lifecycleClosing &&
+          activeSessionId === sessionId &&
+          sessionGeneration === generation &&
+          Object.getOwnPropertyDescriptor(globalThis, "__paeManagedArchiveV1")?.value ===
+            managedArchive;
+        const managedArchive = {
+          protocol: 1,
+          sessionId,
+          serviceEpoch: randomUUID(),
+          async archive(
+            input: Parameters<TuiNativeManager["archive"]>[1] & {
+              sessionId: string;
+              serviceEpoch: string;
+            },
+          ) {
+            if (
+              Object.keys(input).sort().join() !==
+                "attempt,childId,runtimeId,serviceEpoch,sessionId,taskId,workerEpoch" ||
+              input.sessionId !== sessionId ||
+              input.serviceEpoch !== managedArchive.serviceEpoch ||
+              !current()
+            )
+              throw new Error("Managed archive identity changed");
+            await native.archive(sessionId, input, current);
+            return { archived: true as const };
+          },
+        };
+        Object.assign(globalThis, { __paeManagedArchiveV1: managedArchive });
+        releaseManagedArchive = () => {
+          if (
+            Object.getOwnPropertyDescriptor(globalThis, "__paeManagedArchiveV1")?.value ===
+            managedArchive
+          )
+            Reflect.deleteProperty(globalThis, "__paeManagedArchiveV1");
+        };
+      }
       releaseLocalSubagents = installLocalSubagents({
         sessionId,
         goalCompletionWorkers: async () => {
@@ -3227,6 +3268,7 @@ export default function (pi: ExtensionAPI) {
     const generation = sessionGeneration;
     lifecycleClosing = true;
     releaseLocalSubagents?.();
+    releaseManagedArchive?.();
     completionCheckArmed = false;
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = undefined;

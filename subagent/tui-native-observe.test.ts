@@ -13,6 +13,8 @@ import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { TuiNativeManager } from "./tui-native.ts";
+import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
+import { terminalFixture } from "../tests/terminal-fixture.ts";
 import { publishNativeGroupMembership } from "./native-group-store.ts";
 import { parentEpoch } from "./launch-record.ts";
 import { stopWorkerScope, workerUnit } from "./worker-scope.ts";
@@ -353,6 +355,86 @@ test(
     }
   },
 );
+
+test("archive reaps only its exact worker and returns reap blockers", async () => {
+  const f = await stopFixture(1);
+  const sibling = f.group.children[0];
+  const directory = join(f.root, "workers", "1".repeat(24));
+  const store = new TuiWorkerStore(directory, true);
+  const base = new TuiWorkerStore(sibling.directory).readManifest();
+  const manifest = {
+    ...base,
+    childId: `subagent-child-${"2".repeat(24)}`,
+    taskId: `subagent-task-${"3".repeat(24)}`,
+    workerEpoch: "4".repeat(32),
+    controlSocket: join(directory, "control.sock"),
+    sessionFile: join(directory, "session.jsonl"),
+    placement: { ...base.placement, paneId: "%2" },
+  };
+  store.writeManifest(manifest);
+  let dead = false;
+  let prepares = 0;
+  // A worker without recursive cleanup blocks reap until it is reloaded.
+  const adapter: any = {
+    isIdle: () => true,
+    send() {},
+    abort() {},
+    recursiveCleanup: false,
+    async prepareJobReap(preserve: (report: unknown) => Promise<void>) {
+      prepares++;
+      await preserve({ jobs: [], subagents: { groups: [] } });
+      return () => {};
+    },
+    shutdown() {
+      dead = true;
+    },
+  };
+  const worker = new TuiWorkerServer(store, adapter);
+  await worker.start();
+  const kills: string[] = [];
+  f.manager.tmux = new TuiWorkerTmux(
+    "tmux",
+    terminalFixture({ closePane: async (_server, pane) => void kills.push(pane) }),
+  );
+  f.manager.tmux.inspect = async () => ({ dead });
+  const { taskId, childId, attempt, runtimeId, workerEpoch } = manifest;
+  const identity = { taskId, childId, attempt, runtimeId, workerEpoch };
+  const target = { ...sibling, childId, taskId, directory, state: "completed" };
+  f.group.children.unshift(target);
+  f.manager.save(f.group);
+  const archive = (input = identity, current = () => true) =>
+    f.manager.archive(f.owner, input, current);
+  try {
+    await assert.rejects(archive({ ...identity, workerEpoch: "5".repeat(32) }));
+    await assert.rejects(archive({ ...identity, attempt: 2 }));
+    await assert.rejects(archive(identity, () => false));
+    await assert.rejects(archive());
+    assert.equal(prepares, 0);
+    assert.equal(worker.sealed, false);
+    assert.deepEqual(kills, []);
+    adapter.recursiveCleanup = true;
+    f.manager.resuming.add(taskId);
+    await assert.rejects(archive());
+    f.manager.resuming.delete(taskId);
+    await archive();
+    await archive();
+    assert.equal(prepares, 1);
+    assert.equal(worker.sealed, true);
+    assert.deepEqual(kills, ["%2"]);
+    assert.equal(target.reaped, true);
+    assert.equal(sibling.reaped, false);
+    assert.equal(sibling.state, "running");
+    const successor = `subagent-child-${"6".repeat(24)}`;
+    f.group.children.push({ ...target, childId: successor, attempt: 2, reaped: false });
+    f.manager.save(f.group);
+    await assert.rejects(archive());
+  } finally {
+    await worker.close();
+    await f.worker.close();
+    await f.manager.shutdown(false);
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
 
 test("a pre-cancel running status cannot resurrect a verified force stop", async () => {
   const fixture = await stopFixture(3, 100, true);
