@@ -167,9 +167,7 @@ function goalModeRules(goalLabel: string, goal: GoalPromptContext) {
       "keeps the current deadline, or none. A new value replaces it from now. The reason text " +
       "doesn't subscribe to anything. A delivered non-Goal message, user input, resume or the " +
       "deadline ends the wait.",
-    "- The visible reply before goal_wait must be text in the same message. Thinking and the " +
-      "tool reason don't count. Don't use goal_wait for work you can do now, or goal_blocked " +
-      "for a recoverable wait.",
+    "- Don't use goal_wait for work you can do now, or goal_blocked for a recoverable wait.",
     "- If the goal is incomplete at the end of a turn and goal_wait was not accepted, " +
       "automatic continuation follows. Keep working from the current state.",
   ];
