@@ -149,23 +149,28 @@ export class HerdrTopologyBackend implements TerminalTopologyBackend {
         visit(node.second);
       }
     };
+    const missingTabs = new Set<string>();
     await Promise.all(
       snapshot.tabs.map(async (tab) => {
-        const { layout } = await requestHerdr<{ layout: { root: LayoutNode } }>(
-          socket,
-          "layout.export",
-          {
-            tab_id: tab.tab_id,
-          },
-        );
-        visit(layout.root);
+        let reply: { layout: { root: LayoutNode } };
+        try {
+          reply = await requestHerdr(socket, "layout.export", { tab_id: tab.tab_id });
+        } catch (error) {
+          if (error instanceof Error && "code" in error && error.code === "layout_not_found") {
+            missingTabs.add(tab.tab_id);
+            return;
+          }
+          throw error;
+        }
+        visit(reply.layout.root);
       }),
     );
     const hosts = new Map<string, Promise<HostedTerminal[]>>();
     const selected = (values: Record<string, string> = {}) =>
       Object.fromEntries(tags.map((tag) => [tag, values[tag] ?? ""]));
+    const remainingPanes = snapshot.panes.filter((pane) => !missingTabs.has(pane.tab_id));
     const panes = await Promise.all(
-      snapshot.panes.map(async (pane): Promise<TopologyPane> => {
+      remainingPanes.map(async (pane): Promise<TopologyPane> => {
         const { process_info: info } = await requestHerdr<{
           process_info: {
             shell_pid: number | null;
