@@ -1,8 +1,18 @@
+import { delegatedGoalExecutor } from "../goal-execution.ts";
+
 export interface GoalExperimentalSettings {
   piAutoCoordinator?: boolean;
 }
 
 export const DEFAULT_GOAL_EXPERIMENTAL_SETTINGS: GoalExperimentalSettings = {};
+
+export function piAutoCoordinatorEnabled(settings: GoalExperimentalSettings | undefined) {
+  return (
+    settings?.piAutoCoordinator ??
+    delegatedGoalExecutor?.hasLocalAuthenticatedFullBridge?.() ??
+    false
+  );
+}
 
 export function normalizeGoalExperimentalSettings(
   value: unknown,
