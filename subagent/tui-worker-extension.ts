@@ -11,6 +11,7 @@ import {
   setWorkerTurnGeneration,
 } from "../shared/worker-interrupt-context.ts";
 import { admitHarnessWake, onWakeAdmissionFailure } from "../shared/idle-admission.ts";
+import { redactCommandLine } from "../shared/redact-command.ts";
 import { TUI_WORKER_MANIFEST_ENV, type TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { reapOwnedWorktrees } from "../shared/worktree-reap.ts";
 import { currentSubagentPermissionAuthority } from "../shared/subagent-permission.ts";
@@ -1074,8 +1075,9 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         );
       notificationTimes.push(Date.now());
       const requires_guidance = params.requires_guidance === true;
+      const message = redactCommandLine(params.message);
       const notification_id = worker.notification({
-        message: params.message,
+        message,
         requires_guidance,
         ...(params.wake_parent === true ? { wake_parent: true } : {}),
       });
@@ -1083,7 +1085,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         await recordLegacyQuestion(
           currentGuidanceScope(),
           notification_id,
-          params.message,
+          message,
           context?.sessionManager.getSessionId(),
         );
       const wake_requested = requires_guidance || params.wake_parent === true;
