@@ -44,6 +44,15 @@ export function upstreamGuidance(): GuidanceUpstream | undefined {
     get: () => currentGuidanceScope() ?? launch.scope,
   }) as GuidanceUpstream;
 }
+export function requestParentJob(
+  callId: string,
+  params: import("../shared/background-job.ts").JobParams,
+  signal?: AbortSignal,
+) {
+  const binding = readBinding();
+  if (typeof binding !== "object") throw new Error("Native parent job binding is unavailable");
+  return requestGuidance(binding, runtimeEpoch, { kind: "parent-job", params }, signal, callId);
+}
 export default function guidanceWorker(pi: ExtensionAPI) {
   const upstream = upstreamGuidance();
   if (!upstream) return;

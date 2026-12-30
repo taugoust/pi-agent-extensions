@@ -57,6 +57,7 @@ function harness(sessionId: string) {
     registerTool(tool: any) {
       tools.set(tool.name, tool);
     },
+    registerCommand() {},
     on(name: string, fn: Function) {
       handlers.set(name, [...(handlers.get(name) ?? []), fn]);
     },
@@ -93,13 +94,13 @@ const identity = (ownerSessionId: string, n = 1) => ({
   workerEpoch: `worker-${n}`,
 });
 
-async function setup(t: any) {
+async function setup(t: any, jobs?: import("./guidance.ts").ParentJobHandler) {
   const root = await mkdtemp(join(tmpdir(), "guidance-integration-")),
     savedEnv = process.env[GUIDANCE_ENV];
   delete process.env[GUIDANCE_ENV];
   const owner = harness("owner"),
     notices = inbox();
-  installGuidance(owner.pi, root, (_ctx, record) => notices.put(record));
+  installGuidance(owner.pi, root, (_ctx, record) => notices.put(record), jobs);
   await owner.event("session_start");
   const worker = harness("worker-session");
   process.env[GUIDANCE_ENV] = guidanceLaunchEnvironment(identity("owner"))[GUIDANCE_ENV];
@@ -118,8 +119,42 @@ async function setup(t: any) {
     params: any,
     signal?: AbortSignal,
   ) => h.tools.get(name).execute("tool-call", params, signal, undefined, h.ctx);
-  return { owner, worker, notices, execute };
+  return { owner, worker, notices, execute, root };
 }
+
+test("native full child job tools use their authenticated guidance binding", async (t) => {
+  const saved = { ...process.env },
+    calls: string[] = [];
+  t.after(() => {
+    process.env = saved;
+  });
+  const f = await setup(t, async (scope, _id, params) => {
+    assert.equal(scope.childId, "child-1");
+    calls.push(params.action);
+    return { content: [], details: { action: params.action } };
+  });
+  process.env.AGENTSH_CHILD_CAPABILITY = "fixture-child";
+  process.env.PI_CODING_AGENT_DIR = f.root;
+  const { default: backgroundJob, supervisedLaunch } = await import("../background-job/index.ts");
+  Object.assign(f.worker.ctx, { cwd: f.root, isIdle: () => false });
+  backgroundJob(f.worker.pi);
+  await f.worker.event("session_start");
+  for (const action of ["start", "status", "output", "cancel", "reap"]) {
+    const result = await f.worker.tools
+      .get("background_job")
+      .execute(
+        action,
+        action === "start" ? { action, command: ":" } : { action, job_id: `job-${"a".repeat(24)}` },
+        undefined,
+        undefined,
+        f.worker.ctx,
+      );
+    assert.equal(result.details.action, action);
+  }
+  delete process.env[GUIDANCE_ENV];
+  assert.throws(() => supervisedLaunch({} as any, f.root, "unverified"));
+  assert.deepEqual(calls, ["start", "status", "output", "cancel", "reap"]);
+});
 
 test("direct and escalated guidance share the worker runtime epoch", async (t) => {
   const { worker, owner, notices, execute } = await setup(t);

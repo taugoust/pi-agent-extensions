@@ -30,6 +30,8 @@ import { sessionLifetime, type RuntimeLifetime } from "../shared/runtime-lifetim
 import { readNativeVerificationManifest } from "../shared/verification-worker.ts";
 import { verificationLaunchStep } from "./verification-launch-machine.mjs";
 import { Type } from "@sinclair/typebox";
+import { readBinding } from "../subagent/guidance-binding.ts";
+import { requestParentJob } from "../subagent/guidance-worker.ts";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { getAgentDir } from "@mariozechner/pi-coding-agent";
 import { Text } from "@mariozechner/pi-tui";
@@ -1650,6 +1652,13 @@ export default function backgroundJob(pi: ExtensionAPI) {
       validateJobParams(params);
       const releaseOperation = reapReservation.enter();
       try {
+        if (
+          startup.kind === "full" &&
+          isAgentSHChildProcess() &&
+          typeof readBinding() === "object" &&
+          ["start", "list", "status", "output", "cancel", "reap", "yield"].includes(params.action)
+        )
+          return await requestParentJob(toolCallId, params, signal);
         if (params.action === "cancel") {
           const id = requireJobId(params);
           let requested = false;
