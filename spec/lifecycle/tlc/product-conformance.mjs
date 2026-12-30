@@ -780,8 +780,6 @@ async function pendingDescendantProbe(m, root) {
   // The actual manifest reader requires its canonical socket path.
   manifest.controlSocket = store.path("control.sock");
   store.writeManifest(manifest);
-  for (const group of [coordinatorGroup, borrowerGroup])
-    m.atomicPrivateJson(join(root, "groups", `${group.id}.json`), group);
   const observe = async (_group, child) => {
     if (child.childId === coordinator.childId) {
       child.assignedGoalStatus = goalStatus;
@@ -796,6 +794,7 @@ async function pendingDescendantProbe(m, root) {
     16,
   );
   manager.owner = parent;
+  for (const group of [coordinatorGroup, borrowerGroup]) manager.save(group);
   manager.refresh = async () => {};
   manager.observe = observe;
   manager.tmux.inspect = async () => ({ dead: !alive });
@@ -882,7 +881,7 @@ async function pendingDescendantProbe(m, root) {
     group.children[0].state = "pending";
     group.children[0].started = false;
     group.children[0].launch = { rec: "failed", started: false, noEffect: false };
-    m.atomicPrivateJson(join(root, "groups", `${group.id}.json`), group);
+    manager.save(group);
     manager.groups.set(group.id, group);
     return group;
   };
@@ -1397,10 +1396,9 @@ async function hungWatchProbe(m, root) {
     delete child.exited;
     child.state = "running";
     group.cancelled = false;
-    m.atomicPrivateJson(join(manager.root, "groups", `${group.id}.json`), group);
-    manager.groups.set(group.id, group);
-    manager.retainedGroups.delete(group.id);
     manager.save = m.TuiNativeManager.prototype.save.bind(manager);
+    manager.groups.set(group.id, group);
+    manager.save(group);
     m.watchRunner.saveWatch(watchFile, {
       ...m.watchRunner.readWatch(watchFile),
       status: "running",
@@ -1529,7 +1527,6 @@ async function hungWatchProbe(m, root) {
     child.assignedGoalStatus = "paused";
     store.writeManifest({ ...manifest, assignedGoal: assignment, tools: assignment.goalTools });
     manager.groups.set(group.id, group);
-    manager.retainedGroups.delete(group.id);
     manager.save(group);
     goalServer = await m.serveGoalWorker({
       path: store.path("goal.sock"),
