@@ -1,6 +1,6 @@
 import { ROOT_PROMPT_SOCKET_ENV, ROOT_PROMPT_TOKEN_ENV } from "../shared/root-prompt-relay.ts";
 import type { GoalOriginBinding } from "../workflows/delegated-goal-contract.ts";
-import { agentSH } from "../sandbox/api.ts";
+import { agentSH, type AgentSHNativeChild } from "../sandbox/api.ts";
 import { revokeWorkerChild } from "./native-child-revocation.ts";
 import { LaunchFailedBeforeProcess } from "./launch-record.ts";
 import { LaunchCommitProtocol } from "./launch-commit.ts";
@@ -550,6 +550,7 @@ export class TuiWorkerTmux {
     return { dead: !(await workerRunning(manifest)) };
   }
   async launch(input: TuiWorkerLaunch): Promise<TuiWorkerManifest> {
+    let nativeChild: AgentSHNativeChild | undefined;
     let paneRequested = false;
     let groupKey: string | undefined;
     const protocol = new LaunchCommitProtocol();
@@ -780,6 +781,15 @@ export class TuiWorkerTmux {
         )
       )
         throw new Error("Invalid private routing environment");
+      if (input.launchMode === "agentsh-child") {
+        nativeChild = await agentSH!.prepareNativeChild({
+          subagent_id: input.childId,
+          request_id: `native-${workerEpoch}`,
+          depth: 1,
+          cwd,
+        });
+        input = { ...input, agentSHChildEnvironment: nativeChild.env };
+      }
       const identityEnv: Record<string, string> = {
         ...guidanceLaunchEnvironment({
           ownerSessionId: input.ownerSessionId,
@@ -921,6 +931,7 @@ export class TuiWorkerTmux {
         throw error;
       }
     } catch (error) {
+      if (nativeChild && !paneRequested) await nativeChild.revoke();
       const failureKind = protocol.failed({
         processRequested: paneRequested,
         exclusiveConflict: (error as NodeJS.ErrnoException)?.code === "EEXIST",

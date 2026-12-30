@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { installAgentSH } from "../sandbox/api.ts";
 import { test } from "node:test";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
@@ -563,6 +564,7 @@ test("worker launch commands override stale roots and retain nested inheritance"
     "PI_BACKGROUND_JOB_STORE_ROOT",
   ];
   const quoteShell = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+  let allocations = 0;
   const launch = async (
     callerEnv: NodeJS.ProcessEnv,
     tmuxEnv: NodeJS.ProcessEnv,
@@ -576,6 +578,7 @@ test("worker launch commands override stale roots and retain nested inheritance"
       "tmux",
       terminalFixture({
         createContainer: async (_server, _root, launch) => {
+          allocations++;
           commands.push(launch.command);
           return { paneId: "%42", processId: process.pid };
         },
@@ -674,10 +677,21 @@ test("worker launch commands override stale roots and retain nested inheritance"
       assert.equal(nested[name], worker[name], `${name} should survive nested launch`);
     assert.notEqual(nested.PI_SUBAGENT_ID, worker.PI_SUBAGENT_ID);
     const env = { AGENTSH_CHILD_CAPABILITY: "child-capability" };
-    const full = await launch(parent, stale, "subagent-child-333333333333333333333333", env);
-    assert.equal(full.AGENTSH_CHILD_CAPABILITY, env.AGENTSH_CHILD_CAPABILITY);
-    assert.equal(full.AGENTSH_CONFIG, parent.AGENTSH_CONFIG);
-    assert.equal(full.AGENTSH_DETACHED_CONTROL_TOKEN, undefined);
+    const bridge = { prepareNativeChild: async () => ({ cwd: root, env, revoke: async () => {} }) };
+    const release = installAgentSH(bridge as any);
+    try {
+      const full = await launch(parent, stale, "subagent-child-333333333333333333333333", {});
+      assert.equal(full.AGENTSH_CHILD_CAPABILITY, env.AGENTSH_CHILD_CAPABILITY);
+      assert.equal(full.AGENTSH_CONFIG, parent.AGENTSH_CONFIG);
+      assert.equal(full.AGENTSH_DETACHED_CONTROL_TOKEN, undefined);
+      bridge.prepareNativeChild = async () => {
+        throw new Error("Mint refused");
+      };
+      await assert.rejects(launch(parent, stale, "subagent-child-444444444444444444444444", {}));
+      assert.equal(allocations, 3);
+    } finally {
+      release();
+    }
   } finally {
     for (const key of Object.keys(process.env)) delete process.env[key];
     Object.assign(process.env, originalEnv);
