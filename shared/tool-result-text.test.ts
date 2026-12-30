@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { redactCommandLine, registerKnownSecretValues } from "./redact-command.ts";
+import { redactCommandLine, redactStrings, registerKnownSecretValues } from "./redact-command.ts";
 import { parseForgeCredentials, registerForgeTokenRedactions } from "./forge-token-values.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -127,6 +127,20 @@ test("startup registers both forge configs once with explicit CLI config overrid
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+test("nested strings and separate secret arguments are masked without mutating input", () => {
+  registerKnownSecretValues(["recursive/+value=123"]);
+  const source = {
+    values: ["--password", "unregistered-value", { token: "recursive/+value=123" }],
+    ok: 1,
+  };
+  const snapshot = structuredClone(source);
+  assert.deepEqual(redactStrings(source), {
+    values: ["--password", "***", { token: "***" }],
+    ok: 1,
+  });
+  assert.deepEqual(source, snapshot);
+  assert.equal(redactStrings(null), null);
 });
 test("serialized budget includes escaping and rejects invalid limits", () => {
   const result = boundedToolResult({

@@ -51,6 +51,26 @@ const RULES: Array<[RegExp, string]> = [
   [new RegExp(String.raw`\b(?:${TOKEN_FORMATS.join("|")})\b`, "g"), "***"],
 ];
 
+const SECRET_FLAG = new RegExp(`^${SECRET_OPTION}$`, "i");
+
+export function redactStrings<T>(value: T): T {
+  if (typeof value === "string") return redactCommandLine(value) as T;
+  if (Array.isArray(value))
+    return value.map((item, index) =>
+      typeof item === "string" &&
+      index > 0 &&
+      SECRET_FLAG.test(value[index - 1]) &&
+      !item.startsWith("-")
+        ? "***"
+        : redactStrings(item),
+    ) as T;
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, redactStrings(item)]),
+    ) as T;
+  return value;
+}
+
 export function redactCommandLine(text: string): string {
   let result = text;
   for (const form of knownForms) result = result.replaceAll(form, "***");
