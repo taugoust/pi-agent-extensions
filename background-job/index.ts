@@ -2054,6 +2054,17 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 ? preview(record.metadata.name, 80)
                 : preview(record.metadata.command, 80);
               reapedJobNames.set(id, renderedJobName);
+              if (record.metadata.childId && !internal) {
+                try {
+                  await deliverTerminal(
+                    ctx,
+                    service,
+                    record.result ? record : await service.cancel(id),
+                  );
+                } catch {
+                  // Reap stays unconditional. An own not-found observation clears a missed wake.
+                }
+              }
               await service.reap(id, ownerSessionId);
               quietState.consume(ctx, "job", id);
               response = toolResult("Job reaped", {
@@ -2107,6 +2118,12 @@ export default function backgroundJob(pi: ExtensionAPI) {
         }
         return response!;
       } catch (error) {
+        if (error instanceof BackgroundJobNotFoundError)
+          return toolResult(
+            error.message,
+            { action: params.action, job_id: params.job_id, error_code: error.code },
+            true,
+          );
         if (!(error instanceof AgentSHApprovalDeniedError)) throw error;
         return {
           content: [{ type: "text", text: error.message }],

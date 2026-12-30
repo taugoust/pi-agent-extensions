@@ -2027,6 +2027,37 @@ try {
   assert.equal(await cancelWake.promise, childId);
   assert.equal(latchWorker.state.waitingJobIds, undefined);
   releaseCancelWake();
+  const reapedId = `job-${"9".repeat(24)}`;
+  await store.create({ ...template, id: reapedId, childId }, ":", Buffer.alloc(0));
+  await store.publishResult(reapedId, {
+    schemaVersion: 1,
+    status: "completed",
+    exitCode: 0,
+    finishedAt: new Date().toISOString(),
+  });
+  latchWorker.awaitJobIds([reapedId]);
+  let refusedWake = 0;
+  const releaseReapWake = installLocalSubagents({
+    sessionId: "supervised-session",
+    async jobCompletion(owner, id) {
+      if (owner === childId && id === reapedId) refusedWake++;
+      return false;
+    },
+  });
+  const reapedChild = await call({ action: "reap", job_id: reapedId });
+  assert.equal(reapedChild.details.reaped, true);
+  assert.equal(refusedWake, 1);
+  assert.deepEqual(latchWorker.state.waitingJobIds, [reapedId]);
+  const missingChild = await parentJobBroker("supervised-session").execute(
+    { sessionId: "supervised-session", childId, cwd: work },
+    "child-reaped-status",
+    { action: "status", job_id: reapedId },
+  );
+  assert.equal(missingChild.isError, true);
+  assert.equal(missingChild.details.job_id, reapedId);
+  await latchWorker.observeJobResult("status", missingChild.details);
+  assert.equal(latchWorker.state.waitingJobIds, undefined);
+  releaseReapWake();
   await latchWorker.close();
 
   // An AgentSH child asks AgentSH the same way, and the parent's relay answers it. Its pid
