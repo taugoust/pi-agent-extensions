@@ -421,8 +421,12 @@ module finite {
       userMove("abandon", canAbandon(s, id) and att(s, id).owner == Root,
         doAbandon(s, id)),
       userMove("cancelPendingDescendant", PLANT != "pending-cancel"
-        and rootControls(s, id) and known(s, id) and phaseOf(s, id) == Pending
-        and not(att(s, id).proc) and parentTask(id._1) != "", doAbandon(s, id)),
+        and s.up and known(s, id) and phaseOf(s, id) == Pending
+        and not(att(s, id).proc) and parentTask(id._1) != ""
+        and match att(s, id).owner {
+          | Root => false
+          | ByAttempt(owner) => known(s, owner) and not(att(s, owner).proc)
+        }, doAbandon(s, id)),
       observeDeathFor(id),
       reapFor(id),
     }

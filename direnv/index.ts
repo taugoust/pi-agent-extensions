@@ -12,7 +12,7 @@ import { setStatusIfChanged } from "../shared/status-line.ts";
 import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { agentSHRuntimeDisposition, classifyAgentSHStartup } from "../shared/agentsh-mode.js";
-import { agentSH, type DirenvRefreshResult } from "../sandbox/api.js";
+import { currentAgentSH, type DirenvRefreshResult } from "../sandbox/api.js";
 
 const DIAGNOSTIC_LIMIT = 500;
 
@@ -23,7 +23,7 @@ export default function (pi: ExtensionAPI) {
   const agentSHStartup = classifyAgentSHStartup(process.env);
 
   function runtimeDisposition() {
-    const api = agentSH;
+    const api = currentAgentSH();
     try {
       const state =
         api && typeof api.getSupervisorState !== "function"
@@ -66,7 +66,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   async function runSupervisedDirenv(cwd: string, ctx: ExtensionContext) {
-    const api = agentSH;
+    const api = currentAgentSH();
     if (!api?.refreshDirenv) {
       reportFailure(
         ctx,
