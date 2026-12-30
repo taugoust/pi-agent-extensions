@@ -455,7 +455,6 @@ export function tuiWorkerLaunchContract(
   if (
     !launcher ||
     !isAbsolute(launcher) ||
-    (launchMode !== "guard-only" && launchMode !== "none" && launchMode !== "agentsh-child") ||
     parentDisposition === "unavailable" ||
     launchMode !==
       (fullChild ? "agentsh-child" : parentDisposition === "guard-only" ? "guard-only" : "none")
