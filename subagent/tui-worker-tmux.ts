@@ -424,7 +424,7 @@ export type TuiWorkerLaunch = {
   /** Trusted actual parent runtime disposition, NOT a tool parameter. */
   parentDisposition: "native" | "guard-only" | "full" | "unavailable";
   launcher: string;
-  launchMode: "guard-only" | "none" | "pi-auto-controller";
+  launchMode: "guard-only" | "none" | "pi-auto-controller" | "agentsh-child";
   model?: string;
   /** Captured from the owning runtime, never accepted from model tool arguments. */
   routingEnvironment?: Record<string, string>;
@@ -447,16 +447,17 @@ export type TuiWorkerLaunch = {
 export function tuiWorkerLaunchContract(
   parentDisposition: TuiWorkerLaunch["parentDisposition"],
   env: NodeJS.ProcessEnv = process.env,
-): { launcher: string; launchMode: "guard-only" | "none" } {
-  const launcher = env.PI_TUI_WORKER_LAUNCHER;
-  const launchMode = env.PI_TUI_WORKER_LAUNCH_MODE;
+): { launcher: string; launchMode: "guard-only" | "none" | "agentsh-child" } {
+  const fullChild = parentDisposition === "full";
+  const launcher = fullChild ? env.PI_TUI_AGENTSH_CHILD_LAUNCHER : env.PI_TUI_WORKER_LAUNCHER;
+  const launchMode = fullChild ? "agentsh-child" : env.PI_TUI_WORKER_LAUNCH_MODE;
   if (
     !launcher ||
     !isAbsolute(launcher) ||
-    (launchMode !== "guard-only" && launchMode !== "none") ||
-    parentDisposition === "full" ||
+    (launchMode !== "guard-only" && launchMode !== "none" && launchMode !== "agentsh-child") ||
     parentDisposition === "unavailable" ||
-    launchMode !== (parentDisposition === "guard-only" ? "guard-only" : "none")
+    launchMode !==
+      (fullChild ? "agentsh-child" : parentDisposition === "guard-only" ? "guard-only" : "none")
   ) {
     throw new Error("Missing or mismatched trusted TUI worker launcher. Native fallback disabled");
   }
@@ -572,8 +573,12 @@ export class TuiWorkerTmux {
           ? input.parentDisposition !== "full" ||
             input.assignedGoal?.backend !== "pi-auto" ||
             input.launcher !== process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER
-          : input.parentDisposition === "full" ||
-            input.launchMode !== (input.parentDisposition === "guard-only" ? "guard-only" : "none"))
+          : input.launchMode === "agentsh-child"
+            ? input.parentDisposition !== "full" ||
+              input.launcher !== process.env.PI_TUI_AGENTSH_CHILD_LAUNCHER
+            : input.parentDisposition === "full" ||
+              input.launchMode !==
+                (input.parentDisposition === "guard-only" ? "guard-only" : "none"))
       )
         throw new Error(
           "Worker launcher mode does not match parent authority. Native fallback disabled",

@@ -626,7 +626,7 @@ type Group = {
   parentOwnerToken: string;
   operatorEnabled: boolean;
   launcher: string;
-  launchMode: "none" | "guard-only" | "pi-auto-controller";
+  launchMode: "none" | "guard-only" | "pi-auto-controller" | "agentsh-child";
   reaping?: boolean;
   /** The session and process that publish this fence. */
   reapingOwner?: { session: string; process: string };

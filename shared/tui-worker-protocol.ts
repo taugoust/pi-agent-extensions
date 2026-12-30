@@ -94,7 +94,7 @@ type TuiWorkerManifestBase = {
   controlToken: string;
   /** Separate operator channel verifies this hash; generic control never does. */
   operatorCapabilityHash?: string;
-  launchMode?: "guard-only" | "none" | "pi-auto-controller";
+  launchMode?: "guard-only" | "none" | "pi-auto-controller" | "agentsh-child";
   acceptance?: string[];
   verification?: import("./verification-contract.ts").VerificationGate[];
   tools?: string[];

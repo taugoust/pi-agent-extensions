@@ -674,7 +674,7 @@ test("worker launch commands override stale roots and retain nested inheritance"
   }
 });
 
-test("launcher authority contract fails closed on missing/mismatched/full mode", () => {
+test("launcher authority contract admits full children only through their trusted launcher", () => {
   assert.throws(() => tuiWorkerLaunchContract("native", {}));
   const env = {
     PI_TUI_WORKER_LAUNCHER: "/nix/store/example/bin/pi",
@@ -686,6 +686,15 @@ test("launcher authority contract fails closed on missing/mismatched/full mode",
     tuiWorkerLaunchContract("full", { ...env, PI_TUI_WORKER_LAUNCH_MODE: "guard-only" }),
   );
   assert.throws(() => tuiWorkerLaunchContract("unavailable", env));
+  const child = { ...env, PI_TUI_AGENTSH_CHILD_LAUNCHER: "/nix/store/child/bin/pi" };
+  assert.deepEqual(tuiWorkerLaunchContract("full", child), {
+    launcher: child.PI_TUI_AGENTSH_CHILD_LAUNCHER,
+    launchMode: "agentsh-child",
+  });
+  assert.deepEqual(
+    tuiWorkerLaunchContract("native", child),
+    tuiWorkerLaunchContract("native", env),
+  );
 });
 
 test("local authenticated full pi-auto controller admission stays backend-specific", () => {
