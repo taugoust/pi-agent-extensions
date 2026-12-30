@@ -1601,7 +1601,7 @@ export class TuiNativeManager {
   async jobCompletion(owner: string, childId: string, jobId: string, message: string) {
     const c = this.byChild(owner, childId)?.child;
     const m = c && !c.reaped ? this.manifest(c) : undefined;
-    if (this.closed || this.owner !== owner || !m) return false;
+    if (!m || !this.lifecycleContext(owner)) return false;
     const result = await callTuiWorker(m, {
       operation: "prompt",
       mode: "follow_up",
