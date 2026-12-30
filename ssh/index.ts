@@ -35,7 +35,7 @@ import {
   failAgentSHChildRun,
   type AgentSHRuntimeState,
 } from "../shared/agentsh-mode.js";
-import { agentSH, type AgentSHExecutionTarget, type AgentSHPiAPI } from "../sandbox/api.js";
+import { currentAgentSH, type AgentSHExecutionTarget, type AgentSHPiAPI } from "../sandbox/api.js";
 
 type LocalTarget = { kind: "local"; cwd: string };
 type SshTarget = { kind: "ssh"; remote: string; remoteCwd: string };
@@ -47,7 +47,7 @@ function env(name: string) {
 }
 
 function sandboxAPI(): AgentSHPiAPI | undefined {
-  return agentSH;
+  return currentAgentSH();
 }
 
 function sshExec(remote: string, command: string): Promise<Buffer> {

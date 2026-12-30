@@ -49,17 +49,12 @@ test(
       join(config, "defaults", "workflows.json"),
       JSON.stringify({ goals: { taskData: join(root, "taskwarrior") } }),
     );
-    // Lay the extensions out like a Nix install. Pi loads them through stable links into the
-    // current bundle and only the store link changes the deploy fingerprint.
+    // One entry shares the module graph. Its imports follow the stable current-bundle link.
     const current = join(root, "current"),
       generation = join(config, "deploy-generation");
     await symlink(runtime, current);
     await symlink(await realpath(launcher!), generation);
-    await mkdir(join(config, "extensions", "subagent"), { recursive: true });
-    await symlink(
-      join(current, "subagent", "tui-worker-extension.ts"),
-      join(config, "extensions", "subagent", "tui-worker-extension.ts"),
-    );
+    await mkdir(join(config, "extensions"), { recursive: true });
     const extensions = [
       join(current, "subagent", "tui-root-startup-extension.ts"),
       join(current, "background-job", "index.ts"),
@@ -67,12 +62,21 @@ test(
       join(current, "reload-on-deploy", "index.ts"),
       join(current, "subagent", "tui-worker-test-provider.ts"),
       join(current, "subagent", "tui-root-test-extension.ts"),
+      join(current, "subagent", "tui-worker-extension.ts"),
     ];
     if (mode === "guard-only") extensions.unshift(join(current, "permission-gate", "index.ts"));
     await writeFile(
+      join(config, "extensions", "index.ts"),
+      extensions
+        .map((path, index) => `import extension${index} from ${JSON.stringify(path)};\n`)
+        .join("") +
+        "export default async function(pi) {\n" +
+        extensions.map((_, index) => `await extension${index}(pi);\n`).join("") +
+        "}\n",
+    );
+    await writeFile(
       join(config, "settings.json"),
       JSON.stringify({
-        extensions,
         defaultProvider: "harness-test",
         defaultModel: "mock",
         defaultProjectTrust: "no",
@@ -282,7 +286,7 @@ test(
       const deployCheck = await waitFile(result, 180_000);
       assert.equal(deployCheck.ok, true, JSON.stringify(deployCheck));
       assert.equal(deployCheck.result.coordinatorReloaded, true);
-      assert.equal(deployCheck.result.workerReloaded, true);
+      assert.equal(deployCheck.result.workerExited, true);
       assert.equal(deployCheck.result.goalCompleted, true);
       if (process.env.PI_TUI_DEPLOY_ONLY === "1") return;
       await rm(result);
