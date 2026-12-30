@@ -5045,14 +5045,15 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
       if (auth.generation === undefined || !auth.incarnationId)
         throw new Error("Native child preparation requires the supervisor identity");
       const child = await client.prepareNativeChild(request);
+      const identity = client.getTransportAuthentication();
       return {
         cwd: child.cwd,
         revoke: child.revoke,
         env: {
-          AGENTSH_SESSION_SUPERVISOR: auth.socketPath,
-          AGENTSH_SESSION_ID: auth.sessionId,
-          AGENTSH_SESSION_SUPERVISOR_GENERATION: String(auth.generation),
-          AGENTSH_SESSION_SUPERVISOR_INCARNATION: auth.incarnationId,
+          AGENTSH_SESSION_SUPERVISOR: identity.socketPath,
+          AGENTSH_SESSION_ID: identity.sessionId,
+          AGENTSH_SESSION_SUPERVISOR_GENERATION: String(identity.generation),
+          AGENTSH_SESSION_SUPERVISOR_INCARNATION: identity.incarnationId!,
           AGENTSH_CHILD_CAPABILITY: child.capability,
         },
       };

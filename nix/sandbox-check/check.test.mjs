@@ -2448,7 +2448,17 @@ process.stdin.on("end", () => {
     clearAgentSHEnv();
     process.env.AGENTSH_DETACHED_CONTROL_TOKEN = "parent-control";
     const sessionId = "sess-shared-api";
+    let activated = false;
     const supervisor = await withRestSupervisor(async (request) => {
+      if (activated && request.url === "/api/v1/detached/status")
+        return {
+          protocol_version: 2,
+          session_id: sessionId,
+          lifecycle_state: "ready",
+          generation: 2,
+          incarnation_id: "replacement",
+          recoverable: true,
+        };
       if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId) {
         return {
           id: sessionId,
@@ -2463,7 +2473,10 @@ process.stdin.on("end", () => {
       if (request.method === "GET" && request.url === "/api/v1/approvals") return [];
       if (request.url.endsWith("/remote_subagent/prepare"))
         return { capability: fixtureCapability, cwd: request.body.cwd };
-      if (/\/remote_subagent\/(activate|revoke)$/.test(request.url)) return { ok: true };
+      if (/\/remote_subagent\/(activate|revoke)$/.test(request.url)) {
+        activated = true;
+        return { ok: true };
+      }
       if (
         request.method === "POST" &&
         request.url === "/api/v1/sessions/" + sessionId + "/tools/read_file"
@@ -2491,6 +2504,13 @@ process.stdin.on("end", () => {
     await startSession(pi, ctx);
 
     const { agentSH: api } = await import(pathToFileURL(path.join(compiledRoot, "sandbox/api.js")));
+    const prepare = RestSupervisorClient.prototype.prepareNativeChild;
+    RestSupervisorClient.prototype.prepareNativeChild = async function (request) {
+      RestSupervisorClient.prototype.prepareNativeChild = prepare;
+      const child = await prepare.call(this, request);
+      await this.hello();
+      return child;
+    };
     const child = await api.prepareNativeChild({
       subagent_id: "child",
       request_id: "request",
@@ -2500,8 +2520,8 @@ process.stdin.on("end", () => {
     deepStrictEqual(child.env, {
       AGENTSH_SESSION_SUPERVISOR: supervisor.socketPath,
       AGENTSH_SESSION_ID: sessionId,
-      AGENTSH_SESSION_SUPERVISOR_GENERATION: "1",
-      AGENTSH_SESSION_SUPERVISOR_INCARNATION: "incarnation",
+      AGENTSH_SESSION_SUPERVISOR_GENERATION: "2",
+      AGENTSH_SESSION_SUPERVISOR_INCARNATION: "replacement",
       AGENTSH_CHILD_CAPABILITY: fixtureCapability,
     });
     await api.revokeNativeChild(child.env);
