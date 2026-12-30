@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
-import { EventEmitter } from "node:events";
+import { EventEmitter, on } from "node:events";
+import { watch } from "node:fs";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -295,16 +296,19 @@ async function startParent(
   return { agentDir, cwd, log, stateRoot, events, errors, rpc, promptAndWait, close };
 }
 
-// A resumed worker sends its request shortly after the resume call returns.
 async function childRequestsAtLeast(instance, count) {
-  const children = async () =>
-    (await assertOffline(instance.log)).filter((row) => row.role === "child");
-  let rows = await children();
-  for (let waited = 0; rows.length < count && waited < 15_000; waited += 250) {
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    rows = await children();
+  const watcher = watch(dirname(instance.log));
+  const changes = on(watcher, "change", { signal: AbortSignal.timeout(15_000) });
+  try {
+    for (;;) {
+      const rows = (await assertOffline(instance.log)).filter((row) => row.role === "child");
+      if (rows.length >= count) return rows;
+      await changes.next();
+    }
+  } finally {
+    await changes.return();
+    watcher.close();
   }
-  return rows;
 }
 function lastToolResult(instance) {
   const result = instance.events.findLast(
@@ -464,13 +468,10 @@ try {
     const dir = join(root, "subagent-provider");
     const params = { task: "route worker tier", acceptance: ["report completion"], model: "cheap" };
     const instance = await startParent(dir, { params }, { persist: true });
-    const childRows = async () => {
-      const rows = await assertOffline(instance.log);
-      return rows.filter((row) => row.role === "child");
-    };
     try {
       await instance.rpc("prompt", { message: "/subagent-provider offline-routing-fixture" });
       await instance.promptAndWait("launch routed tier");
+      await childRequestsAtLeast(instance, 1);
 
       const sessionText = await readFile(join(dir, "session.jsonl"), "utf8");
       const saved = sessionText.trim().split("\n").map(JSON.parse);
@@ -495,7 +496,7 @@ try {
       }
 
       await instance.promptAndWait("launch after clearing provider");
-      const latest = (await childRows()).at(-1);
+      const latest = (await childRequestsAtLeast(instance, 3)).at(-1);
       assert.equal(latest.provider, "offline-profile-fixture");
       assert.equal(latest.model, "gpt-6-luna");
       console.log("PASS subagent provider setting routes new workers and keeps running ones");
@@ -515,6 +516,7 @@ try {
     },
   });
   await parent.promptAndWait("launch fixture profile");
+  await childRequestsAtLeast(parent, 1);
   const rows = await assertOffline(parent.log);
   const childRequest = rows.find((row) => row.role === "child");
   assert(
@@ -531,7 +533,7 @@ try {
   assert.equal(childRequest.reasoning, "high");
   assert.deepEqual(
     activeTools(childRequest),
-    ["notify_parent", "read", "request_guidance", "task_outcome"].sort(),
+    ["guidance", "notify_parent", "read", "request_guidance", "task_outcome"].sort(),
   );
   const requestText = JSON.stringify(childRequest);
   assert.match(requestText, /PROFILE_SCOUT_INSTRUCTION_V1/);
@@ -558,7 +560,7 @@ try {
   assert.equal(resumed.reasoning, "high");
   assert.deepEqual(
     activeTools(resumed),
-    ["notify_parent", "read", "request_guidance", "task_outcome"].sort(),
+    ["guidance", "notify_parent", "read", "request_guidance", "task_outcome"].sort(),
   );
   assert.match(JSON.stringify(resumed), /PROFILE_SCOUT_INSTRUCTION_V1/);
   assert.doesNotMatch(JSON.stringify(resumed), /PROFILE_SCOUT_INSTRUCTION_V2/);
@@ -611,7 +613,7 @@ try {
     const instance = await startParent(join(root, label), { params });
     try {
       await instance.promptAndWait(`launch ${label}`);
-      const actual = (await assertOffline(instance.log)).filter((row) => row.role === "child");
+      const actual = await childRequestsAtLeast(instance, count);
       assert.equal(actual.length, count, `${label} did not dispatch every named-profile child`);
       assert(
         actual.every((row) => row.model === "scout-v1" && row.reasoning === "high"),
@@ -624,7 +626,7 @@ try {
       if (label === "zero-tools")
         assert.deepEqual(
           activeTools(actual[0]),
-          ["notify_parent", "request_guidance", "task_outcome"].sort(),
+          ["guidance", "notify_parent", "request_guidance", "task_outcome"].sort(),
           "empty native profile allowlist must not inherit business tools",
         );
     } finally {
@@ -647,9 +649,9 @@ try {
     });
     try {
       await instance.promptAndWait(`launch ${label}`);
-      const actual = (await assertOffline(instance.log)).filter((row) => row.role === "child");
+      const actual = await childRequestsAtLeast(instance, 1);
       assert.equal(actual.length, 1);
-      const reporting = ["notify_parent", "request_guidance", "task_outcome"];
+      const reporting = ["guidance", "notify_parent", "request_guidance", "task_outcome"];
       assert.deepEqual(activeTools(actual[0]), [...expected, ...reporting].sort());
       const [retained] = await taskRecords(instance.stateRoot);
       assert.deepEqual(retained.spec.tools, expected);
@@ -676,7 +678,7 @@ try {
     });
     try {
       await instance.promptAndWait(`launch ${label}`);
-      const actual = (await assertOffline(instance.log)).filter((row) => row.role === "child");
+      const actual = await childRequestsAtLeast(instance, 1);
       assert.equal(actual.length, 1, `${label} must dispatch exactly one worker`);
       assert.equal(actual[0].provider, "offline-profile-fixture");
       assert.equal(actual[0].model, model);
@@ -684,8 +686,15 @@ try {
       const [retained] = await taskRecords(instance.stateRoot);
       assert.equal(retained.spec.cleanupWorktreesOnReap, params.agent === "coordinator");
       if (params.agent === "worker") {
-        assert.deepEqual(retained.spec.tools, ["read", "bash", "edit", "write", "fetch"]);
-        assert.ok(!activeTools(actual[0]).includes("background_job"));
+        assert.deepEqual(retained.spec.tools, [
+          "read",
+          "bash",
+          "edit",
+          "write",
+          "background_job",
+          "fetch",
+        ]);
+        assert.ok(activeTools(actual[0]).includes("background_job"));
         assert.ok(!activeTools(actual[0]).includes("subagent"));
       }
     } finally {
@@ -711,6 +720,7 @@ try {
     let closed = false;
     try {
       await instance.promptAndWait("launch isolated coordinator");
+      await childRequestsAtLeast(instance, 1);
       const [record] = await taskRecords(instance.stateRoot);
       assert(
         record?.spec.worktreeInfo,
