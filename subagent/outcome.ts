@@ -1,4 +1,6 @@
 import { constants, openSync, closeSync, readSync, writeFileSync, renameSync } from "node:fs";
+import { redactCommandLine } from "../shared/redact-command.ts";
+
 export type TaskOutcomeState = "delivered" | "partial" | "blocked" | "checkpointed";
 export type TaskOutcome = {
   version: 1;
@@ -257,7 +259,14 @@ export function validateTaskOutcome(v: any, expected: string[] = []): TaskOutcom
     throw new Error("Routine continuation requires remaining work and no failed acceptance checks");
   if (Buffer.byteLength(JSON.stringify(v)) > MAX_TASK_OUTCOME_BYTES)
     throw new Error("Outcome exceeds 128 KiB");
-  return JSON.parse(JSON.stringify(v));
+  const outcome = JSON.parse(JSON.stringify(v));
+  outcome.summary = redactCommandLine(outcome.summary);
+  for (const entry of outcome.acceptance)
+    if (entry.evidence !== undefined) entry.evidence = redactCommandLine(entry.evidence);
+  outcome.remaining = outcome.remaining.map(redactCommandLine);
+  if (outcome.next_action !== undefined)
+    outcome.next_action = redactCommandLine(outcome.next_action);
+  return outcome;
 }
 export function readTaskOutcome(file: string, expected: string[] = []): TaskOutcome | undefined {
   let fd: number;
