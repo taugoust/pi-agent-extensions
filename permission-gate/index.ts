@@ -54,7 +54,7 @@ import {
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 
 import type { SubagentPermissionRequest } from "../shared/subagent-permission-contract.ts";
-import { agentSH } from "../sandbox/api.js";
+import { currentAgentSH } from "../sandbox/api.js";
 import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 import {
   commandAuthority as installedCommandAuthority,
@@ -903,7 +903,7 @@ export default function permissionGate(pi: ExtensionAPI) {
   void eagerInitialization?.catch(() => undefined);
 
   const runtimeDisposition = () => {
-    const api = agentSH;
+    const api = currentAgentSH();
     let state: AgentSHRuntimeState | undefined;
     try {
       state =
