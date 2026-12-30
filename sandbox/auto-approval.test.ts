@@ -30,7 +30,13 @@ import {
   type ClassifierRegistry,
 } from "./auto-approval-classifier.js";
 import type { ClassifierModel, ClassifierVerdict } from "./classifier-machine.js";
-import type { ApprovalRequest } from "./approval-model.js";
+import {
+  approvalChoices,
+  approvalPresentation,
+  approvalTitle,
+  type ApprovalRequest,
+} from "./approval-model.js";
+import { registerKnownSecretValues } from "../shared/redact-command.ts";
 import { validSandboxPreference } from "./settings.js";
 import { DEFAULT_MODEL_TIERS, type ModelTierTable } from "../shared/model-tiers.ts";
 
@@ -70,6 +76,37 @@ writeFileSync(
   join(repo, ".git", "worktrees", "stale", "gitdir"),
   `${join(temp, "gone", ".git")}\n`,
 );
+{
+  const secret = "approval/+credential=123";
+  registerKnownSecretValues([secret]);
+  const approval: ApprovalRequest = {
+    id: "masked",
+    kind: "file",
+    target: secret,
+    message: secret,
+    fields: {
+      scope_options: [{ scope_kind: "file-tree", scope_key: secret, scope_path: secret }],
+    },
+    origin: { command: secret, args: ["--password", "unregistered-value"] },
+  };
+  const outputs = [
+    approvalTitle(approval),
+    approvalPresentation(approval),
+    approvalChoices(approval).map((choice) => choice.label),
+    classifierRequest(approval, { workspaceRoots: [], requester: { kind: "parent" } }),
+    autoDecisionRecord(
+      approval,
+      { action: "ask", source: "classifier", reason: secret },
+      { kind: "parent" },
+    ),
+  ];
+  assert.equal(
+    outputs.every((output) => !JSON.stringify(output).includes(secret)),
+    true,
+  );
+  assert.equal(JSON.stringify(outputs).includes("unregistered-value"), false);
+  assert.equal(approval.target, secret);
+}
 const unrelated = join(temp, "elsewhere");
 mkdirSync(unrelated, { recursive: true });
 

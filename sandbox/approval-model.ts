@@ -1,5 +1,7 @@
 import { posix as posixPath } from "node:path";
 
+import { redactCommandLine } from "../shared/redact-command.ts";
+
 type JsonObject = Record<string, unknown>;
 
 type ApprovalActor = {
@@ -165,7 +167,7 @@ export function localApprovalSubject(a: ApprovalRequest): LocalApprovalSubject {
 export function approvalTitle(a: ApprovalRequest) {
   const kind = a.kind || "approval";
   const target = a.target || a.command_id || a.id;
-  return `${kind}: ${target}`;
+  return redactCommandLine(`${kind}: ${target}`);
 }
 
 export function approvalActor(a: ApprovalRequest): ApprovalRequest["actor"] {
@@ -467,7 +469,7 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
       : requester,
   );
   if (actor) details.push(`Requested by ${actor}`);
-  return { title, details };
+  return { title: redactCommandLine(title), details: details.map(redactCommandLine) };
 }
 
 function scopeFromObject(value: unknown): ApprovalResolution | undefined {
@@ -642,7 +644,7 @@ export function approvalChoices(approval: ApprovalRequest): ApprovalChoice[] {
       decision: "approve",
       scope: "session",
       reason: `approved for session ${option.scope_kind || "scope"}: ${target} in parent Pi`,
-      label: sessionScopeLabel(approval, option, "approve"),
+      label: redactCommandLine(sessionScopeLabel(approval, option, "approve")),
     });
   }
   for (const option of sessionDenyOptions(approval, sessionOptions)) {
@@ -652,7 +654,7 @@ export function approvalChoices(approval: ApprovalRequest): ApprovalChoice[] {
       decision: "deny",
       scope: "session",
       reason: `denied for session ${option.scope_kind || "scope"}: ${target} in parent Pi`,
-      label: sessionScopeLabel(approval, option, "deny"),
+      label: redactCommandLine(sessionScopeLabel(approval, option, "deny")),
     });
   }
   return choices;
