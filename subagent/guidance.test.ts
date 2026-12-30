@@ -85,9 +85,13 @@ async function fixture(t: any, owner = "root", upstream?: any, jobs?: ParentJobH
 
 test("parent jobs use the authenticated worker scope without creating guidance", async (t) => {
   const calls: unknown[] = [];
+  const result = {
+    content: "x".repeat(50 * 1024),
+    streams: { stdout: "\u0000".repeat(16 * 1024), stderr: "\u0000".repeat(16 * 1024) },
+  };
   const { broker, notices } = await fixture(t, "root", undefined, async (scope, id, params) => {
     calls.push([scope, id, params]);
-    return { accepted: true };
+    return result;
   });
   const binding = broker.bind(identity("root"));
   const frame = {
@@ -117,7 +121,7 @@ test("parent jobs use the authenticated worker scope without creating guidance",
       undefined,
       "job-call",
     ),
-    { accepted: true },
+    result,
   );
   assert.deepEqual(calls, [[binding.scope, "job-call", { action: "list" }]]);
   for (const change of [
