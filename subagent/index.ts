@@ -1864,7 +1864,7 @@ export default function (pi: ExtensionAPI) {
           try {
             return (
               nativeDisposition() === "native" ||
-              (agentSHStartup.kind === "full" && hasLocalAuthenticatedFullBridge()) ||
+              hasLocalAuthenticatedFullBridge() ||
               currentSubagentPermissionAuthority()?.active === true
             );
           } catch {
