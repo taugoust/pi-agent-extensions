@@ -2446,6 +2446,7 @@ process.stdin.on("end", () => {
   // and forwards explicit bounded binary-read limits for sibling extensions.
   await check("shared API path mapping and binary reads", async () => {
     clearAgentSHEnv();
+    process.env.AGENTSH_DETACHED_CONTROL_TOKEN = "parent-control";
     const sessionId = "sess-shared-api";
     const supervisor = await withRestSupervisor(async (request) => {
       if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId) {
@@ -2460,6 +2461,9 @@ process.stdin.on("end", () => {
         };
       }
       if (request.method === "GET" && request.url === "/api/v1/approvals") return [];
+      if (request.url.endsWith("/remote_subagent/prepare"))
+        return { capability: fixtureCapability, cwd: request.body.cwd };
+      if (/\/remote_subagent\/(activate|revoke)$/.test(request.url)) return { ok: true };
       if (
         request.method === "POST" &&
         request.url === "/api/v1/sessions/" + sessionId + "/tools/read_file"
@@ -2479,22 +2483,38 @@ process.stdin.on("end", () => {
     });
     process.env.AGENTSH_SESSION_ID = sessionId;
     process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+    process.env.AGENTSH_SESSION_SUPERVISOR_GENERATION = "1";
+    process.env.AGENTSH_SESSION_SUPERVISOR_INCARNATION = "incarnation";
     const pi = createPi();
     sandbox(pi);
     const ctx = createContext();
     await startSession(pi, ctx);
 
+    const { agentSH: api } = await import(pathToFileURL(path.join(compiledRoot, "sandbox/api.js")));
+    const child = await api.prepareNativeChild({
+      subagent_id: "child",
+      request_id: "request",
+      depth: 1,
+      cwd: "/workspace",
+    });
+    deepStrictEqual(child.env, {
+      AGENTSH_SESSION_SUPERVISOR: supervisor.socketPath,
+      AGENTSH_SESSION_ID: sessionId,
+      AGENTSH_SESSION_SUPERVISOR_GENERATION: "1",
+      AGENTSH_SESSION_SUPERVISOR_INCARNATION: "incarnation",
+      AGENTSH_CHILD_CAPABILITY: fixtureCapability,
+    });
+    await child.revoke();
     assert(
-      globalThis.__AGENTSH_PI__.toSupervisorPath("/real/project/input.pdf") ===
-        "/workspace/input.pdf",
+      api.toSupervisorPath("/real/project/input.pdf") === "/workspace/input.pdf",
       "shared API did not map the real workspace",
     );
     assert(
-      globalThis.__AGENTSH_PI__.toSupervisorPath("docs/input.pdf", "/shadow/project/nested") ===
+      api.toSupervisorPath("docs/input.pdf", "/shadow/project/nested") ===
         "/workspace/nested/docs/input.pdf",
       "shared API did not map a relative shadow-worktree path",
     );
-    const binary = await globalThis.__AGENTSH_PI__.readFile("/workspace/image.png", {
+    const binary = await api.readFile("/workspace/image.png", {
       maxBytes: 4194304,
       limit: 2147483647,
     });

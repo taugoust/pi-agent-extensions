@@ -5026,6 +5026,26 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
     async spawnSubagent(params, options = {}) {
       return await requireClient(state).spawnSubagent(params, options);
     },
+    async prepareNativeChild(request) {
+      const client = requireClient(state);
+      if (client.mode !== "rest" || isAgentSHChild())
+        throw new Error("Native child preparation requires the parent REST supervisor");
+      const auth = this.getSupervisorTransportAuthentication!();
+      if (auth.generation === undefined || !auth.incarnationId)
+        throw new Error("Native child preparation requires the supervisor identity");
+      const child = await client.prepareNativeChild(request);
+      return {
+        cwd: child.cwd,
+        revoke: child.revoke,
+        env: {
+          AGENTSH_SESSION_SUPERVISOR: auth.socketPath,
+          AGENTSH_SESSION_ID: auth.sessionId,
+          AGENTSH_SESSION_SUPERVISOR_GENERATION: String(auth.generation),
+          AGENTSH_SESSION_SUPERVISOR_INCARNATION: auth.incarnationId,
+          AGENTSH_CHILD_CAPABILITY: child.capability,
+        },
+      };
+    },
     async resolveApproval(approvalId, resolution) {
       return await requireApprovalClient(state).resolveApproval(approvalId, resolution);
     },
@@ -5052,11 +5072,7 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
     },
     getSupervisorTransportAuthentication() {
       const client = requireClient(state);
-      if (
-        client.mode !== "rest" ||
-        typeof client.getTransportAuthentication !== "function" ||
-        !["connected", "pending"].includes(state.status)
-      )
+      if (client.mode !== "rest" || !["connected", "pending"].includes(state.status))
         throw new Error("Host helper credentials require the active REST supervisor");
       // Retained clients can come from an earlier module instance after /reload.
       // Validate their current transport identity rather than constructor identity.

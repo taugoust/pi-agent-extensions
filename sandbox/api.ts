@@ -248,6 +248,12 @@ export type AgentSHNativeChildRequest = {
   cwd: string;
 };
 
+export type AgentSHNativeChild = {
+  cwd: string;
+  env: Record<string, string>;
+  revoke(): Promise<void>;
+};
+
 export type AgentSHSpawnSubagentOptions = {
   actor?: AgentSHActor;
   signal?: AbortSignal;
@@ -381,6 +387,7 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
   writeFile(path: string, content: string, options?: AgentSHWriteFileOptions): Promise<unknown>;
   editFile(path: string, edits: AgentSHEdit[], options?: AgentSHEditFileOptions): Promise<unknown>;
   spawnSubagent(params: JsonObject, options?: AgentSHSpawnSubagentOptions): Promise<unknown>;
+  prepareNativeChild(request: AgentSHNativeChildRequest): Promise<AgentSHNativeChild>;
   subagentAdapter?: AgentSHSubagentAdapter;
   resolveApproval(approvalId: string, resolution: AgentSHApprovalResolution): Promise<unknown>;
   /** Ask AgentSH for a pane or process approval and wait for the answer. */
