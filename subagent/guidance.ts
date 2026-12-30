@@ -483,6 +483,7 @@ export class GuidanceBroker {
     this.releaseOwner();
     this.notify = () => {};
     this.history = undefined;
+    this.parentJob = undefined;
   }
   childScope(childId: string): GuidanceScope | undefined {
     return [...this.bindings.values()].find((binding) => binding.scope.childId === childId)?.scope;
@@ -574,7 +575,7 @@ export class GuidanceBroker {
     if (frame.input?.kind === "parent-job") {
       exact(frame.input, ["kind", "params"]);
       validateJobParams(frame.input.params);
-      if (!this.active || !this.parentJob) throw new Error("Parent jobs are unavailable");
+      if (!this.parentJob) throw new Error("Parent jobs are unavailable");
       if (binding.jobs.has(frame.requestId)) throw new Error("Parent job replay forbidden");
       binding.jobs.add(frame.requestId);
       binding.runtime = frame.workerRuntimeEpoch;

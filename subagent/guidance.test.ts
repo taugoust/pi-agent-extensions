@@ -119,6 +119,8 @@ test("parent jobs use the authenticated worker scope without creating guidance",
     { input: { kind: "parent-job", params: { action: "list", childId: "foreign" } } },
   ])
     assert.equal(typeof (await send(change)).error, "string");
+  broker.detachRuntime();
+  assert.equal(typeof (await send({ requestId: "after-detach" })).error, "string");
   assert.equal(calls.length, 1);
   assert.deepEqual(broker.list(), []);
   assert.equal(notices.buffered.length, 0);
