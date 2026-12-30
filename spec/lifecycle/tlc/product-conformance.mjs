@@ -47,6 +47,7 @@
  * cancelStopsWorkerProcess           Successful cancel exits the process and closes its endpoint.
  * guardedReapAfterCancelRemovesPane   Subsequent ordinary reap removes the already-dead pane.
  * sameRuntimeUnallocatedStartClearBlocked  A failed Start without a child still fences Clear.
+ * ordinaryDirtyRetained               Ordinary reap keeps and reports a dirty worktree (#1236).
  * forceReapPreservesFiles             Dirty files and unmerged branch survive forced reap.
  * forceReapReportsRemaining           The public reap response inventories the kept tree.
  * forceReapReleasesOwnership          Successful forced reap releases its durable worker lease.
@@ -2021,24 +2022,27 @@ async function forceProbe(m, root) {
         {
           operation: "reap",
           job_id: group.id,
-          cleanup_worktree: true,
         },
         group.owner,
       ),
     );
-    const ordinaryDirtyRefused =
-      !ordinary.accepted &&
-      !child.reaped &&
-      paneRemovals === 0 &&
-      ordinary.error instanceof m.WorktreeReapError &&
-      ordinary.error.report.blocked.some((row) => row.remainingFiles === true);
+    // #1236: ordinary reap continues past dirty work and keeps and reports its worktree.
+    const retained = ordinary.value?.details?.worktree_cleanup
+      ?.find((row) => row.child_id === child.childId)
+      ?.retainedWorktrees?.find((row) => row.path === record.path);
+    const ordinaryDirtyRetained =
+      ordinary.accepted &&
+      child.reaped === true &&
+      retained?.remainingFiles === true &&
+      retained.remainingPaths?.includes("dirty") &&
+      (await fs.readFile(join(record.path, "dirty"), "utf8")) === "unfinished work\n" &&
+      (await git(["rev-parse", record.branch])).trim() === unmerged;
     const response = await manager.operation(
       {
         operation: "reap",
         job_id: group.id,
         force: true,
         reason: "Keep the dirty and unmerged work for user review",
-        cleanup_worktree: true,
       },
       group.owner,
     );
@@ -2047,7 +2051,7 @@ async function forceProbe(m, root) {
     );
     const report = response.details.worktree_cleanup?.find((row) => row.child_id === child.childId);
     return {
-      ordinaryDirtyRefused,
+      ordinaryDirtyRetained,
       forceReapPreservesFiles:
         (await fs.readFile(join(record.path, "dirty"), "utf8")) === "unfinished work\n" &&
         (await fs.readFile(join(record.path, "committed"), "utf8")) === "unmerged work\n" &&
