@@ -2885,6 +2885,18 @@ process.stdin.on("end", () => {
   // Role models are independent; physical provider/account follow the owning session.
   await check("role models and session routing", async () => {
     clearAgentSHEnv();
+    const fixtureConnectTimeout = process.env.PI_AGENTSH_CONNECT_TIMEOUT_MS;
+    let functionalSandbox;
+    delete process.env.PI_AGENTSH_CONNECT_TIMEOUT_MS;
+    try {
+      functionalSandbox = (await import(`${moduleUrl}?routing-functional-connect-default`)).default;
+    } finally {
+      process.env.PI_AGENTSH_CONNECT_TIMEOUT_MS = fixtureConnectTimeout;
+    }
+    const roleSandbox = (pi) => {
+      functionalSandbox(pi);
+      subagent(pi);
+    };
     const routing = await import(
       pathToFileURL(path.join(compiledRoot, "shared", "session-routing.js")).href
     );
@@ -2940,7 +2952,7 @@ process.stdin.on("end", () => {
     process.env.AGENTSH_SESSION_ID = "sess-subagent-model";
     process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
     const pi = createPi();
-    sandbox(pi);
+    roleSandbox(pi);
     const ctx = createContext({
       model: { provider: "openai-codex", id: "gpt-5.5", contextWindow: 200000 },
       cwd: "/workspace/project",
@@ -3031,7 +3043,7 @@ process.stdin.on("end", () => {
 
     process.env.PI_AGENTSH_EXPOSE_SUBAGENT_TIMEOUT = "1";
     const timeoutOptInPi = createPi();
-    sandbox(timeoutOptInPi);
+    roleSandbox(timeoutOptInPi);
     await startSession(timeoutOptInPi, ctx);
     const timeoutOptInTool = timeoutOptInPi.tools.get("subagent");
     assert(
@@ -3251,6 +3263,10 @@ process.stdin.on("end", () => {
 
   // REST NDJSON preserves split UTF-8 and never copies child thinking into parent updates.
   await check("REST NDJSON subagent streams", async () => {
+    assert(
+      process.env.PI_AGENTSH_CONNECT_TIMEOUT_MS === "100",
+      "Functional routing changed the intentional deadline fixture",
+    );
     clearAgentSHEnv();
     const visible = "streamed 🌍 answer";
     const hidden = "streamed-hidden-thinking-sentinel";
