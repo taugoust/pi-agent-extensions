@@ -9,10 +9,12 @@ import { join } from "node:path";
 const {
   saveOwnedWorktree,
   ownedWorktrees,
+  worktreesNeedingCleanup,
   worktreeGit: git,
   provisionWorktrees,
 } = await import("./subagent-worktrees.ts");
-const { reapOwnedWorktrees, WorktreeReapError } = await import("./worktree-reap.ts");
+const { reapOwnedWorktrees, WorktreeReapError, keptWorktreeReapReport } =
+  await import("./worktree-reap.ts");
 const { currentOwnerWorktreeSafety, ownedWorktreeReapHost, ownedWorktreeCompletionHost } =
   await import("./worktree-completion-host.ts");
 const { markWorktreeComplete, cleanupCompletedWorktree } = await import("./worktree-completion.ts");
@@ -207,32 +209,62 @@ test("dirty orphan candidate preserves refusal facts without removal or markers"
     assert.equal(saved.reap, undefined);
   }));
 
-test("dirty descendant reports changed paths and force audits without deleting it", async () =>
-  fixture(async (_root, records) => {
-    const descendant = records[1];
-    const changed = join(descendant.path, "dirty-descendant.txt");
-    await fs.writeFile(changed, "keep descendant work\n");
-    await assert.rejects(reapOwnedWorktrees(req(records)), (error) => {
-      assert.ok(error instanceof WorktreeReapError);
-      const blocked = error.report.blocked.find((row) => row.taskId === descendant.taskId);
-      assert.equal(blocked.remainingFiles, true);
-      assert.ok(blocked.remainingPaths.includes("dirty-descendant.txt"));
-      return true;
-    });
-    assert.equal(await fs.readFile(changed, "utf8"), "keep descendant work\n");
-    const report = await reapOwnedWorktrees(
-      req(records, { force: true, reason: "Preserve the dirty descendant fixture" }),
+test("explicit cleanup keeps dirty work and removes the other merged trees (#1233)", async (t) => {
+  for (const index of [1, 0])
+    await t.test(index === 1 ? "dirty descendant" : "dirty root", async () =>
+      fixture(async (_root, records) => {
+        const dirty = records[index],
+          clean = records.slice(0, 3).filter((row) => row !== dirty),
+          request = req(records, { mergedRootPolicy: true });
+        for (const target of request.descendants) target.mergedRootPolicy = true;
+        for (const record of records.slice(0, 3)) await remoteDefault(record, record.unmergedOid);
+        const changed = join(dirty.path, "unfinished.txt");
+        await fs.writeFile(changed, "keep work\n");
+        await assert.rejects(reapOwnedWorktrees(request), (error) => {
+          assert.ok(error instanceof WorktreeReapError);
+          assert.equal(error.report.blocked.length, 1);
+          const [blocked] = error.report.blocked;
+          assert.equal(blocked.taskId, dirty.taskId);
+          assert.equal(blocked.remainingFiles, true);
+          assert.ok(blocked.remainingPaths.includes("unfinished.txt"));
+          assert.deepEqual(new Set(error.report.removed), new Set(clean.map((row) => row.path)));
+          assert.deepEqual(error.report.remaining, [dirty.path]);
+          assert.deepEqual(
+            error.report.remainingWorktrees.map((row) => row.path),
+            [dirty.path],
+          );
+          const kept = keptWorktreeReapReport(error.report).retainedWorktrees;
+          assert.deepEqual(
+            kept.map((row) => [row.path, row.reason]),
+            [[dirty.path, blocked.reason]],
+          );
+          return true;
+        });
+        const pending = await worktreesNeedingCleanup(await ownedWorktrees());
+        assert.ok(pending.some((row) => row.path === dirty.path));
+        for (const record of clean) {
+          assert.ok(!pending.some((row) => row.path === record.path));
+          await assert.rejects(fs.lstat(record.path), { code: "ENOENT" });
+          await assert.rejects(
+            git(["show-ref", "--verify", `refs/heads/${record.branch}`], record.repo),
+          );
+        }
+        const report = await reapOwnedWorktrees({
+          ...request,
+          force: true,
+          reason: "Preserve the dirty fixture",
+        });
+        assert.equal(report.audited, true);
+        assert.deepEqual(report.removed, []);
+        assert.deepEqual(report.remaining, [dirty.path]);
+        assert.equal(await fs.readFile(changed, "utf8"), "keep work\n");
+        const saved = (await ownedWorktrees(dirty.ownerSessionId)).find(
+          (row) => row.taskId === dirty.taskId,
+        );
+        assert.ok(saved.reapAudits.length > 0);
+      }),
     );
-    assert.equal(report.audited, true);
-    assert.deepEqual(report.removed, []);
-    assert.ok(report.remaining.includes(descendant.path));
-    assert.ok(report.remainingWorktrees.some((row) => row.path === descendant.path));
-    assert.equal(await fs.readFile(changed, "utf8"), "keep descendant work\n");
-    const saved = (await ownedWorktrees(descendant.ownerSessionId)).find(
-      (row) => row.taskId === descendant.taskId,
-    );
-    assert.ok(saved.reapAudits.length > 0);
-  }));
+});
 
 test("authenticated idle coordinator can reap its own current root checkout", async () =>
   fixture(async (_root, records) => {
@@ -753,7 +785,7 @@ test("clean unmerged root reap retains and reports its checkout", async () =>
     );
   }));
 
-test("active or retained descendant blocks owned-root cleanup", async () => {
+test("active or retained descendant does not block clean merged root cleanup", async () => {
   for (const blocker of ["active", "retained"]) {
     await fixture(async (_root, records) => {
       const target = records[0];
@@ -777,10 +809,11 @@ test("active or retained descendant blocks owned-root cleanup", async () => {
         assert.ok(error.report.blocked.some((row) => row.taskId === descendant.taskId));
         return true;
       });
-      assert.equal((await fs.lstat(target.path)).isDirectory(), true);
+      await assert.rejects(fs.lstat(target.path), { code: "ENOENT" });
+      assert.equal((await fs.lstat(descendant.path)).isDirectory(), true);
       assert.equal(
-        (await git(["rev-parse", `refs/heads/${target.branch}`], target.repo)).trim(),
-        target.unmergedOid,
+        (await git(["rev-parse", descendant.branch], descendant.repo)).trim(),
+        descendant.unmergedOid,
       );
     });
   }
@@ -1650,7 +1683,7 @@ test(
         throw new Error("Managed worker activity inventory unavailable");
       };
       await assert.rejects(reapOwnedWorktrees(unknown));
-      assert.ok(await fs.stat(records[0].path));
+      assert.ok(await fs.stat(records[1].path));
     }),
 );
 test("retention, active OS users, and unowned foreign/sibling owners remain untouched", async () =>
@@ -1938,7 +1971,7 @@ test("partial cleanup retries a cleaned branch after a ref lock and dirty path",
     );
     assert.equal(await exists(target.path), false);
     assert.ok(await fs.stat(records[2].path));
-    assert.ok(await fs.stat(records[0].path));
+    await assert.rejects(fs.stat(records[0].path), { code: "ENOENT" });
     await fs.unlink(lock);
     await fs.rm(join(records[2].path, "dirty"));
     const report = await reapOwnedWorktrees(request);

@@ -176,6 +176,7 @@ function child(root: string, id: string, cleanupWorktreesOnReap: boolean, attemp
 test("kept worktree reports preserve each existing and refused reason", () => {
   const root = { ownerSessionId: "owner", taskId: "root", childId: "root-child", path: "/root" };
   const peer = { ownerSessionId: "owner", taskId: "peer", childId: "peer-child", path: "/peer" };
+  const unexamined = { ...peer, taskId: "unexamined", path: "/unexamined" };
   const retained = { ...root, reason: "existing root reason" };
   const blocked = { ...peer, reason: "peer deletion refusal" };
   const report = keptWorktreeReapReport({
@@ -183,15 +184,18 @@ test("kept worktree reports preserve each existing and refused reason", () => {
     limitation: "Externally created or unregistered worktrees are not inventoried or removed",
     removed: [],
     blocked: [blocked],
-    remaining: [root.path, peer.path],
-    remainingWorktrees: [root, peer],
+    remaining: [root.path, peer.path, unexamined.path],
+    remainingWorktrees: [root, peer, unexamined],
     retainedParentWorktrees: [],
     retainedWorktrees: [retained],
     audited: false,
   });
   assert.deepEqual(report.blocked, []);
   assert.deepEqual(report.remaining, []);
-  assert.deepEqual(report.retainedWorktrees, [retained, blocked]);
+  const [keptRoot, keptPeer, skipped] = report.retainedWorktrees!;
+  assert.deepEqual([keptRoot, keptPeer], [retained, blocked]);
+  assert.equal(skipped.path, unexamined.path);
+  assert.ok(skipped.reason.includes(blocked.reason));
 });
 
 test(

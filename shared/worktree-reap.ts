@@ -21,7 +21,7 @@ import type {
   CompletionSafety,
   WorktreeReapHost,
 } from "./worktree-contract.ts";
-import { decideMergedWorktreeReap, type MergedReapDecision } from "./merged-worktree-reap.ts";
+import { decideMergedWorktreeReap } from "./merged-worktree-reap.ts";
 import type { CompletionInspection } from "./worktree-contract.ts";
 import {
   initial as initialMergedReap,
@@ -44,7 +44,10 @@ export function keptWorktreeReapReport(report: ReapReport): ReapReport {
   );
   for (const row of report.remainingWorktrees)
     if (!kept.has(row.path))
-      kept.set(row.path, { ...row, reason: "Cleanup stopped after another worktree was kept" });
+      kept.set(row.path, {
+        ...row,
+        reason: "Not examined. " + report.blocked.map((blocker) => blocker.reason).join("\n"),
+      });
   for (const { requestedRoot: _root, ...row } of report.blocked) kept.set(row.path, row);
   return {
     ...report,
@@ -296,47 +299,7 @@ export async function reapOwnedWorktrees(
       ],
     });
   }
-  let rootAbsenceOnly = false;
-  if (request.mergedRootPolicy && rootRecord) {
-    let preflight: MergedReapDecision | undefined;
-    await serialized(rootRecord.ownerSessionId, rootRecord.taskId, async () => {
-      const latest = await ownedWorktree(rootRecord.ownerSessionId, rootRecord.taskId);
-      const root = dispatch({
-        type: "validate-record",
-        record: rootRecord,
-        latest,
-        auditOnly: false,
-      }).root!;
-      const inspection = await host.inspectForReap(
-        rootRecord.taskId,
-        root,
-        rootRecord.ownerSessionId,
-      );
-      preflight = await decideMergedWorktreeReap(
-        host,
-        latest!,
-        false,
-        inspection,
-        supplied.automatic === true,
-      );
-    });
-    rootAbsenceOnly =
-      preflight?.decision === "reconcile-root" ||
-      preflight?.decision === "retry-branch" ||
-      preflight?.decision === "done";
-    if (preflight?.decision === "refuse" && !supplied.automatic) {
-      dispatch({
-        type: "blocked",
-        record: rootRecord,
-        reason: preflight.reason ?? "Worktree cleanup was refused",
-        inspection: preflight.inspection,
-      });
-      await collectRemaining(selected);
-      throw reportError(report());
-    }
-  }
-  for (let index = 0; index < selected.length; index++) {
-    const record = selected[index];
+  for (const record of selected) {
     try {
       await serialized(record.ownerSessionId, record.taskId, async () => {
         const latest = await ownedWorktree(record.ownerSessionId, record.taskId);
@@ -365,8 +328,7 @@ export async function reapOwnedWorktrees(
             throw new Error(automatic.reason ?? "Unmerged worktree is kept for follow-up");
         }
         let machine = initial(latest!, root, {
-          ...((root && rootAbsenceOnly) ||
-          mergedDecision?.decision === "reconcile-root" ||
+          ...(mergedDecision?.decision === "reconcile-root" ||
           mergedDecision?.decision === "retry-branch" ||
           mergedDecision?.decision === "done"
             ? { reconcileAbsentOnly: true }
@@ -485,13 +447,13 @@ export async function reapOwnedWorktrees(
         reason: String(error),
         inspection: inspections.get(record),
       });
-      await collectRemaining(selected.slice(index));
-      if (supplied.automatic) continue;
-      break;
     }
   }
   if (!report().blocked.length) await reconcile(false);
-  if (report().blocked.length) throw reportError(report());
+  if (report().blocked.length) {
+    await collectRemaining(remainingCandidates);
+    throw reportError(report());
+  }
   return report();
 }
 async function observePaths(records: OwnedWorktree[]) {
