@@ -1631,7 +1631,7 @@ export class TuiNativeManager {
       cwd,
       placement:
         m.placement.backend === "hc"
-          ? undefined
+          ? m.placement
           : {
               ...m.placement,
               panePid: m.panePid!,
