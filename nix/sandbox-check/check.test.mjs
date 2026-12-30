@@ -2518,8 +2518,8 @@ process.stdin.on("end", () => {
       AGENTSH_SESSION_SUPERVISOR_INCARNATION: "incarnation",
       AGENTSH_CHILD_CAPABILITY: fixtureCapability,
     });
-    await api.revokeNativeChild(child.env);
-    await api.revokeNativeChild({ ...child.env, AGENTSH_SESSION_SUPERVISOR_INCARNATION: "gone" });
+    await sandboxAPI.currentAgentSH().revokeNativeChild(child.env);
+    await sandboxAPI.currentAgentSH().revokeNativeChild({ ...child.env, AGENTSH_SESSION_SUPERVISOR_INCARNATION: "gone" });
     deepStrictEqual(
       supervisor.requests.filter((r) => r.url.endsWith("/revoke")).map((r) => r.body),
       [{ capability: fixtureCapability }],
@@ -2555,7 +2555,7 @@ process.stdin.on("end", () => {
     );
 
     await supervisor.close();
-    await api.revokeNativeChild(child.env);
+    await sandboxAPI.currentAgentSH().revokeNativeChild(child.env);
     await shutdownSession(pi);
   });
 
