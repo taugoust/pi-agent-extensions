@@ -274,6 +274,7 @@ type BackgroundSubagentDetails = {
 };
 
 import { currentAgentSH, type AgentSHPiAPI } from "../sandbox/api.ts";
+import { withGoalPublication } from "./goal-publication.ts";
 import { installDelegatedGoalExecutor } from "../workflows/goal-execution.ts";
 import { workflowService } from "../workflows/service-contract.ts";
 import { installLocalSubagents } from "../shared/local-subagents.ts";
@@ -3913,12 +3914,14 @@ export default function (pi: ExtensionAPI) {
             onUpdate({ ...partial, details });
           }
         : undefined;
-      const result = await bridge!.subagentAdapter!.execute(
-        toolCallId,
-        withoutSubagentNames(params),
-        signal,
-        adaptedUpdate,
-        ctx,
+      const result = await withGoalPublication(stableSessionId(ctx), params, () =>
+        bridge!.subagentAdapter!.execute(
+          toolCallId,
+          withoutSubagentNames(params),
+          signal,
+          adaptedUpdate,
+          ctx,
+        ),
       );
       const failed = bridge!.subagentAdapter!.detailsFailed(result?.details);
       const details = decorateChildResultIdentities(
