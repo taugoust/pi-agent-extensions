@@ -47,6 +47,7 @@
  * cancelStopsWorkerProcess           Successful cancel exits the process and closes its endpoint.
  * guardedReapAfterCancelRemovesPane   Subsequent ordinary reap removes the already-dead pane.
  * sameRuntimeUnallocatedStartClearBlocked  A failed Start without a child still fences Clear.
+ * ordinaryDirtyRetained               Ordinary reap keeps and reports a dirty worktree (#1236).
  * forceReapPreservesFiles             Dirty files and unmerged branch survive forced reap.
  * forceReapReportsRemaining           The public reap response inventories the kept tree.
  * forceReapReleasesOwnership          Successful forced reap releases its durable worker lease.
@@ -137,6 +138,8 @@ async function productModules() {
       ...(await import(product("subagent/owner-lock.ts").href)),
       ...launch,
       ...goals,
+      ...(await import(product("tests/terminal-fixture.ts").href)),
+      ...(await import(product("subagent/tui-worker-tmux.ts").href)),
       ...executor,
       ...worktrees,
       ...reap,
@@ -462,11 +465,16 @@ async function workerStopProbe(m, root, responsive = false) {
     target = spawn(
       "systemd-run",
       ["--user", "--scope", "--quiet", "--unit", m.workerUnit({ workerEpoch }), "--"].concat(
+        "flock",
+        "--close",
+        "--nonblock",
+        join(child.directory, "pi.flock"),
         process.execPath,
         "-e",
         "console.log('up'); setInterval(() => {}, 1000)",
       ),
-      { stdio: ["ignore", "pipe", "ignore"] },
+      // Fake systemd stops a scope by process group, so the stand-in leads its own group.
+      { detached: true, stdio: ["ignore", "pipe", "ignore"] },
     );
     await new Promise((resolve, reject) => {
       target.stdout.once("data", resolve);
@@ -1191,6 +1199,15 @@ async function hungWatchProbe(m, root) {
     child.started = true;
     child.launch = { rec: "started", confirmedBy: "dispatch" };
     manager = managerFixture(m, join(root, "manager"), group);
+    const paneCommands = [];
+    manager.tmux = new m.TuiWorkerTmux(
+      "tmux",
+      m.terminalFixture({
+        async closePane(socket, pane, condition) {
+          paneCommands.push({ socket, pane, condition });
+        },
+      }),
+    );
     let store = new m.TuiWorkerStore(child.directory, true);
     let manifest = {
       protocol: 1,
@@ -1651,12 +1668,7 @@ async function hungWatchProbe(m, root) {
         () => false,
       ));
     // Use the real dead-worker reap path. Only pane observation and the final tmux I/O are fake.
-    const paneCommands = [];
     manager.tmux.reap = actualPaneReap;
-    manager.tmux.run = async (socket, args) => {
-      paneCommands.push({ socket, args });
-      return "";
-    };
     const deadReap = await run("user control. Force reap dead worker after Goal shutdown", () =>
       reap(true),
     );
@@ -1667,7 +1679,10 @@ async function hungWatchProbe(m, root) {
       tombstone.accepted &&
       tombstone.value.workerEpoch === manifest.workerEpoch &&
       paneCommands.length === 1 &&
-      paneCommands[0].args[0] === "if-shell" &&
+      paneCommands[0].socket === manifest.placement.socketPath &&
+      paneCommands[0].pane === manifest.placement.paneId &&
+      paneCommands[0].condition.tags["@pi_tui_worker_nonce"] ===
+        manifest.placement.ownershipNonce &&
       m.watchRunner.readWatch(watchFile).status === "stopped";
     Object.assign(trace.at(-1), {
       paneCommands,
@@ -1756,8 +1771,8 @@ async function hungWatchProbe(m, root) {
       workerEpoch: priorManifest.workerEpoch,
       paneId: priorManifest.placement.paneId,
     });
-    m.atomicPrivateJson(join(manager.root, "groups", `${ordinaryTask.id}.json`), ordinaryTask);
     manager.groups.set(ordinaryTask.id, ordinaryTask);
+    manager.save(ordinaryTask);
     manager.tmux.resolveCaller = async () => priorManifest.placement;
     const savedLauncher = process.env.PI_TUI_WORKER_LAUNCHER,
       savedMode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
@@ -1999,11 +2014,8 @@ async function forceProbe(m, root) {
     includedChanges: false,
   };
   // Cleanup authenticates the exact recently reaped attempt against retained disk inventory.
-  await fs.mkdir(join(root, "manager", "groups"), { recursive: true, mode: 0o700 });
-  await fs.writeFile(join(root, "manager", "groups", `${group.id}.json`), JSON.stringify(group), {
-    mode: 0o600,
-  });
   const manager = managerFixture(m, join(root, "manager"), group);
+  m.TuiNativeManager.prototype.save.call(manager, group);
   const store = new m.TuiWorkerStore(child.directory, true);
   await fs.writeFile(
     store.path("session.jsonl"),
@@ -2033,12 +2045,17 @@ async function forceProbe(m, root) {
         group.owner,
       ),
     );
-    const ordinaryDirtyRefused =
-      !ordinary.accepted &&
-      !child.reaped &&
-      paneRemovals === 0 &&
-      ordinary.error instanceof m.WorktreeReapError &&
-      ordinary.error.report.blocked.some((row) => row.remainingFiles === true);
+    // #1236: ordinary reap continues past dirty work and keeps and reports its worktree.
+    const retained = ordinary.value?.details?.worktree_cleanup
+      ?.find((row) => row.child_id === child.childId)
+      ?.retainedWorktrees?.find((row) => row.path === record.path);
+    const ordinaryDirtyRetained =
+      ordinary.accepted &&
+      child.reaped === true &&
+      retained?.remainingFiles === true &&
+      retained.remainingPaths?.includes("dirty") &&
+      (await fs.readFile(join(record.path, "dirty"), "utf8")) === "unfinished work\n" &&
+      (await git(["rev-parse", record.branch])).trim() === unmerged;
     const response = await manager.operation(
       {
         operation: "reap",
@@ -2053,7 +2070,7 @@ async function forceProbe(m, root) {
     );
     const report = response.details.worktree_cleanup?.find((row) => row.child_id === child.childId);
     return {
-      ordinaryDirtyRefused,
+      ordinaryDirtyRetained,
       forceReapPreservesFiles:
         (await fs.readFile(join(record.path, "dirty"), "utf8")) === "unfinished work\n" &&
         (await fs.readFile(join(record.path, "committed"), "utf8")) === "unmerged work\n" &&

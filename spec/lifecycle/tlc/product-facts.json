@@ -44,7 +44,7 @@
   "guardedReapAfterCancelRemovesPane": true,
   "sameRuntimeUnallocatedStartClearBlocked": true,
   "sameRuntimeUnallocatedStartAbsenceCheckSkipped": true,
-  "ordinaryDirtyRefused": true,
+  "ordinaryDirtyRetained": true,
   "forceReapPreservesFiles": true,
   "forceReapReportsRemaining": true,
   "forceReapReleasesOwnership": true
