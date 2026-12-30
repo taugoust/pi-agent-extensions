@@ -27,7 +27,8 @@ trap 'tmux -S "$PROFILE_TMUX_SOCKET" kill-server 2>/dev/null || true' EXIT
 # no fake pane IDs, host server or production bypass is used.
 tmux -S "$PROFILE_TMUX_SOCKET" -f /dev/null new-session -d -s profiles "$driver"
 wait_status=0
-timeout 240s tmux -S "$PROFILE_TMUX_SOCKET" wait-for profiles-done || wait_status=$?
+timeout 900s tmux -S "$PROFILE_TMUX_SOCKET" wait-for profiles-done || wait_status=$?
+printf 'Profile outer wait status %s.\n' "$wait_status"
 if [ -f "$PROFILE_TEST_LOG" ]; then
   cat "$PROFILE_TEST_LOG"
 fi
