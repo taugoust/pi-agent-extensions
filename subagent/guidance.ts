@@ -11,6 +11,7 @@ import { validInteractionInput, validInteractionAnswer } from "../shared/task-in
 import { takeOwnerLockAsync } from "./owner-lock.ts";
 import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
 import type { GoalQuestionActor } from "../shared/goal-question-history.ts";
+import { validateJobParams, type JobParams } from "../shared/background-job.ts";
 
 // Internal authenticated transport provenance. JSON/model answer fields remain unchanged.
 const ANSWERING_ACTOR = Symbol.for("pi-agent-extensions.guidance-answering-actor");
@@ -137,7 +138,14 @@ export function handleTarget(record: GuidanceRecord): GuidanceTarget {
   };
 }
 const owners = new Map<string, GuidanceBroker>();
+export type ParentJobHandler = (
+  scope: GuidanceScope,
+  callId: string,
+  params: JobParams,
+  signal: AbortSignal,
+) => Promise<unknown>;
 type RuntimeCallbacks = {
+  parentJob?: ParentJobHandler;
   notify: (record: GuidanceRecord) => void;
   upstream?: GuidanceUpstream;
   history?: GuidanceHistory;
@@ -292,7 +300,10 @@ export class GuidanceBroker {
   private file: string;
   private server?: Server;
   private socketDirectory?: string;
-  private bindings = new Map<string, { scope: GuidanceScope; runtime?: string }>();
+  private bindings = new Map<
+    string,
+    { scope: GuidanceScope; runtime?: string; jobs: Set<string> }
+  >();
   private waiters = new Map<string, { socket: Socket; abort: AbortController }>();
   private sockets = new Set<Socket>();
   private closed = false;
@@ -315,6 +326,7 @@ export class GuidanceBroker {
     private notify: (record: GuidanceRecord) => void = () => {},
     private upstream?: GuidanceUpstream,
     private history?: GuidanceHistory,
+    private parentJob?: ParentJobHandler,
   ) {
     const directory = privateDirectory(
       join(privateDirectory(root, true), fingerprint(ownerSessionId)),
@@ -460,6 +472,7 @@ export class GuidanceBroker {
     this.notify = callbacks.notify;
     this.upstream = callbacks.upstream;
     this.history = callbacks.history;
+    this.parentJob = callbacks.parentJob;
     this.releaseOwner = releaseOwner;
     this.getSubagentHandler = getSubagentHandler;
     this.active = true;
@@ -500,7 +513,7 @@ export class GuidanceBroker {
             this.cancel(record.requestId, "Worker attempt replaced", "cancelled");
       }
     const token = randomBytes(32).toString("hex");
-    this.bindings.set(token, { scope });
+    this.bindings.set(token, { scope, jobs: new Set() });
     return { socket: join(this.socketDirectory!, "owner.sock"), token, scope };
   }
   /** Run a parent operation forwarded by another runtime of this session (#667). */
@@ -556,9 +569,27 @@ export class GuidanceBroker {
       throw new Error("Stale or foreign guidance owner/worker scope");
     text(frame.requestId, 128);
     text(frame.workerRuntimeEpoch, 128);
-    validateGuidanceInput(frame.input);
     if (binding.runtime && binding.runtime !== frame.workerRuntimeEpoch)
       throw new Error("Worker runtime replaced. New launch binding required");
+    if (frame.input?.kind === "parent-job") {
+      exact(frame.input, ["kind", "params"]);
+      validateJobParams(frame.input.params);
+      if (!this.active || !this.parentJob) throw new Error("Parent jobs are unavailable");
+      if (binding.jobs.has(frame.requestId)) throw new Error("Parent job replay forbidden");
+      binding.jobs.add(frame.requestId);
+      binding.runtime = frame.workerRuntimeEpoch;
+      const abort = new AbortController();
+      socket.once("close", () => abort.abort());
+      const result = await this.parentJob(
+        binding.scope,
+        frame.requestId,
+        frame.input.params,
+        abort.signal,
+      );
+      socket.end(JSON.stringify({ result }) + "\n");
+      return;
+    }
+    validateGuidanceInput(frame.input);
     if (
       this.records.some((record) => record.requestId === frame.requestId) ||
       this.history?.hasRequest(frame.requestId)

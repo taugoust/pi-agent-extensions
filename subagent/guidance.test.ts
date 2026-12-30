@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createConnection } from "node:net";
 import { mkdir, mkdtemp, rm, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -13,6 +14,7 @@ import {
   guidanceLaunchEnvironment,
   guidanceRebinding,
   validateGuidanceInput,
+  type ParentJobHandler,
 } from "./guidance.ts";
 import {
   GUIDANCE_ENV,
@@ -69,10 +71,10 @@ function inbox() {
     buffered,
   };
 }
-async function fixture(t: any, owner = "root", upstream?: any) {
+async function fixture(t: any, owner = "root", upstream?: any, jobs?: ParentJobHandler) {
   const root = await mkdtemp(join(tmpdir(), "guidance-test-")),
     notices = inbox();
-  const broker = new GuidanceBroker(owner, root, notices.notify, upstream);
+  const broker = new GuidanceBroker(owner, root, notices.notify, upstream, undefined, jobs);
   await broker.start();
   t.after(async () => {
     await broker.close();
@@ -80,6 +82,47 @@ async function fixture(t: any, owner = "root", upstream?: any) {
   });
   return { broker, root, notices };
 }
+
+test("parent jobs use the authenticated worker scope without creating guidance", async (t) => {
+  const calls: unknown[] = [];
+  const { broker, notices } = await fixture(t, "root", undefined, async (scope, id, params) => {
+    calls.push([scope, id, params]);
+    return { accepted: true };
+  });
+  const binding = broker.bind(identity("root"));
+  const frame = {
+    version: 1,
+    token: binding.token,
+    scope: binding.scope,
+    requestId: "job-call",
+    workerRuntimeEpoch: "worker-runtime",
+    input: { kind: "parent-job", params: { action: "list" } },
+  };
+  const send = (change = {}) =>
+    new Promise<any>((resolve, reject) => {
+      const socket = createConnection(binding.socket);
+      let data = "";
+      socket.on("error", reject);
+      socket.on("data", (chunk) => {
+        data += chunk;
+      });
+      socket.on("end", () => resolve(JSON.parse(data)));
+      socket.on("connect", () => socket.write(JSON.stringify({ ...frame, ...change }) + "\n"));
+    });
+  assert.deepEqual(await send(), { result: { accepted: true } });
+  assert.deepEqual(calls, [[binding.scope, "job-call", { action: "list" }]]);
+  for (const change of [
+    {},
+    { token: "foreign" },
+    { scope: { ...binding.scope, childId: "foreign" } },
+    { workerRuntimeEpoch: "replaced" },
+    { input: { kind: "parent-job", params: { action: "list", childId: "foreign" } } },
+  ])
+    assert.equal(typeof (await send(change)).error, "string");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(broker.list(), []);
+  assert.equal(notices.buffered.length, 0);
+});
 
 test("overlapping rebinds keep one token and do not cancel a pending request", async (t) => {
   const original = process.env[GUIDANCE_ENV];
