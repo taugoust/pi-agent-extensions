@@ -43,6 +43,7 @@ registerHooks({
 });
 const { AssistantMessageEventStream } = await import(aiUrl);
 const { default: idle, REMOTE_PREFLIGHT_KEY } = await import("./index.ts");
+const { installParentIdleAdmission } = await import("./admission.ts");
 const { installQuietState, QUIET_STATE_RECEIPT_CUSTOM_TYPE } =
   await import("../shared/quiet-state.ts");
 const { admitHarnessWake } = await import("../shared/idle-admission.ts");
@@ -253,7 +254,6 @@ async function fixture(options = {}) {
       else process.env.PI_SUBAGENT_ID = previousWorker;
       if (previousAgent === undefined) delete process.env.AGENTSH_SUBAGENT_ID;
       else process.env.AGENTSH_SUBAGENT_ID = previousAgent;
-      delete globalThis.__piIdleContextParentV1;
       await cleanup(() => rmSync(dir, { recursive: true, force: true }));
       await cleanup(() => assert.equal(network, 0));
       if (cleanupError) throw cleanupError;
@@ -699,15 +699,19 @@ test(
       f.capability.decide(f.capability.pending.id, "cancel");
       assert.equal(await pending, "cancel");
       let requested;
-      globalThis.__piIdleContextParentV1 = {
+      const uninstall = installParentIdleAdmission({
         request: async (details) => {
           requested = details;
           return "ignore";
         },
-      };
-      assert.equal(await f.capability.check(), "continue");
-      assert.equal(requested.model, "probe/model");
-      assert.equal(f.stats.physical, 0);
+      });
+      try {
+        assert.equal(await f.capability.check(), "continue");
+        assert.equal(requested.model, "probe/model");
+        assert.equal(f.stats.physical, 0);
+      } finally {
+        uninstall();
+      }
     } finally {
       await f.close();
     }
