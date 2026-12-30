@@ -183,7 +183,7 @@ import {
   flushSubagentStdout,
 } from "./subagent-stream.js";
 import { normalizeSubagentTerminal } from "./subagent-terminal.js";
-import { installAgentSH } from "./api.js";
+import { AgentSHCredentialMismatchError, installAgentSH } from "./api.js";
 import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 import type {
   AgentSHExecutionTarget,
@@ -5041,11 +5041,13 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
       const client = requireClient(state);
       if (client.mode !== "rest" || isAgentSHChild())
         throw new Error("Native child preparation requires the parent REST supervisor");
-      const auth = this.getSupervisorTransportAuthentication!();
-      if (auth.generation === undefined || !auth.incarnationId)
-        throw new Error("Native child preparation requires the supervisor identity");
+      this.getSupervisorTransportAuthentication!();
       const child = await client.prepareNativeChild(request);
       const identity = client.getTransportAuthentication();
+      if (identity.generation === undefined || !identity.incarnationId) {
+        await child.revoke();
+        throw new Error("Native child preparation requires the supervisor identity");
+      }
       return {
         cwd: child.cwd,
         revoke: child.revoke,
@@ -5053,7 +5055,7 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
           AGENTSH_SESSION_SUPERVISOR: identity.socketPath,
           AGENTSH_SESSION_ID: identity.sessionId,
           AGENTSH_SESSION_SUPERVISOR_GENERATION: String(identity.generation),
-          AGENTSH_SESSION_SUPERVISOR_INCARNATION: identity.incarnationId!,
+          AGENTSH_SESSION_SUPERVISOR_INCARNATION: identity.incarnationId,
           AGENTSH_CHILD_CAPABILITY: child.capability,
         },
       };
@@ -5101,7 +5103,11 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
     },
     getSupervisorTransportAuthentication() {
       const client = requireClient(state);
-      if (client.mode !== "rest" || !["connected", "pending"].includes(state.status))
+      if (
+        client.mode !== "rest" ||
+        typeof client.getTransportAuthentication !== "function" ||
+        !["connected", "pending"].includes(state.status)
+      )
         throw new Error("Host helper credentials require the active REST supervisor");
       // Retained clients can come from an earlier module instance after /reload.
       // Validate their current transport identity rather than constructor identity.
@@ -5114,7 +5120,9 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
         (state.metadata?.supervisor_incarnation_id !== undefined &&
           authentication.incarnationId !== state.metadata.supervisor_incarnation_id)
       )
-        throw new Error("Host helper credentials do not match the active REST supervisor");
+        throw new AgentSHCredentialMismatchError(
+          "Host helper credentials do not match the active REST supervisor",
+        );
       return authentication;
     },
     piAutoGoalHostBinding(token: string) {

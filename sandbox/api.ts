@@ -426,6 +426,9 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
   };
 };
 
+/** The retained REST credential belongs to a supervisor other than the active one. */
+export class AgentSHCredentialMismatchError extends Error {}
+
 let installed: AgentSHPiAPI | undefined;
 
 /** Read through a call. Pi's extension loader gives importers a snapshot of `export let`. */
