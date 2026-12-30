@@ -44,15 +44,10 @@ module rpc_scenarios {
     .then(handleRpc(workerId))
     .expect(not(att(s, workerId).proc) and m.rpc.keys() == Set() and responseRank == 0)
     .then(observeDeathFor(workerId))
-    .expect(phaseOf(s, workerId) == Stopped and not(canPrompt(s, workerId)))
+    .expect(phaseOf(s, workerId) == Stopped and canPrompt(s, workerId))
 
   run promptAfterCancelStartsNewAttemptTest = cancelAcknowledgementPrecedesWorkerExitTest
-    .then(reapFor(workerId))
-    .then(userMove("promptNewAttempt", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)))
-    .then(userMove("commitResumed", canCommit(s, ("t3", 2)), doCommit(s, ("t3", 2))))
-    .then(userMove("releaseResumed", canReleaseGate(s, ("t3", 2)), doReleaseGate(s, ("t3", 2))))
-    .then(userMove("firstPromptResumed", canFirstPrompt(s, ("t3", 2)),
-      doFirstPrompt(s, ("t3", 2))))
+    .then(userMove("promptNewAttempt", canPrompt(s, workerId), doPrompt(s, workerId)))
     .expect(not(att(s, workerId).proc) and latest(s, "t3") == 2
       and phaseOf(s, ("t3", 2)) == Running and att(s, ("t3", 2)).proc)
 
