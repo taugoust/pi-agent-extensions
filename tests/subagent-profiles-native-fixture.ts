@@ -6,6 +6,7 @@ import { appendFile, mkdtemp, open, readdir, readlink, rm } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { worktreeLock } from "../shared/worktree-lock.ts";
+import { localJobController } from "../shared/background-job.ts";
 
 const providerId = "offline-profile-fixture";
 const models = [
@@ -273,17 +274,10 @@ export default async function profileFixture(pi: any) {
   // persisted job inventory. Explicitly attest that test-only empty inventory,
   // as in tui-worker-test-empty-jobs.ts, rather than weakening production reap.
   if (process.env.PI_TUI_WORKER_MANIFEST)
-    pi.on("session_start", (_event: any, ctx: any) => {
-      if (pi.getAllTools().some((tool: any) => tool.name === "background_job"))
-        throw new Error("Profile fixture unexpectedly has a real job tool");
-      (globalThis as any).__paeLocalJobControllerV1 = {
-        protocol: 1,
-        sessionId: ctx.sessionManager.getSessionId(),
-        async prepareReap(preserve: (report: unknown) => Promise<void>) {
-          await preserve({ jobs: [], fixture: "isolated profile worker; no job tool installed" });
-          return () => {};
-        },
-      };
+    pi.on("session_start", async (_event: any, ctx: any) => {
+      const jobs = localJobController(ctx.sessionManager.getSessionId());
+      if (!jobs?.activeJobs || (await jobs.activeJobs()) !== 0)
+        throw new Error("Profile fixture must start with no active background jobs");
     });
 
   const scenario = JSON.parse(process.env.PROFILE_SCENARIO ?? "{}");
