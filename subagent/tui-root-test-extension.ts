@@ -19,6 +19,7 @@ import {
   readPrivateJson,
 } from "./tui-worker-store.ts";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
+import { localJobController } from "../shared/background-job.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
 import { workerRunning } from "./worker-scope.ts";
@@ -1583,7 +1584,7 @@ export default function rootTest(pi: ExtensionAPI) {
     });
     assert.match((output as any).data.content[0].text, /child-job-marker/);
     // Parent-local controller must not access a child's job, even by known ID.
-    const rootController = (globalThis as any).__paeLocalJobControllerV1;
+    const rootController = localJobController(ctx.sessionManager.getSessionId())!;
     await assert.rejects(
       rootController.execute("foreign-job", { action: "output", job_id: job }),
       Error,
