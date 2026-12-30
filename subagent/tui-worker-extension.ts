@@ -30,6 +30,7 @@ import { callTuiWorker } from "./tui-worker-client.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { TuiWorkerTmux, WorkerAliasProjection } from "./tui-worker-tmux.ts";
 import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
+import { installQuietState } from "../shared/quiet-state.ts";
 import {
   MAX_TASK_OUTCOME_ARTIFACTS,
   MAX_TASK_OUTCOME_SUMMARY_BYTES,
@@ -147,6 +148,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     await goalWorker(pi, { releaseCancellation: () => worker?.releaseCancellation() });
   }
   guidanceWorker(pi);
+  const jobWakes = installQuietState(pi);
   // Unattended TUI workers must not wait at a trust dialog before their control
   // socket exists. Keep saved/global policy; decline only the unresolved ask,
   // for this process alone. Never read untrusted project settings to decide.
@@ -662,8 +664,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           if (context !== session || !allowed()) return "cancel";
           return result;
         },
-        send: (message, mode, source = "parent") => {
+        send: (message, mode, source = "parent", jobId) => {
           if (!allowed()) throw new Error("Worker or child-local command authority unavailable");
+          if (jobId) {
+            if (!jobWakes.enqueue(context!, { kind: "job", id: jobId, completion: true, message }))
+              throw new Error("Worker job completion was not queued");
+            return;
+          }
           // Neither source enters slash-command dispatch. Parent instructions and
           // trusted panel-user messages remain visibly distinct in session history.
           const user = source === "user";

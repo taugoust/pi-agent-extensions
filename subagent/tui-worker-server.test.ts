@@ -469,10 +469,13 @@ test("plain report survives a yielded-job wait and the later completion reply", 
   const manifest = manifestAt(directory);
   store.writeManifest(manifest);
   let activeJobs = 1;
+  const offered: string[] = [];
   const worker = new TuiWorkerServer(store, {
     isIdle: () => true,
     activeJobs: async () => activeJobs,
-    send() {},
+    send(_message, _mode, _source, jobId) {
+      offered.push(jobId!);
+    },
     abort() {},
     shutdown() {},
   });
@@ -491,6 +494,15 @@ test("plain report survives a yielded-job wait and the later completion reply", 
     assert.equal((status.data as any).activeJobs, 0);
     assert.equal((status.data as any).waitingOnJobs, true);
 
+    const completion = workerRequest(
+      manifest,
+      { operation: "prompt", mode: "follow_up", message: "Job finished", jobId },
+      "job-completion",
+    );
+    assert.equal((await worker.handle(completion)).ok, true);
+    assert.equal((await worker.handle(completion)).ok, true);
+    assert.deepEqual(offered, [jobId]);
+    assert.deepEqual(worker.state.waitingJobIds, [jobId, secondJobId]);
     worker.consumeJobWake([{ kind: "job", id: jobId }]);
     assert.deepEqual(worker.state.waitingJobIds, [secondJobId]);
     worker.consumeJobWake([{ kind: "job", id: secondJobId }]);

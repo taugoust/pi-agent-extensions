@@ -814,6 +814,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
   };
 
   const claimJobDelivery = async (ctx: ExtensionContext, id: string) => {
+    if (startup.kind === "full" && isAgentSHChildProcess() && typeof readBinding() === "object")
+      return "send" as const;
     const service = await manager();
     return await service.store.claimDelivery(
       id,
