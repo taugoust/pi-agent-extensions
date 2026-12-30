@@ -334,6 +334,7 @@ function newTrace(context) {
   const dir = join(context.root, `t${++context.traceNo}`);
   const agentDir = join(dir, "agent");
   const work = join(dir, "work");
+  fs.mkdirSync(dir, { mode: 0o700 });
   fs.mkdirSync(work, { recursive: true });
   fs.mkdirSync(agentDir, { recursive: true });
   process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -403,6 +404,14 @@ async function startInstance(t, key) {
   const sessionId = sessionFor(t, key);
   if (!t.entries.has(sessionId)) t.entries.set(sessionId, []);
   const entries = t.entries.get(sessionId);
+  const sessionFile = join(t.dir, `${sessionId}.jsonl`);
+  fs.writeFileSync(sessionFile, entries.map((entry) => JSON.stringify(entry) + "\n").join(""), {
+    mode: 0o600,
+  });
+  const append = (entry) => {
+    entries.push(entry);
+    fs.appendFileSync(sessionFile, JSON.stringify(entry) + "\n");
+  };
   const handlers = new Map();
   const inst = { key, sessionId, alive: true, statusCount: 0, handlers };
   const base = {
@@ -415,12 +424,12 @@ async function startInstance(t, key) {
     },
     appendEntry(customType, data) {
       if (!inst.alive) throw new Error("Pi process is gone");
-      entries.push({ type: "custom", customType, data });
+      append({ type: "custom", customType, data });
     },
     sendMessage(message, options) {
       if (!inst.alive) throw new Error("Pi process is gone");
       t.messages.push({ sessionId, message, options });
-      entries.push({ type: "custom_message", ...message });
+      append({ type: "custom_message", ...message });
     },
   };
   const pi = new Proxy(base, {
@@ -458,7 +467,7 @@ async function startInstance(t, key) {
       getSessionId: () => sessionId,
       getBranch: () => entries,
       getEntries: () => entries,
-      getSessionFile: () => undefined,
+      getSessionFile: () => sessionFile,
     },
   };
   t.modules.index.default(pi);
@@ -865,7 +874,7 @@ function workerBoundary(t, key) {
   native.confirmLaunch = () => {};
   native.settleFromRetained = () => false;
   native.manifest = () => manifest;
-  const child = { state: "running", spec: {} };
+  const child = { state: "running", directory, spec: {} };
   return { native, tmux, manifest, child };
 }
 

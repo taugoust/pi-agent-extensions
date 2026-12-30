@@ -141,12 +141,11 @@ node "$outdir/sandbox/child-stream-machine.test.js"
 node "$outdir/sandbox/subagent-terminal.test.js"
 node "$outdir/sandbox/workspace-paths.test.js"
 # The background wait fixture runs on its own provider, so give it a cheap tier.
-export PI_TEST_AGENT_DIR="$TMPDIR/background-wait-agent"
-export PI_CODING_AGENT_DIR="$PI_TEST_AGENT_DIR"
-mkdir -p "$PI_TEST_AGENT_DIR"
-printf '%s\n' '{"fixture-provider":{"cheap":"gpt-6-luna"}}' >"$PI_TEST_AGENT_DIR/model-tiers.json"
+export PI_CODING_AGENT_DIR="$TMPDIR/background-wait-agent"
+mkdir -p "$PI_CODING_AGENT_DIR"
+printf '%s\n' '{"fixture-provider":{"cheap":"gpt-6-luna"}}' >"$PI_CODING_AGENT_DIR/model-tiers.json"
 timeout -k 10s 180s node "$outdir/subagent/background-wait.test.js"
-unset PI_TEST_AGENT_DIR PI_CODING_AGENT_DIR
+unset PI_CODING_AGENT_DIR
 
 cp "$fixtures/check.test.mjs" "$workdir/test.mjs"
 

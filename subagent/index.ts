@@ -273,13 +273,13 @@ type BackgroundSubagentDetails = {
   }>;
 };
 
-import { agentSH, type AgentSHPiAPI } from "../sandbox/api.ts";
+import { currentAgentSH, type AgentSHPiAPI } from "../sandbox/api.ts";
 import { installDelegatedGoalExecutor } from "../workflows/goal-execution.ts";
 import { workflowService } from "../workflows/service-contract.ts";
 import { installLocalSubagents } from "../shared/local-subagents.ts";
 
 function agentSHBridge(): AgentSHPiAPI | undefined {
-  return agentSH;
+  return currentAgentSH();
 }
 
 function bridgeSupervisorState(bridge: AgentSHPiAPI | undefined): AgentSHRuntimeState | undefined {
