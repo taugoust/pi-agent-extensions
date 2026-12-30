@@ -44,7 +44,8 @@ registerHooks({
 function harness(sessionId: string) {
   const tools = new Map<string, any>(),
     handlers = new Map<string, Function[]>(),
-    entries: any[] = [];
+    entries: any[] = [],
+    messages: any[] = [];
   const ctx: any = {
     mode: "tui",
     hasUI: false,
@@ -58,6 +59,9 @@ function harness(sessionId: string) {
       tools.set(tool.name, tool);
     },
     registerCommand() {},
+    sendMessage(message: any) {
+      messages.push(message);
+    },
     on(name: string, fn: Function) {
       handlers.set(name, [...(handlers.get(name) ?? []), fn]);
     },
@@ -66,8 +70,10 @@ function harness(sessionId: string) {
     pi,
     ctx,
     tools,
+    messages,
     async event(name: string) {
-      for (const handler of handlers.get(name) ?? []) await handler({}, ctx);
+      const event = {};
+      for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
     },
   };
 }
@@ -131,14 +137,28 @@ test("native full child job tools use their authenticated guidance binding", asy
   const f = await setup(t, async (scope, _id, params) => {
     assert.equal(scope.childId, "child-1");
     calls.push(params.action);
-    return { content: [], details: { action: params.action } };
+    return {
+      content: [],
+      details: {
+        action: params.action,
+        job_id: params.job_id,
+        status: params.action === "start" ? "running" : "completed",
+      },
+    };
   });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   process.env.AGENTSH_CHILD_CAPABILITY = "fixture-child";
   process.env.PI_CODING_AGENT_DIR = f.root;
   const { default: backgroundJob, supervisedLaunch } = await import("../background-job/index.ts");
   Object.assign(f.worker.ctx, { cwd: f.root, isIdle: () => false });
+  const { installQuietState } = await import("../shared/quiet-state.ts");
+  const quiet = installQuietState(f.worker.pi);
   backgroundJob(f.worker.pi);
   await f.worker.event("session_start");
+  assert.equal(
+    quiet.enqueue(f.worker.ctx, { kind: "job", id: `job-${"a".repeat(24)}`, completion: true }),
+    true,
+  );
   for (const action of ["start", "status", "output", "cancel", "reap"]) {
     const result = await f.worker.tools
       .get("background_job")
@@ -151,6 +171,11 @@ test("native full child job tools use their authenticated guidance binding", asy
       );
     assert.equal(result.details.action, action);
   }
+  f.worker.ctx.isIdle = () => true;
+  await f.worker.event("agent_settled");
+  t.mock.timers.tick(1000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.worker.messages.length, 0);
   delete process.env[GUIDANCE_ENV];
   assert.throws(() => supervisedLaunch({} as any, f.root, "unverified"));
   assert.deepEqual(calls, ["start", "status", "output", "cancel", "reap"]);

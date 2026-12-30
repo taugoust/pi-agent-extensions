@@ -825,6 +825,24 @@ export default function backgroundJob(pi: ExtensionAPI) {
     );
   };
   const quietState = installQuietState(pi, 1000, claimJobDelivery);
+  const consumeResult = (ctx: ExtensionContext, params: Params, response: any) => {
+    if (response?.details && params.action !== "yield") {
+      const detail = response.details as any;
+      const ended = (id: string) => {
+        quietState.consume(ctx, "job", id);
+        quietState.consume(ctx, "notification", `${id}:stall`);
+      };
+      if (detail.job_id && ["completed", "failed", "cancelled", "lost"].includes(detail.status))
+        ended(detail.job_id);
+      for (const item of detail.jobs ?? [])
+        if (["completed", "failed", "cancelled", "lost"].includes(item.status)) ended(item.job_id);
+      if (params.action === "events")
+        quietState.consume(ctx, "watch", params.watch_id!, detail.next_sequence);
+      if (params.action === "ack")
+        quietState.consume(ctx, "watch", params.watch_id!, params.through_sequence);
+      if (params.action === "unwatch") quietState.consume(ctx, "watch", params.watch_id!);
+    }
+  };
 
   const readonlyManager = async () => {
     if (managerPromise) return managerPromise;
@@ -1668,8 +1686,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
           isAgentSHChildProcess() &&
           typeof readBinding() === "object" &&
           ["start", "list", "status", "output", "cancel", "reap", "yield"].includes(params.action)
-        )
-          return await requestParentJob(toolCallId, params, signal);
+        ) {
+          const response = await requestParentJob(toolCallId, params, signal);
+          consumeResult(ctx, params, response);
+          return response;
+        }
         if (params.action === "cancel") {
           const id = requireJobId(params);
           let requested = false;
@@ -2089,23 +2110,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
             break;
           }
         }
-        if (response?.details && params.action !== "yield") {
-          const detail = response.details as any;
-          const ended = (id: string) => {
-            quietState.consume(ctx, "job", id);
-            quietState.consume(ctx, "notification", `${id}:stall`);
-          };
-          if (detail.job_id && ["completed", "failed", "cancelled", "lost"].includes(detail.status))
-            ended(detail.job_id);
-          for (const item of detail.jobs ?? [])
-            if (["completed", "failed", "cancelled", "lost"].includes(item.status))
-              ended(item.job_id);
-          if (params.action === "events")
-            quietState.consume(ctx, "watch", params.watch_id!, detail.next_sequence);
-          if (params.action === "ack")
-            quietState.consume(ctx, "watch", params.watch_id!, params.through_sequence);
-          if (params.action === "unwatch") quietState.consume(ctx, "watch", params.watch_id!);
-        }
+        consumeResult(ctx, params, response);
         if (!["watch", "watches", "events", "ack", "unwatch"].includes(params.action)) {
           const detail = response?.details as any;
           await updateStatus(
