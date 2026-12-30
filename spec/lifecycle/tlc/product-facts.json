@@ -20,7 +20,7 @@
   "hungWatchNativeGoalResumeRejected": true,
   "ordinaryPromptAfterCancelStartsNewAttempt": true,
   "pendingDescendantPausedOwnerVerified": true,
-  "pendingDescendantRootControlsBlocked": false,
+  "pendingDescendantRootControlsBlocked": true,
   "pendingDescendantRootControlsBlockedAfterOwnerExit": false,
   "pendingDescendantOwnCancelReapAllowed": true,
   "pendingDescendantNoWorkerAllocated": true,
@@ -44,7 +44,7 @@
   "guardedReapAfterCancelRemovesPane": true,
   "sameRuntimeUnallocatedStartClearBlocked": true,
   "sameRuntimeUnallocatedStartAbsenceCheckSkipped": true,
-  "ordinaryDirtyRefused": true,
+  "ordinaryDirtyRetained": true,
   "forceReapPreservesFiles": true,
   "forceReapReportsRemaining": true,
   "forceReapReleasesOwnership": true

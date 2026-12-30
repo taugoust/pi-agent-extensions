@@ -18,7 +18,7 @@ import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { classifyAgentSHStartup } from "../shared/agentsh-mode.js";
-import { agentSH, type AgentSHPiAPI } from "../sandbox/api.js";
+import { currentAgentSH, type AgentSHPiAPI } from "../sandbox/api.js";
 import { executeAgentSHFetch, selectFetchBackend } from "./backend.js";
 import { executeNativeFetch } from "./native.js";
 import { tmpdir } from "node:os";
@@ -306,7 +306,7 @@ function truncateResultText(text: string): { text: string; truncated: boolean } 
 }
 
 function agentSHAPI(): AgentSHPiAPI | undefined {
-  return agentSH;
+  return currentAgentSH();
 }
 
 export default function fetchExtension(pi: ExtensionAPI) {

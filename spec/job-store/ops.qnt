@@ -86,11 +86,12 @@ module ops {
     setProc(x, p, proc(x, p).with("viewJob", j).with("view", v).with("viewSeen", seen))
 
   // ---------------------------------------------------------------- Cleanup
-  // initialize(): finish removals whose directory is already renamed or deleted. A removal
-  // whose directory still exists is left alone, because its reaper may still be running.
+  // initialize(): finish abandoned removals. A live reaper holds the removal flock until done.
   pure def cleanupJob(x: S, j: str): S = {
     val r = job(x, j)
-    val keep = r.dir == DirLive or r.dir == DirNone
+    val keep = r.dir == DirLive or r.dir == DirNone or PROCS.exists(p =>
+      proc(x, p).up and opOf(x, p).kind == "reap" and opOf(x, p).job == j
+      and Set("intent", "tomb", "deleted").contains(opOf(x, p).stage))
     val dir = if (keep) r.dir else DirGone
     val intent = if (keep) r.intent else match r.intent {
       | Pending => Receipt
