@@ -887,7 +887,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
     if (record.metadata.childId) {
       if (
         localSubagents?.sessionId === record.metadata.sessionId &&
-        (await localSubagents.jobCompletion?.(record.metadata.childId, id, message))
+        (await localSubagents?.jobCompletion?.(record.metadata.childId, id, message))
       )
         await service.store.markNotified(id);
       return;
