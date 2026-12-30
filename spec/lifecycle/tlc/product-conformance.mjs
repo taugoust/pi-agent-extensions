@@ -133,6 +133,7 @@ async function productModules() {
     modules = {
       ...native,
       ...store,
+      ...(await import(product("subagent/owner-lock.ts").href)),
       ...launch,
       ...goals,
       ...executor,
@@ -720,6 +721,8 @@ async function pendingDescendantProbe(m, root) {
     workerIdle = true;
   const trace = [],
     requests = [];
+  let releaseOwner = m.takeOwnerLock(m.ownerLockPath(root, owner));
+  assert(releaseOwner);
   const registry = new m.DelegatedGoalRegistry(
     parent,
     {
@@ -847,7 +850,11 @@ async function pendingDescendantProbe(m, root) {
       }
       requests.push({ operation: request.operation, childId: request.childId });
       if (request.operation === "cancel") workerIdle = true;
-      if (request.operation === "exit") alive = false;
+      if (request.operation === "exit") {
+        alive = false;
+        releaseOwner?.();
+        releaseOwner = undefined;
+      }
       socket.end(
         JSON.stringify({
           protocol: 1,
@@ -925,30 +932,44 @@ async function pendingDescendantProbe(m, root) {
       expectedEntryRevision: entry.revision,
     });
     const ownerPaused = registry.snapshot().entries[0].status === "paused" && workerIdle && alive;
-    const stoppedOwnerRecognized = await manager.stoppedGoalOwner(owner);
+    const liveOwnerRecognized = !manager.ownerGone(owner);
     assert.equal(
       manager.descendantGroups(parent).some((group) => group.id === borrowerGroup.id),
       true,
     );
+    const beforeState = await fs.readFile(join(root, "groups", `${borrowerGroup.id}.json`), "utf8");
     const beforeCancel = await outcome(
-      "root cancels exact unallocated Pending child while owner cannot schedule",
+      "root cancels exact unallocated Pending child while its owner is alive",
       () => manager.operation({ operation: "cancel", child_id: borrower.childId }, parent),
     );
-    const beforeReap = await outcome(
-      "root reaps cancelled Pending child while owner cannot schedule",
-      () => manager.operation({ operation: "reap", job_id: borrowerGroup.id }, parent),
+    assert.equal(beforeCancel.accepted, false);
+    assert.equal(beforeCancel.error.message, `owner ${owner} is still running`);
+    assert.equal(
+      await fs.readFile(join(root, "groups", `${borrowerGroup.id}.json`), "utf8"),
+      beforeState,
+    );
+    const beforeReap = await outcome("root reaps Pending child while its owner is alive", () =>
+      manager.operation({ operation: "reap", job_id: borrowerGroup.id }, parent),
+    );
+    assert.equal(beforeReap.accepted, false);
+    assert.equal(
+      await fs.readFile(join(root, "groups", `${borrowerGroup.id}.json`), "utf8"),
+      beforeState,
     );
     const borrowerAfterExitGroup = pendingBorrower("3");
     const borrowerAfterExit = borrowerAfterExitGroup.children[0];
     const exited = await outcome("explicit exitGoalWorker after verified Goal stop", () =>
       manager.exitGoalWorker(parent, ref, entry.id),
     );
-    const stoppedAfterExit = await manager.stoppedGoalOwner(owner);
+    const stoppedAfterExit = manager.ownerGone(owner);
+    assert.equal(exited.accepted, true, exited.error?.message);
+    assert.equal(stoppedAfterExit, true);
     const afterCancel = await outcome(
       "root cancels exact unallocated Pending child after owner exit",
       () => manager.operation({ operation: "cancel", child_id: borrowerAfterExit.childId }, parent),
       borrowerAfterExitGroup,
     );
+    assert.equal(afterCancel.accepted, true, afterCancel.error?.message);
     const afterReap = await outcome(
       "root reaps cancelled Pending child after owner exit",
       () => manager.operation({ operation: "reap", job_id: borrowerAfterExitGroup.id }, parent),
@@ -968,7 +989,7 @@ async function pendingDescendantProbe(m, root) {
     );
     return {
       facts: {
-        pendingDescendantPausedOwnerVerified: ownerPaused && stoppedOwnerRecognized,
+        pendingDescendantPausedOwnerVerified: ownerPaused && liveOwnerRecognized,
         pendingDescendantRootControlsBlocked: !beforeCancel.accepted,
         pendingDescendantRootControlsBlockedAfterOwnerExit:
           exited.accepted && !alive && stoppedAfterExit && !afterCancel.accepted,
@@ -985,12 +1006,12 @@ async function pendingDescendantProbe(m, root) {
           afterReap.accepted,
         // #656: stopped-owner proof allows the cancel, not the reap, while the owner process
         // is alive. Once the owner exits the root reaps it.
-        pendingDescendantRootReapWaitsForOwnerExit:
-          !beforeReap.accepted && /Descendant owner is live/.test(beforeReap.error ?? ""),
+        pendingDescendantRootReapWaitsForOwnerExit: !beforeReap.accepted && afterReap.accepted,
       },
       trace,
     };
   } finally {
+    releaseOwner?.();
     await goalServer?.close();
     for (const socket of sockets) socket.destroy();
     await new Promise((resolve) => server.close(resolve));
