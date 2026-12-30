@@ -418,11 +418,16 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
   };
 };
 
-export let agentSH: AgentSHPiAPI | undefined;
+let installed: AgentSHPiAPI | undefined;
+
+/** Read through a call. Pi's extension loader gives importers a snapshot of `export let`. */
+export function currentAgentSH(): AgentSHPiAPI | undefined {
+  return installed;
+}
 
 export function installAgentSH(api: AgentSHPiAPI): () => void {
-  agentSH = api;
+  installed = api;
   return () => {
-    if (agentSH === api) agentSH = undefined;
+    if (installed === api) installed = undefined;
   };
 }
