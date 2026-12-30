@@ -6,8 +6,6 @@ import { watch } from "node:fs";
 import { readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import workflows from "../workflows/index.ts";
-import progress from "../progress/index.ts";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
 import { delegatedGoalExecutor } from "../workflows/goal-execution.ts";
 import { workflowService } from "../workflows/service-contract.ts";
@@ -74,8 +72,6 @@ async function dispatched(childId: string, occurrence = 1) {
 }
 
 export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) => Promise<void>) {
-  progress(pi);
-  workflows(pi);
   pi.registerTool({
     name: "fixture_dedicated_probe",
     label: "Offline dedicated coordinator probe",
