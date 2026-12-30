@@ -9,6 +9,7 @@
 
 import { sandboxSetting } from "./settings.js";
 import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
+import { redactToolResult } from "../shared/redact-tool-result.ts";
 import {
   initialState as initialWatchGrantState,
   step as stepWatchGrant,
@@ -5995,7 +5996,12 @@ export default function sandbox(pi: ExtensionAPI) {
       const details = event.details as { backend?: string; failed?: boolean } | undefined;
       if (details?.backend === "agentsh" && details.failed === true) isError = true;
     }
-    return changed || isError !== event.isError ? { content, isError } : undefined;
+    const masked = redactToolResult({ ...event, content });
+    return masked
+      ? { ...masked, isError }
+      : changed || isError !== event.isError
+        ? { content, isError }
+        : undefined;
   });
 
   pi.on("tool_execution_end", async (event, ctx) => {
