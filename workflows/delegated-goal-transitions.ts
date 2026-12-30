@@ -751,13 +751,7 @@ export function verifiedTaskEvidence(
     throw new Error(
       "Required tasks remain unfinished. Supply explicit verification evidence for each",
     );
-  return request.ownerOverrideReason
-    ? new Map(
-        entry.tasks
-          .filter((task) => task.status !== "completed")
-          .map((task) => [task.id, `Left open: ${request.ownerOverrideReason}`]),
-      )
-    : verified;
+  return verified;
 }
 export function applyMergeGate(
   entry: DelegatedGoalEntry,

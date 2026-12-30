@@ -2387,38 +2387,40 @@ test(
   "saved owner completion records unfinished tasks and PRs without " + "root Goal completion",
   async (t) => {
     let checks = 0;
-    const ref = "github.com/acme/demo#42";
-    const pr = {
-      ref,
-      url: "https://github.com/acme/demo/pull/42",
-      state: "open",
-      ci: "failed",
+    const prs = ["open", "merged"].map((state, index) => ({
+      ref: `github.com/acme/demo#${42 + index}`,
+      url: `https://github.com/acme/demo/pull/${42 + index}`,
+      state,
+      ci: state === "merged" ? "green" : "failed",
       checkedAt: 1,
-    };
+    }));
     globalThis.__testSavedPrs = {
       PrWatchers: class {
         sync() {}
         stopAll() {}
       },
-      async checkPr() {
+      async checkPr(ref) {
         checks++;
-        return { ...pr, pr: pr.url, verdict: "failed" };
+        const pr = prs.find((pr) => pr.ref === ref);
+        return { ...pr, pr: pr.url, verdict: pr.state === "merged" ? "ok" : "failed" };
       },
     };
     t.after(() => delete globalThis.__testSavedPrs);
     const f = await discoveryFixture(t, false);
-    const created = await f.service.manageSavedGoal(
+    const { goal: e } = await f.service.manageSavedGoal(
       {
         scope: "saved",
         action: "create",
         request_id: "create-owner-completion",
         objective: "Verified parent delivery",
-        prs: [ref],
-        steps: [{ text: "Verify output", status: "pending" }],
+        prs: prs.map((pr) => pr.ref),
+        steps: [
+          { text: "Verify output", status: "in_progress" },
+          { text: "Deploy output", status: "blocked" },
+        ],
       },
       f.ctx,
     );
-    const e = created.goal;
     checks = 0;
     const p = {
       scope: "saved",
@@ -2427,6 +2429,7 @@ test(
       request_id: "finish-direct",
       summary: "Verified passing output tests.",
     };
+    const complete = (params) => f.service.manageSavedGoal({ ...p, ...params }, f.ctx);
     const task_evidence = [
       { task_id: e.tasks[0].id, evidence: "Not done, follow-up after deploy" },
     ];
@@ -2435,38 +2438,33 @@ test(
       task_evidence,
       [{ task_id: e.tasks[0].id, evidence: "Verified tests passed." }],
     ])
-      await assert.rejects(
-        f.service.manageSavedGoal(
-          { ...p, request_id: randomUUID(), task_evidence: evidence },
-          f.ctx,
-        ),
-      );
+      await assert.rejects(complete({ request_id: randomUUID(), task_evidence: evidence }));
     const owner_override_reason = "The owner asked to close this Goal and follow up after deploy.";
     for (const reason of [" ", "é".repeat(501)])
-      await assert.rejects(
-        f.service.manageSavedGoal({ ...p, owner_override_reason: reason }, f.ctx),
-      );
-    assert.equal(checks, 3);
+      await assert.rejects(complete({ owner_override_reason: reason }));
     checks = 0;
-    const result = await f.service.manageSavedGoal(
-      { ...p, request_id: "finish-override", owner_override_reason, task_evidence },
-      f.ctx,
-    );
-    assert.equal(checks, 1);
+    const result = await complete({ owner_override_reason, task_evidence });
+    assert.equal(checks, 2);
     assert.equal(result.goal.status, "complete");
-    assert.equal(result.goal.tasks[0].status, "pending");
+    assert.equal(result.goal.tasks[0].status, "completed");
+    assert.equal(result.goal.tasks[1].status, "blocked");
     assert.equal(result.goal.prs[0].state, "open");
     assert.equal(result.goal.checks[0].verdict, "failed");
     const stored = (await new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings()).load())
       .entries[0];
-    assert.ok(stored.summary.includes(owner_override_reason));
-    assert.ok(stored.summary.includes("Left open task 1. Verify output"));
-    assert.ok(stored.summary.includes(`Left open PR 1. ${pr.url}`));
-    assert.ok(
-      stored.story.timeline.some(
-        (event) =>
-          event.taskId === e.tasks[0].id && event.text === `Left open: ${owner_override_reason}`,
-      ),
+    assert.equal(
+      stored.summary,
+      `Owner override. ${owner_override_reason}\n${p.summary}\n` +
+        `Left open task 2. Deploy output\nLeft open PR 1. ${prs[0].url}`,
+    );
+    assert.deepEqual(
+      stored.story.timeline
+        .filter((event) => event.kind === "task")
+        .map(({ taskId, text, taskStatus }) => [taskId, text, taskStatus]),
+      [
+        [e.tasks[0].id, `Parent verified: ${task_evidence[0].evidence}`, "completed"],
+        [e.tasks[1].id, `Left open: ${owner_override_reason}`, "blocked"],
+      ],
     );
     assert.equal(f.runtime.activeGoal, undefined);
     assert.equal(f.starts(), 0);
