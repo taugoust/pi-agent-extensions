@@ -181,7 +181,9 @@ module scenarios {
       .then(reapCheck("p1"))
       .then(reapRename("p1"))
       .then(cleanup("p2"))
+      .expect(job(s, "j1").dir == DirTomb and job(s, "j1").intent == Pending)
       .then(reapDelete("p1"))
+      .then(reapFinish("p1"))
       .expect(job(s, "j1").dir == DirGone and job(s, "j1").intent == NoIntent and isIdle(s, "p1"))
 
   // Cleanup leaves a removal alone while its directory exists: its reaper may still run.

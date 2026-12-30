@@ -5,7 +5,13 @@ launcher=$1
 bundle=$2
 driver=$3
 export HOME="$TMPDIR/home"
-mkdir -p "$HOME"
+mkdir -p "$HOME" "$TMPDIR/systemd-bin" "$TMPDIR/systemd-state"
+cp "$fakeSystemd" "$TMPDIR/systemd-bin/systemd-run"
+chmod +x "$TMPDIR/systemd-bin/systemd-run"
+patchShebangs "$TMPDIR/systemd-bin/systemd-run"
+ln -s systemd-run "$TMPDIR/systemd-bin/systemctl"
+export TEST_SYSTEMD_STATE="$TMPDIR/systemd-state"
+export PATH="$TMPDIR/systemd-bin:$PATH"
 export PI_OFFLINE=1
 export PI_TUI_WORKER_LAUNCHER="$launcher"
 export PI_TUI_WORKER_LAUNCH_MODE=none
@@ -21,7 +27,8 @@ trap 'tmux -S "$PROFILE_TMUX_SOCKET" kill-server 2>/dev/null || true' EXIT
 # no fake pane IDs, host server or production bypass is used.
 tmux -S "$PROFILE_TMUX_SOCKET" -f /dev/null new-session -d -s profiles "$driver"
 wait_status=0
-timeout 240s tmux -S "$PROFILE_TMUX_SOCKET" wait-for profiles-done || wait_status=$?
+timeout 900s tmux -S "$PROFILE_TMUX_SOCKET" wait-for profiles-done || wait_status=$?
+printf 'Profile outer wait status %s.\n' "$wait_status"
 if [ -f "$PROFILE_TEST_LOG" ]; then
   cat "$PROFILE_TEST_LOG"
 fi

@@ -38,4 +38,6 @@ pkgs.runCommand "workflows-immutable-runtime-check"
       ${sdk}/lib/node_modules/@earendil-works/pi-coding-agent
     node ${self}/tests/extension-reload.mjs \
       ${sdk}/lib/node_modules/@earendil-works/pi-coding-agent
+    node ${self}/tests/agentsh-accessor-jiti.mjs \
+      ${sdk}/lib/node_modules/@earendil-works/pi-coding-agent
   ''
