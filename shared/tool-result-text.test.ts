@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { redactCommandLine, redactStrings, registerKnownSecretValues } from "./redact-command.ts";
 import { parseForgeCredentials, registerForgeTokenRedactions } from "./forge-token-values.ts";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -112,7 +112,7 @@ test("forge configs include gh accounts and glab tokens without unrelated values
     users: ["alice", "bob", "carol"],
   });
 });
-test("startup registers both forge configs once with explicit CLI config overrides", () => {
+test("startup registers both forge configs once with explicit CLI config overrides", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-redaction-"));
   try {
     writeFileSync(join(root, "hosts.yml"), "user: alice\noauth_token: startup/+gh=123");
@@ -123,6 +123,16 @@ test("startup registers both forge configs once with explicit CLI config overrid
     assert.equal(
       redactCommandLine("startup/+gh=123 startup/+glab=456 later/+gh=789"),
       "*** *** later/+gh=789",
+    );
+    const fresh = await import("./forge-token-values.ts?unexpected-read");
+    mkdirSync(join(root, "bad", "hosts.yml"), { recursive: true });
+    assert.throws(
+      () =>
+        fresh.registerForgeTokenRedactions({
+          GH_CONFIG_DIR: join(root, "bad"),
+          GLAB_CONFIG_DIR: root,
+        }),
+      { code: "EISDIR" },
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
