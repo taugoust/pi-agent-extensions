@@ -353,11 +353,14 @@ test(
     const f = fixture(t);
     f.setLive([f.request(1)]);
     f.setBusy(true);
+    f.transport("unlogged");
     await f.emit("session_start");
     await f.advance(5);
     assert.equal(f.messages.length, 1, "busy guidance waits for idle");
     assert.equal(f.messages[0].options.deliverAs, "steer");
     f.setPending(true);
+    await f.emit("agent_settled");
+    await f.emit("session_start");
     await f.advance(5000);
     assert.equal(f.messages.length, 1, "queued input caused a duplicate notice");
     f.setPending(false);
@@ -482,7 +485,7 @@ test("a failed queued receipt remains retryable on producer reoffer", async (t) 
   await f.stop();
 });
 
-test("restore reoffers the original ID and payload when the journal has no match", async (t) => {
+test("restart reoffers the original ID and payload when the journal has no match", async (t) => {
   const f = fixture(t);
   const original = f.request(41);
   f.transport("unlogged");
@@ -492,6 +495,7 @@ test("restore reoffers the original ID and payload when the journal has no match
   assert.deepEqual(f.messages[0].message.details.updates, [original]);
 
   f.setLive([{ ...original, message: "A changed producer presentation" }]);
+  await f.emit("session_shutdown", { reason: "quit" });
   await f.emit("session_start");
   await f.advance(5);
   assert.equal(f.messages.length, 2);
@@ -534,6 +538,8 @@ test("only a journal entry with the same ID and payload suppresses restore deliv
   await f.advance(0);
   assert.equal(f.entries.length, savedEntries);
   assert.equal(callbacks, 1);
+  await f.emit("session_shutdown", { reason: "quit" });
+  await f.emit("session_start");
   await f.advance(30000);
   assert.equal(f.messages.length, 2);
   assert.deepEqual(f.messages[1].message.details.updates, [unmatched]);
