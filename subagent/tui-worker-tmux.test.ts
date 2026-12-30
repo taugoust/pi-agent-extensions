@@ -736,8 +736,10 @@ test("local authenticated full pi-auto controller admission stays backend-specif
   };
   const launcher = "/nix/store/pi-auto-controller/bin/pi-auto-goal-controller";
   const previous = process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER;
+  const previousChild = process.env.PI_TUI_AGENTSH_CHILD_LAUNCHER;
   const previousRemote = process.env.PI_AGENTSH_REMOTE;
   process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER = launcher;
+  process.env.PI_TUI_AGENTSH_CHILD_LAUNCHER = launcher;
   try {
     const manager: any = Object.create(TuiNativeManager.prototype);
     manager.disposition = () => "full";
@@ -747,6 +749,7 @@ test("local authenticated full pi-auto controller admission stays backend-specif
       launchMode: "pi-auto-controller",
     });
     assert.throws(() => manager.workerLaunchContract({ ...base, backend: "native" }));
+    assert.deepEqual(manager.workerLaunchContract(), { launcher, launchMode: "agentsh-child" });
     manager.piAutoControllerReady = () => false;
     assert.throws(() => manager.workerLaunchContract(piAuto));
     process.env.PI_AGENTSH_REMOTE = "ssh";
@@ -755,6 +758,8 @@ test("local authenticated full pi-auto controller admission stays backend-specif
   } finally {
     if (previous === undefined) delete process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER;
     else process.env.PI_TUI_PI_AUTO_CONTROLLER_LAUNCHER = previous;
+    if (previousChild === undefined) delete process.env.PI_TUI_AGENTSH_CHILD_LAUNCHER;
+    else process.env.PI_TUI_AGENTSH_CHILD_LAUNCHER = previousChild;
     if (previousRemote === undefined) delete process.env.PI_AGENTSH_REMOTE;
     else process.env.PI_AGENTSH_REMOTE = previousRemote;
   }
