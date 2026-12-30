@@ -1,3 +1,31 @@
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { registerKnownSecretValues } from "./redact-command.ts";
+
+let registered = false;
+
+export function registerForgeTokenRedactions(env = process.env, home = homedir()): void {
+  if (registered) return;
+  registered = true;
+  const config = env.XDG_CONFIG_HOME || join(home, ".config");
+  const files = [
+    join(env.GH_CONFIG_DIR || join(config, "gh"), "hosts.yml"),
+    join(env.GLAB_CONFIG_DIR || join(config, "glab-cli"), "config.yml"),
+  ];
+  for (const file of files) {
+    let yaml: string;
+    try {
+      yaml = readFileSync(file, "utf8");
+    } catch {
+      // Forge credentials are optional and may be absent or unreadable.
+      continue;
+    }
+    const { tokens, users } = parseForgeCredentials(yaml);
+    registerKnownSecretValues(tokens, users);
+  }
+}
+
 function plainValue(raw: string): string {
   const quoted = /^(["'])(.*)\1$/.exec(raw);
   return quoted ? quoted[2]! : raw.replace(/\s+#.*$/, "").trim();

@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { redactCommandLine, registerKnownSecretValues } from "./redact-command.ts";
-import { parseForgeCredentials } from "./forge-token-values.ts";
+import { parseForgeCredentials, registerForgeTokenRedactions } from "./forge-token-values.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   boundedToolResult,
   boundedToolResultText,
@@ -108,6 +111,22 @@ test("forge configs include gh accounts and glab tokens without unrelated values
     tokens: ["fixture-gh-123", "fixture-glab-456"],
     users: ["alice", "bob", "carol"],
   });
+});
+test("startup registers both forge configs once with explicit CLI config overrides", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-redaction-"));
+  try {
+    writeFileSync(join(root, "hosts.yml"), "user: alice\noauth_token: startup/+gh=123");
+    writeFileSync(join(root, "config.yml"), "token: startup/+glab=456");
+    registerForgeTokenRedactions({ GH_CONFIG_DIR: root, GLAB_CONFIG_DIR: root });
+    writeFileSync(join(root, "hosts.yml"), "oauth_token: later/+gh=789");
+    registerForgeTokenRedactions({ GH_CONFIG_DIR: root, GLAB_CONFIG_DIR: root });
+    assert.equal(
+      redactCommandLine("startup/+gh=123 startup/+glab=456 later/+gh=789"),
+      "*** *** later/+gh=789",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 test("serialized budget includes escaping and rejects invalid limits", () => {
   const result = boundedToolResult({

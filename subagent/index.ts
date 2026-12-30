@@ -7,6 +7,7 @@
  */
 
 import { setStatusIfChanged } from "../shared/status-line.ts";
+import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
 import { createReadRevision } from "../shared/read-revision.ts";
 
 import * as fs from "node:fs";
@@ -1783,6 +1784,7 @@ function subagentParams(agentsh: boolean) {
 }
 
 export default function (pi: ExtensionAPI) {
+  registerForgeTokenRedactions();
   configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   registerSubagentRoutingControls(pi);
   const quietState = installQuietState(pi);

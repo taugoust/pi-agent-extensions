@@ -8,6 +8,7 @@
  */
 
 import { sandboxSetting } from "./settings.js";
+import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
 import {
   initialState as initialWatchGrantState,
   step as stepWatchGrant,
@@ -5078,6 +5079,7 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
 }
 
 export default function sandbox(pi: ExtensionAPI) {
+  registerForgeTokenRedactions();
   const exposeSubagentTimeout = modelMayOverrideSubagentTimeout();
   const startup = classifyAgentSHStartup(process.env);
   const state: SupervisorState = {
