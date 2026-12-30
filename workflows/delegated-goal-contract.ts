@@ -28,6 +28,19 @@ export type DelegatedGoalChild = {
   attempt: number;
   model?: string;
 };
+/** A native child recorded before #1195 has no repos; its scope only enforces Pi Auto. */
+export function sameGoalScope(
+  previous: Pick<DelegatedGoalChild, "backend" | "piAutoWorkerBin" | "repos">,
+  next: Pick<DelegatedGoalChild, "backend" | "piAutoWorkerBin" | "repos">,
+): boolean {
+  const backend = previous.backend ?? "native";
+  return (
+    backend === (next.backend ?? "native") &&
+    previous.piAutoWorkerBin === next.piAutoWorkerBin &&
+    ((backend === "native" && previous.repos === undefined) ||
+      JSON.stringify(previous.repos ?? []) === JSON.stringify(next.repos ?? []))
+  );
+}
 export type GoalOriginBinding = {
   name: string;
   repository: string;
