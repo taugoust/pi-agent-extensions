@@ -30,7 +30,7 @@ for (const name of ["typebox", "@sinclair/typebox"]) {
   ])
     aliases.set(`${name}${suffix}`, join(sdk, "node_modules/typebox/build", `${entry}.mjs`));
 }
-registerHooks({
+export const hooks = registerHooks({
   resolve(specifier, context, next) {
     const file = aliases.get(specifier);
     let target = file ? pathToFileURL(file).href : specifier;

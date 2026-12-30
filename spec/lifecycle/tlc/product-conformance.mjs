@@ -68,8 +68,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { promises as fs, readFileSync } from "node:fs";
-import { registerHooks } from "node:module";
+import { promises as fs } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -80,43 +79,7 @@ let modules;
 
 async function productModules() {
   if (modules) return modules;
-  // Scoped to module loading. Never replace product modules.
-  const stubs = {
-    "@earendil-works/pi-coding-agent": "pi-coding-agent-stub.mjs",
-    "@earendil-works/pi-ai": "pi-ai-stub.mjs",
-    "@earendil-works/pi-tui": "pi-tui-stub.mjs",
-    "@mariozechner/pi-coding-agent": "pi-coding-agent-stub.mjs",
-    "@mariozechner/pi-ai": "pi-ai-stub.mjs",
-    "@mariozechner/pi-tui": "pi-tui-stub.mjs",
-    "@sinclair/typebox": "typebox-stub.mjs",
-  };
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      if (stubs[specifier])
-        return {
-          shortCircuit: true,
-          url: product(`nix/subagent-check/${stubs[specifier]}`).href,
-        };
-      if (specifier.startsWith(".") && specifier.endsWith(".js")) {
-        try {
-          return next(specifier, context);
-        } catch (error) {
-          if (error.code !== "ERR_MODULE_NOT_FOUND") throw error;
-          return next(specifier.slice(0, -3) + ".ts", context);
-        }
-      }
-      return next(specifier, context);
-    },
-    load(url, context, next) {
-      if (url.endsWith(".json"))
-        return {
-          shortCircuit: true,
-          format: "module",
-          source: `export default ${readFileSync(new URL(url), "utf8")}`,
-        };
-      return next(url, context);
-    },
-  });
+  const { hooks } = await import(product("nix/workflows-sdk-resolver.mjs").href);
   try {
     const [
       native,
