@@ -470,7 +470,8 @@ async function workerStopProbe(m, root, responsive = false) {
         "-e",
         "console.log('up'); setInterval(() => {}, 1000)",
       ),
-      { stdio: ["ignore", "pipe", "ignore"] },
+      // Fake systemd stops a scope by process group, so the stand-in leads its own group.
+      { detached: true, stdio: ["ignore", "pipe", "ignore"] },
     );
     await new Promise((resolve, reject) => {
       target.stdout.once("data", resolve);
