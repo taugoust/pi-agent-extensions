@@ -63,6 +63,22 @@ export function isAcceptedGoalCompletion(event: {
   );
 }
 
+export async function observeWorkerJobResult(
+  worker: TuiWorkerServer | undefined,
+  details: any,
+  failed = false,
+) {
+  if (
+    !failed &&
+    worker?.manifest.launchMode === "agentsh-child" &&
+    details?.action === "start" &&
+    ["starting", "running"].includes(details.status)
+  )
+    worker.awaitJobIds([details.job_id]);
+  if (worker?.manifest.launchMode === "agentsh-child" && details?.timed_out) return;
+  await worker?.observeJobResult(details?.action, details);
+}
+
 export async function cancelWorkerOwnedJobs(
   manifest: Pick<TuiWorkerManifest, "tools">,
   controller: LocalJobController | undefined,
@@ -923,7 +939,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   });
   pi.on("tool_result", async (event, ctx) => {
     if (event.toolName === "background_job")
-      await worker?.observeJobResult((event.details as any)?.action, event.details);
+      await observeWorkerJobResult(worker, event.details, event.isError);
     if (event.isError) {
       try {
         worker?.inhibitAutoContinuation();
