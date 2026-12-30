@@ -3938,8 +3938,8 @@ test("an unresponsive worker whose run ended in an error wakes the parent as fai
 });
 
 test("notify_parent guidance survives active Goal and worker snapshots (#1143)", async (t) => {
-  for (const goal of [true, false])
-    await t.test(goal ? "Goal coordinator" : "ordinary worker", async () => {
+  for (const backend of ["native", "pi-auto", undefined])
+    await t.test(backend ?? "ordinary worker", async () => {
       const f = await stopFixture(1);
       if (f.manager.timer) clearInterval(f.manager.timer);
       await f.manager.refreshFlight;
@@ -3947,8 +3947,15 @@ test("notify_parent guidance survives active Goal and worker snapshots (#1143)",
       child.notifiedSequence = 0;
       const parent = await parentWakes(f.manager, f.owner);
       const store = new TuiWorkerStore(child.directory);
-      if (goal) {
+      if (backend) {
         const assignedGoal = {
+          backend,
+          ...(backend === "pi-auto"
+            ? {
+                piAutoWorkerBin: "/nix/store/fixture/bin/pi-auto-worker",
+                repos: [f.root],
+              }
+            : {}),
           entryId: "11111111-1111-4111-8111-111111111111",
           policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
           goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
@@ -3987,7 +3994,8 @@ test("notify_parent guidance survives active Goal and worker snapshots (#1143)",
         await parent.flush();
         assert.equal(parent.updates.length, 1);
         assert.equal(parent.updates[0].id, id);
-        assert.equal(parent.updates[0].message, message);
+        assert.ok(parent.updates[0].message.startsWith(message));
+        assert.equal(parent.updates[0].message.length > message.length, backend === "pi-auto");
         assert.equal(parent.updates[0].requires_guidance, true);
         assert.equal(parent.updates[0].wake_parent, true);
         assert.equal(parent.updates[0].guidance, undefined);
