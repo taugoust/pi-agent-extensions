@@ -123,7 +123,7 @@ export function createWorkflowPrTracking(
         const { notifyParent } = await import("../shared/quiet-state.ts");
         const notification = notifyParent(
           delegated.sessionId,
-          entry.child.childId,
+          entry.child!.childId,
           notificationId,
           {
             message: parentMessage,
