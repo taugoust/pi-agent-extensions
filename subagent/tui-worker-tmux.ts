@@ -457,7 +457,6 @@ export function tuiWorkerLaunchContract(
   if (
     !launcher ||
     !isAbsolute(launcher) ||
-    (launchMode !== "guard-only" && launchMode !== "none" && launchMode !== "agentsh-child") ||
     parentDisposition === "unavailable" ||
     launchMode !==
       (fullChild ? "agentsh-child" : parentDisposition === "guard-only" ? "guard-only" : "none")
@@ -782,7 +781,9 @@ export class TuiWorkerTmux {
       )
         throw new Error("Invalid private routing environment");
       if (input.launchMode === "agentsh-child") {
-        nativeChild = await currentAgentSH()!.prepareNativeChild({
+        const agentSH = currentAgentSH();
+        if (!agentSH) throw new Error("AgentSH ended before its native child was prepared");
+        nativeChild = await agentSH.prepareNativeChild({
           subagent_id: input.childId,
           request_id: `native-${workerEpoch}`,
           depth: 1,
@@ -931,13 +932,20 @@ export class TuiWorkerTmux {
         throw error;
       }
     } catch (error) {
-      if (nativeChild && !paneRequested) await nativeChild.revoke();
+      let failure = error;
+      if (nativeChild && !paneRequested)
+        await nativeChild.revoke().catch((revokeError: unknown) => {
+          failure = new AggregateError(
+            [error, revokeError],
+            "Native child launch failed and its capability was not revoked",
+          );
+        });
       const failureKind = protocol.failed({
         processRequested: paneRequested,
         exclusiveConflict: (error as NodeJS.ErrnoException)?.code === "EEXIST",
       });
-      if (failureKind === "beforeProcess") throw new LaunchFailedBeforeProcess(error);
-      throw error;
+      if (failureKind === "beforeProcess") throw new LaunchFailedBeforeProcess(failure);
+      throw failure;
     } finally {
       if (groupKey) {
         const users = this.groupLaunchUsers.get(groupKey)! - 1;
@@ -1368,6 +1376,11 @@ export class TuiWorkerTmux {
     manifest: Pick<TuiWorkerManifest, "sessionFile" | "agentSHChildEnvironment">,
   ): Promise<void> {
     await revokeWorkerChild(currentAgentSH(), manifest.agentSHChildEnvironment);
+    await this.cancelDeadWorkerJobs(manifest);
+  }
+
+  /** Reap revokes the child itself, so this path leaves the capability alone. */
+  private async cancelDeadWorkerJobs(manifest: Pick<TuiWorkerManifest, "sessionFile">) {
     // Without a session header, a proven-dead worker could not have registered jobs.
     const sessionId = await workerJobSessionId(manifest.sessionFile, true, true);
     if (!sessionId) return;
@@ -1514,7 +1527,7 @@ export class TuiWorkerTmux {
         if (options.confirmAdoptedCleanup) {
           await this.cancelDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
         } else {
-          await this.cancelDeadJobs(manifest);
+          await this.cancelDeadWorkerJobs(manifest);
         }
         // A hard-killed worker never writes a cleanup record. Once Pi and its scope ended,
         // cancelling its jobs lets a normal reap finish it.
