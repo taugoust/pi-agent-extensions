@@ -1683,7 +1683,11 @@ export default function rootTest(pi: ExtensionAPI) {
       child: 1,
     });
     assert.match(readOnly.content[0].text, /^TOOLS:/);
-    const exposedReadOnlyTools = readOnly.content[0].text.slice("TOOLS:".length).split(",");
+    // The worker's answer is the first line. Result notices follow it.
+    const exposedReadOnlyTools = readOnly.content[0].text
+      .split("\n")[0]
+      .slice("TOOLS:".length)
+      .split(",");
     for (const required of ["read", "notify_parent", "task_outcome"])
       assert.ok(exposedReadOnlyTools.includes(required));
     assert.ok(
