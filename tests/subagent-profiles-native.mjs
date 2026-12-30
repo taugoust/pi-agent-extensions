@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const suiteStarted = performance.now();
+let bunProbeDuration = 0;
 const here = dirname(fileURLToPath(import.meta.url));
 const [binaryArg, extensionArg, fixtureArg, bunBinary] = process.argv.slice(2);
 const binaryPath = binaryArg ?? process.env.PI_PROFILE_TEST_PI;
@@ -45,6 +47,8 @@ async function startParent(
     persist = false,
   } = {},
 ) {
+  const caseStarted = performance.now();
+  console.log(JSON.stringify({ event: "profile_case_start", case: root }));
   const home = join(root, "home"),
     agentDir = join(home, "agent"),
     cwd = join(root, "workspace");
@@ -290,6 +294,9 @@ async function startParent(
     await exitPromise;
     stdout.close();
     stderr.close();
+    const durationMs = Math.round(performance.now() - caseStarted);
+    if (scenario.worktreeLockBun) bunProbeDuration = durationMs;
+    console.log(JSON.stringify({ event: "profile_case_end", case: root, durationMs }));
   };
   return { agentDir, cwd, log, stateRoot, events, errors, rpc, promptAndWait, close };
 }
@@ -962,6 +969,13 @@ try {
     }
   }
 
+  console.log(
+    JSON.stringify({
+      event: "profile_suite_duration",
+      nodeDurationMs: Math.round(performance.now() - suiteStarted - bunProbeDuration),
+      compiledBunProbeMs: bunProbeDuration,
+    }),
+  );
   console.log(
     "PASS native Pi named-profile acceptance: actual offline child requests, saved/resumed " +
       "contract, single/parallel/chain dispatch, and fail-before-launch boundaries",
