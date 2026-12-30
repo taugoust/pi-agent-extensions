@@ -187,11 +187,11 @@ function createContext({
   };
 }
 
-async function startSession(pi, ctx) {
+async function startSession(pi, ctx, reason = "startup") {
   pi.context = ctx;
   const handlers = pi.handlers.get("session_start") ?? [];
   for (const handler of handlers) {
-    await handler({ type: "session_start", reason: "startup" }, ctx);
+    await handler({ type: "session_start", reason }, ctx);
   }
 }
 
@@ -517,7 +517,7 @@ async function main() {
       "fixture-provider": { cheap: "configured-default" },
     }),
   );
-  process.env.PI_TEST_AGENT_DIR = agentConfigDir;
+  process.env.PI_CODING_AGENT_DIR = agentConfigDir;
   process.once("exit", () => fs.rmSync(agentConfigDir, { recursive: true, force: true }));
   delete process.env.PI_AGENTSH_APPROVAL_POLL_MS;
   process.env.AGENTSH_APPROVAL_PROMPT_WATCH_MS = "10";
@@ -538,6 +538,21 @@ async function main() {
   const compiledRoot = process.argv[2];
   const moduleUrl = pathToFileURL(path.join(compiledRoot, "sandbox/index.js")).href;
   const importedModule = await import(moduleUrl);
+  const sandboxAPI = await import(pathToFileURL(path.join(compiledRoot, "sandbox/api.js")).href);
+  const handoffs = await import(
+    pathToFileURL(path.join(compiledRoot, "shared/runtime-handoff.js")).href
+  );
+  const takeAndReturnSandboxClients = async (ctx) => {
+    let retained;
+    assert(
+      await handoffs.receiveRuntime(ctx.sessionManager, "sandbox-clients", (clients) => {
+        retained = clients;
+      }),
+      "Sandbox reload did not hand off its retained clients",
+    );
+    handoffs.handoffRuntime(ctx.sessionManager, "sandbox-clients", retained);
+    return retained;
+  };
   const sandboxExtension =
     importedModule.default?.default ?? importedModule.default ?? importedModule;
   const subagentModule = await import(
@@ -574,7 +589,7 @@ async function main() {
     const parentId = "parent-session-from-binding";
     const goalId = "saved-goal-entry-from-binding";
     const envKeys = [
-      "PI_TEST_AGENT_DIR",
+      "PI_CODING_AGENT_DIR",
       "PI_DEDICATED_GOAL_CHILD",
       "PI_DEDICATED_GOAL_BINDING",
       "PI_AGENTSH_UNATTENDED",
@@ -621,7 +636,7 @@ process.stdin.on("end", () => {
         { mode: 0o700 },
       );
       fs.writeFileSync(auditFile, "\n", { mode: 0o600 });
-      process.env.PI_TEST_AGENT_DIR = agentDir;
+      process.env.PI_CODING_AGENT_DIR = agentDir;
       process.env.PI_DEDICATED_GOAL_CHILD = "1";
       process.env.PI_DEDICATED_GOAL_BINDING = JSON.stringify({
         backend: "pi-auto",
@@ -967,7 +982,7 @@ process.stdin.on("end", () => {
       let subagentError;
       try {
         await Promise.race([
-          globalThis.__AGENTSH_PI__.spawnSubagent({ task: "wait forever", timeout_ms: 20 }),
+          sandboxAPI.currentAgentSH().spawnSubagent({ task: "wait forever", timeout_ms: 20 }),
           new Promise((_, reject) =>
             setTimeout(
               () =>
@@ -1012,7 +1027,7 @@ process.stdin.on("end", () => {
       "inactive relay did not clear its footer status",
     );
     assert(ctx.selectCalls.length === 0, "inactive relay should not prompt");
-    const inactiveState = globalThis.__AGENTSH_PI__.getSupervisorState();
+    const inactiveState = sandboxAPI.currentAgentSH().getSupervisorState();
     assert(
       !inactiveState.configured && !inactiveState.active && inactiveState.protocol === "",
       "inactive supervisor state semantics are incorrect",
@@ -1033,7 +1048,7 @@ process.stdin.on("end", () => {
       "selected full mode omitted fail-closed tool frontends",
     );
     await startSession(pi, ctx);
-    const unavailableState = globalThis.__AGENTSH_PI__.getSupervisorState();
+    const unavailableState = sandboxAPI.currentAgentSH().getSupervisorState();
     assert(
       unavailableState.configured && !unavailableState.active,
       "unavailable full mode was published as inactive configuration or active runtime",
@@ -1092,7 +1107,7 @@ process.stdin.on("end", () => {
     };
     try {
       await startSession(pi, ctx);
-      const approvalOnlyState = globalThis.__AGENTSH_PI__.getSupervisorState();
+      const approvalOnlyState = sandboxAPI.currentAgentSH().getSupervisorState();
       assert(
         approvalOnlyState.configured &&
           approvalOnlyState.active &&
@@ -1150,9 +1165,9 @@ process.stdin.on("end", () => {
     fs.writeFileSync(path.join(admin, "gitdir"), path.join(worktree, ".git") + "\n");
     fs.writeFileSync(path.join(admin, "commondir"), "../..\n");
     fs.writeFileSync(path.join(worktree, ".git"), "gitdir: " + admin + "\n");
-    const previousAgentDir = process.env.PI_TEST_AGENT_DIR;
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
     const agentDir = path.join(root, "agent");
-    process.env.PI_TEST_AGENT_DIR = agentDir;
+    process.env.PI_CODING_AGENT_DIR = agentDir;
     const approval = (id) => ({
       id,
       kind: "file",
@@ -1203,8 +1218,8 @@ process.stdin.on("end", () => {
     } finally {
       await shutdownSession(pi);
       await server.close();
-      if (previousAgentDir === undefined) delete process.env.PI_TEST_AGENT_DIR;
-      else process.env.PI_TEST_AGENT_DIR = previousAgentDir;
+      if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
@@ -1216,8 +1231,8 @@ process.stdin.on("end", () => {
   await check("pane and process approvals go through AgentSH request_approval", async () => {
     clearAgentSHEnv();
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-pane-")));
-    const previousAgentDir = process.env.PI_TEST_AGENT_DIR;
-    process.env.PI_TEST_AGENT_DIR = path.join(root, "agent");
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = path.join(root, "agent");
     const sessionId = "sess-pane";
     let approvals = [];
     let unsupported = false;
@@ -1385,7 +1400,7 @@ process.stdin.on("end", () => {
     const startAttached = async (pi, ctx) => {
       for (let attempt = 0; attempt < 5; attempt++) {
         await startSession(pi, ctx);
-        if (globalThis.__AGENTSH_PI__.getSupervisorState().active) return;
+        if (sandboxAPI.currentAgentSH().getSupervisorState().active) return;
       }
       throw new Error("the sandbox did not attach to the supervisor");
     };
@@ -1394,7 +1409,7 @@ process.stdin.on("end", () => {
       process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
       sandbox(childPi);
       await startAttached(childPi, createContext({ hasUI: false, cwd: root }));
-      const childApi = globalThis.__AGENTSH_PI__;
+      const childApi = sandboxAPI.currentAgentSH();
       const fromChild = childApi.requestApproval(pane());
       await waitFor(
         () => approvals.length === 1,
@@ -1458,7 +1473,7 @@ process.stdin.on("end", () => {
       assert(classified.length === 0, "the classifier ran without a user request");
 
       // Shells and secret-looking subjects reach the model rather than a category gate.
-      const parentApi = globalThis.__AGENTSH_PI__;
+      const parentApi = sandboxAPI.currentAgentSH();
       const userMessages = ["Inspect the development server.", "Follow tmux panes %5 and %6."];
       const toolArguments = { command: "node server.js" };
       ctx.sessionManager.getBranch = () => [
@@ -1758,8 +1773,8 @@ process.stdin.on("end", () => {
       await shutdownSession(parentPi);
       await shutdownSession(childPi);
       await supervisor.close();
-      if (previousAgentDir === undefined) delete process.env.PI_TEST_AGENT_DIR;
-      else process.env.PI_TEST_AGENT_DIR = previousAgentDir;
+      if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
@@ -1842,9 +1857,9 @@ process.stdin.on("end", () => {
         const ctx = createContext({ cwd: root });
         for (let attempt = 0; attempt < 5; attempt++) {
           await startSession(pi, ctx);
-          if (globalThis.__AGENTSH_PI__.getSupervisorState().active) break;
+          if (sandboxAPI.currentAgentSH().getSupervisorState().active) break;
         }
-        const api = globalThis.__AGENTSH_PI__;
+        const api = sandboxAPI.currentAgentSH();
         assert(api.getSupervisorState().active, "the sandbox did not attach");
         await exercise(api, supervisor);
       } finally {
@@ -2005,7 +2020,7 @@ process.stdin.on("end", () => {
         sandbox(pi);
         try {
           await startSession(pi, createContext({ cwd: root }));
-          const api = globalThis.__AGENTSH_PI__;
+          const api = sandboxAPI.currentAgentSH();
           assert(api.getSupervisorState().active, "the sandbox did not attach");
           if (targetCwd) api.setExecutionTarget({ kind: "local", cwd: targetCwd });
           // Absolute files and explicit relative-file cwd remain independent of execution routing.
@@ -2143,7 +2158,7 @@ process.stdin.on("end", () => {
       await startSession(pi, ctx);
       await waitFor(() => resolved.length === 1, "the first read was not answered");
       assert(resolved[0].decision === "approve" && ctx.selectCalls.length === 1, "no user allow");
-      const api = globalThis.__AGENTSH_PI__;
+      const api = sandboxAPI.currentAgentSH();
       const watchId = "watch-" + "b".repeat(24);
       let active = true;
       let current = "7:100";
@@ -2210,7 +2225,7 @@ process.stdin.on("end", () => {
       assert(ended.decision === "deny" && prompts() === 8, "an ended grant skipped");
       const audit = fs
         .readFileSync(
-          path.join(process.env.PI_TEST_AGENT_DIR, "sandbox", "auto-approvals.jsonl"),
+          path.join(process.env.PI_CODING_AGENT_DIR, "sandbox", "auto-approvals.jsonl"),
           "utf8",
         )
         .trim()
@@ -2357,7 +2372,7 @@ process.stdin.on("end", () => {
     sandbox(pi);
     const ctx = createContext({ choices: ["Allow once"] });
     await startSession(pi, ctx);
-    const restState = globalThis.__AGENTSH_PI__.getSupervisorState();
+    const restState = sandboxAPI.currentAgentSH().getSupervisorState();
     assert(
       restState.configured && restState.active && restState.protocol === "rest",
       "attached REST supervisor protocol/readiness state is incorrect",
@@ -2455,16 +2470,16 @@ process.stdin.on("end", () => {
     await startSession(pi, ctx);
 
     assert(
-      globalThis.__AGENTSH_PI__.toSupervisorPath("/real/project/input.pdf") ===
+      sandboxAPI.currentAgentSH().toSupervisorPath("/real/project/input.pdf") ===
         "/workspace/input.pdf",
       "shared API did not map the real workspace",
     );
     assert(
-      globalThis.__AGENTSH_PI__.toSupervisorPath("docs/input.pdf", "/shadow/project/nested") ===
+      sandboxAPI.currentAgentSH().toSupervisorPath("docs/input.pdf", "/shadow/project/nested") ===
         "/workspace/nested/docs/input.pdf",
       "shared API did not map a relative shadow-worktree path",
     );
-    const binary = await globalThis.__AGENTSH_PI__.readFile("/workspace/image.png", {
+    const binary = await sandboxAPI.currentAgentSH().readFile("/workspace/image.png", {
       maxBytes: 4194304,
       limit: 2147483647,
     });
@@ -2516,7 +2531,7 @@ process.stdin.on("end", () => {
     sandbox(pi);
     const ctx = createContext();
     await startSession(pi, ctx);
-    const state = globalThis.__AGENTSH_PI__.getSupervisorState();
+    const state = sandboxAPI.currentAgentSH().getSupervisorState();
     assert(
       state.status === "error",
       "malformed live command_timeout metadata did not fail attachment",
@@ -2593,7 +2608,7 @@ process.stdin.on("end", () => {
     try {
       await startSession(pi, ctx);
       await new Promise((resolve) => setTimeout(resolve, 60));
-      const state = globalThis.__AGENTSH_PI__.getSupervisorState();
+      const state = sandboxAPI.currentAgentSH().getSupervisorState();
       assert(
         state.active === true && state.status === "connected",
         "subagent child lost its supervisor: " + JSON.stringify(state),
@@ -2619,7 +2634,7 @@ process.stdin.on("end", () => {
         result.content[0].text.includes("child-ok"),
         "subagent child bash did not run through the supervisor",
       );
-      deepStrictEqual(globalThis.__AGENTSH_PI__.getSupervisorTransportAuthentication().headers, {
+      deepStrictEqual(sandboxAPI.currentAgentSH().getSupervisorTransportAuthentication().headers, {
         "X-AgentSH-Child-Capability": fixtureCapability,
       });
       const exec = supervisor.requests.find((request) => request.url.endsWith("/exec_bash"));
@@ -2686,7 +2701,7 @@ process.stdin.on("end", () => {
     sandbox(pi);
     try {
       await startSession(pi, createContext());
-      const state = globalThis.__AGENTSH_PI__.getSupervisorState();
+      const state = sandboxAPI.currentAgentSH().getSupervisorState();
       assert(
         state.active === true && state.status === "connected",
         "subagent child did not attach: " + JSON.stringify(state),
@@ -2719,7 +2734,7 @@ process.stdin.on("end", () => {
     const previousExitCode = process.exitCode;
     try {
       await startSession(pi, ctx);
-      const state = globalThis.__AGENTSH_PI__.getSupervisorState();
+      const state = sandboxAPI.currentAgentSH().getSupervisorState();
       assert(!state.active, "missing supervisor reported an active child: " + state.status);
       for (const handler of pi.handlers.get("agent_start") ?? [])
         await handler({ type: "agent_start" }, ctx);
@@ -2810,7 +2825,7 @@ process.stdin.on("end", () => {
     sandbox(beforeReloadPi);
     const ctx = createContext();
     await startSession(beforeReloadPi, ctx);
-    const oldApi = globalThis.__AGENTSH_PI__;
+    const oldApi = sandboxAPI.currentAgentSH();
     let requestSettled = false;
     const pending = oldApi.spawnSubagent({ task: "survive reload" }).finally(() => {
       requestSettled = true;
@@ -2824,25 +2839,36 @@ process.stdin.on("end", () => {
       "reload fixture did not dispatch its AgentSH subagent",
     );
     await shutdownSession(beforeReloadPi, "reload");
+    const retainedClients = await takeAndReturnSandboxClients(ctx);
     assert(!requestSettled, "reload terminated the active AgentSH subagent stream");
-    assert(
-      globalThis.__paeAgentSHReloadRetainedClientsV1?.size === 1,
-      "reload did not retain the active AgentSH client",
-    );
+    assert(retainedClients.size === 1, "reload did not retain the active AgentSH client");
 
     const reloadedSandbox = (await import("./out/sandbox/index.js?subagent-reload")).default;
-    const afterReloadPi = createPi();
-    reloadedSandbox(afterReloadPi);
-    await startSession(afterReloadPi, ctx);
+    // Each reload starts a fresh runtime with every extension, as Pi does.
+    const reloadedRuntime = () => {
+      const pi = createPi();
+      reloadedSandbox(pi);
+      subagent(pi);
+      return pi;
+    };
+    const afterReloadPi = reloadedRuntime();
+    await startSession(afterReloadPi, ctx, "reload");
+    await shutdownSession(afterReloadPi, "reload");
     assert(
-      globalThis.__AGENTSH_PI__ !== oldApi,
+      (await takeAndReturnSandboxClients(ctx)) === retainedClients,
+      "Replacement factory did not adopt the same retained client Set",
+    );
+    const reloadedPi = reloadedRuntime();
+    await startSession(reloadedPi, ctx, "reload");
+    assert(
+      sandboxAPI.currentAgentSH() !== oldApi,
       "reload did not publish a replacement AgentSH frontend",
     );
     releaseSharedResponse();
     const result = await pending;
     assert(result.final === "survived reload", "AgentSH subagent result was lost across reload");
     assert(
-      globalThis.__paeAgentSHReloadRetainedClientsV1?.size === 1,
+      retainedClients.size === 1,
       "shared completion disposed a client still leased by a Draft",
     );
     releaseDraftResponse();
@@ -2859,18 +2885,18 @@ process.stdin.on("end", () => {
       "reload test did not exercise the Draft transport",
     );
     await waitFor(
-      () => globalThis.__paeAgentSHReloadRetainedClientsV1?.size === 0,
+      () => retainedClients.size === 0,
       "completed reload-retained AgentSH client was not disposed",
     );
 
-    const terminatedByShutdown = globalThis.__AGENTSH_PI__.spawnSubagent({
+    const terminatedByShutdown = sandboxAPI.currentAgentSH().spawnSubagent({
       task: "terminate on quit",
     });
     await waitFor(
       () => supervisor.requests.some((request) => request.body?.task === "terminate on quit"),
       "terminal shutdown fixture did not dispatch its AgentSH subagent",
     );
-    await shutdownSession(afterReloadPi);
+    await shutdownSession(reloadedPi);
     let terminalShutdownError;
     try {
       await terminatedByShutdown;
@@ -2885,6 +2911,18 @@ process.stdin.on("end", () => {
   // Role models are independent; physical provider/account follow the owning session.
   await check("role models and session routing", async () => {
     clearAgentSHEnv();
+    const fixtureConnectTimeout = process.env.PI_AGENTSH_CONNECT_TIMEOUT_MS;
+    let functionalSandbox;
+    delete process.env.PI_AGENTSH_CONNECT_TIMEOUT_MS;
+    try {
+      functionalSandbox = (await import(`${moduleUrl}?routing-functional-connect-default`)).default;
+    } finally {
+      process.env.PI_AGENTSH_CONNECT_TIMEOUT_MS = fixtureConnectTimeout;
+    }
+    const roleSandbox = (pi) => {
+      functionalSandbox(pi);
+      subagent(pi);
+    };
     const routing = await import(
       pathToFileURL(path.join(compiledRoot, "shared", "session-routing.js")).href
     );
@@ -2940,7 +2978,7 @@ process.stdin.on("end", () => {
     process.env.AGENTSH_SESSION_ID = "sess-subagent-model";
     process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
     const pi = createPi();
-    sandbox(pi);
+    roleSandbox(pi);
     const ctx = createContext({
       model: { provider: "openai-codex", id: "gpt-5.5", contextWindow: 200000 },
       cwd: "/workspace/project",
@@ -3031,7 +3069,7 @@ process.stdin.on("end", () => {
 
     process.env.PI_AGENTSH_EXPOSE_SUBAGENT_TIMEOUT = "1";
     const timeoutOptInPi = createPi();
-    sandbox(timeoutOptInPi);
+    roleSandbox(timeoutOptInPi);
     await startSession(timeoutOptInPi, ctx);
     const timeoutOptInTool = timeoutOptInPi.tools.get("subagent");
     assert(
@@ -3251,6 +3289,10 @@ process.stdin.on("end", () => {
 
   // REST NDJSON preserves split UTF-8 and never copies child thinking into parent updates.
   await check("REST NDJSON subagent streams", async () => {
+    assert(
+      process.env.PI_AGENTSH_CONNECT_TIMEOUT_MS === "100",
+      "Functional routing changed the intentional deadline fixture",
+    );
     clearAgentSHEnv();
     const visible = "streamed 🌍 answer";
     const hidden = "streamed-hidden-thinking-sentinel";
@@ -4275,7 +4317,7 @@ process.stdin.on("end", () => {
         JSON.stringify(ordinalResult.details.results),
     );
     const ordinalReports =
-      ordinalResult[Symbol.for("pi-agent-extensions.retained-subagent-reports.v1")];
+      ordinalResult[Symbol.for("pi-agent-extensions.retained-subagent-reports")];
     assert(
       JSON.stringify(ordinalReports.map((report) => [report.child, report.text])) ===
         JSON.stringify([
@@ -5644,7 +5686,7 @@ process.stdin.on("end", () => {
           "/workspace/sessions/session-missing/supervisor.env",
     );
     assert(
-      globalThis.__AGENTSH_PI__.getSupervisorState().status === "connected",
+      sandboxAPI.currentAgentSH().getSupervisorState().status === "connected",
       "typed file_not_found containing /sessions/ permanently disabled the AgentSH client",
     );
     const policy = await capture(() =>
@@ -5806,11 +5848,11 @@ process.stdin.on("end", () => {
       "combined sandbox/adaptive extensions did not register exactly one subagent tool",
     );
     assert(
-      globalThis.__AGENTSH_PI__.getSupervisorState().source === "agentsh-started" &&
-        globalThis.__AGENTSH_PI__.getSupervisorState().sessionId === sessionId,
+      sandboxAPI.currentAgentSH().getSupervisorState().source === "agentsh-started" &&
+        sandboxAPI.currentAgentSH().getSupervisorState().sessionId === sessionId,
       "local extension-owned startup did not attach its created session",
     );
-    const helperAuthentication = globalThis.__AGENTSH_PI__.getSupervisorTransportAuthentication();
+    const helperAuthentication = sandboxAPI.currentAgentSH().getSupervisorTransportAuthentication();
     deepStrictEqual(helperAuthentication.headers, {
       "X-AgentSH-Detached-Control-Token": expectedControlToken,
     });
@@ -5843,7 +5885,7 @@ process.stdin.on("end", () => {
       "token directory/file modes were not 700/600",
     );
     expectedControlToken = process.env.LOCAL_START_TOKEN;
-    const agentDir = process.env.PI_TEST_AGENT_DIR || "/tmp/pi-test-agent";
+    const agentDir = process.env.PI_CODING_AGENT_DIR || "/tmp/pi-test-agent";
     assert(
       path.dirname(tokenDirectory) === path.join(agentDir, "sandbox"),
       "token directory was not under the private AgentSH data directory",
@@ -5860,7 +5902,7 @@ process.stdin.on("end", () => {
       !pi.commands.has("sandbox-control"),
       "removed sandbox-control lifecycle command was registered",
     );
-    await globalThis.__AGENTSH_PI__.resolveApproval("owned-appr", {
+    await sandboxAPI.currentAgentSH().resolveApproval("owned-appr", {
       decision: "approve",
       scope: "once",
       reason: "owned-token test",
@@ -5940,7 +5982,8 @@ process.stdin.on("end", () => {
     );
     await shutdownSession(firstPi, "reload");
 
-    const retainedForReload = [...globalThis.__paeAgentSHReloadRetainedClientsV1].find(
+    const ownedRetainedClients = await takeAndReturnSandboxClients(firstContext);
+    const retainedForReload = [...ownedRetainedClients].find(
       (client) => client.getOwnedSessionBinding?.()?.sessionId === agentshSessionId,
     );
     assert(retainedForReload, "owned reload did not retain the actual REST client");
@@ -5954,11 +5997,14 @@ process.stdin.on("end", () => {
     );
     const reloadPi = createPi();
     freshSandbox(reloadPi);
-    const reloadContext = createContext({ sessionId: piSessionId });
+    const reloadContext = {
+      ...createContext({ sessionId: piSessionId }),
+      sessionManager: firstContext.sessionManager,
+    };
     const reloadRequestCount = supervisor.requests.length;
     await startSession(reloadPi, reloadContext);
     await assertApprovalToken(supervisor, reloadRequestCount, ownedToken);
-    const reloadedApi = globalThis.__AGENTSH_PI__;
+    const reloadedApi = sandboxAPI.currentAgentSH();
     const originalAuthentication = retainedForReload.getTransportAuthentication;
     let credentialCalls = 0;
     retainedForReload.getTransportAuthentication = function () {
@@ -6013,13 +6059,20 @@ process.stdin.on("end", () => {
       "reload started an orphan replacement supervisor",
     );
     await shutdownSession(reloadPi, "reload");
+    assert(
+      (await takeAndReturnSandboxClients(reloadContext)) === ownedRetainedClients,
+      "Replacement factory did not adopt the same owned client Set",
+    );
 
     process.env.AGENTSH_SESSION_ID = agentshSessionId;
     process.env.AGENTSH_SESSION_SUPERVISOR = supervisor.socketPath;
     const pinnedPi = createPi();
     sandboxExtension(pinnedPi);
     const pinnedRequestCount = supervisor.requests.length;
-    await startSession(pinnedPi, createContext({ sessionId: piSessionId }));
+    await startSession(pinnedPi, {
+      ...createContext({ sessionId: piSessionId }),
+      sessionManager: firstContext.sessionManager,
+    });
     await assertApprovalToken(supervisor, pinnedRequestCount, ownedToken);
     assert(
       fs.readFileSync(startCountFile, "utf8").trim() === "1",
@@ -6030,11 +6083,14 @@ process.stdin.on("end", () => {
     process.env.AGENTSH_SESSION_ID = "sess-owned-mismatch";
     const mismatchPi = createPi();
     sandboxExtension(mismatchPi);
-    const mismatchContext = createContext({ sessionId: piSessionId });
+    const mismatchContext = {
+      ...createContext({ sessionId: piSessionId }),
+      sessionManager: firstContext.sessionManager,
+    };
     const mismatchRequestCount = supervisor.requests.length;
     await startSession(mismatchPi, mismatchContext);
     await assertApprovalToken(supervisor, mismatchRequestCount, undefined);
-    const mismatchState = globalThis.__AGENTSH_PI__.getSupervisorState();
+    const mismatchState = sandboxAPI.currentAgentSH().getSupervisorState();
     assert(
       mismatchState.source === "agentsh-env" && mismatchState.sessionId === "sess-owned-mismatch",
       "mismatched session adopted the old owned client",
@@ -6062,7 +6118,7 @@ process.stdin.on("end", () => {
     await startSession(afterQuitPi, createContext({ sessionId: piSessionId }));
     await assertApprovalToken(supervisor, afterQuitRequestCount, undefined);
     assert(
-      globalThis.__AGENTSH_PI__.getSupervisorState().source === "agentsh-env",
+      sandboxAPI.currentAgentSH().getSupervisorState().source === "agentsh-env",
       "real shutdown retained an owned session credential",
     );
     await shutdownSession(afterQuitPi);
@@ -6072,9 +6128,11 @@ process.stdin.on("end", () => {
     delete process.env.AGENTSH_SESSION_SUPERVISOR;
     const retiringPi = createPi();
     sandboxExtension(retiringPi);
-    await startSession(retiringPi, createContext({ sessionId: piSessionId }));
+    const retiringContext = createContext({ sessionId: piSessionId });
+    await startSession(retiringPi, retiringContext);
     await shutdownSession(retiringPi, "reload");
-    const retainedClient = [...globalThis.__paeAgentSHReloadRetainedClientsV1].find(
+    const retiringClients = await takeAndReturnSandboxClients(retiringContext);
+    const retainedClient = [...retiringClients].find(
       (client) => client.getOwnedSessionBinding?.()?.sessionId === agentshSessionId,
     );
     assert(retainedClient, "reload did not retain its owned client");
@@ -6106,7 +6164,11 @@ process.stdin.on("end", () => {
     process.env.AGENTSH_DETACHED_CONTROL_TOKEN = "new-session-ambient-token";
     const socketPi = createPi();
     sandboxExtension(socketPi);
-    await startSession(socketPi, createContext({ sessionId: piSessionId }));
+    const socketContext = {
+      ...createContext({ sessionId: piSessionId }),
+      sessionManager: retiringContext.sessionManager,
+    };
+    await startSession(socketPi, socketContext);
     await assertApprovalToken(otherSupervisor, 0, "new-session-ambient-token");
     assert(
       retainedClient.getOwnedSessionBinding() === undefined,
@@ -6117,11 +6179,17 @@ process.stdin.on("end", () => {
     await assertApprovalToken(supervisor, revokedRequestCount, undefined);
     assert(!clientDisposed, "socket switch cancelled in-flight child work");
     assert(
-      globalThis.__AGENTSH_PI__.getSupervisorState().sessionId === otherSessionId,
+      sandboxAPI.currentAgentSH().getSupervisorState().sessionId === otherSessionId,
       "socket-only switch ignored the requested supervisor",
     );
     finishChild();
     await waitFor(() => clientDisposed, "retired client was not disposed after its child finished");
+    await shutdownSession(socketPi, "reload");
+    assert(
+      (await takeAndReturnSandboxClients(socketContext)) === retiringClients,
+      "Replacement socket factory did not adopt the same retained client Set",
+    );
+    await startSession(socketPi, socketContext);
     await shutdownSession(socketPi);
     await otherSupervisor.close();
     fs.rmSync(startCountFile, { force: true });
@@ -6267,7 +6335,7 @@ process.stdin.on("end", () => {
       "recovery admitted a mutation before environment and direnv restoration",
     );
     assert(mutationRequests === 1, "protocol-v2 recovery replayed the waiting mutation");
-    const metadata = globalThis.__AGENTSH_PI__.getSupervisorMetadata();
+    const metadata = sandboxAPI.currentAgentSH().getSupervisorMetadata();
     assert(
       metadata.supervisor_generation === 2 &&
         metadata.supervisor_incarnation_id === "22222222-2222-4222-8222-222222222222",
@@ -6349,7 +6417,7 @@ process.stdin.on("end", () => {
       "automatic recovery descendant survived session shutdown",
     );
     assert(
-      globalThis.__AGENTSH_PI__.getSupervisorState().status === "inactive",
+      sandboxAPI.currentAgentSH().getSupervisorState().status === "inactive",
       "automatic recovery changed state after shutdown",
     );
     await supervisor.close();
@@ -6399,7 +6467,7 @@ process.stdin.on("end", () => {
       "startup recovery descendant survived session shutdown",
     );
     assert(
-      globalThis.__AGENTSH_PI__.getSupervisorState().status === "inactive",
+      sandboxAPI.currentAgentSH().getSupervisorState().status === "inactive",
       "startup recovery published state after shutdown",
     );
     await supervisor.close();
@@ -6450,15 +6518,15 @@ process.stdin.on("end", () => {
     await startSession(pi, ctx);
     await supervisor.stop();
     await waitFor(
-      () => globalThis.__AGENTSH_PI__.getSupervisorState().status === "connecting",
+      () => sandboxAPI.currentAgentSH().getSupervisorState().status === "connecting",
       "stale-incarnation watcher did not enter reconnecting state",
     );
     await supervisor.start();
     await waitFor(
-      () => globalThis.__AGENTSH_PI__.getSupervisorState().status === "error",
+      () => sandboxAPI.currentAgentSH().getSupervisorState().status === "error",
       "stale incarnation did not become terminal",
     );
-    const staleState = globalThis.__AGENTSH_PI__.getSupervisorState();
+    const staleState = sandboxAPI.currentAgentSH().getSupervisorState();
     assert(staleState.status === "error");
     assert(mutationRequests === 0, "mutation reached a same-generation replacement incarnation");
     await shutdownSession(pi);
@@ -6494,7 +6562,7 @@ process.stdin.on("end", () => {
     const ctx = createContext();
     await startSession(pi, ctx);
     assert(
-      globalThis.__AGENTSH_PI__.getSupervisorState().status === "error",
+      sandboxAPI.currentAgentSH().getSupervisorState().status === "error",
       "terminal protocol-v2 status remained connected",
     );
     assert(sessionQueries === 0, "terminal protocol-v2 status queried or adopted a session");

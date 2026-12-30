@@ -11,13 +11,15 @@ cp -r "$src"/sandbox "$srcdir/"
 cp -r "$src"/subagent "$srcdir/"
 cp -r "$src"/shared "$srcdir/"
 cp -r "$src"/workflows "$srcdir/"
+cp -r "$src"/progress "$srcdir/"
 cp -r "$src"/background-job "$srcdir/"
 cp -r "$src"/terminal "$srcdir/"
 substituteInPlace "$srcdir/shared/extension-defaults.ts" \
   --replace-fail 'from "./extension-config-manifest.json";' \
   'from "./extension-config-manifest.json" with { type: "json" };'
 mkdir -p "$outdir/node_modules/@earendil-works"
-ln -s ../@mariozechner/pi-coding-agent "$outdir/node_modules/@earendil-works/pi-coding-agent"
+ln -s "$sdkRoot" "$outdir/node_modules/@earendil-works/pi-coding-agent"
+ln -s "$sdkRoot/node_modules/typebox" "$outdir/node_modules/typebox"
 printf '%s\n' '{"type":"module"}' >"$srcdir/package.json"
 
 mkdir -p "$outdir/node_modules/@sinclair/typebox"
@@ -31,11 +33,7 @@ EOF
 
 cp "$fixtures/sinclair-typebox.mjs" "$outdir/node_modules/@sinclair/typebox/index.js"
 
-# pi-ai re-exports typebox's Type; guidance tools import it from there.
-mkdir -p "$outdir/node_modules/@earendil-works/pi-ai"
-printf '%s\n' '{"name":"@earendil-works/pi-ai","type":"module","main":"./index.js"}' \
-  >"$outdir/node_modules/@earendil-works/pi-ai/package.json"
-cp "$fixtures/earendil-works-pi-ai.mjs" "$outdir/node_modules/@earendil-works/pi-ai/index.js"
+ln -s "$sdkRoot/node_modules/@earendil-works/pi-ai" "$outdir/node_modules/@earendil-works/pi-ai"
 
 mkdir -p "$outdir/node_modules/@mariozechner/pi-coding-agent"
 cat >"$outdir/node_modules/@mariozechner/pi-coding-agent/package.json" <<'EOF'
@@ -143,11 +141,11 @@ node "$outdir/sandbox/child-stream-machine.test.js"
 node "$outdir/sandbox/subagent-terminal.test.js"
 node "$outdir/sandbox/workspace-paths.test.js"
 # The background wait fixture runs on its own provider, so give it a cheap tier.
-export PI_TEST_AGENT_DIR="$TMPDIR/background-wait-agent"
-mkdir -p "$PI_TEST_AGENT_DIR"
-printf '%s\n' '{"fixture-provider":{"cheap":"gpt-6-luna"}}' >"$PI_TEST_AGENT_DIR/model-tiers.json"
+export PI_CODING_AGENT_DIR="$TMPDIR/background-wait-agent"
+mkdir -p "$PI_CODING_AGENT_DIR"
+printf '%s\n' '{"fixture-provider":{"cheap":"gpt-6-luna"}}' >"$PI_CODING_AGENT_DIR/model-tiers.json"
 timeout -k 10s 180s node "$outdir/subagent/background-wait.test.js"
-unset PI_TEST_AGENT_DIR
+unset PI_CODING_AGENT_DIR
 
 cp "$fixtures/check.test.mjs" "$workdir/test.mjs"
 

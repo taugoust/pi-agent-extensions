@@ -18,6 +18,9 @@ pkgs.writeShellApplication {
       exit 2
     fi
     export LIFECYCLE_DIFF_PI=''${LIFECYCLE_DIFF_PI:-${pi}/bin/pi}
+    export PI_WORKFLOWS_TEST_SDK=${
+      pi.override { useBun = false; }
+    }/lib/node_modules/@earendil-works/pi-coding-agent
     exec node "$root/spec/run.mjs" "$@"
   '';
 }

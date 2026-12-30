@@ -59,7 +59,6 @@ export const traces = 25;
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..", "..");
 const JOBS = ["j1", "j2"];
-const LOCAL_JOB_CONTROLLER_KEY = "__paeLocalJobControllerV1";
 const QUIET_STATE_KEY = "__paeQuietHarnessStateV2";
 const POLL_MS = 2000;
 let ownerSettlementStep;
@@ -126,7 +125,7 @@ function ownerKey(owner) {
 // ------------------------------------------------------------------ Setup
 
 /** Compile the extension like nix/background-job-check.sh and load its modules. */
-async function build(root) {
+async function build(root, sdk) {
   const out = join(root, "out");
   const tsc = spawnSync(
     "tsc",
@@ -177,7 +176,6 @@ async function build(root) {
     ["@sinclair/typebox", "typebox.mjs"],
     ["@mariozechner/pi-coding-agent", "coding-agent.mjs"],
     ["@mariozechner/pi-tui", "tui.mjs"],
-    ["@earendil-works/pi-coding-agent", "earendil-coding-agent.mjs"],
   ]) {
     const dir = join(out, "node_modules", pkg);
     fs.mkdirSync(dir, { recursive: true });
@@ -187,15 +185,17 @@ async function build(root) {
     );
     fs.copyFileSync(join(fixtures, fixture), join(dir, "index.js"));
   }
-  const ai = join(out, "node_modules", "@earendil-works", "pi-ai");
-  fs.mkdirSync(ai, { recursive: true });
-  fs.writeFileSync(join(ai, "package.json"), JSON.stringify({ type: "module", main: "index.js" }));
-  fs.copyFileSync(join(repo, "nix/subagent-check/pi-ai-stub.mjs"), join(ai, "index.js"));
+  const scope = join(out, "node_modules", "@earendil-works");
+  fs.mkdirSync(scope, { recursive: true });
+  fs.symlinkSync(sdk, join(scope, "pi-coding-agent"));
+  fs.symlinkSync(join(sdk, "node_modules/@earendil-works/pi-ai"), join(scope, "pi-ai"));
+  fs.symlinkSync(join(sdk, "node_modules/typebox"), join(out, "node_modules/typebox"));
   const load = (file) => import(pathToFileURL(join(out, "background-job", file)).href);
   return {
     out,
     runner: join(out, "background-job", "runner.mjs"),
     index: await load("index.js"),
+    localJobs: await import(pathToFileURL(join(out, "shared/background-job.js")).href),
     progress: await load("progress.js"),
     manager: await load("manager.js"),
     store: await load("store.js"),
@@ -290,7 +290,7 @@ export async function setup() {
   for (const key of Object.keys(process.env))
     if (/^(AGENTSH_|PI_|PAE_|PASEO_|TMUX)/.test(key)) delete process.env[key];
   process.env.PI_CODING_AGENT_DIR = join(root, "agent-unused");
-  const modules = await build(root);
+  const modules = await build(root, savedEnv.PI_WORKFLOWS_TEST_SDK);
   ownerSettlementStep = modules.watchMachine.step;
   progressProjection = modules.progress.waitingOnlyOnStalledJobs;
   // Double only observation IO and time. The manager, persisted observations and owner
@@ -334,6 +334,7 @@ function newTrace(context) {
   const dir = join(context.root, `t${++context.traceNo}`);
   const agentDir = join(dir, "agent");
   const work = join(dir, "work");
+  fs.mkdirSync(dir, { mode: 0o700 });
   fs.mkdirSync(work, { recursive: true });
   fs.mkdirSync(agentDir, { recursive: true });
   process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -403,6 +404,14 @@ async function startInstance(t, key) {
   const sessionId = sessionFor(t, key);
   if (!t.entries.has(sessionId)) t.entries.set(sessionId, []);
   const entries = t.entries.get(sessionId);
+  const sessionFile = join(t.dir, `${sessionId}.jsonl`);
+  fs.writeFileSync(sessionFile, entries.map((entry) => JSON.stringify(entry) + "\n").join(""), {
+    mode: 0o600,
+  });
+  const append = (entry) => {
+    entries.push(entry);
+    fs.appendFileSync(sessionFile, JSON.stringify(entry) + "\n");
+  };
   const handlers = new Map();
   const inst = { key, sessionId, alive: true, statusCount: 0, handlers };
   const base = {
@@ -415,12 +424,12 @@ async function startInstance(t, key) {
     },
     appendEntry(customType, data) {
       if (!inst.alive) throw new Error("Pi process is gone");
-      entries.push({ type: "custom", customType, data });
+      append({ type: "custom", customType, data });
     },
     sendMessage(message, options) {
       if (!inst.alive) throw new Error("Pi process is gone");
       t.messages.push({ sessionId, message, options });
-      entries.push({ type: "custom_message", ...message });
+      append({ type: "custom_message", ...message });
     },
   };
   const pi = new Proxy(base, {
@@ -458,7 +467,7 @@ async function startInstance(t, key) {
       getSessionId: () => sessionId,
       getBranch: () => entries,
       getEntries: () => entries,
-      getSessionFile: () => undefined,
+      getSessionFile: () => sessionFile,
     },
   };
   t.modules.index.default(pi);
@@ -476,7 +485,7 @@ async function startInstance(t, key) {
   } finally {
     globalThis.setInterval = realSetInterval;
   }
-  inst.controller = globalThis[LOCAL_JOB_CONTROLLER_KEY];
+  inst.controller = t.modules.localJobs.localJobController(sessionId);
   if (!inst.poll || inst.controller?.sessionId !== sessionId)
     throw new Error("background-job extension did not start its session");
   // session_start reports status once, then its first poll reports again when it ends.
@@ -512,8 +521,6 @@ function killInstance(t, key) {
         clearTimeout(value);
     hubs.delete(inst.sessionId);
   }
-  if (globalThis[LOCAL_JOB_CONTROLLER_KEY] === inst.controller)
-    delete globalThis[LOCAL_JOB_CONTROLLER_KEY];
 }
 
 async function tool(inst, params) {
@@ -867,7 +874,7 @@ function workerBoundary(t, key) {
   native.confirmLaunch = () => {};
   native.settleFromRetained = () => false;
   native.manifest = () => manifest;
-  const child = { state: "running", spec: {} };
+  const child = { state: "running", directory, spec: {} };
   return { native, tmux, manifest, child };
 }
 

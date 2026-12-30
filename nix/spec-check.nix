@@ -6,6 +6,7 @@
 let
   inherit (pkgs) lib;
   specDir = ../spec;
+  sdk = self.packages.${pkgs.stdenv.hostPlatform.system}.pi.override { useBun = false; };
   models = lib.attrNames (
     lib.filterAttrs (
       name: type: type == "directory" && builtins.pathExists (specDir + "/${name}/check.mjs")
@@ -26,6 +27,7 @@ let
           pkgs.util-linux
         ];
         LIFECYCLE_DIFF_PI = lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.pi;
+        PI_WORKFLOWS_TEST_SDK = "${sdk}/lib/node_modules/@earendil-works/pi-coding-agent";
       }
       ''
         source ${./spec-check.sh} ${self} ${name} ${mode}

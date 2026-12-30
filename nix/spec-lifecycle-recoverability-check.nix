@@ -12,6 +12,7 @@ assert builtins.elem tier [
   "deep"
 ];
 let
+  sdk = self.packages.${pkgs.stdenv.hostPlatform.system}.pi.override { useBun = false; };
   deep = tier == "deep";
   innerSeconds = if deep then 7470 else 420;
   outerSeconds = if deep then 7500 else 450;
@@ -24,6 +25,7 @@ pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-rec
       pkgs.tmux
       (if pkgs.stdenv.hostPlatform.isDarwin then pkgs.flock else pkgs.util-linux)
       pkgs.nodejs
+      pkgs.python3
       pkgs.taskwarrior3
       pkgs.util-linux
       pkgs.quint
@@ -32,6 +34,7 @@ pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-rec
       tlc
       apalache
     ];
+    PI_WORKFLOWS_TEST_SDK = "${sdk}/lib/node_modules/@earendil-works/pi-coding-agent";
     # nixpkgs' Quint wrapper fixes QUINT_HOME to its offline compiler/evaluator cache.
     TLA2TOOLS_JAR = tlc.jar;
     CLASSPATH = tlc.classpath;
@@ -49,7 +52,13 @@ pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-rec
   ''
     export HOME="$TMPDIR/home"
     export TLX_CACHE="$TMPDIR/tlx-cache"
-    mkdir -p "$HOME"
+    mkdir -p "$HOME" "$TMPDIR/systemd-bin" "$TMPDIR/systemd-state"
+    cp ${./fake-systemd.py} "$TMPDIR/systemd-bin/systemd-run"
+    chmod +x "$TMPDIR/systemd-bin/systemd-run"
+    patchShebangs "$TMPDIR/systemd-bin/systemd-run"
+    ln -s systemd-run "$TMPDIR/systemd-bin/systemctl"
+    export TEST_SYSTEMD_STATE="$TMPDIR/systemd-state"
+    export PATH="$TMPDIR/systemd-bin:$PATH"
     cp -r ${self} "$TMPDIR/src"
     chmod -R u+w "$TMPDIR/src"
     cd "$TMPDIR/src"

@@ -29,8 +29,24 @@ module refinementStep {
       and proof._2.workers == a.workers and proof._2.trees == a.trees, proof._2, b)
   }
 
+  pure def pair(a: S, middle: S, after: S, b: S): bool =
+    view(after) == view(b) and stepAllowed(a, middle) and stepAllowed(middle, after)
+
+  pure def nativeBoundary(a: S, b: S): bool = WORKERS.exists(c => or {
+    SESSIONS.union(Set(USER)).exists(actor => or {
+      canResume(a, actor, c) and canStart(doResume(a, c), c)
+        and pair(a, doResume(a, c), doStart(doResume(a, c), c), b),
+      canCancel(a, actor, c) and canDeliver(cancelTree(a, c), c)
+        and pair(a, cancelTree(a, c), doDeliver(cancelTree(a, c), c), b),
+    }),
+    Set(Completed, Failed).exists(o => {
+      val ended = doEndTurn(a, c, o)
+      canEndTurn(a, c) and canDeliver(ended, c) and pair(a, ended, doDeliver(ended, c), b)
+    }),
+  })
+
   pure def lifecycleStepAllowed(a: S, b: S): bool =
-    stepAllowed(a, b) or jobReapBatch(a, b)
+    stepAllowed(a, b) or jobReapBatch(a, b) or nativeBoundary(a, b)
 
   // Every core move has a named branch here. Parameters are existential, not actor-preserving.
   pure def stepAllowed(a: S, b: S): bool = {

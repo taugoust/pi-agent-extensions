@@ -6,8 +6,6 @@ import { watch } from "node:fs";
 import { readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import workflows from "../workflows/index.ts";
-import progress from "../progress/index.ts";
 import { goalBackendSettings } from "../shared/goal-backend-settings.ts";
 import { delegatedGoalExecutor } from "../workflows/goal-execution.ts";
 import { workflowService } from "../workflows/service-contract.ts";
@@ -74,8 +72,6 @@ async function dispatched(childId: string, occurrence = 1) {
 }
 
 export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) => Promise<void>) {
-  progress(pi);
-  workflows(pi);
   pi.registerTool({
     name: "fixture_dedicated_probe",
     label: "Offline dedicated coordinator probe",
@@ -110,6 +106,8 @@ export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) =>
       const startPreparation = await executor.prepareStart(entry);
       entry.child = await executor.start(entry, startPreparation);
       executor.activate(entry, "start");
+      const started = await executor.observe(entry);
+      assert(started?.goalId, JSON.stringify(started));
       await dispatched(entry.child.childId);
       const firstChild = structuredClone(entry.child);
       const first = await retainedManagedChild(firstChild, owner);
@@ -142,6 +140,7 @@ export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) =>
       const resumePreparation = await executor.prepareResume(entry);
       entry.child = await executor.resume(entry, resumePreparation);
       executor.activate(entry, "resume");
+      await executor.observe(entry);
       assert.equal(goalBackendSettings().taskData, taskData);
       // Pause ends the coordinator, so resume runs the same task as a later attempt
       // in a fresh worker. The task, model and spec stay; the goal activation changes.

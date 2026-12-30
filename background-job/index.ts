@@ -9,7 +9,11 @@ import {
   requireCleanup,
   type Owner as CleanupOwner,
 } from "../shared/worker-job-cleanup-machine.ts";
-import { agentSH, type AgentSHPiAPI, type AgentSHTransportAuthentication } from "../sandbox/api.ts";
+import {
+  currentAgentSH,
+  type AgentSHPiAPI,
+  type AgentSHTransportAuthentication,
+} from "../sandbox/api.ts";
 import { authenticationBinding, supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
 import { homedir } from "node:os";
 import {
@@ -98,7 +102,7 @@ import { commandAuthority } from "../shared/command-authority.ts";
 type Params = JobParams;
 
 function runtimeState(): AgentSHRuntimeState | undefined {
-  const api = agentSH;
+  const api = currentAgentSH();
   if (!api) return undefined;
   try {
     return api.getSupervisorState?.() ?? { configured: true, active: false };
@@ -110,7 +114,7 @@ function runtimeState(): AgentSHRuntimeState | undefined {
 type ExecutionMode = "native" | "supervised" | "unavailable";
 
 function supervisorAPI(): SupervisorAPI | undefined {
-  return agentSH;
+  return currentAgentSH();
 }
 
 /**

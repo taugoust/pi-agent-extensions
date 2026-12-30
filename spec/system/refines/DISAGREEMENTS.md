@@ -196,6 +196,17 @@ fingerprints. The same parent transitions were already reviewed for `launchFail`
 contexts were already reviewed for `abandon`. They still require the parent's new turn in the system
 model. This adds no new design exception.
 
+The develop release walk at `fe622242`, seed `0x5eed`, also reaches the same idle-worker
+cancellation with exactly two running owned jobs. The observed worker is w3, Waiting to Finished
+with its retained Failed report, and j1 and j2 both change from JobRunning to JobEnded. This is
+`attempts.qnt:211-216` preserving an already settled outcome while cancelling owned jobs, and
+`refines/lifecycle.qnt:38-40` projecting the worker as finished when the last jobs stop. The
+existing one-job D5 fingerprint already covers that cause. The added fingerprint records exactly two
+job phase changes, one worker outcome change and one Waiting/NoGoal to Finished/NoGoal transition.
+It does not cover any larger job batch. Accepted delivery remains unchanged, as required by
+`spec/lifecycle/scenarios.qnt:505-506`. Production publishes cancellation at
+`subagent/tui-native.ts:8013` without deleting the retained report.
+
 ### D6. Unmerged or uncommitted work needs explicit recorded force
 
 Previously Q3. Move `goalComplete`. Before `Running, Active, tree = unmerged` or dirty. After

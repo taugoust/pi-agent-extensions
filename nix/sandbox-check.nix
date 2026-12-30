@@ -1,8 +1,12 @@
 { self, pkgs }:
+let
+  sdk = self.packages.${pkgs.stdenv.hostPlatform.system}.pi.override { useBun = false; };
+in
 pkgs.runCommand "sandbox-check"
   {
     src = self;
     fixtures = ./sandbox-check;
+    sdkRoot = "${sdk}/lib/node_modules/@earendil-works/pi-coding-agent";
     nativeBuildInputs = [
       pkgs.bun
       # Real `git worktree add` fixture for auto-approval worktree detection.

@@ -205,6 +205,17 @@ test("revision authority and launch guards", () => {
   rejected(state, { ...launch, child: { ...linked.child, childId: "other" } });
   rejected(state, { ...launch, child: { ...linked.child, jobId: "other" } });
   rejected(state, { ...launch, child: { ...linked.child, attempt: 0 } });
+  // A native child recorded before #1195 has no repos and resumes into the Goal's scope (#1268).
+  const scoped = { ...linked.child, attempt: 2, childId: "new", repos: ["/r"] };
+  accepted(state, { ...launch, child: scoped });
+  const native = { ...launch, entry: { ...linked, child: { ...linked.child, repos: ["/a"] } } };
+  rejected(state, { ...native, child: scoped });
+  const piAuto = { ...linked.child, backend: "pi-auto" as const, piAutoWorkerBin: "/w" };
+  rejected(state, {
+    ...launch,
+    entry: { ...linked, child: piAuto },
+    child: { ...piAuto, attempt: 2, childId: "new", repos: ["/r"] },
+  });
   rejected(state, {
     type: "launch",
     action: "goals.resume",
