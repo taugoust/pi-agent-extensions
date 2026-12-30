@@ -131,6 +131,7 @@ async function productModules() {
       ].map((path) => import(product(path).href)),
     );
     modules = {
+      ...(await import(product("shared/background-job.ts").href)),
       ...native,
       ...store,
       ...launch,
@@ -1155,7 +1156,7 @@ async function hungWatchProbe(m, root) {
         },
       });
       for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
-      controller = globalThis.__paeLocalJobControllerV1;
+      controller = m.localJobController(owner);
       assert.equal(controller.sessionId, owner);
     } finally {
       globalThis.setInterval = intervals;
