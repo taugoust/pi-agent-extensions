@@ -318,20 +318,34 @@ const adapter = {
   renderCall() {},
   renderResult() {},
 };
+const fullBridge = {
+  getSupervisorState: () => ({
+    configured: true,
+    active: true,
+    protocol: "rest",
+    status: "connected",
+  }),
+  subagentAdapter: adapter,
+  prepareNativeChild: async () => undefined,
+};
+assert.equal(backend.selectSubagentBackend(fullBridge, nativeStartup).kind, "agentsh");
+const childLauncherEnv = { PI_TUI_AGENTSH_CHILD_LAUNCHER: "/nix/store/child/bin/pi" };
+assert.equal(
+  backend.selectSubagentBackend(fullBridge, fullStartup, {}, childLauncherEnv).kind,
+  "native",
+);
+assert.equal(
+  backend.selectSubagentBackend(fullBridge, fullStartup, { mode: "draft" }, childLauncherEnv).kind,
+  "agentsh",
+);
 assert.equal(
   backend.selectSubagentBackend(
-    {
-      getSupervisorState: () => ({
-        configured: true,
-        active: true,
-        protocol: "rest",
-        status: "connected",
-      }),
-      subagentAdapter: adapter,
-    },
-    nativeStartup,
+    { ...fullBridge, prepareNativeChild: undefined },
+    fullStartup,
+    {},
+    childLauncherEnv,
   ).kind,
-  "agentsh",
+  "unavailable",
 );
 assert.equal(
   backend.selectSubagentBackend(
