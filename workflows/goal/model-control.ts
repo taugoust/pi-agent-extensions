@@ -46,6 +46,8 @@ import { manageSavedGoal } from "../saved-goal-tool-control.ts";
 import type { ActiveGoal } from "../../shared/goal-state.ts";
 import { currentGoalQuestionHistory } from "../../shared/goal-question-journal.ts";
 import { delegatedChildGoal } from "../delegated-child.ts";
+import { delegatedGoalExecutor } from "../goal-execution.ts";
+import { piAutoCoordinatorEnabled } from "./experimental-settings.ts";
 
 const DESCRIPTION = [
   "Manage the current goal, or with scope saved, the saved goals of this session.",
@@ -267,6 +269,15 @@ function savedGoalOutput(action: string, result: any): string {
 /** Current-scope controls share the single runtime record; saved-scope controls
  * dispatch to the authenticated parent's independent Goal registry. */
 export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
+  pi.on("before_agent_start", (event) => {
+    if (
+      delegatedGoalExecutor?.hasLocalAuthenticatedFullBridge?.() &&
+      piAutoCoordinatorEnabled(runtime.settings.experimental)
+    )
+      event.systemPromptOptions.toolGuidelines.goal_manage?.push(
+        "Use goal_manage to save PR- or Goal-sized requests as Pi Auto Goals.",
+      );
+  });
   /** Reject fields that don't belong to a current-goal action. */
   function checkCurrentFields(params: Params) {
     const savedOnly =
