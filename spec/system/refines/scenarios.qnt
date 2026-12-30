@@ -44,6 +44,17 @@ module refinementScenarios {
       .expect(refinement and abstractBefore != abstractAfter)
       .expect(abstractAfter.workers.get("w3").phase == sys::Reaped)
 
+  run nativeBoundaryTest = workerInit
+      .then(move("settle", a::canSettleWith(model::s, id),
+        a::doPlainComplete(model::s, id, ls::Delivered))).then(snapshot)
+      .expect(refinement and abstractAfter.workers.get("w3").delivered)
+      .then(move("reap", a::canReapBy(model::s, id), a::doReap(model::s, id))).then(snapshot)
+      .then(move("prompt", a::canPrompt(model::s, id), a::doPrompt(model::s, id))).then(snapshot)
+      .expect(refinement and abstractAfter.workers.get("w3").phase == sys::Running)
+      .then(move("cancel", a::canCancel(model::s, ("t3", 2)),
+        a::doPlainComplete(a::doCancel(model::s, ("t3", 2)), ("t3", 2), ls::Cancelled)))
+      .then(snapshot).expect(refinement and abstractAfter.workers.get("w3").delivered)
+
   run oldAttemptJobBatchObservedTest =
     workerInit
       .then(move("jobStart", j::canJobStart(model::s, "j1", ls::ByAttempt(id)),
