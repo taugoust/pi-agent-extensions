@@ -314,6 +314,34 @@ test("a job wake that fails admission is reported once and delivered later", asy
   assert.equal(f.messages.length, 1, "the wake is delivered once admission recovers");
   await f.stop();
 });
+test("job completion is visible once while a prompt holds its model wake", async (t) => {
+  const f = fixture(t);
+  await f.emit("session_start");
+  await f.emit("ui_prompt_start");
+  const job: QuietUpdate = {
+    kind: "job",
+    id: "job-" + "b".repeat(24),
+    completion: true,
+    displayName: "private fixture",
+    state: "failed",
+    message: "exit 3\nLast lines:\nTOKEN=fixture-secret",
+  };
+  f.quiet.enqueue(f.ctx, job);
+  f.quiet.enqueue(f.ctx, job);
+  assert.equal(f.notices.length, 1);
+  assert.equal(f.notices[0].split("\n").length, 1);
+  assert(f.notices[0].includes(job.displayName!));
+  assert(f.notices[0].includes(job.message!.split("\n")[0]));
+  assert(!f.notices[0].includes("fixture-secret"));
+  await f.advance(5000);
+  assert.equal(f.messages.length, 0);
+  await f.emit("ui_prompt_end");
+  await f.advance(5000);
+  await f.advance(5000);
+  assert.equal(f.messages.length, 1);
+  assert.equal(f.notices.length, 1);
+  await f.stop();
+});
 test("explicit notification Cancel consumes only the dismissed guidance revision", async (t) => {
   const f = fixture(t),
     origins: string[] = [];
