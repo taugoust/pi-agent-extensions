@@ -5,7 +5,13 @@ launcher=$1
 bundle=$2
 driver=$3
 export HOME="$TMPDIR/home"
-mkdir -p "$HOME"
+mkdir -p "$HOME" "$TMPDIR/systemd-bin" "$TMPDIR/systemd-state"
+cp "$fakeSystemd" "$TMPDIR/systemd-bin/systemd-run"
+chmod +x "$TMPDIR/systemd-bin/systemd-run"
+patchShebangs "$TMPDIR/systemd-bin/systemd-run"
+ln -s systemd-run "$TMPDIR/systemd-bin/systemctl"
+export TEST_SYSTEMD_STATE="$TMPDIR/systemd-state"
+export PATH="$TMPDIR/systemd-bin:$PATH"
 export PI_OFFLINE=1
 export PI_TUI_WORKER_LAUNCHER="$launcher"
 export PI_TUI_WORKER_LAUNCH_MODE=none
