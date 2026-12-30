@@ -1,1 +1,14 @@
-[]
+[
+  {
+    "adapter": "hub",
+    "rule": "redeliver:lost-sdk-queue",
+    "issue": 1244,
+    "reason": "The SDK cannot prove an offered unjournaled custom message left its queue."
+  },
+  {
+    "adapter": "hub-trunk",
+    "rule": "redeliver:lost-sdk-queue",
+    "issue": 1244,
+    "reason": "The SDK cannot prove an offered unjournaled custom message left its queue."
+  }
+]

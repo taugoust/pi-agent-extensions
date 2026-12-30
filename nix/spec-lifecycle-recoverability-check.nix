@@ -25,6 +25,7 @@ pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-rec
       pkgs.tmux
       (if pkgs.stdenv.hostPlatform.isDarwin then pkgs.flock else pkgs.util-linux)
       pkgs.nodejs
+      pkgs.python3
       pkgs.taskwarrior3
       pkgs.util-linux
       pkgs.quint
@@ -51,7 +52,13 @@ pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-rec
   ''
     export HOME="$TMPDIR/home"
     export TLX_CACHE="$TMPDIR/tlx-cache"
-    mkdir -p "$HOME"
+    mkdir -p "$HOME" "$TMPDIR/systemd-bin" "$TMPDIR/systemd-state"
+    cp ${./fake-systemd.py} "$TMPDIR/systemd-bin/systemd-run"
+    chmod +x "$TMPDIR/systemd-bin/systemd-run"
+    patchShebangs "$TMPDIR/systemd-bin/systemd-run"
+    ln -s systemd-run "$TMPDIR/systemd-bin/systemctl"
+    export TEST_SYSTEMD_STATE="$TMPDIR/systemd-state"
+    export PATH="$TMPDIR/systemd-bin:$PATH"
     cp -r ${self} "$TMPDIR/src"
     chmod -R u+w "$TMPDIR/src"
     cd "$TMPDIR/src"

@@ -226,6 +226,8 @@ for dir in "${runtimeSources[@]}"; do
   cp -R "$srcRoot/$dir" "$workdir/tui-runtime/"
 done
 chmod -R u+rwX "$workdir/tui-runtime"
+substituteInPlace "$workdir/tui-runtime/index.ts" \
+  --replace-fail "$piAutoBundle/" "$workdir/tui-runtime/"
 ln -s "$workdir/out/node_modules" "$workdir/tui-runtime/node_modules"
 # Raw Node TS fixtures need source-relative TS imports, unlike compiled output.
 python3 "$fixtureRoot/rewrite-ts-imports.py" "$workdir/tui-runtime"

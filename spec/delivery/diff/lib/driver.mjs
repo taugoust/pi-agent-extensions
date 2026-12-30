@@ -54,7 +54,8 @@ const guidance = await import(new URL("subagent/guidance.ts", root).href);
 const binding = await import(new URL("subagent/guidance-binding.ts", root).href);
 const machine = await import(new URL("subagent/guidance-machine.ts", root).href);
 const { installQuietState, notifyParent, holdWakes, releaseHeldWakes } = quietState;
-const { GuidanceBroker, GUIDANCE_ENV, guidanceHandle, guidanceTarget, handleTarget } = guidance;
+const { GUIDANCE_ENV } = await import(new URL("shared/guidance-contract.ts", root).href);
+const { GuidanceBroker, guidanceHandle, guidanceTarget, handleTarget } = guidance;
 const { guidanceRebinding, requestGuidance } = guidance;
 const { readBinding, rebindGuidance } = binding;
 
@@ -193,6 +194,7 @@ function newWorld() {
     entries: [],
     cur: "X",
     queue: [],
+    sends: new Map(),
     idle: true,
     held: false,
     up: true,
@@ -205,7 +207,6 @@ function newWorld() {
     inflight: new Map(),
     escalation: undefined,
     gate: GATES[serial % GATES.length],
-    commands: new Map(),
     // Wakes and fields a known mismatch broke. They are not compared again in this trace.
     masks: new Set(),
     // The branches that were current at some point. Only then can a branch-scoped read differ.
@@ -235,9 +236,7 @@ function makePi(world) {
     on(name, fn) {
       handlers.set(name, [...(handlers.get(name) ?? []), fn]);
     },
-    registerCommand(name, spec) {
-      world.commands.set(name, spec.handler);
-    },
+    registerCommand() {},
     registerTool() {},
     appendEntry(customType, data) {
       if (world.failReceipt && customType === "harness-state-receipt")
@@ -248,6 +247,8 @@ function makePi(world) {
       });
     },
     sendMessage(message, options) {
+      for (const update of message.details?.updates ?? [])
+        world.sends.set(wakeOf(world, update), world.entries.length);
       world.queue.push({ message: structuredClone(message), options });
     },
   };
@@ -257,11 +258,8 @@ async function emit(world, name, event = {}) {
   for (const fn of world.pi?.handlers.get(name) ?? []) await fn(event, world.ctx);
 }
 
-function hubOf(world) {
-  return globalThis.__paeQuietHarnessStateV2?.get(world.session);
-}
 function timerOf(world, field) {
-  return hubOf(world) && [...timers].find((timer) => timer.name === `quiet-state/${field}`);
+  return [...timers].find((timer) => timer.name === `quiet-state/${field}`);
 }
 
 // ---------------------------------------------------------------- Brokers and the hub
@@ -345,7 +343,6 @@ async function teardownWorld(world) {
   for (const sockets of tagged.values()) for (const socket of sockets) socket.destroy();
   tagged.clear();
   world.unhold?.();
-  globalThis.__paeQuietHarnessStateV2?.delete(world.session);
   timers.clear();
   delete process.env[GUIDANCE_ENV];
   await flush();
@@ -455,17 +452,6 @@ function startRequest(world, r) {
   );
 }
 
-// The operator's recovery for a guidance dispatch the hub can't confirm.
-async function retryUncertain(world, k) {
-  const hub = hubOf(world);
-  const item = [...(hub?.pending.values() ?? [])].find((i) => wakeOf(world, i.data) === k);
-  const handler = world.commands.get("harness-state");
-  if (!item || !handler) return false;
-  await handler(`retry-guidance ${item.key}`, world.ctx);
-  await settleWorld(world);
-  return true;
-}
-
 // Returns { out } for calls that can be refused, a mismatch rule, or { stop } when a known
 // mismatch made the move impossible to replay.
 async function apply(world, step) {
@@ -529,17 +515,10 @@ async function apply(world, step) {
       }
       return {};
     }
-    case "redeliver": {
-      // Pi lost the message. The acknowledgement window passes and the hub queues the wakes
-      // again (#660). Only the ack timer fires, so the resend itself is the next dispatch move.
+    case "redeliver":
       world.queue = [];
-      clock += 11_000;
-      const timer = timerOf(world, "ackTimer");
-      if (timer) await fire(timer);
-      world.quiet.reconcile(world.ctx);
-      await flush();
+      await emit(world, "agent_settled");
       return {};
-    }
     case "settle":
       world.idle = true;
       await emit(world, "agent_settled");
@@ -560,16 +539,17 @@ async function apply(world, step) {
       await gateOff(world);
       return {};
     case "crash":
+      await emit(world, "session_shutdown", { reason: "quit" });
       world.queue = [];
       world.idle = true;
       timers.clear();
       await crashC(world);
-      globalThis.__paeQuietHarnessStateV2?.delete(world.session);
       world.pi = undefined;
       world.quiet = undefined;
       world.up = false;
       return {};
     case "restart":
+      world.sends.clear();
       await startHub(world);
       await startC(world);
       world.quiet.reconcile(world.ctx);
@@ -604,7 +584,7 @@ async function apply(world, step) {
       });
       let result;
       try {
-        world.C.reply(handleTarget(record), `reply-${arg.id}`, {
+        await world.C.reply(handleTarget(record), `reply-${arg.id}`, {
           kind: "guidance",
           guidance: `answer-${arg.id}`,
         });
@@ -639,7 +619,7 @@ async function apply(world, step) {
       if (record.input.kind === "human")
         await world.R.askHuman(handleTarget(record), async () => HUMAN_ANSWER);
       else
-        world.R.reply(handleTarget(record), `up-${arg.u}`, {
+        await world.R.reply(handleTarget(record), `up-${arg.u}`, {
           kind: "guidance",
           guidance: "from-root",
         });
@@ -778,13 +758,16 @@ function answerName(answer) {
 function realView(world) {
   const ledger = Object.fromEntries(WAKES.map((k) => [k, "RNone"]));
   const persisted = Object.fromEntries(WAKES.map((k) => [k, 0]));
+  const receiptAt = {};
   // Wakes for anything the model doesn't know, by key. The model has none.
   const extra = new Set();
-  for (const { entry } of world.entries) {
+  for (const [index, { entry }] of world.entries.entries()) {
     if (entry.type === "custom" && entry.customType === "harness-state-receipt") {
       const k = wakeOf(world, entry.data?.update);
-      if (k) ledger[k] = RECEIPT_STATE[entry.data.state] ?? `?${entry.data.state}`;
-      else extra.add(`receipt:${entry.data?.key}`);
+      if (k) {
+        ledger[k] = RECEIPT_STATE[entry.data.state] ?? `?${entry.data.state}`;
+        receiptAt[k] = index;
+      } else extra.add(`receipt:${entry.data?.key}`);
     }
     if (entry.type === "custom_message" && entry.customType === "harness-state")
       for (const update of entry.details?.updates ?? []) {
@@ -803,9 +786,10 @@ function realView(world) {
   // The real hub writes "delivered" for a completion as soon as Pi accepts it (#373). While the
   // message is still in Pi's queue that is the model's Dispatching. Once Pi lost it, it is not.
   const sentEarly = ledger.c1 === "RDelivered" && queued.has("c1") && persisted.c1 === 0;
-  if (sentEarly) ledger.c1 = "RDispatching";
-  const hub = hubOf(world);
-  const open = new Set([...(hub?.pending.values() ?? [])].map((item) => wakeOf(world, item.data)));
+  for (const k of WAKES)
+    if ((ledger[k] === "RQueued" && world.sends.get(k) > receiptAt[k]) || (k === "c1" && sentEarly))
+      ledger[k] = "RDispatching";
+  const open = new Set(WAKES.filter((k) => OPEN.includes(ledger[k])));
   if (sentEarly) open.add("c1");
   const records = journal(world, "c");
   const view = { extra: [...extra].sort(), journal: journalsAgree(world) ? "same" : "behind" };
@@ -886,15 +870,16 @@ function wakeTag(world, step, k, diffs, real) {
   // #373. The completion was marked delivered when Pi took it, and Pi lost it.
   if (k === "c1" && only("ledger.c1") && diffs[0].real === "RDelivered" && real["wakes.c1"] === 0)
     return { tag: "delivered-unsent", mask: [k] };
-  // Design. A guidance dispatch lost in a crash stays uncertain until the operator retries it.
-  const uncertain =
+  if (
     k !== "c1" &&
-    step.move === "restart" &&
+    step.move === "redeliver" &&
     only(`ledger.${k}`) &&
     diffs[0].model === "RQueued" &&
     diffs[0].real === "RDispatching" &&
-    real[`pending.${k}`] === true;
-  if (uncertain) return { tag: "uncertain-dispatch", resync: k };
+    real[`pending.${k}`] === true &&
+    real[`wakes.${k}`] === 0
+  )
+    return { tag: "lost-sdk-queue", mask: [k] };
   if (branchesDisagree(world, step, k)) return { tag: "branch-restore", mask: [k] };
   return undefined;
 }
@@ -943,8 +928,7 @@ function forwardLinkMismatch(world) {
   }
 }
 
-// Compares the real state with the model after a step. The operator's recovery runs for a
-// known uncertain dispatch, and then everything is compared again.
+// Compares the real state with the model after a step.
 async function compare(world, step, result) {
   const link = forwardLinkMismatch(world);
   if (link) return [{ rule: `${step.move}:forward-link`, detail: link }];
@@ -956,15 +940,7 @@ async function compare(world, step, result) {
       diffs.unshift({ field: "out", model: step.state.out, real: result.out });
     return diffs;
   };
-  const found = classify(world, step, diffsOf(), realView(world));
-  const resynced = [];
-  for (const entry of found.filter((item) => item.resync))
-    if (await retryUncertain(world, entry.resync)) resynced.push(entry);
-  if (!resynced.length) return found;
-  const again = classify(world, step, diffsOf(), realView(world));
-  // The recovery did not help, so the difference is not the known one.
-  for (const entry of again) if (entry.resync) entry.rule = `${step.move}:${entry.detail[0].field}`;
-  return [...resynced, ...again];
+  return classify(world, step, diffsOf(), realView(world));
 }
 
 // May the model send a wake now? If it may not, firing the hub's timers must send nothing.
@@ -980,10 +956,6 @@ function modelMaySend(s) {
 // the model doesn't allow: to a busy agent, past a hold, or with a message already in Pi.
 async function probe(world, step) {
   if (!world.up || !world.quiet || modelMaySend(step.state)) return undefined;
-  const hub = hubOf(world);
-  // A wake a known bug left pending would go out, as that bug's consequence.
-  const pending = [...(hub?.pending.values() ?? [])].map((item) => wakeOf(world, item.data));
-  if (pending.some((k) => world.masks.has(k))) return undefined;
   const before = world.queue.length;
   clock += 60_000;
   for (const field of ["completionTimer", "timer"])
@@ -994,16 +966,20 @@ async function probe(world, step) {
     }
   await flush();
   if (world.queue.length === before) return undefined;
-  const sent = world.queue.slice(before).flatMap(({ message }) => message.details?.updates ?? []);
-  return { rule: `${step.move}:sent-while-blocked`, detail: sent.map((u) => wakeOf(world, u)) };
+  const sent = world.queue
+    .slice(before)
+    .flatMap(({ message }) => message.details?.updates ?? [])
+    .filter((update) => !world.masks.has(wakeOf(world, update)));
+  return sent.length
+    ? { rule: `${step.move}:sent-while-blocked`, detail: sent.map((u) => wakeOf(world, u)) }
+    : undefined;
 }
 
 // ---------------------------------------------------------------- Adapter
 const expected = JSON.parse(readFileSync(new URL("../expected.json", import.meta.url), "utf8"));
 
-// Replays one trace. A mismatch of a known rule does not end the trace: the wake or field it
-// broke is masked, or the operator's recovery brings the real state back, and everything else
-// is still compared. Any other mismatch ends the trace.
+// A known mismatch masks only its affected wake or field. Other observations remain compared.
+// Any other mismatch ends the trace.
 async function replayTrace(steps, known) {
   installClock();
   const world = await setupWorld();

@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { installLocalSubagents } from "../shared/local-subagents.ts";
+import { installLocalJobController } from "../shared/background-job.ts";
 
 /** Explicit raw-Pi test fixture: these launcher tests install no job tool.
  * Real job integration uses the actual background-job extension instead. */
@@ -13,9 +14,11 @@ export default function emptyJobsFixture(pi: ExtensionAPI): void {
         return () => {};
       },
     });
-    (globalThis as any).__paeLocalJobControllerV1 = {
-      protocol: 1,
+    installLocalJobController({
       sessionId: ctx.sessionManager.getSessionId(),
+      async execute() {
+        throw new Error("This fixture has no background job tool");
+      },
       async cancelOwnedActiveJobs() {
         return 0;
       },
@@ -23,6 +26,6 @@ export default function emptyJobsFixture(pi: ExtensionAPI): void {
         await preserve({ jobs: [], fixture: "no job extension installed" });
         return () => {};
       },
-    };
+    });
   });
 }
