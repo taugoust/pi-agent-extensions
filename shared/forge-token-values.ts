@@ -8,6 +8,14 @@ let registered = false;
 export function registerForgeTokenRedactions(env = process.env, home = homedir()): void {
   if (registered) return;
   registered = true;
+  const envTokens = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITLAB_TOKEN",
+    "GLAB_TOKEN",
+  ].map((key) => env[key] ?? "");
+  registerKnownSecretValues(envTokens);
   const config = env.XDG_CONFIG_HOME || join(home, ".config");
   const files = [
     join(env.GH_CONFIG_DIR || join(config, "gh"), "hosts.yml"),
@@ -23,7 +31,7 @@ export function registerForgeTokenRedactions(env = process.env, home = homedir()
       continue;
     }
     const { tokens, users } = parseForgeCredentials(yaml);
-    registerKnownSecretValues(tokens, users);
+    registerKnownSecretValues([...tokens, ...envTokens], users);
   }
 }
 
