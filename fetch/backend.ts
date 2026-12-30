@@ -216,6 +216,16 @@ ${finalStatus}`;
     },
     { signal: request.signal },
   );
+  const failure = result.normalizedFailure;
+  if (failure && failure.failureKind !== "child_exit") {
+    const disposition = failure.failureKind === "policy_or_approval_denial" ? "denied" : "blocked";
+    throw new Error(
+      `AgentSH fetch ${disposition} for ${new URL(request.url).host}. ` +
+        `${failure.message || failure.code || "The command could not run"}` +
+        `${failure.policyRule ? ` (${failure.policyRule})` : ""}`,
+      { cause: failure },
+    );
+  }
   const stderr = String(result.stderr || "");
   const marker = stderr.lastIndexOf(token);
   if (marker < 0) throw new Error("AgentSH curl response metadata was missing or truncated");
