@@ -3875,12 +3875,13 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
       token: controller,
       aborted: controller.signal.aborted,
     });
+    const title = approvalNoticeTitle(approval, `${decision.source}: ${decision.reason}`);
     switch (audited.route) {
       case "approved":
-        notify(ctx, `Auto-approved ${approvalNoticeTitle(approval)}.`, "info");
+        notify(ctx, `Auto-approved ${title}.`, "info");
         break;
       case "denied":
-        notify(ctx, `Auto-denied Draft egress ${approvalNoticeTitle(approval)}.`, "warning");
+        notify(ctx, `Auto-denied Draft egress ${title}.`, "warning");
         break;
       case "denial-error": {
         const failure =

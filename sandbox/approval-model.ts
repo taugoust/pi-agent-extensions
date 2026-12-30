@@ -168,11 +168,13 @@ export function approvalTitle(a: ApprovalRequest) {
   return `${kind}: ${target}`;
 }
 
-export function approvalNoticeTitle(a: ApprovalRequest) {
+export function approvalNoticeTitle(a: ApprovalRequest, detail?: string) {
+  const shorten = (value: string) =>
+    displayText(value)
+      .replace(/\/nix\/store\/[^\s]+/g, (path) => posixPath.basename(path))
+      .slice(0, 120);
   const target = a.target || a.command_id || a.id;
-  return displayText(`${a.kind || "approval"} ${target}`)
-    .replace(/\/nix\/store\/[^\s]+/g, (path) => posixPath.basename(path))
-    .slice(0, 120);
+  return shorten(`${a.kind || "approval"} ${target}`) + (detail ? ` (${shorten(detail)})` : "");
 }
 
 export function approvalActor(a: ApprovalRequest): ApprovalRequest["actor"] {

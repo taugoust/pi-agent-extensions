@@ -7323,21 +7323,36 @@ process.stdin.on("end", () => {
   });
 
   await check("approval completion notices stay compact", async () => {
-    for (const missing of [false, true]) {
+    for (const mode of ["human", "missing", "approve", "ask"]) {
       clearAgentSHEnv();
-      process.env.PI_AGENTSH_AUTO_APPROVALS = "0";
+      const automatic = mode === "approve" || mode === "ask";
+      process.env.PI_AGENTSH_AUTO_APPROVALS = automatic ? "1" : "0";
+      const marker = randomUUID();
       let resolutions = 0;
       const server = await withApprovalServer(async (request) => {
         if (request.op === "list")
           return {
             ok: true,
             approvals: [
-              { id: "notice-1", kind: "command", target: "/nix/store/pkg/bin/tool\narg" },
+              {
+                id: "notice-1",
+                kind: "network",
+                target: "/nix/store/pkg/bin/tool\narg",
+                fields: automatic
+                  ? {
+                      draft_session_id: "session-00000000-0000-0000-0000-000000000001",
+                      guest_kind: "network",
+                      subagent_request: "lane-1",
+                    }
+                  : undefined,
+              },
             ],
           };
         if (request.op === "resolve") {
           resolutions++;
-          return missing ? { ok: false, error: "approval not found for session" } : { ok: true };
+          return mode === "missing"
+            ? { ok: false, error: "approval not found for session" }
+            : { ok: true };
         }
         return { ok: false, error: "unknown op" };
       });
@@ -7345,6 +7360,18 @@ process.stdin.on("end", () => {
       const pi = createPi();
       sandbox(pi);
       const ctx = createContext({ choices: ["Allow once"] });
+      ctx.modelRegistry.streamSimple = () => ({
+        result: async () => ({
+          stopReason: "toolUse",
+          content: [
+            {
+              type: "toolCall",
+              name: "approval_decision",
+              arguments: { decision: mode, reason: `${marker}\n/nix/store/pkg/bin/check` },
+            },
+          ],
+        }),
+      });
       const notice = new Promise((resolve) => {
         ctx.ui.notify = (message, level) => resolve({ message, level });
       });
@@ -7352,10 +7379,11 @@ process.stdin.on("end", () => {
         await startSession(pi, ctx);
         const { message, level } = await notice;
         assert(resolutions === 1);
-        assert(level === "info");
+        assert(level === (mode === "ask" ? "warning" : "info"));
+        if (automatic) assert(message.includes(marker));
         assert(message.split("\n").length === 1);
         assert(!message.includes("/nix/store/"));
-        assert(message.length <= 170);
+        assert(message.length <= 290);
       } finally {
         await shutdownSession(pi);
         await server.close();
