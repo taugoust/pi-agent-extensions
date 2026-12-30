@@ -5,6 +5,7 @@ import { currentGuidanceScope, readBinding, sameWorker } from "./guidance-bindin
 import { requestGuidance } from "./guidance.ts";
 import type {
   GuidanceInput,
+  GuidanceBinding,
   GuidanceScope,
   GuidanceUpstream,
 } from "../shared/guidance-contract.ts";
@@ -45,12 +46,11 @@ export function upstreamGuidance(): GuidanceUpstream | undefined {
   }) as GuidanceUpstream;
 }
 export function requestParentJob(
+  binding: GuidanceBinding,
   callId: string,
   params: import("../shared/background-job.ts").JobParams,
   signal?: AbortSignal,
 ) {
-  const binding = readBinding();
-  if (typeof binding !== "object") throw new Error("Native parent job binding is unavailable");
   return requestGuidance(binding, runtimeEpoch, { kind: "parent-job", params }, signal, callId);
 }
 export default function guidanceWorker(pi: ExtensionAPI) {
