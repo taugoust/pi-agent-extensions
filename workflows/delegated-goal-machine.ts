@@ -1,3 +1,4 @@
+import { sameGoalScope } from "./delegated-goal-contract.ts";
 import type {
   DelegatedGoalEntry,
   DelegatedGoalStopProof,
@@ -566,9 +567,7 @@ export function step(state: State, event: Event): Result {
           previous &&
           !(
             previous.taskId === child.taskId &&
-            (previous.backend ?? "native") === (child.backend ?? "native") &&
-            previous.piAutoWorkerBin === child.piAutoWorkerBin &&
-            JSON.stringify(previous.repos ?? []) === JSON.stringify(child.repos ?? []) &&
+            sameGoalScope(previous, child) &&
             (child.attempt > previous.attempt ||
               (child.attempt === previous.attempt &&
                 child.childId === previous.childId &&

@@ -214,10 +214,11 @@ import {
 } from "./pi-auto-goal-clear.ts";
 import type { ChildGoalSnapshot } from "./goal-executor.ts";
 import { validateDelegatedGoals } from "../workflows/delegated-goals.ts";
-import type {
-  DelegatedGoalChild,
-  DelegatedGoalResumePreparation,
-  PiAutoGoalView,
+import {
+  sameGoalScope,
+  type DelegatedGoalChild,
+  type DelegatedGoalResumePreparation,
+  type PiAutoGoalView,
 } from "../workflows/delegated-goal-contract.ts";
 import {
   DelegatedGoalNoEffectError,
@@ -6999,7 +7000,7 @@ export class TuiNativeManager {
             piAutoWorkerBin: child.spec.assignedGoal.piAutoWorkerBin,
           }
         : {}),
-      // Native assignments carry repos too since #1195. A missing copy reads as a scope change.
+      // Native assignments carry repos too since #1195. sameGoalScope accepts older native copies.
       ...(child.spec.assignedGoal?.repos ? { repos: child.spec.assignedGoal.repos } : {}),
     };
   }
@@ -7407,12 +7408,7 @@ export class TuiNativeManager {
       throw new DelegatedGoalNoEffectError(
         "Pi Auto Goal uses its explicit repository scope, not an additional host worktree",
       );
-    if (
-      previous &&
-      ((previous.backend ?? "native") !== (assignment.backend ?? "native") ||
-        previous.piAutoWorkerBin !== assignment.piAutoWorkerBin ||
-        JSON.stringify(previous.repos ?? []) !== JSON.stringify(assignment.repos ?? []))
-    )
+    if (previous && !sameGoalScope(previous, assignment))
       throw new DelegatedGoalNoEffectError("Retained Goal backend identity changed");
     if (this.disposition() === "full" && assignment.backend !== "pi-auto")
       throw new DelegatedGoalNoEffectError(NATIVE_GOAL_SUPERVISED_ERROR);
