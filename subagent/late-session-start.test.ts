@@ -123,9 +123,10 @@ test.after(async () => {
 test("saved Goal defaults follow full attachment and preserve overrides", async (t) => {
   const state = { configured: true, active: true, protocol: "rest" };
   t.after(installAgentSH({ getSupervisorState: () => state } as any));
+  const inheritedEnv = process.env;
   for (const env of [{}, { PI_SUPERVISED: "1" }, { AGENTSH_PERMISSION_GATE_SOCKET: "/guard" }]) {
     t.mock.property(process, "env", {
-      PATH: process.env.PATH,
+      ...inheritedEnv,
       HOME: root,
       PI_CODING_AGENT_DIR: agentDir,
       PI_TUI_WORKER_STATE_ROOT: stateRoot,
