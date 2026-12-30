@@ -5,12 +5,18 @@
   extensionBundle,
 }:
 let
-  fixture = pkgs.writeText "subagent-profiles-native-fixture.ts" (
+  probe = pkgs.writeText "dedicated-coordinator-native-probe.ts" (
     builtins.replaceStrings [ ''from "../'' ] [ ''from "${extensionBundle}/'' ] (
-      builtins.readFile "${self}/tests/subagent-profiles-native-fixture.ts"
+      builtins.readFile "${self}/tests/dedicated-coordinator-native-probe.ts"
     )
   );
   nodePi = piPackage.override { useBun = false; };
+  fixture = pkgs.writeText "subagent-profiles-native-fixture.ts" (
+    builtins.replaceStrings
+      [ ''from "../'' ''"./dedicated-coordinator-native-probe.ts"'' ]
+      [ ''from "${extensionBundle}/'' (builtins.toJSON (toString probe)) ]
+      (builtins.readFile "${self}/tests/subagent-profiles-native-fixture.ts")
+  );
   # Test-owned immutable launchers, without host AgentSH/Paseo or real credentials.
   launcher = pkgs.writeShellScriptBin "pi-profiles-test-worker" ''
     source ${./subagent-profiles-check/launcher.sh} \
