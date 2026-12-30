@@ -183,7 +183,7 @@ function fixture(status = "paused") {
     // streamingBehavior=deliverAs. Paseo idle human prompts omit deliverAs.
     const input = await emit("input", { source: "extension", text, streamingBehavior: behavior });
     if (input?.action === "handled") return input;
-    await emit("before_agent_start", { prompt: text });
+    await emit("before_agent_start", { messageType: "user", prompt: text });
     await agent.prompt(text); // Emits actual user message_start and tool pipeline events.
   }
   function claimSiblingWorkflow() {
@@ -258,7 +258,7 @@ for (const status of ["paused", "blocked"]) {
   // Even a facade misdelivering before_agent_start may not reinterpret a queued steer.
   const g = fixture();
   await g.emit("input", { source: "extension", text: "queued steer", streamingBehavior: "steer" });
-  await g.emit("before_agent_start", { prompt: "queued steer" });
+  await g.emit("before_agent_start", { messageType: "user", prompt: "queued steer" });
   assert.equal(g.runtime.staleGoalToolCallsBlocked, true);
   console.log("PASS busy steer cannot release stopped Goal cleanup ownership");
 }
@@ -283,7 +283,7 @@ for (const status of ["paused", "blocked"]) {
   }
   // Marker-bearing automation remains excluded even after its tombstone was consumed.
   for (const text of [pending.prompt, cancelledGoal, cancelledContinuation]) {
-    await f.emit("before_agent_start", { prompt: text });
+    await f.emit("before_agent_start", { messageType: "user", prompt: text });
     assert.equal(f.runtime.staleGoalToolCallsBlocked, true);
   }
   console.log(
@@ -309,7 +309,7 @@ for (const status of ["paused", "blocked"]) {
         delivered: automation.endsWith("delivered"),
       };
     }
-    await f.emit("before_agent_start", { prompt: `internal ${automation}` });
+    await f.emit("before_agent_start", { messageType: "user", prompt: `internal ${automation}` });
     assert.equal(f.runtime.staleGoalToolCallsBlocked, true);
   }
   console.log(
