@@ -286,7 +286,7 @@ test(
       const deployCheck = await waitFile(result, 180_000);
       assert.equal(deployCheck.ok, true, JSON.stringify(deployCheck));
       assert.equal(deployCheck.result.coordinatorReloaded, true);
-      assert.equal(deployCheck.result.workerReloaded, true);
+      assert.equal(deployCheck.result.workerExited, true);
       assert.equal(deployCheck.result.goalCompleted, true);
       if (process.env.PI_TUI_DEPLOY_ONLY === "1") return;
       await rm(result);

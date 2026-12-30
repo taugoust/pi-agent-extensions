@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import assert from "node:assert/strict";
-import { writeFile, readFile, readdir, appendFile, lstat, rm, mkdir } from "node:fs/promises";
-import { appendFileSync } from "node:fs";
+import { writeFile, readFile, readdir, appendFile, lstat, rm, mkdir, open } from "node:fs/promises";
+import { appendFileSync, constants } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import type { ReloadRequest, ReloadEvent } from "./tui-root-reload.ts";
 import { dirname, join } from "node:path";
@@ -22,7 +22,9 @@ import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 import { localJobController } from "../shared/background-job.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
-import { workerRunning } from "./worker-scope.ts";
+import { workerRunning, workerUnit, workerLockPath } from "./worker-scope.ts";
+import { acquireFlock } from "../shared/flock.ts";
+import { readNativeTaskGroups } from "./native-group-store.ts";
 import { publishNativeGroupMembership, removeNativeGroupMembership } from "./native-group-store.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
@@ -844,7 +846,13 @@ export default function rootTest(pi: ExtensionAPI) {
       id: created.goal.id,
       child: started.goal.child,
       coordinator: { sessionFile: coordinator.sessionFile, ...lastReady(coordinator.sessionFile) },
-      leaf: { sessionFile: leaf.sessionFile, ...lastReady(leaf.sessionFile) },
+      leaf: {
+        sessionFile: leaf.sessionFile,
+        ...lastReady(leaf.sessionFile),
+        taskId: leaf.taskId,
+        childId: leaf.childId,
+        attempt: leaf.attempt,
+      },
     };
     assert.equal(saved.leaf.phase, "running");
     await writeFile(`${output}.deploy`, JSON.stringify(saved));
@@ -876,18 +884,46 @@ export default function rootTest(pi: ExtensionAPI) {
     };
     const coordinatorReloaded = await loads(saved.coordinator.sessionFile, saved.coordinator.pid);
     const leafState = new TuiWorkerStore(dirname(saved.leaf.sessionFile)).readState();
-    assert.ok(
-      leafState.events.some(
+    assert.equal(
+      leafState.events.filter(
         (event) => event.kind === "settled" && event.sequence > saved.leaf.sequence,
-      ),
-      "The deploy fixture worker did not finish its turn",
+      ).length,
+      1,
+      "The deploy fixture worker must finish its turn once",
     );
-    // The worker reloads at its first idle point after its turn.
-    const workerReloaded = await loads(saved.leaf.sessionFile, saved.leaf.pid);
+    const leafManifest = new TuiWorkerStore(dirname(saved.leaf.sessionFile)).readManifest();
+    assert.equal(await workerRunning(leafManifest), false);
+    const scope = await promisify(execFile)("systemctl", [
+      "--user",
+      "show",
+      workerUnit(leafManifest),
+      "--property=ActiveState",
+      "--value",
+    ]);
+    assert.equal(scope.stdout.trim(), "inactive");
+    assert.equal(
+      leafState.events.filter(
+        (event) => event.kind === "ready" && event.sequence > saved.leaf.sequence,
+      ).length,
+      0,
+    );
+    const stateRoot = process.env.PI_TUI_WORKER_STATE_ROOT!;
+    const attempts = readNativeTaskGroups(stateRoot, saved.leaf.taskId)
+      .flatMap(
+        (id) =>
+          (
+            readPrivateJson(join(stateRoot, "groups", `${id}.json`)) as {
+              children: Pick<TuiWorkerManifest, "taskId" | "childId" | "attempt">[];
+            }
+          ).children,
+      )
+      .filter((child) => child.taskId === saved.leaf.taskId)
+      .map((child) => ({ childId: child.childId, attempt: child.attempt }));
+    assert.deepEqual(attempts, [{ childId: saved.leaf.childId, attempt: saved.leaf.attempt }]);
     const final = await wait(ctx, saved.child.jobId);
     assert.equal(final.children[0].status, "completed");
     await execute(ctx, { operation: "reap", job_id: saved.child.jobId });
-    return { coordinatorReloaded, workerReloaded, goalCompleted: true };
+    return { coordinatorReloaded, workerExited: true, goalCompleted: true };
   });
   register("tui-root-verification", async (ctx) => {
     const permission = (globalThis as any).__PAE_PERMISSION_GATE_OPERATOR_V1__;
@@ -1160,14 +1196,13 @@ export default function rootTest(pi: ExtensionAPI) {
       ).length,
       workersBeforeInvalid,
     );
-    for (const background of [false, true]) {
+    for (const repeat of [false, true]) {
       const launched = await execute(ctx, {
-        task: `AUTO_ROUTINE ${background ? "AUTO_REPEAT" : ""}`,
+        task: `AUTO_ROUTINE ${repeat ? "AUTO_REPEAT" : ""}`,
         model: "harness-test/mock:off",
         acceptance: ["Routine continuation runs once"],
-        background,
       });
-      const group = background ? await wait(ctx, launched.details.job_id) : launched.details.group;
+      const group = await wait(ctx, launched.details.job_id);
       const autoWorker = discoverTuiWorkers(
         join(process.env.PI_TUI_WORKER_STATE_ROOT!, "workers"),
         ctx.sessionManager.getSessionId(),
@@ -1200,54 +1235,31 @@ export default function rootTest(pi: ExtensionAPI) {
         1,
       );
       const finalOutcome = JSON.parse(await readFile(state.lastOutcome!, "utf8"));
-      assert.equal(finalOutcome.state, background ? "partial" : "delivered");
+      assert.equal(finalOutcome.state, repeat ? "partial" : "delivered");
       assert.deepEqual(autoWorker.acceptance, ["Routine continuation runs once"]);
-      if (background) {
-        const beforeReload = state.sequence;
-        const placement = autoWorker.placement!;
-        await promisify(execFile)("tmux", [
-          "-S",
-          placement.socketPath,
-          "send-keys",
-          "-t",
-          placement.paneId,
-          "-l",
-          "/reload",
-        ]);
-        await promisify(execFile)("tmux", [
-          "-S",
-          placement.socketPath,
-          "send-keys",
-          "-t",
-          placement.paneId,
-          "Enter",
-        ]);
-        const deadline = Date.now() + 30_000;
-        while (
-          Date.now() < deadline &&
-          !autoStore
-            .readState()
-            .events.some((event) => event.kind === "ready" && event.sequence > beforeReload)
-        )
-          await sleep(100);
-        const reloaded = autoStore.readState();
-        assert.ok(
-          reloaded.events.some((event) => event.kind === "ready" && event.sequence > beforeReload),
-          "actual worker extension reload did not complete",
-        );
-        assert.equal(
-          reloaded.autoContinuation?.used,
-          true,
-          "worker reload replenished consumed budget",
-        );
-        assert.equal(
-          reloaded.events.filter((event) => event.kind === "settled").length,
-          1,
-          "reload duplicated final settlement",
-        );
-        assert.equal(reloaded.lastOutcome, state.lastOutcome);
-      }
       await execute(ctx, { operation: "reap", job_id: launched.details.job_id });
+      assert.equal(await workerRunning(autoWorker), false);
+      const scope = await promisify(execFile)("systemctl", [
+        "--user",
+        "show",
+        workerUnit(autoWorker),
+        "--property=ActiveState",
+        "--value",
+      ]);
+      assert.equal(scope.stdout.trim(), "inactive");
+      const reaped = autoStore.readState();
+      assert.equal(
+        reaped.events.filter((event) => event.kind === "ready").length,
+        state.events.filter((event) => event.kind === "ready").length,
+      );
+      assert.equal(reaped.autoContinuation?.used, true, "reap replenished consumed budget");
+      assert.equal(
+        reaped.events.filter((event) => event.kind === "settled").length,
+        1,
+        "reap duplicated final settlement",
+      );
+      assert.equal(reaped.lastOutcome, state.lastOutcome);
+      assert.equal(reaped.lastReport, state.lastReport);
     }
     const paused = await execute(ctx, {
       task: "PAUSE_BEFORE_TASK_OUTCOME",
@@ -1424,19 +1436,36 @@ export default function rootTest(pi: ExtensionAPI) {
       await rm(nestedPath);
       removeNativeGroupMembership(process.env.PI_TUI_WORKER_STATE_ROOT!, nested);
     }
-    // Resume a still-live idle task preserves the exact Pi process.
-    await execute(ctx, {
+    const exited = await open(workerLockPath(survivor), constants.O_RDWR | constants.O_NOFOLLOW);
+    try {
+      assert.ok(
+        await acquireFlock(exited.fd, 30_000),
+        "Completed plain worker still holds its lifetime lock",
+      );
+    } finally {
+      await exited.close();
+    }
+    const continued = await execute(ctx, {
       operation: "resume",
       task_id: group.children[0].task_id,
       message: "Continue briefly",
       compact: false,
     });
-    assert.equal(
-      ((await callTuiWorker(survivor, { operation: "status" })) as any).data.pid,
-      saved.childPid,
-    );
-    await wait(ctx, saved.job);
+    const continuedGroup = await wait(ctx, continued.details.job_id);
+    assert.equal(continuedGroup.children[0].task_id, group.children[0].task_id);
+    assert.equal(continuedGroup.children[0].attempt, 2);
+    assert.notEqual(lastReady(manifestFor(continuedGroup).sessionFile).pid, saved.childPid);
+    assert.equal(await workerRunning(survivor), false);
+    const scope = await promisify(execFile)("systemctl", [
+      "--user",
+      "show",
+      workerUnit(survivor),
+      "--property=ActiveState",
+      "--value",
+    ]);
+    assert.equal(scope.stdout.trim(), "inactive");
     await execute(ctx, { operation: "reap", job_id: saved.job });
+    await execute(ctx, { operation: "reap", job_id: continued.details.job_id });
     // Explicit resume after verified reap opens a new owned attempt from session.
     const resumed = await execute(ctx, {
       operation: "resume",
@@ -1446,11 +1475,8 @@ export default function rootTest(pi: ExtensionAPI) {
     });
     const resumedGroup = await wait(ctx, resumed.details.job_id);
     assert.equal(resumedGroup.children[0].task_id, group.children[0].task_id);
-    assert.equal(resumedGroup.children[0].attempt, 2);
-    assert.notEqual(
-      ((await callTuiWorker(manifestFor(resumedGroup), { operation: "status" })) as any).data.pid,
-      saved.childPid,
-    );
+    assert.equal(resumedGroup.children[0].attempt, 3);
+    assert.notEqual(lastReady(manifestFor(resumedGroup).sessionFile).pid, saved.childPid);
     await execute(ctx, { operation: "reap", job_id: resumed.details.job_id });
     // An explicit compact of this tiny session is a safe no-op. Its subsequent
     // low-context checkpoint resume must continue normally, retaining history
@@ -1469,18 +1495,22 @@ export default function rootTest(pi: ExtensionAPI) {
     const smallNoOp = await callTuiWorker(smallWorker, { operation: "compact" });
     assert.ok(smallNoOp.ok, JSON.stringify(smallNoOp));
     assert.deepEqual(smallNoOp.data, { compaction: "not-needed", reason: "nothing-to-compact" });
-    await execute(ctx, {
+    const smallContinue = await execute(ctx, {
       operation: "resume",
       task_id: smallGroup.children[0].task_id,
       message: "Continue after the small checkpoint",
     });
-    const smallResumed = await wait(ctx, small.details.job_id);
-    const smallAfter = ((await callTuiWorker(smallWorker, { operation: "status" })) as any).data;
-    assert.equal(smallAfter.pid, smallBefore.pid);
+    const smallResumed = await wait(ctx, smallContinue.details.job_id);
+    const smallNext = manifestFor(smallResumed);
+    const smallAfter = new TuiWorkerStore(dirname(smallNext.sessionFile)).readState();
+    assert.notEqual(lastReady(smallNext.sessionFile).pid, smallBefore.pid);
+    assert.equal(await workerRunning(smallWorker), false);
     assert.equal(smallAfter.active, false);
     assert.notEqual(smallAfter.lastReport, smallBefore.lastReport);
+    assert.equal(smallResumed.children[0].task_id, smallGroup.children[0].task_id);
+    assert.equal(smallResumed.children[0].attempt, smallGroup.children[0].attempt + 1);
     assert.equal(smallResumed.children[0].task_outcome, undefined);
-    const retainedTranscript = await readFile(smallWorker.sessionFile, "utf8");
+    const retainedTranscript = await readFile(smallNext.sessionFile, "utf8");
     assert.ok(
       retainedTranscript.startsWith(smallTranscript),
       "small compaction rewrote retained session history",
@@ -1496,6 +1526,7 @@ export default function rootTest(pi: ExtensionAPI) {
       "small-session no-op unexpectedly compacted context",
     );
     await execute(ctx, { operation: "reap", job_id: small.details.job_id });
+    await execute(ctx, { operation: "reap", job_id: smallContinue.details.job_id });
     // Real root yield inventory covers native and legacy groups without waiting.
     const nativeWait = await execute(ctx, {
       task: "WAIT_FOR_PARENT mixed waits",
@@ -1732,8 +1763,33 @@ export default function rootTest(pi: ExtensionAPI) {
         true,
       );
     }
-    // A real direct human turn invalidates the previous model-reported outcome.
-    const human = manifestFor(parallelGroup, 1);
+    // #1093: a delivered plain worker exits, so no later human turn can reopen its outcome.
+    const delivered = manifestFor(parallelGroup, 1);
+    const deliveredLock = await open(
+      workerLockPath(delivered),
+      constants.O_RDWR | constants.O_NOFOLLOW,
+    );
+    try {
+      assert.ok(
+        await acquireFlock(deliveredLock.fd, 30_000),
+        "Delivered plain worker still holds its lifetime lock",
+      );
+    } finally {
+      await deliveredLock.close();
+    }
+    const deliveredScope = await promisify(execFile)("systemctl", [
+      "--user",
+      "show",
+      workerUnit(delivered),
+      "--property=ActiveState",
+      "--value",
+    ]);
+    assert.equal(deliveredScope.stdout.trim(), "inactive");
+    const settled = (await execute(ctx, { operation: "status", job_id: parallel.details.job_id }))
+      .details.group;
+    assert.equal(settled.children[1].status, "completed");
+    assert.equal(settled.children[1].task_outcome?.state, "delivered");
+    await execute(ctx, { operation: "reap", job_id: parallel.details.job_id });
     const keys = async (m: any, ...args: string[]) =>
       promisify(execFile)("tmux", [
         "-S",
@@ -1743,17 +1799,6 @@ export default function rootTest(pi: ExtensionAPI) {
         m.placement.paneId,
         ...args,
       ]);
-    await keys(human, "-l", "WAIT_FOR_PARENT direct human scope change");
-    await keys(human, "Enter");
-    await sleep(400);
-    const direct = (await execute(ctx, { operation: "status", job_id: parallel.details.job_id }))
-      .details.group;
-    assert.equal(direct.children[1].status, "running");
-    assert.equal(direct.children[1].task_outcome, undefined);
-    await keys(human, "Escape");
-    const stopped = (await terminalSnapshot(ctx, parallel.details.job_id)).details.group;
-    assert.equal(stopped.children[1].status, "cancelled");
-    await execute(ctx, { operation: "reap", job_id: parallel.details.job_id });
     // Esc on the first chain step must not advance to the next assignment.
     const cancelledChain = await execute(ctx, {
       chain: [
