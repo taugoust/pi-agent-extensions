@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { worktreeLock } from "../shared/worktree-lock.ts";
 import { localJobController } from "../shared/background-job.ts";
+import { installAgentSH } from "../sandbox/api.ts";
 
 const providerId = "offline-profile-fixture";
 const models = [
@@ -340,7 +341,7 @@ export default async function profileFixture(pi: any) {
     });
 
   if (process.env.PROFILE_FIXTURE_AGENTSH === "1") {
-    (globalThis as any).__AGENTSH_PI__ = {
+    const fixtureAgentSH = {
       getSupervisorState: () => ({
         configured: true,
         active: true,
@@ -376,6 +377,8 @@ export default async function profileFixture(pi: any) {
         renderResult: () => undefined,
       },
     };
+    // Sandbox installs its own API when it loads. Replace it once every extension has loaded.
+    pi.on("session_start", () => installAgentSH(fixtureAgentSH));
   }
 
   const provider = {
