@@ -5041,11 +5041,13 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
       const client = requireClient(state);
       if (client.mode !== "rest" || isAgentSHChild())
         throw new Error("Native child preparation requires the parent REST supervisor");
-      const auth = this.getSupervisorTransportAuthentication!();
-      if (auth.generation === undefined || !auth.incarnationId)
-        throw new Error("Native child preparation requires the supervisor identity");
+      this.getSupervisorTransportAuthentication!();
       const child = await client.prepareNativeChild(request);
       const identity = client.getTransportAuthentication();
+      if (identity.generation === undefined || !identity.incarnationId) {
+        await child.revoke();
+        throw new Error("Native child preparation requires the supervisor identity");
+      }
       return {
         cwd: child.cwd,
         revoke: child.revoke,
@@ -5053,7 +5055,7 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
           AGENTSH_SESSION_SUPERVISOR: identity.socketPath,
           AGENTSH_SESSION_ID: identity.sessionId,
           AGENTSH_SESSION_SUPERVISOR_GENERATION: String(identity.generation),
-          AGENTSH_SESSION_SUPERVISOR_INCARNATION: identity.incarnationId!,
+          AGENTSH_SESSION_SUPERVISOR_INCARNATION: identity.incarnationId,
           AGENTSH_CHILD_CAPABILITY: child.capability,
         },
       };
