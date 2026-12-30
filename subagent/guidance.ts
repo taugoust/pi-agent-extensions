@@ -1055,7 +1055,7 @@ export function requestGuidance(
     socket.on("close", () => finish(new Error("Guidance owner unavailable. No answer replay")));
     socket.on("data", (chunk) => {
       data = Buffer.concat([data, chunk]);
-      if (data.length > (input.kind === "parent-job" ? 16 * 1024 * 1024 : 48 * 1024)) {
+      if (data.length > (input.kind === "parent-job" ? 512 * 1024 : 48 * 1024)) {
         finish(new Error("Oversized guidance response"));
         return;
       }
