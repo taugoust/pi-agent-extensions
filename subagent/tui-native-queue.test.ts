@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { TuiWorkerServer } from "./tui-worker-server.ts";
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "native-queue-"));
@@ -122,6 +123,23 @@ test("parent job identity uses the exact native child and its physical checkout"
       cwd: f.root,
       placement: { ...m.placement, panePid: 123, paneStartToken: "fixture-token" },
     });
+    const offered: string[] = [];
+    const worker = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      send(_message, _mode, _source, jobId) {
+        offered.push(jobId!);
+      },
+      abort() {},
+      shutdown() {},
+    });
+    try {
+      await worker.start();
+      const jobId = `job-${"f".repeat(24)}`;
+      assert.equal(await f.manager.jobCompletion(f.owner, m.childId, jobId, "Finished"), true);
+      assert.deepEqual(offered, [jobId]);
+    } finally {
+      await worker.close();
+    }
     for (const change of [
       { childId: "foreign" },
       { ownerSessionId: "foreign" },

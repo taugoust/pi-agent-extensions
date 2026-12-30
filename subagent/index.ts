@@ -2891,6 +2891,8 @@ export default function (pi: ExtensionAPI) {
       }
       releaseLocalSubagents = installLocalSubagents({
         sessionId,
+        jobCompletion: async (childId, jobId, message) =>
+          native ? await native.jobCompletion(sessionId, childId, jobId, message) : false,
         goalCompletionWorkers: async () => {
           if (lifecycleClosing || activeSessionId !== sessionId)
             throw new Error("Subagent inventory session changed");

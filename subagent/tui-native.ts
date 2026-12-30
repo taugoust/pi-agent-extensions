@@ -1598,6 +1598,18 @@ export class TuiNativeManager {
       throw error;
     }
   }
+  async jobCompletion(owner: string, childId: string, jobId: string, message: string) {
+    const c = this.byChild(owner, childId)?.child;
+    const m = c && !c.reaped ? this.manifest(c) : undefined;
+    if (this.closed || this.owner !== owner || !m) return false;
+    const result = await callTuiWorker(m, {
+      operation: "prompt",
+      mode: "follow_up",
+      jobId,
+      message,
+    });
+    return result.ok;
+  }
   parentJobIdentity(scope: import("../shared/guidance-contract.ts").GuidanceScope) {
     const found = this.byChild(scope.ownerSessionId, scope.childId);
     const c = found?.child,
