@@ -691,7 +691,10 @@ test(
     let state = f.registry.snapshot();
     const entry = state.entries[0];
     entry.repos = ["/workspace/project"];
-    entry.tasks = [{ id: "pending-task", text: "Unfinished task", status: "pending" }];
+    entry.tasks = [
+      { id: "pending-task", text: "Unfinished task", status: "pending" },
+      { id: "verified-task", text: "Verified task", status: "in_progress" },
+    ];
     entry.child = {
       backend: "pi-auto",
       piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
@@ -731,9 +734,11 @@ test(
       user_authorized: true,
       ownerOverrideReason: "The owner explicitly accepted this stopped Draft outcome.",
       summary: "Not done. Follow-up after deployment.",
+      taskEvidence: [{ taskId: "verified-task", evidence: "Verified passing output tests." }],
     });
     assert.equal(completed.entries[0].status, "complete");
     assert.equal(completed.entries[0].tasks[0].status, "pending");
+    assert.equal(completed.entries[0].tasks[1].status, "completed");
     assert.deepEqual(calls, ["stopped", "cleanup"]);
 
     state = pausedState;

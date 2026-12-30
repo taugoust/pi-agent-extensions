@@ -239,13 +239,15 @@ export function control(event: ControlEvent): ControlResult {
           : verifiedTaskEvidence(entry, r);
       let storyIndex = 0;
       for (const task of entry.tasks) {
-        if (!verified.has(task.id)) continue;
-        task.status = r.ownerOverrideReason ? task.status : "completed";
+        const evidence = verified.get(task.id);
+        if (!evidence && (!r.ownerOverrideReason || task.status === "completed")) continue;
+        if (evidence) task.status = "completed";
         const story = (entry.story ??= emptyGoalStory());
-        const text =
-          r.userOverride === true || r.ownerOverrideReason
-            ? verified.get(task.id)!
-            : `Parent verified: ${verified.get(task.id)}`;
+        const text = evidence
+          ? r.userOverride === true
+            ? evidence
+            : `Parent verified: ${evidence}`
+          : `Left open: ${r.ownerOverrideReason}`;
         const storyId = event.storyIds[storyIndex++];
         if (!storyId) throw new Error("Missing goal event identity");
         recordGoalEvent(story, "task", text, task.id, event.now, task.status, storyId);
