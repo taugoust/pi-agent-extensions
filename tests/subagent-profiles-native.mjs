@@ -133,6 +133,7 @@ async function startParent(
     PI_SUBAGENT_BIN: launcher,
     PI_TUI_WORKER_LAUNCH_MODE: process.env.PI_TUI_WORKER_LAUNCH_MODE ?? "none",
     PI_TUI_WORKER_STATE_ROOT: stateRoot,
+    TEST_SYSTEMD_STATE: process.env.TEST_SYSTEMD_STATE,
     ...(projectTrust ? { PROFILE_FIXTURE_UNTRUSTED_PROJECT: "1" } : {}),
     ...(agentSH ? { PI_AGENTSH_MOCK_SUPERVISOR: "fixture", PROFILE_FIXTURE_AGENTSH: "1" } : {}),
   };

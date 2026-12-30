@@ -29,8 +29,10 @@ let
 in
 pkgs.runCommand "pi-subagent-profiles-native-check"
   {
+    fakeSystemd = ./fake-systemd.py;
     nativeBuildInputs = [
       pkgs.nodejs_24
+      pkgs.python3
       pkgs.coreutils
       pkgs.git
       pkgs.tmux
