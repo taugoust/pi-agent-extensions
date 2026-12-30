@@ -425,6 +425,7 @@ export type TuiWorkerLaunch = {
   parentDisposition: "native" | "guard-only" | "full" | "unavailable";
   launcher: string;
   launchMode: "guard-only" | "none" | "pi-auto-controller" | "agentsh-child";
+  agentSHChildEnvironment?: Record<string, string>;
   model?: string;
   /** Captured from the owning runtime, never accepted from model tool arguments. */
   routingEnvironment?: Record<string, string>;
@@ -745,6 +746,31 @@ export class TuiWorkerTmux {
         "PI_SESSION_ROUTING_OWNER_SESSION",
         "PI_DEDICATED_GOAL_BINDING",
       ];
+      const childSettings =
+        input.launchMode === "agentsh-child"
+          ? [
+              "AGENTSH_CONFIG",
+              "PI_AGENTSH_READ_MODE",
+              "PI_AGENTSH_REQUIRE_NETWORK_ENFORCEMENT",
+              "PI_AGENTSH_CONNECT_TIMEOUT_MS",
+              "PI_AGENTSH_TOOL_REQUEST_TIMEOUT_MS",
+              "PI_AGENTSH_COMMAND_EXECUTION_TIMEOUT_MS",
+              "PI_AGENTSH_COMMAND_TRANSPORT_SLACK_MS",
+            ]
+          : [];
+      if (input.launchMode === "agentsh-child")
+        remove.push(
+          ...childSettings,
+          "AGENTSH_DETACHED_CONTROL_TOKEN",
+          "AGENTSH_DETACHED_EVENT_TOKEN",
+          "AGENTSH_SESSION_EVENT_TOKEN",
+          "AGENTSH_DETACHED_EVENT_URL",
+          "AGENTSH_SESSION_EVENT_URL",
+          "AGENTSH_HOST_EGRESS_APPROVAL_TOKEN",
+          "AGENTSH_HOST_EGRESS_APPROVAL_CREDENTIAL_FILE",
+          "AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID",
+          "AGENTSH_HOST_EGRESS_APPROVAL_SUPERVISOR",
+        );
       const routing = input.routingEnvironment ?? {};
       if (
         Object.keys(routing).some(
@@ -766,6 +792,12 @@ export class TuiWorkerTmux {
         // Lets this worker's prompts reach the main session instead of its unwatched pane.
         ...(input.rootPromptEnvironment ?? {}),
         ...routing,
+        ...Object.fromEntries(
+          childSettings
+            .filter((key) => process.env[key] !== undefined)
+            .map((key) => [key, process.env[key]!]),
+        ),
+        ...(input.launchMode === "agentsh-child" ? input.agentSHChildEnvironment : {}),
         ...(piAutoStateDirectory ? { PI_AUTO_STATE_DIR: piAutoStateDirectory } : {}),
         ...(piAuto ? piAutoGoalHostConfigurationEnvironment(cwd) : {}),
         [TUI_WORKER_MANIFEST_ENV]: manifestPath,

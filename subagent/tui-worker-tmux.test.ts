@@ -544,6 +544,8 @@ test("worker launch commands override stale roots and retain nested inheritance"
     DISPLAY: ":private-display",
     TMUX: "/private/tmux,1,0",
     XDG_BIN_HOME: "/private/bin",
+    PI_TUI_AGENTSH_CHILD_LAUNCHER: process.execPath,
+    AGENTSH_CONFIG: "/parent/agentsh.yaml",
   };
   const stateNames = [
     "HOME",
@@ -565,6 +567,7 @@ test("worker launch commands override stale roots and retain nested inheritance"
     callerEnv: NodeJS.ProcessEnv,
     tmuxEnv: NodeJS.ProcessEnv,
     childId: string,
+    agentSHChildEnvironment?: Record<string, string>,
   ): Promise<NodeJS.ProcessEnv> => {
     for (const key of Object.keys(process.env)) delete process.env[key];
     Object.assign(process.env, callerEnv);
@@ -597,9 +600,10 @@ test("worker launch commands override stale roots and retain nested inheritance"
         paneId: "%1",
         ownershipNonce: "caller",
       },
-      parentDisposition: "native",
+      parentDisposition: agentSHChildEnvironment ? "full" : "native",
       launcher: process.execPath,
-      launchMode: "none",
+      launchMode: agentSHChildEnvironment ? "agentsh-child" : "none",
+      agentSHChildEnvironment,
     });
     assert.ok(commands[0], "launch command must reach the tmux transport");
     const shell = gateScript(commands[0]);
@@ -637,6 +641,8 @@ test("worker launch commands override stale roots and retain nested inheritance"
     DISPLAY: ":tmux-display",
     TMUX: "/tmux/server,1,0",
     XDG_BIN_HOME: "/tmux/bin",
+    AGENTSH_CONFIG: "/stale/agentsh.yaml",
+    AGENTSH_DETACHED_CONTROL_TOKEN: "tmux-control-token",
   };
   try {
     const worker = await launch(parent, stale, "subagent-child-111111111111111111111111");
@@ -667,6 +673,11 @@ test("worker launch commands override stale roots and retain nested inheritance"
     for (const name of stateNames)
       assert.equal(nested[name], worker[name], `${name} should survive nested launch`);
     assert.notEqual(nested.PI_SUBAGENT_ID, worker.PI_SUBAGENT_ID);
+    const env = { AGENTSH_CHILD_CAPABILITY: "child-capability" };
+    const full = await launch(parent, stale, "subagent-child-333333333333333333333333", env);
+    assert.equal(full.AGENTSH_CHILD_CAPABILITY, env.AGENTSH_CHILD_CAPABILITY);
+    assert.equal(full.AGENTSH_CONFIG, parent.AGENTSH_CONFIG);
+    assert.equal(full.AGENTSH_DETACHED_CONTROL_TOKEN, undefined);
   } finally {
     for (const key of Object.keys(process.env)) delete process.env[key];
     Object.assign(process.env, originalEnv);
