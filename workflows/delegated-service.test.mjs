@@ -2384,23 +2384,42 @@ test(
 );
 
 test(
-  "direct saved completion uses the existing evidence and stopped-child guards rather than " +
-    "root Goal completion",
+  "saved owner completion records unfinished tasks and PRs without " + "root Goal completion",
   async (t) => {
+    let checks = 0;
+    const ref = "github.com/acme/demo#42";
+    const pr = {
+      ref,
+      url: "https://github.com/acme/demo/pull/42",
+      state: "open",
+      ci: "failed",
+      checkedAt: 1,
+    };
+    globalThis.__testSavedPrs = {
+      PrWatchers: class {
+        sync() {}
+        stopAll() {}
+      },
+      async checkPr() {
+        checks++;
+        return { ...pr, pr: pr.url, verdict: "failed" };
+      },
+    };
+    t.after(() => delete globalThis.__testSavedPrs);
     const f = await discoveryFixture(t, false);
-    let s = await f.send({
-        action: "goals.create",
-        expectedGoalId: null,
+    const created = await f.service.manageSavedGoal(
+      {
+        scope: "saved",
+        action: "create",
+        request_id: "create-owner-completion",
         objective: "Verified parent delivery",
-      }),
-      e = s.delegatedGoals.entries[0];
-    s = await f.send({
-      action: "goals.add_task",
-      expectedGoalId: e.id,
-      expectedEntryRevision: e.revision,
-      text: "Verify output",
-    });
-    e = s.delegatedGoals.entries[0];
+        prs: [ref],
+        steps: [{ text: "Verify output", status: "pending" }],
+      },
+      f.ctx,
+    );
+    const e = created.goal;
+    checks = 0;
     const p = {
       scope: "saved",
       action: "complete",
@@ -2408,50 +2427,49 @@ test(
       request_id: "finish-direct",
       summary: "Verified passing output tests.",
     };
-    await assert.rejects(f.service.manageSavedGoal(p, f.ctx));
+    const task_evidence = [
+      { task_id: e.tasks[0].id, evidence: "Not done, follow-up after deploy" },
+    ];
+    for (const evidence of [
+      undefined,
+      task_evidence,
+      [{ task_id: e.tasks[0].id, evidence: "Verified tests passed." }],
+    ])
+      await assert.rejects(
+        f.service.manageSavedGoal(
+          { ...p, request_id: randomUUID(), task_evidence: evidence },
+          f.ctx,
+        ),
+      );
+    const owner_override_reason = "The owner asked to close this Goal and follow up after deploy.";
+    for (const reason of [" ", "é".repeat(501)])
+      await assert.rejects(
+        f.service.manageSavedGoal({ ...p, owner_override_reason: reason }, f.ctx),
+      );
+    assert.equal(checks, 3);
+    checks = 0;
     const result = await f.service.manageSavedGoal(
-      {
-        ...p,
-        request_id: "finish-evidence",
-        task_evidence: [{ task_id: e.tasks[0].id, evidence: "Inspected passing output tests." }],
-      },
+      { ...p, request_id: "finish-override", owner_override_reason, task_evidence },
       f.ctx,
     );
+    assert.equal(checks, 1);
     assert.equal(result.goal.status, "complete");
-    assert.equal(result.goal.tasks[0].status, "completed");
+    assert.equal(result.goal.tasks[0].status, "pending");
+    assert.equal(result.goal.prs[0].state, "open");
+    assert.equal(result.goal.checks[0].verdict, "failed");
+    const stored = (await new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings()).load())
+      .entries[0];
+    assert.ok(stored.summary.includes(owner_override_reason));
+    assert.ok(stored.summary.includes("Left open task 1. Verify output"));
+    assert.ok(stored.summary.includes(`Left open PR 1. ${pr.url}`));
+    assert.ok(
+      stored.story.timeline.some(
+        (event) =>
+          event.taskId === e.tasks[0].id && event.text === `Left open: ${owner_override_reason}`,
+      ),
+    );
     assert.equal(f.runtime.activeGoal, undefined);
     assert.equal(f.starts(), 0);
-    s = await f.send({
-      action: "goals.create",
-      expectedGoalId: null,
-      objective: "Linked stopped proof",
-    });
-    e = s.delegatedGoals.entries.at(-1);
-    const linked = await f.service.manageSavedGoal(
-      { scope: "saved", action: "start", goal_id: e.id, request_id: "linked-start" },
-      f.ctx,
-    );
-    const paused = await f.service.manageSavedGoal(
-      { scope: "saved", action: "pause", goal_id: e.id, request_id: "linked-pause" },
-      f.ctx,
-    );
-    const complete = {
-      scope: "saved",
-      action: "complete",
-      goal_id: e.id,
-      request_id: "linked-unproven",
-      summary: "Verified linked outcome.",
-    };
-    await assert.rejects(f.service.manageSavedGoal(complete, f.ctx));
-    execution.delegatedGoalExecutor.verifyStopped = async (entry) => {
-      assert.deepEqual(entry.child, linked.goal.child);
-    };
-    const verified = await f.service.manageSavedGoal(
-      { ...complete, request_id: "linked-proven" },
-      f.ctx,
-    );
-    assert.equal(verified.goal.status, "complete");
-    assert.deepEqual(verified.goal.child, linked.goal.child);
   },
 );
 

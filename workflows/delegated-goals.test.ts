@@ -683,7 +683,7 @@ test(
 );
 
 test(
-  "user override skips pi-auto outcome/PR gates but still requires exact " +
+  "owner override skips pi-auto outcome/PR gates but still requires exact " +
     "stop and teardown proof",
   async () => {
     const f = fixture();
@@ -725,15 +725,15 @@ test(
     const registry = new DelegatedGoalRegistry("parent", executor, () => {}, state);
     const completed = await registry.mutate("parent", {
       action: "goals.complete",
-      requestId: "ui-override",
+      requestId: "owner-override",
       expectedGoalId: entry.id,
       expectedEntryRevision: entry.revision,
       user_authorized: true,
-      userOverride: true,
-      summary: "The user explicitly accepted this stopped Draft outcome.",
+      ownerOverrideReason: "The owner explicitly accepted this stopped Draft outcome.",
+      summary: "Not done. Follow-up after deployment.",
     });
     assert.equal(completed.entries[0].status, "complete");
-    assert.equal(completed.entries[0].tasks[0].status, "completed");
+    assert.equal(completed.entries[0].tasks[0].status, "pending");
     assert.deepEqual(calls, ["stopped", "cleanup"]);
 
     state = pausedState;
@@ -753,11 +753,11 @@ test(
     await assert.rejects(
       failing.mutate("parent", {
         action: "goals.complete",
-        requestId: "ui-override-cleanup-failure",
+        requestId: "owner-override-cleanup-failure",
         expectedGoalId: entry.id,
         expectedEntryRevision: state.entries[0].revision,
         user_authorized: true,
-        userOverride: true,
+        ownerOverrideReason: "The owner accepted the partial result.",
         summary: "User override must not bypass cleanup.",
       }),
       /volume cleanup is incomplete/,

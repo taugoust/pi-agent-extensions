@@ -55,7 +55,8 @@ const DESCRIPTION = [
   "Saved goal actions: list, status, create (optional brief, steps, PR refs and repos), start, " +
     "resume, pause, clear, update (optional objective, brief, task_edits, remove_task_ids and " +
     "repos, or token_budget alone), pr (host-register/remove a Pi Auto PR) and complete " +
-    "(summary and task_evidence). Briefs are saved-Goal instructions shown in expanded results " +
+    "(summary, task_evidence, optional owner_override_reason). Briefs are saved-Goal " +
+    "instructions shown in expanded results " +
     "only. Repos default only to the repository containing the owner Pi cwd. " +
     "Container workspaces require an explicit list.",
   "Saved create/update accept an optional model selector for new coordinator attempts. " +
@@ -187,6 +188,15 @@ const Parameters = Type.Object(
         description: "What was done and how it was verified.",
       }),
     ),
+    owner_override_reason: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: 1000,
+        description:
+          "Main agent saved complete only. Quote the owner's explicit instruction to complete " +
+          "with unfinished tasks or unmerged PRs. Recorded durably as left open. Max 1000 bytes.",
+      }),
+    ),
     task_evidence: Type.Optional(
       Type.Array(
         Type.Object(
@@ -267,6 +277,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       params.parent !== undefined ||
       params.offset !== undefined ||
       params.task_evidence !== undefined ||
+      params.owner_override_reason !== undefined ||
       params.task_edits !== undefined ||
       params.prs !== undefined ||
       params.repos !== undefined ||
@@ -472,8 +483,9 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
           "in tasks.",
         "After a pause, blocker or safety limit, wait for the user to resume the goal. Task " +
           "updates never resume a goal.",
-        "To complete a verified paused goal when the user asks, use goal_manage complete with a " +
-          "summary. Don't resume it first.",
+        "To complete a paused goal when the user asks, use goal_manage complete with a summary. " +
+          "For saved Goals the main agent can supply owner_override_reason with the owner's " +
+          "explicit instruction to leave unfinished tasks and PRs open. Don't resume it first.",
         "A running saved goal belongs to its coordinator, which completes it. Don't pause or " +
           "complete it yourself unless the user asks.",
         "The main agent can own several master Goals. Use goal_manage saved create with parent " +

@@ -79,10 +79,11 @@ test(
     const f = fixture(true);
     try {
       const manage = f.tools.get("goal_manage");
+      const owner_override_reason = "The owner asked to close it.";
       assert.deepEqual(await manage.execute("status", { action: "status" }), f.state);
       for (const scope of [undefined, "saved"])
         for (const action of ["create", "update", "pause", "resume", "clear", "complete"]) {
-          await assert.rejects(manage.execute("mutate", { action, scope, parent: f.state.id }));
+          await assert.rejects(manage.execute("mutate", { action, scope, owner_override_reason }));
           assert.deepEqual(f.data.state, f.state);
         }
       for (const args of [

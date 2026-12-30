@@ -1188,14 +1188,14 @@ export class DelegatedGoalRegistry {
       if (!this.executor.verifyCleanup)
         throw new Error("Pi Auto volume, artifact and helper teardown verification is unavailable");
       await this.executor.verifyCleanup(copy(entry));
-      if (r.userOverride !== true) {
+      if (r.userOverride !== true && !r.ownerOverrideReason) {
         if (!this.executor.verifyCompletion)
           throw new Error("Pi Auto host completion verification is unavailable");
         const verification = (await this.executor.verifyCompletion(copy(entry))) || undefined;
         if (verification?.hostChecks) entry.hostChecks = copy(verification.hostChecks);
         if (verification?.hostPrs) entry.hostPrs = copy(verification.hostPrs);
       }
-    } else if (r.userOverride !== true) {
+    } else if (r.userOverride !== true && !r.ownerOverrideReason) {
       await this.executor.verifyCompletion?.(copy(entry));
     }
     Object.assign(

@@ -817,7 +817,15 @@ export async function createWorkflowGoals(
             })),
           };
     const prs = checkedPrs === undefined ? {} : { checkedPrs };
-    return { user_authorized: true, summary: params.summary, ...taskEvidence, ...prs };
+    return {
+      user_authorized: true,
+      summary: params.summary,
+      ...(params.owner_override_reason === undefined
+        ? {}
+        : { ownerOverrideReason: params.owner_override_reason.trim() }),
+      ...taskEvidence,
+      ...prs,
+    };
   }
   /** The registry request for a saved-goal mutation. */
   function savedGoalRequest(

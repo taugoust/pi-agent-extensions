@@ -9,12 +9,16 @@ import type { GoalReviewReference } from "./goal-review-contract.ts";
 import { emptyGoalStory } from "./goal-story-machine.ts";
 import { recordGoalEvent } from "./goal-story-updates.ts";
 import { validInteractionAnswer } from "../shared/task-interactions.ts";
-import { completionSummaryRejection } from "./goal/completion-summary.ts";
+import {
+  completionSummaryRejection,
+  MAX_COMPLETION_SUMMARY_LENGTH,
+} from "./goal/completion-summary.ts";
 import { validateGoalReview } from "./goal-review.ts";
 import { validateGoalLimitOverrides } from "../shared/delegated-goal-policy.ts";
 import { isFinalGoalStatus } from "../shared/goal-model.ts";
 import {
   verifiedTaskEvidence,
+  MAX_SUMMARY_LENGTH,
   applyMergeGate,
   nextStatus,
   mergeObservedMetadata,
@@ -208,11 +212,16 @@ export function control(event: ControlEvent): ControlResult {
       if (r.user_authorized !== true)
         throw new Error("Parent completion requires fresh explicit user authorization");
       const summary = typeof r.summary === "string" ? r.summary.trim() : "";
-      const rejection = completionSummaryRejection(summary);
+      const rejection = r.ownerOverrideReason
+        ? !summary || summary.length > MAX_COMPLETION_SUMMARY_LENGTH
+          ? "Supply a non-empty bounded closure summary"
+          : undefined
+        : completionSummaryRejection(summary);
       if (rejection) throw new Error(`Goal completion rejected: ${rejection}`);
       if (r.userOverride !== true) {
         verifiedTaskEvidence(entry, r);
-        if (entry.child?.backend !== "pi-auto") applyMergeGate(entry, r.checkedPrs);
+        if (entry.child?.backend !== "pi-auto" || r.ownerOverrideReason)
+          applyMergeGate(entry, r.checkedPrs, !!r.ownerOverrideReason);
       }
       if (entry.child && !event.canVerify)
         throw new Error("Cannot complete until exact owned child stop is verified");
@@ -231,18 +240,32 @@ export function control(event: ControlEvent): ControlResult {
       let storyIndex = 0;
       for (const task of entry.tasks) {
         if (!verified.has(task.id)) continue;
-        task.status = "completed";
+        task.status = r.ownerOverrideReason ? task.status : "completed";
         const story = (entry.story ??= emptyGoalStory());
         const text =
-          r.userOverride === true
+          r.userOverride === true || r.ownerOverrideReason
             ? verified.get(task.id)!
             : `Parent verified: ${verified.get(task.id)}`;
         const storyId = event.storyIds[storyIndex++];
         if (!storyId) throw new Error("Missing goal event identity");
-        recordGoalEvent(story, "task", text, task.id, event.now, "completed", storyId);
+        recordGoalEvent(story, "task", text, task.id, event.now, task.status, storyId);
       }
       entry.status = nextStatus(entry, "complete");
-      entry.summary = typeof r.summary === "string" ? r.summary.trim() : "";
+      const summary = r.ownerOverrideReason
+        ? `Owner override. ${r.ownerOverrideReason}\n${r.summary!.trim().slice(0, 2000)}`
+        : r.summary!.trim();
+      const leftOpen = r.ownerOverrideReason
+        ? [
+            ...entry.tasks.flatMap((task, index) =>
+              task.status === "completed" ? [] : [`Left open task ${index + 1}. ${task.text}`],
+            ),
+            ...(entry.checks ?? []).flatMap((check, index) =>
+              check.verdict === "ok" ? [] : [`Left open PR ${index + 1}. ${entry.prs![index].url}`],
+            ),
+          ]
+        : [];
+      const itemLimit = Math.floor((MAX_SUMMARY_LENGTH - summary.length) / (leftOpen.length + 1));
+      entry.summary = [summary, ...leftOpen.map((item) => item.slice(0, itemLimit))].join("\n");
       entry.waiting = null;
       if (entry.diagnostics) entry.diagnostics.waitDeadline = null;
       break;
