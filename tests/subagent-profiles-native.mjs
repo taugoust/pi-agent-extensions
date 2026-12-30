@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const [binaryArg, extensionArg, fixtureArg] = process.argv.slice(2);
+const [binaryArg, extensionArg, fixtureArg, bunBinary] = process.argv.slice(2);
 const binaryPath = binaryArg ?? process.env.PI_PROFILE_TEST_PI;
 if (!binaryPath) throw new Error("Pass the immutable Pi runtime binary or set PI_PROFILE_TEST_PI");
 const binary = resolve(binaryPath);
@@ -152,8 +152,10 @@ async function startParent(
   await writeFile(
     entry,
     `import fixture from ${JSON.stringify(fixture)};\n` +
-      `import extensions from ${JSON.stringify(extension)};\n` +
-      "export default async function (pi) { await fixture(pi); await extensions(pi); }\n",
+      (scenario.worktreeLockBun
+        ? "export default fixture;\n"
+        : `import extensions from ${JSON.stringify(extension)};\n` +
+          "export default async function (pi) { await fixture(pi); await extensions(pi); }\n"),
   );
   const session = persist ? ["--session", join(root, "session.jsonl")] : ["--no-session"];
   const args = [
@@ -167,7 +169,11 @@ async function startParent(
     entry,
     ...(startupDefault ? [] : ["--provider", "offline-profile-fixture", "--model", "parent"]),
   ];
-  const child = spawn(binary, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(scenario.worktreeLockBun ? bunBinary : binary, args, {
+    cwd,
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   const events = [],
     errors = [],
     bus = new EventEmitter();
