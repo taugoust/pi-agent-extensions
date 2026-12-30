@@ -22,6 +22,7 @@ import { reapExpiredRetrieved } from "./retention.js";
 import { readWatch, saveWatch, scanSupervisedWatch, serveWatches } from "./watch-runner.mjs";
 import { OUTPUT_RETENTION_MS } from "./retention.js";
 import { localJobController, parentJobBroker } from "../shared/background-job.js";
+import { installLocalSubagents } from "../shared/local-subagents.js";
 import { commandAuthority, installCommandAuthority } from "../shared/command-authority.js";
 import { currentAgentSH, installAgentSH } from "../sandbox/api.js";
 
@@ -785,8 +786,11 @@ await writeFile(
   { mode: 0o600 },
 );
 const originalSetInterval = globalThis.setInterval;
+let pollJobs;
 globalThis.setInterval = (callback, ms, ...args) =>
-  ms === 2000 ? { unref() {} } : originalSetInterval(callback, ms, ...args);
+  ms === 2000
+    ? ((pollJobs = callback), { unref() {} })
+    : originalSetInterval(callback, ms, ...args);
 backgroundJob({
   registerTool(value) {
     tool = value;
@@ -1943,6 +1947,44 @@ try {
   );
   assert.equal(inProcessReads.at(-1).actor.subagent_id, childId);
   assert.match(inProcessReads.at(-1).actor.tool_call_id, /^child-job-/);
+  const { observed, pane, childId: _child, ...template } = brokeredRecord.metadata;
+  const childTerminal = `job-${"7".repeat(24)}`,
+    mainTerminal = `job-${"8".repeat(24)}`;
+  for (const id of [childTerminal, mainTerminal]) {
+    await store.create(
+      { ...template, id, ...(id === childTerminal ? { childId } : {}) },
+      ":",
+      Buffer.alloc(0),
+    );
+    await store.publishResult(id, {
+      schemaVersion: 1,
+      status: "completed",
+      exitCode: 0,
+      finishedAt: new Date().toISOString(),
+    });
+  }
+  for (const action of ["list", "status", "output"])
+    await call(action === "list" ? { action, limit: 50 } : { action, job_id: childTerminal });
+  assert.equal(await store.isNotified(childTerminal), false);
+  await call({ action: "output", job_id: mainTerminal });
+  assert.equal(await store.isNotified(mainTerminal), true);
+  const wake = Promise.withResolvers();
+  const releaseCompletion = installLocalSubagents({
+    sessionId: "supervised-session",
+    async jobCompletion(owner, id) {
+      if (id === childTerminal) wake.resolve(owner);
+      return false;
+    },
+  });
+  pollJobs();
+  assert.equal(await wake.promise, childId);
+  releaseCompletion();
+  await parentJobBroker("supervised-session").execute(
+    { sessionId: "supervised-session", childId, cwd: work },
+    "child-terminal-output",
+    { action: "output", job_id: childTerminal },
+  );
+  assert.equal(await store.isNotified(childTerminal), true);
   // The parent doesn't take over a child's pane without its own approval.
   const approvalsBeforeParent = approvals.length;
   await call({ action: "adopt", pane_id: childPane, tmux_socket: paneSocket });

@@ -1778,6 +1778,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
         if (params.action === "start" && signal?.aborted)
           throw new Error("Background job start cancelled before launch");
         const owned = (record: JobRecord) => assertOwned(record, ownerSessionId, internal?.childId);
+        const acknowledges = (record: JobRecord) =>
+          !record.metadata.childId || record.metadata.childId === internal?.childId;
         // Supervised sessions read adopted and watched logs through AgentSH and approve adoption.
         const actor = internal?.childId
           ? {
@@ -1931,7 +1933,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
               .slice(0, params.limit ?? 20);
             const present: JobRecord[] = [];
             for (const record of records) {
-              if (record.result) {
+              if (record.result && acknowledges(record)) {
                 const marked = await service.store.markNotified(record.metadata.id);
                 if (marked === undefined) continue;
               }
@@ -1960,7 +1962,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 ? preview(record.metadata.name, 80)
                 : preview(record.metadata.command, 80),
             );
-            if (record.result) await service.store.markNotified(record.metadata.id);
+            if (record.result && acknowledges(record))
+              await service.store.markNotified(record.metadata.id);
             const streams = await service.streamOutput(record.metadata.id);
             response = toolResult(
               recordTextWithNotes(service.store, record),
@@ -1984,7 +1987,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
               match: params.match,
             });
             const finalRecord = await service.get(id);
-            if (finalRecord.result) await service.store.markNotified(id);
+            if (finalRecord.result && acknowledges(finalRecord))
+              await service.store.markNotified(id);
             const streams = await service.streamOutput(finalRecord.metadata.id);
             response = toolResult(
               `${recordLine(finalRecord)}\n${outputText(snapshot, params)}`,
