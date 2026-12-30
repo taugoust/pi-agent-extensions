@@ -9,6 +9,10 @@ import tempfile
 import time
 
 source = Path(__file__).resolve().parent.parent
+closure = subprocess.check_output([
+    "node", str(source / "nix/import-closure.mjs"), str(source),
+    "permission-gate/index.ts", "questionnaire/index.ts",
+]).decode().strip("\0").split("\0")
 with tempfile.TemporaryDirectory(prefix="pi-foreground-reload-") as tmp:
     root = Path(tmp)
     agent = root / "agent"
@@ -16,14 +20,12 @@ with tempfile.TemporaryDirectory(prefix="pi-foreground-reload-") as tmp:
     extensions.mkdir(parents=True)
     live = root / "live"
     live.mkdir()
-    folders = ("permission-gate", "questionnaire", "shared")
+    folders = sorted({Path(file).parts[0] for file in closure})
     new_source = root / "new"
-    for folder in folders:
-        destination = new_source / folder
-        shutil.copytree(source / folder, destination)
-        destination.chmod(0o700)
-        for item in destination.rglob("*"):
-            item.chmod(0o700 if item.is_dir() else 0o600)
+    for file in closure:
+        destination = new_source / file
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / file, destination)
     old_source = root / "old"
     for folder in folders:
         (old_source / folder).mkdir(parents=True)
