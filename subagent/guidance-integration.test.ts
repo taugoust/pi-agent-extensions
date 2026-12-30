@@ -159,17 +159,24 @@ test("native full child job tools use their authenticated guidance binding", asy
     quiet.enqueue(f.worker.ctx, { kind: "job", id: `job-${"a".repeat(24)}`, completion: true }),
     true,
   );
-  for (const action of ["start", "status", "output", "cancel", "reap"]) {
+  const jobId = `job-${"a".repeat(24)}`,
+    watchId = `watch-${"b".repeat(24)}`;
+  const requests = [
+    { action: "start", command: ":" },
+    ...["status", "output", "cancel", "reap"].map((action) => ({ action, job_id: jobId })),
+    { action: "adopt", pid: process.pid },
+    { action: "signal", job_id: jobId, signal: "SIGTERM" },
+    { action: "watch", log_path: join(f.root, "log"), patterns: [{ name: "x", match: "x" }] },
+    { action: "events", watch_id: watchId },
+    { action: "ack", watch_id: watchId, through_sequence: 0 },
+    { action: "unwatch", watch_id: watchId },
+    ...["list", "yield", "watches"].map((action) => ({ action })),
+  ];
+  for (const params of requests) {
     const result = await f.worker.tools
       .get("background_job")
-      .execute(
-        action,
-        action === "start" ? { action, command: ":" } : { action, job_id: `job-${"a".repeat(24)}` },
-        undefined,
-        undefined,
-        f.worker.ctx,
-      );
-    assert.equal(result.details.action, action);
+      .execute(params.action, params, undefined, undefined, f.worker.ctx);
+    assert.equal(result.details.action, params.action);
   }
   f.worker.ctx.isIdle = () => true;
   await f.worker.event("agent_settled");
@@ -178,7 +185,10 @@ test("native full child job tools use their authenticated guidance binding", asy
   assert.equal(f.worker.messages.length, 0);
   delete process.env[GUIDANCE_ENV];
   assert.throws(() => supervisedLaunch({} as any, f.root, "unverified"));
-  assert.deepEqual(calls, ["start", "status", "output", "cancel", "reap"]);
+  assert.deepEqual(
+    calls,
+    requests.map((params) => params.action),
+  );
 });
 
 test("direct and escalated guidance share the worker runtime epoch", async (t) => {

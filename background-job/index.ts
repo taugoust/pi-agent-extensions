@@ -1681,13 +1681,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
       validateJobParams(params);
       const releaseOperation = reapReservation.enter();
       try {
-        if (
-          startup.kind === "full" &&
-          isAgentSHChildProcess() &&
-          typeof readBinding() === "object" &&
-          ["start", "list", "status", "output", "cancel", "reap", "yield"].includes(params.action)
-        ) {
-          const response = await requestParentJob(toolCallId, params, signal);
+        const binding =
+          startup.kind === "full" && isAgentSHChildProcess() ? readBinding() : undefined;
+        if (typeof binding === "object") {
+          const response = await requestParentJob(binding, toolCallId, params, signal);
           consumeResult(ctx, params, response);
           return response;
         }
