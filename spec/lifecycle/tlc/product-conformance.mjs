@@ -135,6 +135,8 @@ async function productModules() {
       ...store,
       ...launch,
       ...goals,
+      ...(await import(product("tests/terminal-fixture.ts").href)),
+      ...(await import(product("subagent/tui-worker-tmux.ts").href)),
       ...executor,
       ...worktrees,
       ...reap,
@@ -460,6 +462,10 @@ async function workerStopProbe(m, root, responsive = false) {
     target = spawn(
       "systemd-run",
       ["--user", "--scope", "--quiet", "--unit", m.workerUnit({ workerEpoch }), "--"].concat(
+        "flock",
+        "--close",
+        "--nonblock",
+        join(child.directory, "pi.flock"),
         process.execPath,
         "-e",
         "console.log('up'); setInterval(() => {}, 1000)",
@@ -1170,6 +1176,15 @@ async function hungWatchProbe(m, root) {
     child.started = true;
     child.launch = { rec: "started", confirmedBy: "dispatch" };
     manager = managerFixture(m, join(root, "manager"), group);
+    const paneCommands = [];
+    manager.tmux = new m.TuiWorkerTmux(
+      "tmux",
+      m.terminalFixture({
+        async closePane(socket, pane, condition) {
+          paneCommands.push({ socket, pane, condition });
+        },
+      }),
+    );
     let store = new m.TuiWorkerStore(child.directory, true);
     let manifest = {
       protocol: 1,
@@ -1632,12 +1647,7 @@ async function hungWatchProbe(m, root) {
         () => false,
       ));
     // Use the real dead-worker reap path. Only pane observation and the final tmux I/O are fake.
-    const paneCommands = [];
     manager.tmux.reap = actualPaneReap;
-    manager.tmux.run = async (socket, args) => {
-      paneCommands.push({ socket, args });
-      return "";
-    };
     const deadReap = await run("user control. Force reap dead worker after Goal shutdown", () =>
       reap(true),
     );
@@ -1648,7 +1658,10 @@ async function hungWatchProbe(m, root) {
       tombstone.accepted &&
       tombstone.value.workerEpoch === manifest.workerEpoch &&
       paneCommands.length === 1 &&
-      paneCommands[0].args[0] === "if-shell" &&
+      paneCommands[0].socket === manifest.placement.socketPath &&
+      paneCommands[0].pane === manifest.placement.paneId &&
+      paneCommands[0].condition.tags["@pi_tui_worker_nonce"] ===
+        manifest.placement.ownershipNonce &&
       m.watchRunner.readWatch(watchFile).status === "stopped";
     Object.assign(trace.at(-1), {
       paneCommands,
@@ -1737,8 +1750,8 @@ async function hungWatchProbe(m, root) {
       workerEpoch: priorManifest.workerEpoch,
       paneId: priorManifest.placement.paneId,
     });
-    m.atomicPrivateJson(join(manager.root, "groups", `${ordinaryTask.id}.json`), ordinaryTask);
     manager.groups.set(ordinaryTask.id, ordinaryTask);
+    manager.save(ordinaryTask);
     manager.tmux.resolveCaller = async () => priorManifest.placement;
     const savedLauncher = process.env.PI_TUI_WORKER_LAUNCHER,
       savedMode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
@@ -1980,11 +1993,8 @@ async function forceProbe(m, root) {
     includedChanges: false,
   };
   // Cleanup authenticates the exact recently reaped attempt against retained disk inventory.
-  await fs.mkdir(join(root, "manager", "groups"), { recursive: true, mode: 0o700 });
-  await fs.writeFile(join(root, "manager", "groups", `${group.id}.json`), JSON.stringify(group), {
-    mode: 0o600,
-  });
   const manager = managerFixture(m, join(root, "manager"), group);
+  m.TuiNativeManager.prototype.save.call(manager, group);
   const store = new m.TuiWorkerStore(child.directory, true);
   await fs.writeFile(
     store.path("session.jsonl"),
@@ -2010,6 +2020,7 @@ async function forceProbe(m, root) {
         {
           operation: "reap",
           job_id: group.id,
+          cleanup_worktree: true,
         },
         group.owner,
       ),
@@ -2026,6 +2037,7 @@ async function forceProbe(m, root) {
         job_id: group.id,
         force: true,
         reason: "Keep the dirty and unmerged work for user review",
+        cleanup_worktree: true,
       },
       group.owner,
     );
