@@ -136,7 +136,7 @@ async function startParent(
     PI_TUI_WORKER_STATE_ROOT: stateRoot,
     TEST_SYSTEMD_STATE: process.env.TEST_SYSTEMD_STATE,
     ...(projectTrust ? { PROFILE_FIXTURE_UNTRUSTED_PROJECT: "1" } : {}),
-    ...(agentSH ? { PI_AGENTSH_MOCK_SUPERVISOR: "fixture", PROFILE_FIXTURE_AGENTSH: "1" } : {}),
+    ...(agentSH ? { PROFILE_FIXTURE_AGENTSH: "1" } : {}),
   };
   if (projectTrust) {
     await mkdir(join(cwd, ".pi", "agents"), { recursive: true });
