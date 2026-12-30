@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
-  AgentSHCredentialMismatchError,
   currentAgentSH,
   type AgentSHPiAPI,
   type AgentSHTransportAuthentication,
@@ -181,7 +180,8 @@ export function workerCommandAuthority(
     try {
       auth = bridge.getSupervisorTransportAuthentication();
     } catch (error) {
-      if (error instanceof AgentSHCredentialMismatchError) return false;
+      // Matched by name. A retained client can come from another module instance after /reload.
+      if (error instanceof Error && error.name === "AgentSHCredentialMismatchError") return false;
       throw error;
     }
     return Boolean(
