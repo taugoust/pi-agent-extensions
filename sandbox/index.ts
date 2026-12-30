@@ -1250,7 +1250,6 @@ function showApprovalPrompt(
   choices: ApprovalChoice[],
   signal: AbortSignal,
 ): Promise<string | undefined> {
-  const ctx = state.ctx!;
   const presentation = approvalPresentation(approval);
   const title = [presentation.title, ...presentation.details].join("\n");
   const options = choices.map((candidate) => candidate.label);
@@ -1258,13 +1257,7 @@ function showApprovalPrompt(
     const result = state.promptChain.then(() =>
       localSignal.aborted
         ? undefined
-        : showTerminalApprovalPrompt(
-            ctx,
-            presentation,
-            choices,
-            localSignal,
-            () => state.pendingCount,
-          ),
+        : showTerminalApprovalPrompt(state, presentation, choices, localSignal),
     );
     state.promptChain = result.then(
       () => undefined,
@@ -1277,12 +1270,12 @@ function showApprovalPrompt(
 }
 
 function showTerminalApprovalPrompt(
-  ctx: ExtensionContext,
+  state: SupervisorState,
   presentation: ReturnType<typeof approvalPresentation>,
   choices: ApprovalChoice[],
   signal: AbortSignal,
-  pendingCount: () => number,
 ): Promise<string | undefined> {
+  const ctx = state.ctx!;
   const title = [presentation.title, ...presentation.details].join("\n");
   const options = choices.map((candidate) => candidate.label);
   if (ctx.mode !== "tui" || typeof ctx.ui.custom !== "function") {
@@ -1331,7 +1324,7 @@ function showTerminalApprovalPrompt(
           }
         },
         render(width: number) {
-          const pending = pendingCount();
+          const pending = state.pendingCount;
           if (cachedLines && cachedWidth === width && cachedPending === pending) return cachedLines;
           cachedPending = pending;
           const renderWidth = Math.max(1, width);
