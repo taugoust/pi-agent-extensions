@@ -689,6 +689,36 @@ process.stdin.on("end", () => {
     importedModule.RestSupervisorClient ?? importedModule.default?.RestSupervisorClient;
   assert(typeof RestSupervisorClient === "function", "REST client export is missing");
 
+  await check("native child activation failure revokes the prepared capability", async () => {
+    clearAgentSHEnv();
+    const supervisor = await withRestSupervisor(async ({ url }) => {
+      if (url.endsWith("/prepare")) return { capability: fixtureCapability, cwd: "/checkout" };
+      return url.endsWith("/activate") ? { statusCode: 409 } : { ok: true };
+    });
+    const client = new RestSupervisorClient(supervisor.socketPath, { session_id: "sess-child" });
+    try {
+      await client
+        .prepareNativeChild({
+          subagent_id: "child",
+          request_id: "request",
+          depth: 1,
+          cwd: "/checkout",
+        })
+        .then(
+          () => assert(false),
+          () => undefined,
+        );
+      deepStrictEqual(
+        supervisor.requests.map((r) => path.basename(r.url)),
+        ["prepare", "activate", "revoke"],
+      );
+      deepStrictEqual(supervisor.requests[2].body, { capability: fixtureCapability });
+    } finally {
+      await client.dispose();
+      await supervisor.close();
+    }
+  });
+
   await check("full REST boundary authenticates every buffered and streaming route", async () => {
     const parentToken = "boundary-parent-token";
     const routes = [

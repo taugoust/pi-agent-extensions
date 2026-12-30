@@ -241,6 +241,13 @@ export type AgentSHEditFileOptions = {
   signal?: AbortSignal;
 };
 
+export type AgentSHNativeChildRequest = {
+  subagent_id: string;
+  request_id: string;
+  depth: number;
+  cwd: string;
+};
+
 export type AgentSHSpawnSubagentOptions = {
   actor?: AgentSHActor;
   signal?: AbortSignal;

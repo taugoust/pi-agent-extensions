@@ -190,6 +190,7 @@ import type {
   AgentSHApprovalRequest,
   AgentSHApprovalRequestResult,
   AgentSHReadFileResult,
+  AgentSHNativeChildRequest,
   AgentSHPiAPI,
   AgentSHWatchReadGrant,
   AgentSHTransportAuthentication,
@@ -3256,6 +3257,27 @@ export class RestSupervisorClient {
     } finally {
       this.#finishSubagentRequest();
     }
+  }
+
+  async prepareNativeChild(params: AgentSHNativeChildRequest) {
+    const path = this.toolPath("remote_subagent");
+    const child = await this.request<{ capability: string; cwd: string }>(
+      "POST",
+      `${path}/prepare`,
+      params,
+    );
+    const revoke = async () => {
+      await this.request("POST", `${path}/revoke`, { capability: child.capability });
+    };
+    try {
+      if (!child.capability || child.cwd !== params.cwd)
+        throw new Error("AgentSH refused the native child's requested checkout");
+      await this.request("POST", `${path}/activate`, { capability: child.capability });
+    } catch (error) {
+      await revoke();
+      throw error;
+    }
+    return { ...child, revoke };
   }
 
   async resolveApproval(approvalId: string, resolution: ApprovalResolution) {
