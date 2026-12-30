@@ -195,6 +195,7 @@ const fakeBackend = {
 };
 
 const store = new JobStore(join(root, "state"), join(root, "runtime"));
+await store.migrateMembership();
 const manager = new BackgroundJobManager(store, fakeBackend);
 
 const view = (record) => ({ status: record.status, result: record.result?.status });
