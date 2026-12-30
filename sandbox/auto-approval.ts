@@ -114,9 +114,9 @@ export function neverAutoReason(approval: ApprovalRequest): string | undefined {
     if (
       redactCommandLine(subject) !== subject ||
       new RegExp(
-        String.raw`https?:\/\/[^\s/]*@|[?&][^=&#\s]*(?:token|key|secret|password|signature|auth)` +
-          String.raw`[^=&#\s]*=|(?:authorization|cookie|api[-_]?key|password|credential)` +
-          String.raw`["'\s]*[:=]|--(?:user|proxy-user)\b`,
+        String.raw`[a-z][a-z0-9+.-]*:\/\/[^\s/]*@|[?&][^=&#\s]*(?:key|signature|auth)` +
+          String.raw`[^=&#\s]*=|authorization|cookie|api[-_]?key|password|credential|token|secret|` +
+          String.raw`(?:^|\s)(?:--(?:user|proxy-user)|-u)(?:\s|=)`,
         "i",
       ).test(subject)
     )
