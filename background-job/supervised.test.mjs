@@ -23,6 +23,8 @@ import { readWatch, saveWatch, scanSupervisedWatch, serveWatches } from "./watch
 import { OUTPUT_RETENTION_MS } from "./retention.js";
 import { localJobController, parentJobBroker } from "../shared/background-job.js";
 import { installLocalSubagents } from "../shared/local-subagents.js";
+import { TuiWorkerServer } from "../subagent/tui-worker-server.js";
+import { TuiWorkerStore } from "../subagent/tui-worker-store.js";
 import { commandAuthority, installCommandAuthority } from "../shared/command-authority.js";
 import { currentAgentSH, installAgentSH } from "../sandbox/api.js";
 
@@ -1990,6 +1992,42 @@ try {
   await call({ action: "adopt", pane_id: childPane, tmux_socket: paneSocket });
   assert.equal(approvals.length, approvalsBeforeParent + 1, "the parent reused a child's pane");
   assert.equal(approvals.at(-1).actor.kind, "tool");
+
+  const latchStore = new TuiWorkerStore(join(work, "brokered-job-latch"), true);
+  latchStore.writeManifest({
+    ...JSON.parse(await readFile(verificationManifestPath, "utf8")),
+    childId,
+    controlSocket: latchStore.path("control.sock"),
+    sessionFile: latchStore.path("session.jsonl"),
+  });
+  const latchWorker = new TuiWorkerServer(latchStore, {
+    isIdle: () => true,
+    send() {},
+    abort() {},
+    shutdown() {},
+  });
+  const cancelledChild = await call({ action: "start", command: "sleep 300" });
+  const cancelledId = cancelledChild.details.job_id;
+  await store.replaceMetadata({ ...(await store.readMetadata(cancelledId)), childId });
+  latchWorker.awaitJobIds([cancelledId]);
+  const cancelWake = Promise.withResolvers();
+  const releaseCancelWake = installLocalSubagents({
+    sessionId: "supervised-session",
+    async jobCompletion(owner, id) {
+      if (id === cancelledId) {
+        latchWorker.consumeJobWake([{ kind: "job", id }]);
+        cancelWake.resolve(owner);
+      }
+      return false;
+    },
+  });
+  await call({ action: "cancel", job_id: cancelledId });
+  assert.equal(await store.isNotified(cancelledId), false);
+  pollJobs();
+  assert.equal(await cancelWake.promise, childId);
+  assert.equal(latchWorker.state.waitingJobIds, undefined);
+  releaseCancelWake();
+  await latchWorker.close();
 
   // An AgentSH child asks AgentSH the same way, and the parent's relay answers it. Its pid
   // adoption reads the log in process.

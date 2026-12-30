@@ -37,6 +37,7 @@ sources=(
   shared/runtime-lifetime.test.ts
   shared/verification-worker.test.ts
   subagent/readonly-job-ancestry.test.ts
+  subagent/tui-worker-server.ts
 )
 background_tests=(
   execution-machine.test.mjs verification-launch-machine.test.mjs execution-adoption.test.mjs
