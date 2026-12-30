@@ -22,6 +22,7 @@ import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
 import { workerRunning } from "./worker-scope.ts";
+import { publishNativeGroupMembership, removeNativeGroupMembership } from "./native-group-store.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { ownedWorktrees, worktreeGit } from "../shared/subagent-worktrees.ts";
@@ -1394,7 +1395,7 @@ export default function rootTest(pi: ExtensionAPI) {
     const childSession = JSON.parse(
       (await readFile(survivor.sessionFile, "utf8")).split("\n")[0],
     ).id;
-    atomicPrivateJson(nestedPath, {
+    const nested = {
       ...retained,
       id: nestedId,
       owner: childSession,
@@ -1409,14 +1410,18 @@ export default function rootTest(pi: ExtensionAPI) {
           started: false,
           reaped: false,
           report: undefined,
+          workerSessionId: undefined,
         },
       ],
-    });
+    };
+    publishNativeGroupMembership(process.env.PI_TUI_WORKER_STATE_ROOT!, nested);
+    atomicPrivateJson(nestedPath, nested);
     try {
       const tasks = await execute(ctx, { operation: "tasks" });
       assert.ok(tasks.details.descendants.some((nested: any) => nested.job_id === nestedId));
     } finally {
       await rm(nestedPath);
+      removeNativeGroupMembership(process.env.PI_TUI_WORKER_STATE_ROOT!, nested);
     }
     // Resume a still-live idle task preserves the exact Pi process.
     await execute(ctx, {
