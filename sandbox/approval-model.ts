@@ -168,6 +168,13 @@ export function approvalTitle(a: ApprovalRequest) {
   return `${kind}: ${target}`;
 }
 
+export function approvalNoticeTitle(a: ApprovalRequest) {
+  const target = a.target || a.command_id || a.id;
+  return displayText(`${a.kind || "approval"} ${target}`)
+    .replace(/\/nix\/store\/[^\s]+/g, (path) => posixPath.basename(path))
+    .slice(0, 120);
+}
+
 export function approvalActor(a: ApprovalRequest): ApprovalRequest["actor"] {
   if (a.actor && typeof a.actor === "object") return a.actor;
   const nested = a.fields?.actor;
