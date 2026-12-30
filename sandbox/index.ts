@@ -183,7 +183,7 @@ import {
   flushSubagentStdout,
 } from "./subagent-stream.js";
 import { normalizeSubagentTerminal } from "./subagent-terminal.js";
-import { installAgentSH } from "./api.js";
+import { AgentSHCredentialMismatchError, installAgentSH } from "./api.js";
 import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 import type {
   AgentSHExecutionTarget,
@@ -5085,7 +5085,9 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
         (state.metadata?.supervisor_incarnation_id !== undefined &&
           authentication.incarnationId !== state.metadata.supervisor_incarnation_id)
       )
-        throw new Error("Host helper credentials do not match the active REST supervisor");
+        throw new AgentSHCredentialMismatchError(
+          "Host helper credentials do not match the active REST supervisor",
+        );
       return authentication;
     },
     piAutoGoalHostBinding(token: string) {
