@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { installAgentSH } from "../sandbox/api.ts";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -438,8 +439,20 @@ test("#628 dead-owner reap settles watches without a shutdown hook or daemon rec
   }
 });
 
-test("#378 dead worker observation cancels its jobs before reap removes them", async () => {
+test("#378 dead worker reap tolerates a replacement AgentSH parent session", async () => {
   const f = await deadJobFixture(false);
+  f.manifest.agentSHChildEnvironment = {
+    AGENTSH_CHILD_CAPABILITY: "child",
+    AGENTSH_SESSION_ID: "old",
+  };
+  let revoked = 0;
+  let currentSession = "old";
+  const release = installAgentSH({
+    getSupervisorState: () => ({ sessionId: currentSession }),
+    revokeNativeChild: async () => {
+      revoked++;
+    },
+  } as any);
   const native: any = Object.create(TuiNativeManager.prototype);
   native.tmux = f.tmux;
   native.confirmLaunch = () => {};
@@ -448,13 +461,18 @@ test("#378 dead worker observation cancels its jobs before reap removes them", a
   const child: any = { state: "running", spec: {} };
   try {
     await native.workerGone({}, child);
+    assert.equal(revoked, 1);
     assert.equal((await f.manager.get(f.id)).status, "cancelled");
     assert.equal((await f.manager.get(f.foreign)).status, "running");
     assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), true);
+    currentSession = "new";
     await f.tmux.reap(f.manifest);
     assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), false);
     assert.equal(child.state, "lost");
+    assert.equal(revoked, 1);
+    assert.ok(f.calls.includes("kill-pane"));
   } finally {
+    release();
     delete process.env.PI_CODING_AGENT_DIR;
     await rm(f.root, { recursive: true, force: true });
   }
