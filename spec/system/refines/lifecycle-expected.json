@@ -266,6 +266,13 @@
     "disagreement": "D5"
   },
   {
+    "move": "cancel",
+    "fields": [".jobs.*.phase", ".jobs.*.phase", ".workers.*.outcome", ".workers.*.phase"],
+    "workers": ["Waiting/NoGoal->Finished/NoGoal"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
     "move": "launchFail",
     "fields": [".workers.*.outcome", ".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
     "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/Paused->Finished/Paused"],
