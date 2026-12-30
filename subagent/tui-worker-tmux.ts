@@ -782,7 +782,9 @@ export class TuiWorkerTmux {
       )
         throw new Error("Invalid private routing environment");
       if (input.launchMode === "agentsh-child") {
-        nativeChild = await currentAgentSH()!.prepareNativeChild({
+        const agentSH = currentAgentSH();
+        if (!agentSH) throw new Error("AgentSH ended before its native child was prepared");
+        nativeChild = await agentSH.prepareNativeChild({
           subagent_id: input.childId,
           request_id: `native-${workerEpoch}`,
           depth: 1,
@@ -931,13 +933,20 @@ export class TuiWorkerTmux {
         throw error;
       }
     } catch (error) {
-      if (nativeChild && !paneRequested) await nativeChild.revoke();
+      let failure = error;
+      if (nativeChild && !paneRequested)
+        await nativeChild.revoke().catch((revokeError: unknown) => {
+          failure = new AggregateError(
+            [error, revokeError],
+            "Native child launch failed and its capability was not revoked",
+          );
+        });
       const failureKind = protocol.failed({
         processRequested: paneRequested,
         exclusiveConflict: (error as NodeJS.ErrnoException)?.code === "EEXIST",
       });
-      if (failureKind === "beforeProcess") throw new LaunchFailedBeforeProcess(error);
-      throw error;
+      if (failureKind === "beforeProcess") throw new LaunchFailedBeforeProcess(failure);
+      throw failure;
     } finally {
       if (groupKey) {
         const users = this.groupLaunchUsers.get(groupKey)! - 1;
