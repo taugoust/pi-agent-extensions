@@ -1294,8 +1294,7 @@ export class TuiWorkerTmux {
   /** Stops the attempt's whole process tree and records that it was stopped by force. */
   async forceStop(manifest: TuiWorkerManifest): Promise<TuiWorkerStopProof> {
     await stopWorkerScope(manifest);
-    if (manifest.agentSHChildEnvironment)
-      await revokeWorkerChild(agentSH, manifest.agentSHChildEnvironment);
+    await revokeWorkerChild(agentSH, manifest.agentSHChildEnvironment);
     const stopped: TuiWorkerStopProof = {
       workerEpoch: manifest.workerEpoch,
       paneId: manifest.placement.paneId,
@@ -1312,8 +1311,7 @@ export class TuiWorkerTmux {
     const terminal = this.terminalFor(manifest.placement);
     terminal.preflightMutations();
     await stopWorkerScope(manifest);
-    if (manifest.agentSHChildEnvironment)
-      await revokeWorkerChild(agentSH, manifest.agentSHChildEnvironment);
+    await revokeWorkerChild(agentSH, manifest.agentSHChildEnvironment);
     await terminal.removePane(manifest.placement);
   }
   /** Stops a launch that never wrote its manifest. Its intent names the attempt's scope. */
@@ -1339,8 +1337,7 @@ export class TuiWorkerTmux {
     if (typeof intent.workerEpoch !== "string" || !/^[a-f0-9]{32}$/.test(intent.workerEpoch))
       throw new Error("Launch intent names no worker scope");
     await stopWorkerScope({ workerEpoch: intent.workerEpoch });
-    if (intent.agentSHChildEnvironment)
-      await revokeWorkerChild(agentSH, intent.agentSHChildEnvironment);
+    await revokeWorkerChild(agentSH, intent.agentSHChildEnvironment);
     let pane: TuiWorkerPlacement | undefined;
     try {
       pane = readPrivateJson(store.path("launch-pane.json")) as TuiWorkerPlacement;
@@ -1370,8 +1367,7 @@ export class TuiWorkerTmux {
   async cancelDeadJobs(
     manifest: Pick<TuiWorkerManifest, "sessionFile" | "agentSHChildEnvironment">,
   ): Promise<void> {
-    if (manifest.agentSHChildEnvironment)
-      await revokeWorkerChild(agentSH, manifest.agentSHChildEnvironment);
+    await revokeWorkerChild(agentSH, manifest.agentSHChildEnvironment);
     // Without a session header, a proven-dead worker could not have registered jobs.
     const sessionId = await workerJobSessionId(manifest.sessionFile, true, true);
     if (!sessionId) return;
@@ -1603,8 +1599,7 @@ export class TuiWorkerTmux {
     // while the retained coordinator pane is still available on failure.
     await options.beforeRemove?.();
     await this.reapDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
-    if (manifest.agentSHChildEnvironment)
-      await revokeWorkerChild(agentSH, manifest.agentSHChildEnvironment);
+    await revokeWorkerChild(agentSH, manifest.agentSHChildEnvironment);
     await terminal.removePane(placement);
     atomicPrivateJson(store.path("reaped.json"), {
       workerEpoch: manifest.workerEpoch,
