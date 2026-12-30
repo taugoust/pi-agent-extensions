@@ -13,6 +13,7 @@ import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { callTuiWorker, awaitTuiWorkerVerification } from "./tui-worker-client.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { resolveAgentProfileLaunch } from "./profiles.ts";
+import { installAgentSH } from "../sandbox/api.ts";
 
 test(
   "worker trust skips only unresolved asks without persisting trust or loading project " + "policy",
@@ -724,9 +725,8 @@ test("profile tools activate extensions", async () => {
   }
 });
 
-test(
-  "worker extension with missing selected guard authority never dispatches prompts or " + "tools",
-  async () => {
+for (const launchMode of ["guard-only", "agentsh-child"] as const)
+  test(`worker waits for ${launchMode} before admitting prompts and tools`, async () => {
     const root = await mkdtemp(join(tmpdir(), "pi-guard-"));
     const store = new TuiWorkerStore(root);
     const manifest: TuiWorkerManifest = {
@@ -741,7 +741,14 @@ test(
       controlToken: "d".repeat(64),
       controlSocket: join(root, "control.sock"),
       sessionFile: join(root, "session.jsonl"),
-      launchMode: "guard-only",
+      launchMode,
+      agentSHChildEnvironment: {
+        AGENTSH_CHILD_CAPABILITY: "child-capability",
+        AGENTSH_SESSION_SUPERVISOR: "/child.sock",
+        AGENTSH_SESSION_ID: "session",
+        AGENTSH_SESSION_SUPERVISOR_GENERATION: "1",
+        AGENTSH_SESSION_SUPERVISOR_INCARNATION: "incarnation",
+      },
       tools: ["read", "fetch", "background_job"],
       placement: {
         socketPath: "/tmp/tmux",
@@ -756,6 +763,19 @@ test(
     const previous = process.env.PI_TUI_WORKER_MANIFEST;
     process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
     const manifestPath = store.path("manifest.json");
+    let attached = false;
+    const release = installAgentSH({
+      getSupervisorTransportAuthentication: () => {
+        if (!attached) throw new Error("Not attached");
+        return {
+          socketPath: "/child.sock",
+          sessionId: "session",
+          generation: 1,
+          incarnationId: "incarnation",
+          headers: { "X-AgentSH-Child-Capability": "child-capability" },
+        };
+      },
+    } as any);
     const handlers = new Map<string, Function>();
     let sent = 0,
       aborted = 0,
@@ -813,6 +833,12 @@ test(
       for (const toolName of ["read", "fetch", "background_job"]) {
         assert.equal(handlers.get("tool_call")!({ toolName }, ctx).block, true);
       }
+      if (launchMode === "agentsh-child") {
+        attached = true;
+        await callTuiWorker(manifest, { operation: "prompt", mode: "steer", message: "run" });
+        assert.equal(sent, 1);
+        attached = false;
+      }
       handlers.get("message_end")!(
         { message: { role: "assistant", stopReason: "toolUse", content: [] } },
         ctx,
@@ -830,13 +856,13 @@ test(
       assert.ok(aborted > 0);
       assert.ok(shutdown > 0);
     } finally {
+      release();
       await handlers.get("session_shutdown")?.({}, ctx);
       if (previous === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
       else process.env.PI_TUI_WORKER_MANIFEST = previous;
       await rm(root, { recursive: true, force: true });
     }
-  },
-);
+  });
 
 test(
   "owned-job cancellation requires a controller only for workers with " + "background_job",

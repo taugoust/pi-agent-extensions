@@ -161,6 +161,23 @@ export function workerCommandAuthority(
   bridge: AgentSHPiAPI | undefined = agentSH,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
+  if (manifest.launchMode === "agentsh-child") {
+    try {
+      const child = manifest.agentSHChildEnvironment;
+      const auth = bridge?.getSupervisorTransportAuthentication?.();
+      return Boolean(
+        child?.AGENTSH_CHILD_CAPABILITY &&
+        auth &&
+        auth.headers["X-AgentSH-Child-Capability"] === child.AGENTSH_CHILD_CAPABILITY &&
+        auth.socketPath === child.AGENTSH_SESSION_SUPERVISOR &&
+        auth.sessionId === child.AGENTSH_SESSION_ID &&
+        String(auth.generation) === child.AGENTSH_SESSION_SUPERVISOR_GENERATION &&
+        auth.incarnationId === child.AGENTSH_SESSION_SUPERVISOR_INCARNATION,
+      );
+    } catch {
+      return false;
+    }
+  }
   return manifest.assignedGoal?.backend === "pi-auto"
     ? piAutoGoalCommandAuthority(manifest, bridge, env)
     : manifest.launchMode !== "guard-only" || nativeGuardActive;

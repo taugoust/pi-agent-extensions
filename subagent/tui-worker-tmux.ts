@@ -1009,6 +1009,9 @@ export class TuiWorkerTmux {
       paneProcessToken,
       execution: placement.backend ?? "tmux",
       launchMode: input.launchMode,
+      ...(input.agentSHChildEnvironment
+        ? { agentSHChildEnvironment: input.agentSHChildEnvironment }
+        : {}),
       acceptance: input.acceptance ?? [],
       verification: input.verification,
       tools: input.tools,
