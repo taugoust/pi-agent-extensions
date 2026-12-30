@@ -388,6 +388,7 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
   editFile(path: string, edits: AgentSHEdit[], options?: AgentSHEditFileOptions): Promise<unknown>;
   spawnSubagent(params: JsonObject, options?: AgentSHSpawnSubagentOptions): Promise<unknown>;
   prepareNativeChild(request: AgentSHNativeChildRequest): Promise<AgentSHNativeChild>;
+  revokeNativeChild(environment: Record<string, string>): Promise<void>;
   subagentAdapter?: AgentSHSubagentAdapter;
   resolveApproval(approvalId: string, resolution: AgentSHApprovalResolution): Promise<unknown>;
   /** Ask AgentSH for a pane or process approval and wait for the answer. */

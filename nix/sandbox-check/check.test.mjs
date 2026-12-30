@@ -2504,7 +2504,12 @@ process.stdin.on("end", () => {
       AGENTSH_SESSION_SUPERVISOR_INCARNATION: "incarnation",
       AGENTSH_CHILD_CAPABILITY: fixtureCapability,
     });
-    await child.revoke();
+    await api.revokeNativeChild(child.env);
+    await api.revokeNativeChild({ ...child.env, AGENTSH_SESSION_SUPERVISOR_INCARNATION: "gone" });
+    deepStrictEqual(
+      supervisor.requests.filter((r) => r.url.endsWith("/revoke")).map((r) => r.body),
+      [{ capability: fixtureCapability }],
+    );
     assert(
       api.toSupervisorPath("/real/project/input.pdf") === "/workspace/input.pdf",
       "shared API did not map the real workspace",
@@ -2534,8 +2539,9 @@ process.stdin.on("end", () => {
       "shared API did not forward the binary line ceiling",
     );
 
-    await shutdownSession(pi);
     await supervisor.close();
+    await api.revokeNativeChild(child.env);
+    await shutdownSession(pi);
   });
 
   // Present malformed live timeout metadata fails closed; only omission by

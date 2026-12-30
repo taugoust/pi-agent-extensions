@@ -3266,9 +3266,7 @@ export class RestSupervisorClient {
       `${path}/prepare`,
       params,
     );
-    const revoke = async () => {
-      await this.request("POST", `${path}/revoke`, { capability: child.capability });
-    };
+    const revoke = () => this.revokeNativeChild(child.capability);
     try {
       if (!child.capability || child.cwd !== params.cwd)
         throw new Error("AgentSH refused the native child's requested checkout");
@@ -3278,6 +3276,19 @@ export class RestSupervisorClient {
       throw error;
     }
     return { ...child, revoke };
+  }
+
+  async revokeNativeChild(capability: string) {
+    try {
+      await this.#requestOnce("POST", `${this.toolPath("remote_subagent")}/revoke`, { capability });
+    } catch (error) {
+      if (
+        error instanceof SafeSupervisorConnectError ||
+        (error instanceof RestHTTPError && restHTTPErrorIsSessionNotFound(error))
+      )
+        return;
+      throw error;
+    }
   }
 
   async resolveApproval(approvalId: string, resolution: ApprovalResolution) {
@@ -5045,6 +5056,23 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
           AGENTSH_CHILD_CAPABILITY: child.capability,
         },
       };
+    },
+    async revokeNativeChild(environment) {
+      const client = state.client;
+      if (client?.mode !== "rest" || isAgentSHChild())
+        throw new Error("Native child revocation requires the parent REST supervisor");
+      const auth = client.getTransportAuthentication();
+      if (
+        auth.incarnationId &&
+        auth.incarnationId !== environment.AGENTSH_SESSION_SUPERVISOR_INCARNATION
+      )
+        return;
+      if (
+        auth.sessionId !== environment.AGENTSH_SESSION_ID ||
+        auth.socketPath !== environment.AGENTSH_SESSION_SUPERVISOR
+      )
+        throw new Error("Native child revocation requires its parent supervisor");
+      await client.revokeNativeChild(environment.AGENTSH_CHILD_CAPABILITY!);
     },
     async resolveApproval(approvalId, resolution) {
       return await requireApprovalClient(state).resolveApproval(approvalId, resolution);
