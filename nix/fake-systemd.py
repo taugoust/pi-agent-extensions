@@ -18,7 +18,8 @@ def record(unit):
 def alive(pid):
     try:
         return pathlib.Path(f"/proc/{pid}/stat").read_text().split(") ")[1][0] != "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # The process exited between opening and reading its stat file.
         return False
 
 if pathlib.Path(sys.argv[0]).name == "systemd-run":
