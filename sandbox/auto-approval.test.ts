@@ -132,18 +132,7 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     { id: "package", kind: "package", target: "npm install x" },
     { id: "skill", kind: "skillcheck", target: "skill" },
     { id: "unknown", kind: "mystery", target: "x" },
-    {
-      id: "draft-landing",
-      kind: "approval",
-      rule: "approve-restricted-draft-landing",
-      fields: { paths: [".gitattributes"], result_commit: "deadbeef" },
-    },
-    {
-      id: "draft-publication",
-      kind: "command",
-      rule: "approve-draft-publication",
-      target: "publish verified Draft",
-    },
+    { id: "unrelated", kind: "approval", rule: "other-rule" },
   ];
   for (const approval of protectedRequests) assert.ok(neverAutoReason(approval));
   const classifiableRequests: ApprovalRequest[] = [
@@ -171,6 +160,38 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     assert.equal(decision.action, "approve");
   }
   assert.equal(calls.length, classifiableRequests.length);
+}
+
+// --- Draft actions use human context, but never credentials -------------------
+{
+  const ctx = parentCtx(repo);
+  ctx.recentUserMessages = [{ text: "Land the Draft and open a draft PR.", truncated: false }];
+  for (const [kind, rule] of [
+    ["approval", "approve-restricted-draft-landing"],
+    ["command", "approve-draft-publication"],
+  ]) {
+    const request = { id: rule, kind, rule, target: "Draft result" };
+    for (const reason of ["safe", "unsafe", "unsure"]) {
+      const decision = reason === "safe" ? "approve" : "ask";
+      const spy = spyClassifier({ decision, reason });
+      const result = await approver(spy.classify).decide(request, ctx);
+      assert.equal(result.action, decision);
+      assert.deepEqual(spy.calls[0].recent_user_messages, ctx.recentUserMessages);
+      if (result.action === "approve") assert.equal(result.resolution.scope, "once");
+    }
+    const spy = spyClassifier({ decision: "approve", reason: "reviewed" });
+    const auto = approver(spy.classify);
+    await auto.decide(request, ctx);
+    for (const fields of [
+      { args: ["--token", "private-value"] },
+      { headers: { Authorization: "Bearer x" } },
+      { url: "https://example.test/?access_token=x" },
+      { url: "https://u:p@example.test/" },
+    ]) {
+      assert.equal((await auto.decide({ ...request, fields }, ctx)).action, "ask");
+    }
+    assert.equal(spy.calls.length, 1);
+  }
 }
 
 // --- deterministic worktree approvals ----------------------------------------
