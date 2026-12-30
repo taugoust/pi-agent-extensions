@@ -208,6 +208,7 @@ export type TuiWorkerOperation =
       mode: "steer" | "follow_up" | "interrupt";
       message: string;
       acknowledgment?: "enqueue";
+      jobId?: string;
     }
   /** Parent-panel user input; not exposed in model tool parameters. */
   | { operation: "user_prompt"; message: string }
@@ -415,8 +416,8 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
         ? ["idleOnly", "cleanupGeneration"].filter((key) => Object.hasOwn(data, key))
         : operation === "exit" && Object.hasOwn(data, "cleanupGeneration")
           ? ["cleanupGeneration"]
-          : operation === "prompt" && Object.hasOwn(data, "acknowledgment")
-            ? ["acknowledgment"]
+          : operation === "prompt"
+            ? ["acknowledgment", "jobId"].filter((key) => Object.hasOwn(data, key))
             : [];
   exactKeys(data, [
     ...base,
@@ -475,6 +476,7 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
         mode,
         message,
         ...(data.acknowledgment === undefined ? {} : { acknowledgment: "enqueue" as const }),
+        ...(data.jobId === undefined ? {} : { jobId: text(data.jobId, 64, /^job-[a-f0-9]{24}$/) }),
       };
     }
     case "rebind_guidance":
