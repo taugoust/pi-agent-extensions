@@ -17,6 +17,52 @@ import { step as watchStep } from "../background-job/watch-machine.mjs";
 import { readWatch, saveWatch } from "../background-job/watch-runner.mjs";
 import { TuiNativeManager } from "./tui-native.ts";
 
+test("proven worker exit reaps only its brokered jobs and is idempotent", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "brokered-job-exit-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new JobStore(join(root, "jobs"), join(root, "runtime"));
+  await store.initialize();
+  const ids = ["1", "2"].map((n) => `job-${n.repeat(24)}`);
+  for (const [i, id] of ids.entries()) {
+    await store.create(
+      {
+        schemaVersion: 1,
+        id,
+        command: ":",
+        cwd: root,
+        shell: "bash",
+        createdAt: new Date(0).toISOString(),
+        ownerPid: process.pid,
+        sessionId: "parent",
+        childId: `child-${i}`,
+      },
+      ":",
+      Buffer.alloc(0),
+    );
+    await store.publishResult(id, {
+      schemaVersion: 1,
+      status: "completed",
+      exitCode: 0,
+      finishedAt: new Date(0).toISOString(),
+    });
+  }
+  const launcher = new TuiWorkerTmux();
+  t.mock.method(
+    launcher as any,
+    "jobManager",
+    async () => new BackgroundJobManager(store, {} as any),
+  );
+  const manifest = {
+    ownerSessionId: "parent",
+    childId: "child-0",
+    launchMode: "agentsh-child" as const,
+    sessionFile: join(root, "missing-session.jsonl"),
+  };
+  await launcher.cancelDeadJobs(manifest);
+  await launcher.cancelDeadJobs(manifest);
+  assert.deepEqual(await store.listIds(), [ids[1]]);
+});
+
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "worker-reap-policy-"));
   const manifest: any = {
