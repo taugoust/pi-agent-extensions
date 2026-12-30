@@ -1363,11 +1363,30 @@ export class TuiWorkerTmux {
     return new BackgroundJobManager(store, backend);
   }
 
+  async cleanupBrokeredJobs(
+    manifest: Pick<TuiWorkerManifest, "ownerSessionId" | "childId" | "launchMode">,
+  ) {
+    if (manifest.launchMode !== "agentsh-child") return;
+    const service = await this.jobManager();
+    await service.store.withSessionLock(manifest.ownerSessionId, async () => {
+      const records = await service.listReadOnlyOwners([
+        { sessionId: manifest.ownerSessionId, childId: manifest.childId },
+      ]);
+      for (const record of records) {
+        if (!record.result) await service.cancel(record.metadata.id);
+        await service.reap(record.metadata.id, manifest.ownerSessionId);
+      }
+    });
+  }
   /** Called only after inspection proves this worker dead. Its retained output is not reaped. */
   async cancelDeadJobs(
-    manifest: Pick<TuiWorkerManifest, "sessionFile" | "agentSHChildEnvironment">,
+    manifest: Pick<
+      TuiWorkerManifest,
+      "sessionFile" | "agentSHChildEnvironment" | "ownerSessionId" | "childId" | "launchMode"
+    >,
   ): Promise<void> {
     await revokeWorkerChild(currentAgentSH(), manifest.agentSHChildEnvironment);
+    await this.cleanupBrokeredJobs(manifest);
     // Without a session header, a proven-dead worker could not have registered jobs.
     const sessionId = await workerJobSessionId(manifest.sessionFile, true, true);
     if (!sessionId) return;
@@ -1399,6 +1418,7 @@ export class TuiWorkerTmux {
   }
 
   private async reapDeadJobs(manifest: TuiWorkerManifest): Promise<void> {
+    await this.cleanupBrokeredJobs(manifest);
     await runningWorkerJobs(manifest.sessionFile, true);
     const sessionId = await workerJobSessionId(manifest.sessionFile, true);
     if (!sessionId) return;
