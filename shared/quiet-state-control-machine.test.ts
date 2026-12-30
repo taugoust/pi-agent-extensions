@@ -440,7 +440,7 @@ test("runtime observations, resets and receipt persistence are pure transitions"
     assert.equal(step(state, { type: "compaction-observed", active }).state.compacting, active);
   }
   state.pending.set(item.key, item);
-  const reset = step(state, { type: "restore-reset", disabled: true }).state;
+  const reset = step(state, { type: "restore-reset", disabled: true, reason: "restart" }).state;
   assert.equal(reset.localDisabled, true);
   assert.equal(reset.inFlight?.size, 0);
   assert.equal(

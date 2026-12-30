@@ -602,7 +602,7 @@ function restore(hub: Hub, ctx: any, restarting = false) {
   requeueRetainedGuidance(hub, entries);
 }
 function resetForRestore(hub: Hub, reason: "reload" | "restart" | "branch-move"): void {
-  transition(hub, { type: "restore-reset", disabled: defaultDisabled() });
+  transition(hub, { type: "restore-reset", disabled: defaultDisabled(), reason });
   transition(hub, { type: "restore-begin", reason });
 }
 function restoreDiagnostic(hub: Hub, data: any): void {

@@ -79,7 +79,7 @@ export type Event =
   | { type: "notification-written"; item: Item; success: boolean }
   | { type: "notification-previous"; id: string; entries: Array<QuietUpdate | undefined> }
   | { type: "notification-receipt"; data: QuietUpdate }
-  | { type: "restore-reset"; disabled: boolean }
+  | { type: "restore-reset"; disabled: boolean; reason: "reload" | "restart" | "branch-move" }
   | { type: "restore-prune"; resolvedKeys: string[] }
   | { type: "offer-count"; decision?: string }
   | { type: "receipt-write-check"; size: number; writerAvailable: boolean }
@@ -334,7 +334,7 @@ export function step(previous: State, event: Event): Result {
     case "restore-reset":
       state.diagnostic = undefined;
       state.retryAt = 0;
-      state.inFlight = new Map();
+      if (event.reason === "restart") state.inFlight = new Map();
       state.localDisabled = event.disabled;
       state.guidanceDisabled = false;
       state.lastGuidanceAt = 0;
