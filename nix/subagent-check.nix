@@ -50,6 +50,7 @@ pkgs.runCommand (if tier == "fast" then "subagent-fast-check" else "subagent-che
         pkgs.taskwarrior3
         pkgs.util-linux
       ];
+      NODE_PATH = "${pkgs.typescript}/lib/node_modules";
       srcRoot = self;
       fixtureRoot = ./subagent-check;
       typeboxPackage = "${sdkRoot}/node_modules/typebox";

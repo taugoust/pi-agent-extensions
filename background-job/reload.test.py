@@ -11,23 +11,24 @@ import tempfile
 import time
 
 source = Path(__file__).resolve().parent.parent
+closure = subprocess.check_output([
+    "node", str(source / "nix/import-closure.mjs"), str(source), "background-job/index.ts",
+]).decode().strip("\0").split("\0")
+folders = sorted({Path(file).parts[0] for file in closure})
 with tempfile.TemporaryDirectory(prefix="pi-job-reload-") as tmp:
     root = Path(tmp)
     agent = root / "agent"
     extensions = agent / "extensions"
     extensions.mkdir(parents=True)
     for version in ("old", "new"):
-        for folder in ("background-job", "shared"):
-            destination = root / version / folder
-            shutil.copytree(source / folder, destination)
-            destination.chmod(0o700)
-            for directory in destination.rglob("*"):
-                if directory.is_dir():
-                    directory.chmod(0o700)
+        for file in closure:
+            destination = root / version / file
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / file, destination)
     schema = root / "old/shared/background-job.ts"
     schema.chmod(0o600)
     schema.write_text(schema.read_text().replace("maximum: 2000", "maximum: 1234"))
-    for folder in ("background-job", "shared"):
+    for folder in folders:
         (extensions / folder).symlink_to(root / "old" / folder)
     (extensions / "probe.ts").write_text('''
 export default function(pi) {
@@ -83,7 +84,7 @@ export default function(pi) {
         pid = process.pid
         command("startup", command_type="get_state", timeout=90)
         command("schema", "MAX=1234")
-        for folder in ("background-job", "shared"):
+        for folder in folders:
             link = extensions / folder
             link.unlink()
             link.symlink_to(root / "new" / folder)

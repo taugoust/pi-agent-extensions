@@ -11,6 +11,9 @@ import tempfile
 import time
 
 source = Path(__file__).resolve().parent.parent
+closure = subprocess.check_output([
+    "node", str(source / "nix/import-closure.mjs"), str(source), "subagent/index.ts",
+]).decode().strip("\0").split("\0")
 with tempfile.TemporaryDirectory(prefix="pi-completion-reload-") as tmp:
     root = Path(tmp)
     agent = root / "agent"
@@ -18,14 +21,12 @@ with tempfile.TemporaryDirectory(prefix="pi-completion-reload-") as tmp:
     extensions.mkdir(parents=True)
     live = root / "live"
     live.mkdir()
-    folders = ("subagent", "shared", "background-job", "permission-gate", "workflows")
+    folders = sorted({Path(file).parts[0] for file in closure})
     for version in ("old", "new"):
-        for folder in folders:
-            destination = root / version / folder
-            shutil.copytree(source / folder, destination)
-            destination.chmod(0o700)
-            for item in destination.rglob("*"):
-                item.chmod(0o700 if item.is_dir() else 0o600)
+        for file in closure:
+            destination = root / version / file
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / file, destination)
         # Expose the entrypoint's actual imported binding to the fixture, without
         # initializing the subagent launcher or changing production exports.
         entry = root / version / "subagent/index.ts"
