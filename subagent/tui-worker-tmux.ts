@@ -457,7 +457,6 @@ export function tuiWorkerLaunchContract(
   if (
     !launcher ||
     !isAbsolute(launcher) ||
-    (launchMode !== "guard-only" && launchMode !== "none" && launchMode !== "agentsh-child") ||
     parentDisposition === "unavailable" ||
     launchMode !==
       (fullChild ? "agentsh-child" : parentDisposition === "guard-only" ? "guard-only" : "none")
@@ -1377,6 +1376,11 @@ export class TuiWorkerTmux {
     manifest: Pick<TuiWorkerManifest, "sessionFile" | "agentSHChildEnvironment">,
   ): Promise<void> {
     await revokeWorkerChild(currentAgentSH(), manifest.agentSHChildEnvironment);
+    await this.cancelDeadWorkerJobs(manifest);
+  }
+
+  /** Reap revokes the child itself, so this path leaves the capability alone. */
+  private async cancelDeadWorkerJobs(manifest: Pick<TuiWorkerManifest, "sessionFile">) {
     // Without a session header, a proven-dead worker could not have registered jobs.
     const sessionId = await workerJobSessionId(manifest.sessionFile, true, true);
     if (!sessionId) return;
@@ -1523,7 +1527,7 @@ export class TuiWorkerTmux {
         if (options.confirmAdoptedCleanup) {
           await this.cancelDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
         } else {
-          await this.cancelDeadJobs(manifest);
+          await this.cancelDeadWorkerJobs(manifest);
         }
         // A hard-killed worker never writes a cleanup record. Once Pi and its scope ended,
         // cancelling its jobs lets a normal reap finish it.
