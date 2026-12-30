@@ -187,6 +187,7 @@ export type DelegatedGoalRequest = {
   user_authorized?: boolean;
   summary?: string;
   userOverride?: boolean;
+  ownerOverrideReason?: string;
   checkedPrs?: { prs: GoalPr[]; checks: GoalCheck[] };
   taskEvidence?: Array<{ taskId: string; evidence: string }>;
   taskEdits?: Array<{ id?: string; text?: string; before_task_id?: string | null }>;

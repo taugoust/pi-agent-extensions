@@ -532,6 +532,13 @@ turn or acquiring autonomous execution authority. Dedicated children still canno
 `goal_manage` lifecycle state. Active autonomous completion remains `goal_complete` with its
 existing active-contract/ownership safeguards.
 
+For saved Goals only, the main agent can also supply `owner_override_reason` with the owner's
+explicit instruction to close unfinished work. The reason must contain 1–1000 UTF-8 bytes.
+Unfinished tasks keep their status and gain left-open evidence. PR checks still run and their
+verdicts are retained. The reason and left-open tasks and PRs appear in the saved summary.
+Coordinators and delegated workers cannot use this override. Child stop and cleanup proofs remain
+required.
+
 ### Goal tool transcript presentation
 
 Pi renders calls as `Goal manage <action>` (or `Goal manage saved <action>` for catalog controls)

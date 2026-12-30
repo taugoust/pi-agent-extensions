@@ -38,6 +38,7 @@ export type SavedGoalControl = {
   prs?: string[];
   token_budget?: number;
   summary?: string;
+  owner_override_reason?: string;
   pr?: string;
   remove?: boolean;
   task_evidence?: { task_id: string; evidence: string }[];
@@ -59,6 +60,7 @@ const CREATE_FIELDS = [
 const EXISTING_GOAL_FIELDS = [
   "goal_id",
   "summary",
+  "owner_override_reason",
   "task_evidence",
   "pr",
   "remove",
@@ -203,6 +205,14 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
     throw new Error("Saved-Goal PR remove must be boolean");
   if (action === "pr" && (typeof params.pr !== "string" || !params.pr.trim()))
     throw new Error("Saved-Goal PR registration requires a PR reference");
+  if (
+    params.owner_override_reason !== undefined &&
+    (action !== "complete" ||
+      typeof params.owner_override_reason !== "string" ||
+      !params.owner_override_reason.trim() ||
+      Buffer.byteLength(params.owner_override_reason, "utf8") > 1000)
+  )
+    throw new Error("Owner override requires a saved complete reason of 1–1000 bytes");
   const completes = params.summary !== undefined || params.task_evidence !== undefined;
   if (action === "list" || action === "status") {
     if (completes) throw new Error("Saved-Goal reads do not accept mutation fields");

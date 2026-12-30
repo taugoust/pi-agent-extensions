@@ -53,7 +53,7 @@ const MAX_GOAL_TASKS = 50;
 const MAX_OBJECTIVE_LENGTH = 4000;
 const MAX_ID_LENGTH = 128;
 const MAX_MODEL_LENGTH = 512;
-const MAX_SUMMARY_LENGTH = 6000;
+export const MAX_SUMMARY_LENGTH = 6000;
 const MAX_WAITING_LENGTH = 1000;
 const MAX_TOKEN_BUDGET = 1_000_000;
 const MAX_COMPLETION_REQUEST_BYTES = 48 * 1024;
@@ -116,7 +116,17 @@ const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
   ["goals.start", ["repos"]],
   ["goals.resume", ["repos"]],
   ["goals.pr", ["pr", "remove"]],
-  ["goals.complete", ["user_authorized", "summary", "taskEvidence", "userOverride", "checkedPrs"]],
+  [
+    "goals.complete",
+    [
+      "user_authorized",
+      "summary",
+      "taskEvidence",
+      "userOverride",
+      "ownerOverrideReason",
+      "checkedPrs",
+    ],
+  ],
   ["goals.reference", ["reviewTitle", "reviewTarget", "reviewRole"]],
   ["goals.answer", ["questionId", "questionRevision", "workerEpoch", "answer"]],
 ]);
@@ -456,7 +466,9 @@ export function applyEntryEvent(
       break;
     }
     case "goals.complete":
-      text = `Parent verified completion: ${entry.summary}`;
+      text = request.ownerOverrideReason
+        ? entry.summary!
+        : `Parent verified completion: ${entry.summary}`;
       break;
     case "goals.add_task":
       text = `Task added: ${request.text?.trim()}`;
@@ -728,19 +740,29 @@ export function verifiedTaskEvidence(
       typeof item.evidence === "string" &&
       item.evidence.trim() &&
       Buffer.byteLength(item.evidence, "utf8") <= MAX_TASK_EVIDENCE_BYTES &&
-      !completionSummaryRejection(item.evidence.trim());
+      (request.ownerOverrideReason || !completionSummaryRejection(item.evidence.trim()));
     if (!validEvidence) throw new Error("Invalid task verification evidence");
     verified.set(item.taskId, item.evidence.trim());
   }
-  if (entry.tasks.some((task) => task.status !== "completed" && !verified.has(task.id)))
+  if (
+    !request.ownerOverrideReason &&
+    entry.tasks.some((task) => task.status !== "completed" && !verified.has(task.id))
+  )
     throw new Error(
       "Required tasks remain unfinished. Supply explicit verification evidence for each",
     );
-  return verified;
+  return request.ownerOverrideReason
+    ? new Map(
+        entry.tasks
+          .filter((task) => task.status !== "completed")
+          .map((task) => [task.id, `Left open: ${request.ownerOverrideReason}`]),
+      )
+    : verified;
 }
 export function applyMergeGate(
   entry: DelegatedGoalEntry,
   checked: DelegatedGoalRequest["checkedPrs"],
+  ownerOverride = false,
 ) {
   if (!entry.prs?.length) return;
   if (!checked) throw new Error("Goal completion rejected: its PRs were not checked.");
@@ -759,7 +781,7 @@ export function applyMergeGate(
       ? []
       : [`${pr.url}: ${checked.checks[index].detail ?? checked.checks[index].verdict}`],
   );
-  if (unmerged.length)
+  if (unmerged.length && !ownerOverride)
     throw new Error(
       [
         "Goal completion rejected: its PRs aren't merged with green CI.",
@@ -769,4 +791,8 @@ export function applyMergeGate(
     );
   entry.prs = copy(checked.prs);
   entry.checks = copy(checked.checks);
+  if (entry.child?.backend === "pi-auto") {
+    entry.hostPrs = copy(checked.prs);
+    entry.hostChecks = copy(checked.checks);
+  }
 }

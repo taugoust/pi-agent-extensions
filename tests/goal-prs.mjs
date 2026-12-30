@@ -541,7 +541,10 @@ test("goal_complete waits for every PR to merge with green CI", async () => {
   await f.call("goal_pr", { pr: "github.com/o/r#2" });
 
   forge(2, { verdict: "pending", state: "open", ci: "pending" });
-  let result = await f.call("goal_complete", { summary: "Verified the change and its tests" });
+  let result = await f.call("goal_complete", {
+    summary: "Verified the change and its tests",
+    owner_override_reason: "The owner asked to close it.",
+  });
   assert.equal(result.details.accepted, undefined, "a refused completion is not marked accepted");
   assert.equal(f.runtime.activeGoal.status, "active");
 
@@ -571,6 +574,7 @@ test("completing a paused current goal waits for its PRs too", async () => {
   f.runtime.activeGoal = paused;
   f.runtime.persistGoal(paused);
   const args = { action: "complete", summary: "Verified the change and its tests" };
+  await assert.rejects(f.call("goal_manage", { ...args, owner_override_reason: "Close it." }));
   f.runtime.markGoalSeen();
   await assert.rejects(f.call("goal_manage", args));
   assert.equal(f.runtime.activeGoal.status, "paused");
