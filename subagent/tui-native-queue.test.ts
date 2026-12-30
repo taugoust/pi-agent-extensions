@@ -100,6 +100,43 @@ function fixture() {
   };
 }
 
+test("parent job identity uses the exact native child and its physical checkout", async () => {
+  const f = fixture();
+  try {
+    const started = await f.start();
+    await f.manager.refresh(f.owner);
+    const c = f.manager.groups.get(started.details.job_id).children[0];
+    const store = new TuiWorkerStore(c.directory);
+    const m = {
+      ...store.readManifest(),
+      launchMode: "agentsh-child" as const,
+      panePid: 123,
+      paneProcessToken: "fixture-token",
+    };
+    const scope = { ...m, ownerRuntimeEpoch: "runtime" };
+    assert.throws(() => f.manager.parentJobIdentity(scope));
+    store.writeManifest(m);
+    assert.deepEqual(f.manager.parentJobIdentity(scope), {
+      sessionId: f.owner,
+      childId: m.childId,
+      cwd: f.root,
+      placement: { ...m.placement, panePid: 123, paneStartToken: "fixture-token" },
+    });
+    for (const change of [
+      { childId: "foreign" },
+      { ownerSessionId: "foreign" },
+      { workerEpoch: "replaced" },
+      { attempt: 2 },
+    ])
+      assert.throws(() => f.manager.parentJobIdentity({ ...scope, ...change }));
+    store.writeManifest({ ...m, activityCwd: tmpdir() });
+    c.activityCwd = tmpdir();
+    assert.throws(() => f.manager.parentJobIdentity(scope));
+  } finally {
+    await f.close();
+  }
+});
+
 test(
   "unrelated reap and status complete during allocation (#988)",
   { timeout: 15000 },

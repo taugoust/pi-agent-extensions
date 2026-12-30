@@ -1598,6 +1598,35 @@ export class TuiNativeManager {
       throw error;
     }
   }
+  parentJobIdentity(scope: import("../shared/guidance-contract.ts").GuidanceScope) {
+    const found = this.byChild(scope.ownerSessionId, scope.childId);
+    const c = found?.child,
+      m = c && !c.reaped ? this.manifest(c) : undefined;
+    if (
+      !m ||
+      m.launchMode !== "agentsh-child" ||
+      !(["ownerSessionId", "taskId", "childId", "attempt", "workerEpoch"] as const).every(
+        (key) => m[key] === scope[key],
+      )
+    )
+      throw new Error("Parent job worker identity is unavailable");
+    const cwd = realpathSync(m.activityCwd!);
+    if (!pathWithin(realpathSync(c!.spec.worktreeInfo?.path ?? c!.spec.cwd), cwd))
+      throw new Error("Parent job cwd is outside the worker checkout");
+    return {
+      sessionId: m.ownerSessionId,
+      childId: m.childId,
+      cwd,
+      placement:
+        m.placement.backend === "hc"
+          ? undefined
+          : {
+              ...m.placement,
+              panePid: m.panePid!,
+              paneStartToken: m.paneProcessToken!,
+            },
+    };
+  }
   private owned(owner: string, job: string): Group | undefined {
     const g = this.groups.get(job);
     if (g && g.owner !== owner) throw new Error("Subagent belongs to a different Pi session");

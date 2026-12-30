@@ -1804,13 +1804,22 @@ export default function (pi: ExtensionAPI) {
     };
   };
   const guidanceRoot = path.join(getAgentDir(), "state", "coordinator-guidance-v1");
-  const guidanceNotifications = installGuidance(pi, guidanceRoot, (ctx, record) => {
-    if (!quietState.enqueue(ctx, guidanceUpdate(record)))
-      throw new Error(
-        "Notification not queued. Waiter retained for automatic reconciliation. " +
-          "Inspect /harness-state status.",
-      );
-  });
+  const guidanceNotifications = installGuidance(
+    pi,
+    guidanceRoot,
+    (ctx, record) => {
+      if (!quietState.enqueue(ctx, guidanceUpdate(record)))
+        throw new Error(
+          "Notification not queued. Waiter retained for automatic reconciliation. " +
+            "Inspect /harness-state status.",
+        );
+    },
+    async (scope, callId, params, signal) => {
+      const broker = parentJobBroker(scope.ownerSessionId);
+      if (!broker || !tuiNative) throw new Error("Parent jobs are unavailable");
+      return broker.execute(tuiNative.parentJobIdentity(scope), callId, params, signal);
+    },
+  );
   quietState.setGuidanceSource((ctx) => guidanceNotifications.pending(ctx)?.map(guidanceUpdate));
   pi.on("session_start", async (_event, ctx) => {
     if (!extensionShutDown) quietState.reconcile(ctx);
