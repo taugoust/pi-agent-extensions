@@ -1046,7 +1046,7 @@ process.stdin.on("end", () => {
     const pi = createPi();
     sandboxExtension(pi);
     const image = { type: "image", data: "unchanged", mimeType: "image/png" };
-    for (const name of ["bash", "read", "background_job"])
+    for (const name of ["bash", "read", "background_job", "fetch"])
       for (const text of [secret, "visible"]) {
         const result = await applyToolResultHandlers(
           pi,

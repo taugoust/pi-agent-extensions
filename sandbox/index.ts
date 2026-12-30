@@ -5951,7 +5951,6 @@ export default function sandbox(pi: ExtensionAPI) {
   pi.on("tool_result", async (event, ctx) => {
     let content = event.content;
     let isError = event.isError;
-    let changed = false;
     if (unattendedDenialState) {
       await pollUnattendedAudit(ctx);
       const localReason = event.isError
@@ -5975,13 +5974,11 @@ export default function sandbox(pi: ExtensionAPI) {
         });
         content = [...content, { type: "text", text: messages.join("\n") }];
         isError = true;
-        changed = true;
       }
       if (result.effects.some((effect) => effect.type === "escalation")) {
         const escalation = escalationMessage(unattendedDenialState!);
         content = [...content, { type: "text", text: escalation }];
         isError = true;
-        changed = true;
         stopUnattendedWorker(
           ctx,
           escalation,
@@ -5996,12 +5993,7 @@ export default function sandbox(pi: ExtensionAPI) {
       const details = event.details as { backend?: string; failed?: boolean } | undefined;
       if (details?.backend === "agentsh" && details.failed === true) isError = true;
     }
-    const masked = redactToolResult({ ...event, content });
-    return masked
-      ? { ...masked, isError }
-      : changed || isError !== event.isError
-        ? { content, isError }
-        : undefined;
+    return { ...redactToolResult({ ...event, content }), isError };
   });
 
   pi.on("tool_execution_end", async (event, ctx) => {
