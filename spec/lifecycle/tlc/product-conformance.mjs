@@ -25,9 +25,9 @@
  * ordinaryPromptAfterCancelStartsNewAttempt A prompt preserves session history in a fresh attempt.
  * hungWatchGoalExitSettlesWatch Goal shutdown consumes cancellation and preserves unread output.
  * hungWatchTrace                      Command/evidence trace. Responsive forks are labelled.
- * pendingDescendantPausedOwnerVerified Real paused Goal and stopped-owner policy agree.
- * pendingDescendantRootControlsBlocked Pending manifestless borrower blocks root controls.
- * pendingDescendantRootControlsBlockedAfterOwnerExit Same refusals persist after verified exit.
+ * pendingDescendantPausedOwnerVerified Real paused Goal retains its live owner's flock.
+ * pendingDescendantRootControlsBlocked A live owner prevents foreign Pending cancellation.
+ * pendingDescendantRootControlsBlockedAfterOwnerExit Owner exit permits Pending cancellation.
  * pendingDescendantOwnCancelReapAllowed Direct owner authority can cancelPending then reap.
  * pendingDescendantNoWorkerAllocated   No borrower process, RPC or cleanup effect was allocated.
  * pendingDescendantRootReapWaitsForOwnerExit Root reap is refused while the owner is alive (#656).
