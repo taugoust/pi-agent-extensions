@@ -1245,16 +1245,33 @@ function paseoRemoteSelect(
 }
 
 function showApprovalPrompt(
-  ctx: ExtensionContext,
+  state: SupervisorState,
   approval: ApprovalRequest,
   choices: ApprovalChoice[],
   signal: AbortSignal,
 ): Promise<string | undefined> {
+  const ctx = state.ctx!;
   const presentation = approvalPresentation(approval);
   const title = [presentation.title, ...presentation.details].join("\n");
   const options = choices.map((candidate) => candidate.label);
-  const localSelect = (localSignal: AbortSignal) =>
-    showTerminalApprovalPrompt(ctx, presentation, choices, localSignal);
+  const localSelect = (localSignal: AbortSignal) => {
+    const result = state.promptChain.then(() =>
+      localSignal.aborted
+        ? undefined
+        : showTerminalApprovalPrompt(
+            ctx,
+            presentation,
+            choices,
+            localSignal,
+            () => state.pendingCount,
+          ),
+    );
+    state.promptChain = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
   const remoteChoice = paseoRemoteSelect(title, options, localSelect, signal);
   return remoteChoice ?? localSelect(signal);
 }
@@ -1264,6 +1281,7 @@ function showTerminalApprovalPrompt(
   presentation: ReturnType<typeof approvalPresentation>,
   choices: ApprovalChoice[],
   signal: AbortSignal,
+  pendingCount: () => number,
 ): Promise<string | undefined> {
   const title = [presentation.title, ...presentation.details].join("\n");
   const options = choices.map((candidate) => candidate.label);
@@ -1278,6 +1296,7 @@ function showTerminalApprovalPrompt(
       let selectedIndex = denyIndex >= 0 ? denyIndex : 0;
       let cachedLines: string[] | undefined;
       let cachedWidth = 0;
+      let cachedPending = 0;
       const refresh = () => {
         cachedLines = undefined;
         tui.requestRender();
@@ -1312,7 +1331,9 @@ function showTerminalApprovalPrompt(
           }
         },
         render(width: number) {
-          if (cachedLines && cachedWidth === width) return cachedLines;
+          const pending = pendingCount();
+          if (cachedLines && cachedWidth === width && cachedPending === pending) return cachedLines;
+          cachedPending = pending;
           const renderWidth = Math.max(1, width);
           const lines: string[] = [];
           const addWrapped = (prefix: string, text: string) => {
@@ -1328,6 +1349,7 @@ function showTerminalApprovalPrompt(
           };
 
           lines.push(theme.fg("accent", "─".repeat(renderWidth)));
+          addWrapped(" ", theme.fg("muted", `1 of ${pending} approvals`));
           addWrapped(" ", theme.fg("accent", theme.bold(presentation.title)));
           for (let i = 0; i < presentation.details.length; i++) {
             const color = i === 0 ? "text" : "muted";
@@ -3644,7 +3666,7 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
   try {
     const choices = approvalChoices(approval);
     ringApprovalBell();
-    const choice = await showApprovalPrompt(ctx!, approval, choices, controller.signal);
+    const choice = await showApprovalPrompt(state, approval, choices, controller.signal);
     if (approvalStep(state, { type: "human-choice", aborted: controller.signal.aborted }).rejection)
       return;
     const resolution = resolveChoice(choices, choice);
@@ -3729,9 +3751,7 @@ function queuePrompt(state: SupervisorState, approval: ApprovalRequest) {
     }).rejection
   )
     return;
-  state.promptChain = state.promptChain
-    .catch(() => undefined)
-    .then(() => promptApproval(state, approval));
+  void promptApproval(state, approval);
 }
 
 const AUTO_RECENT_LIMIT = 20;
