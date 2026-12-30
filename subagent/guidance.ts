@@ -987,14 +987,25 @@ function connectionError(error: NodeJS.ErrnoException): Error {
     );
   return error;
 }
+type ParentJobInput = { kind: "parent-job"; params: JobParams };
+type WorkerCall<T> = [
+  binding: GuidanceBinding,
+  workerRuntimeEpoch: string,
+  input: T,
+  signal?: AbortSignal,
+  requestId?: string,
+];
+export function requestGuidance(...args: WorkerCall<GuidanceInput>): Promise<GuidanceAnswer>;
+export function requestGuidance(...args: WorkerCall<ParentJobInput>): Promise<any>;
 export function requestGuidance(
   binding: GuidanceBinding,
   workerRuntimeEpoch: string,
-  input: GuidanceInput,
+  input: GuidanceInput | ParentJobInput,
   signal?: AbortSignal,
   requestId = `guidance:${nonce()}`,
-): Promise<GuidanceAnswer> {
-  validateGuidanceInput(input);
+): Promise<any> {
+  if (input.kind === "parent-job") validateJobParams(input.params);
+  else validateGuidanceInput(input);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new Error("Guidance request cancelled"));
@@ -1044,7 +1055,7 @@ export function requestGuidance(
     socket.on("close", () => finish(new Error("Guidance owner unavailable. No answer replay")));
     socket.on("data", (chunk) => {
       data = Buffer.concat([data, chunk]);
-      if (data.length > 48 * 1024) {
+      if (data.length > (input.kind === "parent-job" ? 16 * 1024 * 1024 : 48 * 1024)) {
         finish(new Error("Oversized guidance response"));
         return;
       }
@@ -1052,6 +1063,7 @@ export function requestGuidance(
       try {
         const result = JSON.parse(data.toString("utf8"));
         if (result.error) throw new Error(String(result.error));
+        if (input.kind === "parent-job") return finish(undefined, result.result);
         const answer = result.answer;
         if (input.kind === "guidance") {
           exact(answer, ["kind", "guidance"]);

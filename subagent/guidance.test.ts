@@ -109,7 +109,16 @@ test("parent jobs use the authenticated worker scope without creating guidance",
       socket.on("end", () => resolve(JSON.parse(data)));
       socket.on("connect", () => socket.write(JSON.stringify({ ...frame, ...change }) + "\n"));
     });
-  assert.deepEqual(await send(), { result: { accepted: true } });
+  assert.deepEqual(
+    await requestGuidance(
+      binding,
+      "worker-runtime",
+      { kind: "parent-job", params: { action: "list" } },
+      undefined,
+      "job-call",
+    ),
+    { accepted: true },
+  );
   assert.deepEqual(calls, [[binding.scope, "job-call", { action: "list" }]]);
   for (const change of [
     {},
