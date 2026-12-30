@@ -12,6 +12,7 @@ assert builtins.elem tier [
   "deep"
 ];
 let
+  sdk = self.packages.${pkgs.stdenv.hostPlatform.system}.pi.override { useBun = false; };
   deep = tier == "deep";
   innerSeconds = if deep then 7470 else 420;
   outerSeconds = if deep then 7500 else 450;
@@ -32,6 +33,7 @@ pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-rec
       tlc
       apalache
     ];
+    PI_WORKFLOWS_TEST_SDK = "${sdk}/lib/node_modules/@earendil-works/pi-coding-agent";
     # nixpkgs' Quint wrapper fixes QUINT_HOME to its offline compiler/evaluator cache.
     TLA2TOOLS_JAR = tlc.jar;
     CLASSPATH = tlc.classpath;
