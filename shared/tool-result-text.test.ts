@@ -117,12 +117,16 @@ test("startup registers both forge configs once with explicit CLI config overrid
   try {
     writeFileSync(join(root, "hosts.yml"), "user: alice\noauth_token: startup/+gh=123");
     writeFileSync(join(root, "config.yml"), "token: startup/+glab=456");
-    registerForgeTokenRedactions({ GH_CONFIG_DIR: root, GLAB_CONFIG_DIR: root });
+    registerForgeTokenRedactions({
+      GH_CONFIG_DIR: root,
+      GLAB_CONFIG_DIR: root,
+      GH_TOKEN: "startup/+env=789",
+    });
     writeFileSync(join(root, "hosts.yml"), "oauth_token: later/+gh=789");
     registerForgeTokenRedactions({ GH_CONFIG_DIR: root, GLAB_CONFIG_DIR: root });
     assert.equal(
-      redactCommandLine("startup/+gh=123 startup/+glab=456 later/+gh=789"),
-      "*** *** later/+gh=789",
+      redactCommandLine("startup/+gh=123 startup/+glab=456 startup/+env=789 later/+gh=789"),
+      "*** *** *** later/+gh=789",
     );
     const fresh = await import("./forge-token-values.ts?unexpected-read");
     mkdirSync(join(root, "bad", "hosts.yml"), { recursive: true });
