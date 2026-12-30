@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { GoalCheck, GoalPr, PrEvent } from "../shared/goal-state.ts";
 import type { DelegatedGoalEntry, DelegatedGoalExecutor } from "./delegated-goal-contract.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -73,7 +73,7 @@ export function createWorkflowPrTracking(
       const updated = await delegated.recordHostPr(ref, pr, gate);
       current();
       syncSavedPrWatchers();
-      for (const entry of updated.entries.filter((candidate) => owners.includes(candidate.id))) {
+      for (let entry of updated.entries.filter((candidate) => owners.includes(candidate.id))) {
         if (!entry.child || entry.child.backend !== "pi-auto") continue;
         const worktreeResult =
           event.event === "merged"
@@ -82,12 +82,38 @@ export function createWorkflowPrTracking(
               ).completeMergedWorktree(context(), pr, entry.id, true, current, lifetime.signal)
             : undefined;
         current();
+        if (
+          ["merged", "ci-green"].includes(event.event) &&
+          entry.hostPrs?.every((pr) => pr.state === "merged" && pr.ci === "green") &&
+          entry.tasks.every((task) => task.status === "completed")
+        ) {
+          await delegated.refresh();
+          const fresh = delegated
+            .snapshot()
+            .entries.find((candidate) => candidate.id === entry.id)!;
+          const completed = await delegated.mutate(
+            delegated.sessionId,
+            {
+              action: "goals.complete",
+              requestId: randomUUID(),
+              expectedGoalId: entry.id,
+              expectedEntryRevision: fresh.revision,
+              summary: "All host PRs are merged with green CI and the saved checklist is complete.",
+            },
+            undefined,
+            "host-merge",
+          );
+          entry = completed.entries.find((candidate) => candidate.id === entry.id)!;
+          syncSavedPrWatchers();
+        }
         const notificationId = savedGoalPrNotificationToolCallId(entry.id, ref, eventId);
         const parentMessage = truncateServiceTextUtf8(
           [
-            `Pi Auto Goal ${entry.id}: PR ${ref} reported ${event.event}; host check ` +
-              `${pr.state}, CI ${pr.ci ?? "unknown"}. Review the saved Goal; ` +
-              "the worker was not resumed.",
+            entry.status === "complete"
+              ? `Pi Auto Goal ${entry.id} completed. All host PRs merged with green CI.`
+              : `Pi Auto Goal ${entry.id}: PR ${ref} reported ${event.event}; host check ` +
+                `${pr.state}, CI ${pr.ci ?? "unknown"}. Review the saved Goal; ` +
+                "the worker was not resumed.",
             worktreeResult,
           ]
             .filter(Boolean)
@@ -101,7 +127,7 @@ export function createWorkflowPrTracking(
           notificationId,
           {
             message: parentMessage,
-            requires_guidance: true,
+            requires_guidance: entry.status !== "complete",
           },
         );
         if ((notification.details as any)?.accepted !== true)
