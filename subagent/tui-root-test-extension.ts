@@ -1758,8 +1758,33 @@ export default function rootTest(pi: ExtensionAPI) {
         true,
       );
     }
-    // A real direct human turn invalidates the previous model-reported outcome.
-    const human = manifestFor(parallelGroup, 1);
+    // #1093: a delivered plain worker exits, so no later human turn can reopen its outcome.
+    const delivered = manifestFor(parallelGroup, 1);
+    const deliveredLock = await open(
+      workerLockPath(delivered),
+      constants.O_RDWR | constants.O_NOFOLLOW,
+    );
+    try {
+      assert.ok(
+        await acquireFlock(deliveredLock.fd, 30_000),
+        "Delivered plain worker still holds its lifetime lock",
+      );
+    } finally {
+      await deliveredLock.close();
+    }
+    const deliveredScope = await promisify(execFile)("systemctl", [
+      "--user",
+      "show",
+      workerUnit(delivered),
+      "--property=ActiveState",
+      "--value",
+    ]);
+    assert.equal(deliveredScope.stdout.trim(), "inactive");
+    const settled = (await execute(ctx, { operation: "status", job_id: parallel.details.job_id }))
+      .details.group;
+    assert.equal(settled.children[1].status, "completed");
+    assert.equal(settled.children[1].task_outcome?.state, "delivered");
+    await execute(ctx, { operation: "reap", job_id: parallel.details.job_id });
     const keys = async (m: any, ...args: string[]) =>
       promisify(execFile)("tmux", [
         "-S",
@@ -1769,17 +1794,6 @@ export default function rootTest(pi: ExtensionAPI) {
         m.placement.paneId,
         ...args,
       ]);
-    await keys(human, "-l", "WAIT_FOR_PARENT direct human scope change");
-    await keys(human, "Enter");
-    await sleep(400);
-    const direct = (await execute(ctx, { operation: "status", job_id: parallel.details.job_id }))
-      .details.group;
-    assert.equal(direct.children[1].status, "running");
-    assert.equal(direct.children[1].task_outcome, undefined);
-    await keys(human, "Escape");
-    const stopped = (await terminalSnapshot(ctx, parallel.details.job_id)).details.group;
-    assert.equal(stopped.children[1].status, "cancelled");
-    await execute(ctx, { operation: "reap", job_id: parallel.details.job_id });
     // Esc on the first chain step must not advance to the next assignment.
     const cancelledChain = await execute(ctx, {
       chain: [
