@@ -115,8 +115,8 @@ export function neverAutoReason(approval: ApprovalRequest): string | undefined {
       redactCommandLine(subject) !== subject ||
       new RegExp(
         String.raw`[a-z][a-z0-9+.-]*:\/\/[^\s/]*@|[?&][^=&#\s]*(?:key|signature|auth)` +
-          String.raw`[^=&#\s]*=|authorization|cookie|api[-_]?key|password|credential|token|secret|` +
-          String.raw`(?:^|\s)(?:--(?:user|proxy-user)|-u)(?:\s|=)`,
+          String.raw`[^=&#\s]*=|authorization|cookie|api[-_]?key|password|credential|` +
+          String.raw`token|secret|(?:^|\s)(?:--(?:user|proxy-user)|-u)(?:\s|=)`,
         "i",
       ).test(subject)
     )
