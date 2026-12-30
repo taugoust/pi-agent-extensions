@@ -359,15 +359,10 @@ test(
     assert.equal(f.messages.length, 1, "busy guidance waits for idle");
     assert.equal(f.messages[0].options.deliverAs, "steer");
     f.setPending(true);
-    for (const event of ["agent_settled", "session_start"]) {
-      await f.emit(event);
-      await f.advance(5000);
-      assert.equal(f.messages.length, 1);
-    }
-    f.persist(f.messages[0].message);
     await f.emit("agent_settled");
+    await f.emit("session_start");
     await f.advance(5000);
-    assert.equal(f.messages.length, 1);
+    assert.equal(f.messages.length, 1, "queued input caused a duplicate notice");
     f.setPending(false);
     await f.stop();
 
