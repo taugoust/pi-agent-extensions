@@ -17,8 +17,9 @@ export function registerForgeTokenRedactions(env = process.env, home = homedir()
     let yaml: string;
     try {
       yaml = readFileSync(file, "utf8");
-    } catch {
-      // Forge credentials are optional and may be absent or unreadable.
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "EACCES" && code !== "EPERM") throw error;
       continue;
     }
     const { tokens, users } = parseForgeCredentials(yaml);
