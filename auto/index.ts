@@ -4,7 +4,7 @@ import type {
   ExtensionContext,
 } from "@mariozechner/pi-coding-agent";
 import {
-  agentSH,
+  currentAgentSH,
   type AgentSHSupervisorMetadata,
   type AgentSHSupervisorStatus,
 } from "../sandbox/api.js";
@@ -37,6 +37,7 @@ function draftIdentity(): DraftIdentity {
   if (!/^[0-9a-f]{64}$/.test(authorization))
     throw new Error("Draft action authorization is malformed");
 
+  const agentSH = currentAgentSH();
   const state = agentSH?.getSupervisorState();
   const metadata = agentSH?.getSupervisorMetadata() ?? state?.metadata;
   if (state?.sessionId && state.sessionId !== sessionId) {

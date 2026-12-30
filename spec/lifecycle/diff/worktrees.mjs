@@ -528,6 +528,7 @@ function moveTree(st) {
       return treeOf(unkey(newAttempt(st))[0]);
     case "abandon":
     case "reap":
+    case "autoReap":
       return treeOf(unkey(pickAttempt(st))[0]);
     case "edit":
     case "commitWork":
@@ -637,6 +638,10 @@ const MOVES = {
     world.borrowInfo[k] = structuredClone(child.spec.worktreeInfo);
   },
 
+  async prompt(world, st) {
+    if (newAttempt(st)) return MOVES.launch(world, st);
+  },
+
   async prepareDone(world, st) {
     const w = pickTree(st);
     const t = creatorTask(w);
@@ -667,13 +672,9 @@ const MOVES = {
   // Preparation is one real call, so a rolled back preparation never reached the real code.
   async rollback() {},
 
-  async abandon(world, st) {
-    return release(world, st);
-  },
-
-  async reap(world, st) {
-    return release(world, st);
-  },
+  abandon: release,
+  reap: release,
+  autoReap: release,
 
   async edit(world, st) {
     const w = workTree(st);

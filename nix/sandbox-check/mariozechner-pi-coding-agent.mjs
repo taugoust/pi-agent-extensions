@@ -9,7 +9,7 @@ export function getMarkdownTheme() {
   return {};
 }
 export function getAgentDir() {
-  return process.env.PI_TEST_AGENT_DIR || "/tmp/pi-test-agent";
+  return process.env.PI_CODING_AGENT_DIR || "/tmp/pi-test-agent";
 }
 // Background API fixtures must not open a real session.
 export class SessionManager {
