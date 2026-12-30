@@ -2312,6 +2312,7 @@ export default function (pi: ExtensionAPI) {
         const executor = createDelegatedGoalExecutor({
           sessionId,
           runtimeId,
+          hasLocalAuthenticatedFullBridge,
           async preflight(entry, previous, backend, _action, launchCwd) {
             assertCurrentParent();
             const disposition = nativeDisposition();

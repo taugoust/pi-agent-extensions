@@ -230,6 +230,7 @@ export type DelegatedGoalClearVerification = Readonly<{
   entryRevision: number;
 }>;
 export interface DelegatedGoalExecutor {
+  hasLocalAuthenticatedFullBridge?(): boolean;
   executionAvailable?(entry?: Readonly<DelegatedGoalEntry>): boolean;
   executionUnavailableReason?(entry?: Readonly<DelegatedGoalEntry>): string | null;
   preflight?(
