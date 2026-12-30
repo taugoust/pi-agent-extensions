@@ -354,6 +354,7 @@ export type AgentSHSubagentAdapter = {
 };
 
 export type AgentSHPiAPI = AgentSHDirenvAPI & {
+  maskKnownSecrets(text: string): string;
   /** Publish the execution target selected by the SSH/target-routing extension. */
   setExecutionTarget(target: AgentSHExecutionTarget): void;
   getExecutionTarget(): AgentSHExecutionTarget | undefined;

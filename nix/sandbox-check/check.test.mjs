@@ -1028,6 +1028,15 @@ process.stdin.on("end", () => {
       "inactive relay did not clear its footer status",
     );
     assert(ctx.selectCalls.length === 0, "inactive relay should not prompt");
+    const { registerKnownSecretValues } = await import(
+      pathToFileURL(path.join(compiledRoot, "shared/redact-command.js")).href
+    );
+    const secret = "bridge/+credential=123";
+    registerKnownSecretValues([secret]);
+    deepStrictEqual(
+      sandboxAPI.currentAgentSH().maskKnownSecrets(encodeURIComponent(secret)),
+      "***",
+    );
     const inactiveState = sandboxAPI.currentAgentSH().getSupervisorState();
     assert(
       !inactiveState.configured && !inactiveState.active && inactiveState.protocol === "",
