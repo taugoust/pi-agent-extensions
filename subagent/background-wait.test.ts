@@ -541,6 +541,8 @@ async function operationCheck() {
   const managerRoot = path.join(agentDir, "state", "background-subagents-v1");
   const manager = sharedBackgroundSubagentManager(managerRoot);
   const reloadedBackground = await import("./background.js?background-wait-v4-reload");
+  handoffBackgroundRuntime(ctx.sessionManager);
+  await reloadedBackground.restoreBackgroundRuntime(ctx.sessionManager, () => {});
   assert.equal(
     reloadedBackground.sharedBackgroundSubagentManager(managerRoot),
     manager,
@@ -726,7 +728,7 @@ async function operationCheck() {
         entry.data?.update?.id === notificationJob.id,
     );
   // Accepting a send is not delivery. Pi must journal the message first.
-  assert.equal(completionReceipt()?.data.state, "dispatching");
+  assert.equal(completionReceipt()?.data.state, "queued");
   pi.entries.push({
     type: "custom_message",
     customType: completion.customType,
