@@ -97,7 +97,15 @@ test("closing the Herdr pane leaves an hc worker running and moves its job viewe
   assert.equal(actual.tab_id, own.herdr.tabId);
   assert.equal(herdrProjectId(next.herdr), herdrProjectId(own.herdr));
   assert.notEqual(herdrWorkspaceId(next.herdr), herdrWorkspaceId(own.herdr));
-  for (const job of [joined, alone]) await jobs.cancel(job.metadata.id);
+  for (const [job, presentation] of [
+    [joined, next],
+    [alone, own],
+  ]) {
+    await placement.closeViewer(presentation.herdr);
+    await jobs.cancel(job.metadata.id);
+    assert.equal(json(env.HC_BIN, "wait", presentation.address, "--json").reason, "exit");
+    await jobs.reap(job.metadata.id);
+  }
 
   await workers.reap(worker);
   assert.equal(await workerRunning(worker), false);
