@@ -20,7 +20,7 @@
   "hungWatchNativeGoalResumeRejected": true,
   "ordinaryPromptAfterCancelStartsNewAttempt": true,
   "pendingDescendantPausedOwnerVerified": true,
-  "pendingDescendantRootControlsBlocked": false,
+  "pendingDescendantRootControlsBlocked": true,
   "pendingDescendantRootControlsBlockedAfterOwnerExit": false,
   "pendingDescendantOwnCancelReapAllowed": true,
   "pendingDescendantNoWorkerAllocated": true,
