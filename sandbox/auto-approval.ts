@@ -97,6 +97,13 @@ function originOf(approval: ApprovalRequest): ApprovalOrigin | undefined {
   return origin && typeof origin === "object" && !Array.isArray(origin) ? origin : undefined;
 }
 
+function approvalValues(value: unknown): string {
+  if (typeof value === "string") return value;
+  return value && typeof value === "object"
+    ? Object.values(value).map(approvalValues).join(" ")
+    : "";
+}
+
 /** Why a request must go to the user without a model call, if it must. */
 export function neverAutoReason(approval: ApprovalRequest): string | undefined {
   const kind = (approval.kind || "").trim().toLowerCase();
@@ -104,22 +111,8 @@ export function neverAutoReason(approval: ApprovalRequest): string | undefined {
   if (rule.toLowerCase().startsWith("base-")) return `base policy rule ${rule}`;
   const draft = DRAFT_RULES.has(rule.toLowerCase());
   if (draft) {
-    const subject = [
-      approval.target,
-      JSON.stringify(approval.fields),
-      argsOf(approval).join(" "),
-      JSON.stringify(approval.origin),
-      stringList(approval.origin?.args).join(" "),
-    ].join("\n");
-    if (
-      redactCommandLine(subject) !== subject ||
-      new RegExp(
-        String.raw`[a-z][a-z0-9+.-]*:\/\/[^\s/]*@|[?&][^=&#\s]*(?:key|signature|auth)` +
-          String.raw`[^=&#\s]*=|authorization|cookie|api[-_]?key|password|credential|` +
-          String.raw`token|secret|(?:^|\s)(?:--(?:user|proxy-user)|-u)(?:\s|=)`,
-        "i",
-      ).test(subject)
-    )
+    const subject = approvalValues([approval.target, approval.fields, approval.origin?.args]);
+    if (redactCommandLine(subject) !== subject)
       return "credential-bearing Draft requests go to the user";
   }
   if (NEVER_AUTO_KINDS.has(kind)) return `${kind} approvals go to the user`;
