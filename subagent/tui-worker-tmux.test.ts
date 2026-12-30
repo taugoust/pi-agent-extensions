@@ -277,6 +277,7 @@ test("early worker exit retains bounded safe startup diagnostics", async () => {
     const manifest = {
       sessionFile: join(root, "session.jsonl"),
       workerEpoch: "epoch",
+      placement,
       execution: "tmux",
       launchMode: "guard-only",
       controlToken: "credential-must-not-be-retained",
@@ -313,6 +314,7 @@ test("startup timeout retains a safe trust diagnosis rather than terminal secret
     const manifest = {
       sessionFile: join(root, "session.jsonl"),
       workerEpoch: "epoch",
+      placement,
     } as TuiWorkerManifest;
     await assert.rejects(backend.waitReady(manifest, 0), Error);
     const text = await readFile(join(root, "startup-failure.json"), "utf8");
@@ -339,6 +341,7 @@ function startupManifest(directory: string): TuiWorkerManifest {
     controlToken: "d".repeat(64),
     controlSocket: join(directory, "control.sock"),
     sessionFile: join(directory, "session.jsonl"),
+    placement: { socketPath: "/fixture/tmux", paneId: "%42" },
     execution: "tmux",
   } as TuiWorkerManifest;
 }
@@ -1299,16 +1302,19 @@ test(
     const tmux = async (...args: string[]) =>
       (await exec("tmux", ["-S", socket, ...args], { timeout: 5000 })).stdout.trim();
     await mkdir(config, { mode: 0o700 });
+    const entry = join(root, "worker-entry.ts");
+    const moduleSource = (name: string) =>
+      JSON.stringify(fileURLToPath(new URL(name, import.meta.url)));
+    await writeFile(
+      entry,
+      `import provider from ${moduleSource("./tui-worker-test-provider.ts")};\n` +
+        `import empty from ${moduleSource("./tui-worker-test-empty-jobs.ts")};\n` +
+        `import worker from ${moduleSource("./tui-worker-extension.ts")};\n` +
+        "export default async pi => { await provider(pi); await worker(pi); await empty(pi); };\n",
+    );
     await writeFile(
       join(config, "settings.json"),
       JSON.stringify({
-        extensions: [
-          fileURLToPath(new URL("./tui-worker-test-provider.ts", import.meta.url)),
-          fileURLToPath(new URL("./tui-worker-test-empty-jobs.ts", import.meta.url)),
-          fileURLToPath(new URL("../../questionnaire/index.ts", import.meta.url)),
-          fileURLToPath(new URL("../../background-job/index.ts", import.meta.url)),
-          fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url)),
-        ],
         defaultProvider: "harness-test",
         defaultModel: "mock",
         quietStartup: true,
@@ -1358,6 +1364,7 @@ test(
         caller,
         parentDisposition: "native",
         launcher: rawPi,
+        workerExtension: entry,
         launchMode: "none",
         model: "harness-test/mock",
         windowName: "agt-parser-review",

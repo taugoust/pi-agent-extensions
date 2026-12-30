@@ -23,7 +23,7 @@ import { readWatch, saveWatch, scanSupervisedWatch, serveWatches } from "./watch
 import { OUTPUT_RETENTION_MS } from "./retention.js";
 import { localJobController, parentJobBroker } from "../shared/background-job.js";
 import { commandAuthority, installCommandAuthority } from "../shared/command-authority.js";
-import { agentSH, installAgentSH } from "../sandbox/api.js";
+import { currentAgentSH, installAgentSH } from "../sandbox/api.js";
 
 const tmux = process.env.TEST_TMUX;
 const runner = process.env.TEST_RUNNER;
@@ -621,6 +621,7 @@ installAgentSH({
     endedGrants.push(watchId);
   },
 });
+const agentSH = currentAgentSH();
 
 // The launch resolver refuses every unsupported supervisor state.
 assert.throws(() => supervisedLaunch(undefined, work, "call"));
