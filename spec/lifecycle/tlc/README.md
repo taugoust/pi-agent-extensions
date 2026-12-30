@@ -52,11 +52,12 @@ atomically paused.
 
 Root caller authority differs from worker tool authority. Root may cancel an exact started
 descendant without stopping its Goal or owner first. A bounded authenticated cancel timeout permits
-exact-identity force-stop. A manifestless Pending descendant still needs owner stop proof and cannot
-borrow its owner's cancelPending operation. A live responsive coordinator can issue authenticated
-Stop and reap for its own child. Root never takes the owner's scheduler lease or writes its group.
-Human dashboard jobs controls use the directly owned worker's authenticated jobs RPC. They do not
-run as root-service calls against foreign jobs or require an LLM turn.
+exact-identity force-stop. Under #1157, Root refuses manifestless Pending cancellation while the
+owner's Pi holds its flock, even when its Goal is paused. After owner exit frees that flock, Root
+can cancel the exact unallocated child. A live responsive coordinator can issue authenticated Stop
+and reap for its own child. Root never borrows a live owner's authority. Human dashboard jobs
+controls use the directly owned worker's authenticated jobs RPC. They do not run as root-service
+calls against foreign jobs or require an LLM turn.
 
 ## Strict clean
 
@@ -120,17 +121,17 @@ the search.
 `product-conformance.mjs` measures actual code paths before accepting main expectations. Exact keys
 and values of 48 booleans are checked in `product-facts.json`, including the true semantic-content
 notification fact. Seven pending-descendant outcomes and nineteen watch outcomes are checked
-separately without matching error prose. Idle-worker daemon controls and public cancellation are
-independent forks. Each fork has a fresh controller and writer directory. Cancellation runs the real
-shutdown hooks, preserves unread watch output and closes child-local jobs authority. The saved
-cancelled state then verifies a new child identity at attempt two on a later prompt. The #305 probe
-times out an authenticated local RPC and uses the production process-group verifier against one
-disposable detached helper. It checks the persisted PID, token, boot and namespace proof before
-reap. It does not launch a Pi worker. The #628 watch shutdown probe checks the cancellation result,
-stopped event, preserved unread cursor and bytes, and daemon cleanup. Other probes use real
-reducers, public manager paths, actual notification eligibility and Unix RPC. Scripted worker
-liveness, tmux effects and allocation seams are documented in that file. These are not end-to-end
-proofs of every OS process path.
+separately. Pending cancellation checks the exact ownership refusal and unchanged record bytes.
+Idle-worker daemon controls and public cancellation are independent forks. Each fork has a fresh
+controller and writer directory. Cancellation runs the real shutdown hooks, preserves unread watch
+output and closes child-local jobs authority. The saved cancelled state then verifies a new child
+identity at attempt two on a later prompt. The #305 probe times out an authenticated local RPC and
+uses the production process-group verifier against one disposable detached helper. It checks the
+persisted PID, token, boot and namespace proof before reap. It does not launch a Pi worker. The #628
+watch shutdown probe checks the cancellation result, stopped event, preserved unread cursor and
+bytes, and daemon cleanup. Other probes use real reducers, public manager paths, actual notification
+eligibility and Unix RPC. Scripted worker liveness, tmux effects and allocation seams are documented
+in that file. These are not end-to-end proofs of every OS process path.
 
 ## Main and reference
 
@@ -146,10 +147,12 @@ merely because its known failures matched.
   case where both coordinator and descendant hang is recovered by the same exact stop (#640).
 - #640 and #723 permit an ancestor to cancel an exact started descendant even when its owner remains
   live or hangs. A bounded authenticated cancel timeout permits exact-identity force-stop. The
-  worker-local stop proof lets its owner observe cancellation. Root never takes the owner's
+  worker-local stop proof lets its owner observe cancellation. Root never takes a live owner's
   scheduler lease or writes its group.
 - #626 permits root cancellation only for an exact unallocated Pending descendant after owner proof.
-  Active owners, allocated children, manifests and ambiguous launch states remain fenced.
+  #1157 requires that proof to be a free owner flock, not a paused Goal. The probe holds the actual
+  flock while testing refusal, then releases it on owner exit and checks successful cancellation.
+  Allocated children, manifests and ambiguous launch states remain fenced.
 - #628 owner shutdown consumes daemon cancellation evidence, settles the watch, preserves unread
   cursor and bytes, and cleans the runner before Goal exit completes. Dead-owner cleanup also
   requires exact session/process evidence and no other live attempt of that task.

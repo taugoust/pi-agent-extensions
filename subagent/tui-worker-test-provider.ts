@@ -2,7 +2,6 @@ import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { getCurrentTools } from "@earendil-works/pi-ai";
 import { existsSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
 import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
 
 /** Explicit integration-test fixture only. Never auto-discovered or deployed. */
@@ -34,7 +33,6 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
     streamSimple: (_model: unknown, context: any, options: any) => {
       const source = JSON.stringify(context.messages);
       const results = context.messages.filter((m: any) => m.role === "toolResult");
-      let deployedWorkerManifest: string | undefined;
       let content: any[] = [
         {
           type: "text",
@@ -253,10 +251,6 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
           });
         else if (last?.toolName === "subagent" && last.details?.operation === "status") {
           if (last.details.group?.status === "completed") {
-            deployedWorkerManifest = join(
-              dirname(last.details.group.children[0].runtime.sessionFile),
-              "manifest.json",
-            );
             content = call("subagent", { operation: "reap", job_id: launch.details.job_id });
           } else
             content = [
@@ -368,23 +362,6 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
               options?.signal?.addEventListener("abort", abort, { once: true });
               if (options?.signal?.aborted) done();
             });
-          }
-          // Keep the completed worker alive until its idle reload loads the new bundle.
-          else if (deployedWorkerManifest) {
-            const marker = `${process.env.PI_TUI_ROOT_RESULT}.deployed-bundle`;
-            const deadline = Date.now() + 60_000;
-            while (!options?.signal?.aborted) {
-              const loads = await readFile(marker, "utf8").catch(() => "");
-              if (loads.includes(JSON.stringify(deployedWorkerManifest))) {
-                const state = JSON.parse(
-                  await readFile(join(dirname(deployedWorkerManifest), "state.json"), "utf8"),
-                );
-                if (state.events.at(-1)?.kind === "ready") break;
-              }
-              if (Date.now() >= deadline)
-                throw new Error("The completed worker did not load the deployed bundle");
-              await new Promise((resolve) => setTimeout(resolve, 100));
-            }
           }
           // The deploy fixture worker stays busy until the test releases it.
           else if (
