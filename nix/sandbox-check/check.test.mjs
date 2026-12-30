@@ -187,11 +187,11 @@ function createContext({
   };
 }
 
-async function startSession(pi, ctx) {
+async function startSession(pi, ctx, reason = "startup") {
   pi.context = ctx;
   const handlers = pi.handlers.get("session_start") ?? [];
   for (const handler of handlers) {
-    await handler({ type: "session_start", reason: "startup" }, ctx);
+    await handler({ type: "session_start", reason }, ctx);
   }
 }
 
@@ -2844,15 +2844,22 @@ process.stdin.on("end", () => {
     assert(retainedClients.size === 1, "reload did not retain the active AgentSH client");
 
     const reloadedSandbox = (await import("./out/sandbox/index.js?subagent-reload")).default;
-    const afterReloadPi = createPi();
-    reloadedSandbox(afterReloadPi);
-    await startSession(afterReloadPi, ctx);
+    // Each reload starts a fresh runtime with every extension, as Pi does.
+    const reloadedRuntime = () => {
+      const pi = createPi();
+      reloadedSandbox(pi);
+      subagent(pi);
+      return pi;
+    };
+    const afterReloadPi = reloadedRuntime();
+    await startSession(afterReloadPi, ctx, "reload");
     await shutdownSession(afterReloadPi, "reload");
     assert(
       (await takeAndReturnSandboxClients(ctx)) === retainedClients,
       "Replacement factory did not adopt the same retained client Set",
     );
-    await startSession(afterReloadPi, ctx);
+    const reloadedPi = reloadedRuntime();
+    await startSession(reloadedPi, ctx, "reload");
     assert(
       sandboxAPI.currentAgentSH() !== oldApi,
       "reload did not publish a replacement AgentSH frontend",
@@ -2889,7 +2896,7 @@ process.stdin.on("end", () => {
       () => supervisor.requests.some((request) => request.body?.task === "terminate on quit"),
       "terminal shutdown fixture did not dispatch its AgentSH subagent",
     );
-    await shutdownSession(afterReloadPi);
+    await shutdownSession(reloadedPi);
     let terminalShutdownError;
     try {
       await terminatedByShutdown;
