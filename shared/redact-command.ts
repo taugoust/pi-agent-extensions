@@ -14,6 +14,28 @@ const TOKEN_FORMATS = [
   String.raw`AKIA[0-9A-Z]{16}`,
 ];
 
+const knownSecrets = new Set<string>();
+let knownForms: string[] = [];
+
+export function registerKnownSecretValues(
+  tokens: readonly string[],
+  users: readonly string[] = [],
+): void {
+  for (const token of tokens.filter((value) => value.length >= 8)) {
+    const forms = [
+      token,
+      ...[token, ...["x-access-token", "oauth2", ...users].map((user) => `${user}:${token}`)].map(
+        (value) => Buffer.from(value).toString("base64"),
+      ),
+    ];
+    for (const form of forms) {
+      knownSecrets.add(form);
+      knownSecrets.add(encodeURIComponent(form));
+    }
+  }
+  knownForms = [...knownSecrets].sort((a, b) => b.length - a.length);
+}
+
 const RULES: Array<[RegExp, string]> = [
   // scheme://user:password@host and scheme://token@host
   [/([a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi, "$1***@"],
@@ -31,6 +53,7 @@ const RULES: Array<[RegExp, string]> = [
 
 export function redactCommandLine(text: string): string {
   let result = text;
+  for (const form of knownForms) result = result.replaceAll(form, "***");
   for (const [pattern, replacement] of RULES) result = result.replace(pattern, replacement);
   return result;
 }
