@@ -25,9 +25,9 @@
  * ordinaryPromptAfterCancelStartsNewAttempt A prompt preserves session history in a fresh attempt.
  * hungWatchGoalExitSettlesWatch Goal shutdown consumes cancellation and preserves unread output.
  * hungWatchTrace                      Command/evidence trace. Responsive forks are labelled.
- * pendingDescendantPausedOwnerVerified Real paused Goal and stopped-owner policy agree.
- * pendingDescendantRootControlsBlocked Pending manifestless borrower blocks root controls.
- * pendingDescendantRootControlsBlockedAfterOwnerExit Same refusals persist after verified exit.
+ * pendingDescendantPausedOwnerVerified Real paused Goal retains its live owner's flock.
+ * pendingDescendantRootControlsBlocked A live owner prevents foreign Pending cancellation.
+ * pendingDescendantRootControlsBlockedAfterOwnerExit Owner exit permits Pending cancellation.
  * pendingDescendantOwnCancelReapAllowed Direct owner authority can cancelPending then reap.
  * pendingDescendantNoWorkerAllocated   No borrower process, RPC or cleanup effect was allocated.
  * pendingDescendantRootReapWaitsForOwnerExit Root reap is refused while the owner is alive (#656).
@@ -47,6 +47,7 @@
  * cancelStopsWorkerProcess           Successful cancel exits the process and closes its endpoint.
  * guardedReapAfterCancelRemovesPane   Subsequent ordinary reap removes the already-dead pane.
  * sameRuntimeUnallocatedStartClearBlocked  A failed Start without a child still fences Clear.
+ * ordinaryDirtyRetained               Ordinary reap keeps and reports a dirty worktree (#1236).
  * forceReapPreservesFiles             Dirty files and unmerged branch survive forced reap.
  * forceReapReportsRemaining           The public reap response inventories the kept tree.
  * forceReapReleasesOwnership          Successful forced reap releases its durable worker lease.
@@ -131,10 +132,14 @@ async function productModules() {
       ].map((path) => import(product(path).href)),
     );
     modules = {
+      ...(await import(product("shared/background-job.ts").href)),
       ...native,
       ...store,
+      ...(await import(product("subagent/owner-lock.ts").href)),
       ...launch,
       ...goals,
+      ...(await import(product("tests/terminal-fixture.ts").href)),
+      ...(await import(product("subagent/tui-worker-tmux.ts").href)),
       ...executor,
       ...worktrees,
       ...reap,
@@ -460,11 +465,16 @@ async function workerStopProbe(m, root, responsive = false) {
     target = spawn(
       "systemd-run",
       ["--user", "--scope", "--quiet", "--unit", m.workerUnit({ workerEpoch }), "--"].concat(
+        "flock",
+        "--close",
+        "--nonblock",
+        join(child.directory, "pi.flock"),
         process.execPath,
         "-e",
         "console.log('up'); setInterval(() => {}, 1000)",
       ),
-      { stdio: ["ignore", "pipe", "ignore"] },
+      // Fake systemd stops a scope by process group, so the stand-in leads its own group.
+      { detached: true, stdio: ["ignore", "pipe", "ignore"] },
     );
     await new Promise((resolve, reject) => {
       target.stdout.once("data", resolve);
@@ -720,6 +730,8 @@ async function pendingDescendantProbe(m, root) {
     workerIdle = true;
   const trace = [],
     requests = [];
+  let releaseOwner = m.takeOwnerLock(m.ownerLockPath(root, owner));
+  assert(releaseOwner);
   const registry = new m.DelegatedGoalRegistry(
     parent,
     {
@@ -780,8 +792,6 @@ async function pendingDescendantProbe(m, root) {
   // The actual manifest reader requires its canonical socket path.
   manifest.controlSocket = store.path("control.sock");
   store.writeManifest(manifest);
-  for (const group of [coordinatorGroup, borrowerGroup])
-    m.atomicPrivateJson(join(root, "groups", `${group.id}.json`), group);
   const observe = async (_group, child) => {
     if (child.childId === coordinator.childId) {
       child.assignedGoalStatus = goalStatus;
@@ -796,6 +806,7 @@ async function pendingDescendantProbe(m, root) {
     16,
   );
   manager.owner = parent;
+  for (const group of [coordinatorGroup, borrowerGroup]) manager.save(group);
   manager.refresh = async () => {};
   manager.observe = observe;
   manager.tmux.inspect = async () => ({ dead: !alive });
@@ -847,7 +858,11 @@ async function pendingDescendantProbe(m, root) {
       }
       requests.push({ operation: request.operation, childId: request.childId });
       if (request.operation === "cancel") workerIdle = true;
-      if (request.operation === "exit") alive = false;
+      if (request.operation === "exit") {
+        alive = false;
+        releaseOwner?.();
+        releaseOwner = undefined;
+      }
       socket.end(
         JSON.stringify({
           protocol: 1,
@@ -882,7 +897,7 @@ async function pendingDescendantProbe(m, root) {
     group.children[0].state = "pending";
     group.children[0].started = false;
     group.children[0].launch = { rec: "failed", started: false, noEffect: false };
-    m.atomicPrivateJson(join(root, "groups", `${group.id}.json`), group);
+    manager.save(group);
     manager.groups.set(group.id, group);
     return group;
   };
@@ -925,30 +940,44 @@ async function pendingDescendantProbe(m, root) {
       expectedEntryRevision: entry.revision,
     });
     const ownerPaused = registry.snapshot().entries[0].status === "paused" && workerIdle && alive;
-    const stoppedOwnerRecognized = await manager.stoppedGoalOwner(owner);
+    const liveOwnerRecognized = !manager.ownerGone(owner);
     assert.equal(
       manager.descendantGroups(parent).some((group) => group.id === borrowerGroup.id),
       true,
     );
+    const beforeState = await fs.readFile(join(root, "groups", `${borrowerGroup.id}.json`), "utf8");
     const beforeCancel = await outcome(
-      "root cancels exact unallocated Pending child while owner cannot schedule",
+      "root cancels exact unallocated Pending child while its owner is alive",
       () => manager.operation({ operation: "cancel", child_id: borrower.childId }, parent),
     );
-    const beforeReap = await outcome(
-      "root reaps cancelled Pending child while owner cannot schedule",
-      () => manager.operation({ operation: "reap", job_id: borrowerGroup.id }, parent),
+    assert.equal(beforeCancel.accepted, false);
+    assert.equal(beforeCancel.error.message, `owner ${owner} is still running`);
+    assert.equal(
+      await fs.readFile(join(root, "groups", `${borrowerGroup.id}.json`), "utf8"),
+      beforeState,
+    );
+    const beforeReap = await outcome("root reaps Pending child while its owner is alive", () =>
+      manager.operation({ operation: "reap", job_id: borrowerGroup.id }, parent),
+    );
+    assert.equal(beforeReap.accepted, false);
+    assert.equal(
+      await fs.readFile(join(root, "groups", `${borrowerGroup.id}.json`), "utf8"),
+      beforeState,
     );
     const borrowerAfterExitGroup = pendingBorrower("3");
     const borrowerAfterExit = borrowerAfterExitGroup.children[0];
     const exited = await outcome("explicit exitGoalWorker after verified Goal stop", () =>
       manager.exitGoalWorker(parent, ref, entry.id),
     );
-    const stoppedAfterExit = await manager.stoppedGoalOwner(owner);
+    const stoppedAfterExit = manager.ownerGone(owner);
+    assert.equal(exited.accepted, true, exited.error?.message);
+    assert.equal(stoppedAfterExit, true);
     const afterCancel = await outcome(
       "root cancels exact unallocated Pending child after owner exit",
       () => manager.operation({ operation: "cancel", child_id: borrowerAfterExit.childId }, parent),
       borrowerAfterExitGroup,
     );
+    assert.equal(afterCancel.accepted, true, afterCancel.error?.message);
     const afterReap = await outcome(
       "root reaps cancelled Pending child after owner exit",
       () => manager.operation({ operation: "reap", job_id: borrowerAfterExitGroup.id }, parent),
@@ -968,7 +997,7 @@ async function pendingDescendantProbe(m, root) {
     );
     return {
       facts: {
-        pendingDescendantPausedOwnerVerified: ownerPaused && stoppedOwnerRecognized,
+        pendingDescendantPausedOwnerVerified: ownerPaused && liveOwnerRecognized,
         pendingDescendantRootControlsBlocked: !beforeCancel.accepted,
         pendingDescendantRootControlsBlockedAfterOwnerExit:
           exited.accepted && !alive && stoppedAfterExit && !afterCancel.accepted,
@@ -985,12 +1014,12 @@ async function pendingDescendantProbe(m, root) {
           afterReap.accepted,
         // #656: stopped-owner proof allows the cancel, not the reap, while the owner process
         // is alive. Once the owner exits the root reaps it.
-        pendingDescendantRootReapWaitsForOwnerExit:
-          !beforeReap.accepted && /Descendant owner is live/.test(beforeReap.error ?? ""),
+        pendingDescendantRootReapWaitsForOwnerExit: !beforeReap.accepted && afterReap.accepted,
       },
       trace,
     };
   } finally {
+    releaseOwner?.();
     await goalServer?.close();
     for (const socket of sockets) socket.destroy();
     await new Promise((resolve) => server.close(resolve));
@@ -1156,7 +1185,7 @@ async function hungWatchProbe(m, root) {
         },
       });
       for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
-      controller = globalThis.__paeLocalJobControllerV1;
+      controller = m.localJobController(owner);
       assert.equal(controller.sessionId, owner);
     } finally {
       globalThis.setInterval = intervals;
@@ -1170,6 +1199,15 @@ async function hungWatchProbe(m, root) {
     child.started = true;
     child.launch = { rec: "started", confirmedBy: "dispatch" };
     manager = managerFixture(m, join(root, "manager"), group);
+    const paneCommands = [];
+    manager.tmux = new m.TuiWorkerTmux(
+      "tmux",
+      m.terminalFixture({
+        async closePane(socket, pane, condition) {
+          paneCommands.push({ socket, pane, condition });
+        },
+      }),
+    );
     let store = new m.TuiWorkerStore(child.directory, true);
     let manifest = {
       protocol: 1,
@@ -1397,10 +1435,9 @@ async function hungWatchProbe(m, root) {
     delete child.exited;
     child.state = "running";
     group.cancelled = false;
-    m.atomicPrivateJson(join(manager.root, "groups", `${group.id}.json`), group);
-    manager.groups.set(group.id, group);
-    manager.retainedGroups.delete(group.id);
     manager.save = m.TuiNativeManager.prototype.save.bind(manager);
+    manager.groups.set(group.id, group);
+    manager.save(group);
     m.watchRunner.saveWatch(watchFile, {
       ...m.watchRunner.readWatch(watchFile),
       status: "running",
@@ -1529,7 +1566,6 @@ async function hungWatchProbe(m, root) {
     child.assignedGoalStatus = "paused";
     store.writeManifest({ ...manifest, assignedGoal: assignment, tools: assignment.goalTools });
     manager.groups.set(group.id, group);
-    manager.retainedGroups.delete(group.id);
     manager.save(group);
     goalServer = await m.serveGoalWorker({
       path: store.path("goal.sock"),
@@ -1632,12 +1668,7 @@ async function hungWatchProbe(m, root) {
         () => false,
       ));
     // Use the real dead-worker reap path. Only pane observation and the final tmux I/O are fake.
-    const paneCommands = [];
     manager.tmux.reap = actualPaneReap;
-    manager.tmux.run = async (socket, args) => {
-      paneCommands.push({ socket, args });
-      return "";
-    };
     const deadReap = await run("user control. Force reap dead worker after Goal shutdown", () =>
       reap(true),
     );
@@ -1648,7 +1679,10 @@ async function hungWatchProbe(m, root) {
       tombstone.accepted &&
       tombstone.value.workerEpoch === manifest.workerEpoch &&
       paneCommands.length === 1 &&
-      paneCommands[0].args[0] === "if-shell" &&
+      paneCommands[0].socket === manifest.placement.socketPath &&
+      paneCommands[0].pane === manifest.placement.paneId &&
+      paneCommands[0].condition.tags["@pi_tui_worker_nonce"] ===
+        manifest.placement.ownershipNonce &&
       m.watchRunner.readWatch(watchFile).status === "stopped";
     Object.assign(trace.at(-1), {
       paneCommands,
@@ -1737,8 +1771,8 @@ async function hungWatchProbe(m, root) {
       workerEpoch: priorManifest.workerEpoch,
       paneId: priorManifest.placement.paneId,
     });
-    m.atomicPrivateJson(join(manager.root, "groups", `${ordinaryTask.id}.json`), ordinaryTask);
     manager.groups.set(ordinaryTask.id, ordinaryTask);
+    manager.save(ordinaryTask);
     manager.tmux.resolveCaller = async () => priorManifest.placement;
     const savedLauncher = process.env.PI_TUI_WORKER_LAUNCHER,
       savedMode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
@@ -1980,11 +2014,8 @@ async function forceProbe(m, root) {
     includedChanges: false,
   };
   // Cleanup authenticates the exact recently reaped attempt against retained disk inventory.
-  await fs.mkdir(join(root, "manager", "groups"), { recursive: true, mode: 0o700 });
-  await fs.writeFile(join(root, "manager", "groups", `${group.id}.json`), JSON.stringify(group), {
-    mode: 0o600,
-  });
   const manager = managerFixture(m, join(root, "manager"), group);
+  m.TuiNativeManager.prototype.save.call(manager, group);
   const store = new m.TuiWorkerStore(child.directory, true);
   await fs.writeFile(
     store.path("session.jsonl"),
@@ -2014,12 +2045,17 @@ async function forceProbe(m, root) {
         group.owner,
       ),
     );
-    const ordinaryDirtyRefused =
-      !ordinary.accepted &&
-      !child.reaped &&
-      paneRemovals === 0 &&
-      ordinary.error instanceof m.WorktreeReapError &&
-      ordinary.error.report.blocked.some((row) => row.remainingFiles === true);
+    // #1236: ordinary reap continues past dirty work and keeps and reports its worktree.
+    const retained = ordinary.value?.details?.worktree_cleanup
+      ?.find((row) => row.child_id === child.childId)
+      ?.retainedWorktrees?.find((row) => row.path === record.path);
+    const ordinaryDirtyRetained =
+      ordinary.accepted &&
+      child.reaped === true &&
+      retained?.remainingFiles === true &&
+      retained.remainingPaths?.includes("dirty") &&
+      (await fs.readFile(join(record.path, "dirty"), "utf8")) === "unfinished work\n" &&
+      (await git(["rev-parse", record.branch])).trim() === unmerged;
     const response = await manager.operation(
       {
         operation: "reap",
@@ -2034,7 +2070,7 @@ async function forceProbe(m, root) {
     );
     const report = response.details.worktree_cleanup?.find((row) => row.child_id === child.childId);
     return {
-      ordinaryDirtyRefused,
+      ordinaryDirtyRetained,
       forceReapPreservesFiles:
         (await fs.readFile(join(record.path, "dirty"), "utf8")) === "unfinished work\n" &&
         (await fs.readFile(join(record.path, "committed"), "utf8")) === "unmerged work\n" &&
