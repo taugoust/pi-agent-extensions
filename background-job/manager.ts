@@ -1959,6 +1959,7 @@ export class BackgroundJobManager {
     id: string,
     options: {
       actor?: Record<string, unknown>;
+      notify?: boolean;
       lines?: number;
       from?: "start" | "end";
       match?: string;
@@ -1966,7 +1967,13 @@ export class BackgroundJobManager {
   ): Promise<OutputSnapshot> {
     return await this.store.withJobLock(id, async () => {
       try {
-        return await this.readOutput(id, true, undefined, options.actor, options);
+        return await this.readOutput(
+          id,
+          options.notify !== false,
+          undefined,
+          options.actor,
+          options,
+        );
       } catch (error) {
         return await this.rethrowUnlessGone(id, error);
       }
