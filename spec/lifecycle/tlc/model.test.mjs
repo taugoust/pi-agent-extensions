@@ -20,7 +20,7 @@ test("strict cleanup retains dirty work without keeping harness ownership", () =
       "retainedDirtyWorkIsNotDeletedTest|stoppedGoalHeldCoordinatorIsNotCleanTest|" +
         "unallocatedIntentIsNotSilentlyRecoveredTest|staleLockUserRecoveryTest",
     ],
-    { cwd: root, encoding: "utf8", timeout: 30000 },
+    { cwd: root, encoding: "utf8" },
   );
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 });

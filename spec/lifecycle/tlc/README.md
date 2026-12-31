@@ -249,29 +249,45 @@ tests and the separate #622 work cover different layers.
 
 ## Bounded fail-closed runner
 
-Regular retains a 420-second total deadline, a 120-second compiler cap and a 30-second default cap
-for each native or Java check. Only slice-12 watch checks have a 60-second engine cap. Its complete
-26,493-state graph enters the Java temporal pass near the old cap after adding cancel-to-exit. The
-paired engines, full states, five temporal branches, memory limits and default coverage remain
+No step has a wall-clock limit, so builder load cannot decide the result. Each step is bounded by
+the work it does instead. Every process of a step runs under a kernel CPU-time limit from
+`tiers.mjs`. It gets SIGXCPU at its budget and SIGKILL one second later. Either way the step fails.
+The checker process has its own soft CPU limit in Nix. A hang watchdog samples each step's process
+group and descendants with `ps` every 10 seconds. A step whose processes together use less than 2
+CPU seconds in 120 seconds is blocked and is killed as hung. A deadlocked four-thread JVM used 0.05
+CPU seconds in 120 seconds. The watchdog does not judge a window in which the checker itself could
+not sample on time. The report records wall and CPU time for every step.
+
+Budgets are about four times the largest step measured on a shared 12-core x86_64-linux builder.
+Four runs, two of them beside other builds of this repository, saw load averages of 11 to 73. Wall
+time for the same step changed by up to 4.1 times. CPU time for the whole run changed by 2.4%.
+
+| Step                 | Largest wall time | Largest CPU time | CPU budget per process |
+| -------------------- | ----------------- | ---------------- | ---------------------- |
+| Checker tests        | 18 s              | 61 s             | 240 s                  |
+| Product conformance  | 16 s              | 7 s              | 60 s                   |
+| Quint compile        | 45 s              | 32 s             | 150 s                  |
+| Slice-12 watch pairs | 61 s              | 72 s             | 300 s                  |
+| Other engine runs    | 22 s              | 32 s             | 120 s                  |
+| Checker process      | 486 s in total    | 76 s             | 300 s soft limit       |
+
+The paired engines, full states, five temporal branches, memory limits and default coverage are
 unchanged. Two sequential pipelines overlap only the seven small plants in slices 0–4 with base
 checks. The large plants in slices 7 and 12 remain serial afterward. A runtime guard limits active
 engine pairs to two. Each pair has at most one native checker and one Java checker, with their
 unchanged 1 GiB per-engine limits. Small-plant graphs cannot overlap another large-plant graph. Each
-native pipeline has its own mutable JIT cache. The aggregate unit-test process has 60 seconds
-because it includes several Quint processes and product probes. Individual Quint test processes
-retain 30 seconds. Nix wraps regular with 450 seconds and a final 10-second kill margin. The
-aggregate-test allowance does not extend the overall seven-minute regular deadline.
+native pipeline has its own mutable JIT cache. Quint test processes inherit the checker-test budget.
 
 Configuration 5 exceeded 30 seconds in both engines, including a full-state PrintT prototype. No
 incomplete graph was accepted. Deep therefore runs its six main/reference graph/watch/RPC pairs with
-a 1200-second cap per engine. Its outer limit is 7500 seconds for six runs plus a 300-second margin.
-The inner total deadline is 7470 seconds. A single over-limit run fails, rather than silently
-raising its cap. Compilation and test budgets are unchanged. Native and Java pairs run independently
-in parallel. `--tier regular` is the CLI default. `--tier deep` selects exactly configuration 5.
+a larger engine CPU budget. A single over-budget run fails, rather than silently raising its budget.
+Native and Java pairs run independently in parallel. `--tier regular` is the CLI default.
+`--tier deep` selects exactly configuration 5.
 
-Timeout kills the process group. Native uses a 1 GiB memory target with spilling disabled. Java and
-Node each have a 1 GiB heap budget. These settings are not strict RSS caps. Runtimes, native code
-and buffers add memory outside those heaps. Missing tools, malformed output, absent success markers,
-a nonempty final queue, incomplete graphs, missing observations, non-decreasing response rank,
-oracle disagreement, unexpected verdicts or stale expectations fail. Evidence and failures are saved
-under `--out`. The Nix toolchain supplies offline modules. The runner downloads nothing.
+The watchdog kills the whole process group. Native uses a 1 GiB memory target with spilling
+disabled. Java and Node each have a 1 GiB heap budget. These settings are not strict RSS caps.
+Runtimes, native code and buffers add memory outside those heaps. Missing tools, malformed output,
+absent success markers, a nonempty final queue, incomplete graphs, missing observations,
+non-decreasing response rank, oracle disagreement, unexpected verdicts or stale expectations fail.
+Evidence and failures are saved under `--out`. The Nix toolchain supplies offline modules. The
+runner downloads nothing.
