@@ -169,9 +169,9 @@ export class HerdrTopologyBackend implements TerminalTopologyBackend {
     const selected = (values: Record<string, string> = {}) =>
       Object.fromEntries(tags.map((tag) => [tag, values[tag] ?? ""]));
     const remainingPanes = snapshot.panes.filter((pane) => !missingTabs.has(pane.tab_id));
-    const panes = await Promise.all(
-      remainingPanes.map(async (pane): Promise<TopologyPane> => {
-        const { process_info: info } = await requestHerdr<{
+    const paneResults = await Promise.all(
+      remainingPanes.map(async (pane): Promise<TopologyPane | undefined> => {
+        const reply = await requestHerdr<{
           process_info: {
             shell_pid: number | null;
             foreground_processes?: Array<{
@@ -180,7 +180,13 @@ export class HerdrTopologyBackend implements TerminalTopologyBackend {
               argv: string[] | null;
             }>;
           };
-        }>(socket, "pane.process_info", { pane_id: pane.pane_id });
+        }>(socket, "pane.process_info", { pane_id: pane.pane_id }).catch((error) => {
+          if (error instanceof Error && "code" in error && error.code === "pane_not_found")
+            return undefined;
+          throw error;
+        });
+        if (!reply) return undefined;
+        const { process_info: info } = reply;
         const argv = launches.get(pane.pane_id)?.command;
         const ref = {
           backend: "herdr" as const,
@@ -252,6 +258,7 @@ export class HerdrTopologyBackend implements TerminalTopologyBackend {
         return observation;
       }),
     );
+    const panes = paneResults.filter((pane): pane is TopologyPane => pane !== undefined);
     const after = await stat(socket, { bigint: true });
     if (before.ino !== after.ino || before.dev !== after.dev)
       throw new Error("Terminal server restarted during observation");

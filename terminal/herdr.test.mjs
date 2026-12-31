@@ -262,6 +262,13 @@ test("snapshot omits only a tab that disappears before its layout read", async (
       topology.snapshot(proxySocket),
       (error) => error.code === "layout_not_found",
     );
+    failureMethod = "pane.process_info";
+    failure = JSON.stringify({ error: { code: "pane_not_found", message: "gone" } }) + "\n";
+    const afterPaneExit = await topology.snapshot(proxySocket);
+    assert.deepEqual(
+      afterPaneExit.panes.map(({ id }) => id).sort(),
+      [...before.panes.map(({ id }) => id).filter((id) => id !== root.id), survivor.paneId].sort(),
+    );
     failure = undefined;
     replaceSocket = true;
     await assert.rejects(topology.snapshot(proxySocket));
