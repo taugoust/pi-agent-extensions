@@ -871,6 +871,12 @@ export function createDelegatedGoalExecutor(options: {
     pause: (entry: Readonly<DelegatedGoalEntry>) => {
       cancelActivation(entry);
       return serialize(async () => {
+        // Its worker can't be stopped before it is ready. The cancelled activation stops it then.
+        if (pendingActivations.has(entry.id))
+          throw new Error(
+            "The Goal worker is still starting. Its Goal won't start, and the worker stops once " +
+              "it is ready. Pause again after that.",
+          );
         await recover(entry);
         if (!bindings.has(entry.id)) {
           await verifyStopped(entry);

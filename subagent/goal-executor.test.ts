@@ -2002,13 +2002,9 @@ test("a booting Goal worker leaves other Goals' operations free, and pause stops
     async verifyStopped() {},
   });
   /** Settles within a second, so it isn't queued behind the booting worker. */
+  const waited = new Error("operation waited on the booting worker");
   const prompt = <T>(work: Promise<T>) =>
-    Promise.race([
-      work,
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("operation waited on the booting worker")), 1000),
-      ),
-    ]);
+    Promise.race([work, new Promise<never>((_, reject) => setTimeout(() => reject(waited), 1000))]);
   /** Resolves once a ready worker's bind, queued after its readiness, has run. */
   const bound = async () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -2025,11 +2021,13 @@ test("a booting Goal worker leaves other Goals' operations free, and pause stops
   assert.equal((await prompt(executor.observe(vm)))?.status, "active");
   assert.equal((await prompt(executor.observe(other)))?.status, "active");
   assert.equal((await prompt(executor.pause(other)))?.status, "paused");
-  await prompt(executor.pause(paused));
+  // Pausing a booting Goal answers right away. Its worker can't be stopped until it's ready.
+  await assert.rejects(prompt(executor.pause(paused)), (error) => error !== waited);
   workers.get("vm")!.ready.resolve();
   workers.get("paused")!.ready.resolve();
   await bound();
   assert.deepEqual(workers.get("vm")!.calls, ["start"]);
   // A Goal paused while it waited never starts. Its ready worker is stopped instead.
   assert.deepEqual(workers.get("paused")!.calls, ["stop"]);
+  await executor.pause(paused);
 });
