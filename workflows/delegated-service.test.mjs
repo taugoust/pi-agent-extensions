@@ -192,8 +192,10 @@ async function discoveryFixture(t, busy = true) {
     startedCwds,
     settled,
     releaseExecutor,
-    snapshot: (includeWorktrees) =>
-      bounded(service.handle({ ...identity, operation: "snapshot", includeWorktrees })),
+    snapshot: (includeWorktrees, inspectGoalId) =>
+      bounded(
+        service.handle({ ...identity, operation: "snapshot", includeWorktrees, inspectGoalId }),
+      ),
     send: (r) =>
       bounded(service.handle({ ...identity, operation: "start", requestId: randomUUID(), ...r })),
     reply: (r) =>
@@ -1275,9 +1277,13 @@ test("Taskwarrior question history is read-only in status and bridge snapshots",
     f.ctx,
   );
   assert.equal(Object.hasOwn(status.goal, "story"), false);
-  const snapshot = await f.snapshot();
+  // The list leaves out every Goal's question history. The inspected Goal carries all of it.
+  const listed = (await f.snapshot()).delegatedGoals.entries.find((entry) => entry.id === id);
+  assert.equal(listed.story.questionHistory, undefined);
+  assert.equal(listed.story.coverage.questionHistoryTruncated, true);
+  const inspected = await f.snapshot(false, id);
   assert.deepEqual(
-    snapshot.delegatedGoals.entries.find((entry) => entry.id === id).story.questionHistory,
+    inspected.delegatedGoals.entries.find((entry) => entry.id === id).story.questionHistory,
     goal.story.questionHistory,
   );
   assert.deepEqual(await backend.load(), state);

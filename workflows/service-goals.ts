@@ -38,6 +38,7 @@ import {
 } from "./saved-goal-control.ts";
 import { readGoalHistory } from "./goal/history.js";
 import type { GoalRuntime } from "./goal/runtime.js";
+import type { GoalStory } from "./goal-story-contract.ts";
 import type { GoalCommandController } from "./goal/commands.js";
 import { parsePrRef } from "./goal/prs.ts";
 import type { GoalPr, GoalCheck } from "../shared/goal-state.ts";
@@ -140,8 +141,36 @@ function hierarchyOf(entries: DelegatedGoals["entries"], store: TaskwarriorGoalB
   };
 }
 
+/** List rows carry enough story for cards and pending questions. Full history is per Goal. */
+const LISTED_STORY_EVENTS = 5;
+function listedStory(story: GoalStory): GoalStory {
+  const questions = story.questions?.filter((question) => question.status === "pending");
+  return {
+    version: story.version,
+    timeline: story.timeline.slice(-LISTED_STORY_EVENTS),
+    activity: story.activity.slice(-LISTED_STORY_EVENTS),
+    ...(questions?.length ? { questions } : {}),
+    coverage: {
+      ...story.coverage,
+      timelineTruncated:
+        !!story.coverage?.timelineTruncated || story.timeline.length > LISTED_STORY_EVENTS,
+      activityTruncated:
+        !!story.coverage?.activityTruncated || story.activity.length > LISTED_STORY_EVENTS,
+      questionsTruncated:
+        !!story.coverage?.questionsTruncated ||
+        (story.questions?.length ?? 0) > (questions?.length ?? 0),
+      questionHistoryTruncated:
+        !!story.coverage?.questionHistoryTruncated || !!story.questionHistory?.length,
+    },
+  };
+}
+
 /** Keep Paseo's strict saved-Goal wire schema independent of private execution metadata. */
-function bridgeGoals(snapshot: DelegatedGoals, store: TaskwarriorGoalBackend): DelegatedGoals {
+function bridgeGoals(
+  snapshot: DelegatedGoals,
+  store: TaskwarriorGoalBackend,
+  inspectedGoalId?: string,
+): DelegatedGoals {
   const hierarchy = hierarchyOf(snapshot.entries, store);
   return {
     ...snapshot,
@@ -158,9 +187,11 @@ function bridgeGoals(snapshot: DelegatedGoals, store: TaskwarriorGoalBackend): D
         child,
         prs,
         checks,
+        story,
         ...entry
       }) => ({
         ...entry,
+        ...(story ? { story: entry.id === inspectedGoalId ? story : listedStory(story) } : {}),
         ...hierarchy(entry.id),
         child: child
           ? {
@@ -1073,7 +1104,7 @@ export async function createWorkflowGoals(
 
   refreshDelegatedGoalsInBackground(true);
   return {
-    snapshot() {
+    snapshot(inspectedGoalId?: string) {
       current();
       refreshDelegatedGoalsInBackground();
       const goal = runtime.activeGoal,
@@ -1088,7 +1119,7 @@ export async function createWorkflowGoals(
           delegatedGoals: true,
           delegatedGoalExecution: executionUnavailableReason() === null,
         },
-        delegatedGoals: bridgeGoals(catalog, delegatedStore),
+        delegatedGoals: bridgeGoals(catalog, delegatedStore, inspectedGoalId),
         notice: delegated.blockedReason() ?? executionUnavailableReason(),
         goal: goal
           ? {

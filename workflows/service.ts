@@ -94,10 +94,10 @@ export async function createWorkflowService(
     current,
     catalog.entries,
   );
-  async function snapshot(includeWorktrees = false) {
+  async function snapshot(includeWorktrees = false, inspectedGoalId?: string) {
     current();
     if (includeWorktrees) inventory.schedule();
-    const goals = catalog.snapshot();
+    const goals = catalog.snapshot(inspectedGoalId);
     return {
       ...goals,
       protocol: 1,
@@ -374,7 +374,7 @@ export async function createWorkflowService(
       if (r.includeWorktrees !== undefined && typeof r.includeWorktrees !== "boolean")
         throw new Error("Invalid worktree inventory request");
       await catalog.inspectGoal(r.inspectGoalId);
-      return snapshot(r.includeWorktrees === true);
+      return snapshot(r.includeWorktrees === true, r.inspectGoalId);
     }
     if (!uuid.test(r.requestId ?? "") || !["start", "send", "cancel"].includes(r.operation))
       throw new Error("Invalid workflow mutation");
