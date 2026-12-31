@@ -357,6 +357,32 @@ test("a delivered Goal outcome after tool-use settlement is not latched waiting"
   }
 });
 
+test("a failed worker request reports its cause (#1380)", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-failure-cause-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    activeJobs: async () => {
+      throw new Error("Local job controller session is unavailable");
+    },
+    send() {},
+    abort() {},
+    shutdown() {},
+  });
+  try {
+    await worker.start();
+    const status = await callTuiWorker(manifest, { operation: "status" });
+    assert.equal(status.ok, false);
+    assert.equal(status.code, "ambiguous");
+    assert.match(status.message ?? "", /Local job controller session is unavailable/);
+  } finally {
+    await worker.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("worker status includes the authenticated owned active-job snapshot", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pi-worker-active-jobs-"));
   const store = new TuiWorkerStore(directory);

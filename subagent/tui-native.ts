@@ -4310,7 +4310,7 @@ export class TuiNativeManager {
       if (await this.consumeOwnForceStopProof(g, c, m)) return;
       if (cancellationSuperseded()) return;
       if (!result.ok) {
-        recordError(result.code);
+        recordError(result.message ? `${result.code}: ${result.message}` : result.code);
         if (!observationOnly) this.failFromSettledError(g, c);
         return;
       }
