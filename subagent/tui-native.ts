@@ -3587,7 +3587,10 @@ export class TuiNativeManager {
     for (const nested of actionGroups)
       for (const child of nested.children) {
         if (!needsReap(nested, child)) continue;
-        await withDeadline(this.observe(nested, child, true), DESCENDANT_OBSERVE_MS, {
+        // A dead owner's worker that stopped must be recorded as stopped before its reap fence.
+        const projection =
+          nested.owner === this.owner ? undefined : this.deadOwnerProjection(nested, child);
+        await withDeadline(this.observe(nested, child, true, projection), DESCENDANT_OBSERVE_MS, {
           what: `Observing descendant ${nested.id}/${child.childId} before reap`,
         });
       }
@@ -5918,6 +5921,26 @@ export class TuiNativeManager {
     this.groupRefreshes.set(g, flight);
     return flight;
   }
+  /** Observation of a foreign group persists only under its dead owner's lease. */
+  private deadOwnerProjection(g: Group, c: Child): ObservationProjection {
+    return (mutate, workerEpoch) => {
+      if (g.owner !== this.owner)
+        this.withDeadOwnerLease(g.owner, () => {
+          this.updateGroup(g, (fresh) => {
+            const target = fresh.children.find(
+              (child) => child.childId === c.childId && child.attempt === c.attempt,
+            );
+            if (
+              target &&
+              fresh.reapingToken === g.reapingToken &&
+              (workerEpoch === undefined || this.manifest(target)?.workerEpoch === workerEpoch)
+            )
+              mutate(fresh, target);
+          });
+        });
+      mutate(g, c);
+    };
+  }
   private async expireLaunch(
     g: Group,
     c: Child,
@@ -5926,25 +5949,7 @@ export class TuiNativeManager {
   ): Promise<boolean> {
     if (c.launch?.rec !== "launching" || Date.now() < c.launch.deadline) return false;
     const expected = c.launch;
-    const project: ObservationProjection =
-      projection ??
-      ((mutate, workerEpoch) => {
-        if (g.owner !== this.owner)
-          this.withDeadOwnerLease(g.owner, () => {
-            this.updateGroup(g, (fresh) => {
-              const target = fresh.children.find(
-                (child) => child.childId === c.childId && child.attempt === c.attempt,
-              );
-              if (
-                target &&
-                fresh.reapingToken === g.reapingToken &&
-                (workerEpoch === undefined || this.manifest(target)?.workerEpoch === workerEpoch)
-              )
-                mutate(fresh, target);
-            });
-          });
-        mutate(g, c);
-      });
+    const project = projection ?? this.deadOwnerProjection(g, c);
     const persist = () => {
       if (g.owner === this.owner) return this.save(g);
       const launch = c.launch!;
