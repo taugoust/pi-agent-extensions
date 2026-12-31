@@ -914,7 +914,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
     }
     quietState.enqueue(
       ctx,
-      { kind: "job", id, state: record.status, completion: true, message },
+      {
+        kind: "job",
+        id,
+        state: record.status,
+        completion: true,
+        message,
+        displayName: preview(record.metadata.name || record.metadata.command, 80),
+      },
       async () => {
         await service.store.markNotified(id);
       },
