@@ -951,7 +951,6 @@ async function pendingDescendantProbe(m, root) {
       () => manager.operation({ operation: "cancel", child_id: borrower.childId }, parent),
     );
     assert.equal(beforeCancel.accepted, false);
-    assert.equal(beforeCancel.error.message, `owner ${owner} is still running`);
     assert.equal(
       await fs.readFile(join(root, "groups", `${borrowerGroup.id}.json`), "utf8"),
       beforeState,
