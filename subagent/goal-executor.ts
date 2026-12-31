@@ -87,6 +87,7 @@ export function createDelegatedGoalExecutor(options: {
   attach(entry: Readonly<DelegatedGoalEntry>, child: DelegatedGoalChild): Promise<GoalChildHandle>;
   /** Selects only new attempts; Resume is pinned to the retained child discriminator. */
   selectBackend?(): "native" | "pi-auto";
+  hasLocalAuthenticatedFullBridge?(): boolean;
   preparePiAutoStart?(entry: Readonly<DelegatedGoalEntry>): Promise<GoalOriginBinding[]>;
   preparePiAutoResume?(
     entry: Readonly<DelegatedGoalEntry>,
@@ -480,6 +481,7 @@ export function createDelegatedGoalExecutor(options: {
   }
   return {
     sessionId: options.sessionId,
+    hasLocalAuthenticatedFullBridge: options.hasLocalAuthenticatedFullBridge,
     executionAvailable: (entry?: Readonly<DelegatedGoalEntry>) => {
       if (entry && restorationFailures.has(entry.id)) return false;
       return (

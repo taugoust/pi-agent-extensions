@@ -38,6 +38,7 @@ import {
 } from "./saved-goal-control.ts";
 import { readGoalHistory } from "./goal/history.js";
 import type { GoalRuntime } from "./goal/runtime.js";
+import { piAutoCoordinatorEnabled } from "./goal/experimental-settings.ts";
 import type { GoalCommandController } from "./goal/commands.js";
 import { parsePrRef } from "./goal/prs.ts";
 import type { GoalPr, GoalCheck } from "../shared/goal-state.ts";
@@ -679,7 +680,7 @@ export async function createWorkflowGoals(
       scopedRepos = await validateSavedGoalRepositories(scopedRepos, signal);
     const piAutoForRequest = entry?.child
       ? entry.child.backend === "pi-auto"
-      : runtime.settings.experimental?.piAutoCoordinator === true;
+      : piAutoCoordinatorEnabled(runtime.settings.experimental);
     if ((params.action === "start" || params.action === "resume") && piAutoForRequest)
       piAutoWorkerExecutable(entry);
     if (create && piAutoForRequest && scopedRepos === undefined) {
@@ -1212,7 +1213,7 @@ export async function createWorkflowGoals(
       if (["goals.start", "goals.resume"].includes(r.action)) {
         const piAuto = entry?.child
           ? entry.child.backend === "pi-auto"
-          : runtime.settings.experimental?.piAutoCoordinator === true;
+          : piAutoCoordinatorEnabled(runtime.settings.experimental);
         if (piAuto) piAutoWorkerExecutable(entry);
         const unavailable = executionUnavailableReason(entry);
         if (unavailable) throw new Error(unavailable);
@@ -1238,7 +1239,7 @@ export async function createWorkflowGoals(
       if (["goals.start", "goals.resume"].includes(r.action)) {
         const piAuto = entry?.child
           ? entry.child.backend === "pi-auto"
-          : runtime.settings.experimental?.piAutoCoordinator === true;
+          : piAutoCoordinatorEnabled(runtime.settings.experimental);
         if (piAuto) {
           piAutoWorkerExecutable(entry);
           let repos = entry?.repos;

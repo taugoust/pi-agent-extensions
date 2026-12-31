@@ -5,13 +5,14 @@ import {
   normalizeGoalExperimentalSettings,
 } from "./experimental-settings.ts";
 
-test("pi-auto coordinator setting defaults off and accepts only explicit boolean opt-in", () => {
-  assert.deepEqual(DEFAULT_GOAL_EXPERIMENTAL_SETTINGS, { piAutoCoordinator: false });
-  assert.deepEqual(normalizeGoalExperimentalSettings(undefined), { piAutoCoordinator: false });
-  assert.deepEqual(normalizeGoalExperimentalSettings({}), { piAutoCoordinator: false });
-  assert.deepEqual(normalizeGoalExperimentalSettings({ piAutoCoordinator: true }), {
-    piAutoCoordinator: true,
-  });
+test("pi-auto coordinator settings preserve absence and explicit backend overrides", () => {
+  assert.deepEqual(DEFAULT_GOAL_EXPERIMENTAL_SETTINGS, {});
+  assert.deepEqual(normalizeGoalExperimentalSettings(undefined), {});
+  assert.deepEqual(normalizeGoalExperimentalSettings({}), {});
+  for (const piAutoCoordinator of [false, true])
+    assert.deepEqual(normalizeGoalExperimentalSettings({ piAutoCoordinator }), {
+      piAutoCoordinator,
+    });
   for (const invalid of [null, [], "true", { piAutoCoordinator: "yes" }])
     assert.equal(normalizeGoalExperimentalSettings(invalid), undefined);
 });
