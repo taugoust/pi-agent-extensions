@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { registerKnownSecretValues } from "../shared/redact-command.ts";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +22,25 @@ const complete = {
   remaining: [],
 };
 assert.equal(validateTaskOutcome(complete, ["test passes"]).state, "delivered");
+{
+  const secret = "outcome/+credential=123";
+  registerKnownSecretValues([secret]);
+  const input = {
+    ...complete,
+    state: "partial",
+    summary: secret,
+    remaining: [secret],
+    next_action: secret,
+    acceptance: [{ ...complete.acceptance[0], evidence: encodeURIComponent(secret) }],
+  };
+  const masked = validateTaskOutcome(input, ["test passes"]);
+  assert.deepEqual(
+    [masked.summary, masked.acceptance[0].evidence, masked.remaining[0], masked.next_action],
+    ["***", "***", "***", "***"],
+  );
+  assert.deepEqual(masked.artifacts, input.artifacts);
+  assert.equal(input.summary, secret);
+}
 const assignedCriteria = [
   "already matched criterion",
   "original criterion",
