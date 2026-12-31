@@ -74,6 +74,8 @@ export type ReadonlySubagentTask = {
   attempt: number;
   status:
     | "pending"
+    // Launch in progress: the launch record is held and the worker is not yet confirmed running.
+    | "launching"
     | "running"
     | "waiting"
     | "completed"
@@ -140,6 +142,10 @@ export type HarnessReadOnlyJobs = {
   protocol: typeof HARNESS_READONLY_PROTOCOL;
   sessionId: string;
   list: ReadonlyList<ReadonlyJob>;
+  /** Own active log watches. Read independently of job-list revisions. */
+  watches?(input: {
+    sessionId: string;
+  }): Promise<Array<{ watchId: string; name: string; logPath?: string }>>;
   output(input: {
     sessionId: string;
     jobId: string;

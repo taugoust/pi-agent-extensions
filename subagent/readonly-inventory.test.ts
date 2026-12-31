@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
@@ -57,7 +57,7 @@ export async function inventoryFixture(owner = "parent", digit = "a", attempt = 
     taskId: manifest.taskId,
     attempt,
     directory,
-    spec: { task: "Fixture" },
+    spec: { task: "Fixture", cwd: root },
     state: "running",
     started: true,
     notifiedSequence: 0,
@@ -126,14 +126,27 @@ test(
       f.child.reaped = true;
       assert.equal((await f.rows())[0].stale, true);
       f.child.reaped = false;
+      delete f.manager.refresh;
+      f.manager.persistenceWriter = () => {};
+      f.manager.tmux.inspect = async () => ({ dead: false });
+      await f.manager.refresh("parent");
       let changes = 0;
       f.manager.onInventoryChange = () => changes++;
       // Descendant observations rebuild their children and never touch this owner's inventory.
       await f.manager.observe(f.manager.groups.get(f.manifest.groupId), { ...f.child }, true);
       assert.equal(changes, 0);
+      await f.manager.refresh("parent");
+      assert.equal(changes, 0, "a missing transcript leaves the inventory alone");
+      await writeFile(f.manifest.sessionFile, '{"type":"session","id":"s1"}\n', { mode: 0o600 });
+      await f.manager.refresh("parent");
+      assert.equal(changes, 1, "a readable transcript changes the inventory once");
+      await f.manager.refresh("parent");
+      const settled = changes;
+      await f.manager.refresh("parent");
+      assert.equal(changes, settled, "a readable transcript is not reported again");
       await f.server.close();
       assert.equal((await f.rows())[0].stale, true, "disk state never proves liveness");
-      assert.equal(changes, 1, "a worker that stops answering changes the inventory");
+      assert.equal(changes, settled + 1, "a stopped worker changes the inventory once");
     } finally {
       await f.close();
     }

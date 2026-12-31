@@ -513,14 +513,16 @@ const afterReap = await afterReload.tool.execute(
   reloadContext,
 );
 const afterReapText = afterReap.content?.find((part) => part.type === "text")?.text ?? "";
+// Reaping again is a no-op, not an error, and never claims a second reap.
 if (
-  afterReap.isError !== true ||
+  afterReap.isError === true ||
   afterReap.details?.error_code !== "BACKGROUND_JOB_NOT_FOUND" ||
   afterReap.details?.reaped !== false ||
+  afterReap.details?.already_reaped !== true ||
   /metadata\.json|background-jobs-v1|ENOENT/.test(afterReapText)
 )
   throw new Error(
-    "already-reaped job was reported as successfully reaped or leaked storage details",
+    "already-reaped job was reported as reaped again, as a failure, or leaked storage details",
   );
 
 const staleJob = await afterReload.tool.execute(

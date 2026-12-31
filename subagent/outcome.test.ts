@@ -112,8 +112,10 @@ for (const state of ["partial", "checkpointed"])
     ).state,
     state,
   );
-for (const state of ["delivered", "blocked", "checkpointed"])
-  assert.throws(() => validateTaskOutcome({ ...partial, state }));
+assert.throws(() => validateTaskOutcome({ ...partial, state: "delivered" }));
+// A continuation on any other outcome is dropped, not refused.
+for (const state of ["blocked", "checkpointed"])
+  assert.equal(Object.hasOwn(validateTaskOutcome({ ...partial, state }), "continuation"), false);
 assert.throws(() => validateTaskOutcome({ ...partial, remaining: [] }), Error);
 assert.throws(
   () => validateTaskOutcome({ ...partial, acceptance: [{ criterion: "test", status: "failed" }] }),

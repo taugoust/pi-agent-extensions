@@ -1000,8 +1000,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
     const ancestryRoot = nativeTuiStateRoot(process.env, homedir());
     const readAncestry = createJobAncestryReader(ancestryRoot, owner);
     let readonlyJobs!: HarnessReadOnlyJobs;
-    const assertReadonlyOwner = () => {
+    const assertReadonlyOwner = (requestedOwner = owner) => {
       if (
+        requestedOwner !== owner ||
         sessionContext !== ctx ||
         sessionId(ctx) !== owner ||
         harnessReadOnly.jobs !== readonlyJobs
@@ -1040,10 +1041,21 @@ export default function backgroundJob(pi: ExtensionAPI) {
     readonlyJobs = {
       protocol: HARNESS_READONLY_PROTOCOL,
       sessionId: owner,
-      async list(input) {
-        if (input.sessionId !== owner)
-          throw new Error("Read-only jobs unavailable for this Pi session");
+      async watches(input) {
+        assertReadonlyOwner(input.sessionId);
+        const watches = new WatchManager(await readonlyManager(), owner);
+        const records = await watches.list();
         assertReadonlyOwner();
+        return records
+          .filter((watch) => watch.child_id === undefined && watches.running(watch.watch_id))
+          .map((watch) => ({
+            watchId: watch.watch_id,
+            name: watch.label,
+            ...(watch.log_path ? { logPath: watch.log_path } : {}),
+          }));
+      },
+      async list(input) {
+        assertReadonlyOwner(input.sessionId);
         const limit = input.limit ?? 50;
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
           throw new Error("Invalid read-only jobs page");
@@ -1180,9 +1192,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
         return revision.stamp("list", page, view, started, first);
       },
       async output(input) {
-        if (input.sessionId !== owner)
-          throw new Error("Read-only jobs unavailable for this Pi session");
-        assertReadonlyOwner();
+        assertReadonlyOwner(input.sessionId);
         if (
           !/^job-[0-9a-f]{24}$/.test(input.jobId) ||
           (input.maxBytes !== undefined &&
@@ -1934,7 +1944,26 @@ export default function backgroundJob(pi: ExtensionAPI) {
             break;
           }
           case "status": {
-            const record = await service.get(requireJobId(params));
+            const id = requireJobId(params);
+            const record = await service.get(id).catch(async (error) => {
+              // A job this session saw, then auto-reaped after its output was read, is not an
+              // error to ask about again. A job directory left without its record is not reaped.
+              if (
+                !(error instanceof BackgroundJobNotFoundError) ||
+                !reapedJobNames.has(id) ||
+                (await service.store.exists(service.store.jobDir(id)))
+              )
+                throw error;
+              return undefined;
+            });
+            if (!record) {
+              response = toolResult(`Job ${reapedJobNames.get(id)} was already reaped.`, {
+                action: params.action,
+                job_id: id,
+                status: "reaped",
+              });
+              break;
+            }
             owned(record);
             reapedJobNames.set(
               record.metadata.id,
@@ -2037,15 +2066,21 @@ export default function backgroundJob(pi: ExtensionAPI) {
               });
             } catch (error) {
               if (!(error instanceof BackgroundJobNotFoundError)) throw error;
+              // Reap is idempotent. A job already gone, usually auto-reaped after its output
+              // was read, needs nothing more. A job directory left without its record is a
+              // broken job, not a reaped one, and stays an error.
+              const gone = !(await service.store.exists(service.store.jobDir(id)));
               response = toolResult(
-                error.message,
+                gone ? "Job already reaped. Nothing to do." : error.message,
                 {
                   action: params.action,
                   job_id: id,
+                  ...(reapedJobNames.has(id) ? { name: reapedJobNames.get(id) } : {}),
                   error_code: error.code,
                   reaped: false,
+                  ...(gone ? { already_reaped: true } : {}),
                 },
-                true,
+                !gone,
               );
             }
             break;

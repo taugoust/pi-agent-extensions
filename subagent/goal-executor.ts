@@ -91,6 +91,8 @@ export function createDelegatedGoalExecutor(options: {
   preparePiAutoResume?(
     entry: Readonly<DelegatedGoalEntry>,
   ): Promise<DelegatedGoalResumePreparation>;
+  /** Runs one whole Resume, from preparation until its launch is committed or fails. */
+  holdResume?<T>(entry: Readonly<DelegatedGoalEntry>, resume: () => Promise<T>): Promise<T>;
   preflight?(
     entry: Readonly<DelegatedGoalEntry>,
     previous: DelegatedGoalChild | undefined,
@@ -775,6 +777,8 @@ export function createDelegatedGoalExecutor(options: {
       preparation?: DelegatedGoalResumePreparation,
       cwd?: string,
     ) => serialize(() => launch(entry, true, undefined, preparation, cwd)),
+    holdResume: <T>(entry: Readonly<DelegatedGoalEntry>, resume: () => Promise<T>) =>
+      options.holdResume ? options.holdResume(structuredClone(entry), resume) : resume(),
     preflight: (
       entry: Readonly<DelegatedGoalEntry>,
       action: "goals.start" | "goals.resume",

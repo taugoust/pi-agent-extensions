@@ -3264,7 +3264,7 @@ test("native refresh coalesces callers behind one slow scan", async () => {
     owner: "parent",
     background: true,
     cancelled: true,
-    children: [{ state: "running", spec: { cwd: root } }],
+    children: [{ state: "running", directory: root, spec: { cwd: root } }],
   });
   manager.save = () => {};
   manager.observe = async () => {
@@ -4012,6 +4012,51 @@ test("notify_parent guidance survives active Goal and worker snapshots (#1143)",
     });
 });
 
+test("a coordinator wait notice survives later activity and routine notes (#1360)", async () => {
+  const f = await stopFixture(1);
+  if (f.manager.timer) clearInterval(f.manager.timer);
+  await f.manager.refreshFlight;
+  const child = f.group.children[0];
+  child.notifiedSequence = 0;
+  const parent = await parentWakes(f.manager, f.owner);
+  try {
+    f.worker.running();
+    // The sequence from the evidence. A merge request note, a report change, the wake,
+    // and later routine notes while the coordinator keeps working.
+    f.worker.notification({ message: "Merge request.", requires_guidance: false });
+    f.worker.notification({ message: "Coordinator report changed.", requires_guidance: false });
+    const wake = f.worker.notification({
+      message: "Coordinator is waiting for you. Please merge the PRs.",
+      requires_guidance: false,
+      wake_parent: true,
+    });
+    f.worker.conversationTool("end", {
+      toolCallId: "next-tool",
+      name: "update_progress",
+      result: { steps: [] },
+    });
+    f.worker.notification({ message: "Coordinator checklist changed.", requires_guidance: false });
+    f.worker.notification({ message: "Coordinator is waiting.", requires_guidance: false });
+    await f.manager.observe(f.group, child);
+    assert.equal(child.observationError, undefined);
+    const receipts = parent.entries.filter((entry: any) => entry.data?.update?.id === wake);
+    assert.equal(receipts.length, 1);
+    assert.equal(receipts[0].data.state, "queued");
+    await parent.flush();
+    assert.deepEqual(
+      parent.updates.map((update: any) => update.id),
+      [wake],
+    );
+    assert.equal(parent.updates[0].wake_parent, true);
+    assert.equal(parent.messages[0].options.triggerTurn, true);
+  } finally {
+    await parent.shutdown();
+    await f.manager.shutdown(false);
+    await f.worker.close();
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
 test("a resumable Goal worker reports its provider error instead of idle prose", async () => {
   const f = await stopFixture(1);
   const child = f.group.children[0];
@@ -4547,6 +4592,7 @@ test("stalled-only job waits surface nonterminal evidence to the parent", async 
     assert.equal(child.needsAttention, true);
     assert.equal(notices.length, 1);
     assert.equal(notices[0].state, "waiting-on-stalled-jobs");
+    assert.equal(notices[0].wake_parent, undefined);
     assert.equal(notices[0].completion, undefined);
     assert.deepEqual(notices[0].stalled_jobs, jobs);
     assert.deepEqual(

@@ -308,35 +308,89 @@ test("Pi Auto Resume fences pending publication and uses the exact prior journal
   const validJournal = structuredClone(journal);
   let inspected: unknown[] = [];
   manager.piAuto.readPiAutoGoalStatus = async () => evidence;
+  let inspection: Promise<void> | undefined;
   manager.piAuto.inspectPiAutoGoalResources = async (...args: unknown[]) => {
     inspected = args;
+    await inspection;
     return journal;
   };
   manager.piAuto.preparePiAutoGoalOrigins = async () => [repository];
-  const resume = () =>
-    manager.piAuto.preparePiAutoGoalResume(
+  const { withGoalPublication, withGoalResume } = await import("./goal-publication.ts");
+  const continuity = (method: "preparePiAutoGoalResume" | "piAutoGoalContinuity") =>
+    withGoalResume("owner", "goal", () =>
+      manager.piAuto[method](
+        "owner",
+        { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
+        "goal",
+        evidence.originBindings,
+      ),
+    );
+  const resume = () => continuity("preparePiAutoGoalResume");
+  const land = (action: "apply" | "publish", landed: Promise<void> = Promise.resolve()) =>
+    withGoalPublication("owner", { action, draft_id: resumeDraftId }, () => landed);
+  // Resume refuses while apply or publish holds the Draft, and runs once it is released.
+  for (const action of ["apply", "publish"] as const) {
+    let release!: () => void;
+    const landing = land(
+      action,
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await assert.rejects(resume());
+    release();
+    await landing;
+  }
+  // Apply and publish refuse while Resume waits inside its journal inspection, and the claim
+  // holds until the whole Resume finishes.
+  let inspecting!: () => void;
+  let finishInspection!: () => void;
+  const inspectionStarted = new Promise<void>((resolve) => {
+    inspecting = resolve;
+  });
+  inspection = new Promise<void>((resolve) => {
+    finishInspection = resolve;
+  });
+  let launched!: () => void;
+  const launchCommitted = new Promise<void>((resolve) => {
+    launched = resolve;
+  });
+  const paused = manager.piAuto.inspectPiAutoGoalResources;
+  manager.piAuto.inspectPiAutoGoalResources = async (...args: unknown[]) => {
+    inspecting();
+    return await paused(...args);
+  };
+  const resuming = withGoalResume("owner", "goal", async () => {
+    const prepared = await manager.piAuto.preparePiAutoGoalResume(
       "owner",
       { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
       "goal",
       evidence.originBindings,
     );
-  const { withGoalPublication } = await import("./goal-publication.ts");
-  let release!: () => void;
-  const applying = withGoalPublication(
-    "owner",
-    { action: "apply", draft_id: resumeDraftId },
-    () =>
-      new Promise<void>((resolve) => {
-        release = resolve;
-      }),
+    await launchCommitted;
+    return prepared;
+  });
+  await inspectionStarted;
+  await assert.rejects(land("apply"));
+  await assert.rejects(land("publish"));
+  finishInspection();
+  inspection = undefined;
+  await new Promise((resolve) => setImmediate(resolve));
+  await assert.rejects(land("apply"), "the claim holds until the launch is committed");
+  launched();
+  await resuming;
+  manager.piAuto.inspectPiAutoGoalResources = paused;
+  await land("apply");
+  await assert.rejects(
+    withGoalResume("owner", "goal", async () => {
+      throw new Error("launch failed");
+    }),
   );
-  await assert.rejects(resume());
-  release();
-  await applying;
-  const continuity = await resume();
-  assert.equal(continuity.piAutoContinuity.resumeDraftId, resumeDraftId);
-  assert.equal(continuity.piAutoContinuity.priorResourceRecordPath, priorRecordPath);
-  assert.equal(continuity.piAutoContinuity.priorManifestPath, priorManifestPath);
+  await land("publish");
+  const prepared = await resume();
+  assert.equal(prepared.piAutoContinuity.resumeDraftId, resumeDraftId);
+  assert.equal(prepared.piAutoContinuity.priorResourceRecordPath, priorRecordPath);
+  assert.equal(prepared.piAutoContinuity.priorManifestPath, priorManifestPath);
   const inspectedLaunch = inspected[0] as any;
   assert.equal(
     inspectedLaunch.workerExecutable,
@@ -372,15 +426,7 @@ test("Pi Auto Resume fences pending publication and uses the exact prior journal
   ];
   for (const invalid of invalidJournals) {
     journal = invalid;
-    await assert.rejects(
-      manager.piAuto.piAutoGoalContinuity(
-        "owner",
-        { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
-        "goal",
-        evidence.originBindings,
-      ),
-      { code: "pi_auto_journal_mismatch" },
-    );
+    await assert.rejects(continuity("piAutoGoalContinuity"), { code: "pi_auto_journal_mismatch" });
   }
   const validPin = {
     resourceRecordVersion: evidence.resourceRecordVersion,
@@ -397,12 +443,7 @@ test("Pi Auto Resume fences pending publication and uses the exact prior journal
   ]) {
     Object.assign(evidence, validPin, marker);
     await assert.rejects(
-      manager.piAuto.piAutoGoalContinuity(
-        "owner",
-        { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
-        "goal",
-        evidence.originBindings,
-      ),
+      continuity("piAutoGoalContinuity"),
       /older Pi Auto Goal has no complete resource journal/,
     );
   }
@@ -412,25 +453,9 @@ test("Pi Auto Resume fences pending publication and uses the exact prior journal
     resourceRecordPath: priorRecordPath,
   });
   journal = undefined;
-  await assert.rejects(
-    manager.piAuto.piAutoGoalContinuity(
-      "owner",
-      { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
-      "goal",
-      evidence.originBindings,
-    ),
-    { code: "pi_auto_journal_mismatch" },
-  );
+  await assert.rejects(continuity("piAutoGoalContinuity"), { code: "pi_auto_journal_mismatch" });
   journal = { ...validJournal, owner_boot_id: "old-host-boot" };
-  await assert.rejects(
-    manager.piAuto.piAutoGoalContinuity(
-      "owner",
-      { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
-      "goal",
-      evidence.originBindings,
-    ),
-    { code: "pi_auto_journal_mismatch" },
-  );
+  await assert.rejects(continuity("piAutoGoalContinuity"), { code: "pi_auto_journal_mismatch" });
 });
 
 test("Pi Auto Resume cannot substitute a retained worker or manifest pin", async () => {

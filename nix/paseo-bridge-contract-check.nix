@@ -28,5 +28,6 @@ pkgs.runCommand "paseo-bridge-contract-check" { nativeBuildInputs = [ pkgs.ripgr
     fi
   done
   [ "$missing" = 0 ]
+  rg -q -F 'async watches(input)' ${extensionBundle}/background-job/index.ts
   touch "$out"
 ''
