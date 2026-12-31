@@ -134,9 +134,10 @@ test(
       await f.server.close();
       assert.equal((await f.rows())[0].stale, true, "disk state never proves liveness");
       assert.equal(changes, 1, "a worker that stops answering changes the inventory");
+      f.manager.observeTranscripts(f.manager.groups.get(f.manifest.groupId));
       await writeFile(f.manifest.sessionFile, '{"type":"session"}\n', { mode: 0o600 });
       f.manager.observeTranscripts(f.manager.groups.get(f.manifest.groupId));
-      assert.equal(changes, 2, "a readable transcript changes the inventory");
+      assert.equal(changes, 2, "only a readable transcript changes the inventory");
     } finally {
       await f.close();
     }
