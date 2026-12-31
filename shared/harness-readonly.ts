@@ -74,6 +74,7 @@ export type ReadonlySubagentTask = {
   attempt: number;
   status:
     | "pending"
+    | "launching"
     | "running"
     | "waiting"
     | "completed"
