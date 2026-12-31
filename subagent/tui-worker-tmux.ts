@@ -1377,9 +1377,11 @@ export class TuiWorkerTmux {
     if (manifest.launchMode !== "agentsh-child") return;
     const service = await this.jobManager();
     await service.store.withSessionLock(manifest.ownerSessionId, async () => {
-      const records = await service.listReadOnlyOwners([
-        { sessionId: manifest.ownerSessionId, childId: manifest.childId },
-      ]);
+      const records = await service.listReadOnlyOwners(
+        [{ sessionId: manifest.ownerSessionId, childId: manifest.childId }],
+        undefined,
+        true,
+      );
       for (const record of records) {
         if (!record.result) await service.cancel(record.metadata.id);
         await service.reap(record.metadata.id, manifest.ownerSessionId);

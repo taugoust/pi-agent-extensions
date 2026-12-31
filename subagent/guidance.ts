@@ -12,6 +12,7 @@ import { takeOwnerLockAsync } from "./owner-lock.ts";
 import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
 import type { GoalQuestionActor } from "../shared/goal-question-history.ts";
 import { validateJobParams, type JobParams } from "../shared/background-job.ts";
+import { MAX_OUTPUT_BYTES, STREAM_TAIL_BYTES } from "../background-job/manager.ts";
 
 // Internal authenticated transport provenance. JSON/model answer fields remain unchanged.
 const ANSWERING_ACTOR = Symbol.for("pi-agent-extensions.guidance-answering-actor");
@@ -987,6 +988,8 @@ function connectionError(error: NodeJS.ErrnoException): Error {
     );
   return error;
 }
+// One output reply carries a page and two stream tails. JSON writes each control byte as six.
+export const PARENT_JOB_REPLY_BYTES = 6 * (MAX_OUTPUT_BYTES + 2 * STREAM_TAIL_BYTES);
 type ParentJobInput = { kind: "parent-job"; params: JobParams };
 type WorkerCall<T> = [
   binding: GuidanceBinding,
@@ -1055,7 +1058,7 @@ export function requestGuidance(
     socket.on("close", () => finish(new Error("Guidance owner unavailable. No answer replay")));
     socket.on("data", (chunk) => {
       data = Buffer.concat([data, chunk]);
-      if (data.length > (input.kind === "parent-job" ? 512 * 1024 : 48 * 1024)) {
+      if (data.length > (input.kind === "parent-job" ? PARENT_JOB_REPLY_BYTES : 48 * 1024)) {
         finish(new Error("Oversized guidance response"));
         return;
       }
