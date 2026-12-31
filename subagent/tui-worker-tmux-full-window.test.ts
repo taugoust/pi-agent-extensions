@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { TmuxTerminal } from "../terminal/tmux.ts";
 import { TmuxWorkerTerminal } from "./tui-worker-tmux-terminal.ts";
 
-test("a worker whose group window is full opens its own window in the same group (#1126)", async () => {
+test("a worker in a full group window opens its own window in the same group (#1126)", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-full-window-"));
   const socket = join(dir, "tmux.sock");
   const tmux = (...args: string[]) =>
