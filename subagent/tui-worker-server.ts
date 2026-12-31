@@ -139,6 +139,11 @@ function guidanceSnapshot() {
 }
 
 /** Runs inside the actual TUI process. Observers own no lifetime-critical fd. */
+/** The reason a request failed, bounded so it fits in one control frame. */
+function failureCause(error: unknown): string {
+  return String(error instanceof Error ? error.message : error).slice(0, 500);
+}
+
 export class TuiWorkerServer {
   /**
    * How long a connection may stay silent before it sends its request frame. Once the frame
@@ -2105,14 +2110,16 @@ export class TuiWorkerServer {
           (response) => {
             if (!socket.destroyed) socket.end(`${JSON.stringify(response)}\n`);
           },
-          () => {
+          (error) => {
             if (!socket.destroyed)
               socket.end(
                 `${JSON.stringify(
                   this.response(request, {
                     ok: false,
                     code: "ambiguous",
-                    message: "Worker dispatch failed. Inspect retained state before retrying",
+                    message:
+                      `Worker dispatch failed: ${failureCause(error)}. ` +
+                      "Inspect retained state before retrying",
                   }),
                 )}\n`,
               );
