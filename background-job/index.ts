@@ -2059,7 +2059,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
                     service,
                     record.result ? record : await service.cancel(id),
                   );
-                } catch {
+                } catch (error) {
+                  if (!(error instanceof BackgroundJobNotFoundError)) throw error;
                   // Reap stays unconditional. An own not-found observation clears a missed wake.
                 }
               }

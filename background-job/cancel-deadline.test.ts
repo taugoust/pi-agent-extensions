@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import backgroundJob from "./index.ts";
-import { BackgroundJobManager, ReapReservation } from "./manager.ts";
+import { BackgroundJobManager, BackgroundJobNotFoundError, ReapReservation } from "./manager.ts";
 import { JobStore } from "./store.ts";
 import type { JobRecord } from "./types.ts";
 import { WatchManager } from "./watch.ts";
@@ -204,4 +204,34 @@ test("cancel still rejects foreign ownership before stopping a job", async (t) =
     job.execute("foreign", { action: "cancel", job_id: id }, undefined, undefined, context),
   );
   assert.equal(cancel.mock.callCount(), 0);
+});
+
+test("child reap surfaces cancellation failures and reaps only after a missing job", async (t) => {
+  const child = {
+    ...running,
+    metadata: { ...running.metadata, childId: "child-1" },
+  } as JobRecord;
+  t.mock.method(JobStore.prototype, "initialize", async () => {});
+  t.mock.method(BackgroundJobManager.prototype, "get", async () => child);
+  const cancel = t.mock.method(BackgroundJobManager.prototype, "cancel", async () => {
+    throw new Error("cancel refused");
+  });
+  const reap = t.mock.method(BackgroundJobManager.prototype, "reap", async () => {});
+  const job = await tool(t);
+  await assert.rejects(
+    job.execute("reap-refused", { action: "reap", job_id: id }, undefined, undefined, context),
+  );
+  assert.equal(reap.mock.callCount(), 0);
+  cancel.mock.mockImplementation(async () => {
+    throw new BackgroundJobNotFoundError();
+  });
+  const response = await job.execute(
+    "reap-missing",
+    { action: "reap", job_id: id },
+    undefined,
+    undefined,
+    context,
+  );
+  assert.equal(response.details.reaped, true);
+  assert.equal(reap.mock.callCount(), 1);
 });
