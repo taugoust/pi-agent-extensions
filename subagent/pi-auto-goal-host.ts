@@ -173,7 +173,8 @@ export function workerCommandAuthority(
       !bridge?.getSupervisorTransportAuthentication ||
       !child ||
       supervisor?.active !== true ||
-      supervisor.protocol !== "rest"
+      supervisor.protocol !== "rest" ||
+      !["connected", "pending"].includes(supervisor.status)
     )
       return false;
     let auth: AgentSHTransportAuthentication;
