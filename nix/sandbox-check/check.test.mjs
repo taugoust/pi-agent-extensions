@@ -704,6 +704,42 @@ process.stdin.on("end", () => {
     importedModule.RestSupervisorClient ?? importedModule.default?.RestSupervisorClient;
   assert(typeof RestSupervisorClient === "function", "REST client export is missing");
 
+  await check("native child activation failure revokes the prepared capability", async () => {
+    clearAgentSHEnv();
+    const supervisor = await withRestSupervisor(async ({ url }) => {
+      if (url.endsWith("/prepare")) return { capability: fixtureCapability, cwd: "/checkout" };
+      return { statusCode: url.endsWith("/activate") ? 409 : 403 };
+    });
+    const client = new RestSupervisorClient(supervisor.socketPath, { session_id: "sess-child" });
+    try {
+      await client
+        .prepareNativeChild({
+          subagent_id: "child",
+          request_id: "request",
+          depth: 1,
+          cwd: "/checkout",
+        })
+        .then(
+          () => assert(false),
+          (error) => {
+            assert(error instanceof AggregateError);
+            deepStrictEqual(
+              error.errors.map((cause) => cause.statusCode),
+              [409, 403],
+            );
+          },
+        );
+      deepStrictEqual(
+        supervisor.requests.map((r) => path.basename(r.url)),
+        ["prepare", "activate", "revoke"],
+      );
+      deepStrictEqual(supervisor.requests[2].body, { capability: fixtureCapability });
+    } finally {
+      await client.dispose();
+      await supervisor.close();
+    }
+  });
+
   await check("full REST boundary authenticates every buffered and streaming route", async () => {
     const parentToken = "boundary-parent-token";
     const routes = [
@@ -2431,8 +2467,19 @@ process.stdin.on("end", () => {
   // and forwards explicit bounded binary-read limits for sibling extensions.
   await check("shared API path mapping and binary reads", async () => {
     clearAgentSHEnv();
+    process.env.AGENTSH_DETACHED_CONTROL_TOKEN = "parent-control";
     const sessionId = "sess-shared-api";
+    let activated = false;
     const supervisor = await withRestSupervisor(async (request) => {
+      if (activated && request.url === "/api/v1/detached/status")
+        return {
+          protocol_version: 2,
+          session_id: sessionId,
+          lifecycle_state: "ready",
+          generation: 2,
+          incarnation_id: "replacement",
+          recoverable: true,
+        };
       if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId) {
         return {
           id: sessionId,
@@ -2445,6 +2492,12 @@ process.stdin.on("end", () => {
         };
       }
       if (request.method === "GET" && request.url === "/api/v1/approvals") return [];
+      if (request.url.endsWith("/remote_subagent/prepare"))
+        return { capability: fixtureCapability, cwd: request.body.cwd };
+      if (/\/remote_subagent\/(activate|revoke)$/.test(request.url)) {
+        activated = true;
+        return { ok: true };
+      }
       if (
         request.method === "POST" &&
         request.url === "/api/v1/sessions/" + sessionId + "/tools/read_file"
@@ -2464,11 +2517,41 @@ process.stdin.on("end", () => {
     });
     process.env.AGENTSH_SESSION_ID = sessionId;
     process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+    process.env.AGENTSH_SESSION_SUPERVISOR_GENERATION = "1";
+    process.env.AGENTSH_SESSION_SUPERVISOR_INCARNATION = "incarnation";
     const pi = createPi();
     sandbox(pi);
     const ctx = createContext();
     await startSession(pi, ctx);
 
+    const prepare = RestSupervisorClient.prototype.prepareNativeChild;
+    RestSupervisorClient.prototype.prepareNativeChild = async function (request) {
+      RestSupervisorClient.prototype.prepareNativeChild = prepare;
+      const child = await prepare.call(this, request);
+      await this.hello();
+      return child;
+    };
+    const child = await sandboxAPI.currentAgentSH().prepareNativeChild({
+      subagent_id: "child",
+      request_id: "request",
+      depth: 1,
+      cwd: "/workspace",
+    });
+    deepStrictEqual(child.env, {
+      AGENTSH_SESSION_SUPERVISOR: supervisor.socketPath,
+      AGENTSH_SESSION_ID: sessionId,
+      AGENTSH_SESSION_SUPERVISOR_GENERATION: "2",
+      AGENTSH_SESSION_SUPERVISOR_INCARNATION: "replacement",
+      AGENTSH_CHILD_CAPABILITY: fixtureCapability,
+    });
+    await sandboxAPI.currentAgentSH().revokeNativeChild(child.env);
+    await sandboxAPI
+      .currentAgentSH()
+      .revokeNativeChild({ ...child.env, AGENTSH_SESSION_SUPERVISOR_INCARNATION: "gone" });
+    deepStrictEqual(
+      supervisor.requests.filter((r) => r.url.endsWith("/revoke")).map((r) => r.body),
+      [{ capability: fixtureCapability }],
+    );
     assert(
       sandboxAPI.currentAgentSH().toSupervisorPath("/real/project/input.pdf") ===
         "/workspace/input.pdf",
@@ -2499,8 +2582,9 @@ process.stdin.on("end", () => {
       "shared API did not forward the binary line ceiling",
     );
 
-    await shutdownSession(pi);
     await supervisor.close();
+    await sandboxAPI.currentAgentSH().revokeNativeChild(child.env);
+    await shutdownSession(pi);
   });
 
   // Present malformed live timeout metadata fails closed; only omission by

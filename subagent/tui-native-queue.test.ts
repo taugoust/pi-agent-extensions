@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { TuiWorkerServer } from "./tui-worker-server.ts";
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "native-queue-"));
@@ -99,6 +100,70 @@ function fixture() {
     },
   };
 }
+
+test("parent job identity uses the exact native child and its physical checkout", async () => {
+  const f = fixture();
+  try {
+    const started = await f.start();
+    await f.manager.refresh(f.owner);
+    const c = f.manager.groups.get(started.details.job_id).children[0];
+    const store = new TuiWorkerStore(c.directory);
+    const m = {
+      ...store.readManifest(),
+      launchMode: "agentsh-child" as const,
+      panePid: 123,
+      paneProcessToken: "fixture-token",
+    };
+    const scope = { ...m, ownerRuntimeEpoch: "runtime" };
+    assert.throws(() => f.manager.parentJobIdentity(scope));
+    store.writeManifest(m);
+    assert.deepEqual(f.manager.parentJobIdentity(scope), {
+      sessionId: f.owner,
+      childId: m.childId,
+      cwd: f.root,
+      placement: { ...m.placement, panePid: 123, paneStartToken: "fixture-token" },
+    });
+    const offered: string[] = [];
+    const worker = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      send(_message, _mode, _source, jobId) {
+        offered.push(jobId!);
+      },
+      abort() {},
+      shutdown() {},
+    });
+    try {
+      await worker.start();
+      const jobId = `job-${"f".repeat(24)}`;
+      assert.equal(await f.manager.jobCompletion(f.owner, m.childId, jobId, "Finished"), true);
+      assert.deepEqual(offered, [jobId]);
+    } finally {
+      await worker.close();
+    }
+    for (const change of [
+      { childId: "foreign" },
+      { ownerSessionId: "foreign" },
+      { workerEpoch: "replaced" },
+      { attempt: 2 },
+    ])
+      assert.throws(() => f.manager.parentJobIdentity({ ...scope, ...change }));
+    const hc = {
+      backend: "hc",
+      socketPath: "/tmp/hc.sock",
+      paneId: "p1",
+      ownershipNonce: "a".repeat(64),
+      windowId: "w1",
+      herdr: { socketPath: "/tmp/herdr.sock", workspaceId: "ws1", paneId: "hp1" },
+    };
+    store.writeManifest({ ...m, execution: "hc", placement: hc } as any);
+    assert.deepEqual(f.manager.parentJobIdentity(scope).placement, hc);
+    store.writeManifest({ ...m, activityCwd: tmpdir() });
+    c.activityCwd = tmpdir();
+    assert.throws(() => f.manager.parentJobIdentity(scope));
+  } finally {
+    await f.close();
+  }
+});
 
 test(
   "unrelated reap and status complete during allocation (#988)",

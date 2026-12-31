@@ -1,7 +1,7 @@
 import { realpath, lstat } from "node:fs/promises";
 import { processStartTokenAsync as processStartToken } from "../shared/process-identity.mjs";
 export { processStartToken };
-import type { JobPlacement } from "../shared/background-job.ts";
+import type { JobPlacement, TmuxJobPlacement } from "../shared/background-job.ts";
 import { TmuxTerminal } from "../terminal/tmux.ts";
 import type { JobLaunch } from "./types.ts";
 
@@ -38,7 +38,7 @@ async function placementAt(
   tmux: string,
   socketPath: string,
   paneId: string,
-): Promise<JobPlacement> {
+): Promise<TmuxJobPlacement> {
   if (!socketPath.startsWith("/") || socketPath.includes("\0") || !/^%[0-9]+$/.test(paneId))
     throw new Error("Invalid trusted tmux placement");
   socketPath = await realpath(socketPath);
@@ -67,7 +67,7 @@ async function placementAt(
   };
 }
 
-export async function resolveLocalPlacement(tmux: string): Promise<JobPlacement> {
+export async function resolveLocalPlacement(tmux: string): Promise<TmuxJobPlacement> {
   const socket = process.env.TMUX?.replace(/,[0-9]+,[0-9]+$/, "");
   const pane = process.env.TMUX_PANE;
   if (!socket || !pane)
@@ -78,11 +78,11 @@ export async function resolveLocalPlacement(tmux: string): Promise<JobPlacement>
   return await placementAt(tmux, socket, pane);
 }
 
-export async function validatePlacement(tmux: string, expected: JobPlacement): Promise<void> {
+export async function validatePlacement(tmux: string, expected: TmuxJobPlacement): Promise<void> {
   const actual = await placementAt(tmux, expected.socketPath, expected.paneId);
   if (
     Object.keys(actual).some(
-      (key) => actual[key as keyof JobPlacement] !== expected[key as keyof JobPlacement],
+      (key) => actual[key as keyof TmuxJobPlacement] !== expected[key as keyof TmuxJobPlacement],
     )
   )
     throw new Error(

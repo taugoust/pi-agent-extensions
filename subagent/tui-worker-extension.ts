@@ -30,6 +30,7 @@ import { callTuiWorker } from "./tui-worker-client.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { TuiWorkerTmux, WorkerAliasProjection } from "./tui-worker-tmux.ts";
 import { MAX_PARENT_NOTIFICATION_BYTES } from "../shared/notification-limits.ts";
+import { installQuietState } from "../shared/quiet-state.ts";
 import {
   MAX_TASK_OUTCOME_ARTIFACTS,
   MAX_TASK_OUTCOME_SUMMARY_BYTES,
@@ -60,6 +61,22 @@ export function isAcceptedGoalCompletion(event: {
     !event.isError &&
     (event.details as { accepted?: unknown } | undefined)?.accepted === true
   );
+}
+
+export async function observeWorkerJobResult(
+  worker: TuiWorkerServer | undefined,
+  details: any,
+  failed = false,
+) {
+  if (
+    !failed &&
+    worker?.manifest.launchMode === "agentsh-child" &&
+    details?.action === "start" &&
+    ["starting", "running"].includes(details.status)
+  )
+    worker.awaitJobIds([details.job_id]);
+  if (worker?.manifest.launchMode === "agentsh-child" && details?.timed_out) return;
+  await worker?.observeJobResult(details?.action, details);
 }
 
 export async function cancelWorkerOwnedJobs(
@@ -147,6 +164,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     await goalWorker(pi, { releaseCancellation: () => worker?.releaseCancellation() });
   }
   guidanceWorker(pi);
+  const jobWakes = installQuietState(pi);
   // Unattended TUI workers must not wait at a trust dialog before their control
   // socket exists. Keep saved/global policy; decline only the unresolved ask,
   // for this process alone. Never read untrusted project settings to decide.
@@ -662,8 +680,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           if (context !== session || !allowed()) return "cancel";
           return result;
         },
-        send: (message, mode, source = "parent") => {
+        send: (message, mode, source = "parent", jobId) => {
           if (!allowed()) throw new Error("Worker or child-local command authority unavailable");
+          if (jobId) {
+            if (!jobWakes.enqueue(context!, { kind: "job", id: jobId, completion: true, message }))
+              throw new Error("Worker job completion was not queued");
+            return;
+          }
           // Neither source enters slash-command dispatch. Parent instructions and
           // trusted panel-user messages remain visibly distinct in session history.
           const user = source === "user";
@@ -916,7 +939,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   });
   pi.on("tool_result", async (event, ctx) => {
     if (event.toolName === "background_job")
-      await worker?.observeJobResult((event.details as any)?.action, event.details);
+      await observeWorkerJobResult(worker, event.details, event.isError);
     if (event.isError) {
       try {
         worker?.inhibitAutoContinuation();

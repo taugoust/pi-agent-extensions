@@ -25,7 +25,31 @@ const jobs = new BackgroundJobManager(store, backend);
 
 test("closing the Herdr viewer leaves the job and its follower running", async () => {
   const before = panes().map((pane) => pane.pane_id);
-  const job = await jobs.start({ command: "while :; do echo tick; sleep 0.1; done", cwd: root });
+  const caller = herdr("pane", "get", env.HERDR_PANE_ID).pane;
+  const placement = {
+    backend: "hc",
+    socketPath: await realpath(env.HC_SOCKET),
+    paneId: "worker-address",
+    ownershipNonce: "f".repeat(64),
+    windowId: caller.tab_id,
+    herdr: {
+      socketPath: await realpath(env.HERDR_SOCKET_PATH),
+      workspaceId: caller.workspace_id,
+      paneId: caller.pane_id,
+    },
+  };
+  const socket = env.HC_SOCKET;
+  env.HC_SOCKET = join(root, "wrong-main-socket");
+  let job;
+  try {
+    job = await jobs.start({
+      command: "while :; do echo tick; sleep 0.1; done",
+      cwd: root,
+      placement,
+    });
+  } finally {
+    env.HC_SOCKET = socket;
+  }
   const [viewer, ...extra] = panes().filter((pane) => !before.includes(pane.pane_id));
   assert.deepEqual(extra, []);
   assert.equal(viewer.tab_id, herdr("pane", "get", env.HERDR_PANE_ID).pane.tab_id);

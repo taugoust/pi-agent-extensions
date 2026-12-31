@@ -5,6 +5,7 @@ import { currentGuidanceScope, readBinding, sameWorker } from "./guidance-bindin
 import { requestGuidance } from "./guidance.ts";
 import type {
   GuidanceInput,
+  GuidanceBinding,
   GuidanceScope,
   GuidanceUpstream,
 } from "../shared/guidance-contract.ts";
@@ -43,6 +44,14 @@ export function upstreamGuidance(): GuidanceUpstream | undefined {
     enumerable: true,
     get: () => currentGuidanceScope() ?? launch.scope,
   }) as GuidanceUpstream;
+}
+export function requestParentJob(
+  binding: GuidanceBinding,
+  callId: string,
+  params: import("../shared/background-job.ts").JobParams,
+  signal?: AbortSignal,
+) {
+  return requestGuidance(binding, runtimeEpoch, { kind: "parent-job", params }, signal, callId);
 }
 export default function guidanceWorker(pi: ExtensionAPI) {
   const upstream = upstreamGuidance();

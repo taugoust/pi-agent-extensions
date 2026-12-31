@@ -138,7 +138,8 @@ export type JobParams = {
   through_sequence?: number;
 };
 // Trusted controller metadata, never accepted as model-supplied JobParams.
-export type JobPlacement = {
+export type TmuxJobPlacement = {
+  backend?: undefined;
   socketPath: string;
   sessionId: string;
   windowId: string;
@@ -146,6 +147,7 @@ export type JobPlacement = {
   panePid: number;
   paneStartToken: string;
 };
+export type JobPlacement = TmuxJobPlacement | import("./tui-worker-protocol.ts").HcWorkerPlacement;
 export type ParentJobIdentity = {
   sessionId: string;
   childId: string;

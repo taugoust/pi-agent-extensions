@@ -12,6 +12,7 @@ import {
   guidanceHandle,
   guidanceListPage,
   handleTarget,
+  type ParentJobHandler,
 } from "./guidance.ts";
 import type {
   GuidanceHistory,
@@ -62,6 +63,7 @@ export function installGuidance(
   pi: ExtensionAPI,
   root: string,
   notify: (ctx: any, record: GuidanceRecord) => void,
+  parentJob?: ParentJobHandler,
 ) {
   let broker: GuidanceBroker | undefined;
   // A late session_start after this instance shut down must not start an owner nobody closes.
@@ -96,6 +98,7 @@ export function installGuidance(
         notify: (record: GuidanceRecord) => notify(ctx, record),
         upstream: upstreamGuidance(),
         history,
+        parentJob,
       };
       broker =
         _event.reason === "reload"
@@ -112,6 +115,7 @@ export function installGuidance(
           callbacks.notify,
           callbacks.upstream,
           history,
+          parentJob,
         );
         await broker.start();
       }

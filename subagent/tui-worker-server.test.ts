@@ -15,6 +15,7 @@ import { stopWorkerScope, workerLockPath, workerUnit } from "./worker-scope.ts";
 import { createHash } from "node:crypto";
 import { TuiWorkerStore, readPrivateJson, validateWorkerManifest } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
+import { observeWorkerJobResult } from "./tui-worker-extension.ts";
 import { workspaceIdentity } from "./acceptance.ts";
 import {
   callTuiWorker,
@@ -466,13 +467,16 @@ test("stopped worker status reads its saved record after cancel", async () => {
 test("plain report survives a yielded-job wait and the later completion reply", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pi-worker-yielded-job-"));
   const store = new TuiWorkerStore(directory);
-  const manifest = manifestAt(directory);
+  const manifest = { ...manifestAt(directory), launchMode: "agentsh-child" as const };
   store.writeManifest(manifest);
-  let activeJobs = 1;
+  let activeJobs = 0;
+  const offered: string[] = [];
   const worker = new TuiWorkerServer(store, {
     isIdle: () => true,
     activeJobs: async () => activeJobs,
-    send() {},
+    send(_message, _mode, _source, jobId) {
+      offered.push(jobId!);
+    },
     abort() {},
     shutdown() {},
   });
@@ -481,7 +485,9 @@ test("plain report survives a yielded-job wait and the later completion reply", 
   try {
     await worker.start();
     worker.running(true);
-    worker.awaitJobIds([jobId, secondJobId]);
+    for (const id of [jobId, secondJobId])
+      await observeWorkerJobResult(worker, { action: "start", job_id: id, status: "running" });
+    await observeWorkerJobResult(worker, { action: "cancel", job_id: jobId, timed_out: true });
     worker.settled({
       activeJobs,
       assistant: { stopReason: "stop", content: [{ type: "text", text: "Job is running" }] },
@@ -491,9 +497,26 @@ test("plain report survives a yielded-job wait and the later completion reply", 
     assert.equal((status.data as any).activeJobs, 0);
     assert.equal((status.data as any).waitingOnJobs, true);
 
+    const completion = workerRequest(
+      manifest,
+      { operation: "prompt", mode: "follow_up", message: "Job finished", jobId },
+      "job-completion",
+    );
+    assert.equal((await worker.handle(completion)).ok, true);
+    assert.equal((await worker.handle(completion)).ok, true);
+    assert.deepEqual(offered, [jobId]);
+    assert.deepEqual(worker.state.waitingJobIds, [jobId, secondJobId]);
     worker.consumeJobWake([{ kind: "job", id: jobId }]);
     assert.deepEqual(worker.state.waitingJobIds, [secondJobId]);
-    worker.consumeJobWake([{ kind: "job", id: secondJobId }]);
+    for (const terminal of [
+      { action: "cancel", status: "cancelled" },
+      { action: "reap", reaped: true },
+      { action: "status", status: "completed" },
+    ]) {
+      worker.awaitJobIds([secondJobId]);
+      await observeWorkerJobResult(worker, { ...terminal, job_id: secondJobId });
+      assert.equal(worker.state.waitingJobIds, undefined);
+    }
     worker.running(true, true);
     worker.settled({
       assistant: { stopReason: "stop", content: [{ type: "text", text: "Final report" }] },

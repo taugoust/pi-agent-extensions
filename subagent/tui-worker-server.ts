@@ -67,7 +67,12 @@ export type TuiWorkerAdapter = {
   canRun?(): boolean;
   permissionMode?(): boolean | undefined;
   admitPrompt?(): Promise<"continue" | "cancel">;
-  send(message: string, mode: "steer" | "follow_up", source?: "parent" | "user"): void;
+  send(
+    message: string,
+    mode: "steer" | "follow_up",
+    source?: "parent" | "user",
+    jobId?: string,
+  ): void;
   clearQueue?(): void | Promise<void>;
   abort(): void | Promise<void>;
   markParentInterrupt?(generation: number): void;
@@ -1360,6 +1365,10 @@ export class TuiWorkerServer {
     key: string,
     digest: string,
   ): Promise<TuiWorkerResponse> {
+    if (r.operation === "prompt" && r.jobId) {
+      this.adapter.send(r.message, "follow_up", "parent", r.jobId);
+      return this.turnResponse({ type: "complete", request: r, key, digest, data: undefined });
+    }
     const blocker = await this.promptAdmissionBlocker(r.operation === "prompt");
     if (blocker) {
       return this.turnResponse({

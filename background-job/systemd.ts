@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lstat, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import type { JobPlacement } from "../shared/background-job.ts";
+import type { JobPlacement, TmuxJobPlacement } from "../shared/background-job.ts";
 import { hcRoute, type HcWorkerPlacement } from "../shared/tui-worker-protocol.ts";
 import { hcLaunchEnvironment, reachHc, resolveHcEndpoint } from "../terminal/hc-endpoint.ts";
 import type { HcTerminal } from "../terminal/hc.ts";
@@ -147,7 +147,7 @@ export class SystemdBackend implements JobProcessBackend {
   private async openViewer(
     id: string,
     jobDir: string,
-    placement?: JobPlacement,
+    placement?: TmuxJobPlacement,
   ): Promise<Extract<TerminalPresentation, { backend: "tmux" }>> {
     const socket = placement?.socketPath ?? this.store.socketPath;
     const target = placement?.paneId;
@@ -220,8 +220,13 @@ export class SystemdBackend implements JobProcessBackend {
     options?: { placement?: JobPlacement; infrastructure?: boolean; name?: string },
   ): Promise<JobLaunch> {
     if (process.platform !== "linux") throw new Error("Systemd background jobs require Linux");
-    let placement = options?.placement;
-    const route = placement || options?.infrastructure ? undefined : await hcRoute();
+    const hcPlacement = options?.placement?.backend === "hc" ? options.placement : undefined;
+    let placement = options?.placement?.backend === "hc" ? undefined : options?.placement;
+    const route = hcPlacement
+      ? { worker: hcPlacement }
+      : placement || options?.infrastructure
+        ? undefined
+        : await hcRoute();
     const herdr = route && (await herdrViewer(route.worker));
     if (!options?.infrastructure && !herdr) {
       placement ??= await resolveLocalPlacement(this.tmuxPath);

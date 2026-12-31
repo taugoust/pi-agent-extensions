@@ -22,6 +22,9 @@ import { reapExpiredRetrieved } from "./retention.js";
 import { readWatch, saveWatch, scanSupervisedWatch, serveWatches } from "./watch-runner.mjs";
 import { OUTPUT_RETENTION_MS } from "./retention.js";
 import { localJobController, parentJobBroker } from "../shared/background-job.js";
+import { installLocalSubagents } from "../shared/local-subagents.js";
+import { TuiWorkerServer } from "../subagent/tui-worker-server.js";
+import { TuiWorkerStore } from "../subagent/tui-worker-store.js";
 import { commandAuthority, installCommandAuthority } from "../shared/command-authority.js";
 import { currentAgentSH, installAgentSH } from "../sandbox/api.js";
 
@@ -785,8 +788,11 @@ await writeFile(
   { mode: 0o600 },
 );
 const originalSetInterval = globalThis.setInterval;
+let pollJobs;
 globalThis.setInterval = (callback, ms, ...args) =>
-  ms === 2000 ? { unref() {} } : originalSetInterval(callback, ms, ...args);
+  ms === 2000
+    ? ((pollJobs = callback), { unref() {} })
+    : originalSetInterval(callback, ms, ...args);
 backgroundJob({
   registerTool(value) {
     tool = value;
@@ -1943,11 +1949,116 @@ try {
   );
   assert.equal(inProcessReads.at(-1).actor.subagent_id, childId);
   assert.match(inProcessReads.at(-1).actor.tool_call_id, /^child-job-/);
+  const { observed, pane, childId: _child, ...template } = brokeredRecord.metadata;
+  const childTerminal = `job-${"7".repeat(24)}`,
+    mainTerminal = `job-${"8".repeat(24)}`;
+  for (const id of [childTerminal, mainTerminal]) {
+    await store.create(
+      { ...template, id, ...(id === childTerminal ? { childId } : {}) },
+      ":",
+      Buffer.alloc(0),
+    );
+    await store.publishResult(id, {
+      schemaVersion: 1,
+      status: "completed",
+      exitCode: 0,
+      finishedAt: new Date().toISOString(),
+    });
+  }
+  for (const action of ["list", "status", "output"])
+    await call(action === "list" ? { action, limit: 50 } : { action, job_id: childTerminal });
+  assert.equal(await store.isNotified(childTerminal), false);
+  await call({ action: "output", job_id: mainTerminal });
+  assert.equal(await store.isNotified(mainTerminal), true);
+  const wake = Promise.withResolvers();
+  const releaseCompletion = installLocalSubagents({
+    sessionId: "supervised-session",
+    async jobCompletion(owner, id) {
+      if (id === childTerminal) wake.resolve(owner);
+      return false;
+    },
+  });
+  pollJobs();
+  assert.equal(await wake.promise, childId);
+  releaseCompletion();
+  await parentJobBroker("supervised-session").execute(
+    { sessionId: "supervised-session", childId, cwd: work },
+    "child-terminal-output",
+    { action: "output", job_id: childTerminal },
+  );
+  assert.equal(await store.isNotified(childTerminal), true);
   // The parent doesn't take over a child's pane without its own approval.
   const approvalsBeforeParent = approvals.length;
   await call({ action: "adopt", pane_id: childPane, tmux_socket: paneSocket });
   assert.equal(approvals.length, approvalsBeforeParent + 1, "the parent reused a child's pane");
   assert.equal(approvals.at(-1).actor.kind, "tool");
+
+  const latchStore = new TuiWorkerStore(join(work, "brokered-job-latch"), true);
+  latchStore.writeManifest({
+    ...JSON.parse(await readFile(verificationManifestPath, "utf8")),
+    childId,
+    controlSocket: latchStore.path("control.sock"),
+    sessionFile: latchStore.path("session.jsonl"),
+  });
+  const latchWorker = new TuiWorkerServer(latchStore, {
+    isIdle: () => true,
+    send() {},
+    abort() {},
+    shutdown() {},
+  });
+  const cancelledChild = await call({ action: "start", command: "sleep 300" });
+  const cancelledId = cancelledChild.details.job_id;
+  await store.replaceMetadata({ ...(await store.readMetadata(cancelledId)), childId });
+  latchWorker.awaitJobIds([cancelledId]);
+  const cancelWake = Promise.withResolvers();
+  const releaseCancelWake = installLocalSubagents({
+    sessionId: "supervised-session",
+    async jobCompletion(owner, id) {
+      if (id === cancelledId) {
+        latchWorker.consumeJobWake([{ kind: "job", id }]);
+        cancelWake.resolve(owner);
+      }
+      return false;
+    },
+  });
+  await call({ action: "cancel", job_id: cancelledId });
+  assert.equal(await store.isNotified(cancelledId), false);
+  pollJobs();
+  assert.equal(await cancelWake.promise, childId);
+  assert.equal(latchWorker.state.waitingJobIds, undefined);
+  releaseCancelWake();
+  const reapedId = `job-${"9".repeat(24)}`;
+  await store.create({ ...template, id: reapedId, childId }, ":", Buffer.alloc(0));
+  await store.publishResult(reapedId, {
+    schemaVersion: 1,
+    status: "completed",
+    exitCode: 0,
+    finishedAt: new Date().toISOString(),
+  });
+  latchWorker.awaitJobIds([reapedId]);
+  let refusedWake = 0;
+  const releaseReapWake = installLocalSubagents({
+    sessionId: "supervised-session",
+    async jobCompletion(owner, id) {
+      if (owner === childId && id === reapedId) refusedWake++;
+      return false;
+    },
+  });
+  const reapedChild = await call({ action: "reap", job_id: reapedId });
+  assert.equal(reapedChild.details.reaped, true);
+  assert.equal(refusedWake, 1);
+  assert.deepEqual(latchWorker.state.waitingJobIds, [reapedId]);
+  const missingChild = await parentJobBroker("supervised-session").execute(
+    { sessionId: "supervised-session", childId, cwd: work },
+    "child-reaped-status",
+    { action: "status", job_id: reapedId },
+  );
+  assert.equal(missingChild.isError, true);
+  assert.equal(missingChild.details.job_id, reapedId);
+  await latchWorker.observeJobResult("status", missingChild.details);
+  assert.equal(latchWorker.state.waitingJobIds, undefined);
+  releaseReapWake();
+  await latchWorker.close();
 
   // An AgentSH child asks AgentSH the same way, and the parent's relay answers it. Its pid
   // adoption reads the log in process.

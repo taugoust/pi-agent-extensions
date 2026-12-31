@@ -45,6 +45,7 @@ import {
   type Event as NativeLaunchEvent,
   type State as NativeLaunchState,
 } from "./native-launch-machine.ts";
+import { launchModeDisposition } from "./launch-mode.ts";
 import { step as rootLaunchStep, type State as RootLaunchState } from "./launch-commit-machine.ts";
 import {
   step as lifecycleStep,
@@ -626,7 +627,7 @@ type Group = {
   parentOwnerToken: string;
   operatorEnabled: boolean;
   launcher: string;
-  launchMode: "none" | "guard-only" | "pi-auto-controller";
+  launchMode: "none" | "guard-only" | "pi-auto-controller" | "agentsh-child";
   reaping?: boolean;
   /** The session and process that publish this fence. */
   reapingOwner?: { session: string; process: string };
@@ -1092,7 +1093,7 @@ export class TuiNativeManager {
   }
   private workerLaunchContract(assignment?: ManagedGoalAssignment) {
     const disposition = this.disposition();
-    if (disposition === "full")
+    if (disposition === "full" && assignment)
       return piAutoControllerLaunchContract(disposition, assignment, this.piAutoControllerReady());
     return tuiWorkerLaunchContract(disposition);
   }
@@ -1596,6 +1597,47 @@ export class TuiNativeManager {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
+  }
+  async jobCompletion(owner: string, childId: string, jobId: string, message: string) {
+    const c = this.byChild(owner, childId)?.child;
+    const m = c && !c.reaped ? this.manifest(c) : undefined;
+    if (!m || !this.lifecycleContext(owner)) return false;
+    const result = await callTuiWorker(m, {
+      operation: "prompt",
+      mode: "follow_up",
+      jobId,
+      message,
+    });
+    return result.ok;
+  }
+  parentJobIdentity(scope: import("../shared/guidance-contract.ts").GuidanceScope) {
+    const found = this.byChild(scope.ownerSessionId, scope.childId);
+    const c = found?.child,
+      m = c && !c.reaped ? this.manifest(c) : undefined;
+    if (
+      !m ||
+      m.launchMode !== "agentsh-child" ||
+      !(["ownerSessionId", "taskId", "childId", "attempt", "workerEpoch"] as const).every(
+        (key) => m[key] === scope[key],
+      )
+    )
+      throw new Error("Parent job worker identity is unavailable");
+    const cwd = realpathSync(m.activityCwd!);
+    if (!pathWithin(realpathSync(c!.spec.worktreeInfo?.path ?? c!.spec.cwd), cwd))
+      throw new Error("Parent job cwd is outside the worker checkout");
+    return {
+      sessionId: m.ownerSessionId,
+      childId: m.childId,
+      cwd,
+      placement:
+        m.placement.backend === "hc"
+          ? m.placement
+          : {
+              ...m.placement,
+              panePid: m.panePid!,
+              paneStartToken: m.paneProcessToken!,
+            },
+    };
   }
   private owned(owner: string, job: string): Group | undefined {
     const g = this.groups.get(job);
@@ -6502,10 +6544,7 @@ export class TuiNativeManager {
       (child) => child.childId === params.child_id || child.taskId === params.task_id,
     );
     if (!c) throw new Error("Descendant prompt requires an exact child_id or task_id");
-    if (
-      this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native") ||
-      !this.ready()
-    )
+    if (this.disposition() !== launchModeDisposition(g.launchMode) || !this.ready())
       throw new Error("Current authority does not permit native child prompts");
     const m = c.reaped || c.state === "pending" ? undefined : this.manifest(c);
     if (!m || (await this.tmux.inspect(m)).dead)
@@ -7297,6 +7336,7 @@ export class TuiNativeManager {
           c.forceStopProof = stopProof;
         }
       } else await stopWorkerScope(m);
+      await this.tmux.cleanupBrokeredJobs(m);
       publishLifecycleControl(c, g, { type: "publishExit", exited: true });
       this.save(g);
       return;
@@ -7702,6 +7742,7 @@ export class TuiNativeManager {
       });
       if (processDecision === "exitWorker") await this.exitIdleWorker(m);
       else await stopWorkerScope(m);
+      await this.tmux.cleanupBrokeredJobs(m);
       publishLifecycleControl(c, g, { type: "publishExit", exited: true });
     } catch (error) {
       this.recordObservationError(c, String(error).slice(0, 300));
@@ -10267,8 +10308,7 @@ export class TuiNativeManager {
       this.piAutoControllerReady();
     if (
       !piAutoController &&
-      (this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native") ||
-        !this.ready())
+      (this.disposition() !== launchModeDisposition(g.launchMode) || !this.ready())
     )
       throw new Error("Current authority does not permit native child prompts");
     const m = this.manifest(c);

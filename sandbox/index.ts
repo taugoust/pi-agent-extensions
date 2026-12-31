@@ -183,13 +183,14 @@ import {
   flushSubagentStdout,
 } from "./subagent-stream.js";
 import { normalizeSubagentTerminal } from "./subagent-terminal.js";
-import { installAgentSH } from "./api.js";
+import { AgentSHNoTransportAuthorityError, installAgentSH } from "./api.js";
 import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 import type {
   AgentSHExecutionTarget,
   AgentSHApprovalRequest,
   AgentSHApprovalRequestResult,
   AgentSHReadFileResult,
+  AgentSHNativeChildRequest,
   AgentSHPiAPI,
   AgentSHWatchReadGrant,
   AgentSHTransportAuthentication,
@@ -3258,6 +3259,40 @@ export class RestSupervisorClient {
     }
   }
 
+  async prepareNativeChild(params: AgentSHNativeChildRequest) {
+    const path = this.toolPath("remote_subagent");
+    const child = await this.request<{ capability: string; cwd: string }>(
+      "POST",
+      `${path}/prepare`,
+      params,
+    );
+    const revoke = () => this.revokeNativeChild(child.capability);
+    try {
+      if (!child.capability || child.cwd !== params.cwd)
+        throw new Error("AgentSH refused the native child's requested checkout");
+      await this.request("POST", `${path}/activate`, { capability: child.capability });
+    } catch (error) {
+      await revoke().catch((revokeError: unknown) => {
+        throw new AggregateError([error, revokeError], "Child activation and revocation failed");
+      });
+      throw error;
+    }
+    return { ...child, revoke };
+  }
+
+  async revokeNativeChild(capability: string) {
+    try {
+      await this.#requestOnce("POST", `${this.toolPath("remote_subagent")}/revoke`, { capability });
+    } catch (error) {
+      if (
+        error instanceof SafeSupervisorConnectError ||
+        (error instanceof RestHTTPError && restHTTPErrorIsSessionNotFound(error))
+      )
+        return;
+      throw error;
+    }
+  }
+
   async resolveApproval(approvalId: string, resolution: ApprovalResolution) {
     return await this.request(
       "POST",
@@ -5004,6 +5039,46 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
     async spawnSubagent(params, options = {}) {
       return await requireClient(state).spawnSubagent(params, options);
     },
+    async prepareNativeChild(request) {
+      const client = requireClient(state);
+      if (client.mode !== "rest" || isAgentSHChild())
+        throw new Error("Native child preparation requires the parent REST supervisor");
+      this.getSupervisorTransportAuthentication!();
+      const child = await client.prepareNativeChild(request);
+      const identity = client.getTransportAuthentication();
+      if (identity.generation === undefined || !identity.incarnationId) {
+        await child.revoke();
+        throw new Error("Native child preparation requires the supervisor identity");
+      }
+      return {
+        cwd: child.cwd,
+        revoke: child.revoke,
+        env: {
+          AGENTSH_SESSION_SUPERVISOR: identity.socketPath,
+          AGENTSH_SESSION_ID: identity.sessionId,
+          AGENTSH_SESSION_SUPERVISOR_GENERATION: String(identity.generation),
+          AGENTSH_SESSION_SUPERVISOR_INCARNATION: identity.incarnationId,
+          AGENTSH_CHILD_CAPABILITY: child.capability,
+        },
+      };
+    },
+    async revokeNativeChild(environment) {
+      const client = state.client;
+      if (client?.mode !== "rest" || isAgentSHChild())
+        throw new Error("Native child revocation requires the parent REST supervisor");
+      const auth = client.getTransportAuthentication();
+      if (
+        auth.incarnationId &&
+        auth.incarnationId !== environment.AGENTSH_SESSION_SUPERVISOR_INCARNATION
+      )
+        return;
+      if (
+        auth.sessionId !== environment.AGENTSH_SESSION_ID ||
+        auth.socketPath !== environment.AGENTSH_SESSION_SUPERVISOR
+      )
+        throw new Error("Native child revocation requires its parent supervisor");
+      await client.revokeNativeChild(environment.AGENTSH_CHILD_CAPABILITY!);
+    },
     async resolveApproval(approvalId, resolution) {
       return await requireApprovalClient(state).resolveApproval(approvalId, resolution);
     },
@@ -5029,13 +5104,17 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
       return state.metadata;
     },
     getSupervisorTransportAuthentication() {
-      const client = requireClient(state);
+      const client = state.client;
       if (
+        !client ||
+        !state.active ||
         client.mode !== "rest" ||
         typeof client.getTransportAuthentication !== "function" ||
         !["connected", "pending"].includes(state.status)
       )
-        throw new Error("Host helper credentials require the active REST supervisor");
+        throw new AgentSHNoTransportAuthorityError(
+          "Host helper credentials require the active REST supervisor",
+        );
       // Retained clients can come from an earlier module instance after /reload.
       // Validate their current transport identity rather than constructor identity.
       const authentication = client.getTransportAuthentication();
@@ -5047,7 +5126,9 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
         (state.metadata?.supervisor_incarnation_id !== undefined &&
           authentication.incarnationId !== state.metadata.supervisor_incarnation_id)
       )
-        throw new Error("Host helper credentials do not match the active REST supervisor");
+        throw new AgentSHNoTransportAuthorityError(
+          "Host helper credentials do not match the active REST supervisor",
+        );
       return authentication;
     },
     piAutoGoalHostBinding(token: string) {
