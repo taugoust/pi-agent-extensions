@@ -580,8 +580,8 @@ test("worker launch commands override stale roots and retain nested inheritance"
     const backend = new TuiWorkerTmux(
       "tmux",
       terminalFixture({
-        createContainer: async (_server, cwd, launch) => {
-          if (agentSHChildEnvironment) assert.equal(cwd, root);
+        createContainer: async (_server, _root, launch) => {
+          if (agentSHChildEnvironment) assert.equal(launch.cwd, root);
           allocations++;
           commands.push(launch.command);
           return { paneId: "%42", processId: process.pid };
