@@ -411,6 +411,35 @@ test("worker activity does not supersede a guidance notification (#1143)", () =>
   assert.deepEqual(batch.items, [question]);
 });
 
+test("a queued wake notice survives later activity from its child (#1230)", () => {
+  // The session log order. The notice is queued first, then the still-working child
+  // reports activity at a higher sequence.
+  const notice = item("notice", {
+    kind: "notification",
+    id: "job:child:1490",
+    child_id: "child",
+    requires_guidance: false,
+    wake_parent: true,
+    through_sequence: 1490,
+  });
+  const activity = item("activity", {
+    kind: "subagent",
+    id: "job:child:activity",
+    job_id: "job",
+    child_id: "child",
+    activity: true,
+    completion: false,
+    requires_guidance: false,
+    through_sequence: 1492,
+  });
+  const queued = state([notice], [receipt(notice, "queued"), receipt(activity, "recorded")]);
+  const written = step(queued, { type: "activity-written", item: activity, success: true });
+  assert.deepEqual([...written.state.pending.keys()], [notice.key]);
+  assert.deepEqual([...step(queued, { type: "supersede" }).state.pending.keys()], [notice.key]);
+  assert.deepEqual(step(queued, { type: "collect-wakes" }).items, [notice]);
+  assert.equal(completionSuperseded(queued, notice.data), false);
+});
+
 test(
   "consume failures preserve pending entries; success removes exact and optionally superseded " +
     "entries",
