@@ -108,9 +108,10 @@ network calls.
 
 The companion bridge uses the existing private read-only harness transport, authenticated against
 agent/session/runtime epoch. `__paeObservabilityV1` has protocol 1, a `maskKnownSecrets(text)`
-method that masks registered secrets, and optional `stamp`, `progress`, and `cache` services. Each service exposes `snapshot({sessionId})`, returning protocol, feature,
-session ID, freshness fields, and feature-specific data. Stale references fail after
-shutdown/session replacement; absent features are unavailable rather than empty.
+method that masks registered secrets, and optional `stamp`, `progress`, and `cache` services. Each
+service exposes `snapshot({sessionId})`, returning protocol, feature, session ID, freshness fields,
+and feature-specific data. Stale references fail after shutdown/session replacement; absent features
+are unavailable rather than empty.
 
 Snapshots are display-only: latest 50 stamp records, up to 50 progress steps with bounded display
 text (ellipsis marks truncation), and bounded cache metrics. Raw progress state remains intact. The
