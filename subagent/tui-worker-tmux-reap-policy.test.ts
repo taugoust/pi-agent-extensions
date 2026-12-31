@@ -551,7 +551,8 @@ test("reap params cannot forge adopted-job confirmation even with force", async 
 });
 
 test("dead worker cleanup keeps running adopted jobs for explicit cleanup", async () => {
-  const f = await deadJobFixture(true);
+  // No result is published, so the adopted job is still running.
+  const f = await deadJobFixture(false);
   try {
     const { processStartToken } = await import("../background-job/tmux.ts");
     const { stat, writeFile } = await import("node:fs/promises");
