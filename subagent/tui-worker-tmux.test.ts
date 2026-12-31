@@ -685,7 +685,9 @@ test("worker launch commands override stale roots and retain nested inheritance"
       assert.equal(nested[name], worker[name], `${name} should survive nested launch`);
     assert.notEqual(nested.PI_SUBAGENT_ID, worker.PI_SUBAGENT_ID);
     const env = { AGENTSH_CHILD_CAPABILITY: "child-capability" };
-    const bridge = { prepareNativeChild: async () => ({ cwd: checkout, env, revoke: async () => {} }) };
+    const bridge = {
+      prepareNativeChild: async () => ({ cwd: checkout, env, revoke: async () => {} }),
+    };
     const release = installAgentSH(bridge as any);
     try {
       const full = await launch(parent, stale, "subagent-child-333333333333333333333333", {});
