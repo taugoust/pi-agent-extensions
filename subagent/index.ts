@@ -1848,6 +1848,9 @@ export default function (pi: ExtensionAPI) {
   // A session_start that Pi delivers late, after session_shutdown already ran, must not create
   // managers, leases or timers that nothing would ever release.
   let extensionShutDown = false;
+  // Pi leaves a dialog pending when it reloads, so shutdown dismisses ours: a reap waiting on
+  // one would otherwise hold shutdown, and with it the reload, forever.
+  const shutdownDialogs = new AbortController();
   const readonlySubagentsByContext = new WeakMap<object, HarnessReadOnlySubagents>();
   const nativeDisposition = () => {
     const disposition = bridgeDisposition(agentSHBridge()).kind;
@@ -1902,12 +1905,14 @@ export default function (pi: ExtensionAPI) {
             readInheritedSessionRoutingProfile(ctx),
           ),
         async (records) => {
-          if (!ctx.hasUI) return false;
+          // No one answers a dialog in a worker's pane. Keep the records instead of waiting.
+          if (!ctx.hasUI || process.env[TUI_WORKER_MANIFEST_ENV]) return false;
           const list = records.map((record) => `${record.kind} ${record.id}`).join("\n");
           return await ctx.ui.confirm(
             "Remove adopted job records?",
             `This removes only the retained records below. Their panes and processes remain ` +
               `untouched.\n\n${list}`,
+            { signal: shutdownDialogs.signal },
           );
         },
         hasLocalAuthenticatedFullBridge,
@@ -3265,6 +3270,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", async (event, ctx) => {
     extensionShutDown = true;
     lifecycleClosing = true;
+    shutdownDialogs.abort();
     releaseForwardedSubagent?.();
     releaseForwardedSubagent = undefined;
     releaseExecutor?.();
