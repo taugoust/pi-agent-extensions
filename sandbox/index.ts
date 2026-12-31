@@ -10,7 +10,7 @@
 import { sandboxSetting } from "./settings.js";
 import { registerForgeTokenRedactions } from "../shared/forge-token-values.ts";
 import { redactToolResult } from "../shared/redact-tool-result.ts";
-import { maskKnownSecrets } from "../shared/redact-command.ts";
+import { maskKnownSecrets, maskKnownSecretStrings } from "../shared/redact-command.ts";
 import {
   initialState as initialWatchGrantState,
   step as stepWatchGrant,
@@ -5616,9 +5616,15 @@ export default function sandbox(pi: ExtensionAPI) {
         const output = new StringOutputAccumulator();
         const emit = () => {
           const snapshot = output.snapshot({ persistIfTruncated: true });
+          // Partial updates are drawn live, so they are masked like the final result.
           onUpdate?.({
             content: snapshot.content
-              ? [{ type: "text", text: formatAccumulatedOutput(snapshot, output) }]
+              ? [
+                  {
+                    type: "text",
+                    text: maskKnownSecrets(formatAccumulatedOutput(snapshot, output)),
+                  },
+                ]
               : [],
             details: {
               truncation: snapshot.truncation.truncated ? snapshot.truncation : undefined,
@@ -5917,8 +5923,8 @@ export default function sandbox(pi: ExtensionAPI) {
       const emitSubagentUpdate = (message: SupervisorMessage) => {
         const latest = renderSubagentStreams();
         onUpdate?.({
-          content: latest ? [{ type: "text", text: latest }] : [],
-          details: streamDetails(),
+          content: latest ? [{ type: "text", text: maskKnownSecrets(latest) }] : [],
+          details: maskKnownSecretStrings(streamDetails()),
         });
       };
       const resultArtifactThresholdBytes = hasSingle ? 4 * 1024 : 2 * 1024;
