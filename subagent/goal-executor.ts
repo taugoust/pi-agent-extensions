@@ -19,6 +19,41 @@ import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import type { GoalRecord, GoalPr, PrEvent } from "../shared/goal-state.ts";
 import type { FinalRepositoryResult } from "./pi-auto-goal-receipt.ts";
 
+/** The PRs a finished Pi Auto Draft needs. A changed, applied repository on a forge needs a PR
+ * for its branch and result. A repository whose pinned origin has no forge gets no PR, so its
+ * harness receipt must show that Pi Auto pushed it instead. */
+export function requiredPiAutoPrs(
+  repositories: readonly FinalRepositoryResult[],
+  origins: readonly GoalOriginBinding[],
+): Array<{ forgeRepository: string; branch: string; headSha: string }> {
+  return repositories.flatMap((repo) => {
+    const origin = origins.find((binding) => binding.repository === repo.repository);
+    if (
+      !origin ||
+      origin.name !== repo.name ||
+      origin.assigned_branch !== repo.assigned_branch ||
+      origin.forgeRepository !== repo.forgeRepository
+    )
+      throw new Error("Applied repository changed its pinned Goal origin");
+    const changed = repo.result_commit !== origin.baseline_commit;
+    if (!changed || (repo.intent !== "applied" && repo.intent !== "unchanged")) return [];
+    if (origin.forgeRepository)
+      return [
+        {
+          forgeRepository: origin.forgeRepository,
+          branch: origin.assigned_branch,
+          headSha: repo.result_commit,
+        },
+      ];
+    if (repo.intent !== "applied" || repo.published !== true)
+      throw new Error(
+        `${repo.name} has no forge, so it has no PR. Publish its Draft from a host terminal ` +
+          "with pi-auto publish before completing the Goal.",
+      );
+    return [];
+  });
+}
+
 export type ChildGoalSnapshot = {
   goalId: string;
   activationId?: string;
@@ -406,7 +441,13 @@ export function createDelegatedGoalExecutor(options: {
       let restored = resume
         ? validate(await handle.observe(), previous?.goalId, previous?.last.activationId)
         : undefined;
-      if (restored && restored.status !== "complete") {
+      // A Pi Auto worker exits once its Goal settles, so one whose Goal is already stopped never
+      // ran this activation. Pausing it would end the worker Resume just launched.
+      const freshPiAuto =
+        handle.backend === "pi-auto" &&
+        restored?.status !== "active" &&
+        restored?.executionStopped === true;
+      if (restored && restored.status !== "complete" && !freshPiAuto) {
         // The previous execution is verified stopped above. The fresh worker can
         // still be busy: a cancelled or lost coordinator never paused its goal,
         // or startup messages are running. Pausing stops that run in this fresh
@@ -619,26 +660,7 @@ export function createDelegatedGoalExecutor(options: {
         const origins = entry.originBindings;
         if (!origins?.length || origins.length !== result.repositories.length)
           throw new Error("Original Pi Auto Goal repository origins are unavailable");
-        const requiredPrs = result.repositories.flatMap((repo) => {
-          const origin = origins.find((binding) => binding.repository === repo.repository);
-          if (
-            !origin ||
-            origin.name !== repo.name ||
-            origin.assigned_branch !== repo.assigned_branch ||
-            origin.forgeRepository !== repo.forgeRepository
-          )
-            throw new Error("Applied repository changed its pinned Goal origin");
-          return ["applied", "unchanged"].includes(repo.intent) &&
-            repo.result_commit !== origin.baseline_commit
-            ? [
-                {
-                  forgeRepository: repo.forgeRepository ?? "",
-                  branch: origin.assigned_branch,
-                  headSha: repo.result_commit,
-                },
-              ]
-            : [];
-        });
+        const requiredPrs = requiredPiAutoPrs(result.repositories, origins);
         return { requiresPrs: requiredPrs.length > 0, requiredPrs };
       }),
     requiredPrs: (entry: Readonly<DelegatedGoalEntry>) =>

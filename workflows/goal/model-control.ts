@@ -258,6 +258,17 @@ function savedGoalPresentation(action: GoalManageAction, result: any) {
 function savedGoalOutput(action: string, result: any): string {
   if (action === "start" || action === "resume")
     return JSON.stringify({ ...result, message: COORDINATOR_OWNS_WORK });
+  const piAuto = result?.goal?.child?.backend === "pi-auto";
+  const draftId = result?.goal?.piAuto?.draftId;
+  if (action === "pause" && piAuto && typeof draftId === "string")
+    return JSON.stringify({ ...result, message: piAutoLandingSteps(draftId) });
+  if (action === "pr" && piAuto)
+    return JSON.stringify({
+      ...result,
+      message:
+        "Pi follows the PR and completes the Goal once it merged with green CI. " +
+        "Don't resume it.",
+    });
   if (action !== "create") return JSON.stringify(result);
   const goalId = result.goal.id;
   const message =
@@ -266,10 +277,24 @@ function savedGoalOutput(action: string, result: any): string {
   return JSON.stringify({ ...result, message });
 }
 
+/** The owner's next steps after Pause sealed a Pi Auto Draft. */
+function piAutoLandingSteps(draftId: string) {
+  return (
+    `Goal paused. Its Draft ${draftId} is sealed. If its coordinator asked to publish, land ` +
+    `it now. Run subagent with mode:"draft", draft_id:"${draftId}" and action:"review", then ` +
+    'action:"apply", then action:"publish". Publish pushes from this host and opens the PR, so ' +
+    "the coordinator's checkout needs no remote. Then register the PR with goal_manage " +
+    'action:"pr".'
+  );
+}
+
 export const PI_AUTO_SAVED_GOAL_GUIDELINE =
   "When the user asks to start a Goal, or for work that ends in a PR, create a saved Goal with " +
   "goal_manage scope saved, then start it. It runs as a Pi Auto Goal with its own workers. " +
-  "Don't do that work yourself in this checkout.";
+  "Don't do that work yourself in this checkout. Its coordinator can't push, so you land its " +
+  "work as the owner when it asks, without a new user instruction. Pause the Goal, run subagent " +
+  'with mode:"draft" and its draft_id for review, apply and publish, register the PR with ' +
+  'goal_manage action:"pr". Pi then follows the PR and completes the Goal.';
 export const PI_AUTO_CURRENT_GOAL_BLOCK =
   "Goals here are saved Pi Auto Goals. Create it with goal_manage scope saved, action create, " +
   "then start it. update_progress create is off while the Pi Auto default is on.";

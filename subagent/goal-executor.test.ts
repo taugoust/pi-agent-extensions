@@ -2049,3 +2049,121 @@ test("a booting Goal worker leaves other Goals' operations free, and pause stops
   assert.deepEqual(workers.get("paused")!.calls, ["stop"]);
   await executor.pause(paused);
 });
+
+test("a pushed non-forge Pi Auto repository needs its publish receipt, not a PR", async () => {
+  const { assertHostPrCoverage } = await import("../workflows/goal/host-publication-gate.ts");
+  const origin = {
+    name: "project",
+    repository: "/workspace/project",
+    assigned_branch: "feature/goal",
+    baseline_commit: "a".repeat(40),
+  };
+  const applied = (published: boolean) => ({
+    ...origin,
+    result_commit: "b".repeat(40),
+    intent: "applied" as const,
+    published,
+  });
+  let row = applied(true);
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "runtime",
+    ...launching(() => {
+      throw new Error("no launch in this test");
+    }),
+    async verifyCompletion() {
+      return { requiresPrs: true, repositories: [row] };
+    },
+  });
+  const goal = {
+    ...entry("local-remote"),
+    originBindings: [origin],
+    child: {
+      taskId: "task",
+      childId: "child",
+      jobId: "job",
+      attempt: 1,
+      backend: "pi-auto" as const,
+      piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+      repos: [origin.repository],
+    },
+  };
+  // The old requirement was a PR with an empty forge, which no registration could cover.
+  assert.throws(() =>
+    assertHostPrCoverage(
+      [{ forgeRepository: "", branch: origin.assigned_branch, headSha: row.result_commit }],
+      [],
+    ),
+  );
+  const verification = await executor.verifyCompletion(goal);
+  assert.deepEqual(verification, { requiresPrs: false, requiredPrs: [] });
+  assertHostPrCoverage(verification ? verification.requiredPrs : [], []);
+  row = applied(false);
+  await assert.rejects(executor.verifyCompletion(goal));
+});
+
+test("resume does not pause a fresh Pi Auto worker whose Goal is already stopped", async () => {
+  let activation = 1,
+    status: "active" | "paused" = "paused",
+    paused = 0;
+  const snapshot = () => ({
+    goalId: "logical-goal",
+    activationId: `activation-${activation}`,
+    status,
+    executionStopped: status !== "active",
+    waiting: null,
+  });
+  const piAuto = {
+    backend: "pi-auto" as const,
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos: ["/workspace/project"],
+  };
+  // A Pi Auto worker ends itself once its Goal settles, so a pause here would end it.
+  const handle: GoalChildHandle = {
+    managed: true,
+    ...piAuto,
+    identity: {
+      sessionId: "owner",
+      runtimeId: "worker-runtime",
+      taskId: "task",
+      childId: "child-2",
+      jobId: "job-2",
+      attempt: 2,
+      workerEpoch: "worker-epoch-2",
+    },
+    async start() {
+      return snapshot();
+    },
+    async resume() {
+      assert.equal(paused, 0, "the fresh worker is still running");
+      status = "active";
+      activation++;
+      return snapshot();
+    },
+    async pause() {
+      paused++;
+      status = "paused";
+      return snapshot();
+    },
+    async observe() {
+      return snapshot();
+    },
+    async stop() {},
+  };
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "parent",
+    ...launching(() => handle),
+    async recover() {
+      return null;
+    },
+    async verifyStopped() {},
+  });
+  const e = entry("paused-pi-auto-goal");
+  e.repos = piAuto.repos;
+  e.child = { taskId: "task", childId: "child-1", jobId: "job-1", attempt: 1, ...piAuto };
+  await launched(executor, "resume", e);
+  await attached(executor);
+  assert.equal(paused, 0);
+  assert.equal(status, "active");
+});

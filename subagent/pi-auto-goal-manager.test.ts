@@ -518,6 +518,72 @@ test("Pi Auto Resume cannot substitute a retained worker or manifest pin", async
   );
 });
 
+test("a Pi Auto Goal worker that exits after sealing its Draft is stopped, not lost", async () => {
+  const native: any = Object.create(TuiNativeManager.prototype);
+  native.tmux = { cancelDeadJobs: async () => {} };
+  native.confirmLaunch = () => {};
+  const assignment = {
+    entryId: "goal",
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pinned/worker",
+    repos: [repository.repository],
+  };
+  native.manifest = () => ({
+    workerEpoch: "pi-auto-landing-test",
+    assignedGoal: assignment,
+    piAutoGoal: { workerExecutable: assignment.piAutoWorkerBin },
+  });
+  let sealed = true;
+  const checked: unknown[] = [];
+  native.piAuto.stoppedSealed = async (owner: string, observed: any, entryId: string) => {
+    checked.push([owner, observed, entryId]);
+    return sealed;
+  };
+  for (const expected of ["cancelled", "lost"]) {
+    const worker: any = { ...child, state: "running", spec: { assignedGoal: assignment } };
+    await native.workerGone({ owner: "owner", id: child.jobId, children: [worker] }, worker);
+    assert.equal(worker.state, expected);
+    assert.equal(worker.exited, true);
+    sealed = false;
+  }
+  assert.deepEqual(checked[0], [
+    "owner",
+    {
+      ...child,
+      backend: "pi-auto",
+      piAutoWorkerBin: assignment.piAutoWorkerBin,
+      repos: assignment.repos,
+    },
+    "goal",
+  ]);
+});
+
+test("Resume of a landed Pi Auto Draft reports the landing instead of a fresh Draft", async () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  const evidence = launchEvidence() as any;
+  manager.piAuto.readPiAutoGoalStatus = async () => evidence;
+  manager.piAuto.preparePiAutoGoalOrigins = async () => [repository];
+  manager.piAuto.inspectPiAutoGoalResources = async () => {
+    throw new Error("a finished Draft has no journal to continue");
+  };
+  const { withGoalResume } = await import("./goal-publication.ts");
+  const prepare = () =>
+    withGoalResume("owner", "goal", () =>
+      manager.piAuto.preparePiAutoGoalResume(
+        "owner",
+        { ...child, backend: "pi-auto", piAutoWorkerBin: "/nix/store/pinned/worker" },
+        "goal",
+        evidence.originBindings,
+      ),
+    );
+  assert.deepEqual(await prepare(), { landed: true });
+  // A discarded Draft landed nothing, so Resume still starts a new one.
+  evidence.status.finalization.repositories = [
+    { ...evidence.status.repositories[0], intent: "discarded", published: false },
+  ];
+  assert.equal(await prepare(), undefined);
+});
+
 test("stale retained Pi Auto attempt is rejected before journal inspection", async () => {
   const manager: any = Object.create(TuiNativeManager.prototype);
   manager.lifecycleContext = () => true;

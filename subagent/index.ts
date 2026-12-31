@@ -178,7 +178,11 @@ const INTERNAL_CHILD_IDENTITIES = Symbol("subagent-internal-child-identities");
 
 import { validateVerification } from "./acceptance.ts";
 import { randomUUID } from "node:crypto";
-import { createDelegatedGoalExecutor, type GoalChildHandle } from "./goal-executor.ts";
+import {
+  createDelegatedGoalExecutor,
+  requiredPiAutoPrs,
+  type GoalChildHandle,
+} from "./goal-executor.ts";
 import { dedicatedGoalTools, dedicatedGoalToolsForBackend } from "./goal-tools.ts";
 
 import { guardedPiInvocation, trustedNixStoreFile } from "./pi-invocation.ts";
@@ -2550,27 +2554,7 @@ export default function (pi: ExtensionAPI) {
             );
             if (!entry.originBindings?.length)
               throw new Error("Original Pi Auto Goal repository origins are unavailable");
-            return repositories.flatMap((repo) => {
-              const origin = entry.originBindings!.find(
-                (binding) => binding.repository === repo.repository,
-              );
-              if (
-                !origin ||
-                origin.assigned_branch !== repo.assigned_branch ||
-                origin.forgeRepository !== repo.forgeRepository
-              )
-                throw new Error("Applied repository changed its pinned Goal origin");
-              return ["applied", "unchanged"].includes(repo.intent) &&
-                repo.result_commit !== origin.baseline_commit
-                ? [
-                    {
-                      forgeRepository: repo.forgeRepository ?? "",
-                      branch: origin.assigned_branch,
-                      headSha: repo.result_commit,
-                    },
-                  ]
-                : [];
-            });
+            return requiredPiAutoPrs(repositories, entry.originBindings);
           },
           async verifyCompletion(entry) {
             if (!entry.child || entry.child.backend !== "pi-auto")
@@ -2758,7 +2742,10 @@ export default function (pi: ExtensionAPI) {
               entry.id,
               entry.originBindings,
             );
-            return { piAutoContinuity: preparation?.piAutoContinuity };
+            return {
+              piAutoContinuity: preparation?.piAutoContinuity,
+              ...(preparation?.landed ? { landed: true as const } : {}),
+            };
           },
           async launch(
             entry,

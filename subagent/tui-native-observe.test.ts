@@ -3994,8 +3994,8 @@ test("notify_parent guidance survives active Goal and worker snapshots (#1143)",
         await parent.flush();
         assert.equal(parent.updates.length, 1);
         assert.equal(parent.updates[0].id, id);
-        assert.ok(parent.updates[0].message.startsWith(message));
-        assert.equal(parent.updates[0].message.length > message.length, backend === "pi-auto");
+        assert.equal(parent.updates[0].message, message);
+        assert.equal(parent.updates[0].owner_steps !== undefined, backend === "pi-auto");
         assert.equal(parent.updates[0].requires_guidance, true);
         assert.equal(parent.updates[0].wake_parent, true);
         assert.equal(parent.updates[0].guidance, undefined);
@@ -4003,6 +4003,63 @@ test("notify_parent guidance survives active Goal and worker snapshots (#1143)",
         await f.manager.observe(f.group, child);
         await parent.flush();
         assert.equal(parent.updates.length, 1);
+      } finally {
+        await parent.shutdown();
+        await f.manager.shutdown(false);
+        await f.worker.close();
+        await rm(f.root, { recursive: true, force: true });
+      }
+    });
+});
+
+test("a Pi Auto coordinator's wait notice tells Main how to land its Goal", async (t) => {
+  for (const backend of ["native", "pi-auto"] as const)
+    await t.test(backend, async () => {
+      const f = await stopFixture(1);
+      if (f.manager.timer) clearInterval(f.manager.timer);
+      await f.manager.refreshFlight;
+      const child = f.group.children[0];
+      child.notifiedSequence = 0;
+      const parent = await parentWakes(f.manager, f.owner);
+      const store = new TuiWorkerStore(child.directory);
+      const assignedGoal = {
+        backend,
+        ...(backend === "pi-auto"
+          ? { piAutoWorkerBin: "/nix/store/fixture/bin/pi-auto-worker", repos: [f.root] }
+          : {}),
+        entryId: "22222222-2222-4222-8222-222222222222",
+        policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+        goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+      };
+      store.writeManifest({
+        ...store.readManifest(),
+        assignedGoal,
+        tools: assignedGoal.goalTools,
+      } as any);
+      child.spec.assignedGoal = assignedGoal;
+      (f.worker as any).adapter.goalState = () => ({
+        entryId: assignedGoal.entryId,
+        status: "active",
+      });
+      try {
+        f.worker.running();
+        // goal_wait with notify_parent wakes the parent without a guidance request.
+        const message = "Coordinator is waiting for you. Please publish the branch.";
+        f.worker.notification({ message, requires_guidance: false, wake_parent: true });
+        f.worker.conversationTool("end", {
+          toolCallId: "next-tool",
+          name: "update_progress",
+          result: { steps: [] },
+        });
+        await f.manager.observe(f.group, child);
+        await parent.flush();
+        assert.equal(parent.updates.length, 1);
+        // The steps are Pi's own field, so the worker's text stays as it wrote it.
+        assert.equal(parent.updates[0].message, message);
+        assert.equal(
+          parent.updates[0].owner_steps?.includes(assignedGoal.entryId) === true,
+          backend === "pi-auto",
+        );
       } finally {
         await parent.shutdown();
         await f.manager.shutdown(false);

@@ -174,8 +174,10 @@ function goalModeRules(goalLabel: string, goal: GoalPromptContext) {
   if (goal.hostOwnedPublication) {
     rules.push(
       "- You cannot complete this Goal or open PRs. The owner applies, publishes and completes it.",
-      "- When the work is ready, ask the parent to apply and publish it with notify_parent and " +
-        "requires_guidance:true. Then call goal_wait alone.",
+      "- When the work is ready, first mark your checklist steps done, the push and PR steps " +
+        "too. The owner does those for you, and Pi checks that the PR merged with green CI " +
+        "before the Goal completes. Then ask the parent to apply and publish it with " +
+        "notify_parent and requires_guidance:true, and call goal_wait alone.",
     );
   }
   return rules.join("\n");

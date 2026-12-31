@@ -348,6 +348,62 @@ test("main-owned subGoals retain dependency admission and independent coordinato
   assert.equal(new Set(f.startedEntries.map((entry) => entry.id)).size, 2);
 });
 
+test("Pause of a Pi Auto Goal names its sealed Draft for landing", async (t) => {
+  const f = await discoveryFixture(t, false);
+  const created = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Land the sealed Draft",
+      request_id: "create-landing",
+    },
+    f.ctx,
+  );
+  f.service.dispose();
+  f.runtime.lifetime = createLifetime();
+  const store = new TaskwarriorGoalBackend(f.sessionId, goalBackendSettings());
+  const state = await store.load();
+  const entry = state.entries.find((item) => item.id === created.goal.id);
+  entry.revision++;
+  state.revision++;
+  entry.status = "active";
+  entry.repos = [f.root];
+  entry.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pinned/bin/pi-auto-worker",
+    repos: [f.root],
+    taskId: "task:land",
+    childId: "child:land",
+    jobId: "job:land",
+    attempt: 1,
+  };
+  await store.save(state);
+  const view = {
+    draftId: "session-12345678-1234-4234-9234-123456789abc",
+    checkedAt: 123,
+    vm: [],
+    summary: "VM resource state is unknown.",
+  };
+  const executor = execution.currentDelegatedGoalExecutor();
+  executor.piAutoGoalView = async () => view;
+  executor.pause = async () => ({ status: "paused", executionStopped: true });
+  const service = await createWorkflowService(
+    { appendEntry() {} },
+    f.ctx,
+    f.runtime,
+    {},
+    { get: () => ({}) },
+    () => false,
+  );
+  t.after(() => service.dispose());
+  const paused = await service.manageSavedGoal(
+    { scope: "saved", action: "pause", goal_id: entry.id, request_id: "pause-landing" },
+    f.ctx,
+  );
+  assert.equal(paused.goal.status, "paused");
+  assert.equal(paused.goal.piAuto.draftId, view.draftId);
+});
+
 test("saved Goal views and requested snapshots expose selected host VM diagnostics", async (t) => {
   const f = await discoveryFixture(t, false);
   const created = await f.service.manageSavedGoal(

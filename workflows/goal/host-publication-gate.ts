@@ -3,6 +3,10 @@ import type { GoalPr, GoalCheck } from "../../shared/goal-state.ts";
 
 export type RequiredHostPr = { forgeRepository: string; branch: string; headSha: string };
 
+/** Stopped Pi Auto Goal states whose PRs the host registers and follows. A blocked Goal counts.
+ * Each control still checks that its attempt stopped. */
+export const PI_AUTO_HOST_PR_STATUSES: readonly string[] = ["paused", "blocked", "budget_limited"];
+
 /** Predeclared obligations remain obligations even when unrelated to the Draft output.
  * Only trusted create-time provenance grants that exception. Coverage always uses fresh
  * forge facts, never the metadata observed before this verification flight.

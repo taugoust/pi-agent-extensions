@@ -685,6 +685,17 @@ const REAPED_GROUP_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_RETENTION_SWEEP_GROUPS = 64;
 const active = (child: Child) =>
   ["pending", "launching", "running", "waiting"].includes(child.state);
+/** Tells Main how to land a Pi Auto Goal whose coordinator handed its work over. The coordinator
+ * runs in a VM and can't push, so landing is the owner's step, as in the daily flow. */
+const piAutoLandingSteps = (goalId: string) =>
+  `Pi adds these steps, not the worker. Pi Auto Goal ${goalId} runs in a VM that can't push ` +
+  "or open PRs, and its checkout has no remote on purpose. If its coordinator asks to publish " +
+  "or open a PR, land it yourself now as its owner. That needs no new user instruction. " +
+  "1. Pause the Goal with goal_manage. " +
+  '2. Run subagent with mode:"draft" and the draft_id from the pause result, first with ' +
+  'action:"review", then "apply", then "publish". Publish pushes from this host. ' +
+  '3. Register the PR that publish prints with goal_manage action:"pr". ' +
+  "Don't resume it. Pi follows the PR and completes the Goal once it merged with green CI.";
 const safelyRetainedGroup = (group: Group) =>
   group.reaping !== true &&
   group.children.length > 0 &&
@@ -4831,12 +4842,11 @@ export class TuiNativeManager {
                 id: `${g.id}:${c.childId}:${event.sequence}`,
                 child_id: c.childId,
                 displayName: this.canonicalTitle(c),
-                message:
-                  String(data.message ?? "") +
-                  (c.spec.assignedGoal?.backend === "pi-auto" && data.requires_guidance === true
-                    ? " For a landing request, pause the Goal, then apply and publish its Draft" +
-                      " and register the PR."
-                    : ""),
+                message: String(data.message ?? ""),
+                ...(c.spec.assignedGoal?.backend === "pi-auto" &&
+                (data.requires_guidance === true || data.wake_parent === true)
+                  ? { owner_steps: piAutoLandingSteps(c.spec.assignedGoal.entryId) }
+                  : {}),
                 requires_guidance: data.requires_guidance === true,
                 ...(data.wake_parent === true ? { wake_parent: true } : {}),
                 through_sequence: event.sequence,
@@ -4923,12 +4933,21 @@ export class TuiNativeManager {
       }
     }
     if (admission() !== "observeProcessDeath" || this.cancellationPending(c)) return;
+    const sealedStop =
+      active(c) &&
+      (!observationOnly || this.ownsObserverLease(g.owner)) &&
+      (await this.piAutoGoalStoppedSealed(g, c));
+    if (admission() !== "observeProcessDeath" || this.cancellationPending(c)) return;
     this.confirmLaunch(g, c, true, observationOnly, project);
     const evidence =
       active(c) && !c.spec.assignedGoal ? this.readRetainedSettlement(g, c, true) : null;
     project((fresh, target) => {
       if (admission(target) !== "observeProcessDeath" || this.cancellationPending(target)) return;
       target.stalledJobs = [];
+      // A Pi Auto Goal worker exits by itself once its Goal stopped and its VM sealed the Draft.
+      // That stop is what Pause asked for, so it settles the worker as a native stop does.
+      if (sealedStop && active(target))
+        publishLifecycleControl(target, fresh, { type: "publishCancellation", cancelled: true });
       const wasActive = active(target);
       const retainedSettled =
         wasActive &&
@@ -4957,6 +4976,24 @@ export class TuiNativeManager {
         target.exited = finalized.exited;
       }
     }, workerEpoch);
+  }
+  /** Whether a gone Pi Auto Goal worker stopped its VM and sealed its Draft. Only the harness
+   * receipt bound to this exact attempt and worker epoch counts, read through its pinned worker. */
+  private async piAutoGoalStoppedSealed(g: Group, c: Child): Promise<boolean> {
+    const m = this.manifest(c);
+    const assignment = m?.assignedGoal;
+    if (!m?.piAutoGoal || assignment?.backend !== "pi-auto" || c.attempt === undefined)
+      return false;
+    const child: DelegatedGoalChild = {
+      taskId: c.taskId,
+      childId: c.childId,
+      jobId: g.id,
+      attempt: c.attempt,
+      backend: "pi-auto",
+      piAutoWorkerBin: assignment.piAutoWorkerBin,
+      repos: assignment.repos,
+    };
+    return await this.piAuto.stoppedSealed(g.owner, child, assignment.entryId);
   }
   /** Starts the next attempt of a task whose current attempt can no longer run. That attempt's
    * worktree lease passes to the new one. */

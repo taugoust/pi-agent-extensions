@@ -529,6 +529,117 @@ test("only a stopped pi-auto saved Goal can accept host-checked PR registration"
   assert.equal(registrationCalls, 1);
 });
 
+test("Resume of a landed pi-auto Goal waits on its open PR instead of a new Draft", async () => {
+  const f = fixture();
+  await f.create("Landed");
+  const state = f.registry.snapshot();
+  const entry = state.entries[0];
+  entry.repos = ["/workspace/project"];
+  entry.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos: entry.repos,
+    taskId: "task-1",
+    childId: "child-1",
+    jobId: "job-1",
+    attempt: 1,
+  };
+  const pr = {
+    ref: "github.com/team/project#5",
+    url: "https://github.com/team/project/pull/5",
+    branch: "feature",
+    state: "open" as const,
+    ci: "green" as const,
+    checkedAt: 1,
+  };
+  entry.hostPrs = [pr];
+  const launched: string[] = [];
+  const executor: DelegatedGoalExecutor = {
+    ...f.executor,
+    async prepareResume() {
+      return { landed: true };
+    },
+    async resume(e) {
+      launched.push(e.id);
+      return { ...e.child!, childId: "child-2", jobId: "job-2", attempt: 2 };
+    },
+  };
+  const registry = new DelegatedGoalRegistry("parent", executor, () => {}, state);
+  const resume = (requestId: string) =>
+    registry.mutate("parent", {
+      action: "goals.resume",
+      requestId,
+      expectedGoalId: entry.id,
+      expectedEntryRevision: registry.snapshot().entries[0].revision,
+    });
+  await assert.rejects(resume("while-open"));
+  assert.deepEqual(launched, []);
+  assert.equal(registry.snapshot().entries[0].status, "paused");
+  // Failed CI needs new work, so Resume starts a Draft again.
+  const failed = registry.snapshot();
+  failed.entries[0].hostPrs = [{ ...pr, ci: "failed" }];
+  const retry = new DelegatedGoalRegistry("parent", executor, () => {}, failed);
+  await retry.mutate("parent", {
+    action: "goals.resume",
+    requestId: "after-failure",
+    expectedGoalId: entry.id,
+    expectedEntryRevision: failed.entries[0].revision,
+  });
+  assert.deepEqual(launched, [entry.id]);
+});
+
+test("a blocked pi-auto Goal accepts host PR registration once its stop is checked", async () => {
+  const f = fixture();
+  await f.create("Blocked after landing");
+  const state = f.registry.snapshot();
+  const entry = state.entries[0];
+  entry.status = "blocked";
+  entry.repos = ["/workspace/project"];
+  entry.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos: entry.repos,
+    taskId: "task-1",
+    childId: "child-1",
+    jobId: "job-1",
+    attempt: 1,
+  };
+  const merged = {
+    ref: "github.com/team/project#5",
+    url: "https://github.com/team/project/pull/5",
+    branch: "feature",
+    state: "merged" as const,
+    ci: "green" as const,
+    checkedAt: 1,
+  };
+  let stopped = false;
+  let stopChecks = 0;
+  const executor: DelegatedGoalExecutor = {
+    ...f.executor,
+    async verifyStopped() {
+      stopChecks++;
+      if (!stopped) throw Error("its worker still runs");
+    },
+    async registerPr() {
+      return { pr: merged, check: { command: "check 5", verdict: "ok", at: 1 } };
+    },
+  };
+  const registry = new DelegatedGoalRegistry("parent", executor, () => {}, state);
+  const request = {
+    action: "goals.pr" as const,
+    requestId: "refresh-blocked",
+    expectedGoalId: entry.id,
+    expectedEntryRevision: entry.revision,
+    pr: merged.ref,
+  };
+  await assert.rejects(registry.mutate("parent", request));
+  stopped = true;
+  const result = await registry.mutate("parent", { ...request, requestId: "refresh-stopped" });
+  assert.equal(stopChecks, 2);
+  assert.equal(result.entries[0].status, "blocked");
+  assert.deepEqual(result.entries[0].hostPrs, [merged]);
+});
+
 test(
   "a linked pi-auto Goal cannot widen its repository scope on Resume " + "metadata edits",
   async () => {
