@@ -138,12 +138,18 @@ function guidanceSnapshot() {
   return scope ? { guidance: { scope } } : {};
 }
 
-/** Runs inside the actual TUI process. Observers own no lifetime-critical fd. */
 /** The reason a request failed, bounded so it fits in one control frame. */
 function failureCause(error: unknown): string {
-  return String(error instanceof Error ? error.message : error).slice(0, 500);
+  if (error instanceof Error) return error.message.slice(0, 500);
+  try {
+    return String(error).slice(0, 500);
+  } catch {
+    // A value without a string form, such as a null-prototype object.
+    return "unprintable error";
+  }
 }
 
+/** Runs inside the actual TUI process. Observers own no lifetime-critical fd. */
 export class TuiWorkerServer {
   /**
    * How long a connection may stay silent before it sends its request frame. Once the frame
