@@ -71,50 +71,68 @@ export async function bufferedHttpRequest(options: {
             headers: options.headers,
             signal: undefined,
           };
-    try {
-      req =
-        options.request instanceof URL
-          ? http.request(options.request, requestOptions)
-          : http.request(requestOptions);
-    } catch (error) {
-      fail("request", "HTTP request creation failed", error);
-      return;
-    }
-    req.once("response", (res) => {
-      responseStarted = true;
-      const chunks: Buffer[] = [];
-      let length = 0;
-      res.on("data", (chunk) => {
-        if (settled) return;
-        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        length += bytes.length;
-        if (length > maximum) {
-          fail("response-too-large", `HTTP response exceeded ${maximum} bytes`);
-          res.destroy();
+    // A pooled keep-alive socket the server has already closed fails the write with EPIPE.
+    // The server never read that request, so it is sent once more on a fresh connection.
+    let retried = false;
+    const send = () => {
+      try {
+        req =
+          options.request instanceof URL
+            ? http.request(options.request, requestOptions)
+            : http.request(requestOptions);
+      } catch (error) {
+        fail("request", "HTTP request creation failed", error);
+        return;
+      }
+      req.once("response", (res) => {
+        responseStarted = true;
+        const chunks: Buffer[] = [];
+        let length = 0;
+        res.on("data", (chunk) => {
+          if (settled) return;
+          const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          length += bytes.length;
+          if (length > maximum) {
+            fail("response-too-large", `HTTP response exceeded ${maximum} bytes`);
+            res.destroy();
+            return;
+          }
+          chunks.push(bytes);
+        });
+        res.once("error", (error) => fail("response-error", "HTTP response failed", error));
+        res.once("aborted", () =>
+          fail("response-aborted", "HTTP response aborted before completion"),
+        );
+        res.once("end", () =>
+          finish(() =>
+            resolve({
+              statusCode: res.statusCode || 0,
+              headers: res.headers,
+              body: Buffer.concat(chunks),
+            }),
+          ),
+        );
+        res.once("close", () => {
+          if (!settled && !res.complete)
+            fail("response-closed", "HTTP response closed before completion");
+        });
+      });
+      req.once("error", (error) => {
+        if (
+          !retried &&
+          !responseStarted &&
+          req?.reusedSocket &&
+          (error as NodeJS.ErrnoException).code === "EPIPE"
+        ) {
+          retried = true;
+          send();
           return;
         }
-        chunks.push(bytes);
+        fail("request", "HTTP request failed", error);
       });
-      res.once("error", (error) => fail("response-error", "HTTP response failed", error));
-      res.once("aborted", () =>
-        fail("response-aborted", "HTTP response aborted before completion"),
-      );
-      res.once("end", () =>
-        finish(() =>
-          resolve({
-            statusCode: res.statusCode || 0,
-            headers: res.headers,
-            body: Buffer.concat(chunks),
-          }),
-        ),
-      );
-      res.once("close", () => {
-        if (!settled && !res.complete)
-          fail("response-closed", "HTTP response closed before completion");
-      });
-    });
-    req.once("error", (error) => fail("request", "HTTP request failed", error));
-    if (body) req.write(body);
-    req.end();
+      if (body) req.write(body);
+      req.end();
+    };
+    send();
   });
 }
