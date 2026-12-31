@@ -183,7 +183,7 @@ import {
   flushSubagentStdout,
 } from "./subagent-stream.js";
 import { normalizeSubagentTerminal } from "./subagent-terminal.js";
-import { AgentSHCredentialMismatchError, installAgentSH } from "./api.js";
+import { AgentSHNoTransportAuthorityError, installAgentSH } from "./api.js";
 import { handoffRuntime, receiveRuntime } from "../shared/runtime-handoff.ts";
 import type {
   AgentSHExecutionTarget,
@@ -3272,7 +3272,9 @@ export class RestSupervisorClient {
         throw new Error("AgentSH refused the native child's requested checkout");
       await this.request("POST", `${path}/activate`, { capability: child.capability });
     } catch (error) {
-      await revoke();
+      await revoke().catch((revokeError: unknown) => {
+        throw new AggregateError([error, revokeError], "Child activation and revocation failed");
+      });
       throw error;
     }
     return { ...child, revoke };
@@ -5102,13 +5104,17 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
       return state.metadata;
     },
     getSupervisorTransportAuthentication() {
-      const client = requireClient(state);
+      const client = state.client;
       if (
+        !client ||
+        !state.active ||
         client.mode !== "rest" ||
         typeof client.getTransportAuthentication !== "function" ||
         !["connected", "pending"].includes(state.status)
       )
-        throw new Error("Host helper credentials require the active REST supervisor");
+        throw new AgentSHNoTransportAuthorityError(
+          "Host helper credentials require the active REST supervisor",
+        );
       // Retained clients can come from an earlier module instance after /reload.
       // Validate their current transport identity rather than constructor identity.
       const authentication = client.getTransportAuthentication();
@@ -5120,7 +5126,7 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
         (state.metadata?.supervisor_incarnation_id !== undefined &&
           authentication.incarnationId !== state.metadata.supervisor_incarnation_id)
       )
-        throw new AgentSHCredentialMismatchError(
+        throw new AgentSHNoTransportAuthorityError(
           "Host helper credentials do not match the active REST supervisor",
         );
       return authentication;
