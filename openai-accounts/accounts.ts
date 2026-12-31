@@ -1146,15 +1146,18 @@ export default function accountsExtension(
           throw new Error("Accounts routing owner is stale. Request blocked.");
         const inherited = readInheritedSessionRoutingProfile(ctx);
         if (inherited) {
+          // The selected model decides the provider. The parent's account only applies on its
+          // own provider, so a worker model on another provider keeps its model (#1374).
           const role = getConfiguredSessionModelReference(ctx);
-          const physical = role && ctx.modelRegistry.find(inherited.providerId, role.id);
-          const providerId = toProviderId(inherited.providerId);
-          if (role && role.provider !== inherited.providerId) {
-            // The selected model decides the provider. The parent's account only applies on its
-            // own provider, so a worker model on another provider keeps its model (#1374).
-          } else if (!physical || physical.api === "pi-virtual")
+          const physical = role && ctx.modelRegistry.find(role.provider, role.id);
+          if (!role || !physical || physical.api === "pi-virtual")
             throw new Error("Inherited physical role model is unavailable. Request blocked.");
-          else if (providerId) {
+          const providerId = toProviderId(inherited.providerId);
+          if (!providerId && inherited.accountId !== null)
+            throw new Error("Inherited account provider is unsupported. Request blocked.");
+          const follows = role.provider === inherited.providerId;
+          restoreOwnSelections(owner, follows ? providerId : undefined);
+          if (follows && providerId) {
             const previousAccount = owner.selections[providerId] ?? null;
             if (previousAccount !== inherited.accountId) {
               owner.selections = setAccountSelection(
@@ -1177,8 +1180,7 @@ export default function accountsExtension(
                 (result?.status !== "active" || result.accountName !== inherited.accountId))
             )
               throw new Error("Inherited account activation failed. Request blocked.");
-          } else if (inherited.accountId !== null)
-            throw new Error("Inherited account provider is unsupported. Request blocked.");
+          }
           const previousProfile = owner.routingProfile;
           owner.routingProfile = inherited;
           owner.routingProviderId = providerId;
@@ -1197,6 +1199,26 @@ export default function accountsExtension(
     });
     owner.ready = initializeOwner(owner, ctx);
     return owner;
+  };
+
+  // A worker follows its parent's account only on the provider its role model shares with the
+  // parent. Every other provider uses the worker's own saved selection, which is what a reload
+  // restores, so a running worker and a reloaded one use the same account (#1377).
+  const restoreOwnSelections = (
+    owner: SessionSelectionOwner,
+    followed: AccountProviderId | undefined,
+  ): void => {
+    const restored = restoreAccountSelections(owner.sessionManager.getBranch(), owner.sessionId);
+    for (const provider of providers) {
+      if (provider.id === followed) continue;
+      const own = restored.status === "loaded" ? (restored.selections[provider.id] ?? null) : null;
+      if ((owner.selections[provider.id] ?? null) === own) continue;
+      owner.selections = setAccountSelection(owner.selections, provider.id, own);
+      owner.selectionRevisions.set(
+        provider.id,
+        (owner.selectionRevisions.get(provider.id) ?? 0) + 1,
+      );
+    }
   };
 
   const ensureSessionOwner = async (ctx: ExtensionContext): Promise<SessionSelectionOwner> => {
@@ -1372,7 +1394,11 @@ export default function accountsExtension(
     if (!role || role.provider !== model.provider || role.id !== model.id) return model;
     // A worker model on another provider than its parent's keeps its model (#413, #1374).
     const inherited = readInheritedSessionRoutingProfile(owner.context);
-    if (inherited && inherited.providerId !== role.provider) return model;
+    if (inherited && inherited.providerId !== role.provider) {
+      // This still runs the inherited checks and drops the parent's account (#1377).
+      await prepareSessionRoutingRequest(owner.context);
+      return model;
+    }
     const profile = await prepareSessionRoutingRequest(owner.context);
     if (!profile) throw new Error("Session routing unavailable. Request blocked.");
     const physical = owner.context.modelRegistry.find(profile.providerId, model.id);

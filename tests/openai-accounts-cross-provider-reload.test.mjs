@@ -22,10 +22,12 @@ import accountsExtension, {
 } from "../openai-accounts/accounts.ts";
 import { createBuiltinProviderAdapters } from "../openai-accounts/oauth.ts";
 import {
+  prepareSessionRoutingRequest,
   readSessionRoutingProfile,
   routingProfilePath,
   SESSION_ROUTING_FILE_ENV,
   SESSION_ROUTING_OWNER_ENV,
+  writeSessionRoutingProfile,
 } from "../shared/session-routing.ts";
 
 const CODEX = "openai-codex";
@@ -46,6 +48,8 @@ function codexToken(account) {
 }
 
 const ALPHA = codexToken("sdk-alpha");
+const SDK_DEFAULT = codexToken("sdk-default");
+const VIRTUAL_MODEL = "fixture-router";
 
 async function harness(t) {
   const root = await mkdtemp(join(tmpdir(), "pae-cross-provider-reload-"));
@@ -94,7 +98,7 @@ async function harness(t) {
     JSON.stringify({
       [CODEX]: {
         type: "oauth",
-        access: codexToken("sdk-default"),
+        access: SDK_DEFAULT,
         refresh: "fixture-refresh",
         expires: Date.now() + 86_400_000,
         accountId: "sdk-default",
@@ -182,6 +186,15 @@ async function harness(t) {
         (pi) => {
           pi.registerProvider(CODEX, codexProvider);
           pi.registerProvider(BRIDGE, bridgeProvider);
+          pi.registerVirtualModel({
+            provider: CODEX,
+            id: VIRTUAL_MODEL,
+            name: "Fixture router",
+            route: (_request, ctx) => ({
+              model: ctx.modelRegistry.find(CODEX, CODEX_MODEL),
+              thinkingLevel: "off",
+            }),
+          });
           accountsExtension(pi, { store, providers: createBuiltinProviderAdapters() });
         },
       ],
@@ -238,11 +251,21 @@ async function harness(t) {
     process.env[SESSION_ROUTING_FILE_ENV] = routingProfilePath(root, id);
     process.env[SESSION_ROUTING_OWNER_ENV] = id;
   };
-  const parentProvider = (parent) => {
+  const parentProfile = (parent) => {
     const id = parent.session.sessionManager.getSessionId();
-    return readSessionRoutingProfile(routingProfilePath(root, id), id).providerId;
+    return readSessionRoutingProfile(routingProfilePath(root, id), id);
   };
-  return { root, launch, inheritFrom, parentProvider };
+  const parentProvider = (parent) => parentProfile(parent).providerId;
+  const rewriteParentProfile = (parent, changes) => {
+    const id = parent.session.sessionManager.getSessionId();
+    const current = parentProfile(parent);
+    writeSessionRoutingProfile(routingProfilePath(root, id), {
+      ...current,
+      ...changes,
+      revision: current.revision + 1,
+    });
+  };
+  return { root, store, launch, inheritFrom, parentProvider, rewriteParentProfile };
 }
 
 const errorText = (errors) => errors.map((error) => error?.error ?? error?.message ?? error);
@@ -320,6 +343,62 @@ test(
       [[CODEX, ALPHA]],
       "a same-provider worker keeps the parent's account after reload",
     );
+  },
+);
+
+test(
+  "a running worker leaves the parent's account when the parent moves, as a reload does",
+  { timeout: 30_000 },
+  async (t) => {
+    const h = await harness(t);
+    const parent = await h.launch(h.root, CODEX, CODEX_MODEL);
+    assert.deepEqual(parent.errors, []);
+    assert.equal(h.parentProvider(parent), CODEX);
+    // The worker's own login is the default one, so the two accounts are distinguishable.
+    await h.store.updateProvider(CODEX, (state) => ({ ...state, active: null }));
+    h.inheritFrom(parent);
+
+    const worker = await h.launch(join(h.root, "worker"), CODEX, CODEX_MODEL);
+    assert.deepEqual(errorText(worker.errors), []);
+    const keys = async () => (await worker.ask()).map((call) => [call.provider, call.apiKey]);
+    assert.deepEqual(await keys(), [[CODEX, ALPHA]], "the worker follows the parent's account");
+
+    await parent.select(BRIDGE, BRIDGE_MODEL);
+    assert.equal(h.parentProvider(parent), BRIDGE);
+    const running = await keys();
+    await worker.reload();
+    assert.deepEqual(errorText(worker.errors), []);
+    const reloaded = await keys();
+    assert.deepEqual(reloaded, [[CODEX, SDK_DEFAULT]], "a reloaded worker uses its own login");
+    assert.deepEqual(running, reloaded, "a running worker uses the same account as a reload");
+  },
+);
+
+test(
+  "an inherited worker without a usable role model fails closed",
+  { timeout: 30_000 },
+  async (t) => {
+    const h = await harness(t);
+    const parent = await h.launch(h.root, CODEX, CODEX_MODEL);
+    assert.deepEqual(parent.errors, []);
+    h.inheritFrom(parent);
+    const worker = await h.launch(join(h.root, "worker"), CODEX, CODEX_MODEL);
+    assert.deepEqual(errorText(worker.errors), []);
+    const ctx = { sessionManager: worker.session.sessionManager };
+    assert.equal((await prepareSessionRoutingRequest(ctx))?.providerId, CODEX);
+
+    // A virtual model names no physical role, so the parent's account has nowhere to apply.
+    await worker.select(CODEX, VIRTUAL_MODEL);
+    await assert.rejects(prepareSessionRoutingRequest(ctx));
+    await worker.select(CODEX, CODEX_MODEL);
+    assert.equal((await prepareSessionRoutingRequest(ctx))?.providerId, CODEX);
+
+    // A profile that names an account on a provider without named accounts is invalid, even
+    // when the worker's own model is on another provider.
+    h.rewriteParentProfile(parent, { providerId: BRIDGE, accountId: "alpha" });
+    await assert.rejects(prepareSessionRoutingRequest(ctx));
+    h.rewriteParentProfile(parent, { providerId: BRIDGE, accountId: null });
+    assert.equal((await prepareSessionRoutingRequest(ctx))?.providerId, BRIDGE);
   },
 );
 

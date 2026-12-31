@@ -93,6 +93,9 @@ test("a worker model on another provider than its parent's survives reload", asy
   f.publish("openai-codex", 2);
   (await installSessionFollower(f.pi, f.ctx))();
   assert.equal(f.ctx.model, role);
+  // The worker's own model must still exist on its own provider.
+  f.models.delete("claude-bridge/large");
+  await assert.rejects(installSessionFollower(f.pi, f.ctx));
 });
 
 test("missing inherited physical role and virtual roles fail closed", async (t) => {
