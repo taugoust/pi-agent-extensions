@@ -35,7 +35,7 @@ function alignedBase64Patterns(token: string): Array<{ cores: string[]; pattern:
     const data = Buffer.concat([Buffer.alloc(pad), bytes]);
     const first = Math.ceil((pad * 8) / 6);
     const whole = Math.floor((data.length * 8) / 6);
-    return ["base64", "base64url"].map((alphabet) => {
+    return (["base64", "base64url"] as const).map((alphabet) => {
       const text = data.toString(alphabet).replace(/=+$/, "");
       const inner = text.slice(first, whole);
       const encoded = encodeURIComponent(inner);
