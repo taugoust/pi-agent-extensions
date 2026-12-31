@@ -13,6 +13,14 @@ export async function processIdentity(
     : identity.startToken;
   return `${pid}:${token}`;
 }
+/** Worker manifests keep `pid:start` (processIdentity). Background-job placements compare the
+ * shared `linux-proc:start` token (shared/process-identity.mjs), so convert at that boundary. */
+export function backgroundJobStartToken(pid: number, identity: string): string {
+  const prefix = `${pid}:`;
+  if (!identity.startsWith(prefix) || identity.length === prefix.length)
+    throw new Error("Worker pane process identity does not match its PID");
+  return `linux-proc:${identity.slice(prefix.length)}`;
+}
 /** Unlike identity reads used to verify tmux snapshots, a zombie is not live work. */
 export async function processIsAlive(
   pid: number,
