@@ -339,6 +339,45 @@ test("a Pi Auto Goal waits out its launch's readiness before its Goal starts", a
   }
 });
 
+test("a Pi Auto Goal whose VM never becomes ready fails closed after its bound", async (t) => {
+  const f = fixture();
+  const waiting = Promise.withResolvers<void>();
+  const never = Promise.withResolvers<void>();
+  try {
+    f.manager.tmux.waitReady = async () => {
+      waiting.resolve();
+      await never.promise;
+    };
+    const result = await f.manager.launchGoal(
+      f.owner,
+      f.root,
+      { task: "Task", worktree: false },
+      {
+        entryId: "11111111-1111-1111-1111-111111111111",
+        policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+        goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+      },
+    );
+    await waiting.promise;
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let settled = false;
+    const piAuto = f.manager.awaitGoalReady(f.owner, { ...result, backend: "pi-auto" });
+    piAuto.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
+    t.mock.timers.tick(11 * 60_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false);
+    t.mock.timers.tick(60_000 + 1);
+    await assert.rejects(piAuto);
+  } finally {
+    t.mock.timers.reset();
+    never.resolve();
+    await f.close();
+  }
+});
+
 for (const stage of ["allocation", "readiness"]) {
   test(`cancel fences an in-flight ${stage} and removes its pane`, { timeout: 15000 }, async () => {
     const f = fixture();

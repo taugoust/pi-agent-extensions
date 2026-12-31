@@ -2845,10 +2845,10 @@ export default function (pi: ExtensionAPI) {
               resumePreparation,
             );
           },
-          async attach(entry, child) {
+          async awaitReady(_entry, child) {
             await nativeTui(ctx)!.awaitGoalReady(sessionId, child);
-            return await managedHandle(entry, child);
           },
+          attach: managedHandle,
         });
         releaseExecutor = installDelegatedGoalExecutor(executor);
       }

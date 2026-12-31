@@ -288,7 +288,7 @@ import {
 import type { VerificationGate } from "../shared/verification-contract.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { TUI_WORKER_CANCEL_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
-import { deadlineSignal, settlesWithin, withDeadline } from "../shared/deadline.ts";
+import { DeadlineError, deadlineSignal, settlesWithin, withDeadline } from "../shared/deadline.ts";
 import {
   subagentTmuxName,
   validateSubagentName,
@@ -7732,12 +7732,18 @@ export class TuiNativeManager {
     this.loadRetainedGoal(owner, ref);
     const group = this.owned(owner, ref.jobId);
     if (!group) throw new Error("Managed Goal worker group is unavailable");
-    await this.boundedRefresh(
-      owner,
-      "Waiting for the Goal worker to start",
-      group,
-      ref.backend === "pi-auto" ? PI_AUTO_GOAL_REFRESH_MS : BOUNDED_REFRESH_MS,
-    );
+    if (ref.backend !== "pi-auto")
+      await this.boundedRefresh(owner, "Waiting for the Goal worker to start", group);
+    else
+      try {
+        await this.boundedRefresh(owner, "The Pi Auto VM", group, PI_AUTO_GOAL_REFRESH_MS);
+      } catch (error) {
+        if (!(error instanceof DeadlineError)) throw error;
+        throw new Error(
+          `The Pi Auto VM did not become ready within ${PI_AUTO_GOAL_REFRESH_MS / 60_000} ` +
+            "minutes. Its Goal did not start.",
+        );
+      }
     const child = group.children.find(
       (child) =>
         child.childId === ref.childId &&

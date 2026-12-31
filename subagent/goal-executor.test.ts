@@ -1939,3 +1939,97 @@ test("Pi Auto Resume uses retained backend and one exact preflight receipt", asy
   assert.equal(child.attempt, retainedChild.attempt);
   assert.equal(launches, 1);
 });
+
+test("a booting Goal worker leaves other Goals' operations free, and pause stops it", async () => {
+  /** One Goal's worker. Its readiness waits until `ready` resolves. */
+  const worker = (id: string) => ({
+    id,
+    ready: Promise.withResolvers<void>(),
+    status: null as null | "active" | "paused",
+    calls: [] as string[],
+  });
+  type Worker = ReturnType<typeof worker>;
+  const workers = new Map<string, Worker>([
+    ["vm", worker("vm")],
+    ["other", worker("other")],
+    ["paused", worker("paused")],
+  ]);
+  const snapshot = (w: Worker) => ({
+    goalId: w.id,
+    activationId: `activation-${w.id}`,
+    status: w.status!,
+    executionStopped: w.status !== "active",
+    waiting: null,
+  });
+  const handle = (w: Worker): GoalChildHandle => ({
+    managed: true,
+    identity: {
+      sessionId: "owner",
+      runtimeId: "runtime",
+      taskId: `task-${w.id}`,
+      childId: `child-${w.id}`,
+      jobId: `job-${w.id}`,
+      attempt: 1,
+      workerEpoch: `epoch-${w.id}`,
+    },
+    async start() {
+      w.calls.push("start");
+      w.status = "active";
+      return snapshot(w);
+    },
+    resume: async () => assert.fail("nothing resumes"),
+    async pause() {
+      w.calls.push("pause");
+      w.status = "paused";
+      return snapshot(w);
+    },
+    observe: async () => snapshot(w),
+    settle: async () => snapshot(w),
+    async stop() {
+      w.calls.push("stop");
+    },
+  });
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "runtime",
+    async launch(goal) {
+      const w = workers.get(goal.id)!;
+      const { taskId, childId, jobId, attempt } = handle(w).identity;
+      return { taskId, childId, jobId, attempt, backend: "native" };
+    },
+    awaitReady: (goal) => workers.get(goal.id)!.ready.promise,
+    attach: async (goal) => handle(workers.get(goal.id)!),
+    async verifyStopped() {},
+  });
+  /** Settles within a second, so it isn't queued behind the booting worker. */
+  const prompt = <T>(work: Promise<T>) =>
+    Promise.race([
+      work,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("operation waited on the booting worker")), 1000),
+      ),
+    ]);
+  /** Resolves once a ready worker's bind, queued after its readiness, has run. */
+  const bound = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await attached(executor);
+  };
+  const goal = (id: string) => ({ ...entry(id), status: "active" as const });
+  const other = { ...goal("other"), child: await launched(executor, "start", goal("other")) };
+  workers.get("other")!.ready.resolve();
+  await bound();
+  assert.deepEqual(workers.get("other")!.calls, ["start"]);
+  // The VM Goal and a Goal paused while booting both wait for their worker.
+  const vm = { ...goal("vm"), child: await launched(executor, "start", goal("vm")) };
+  const paused = { ...goal("paused"), child: await launched(executor, "start", goal("paused")) };
+  assert.equal((await prompt(executor.observe(vm)))?.status, "active");
+  assert.equal((await prompt(executor.observe(other)))?.status, "active");
+  assert.equal((await prompt(executor.pause(other)))?.status, "paused");
+  await prompt(executor.pause(paused));
+  workers.get("vm")!.ready.resolve();
+  workers.get("paused")!.ready.resolve();
+  await bound();
+  assert.deepEqual(workers.get("vm")!.calls, ["start"]);
+  // A Goal paused while it waited never starts. Its ready worker is stopped instead.
+  assert.deepEqual(workers.get("paused")!.calls, ["stop"]);
+});
