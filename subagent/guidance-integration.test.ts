@@ -164,7 +164,7 @@ test("native full child job tools use their authenticated guidance binding", asy
   const requests = [
     { action: "start", command: ":" },
     ...["status", "output", "cancel", "reap"].map((action) => ({ action, job_id: jobId })),
-    { action: "adopt", pid: process.pid },
+    { action: "adopt", pid: process.pid, log_path: join(f.root, "log") },
     { action: "signal", job_id: jobId, signal: "SIGTERM" },
     { action: "watch", log_path: join(f.root, "log"), patterns: [{ name: "x", match: "x" }] },
     { action: "events", watch_id: watchId },
