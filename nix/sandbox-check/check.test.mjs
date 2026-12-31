@@ -708,7 +708,7 @@ process.stdin.on("end", () => {
     clearAgentSHEnv();
     const supervisor = await withRestSupervisor(async ({ url }) => {
       if (url.endsWith("/prepare")) return { capability: fixtureCapability, cwd: "/checkout" };
-      return url.endsWith("/activate") ? { statusCode: 409 } : { ok: true };
+      return { statusCode: url.endsWith("/activate") ? 409 : 403 };
     });
     const client = new RestSupervisorClient(supervisor.socketPath, { session_id: "sess-child" });
     try {
@@ -721,7 +721,13 @@ process.stdin.on("end", () => {
         })
         .then(
           () => assert(false),
-          () => undefined,
+          (error) => {
+            assert(error instanceof AggregateError);
+            deepStrictEqual(
+              error.errors.map((cause) => cause.statusCode),
+              [409, 403],
+            );
+          },
         );
       deepStrictEqual(
         supervisor.requests.map((r) => path.basename(r.url)),
