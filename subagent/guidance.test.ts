@@ -84,7 +84,7 @@ async function fixture(t: any, owner = "root", upstream?: any, jobs?: ParentJobH
   return { broker, root, notices };
 }
 
-test("parent job replies are accepted up to the output reply cap and refused beyond it", async (t) => {
+test("parent job replies stop at the output reply cap", async (t) => {
   let content = "";
   const { broker } = await fixture(t, "root", undefined, async () => ({ content }));
   const binding = broker.bind(identity("root"));
