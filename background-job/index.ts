@@ -1984,6 +1984,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
             reapedJobNames.set(id, renderedJobName);
             const snapshot = await service.output(id, {
               actor,
+              notify: acknowledges(record),
               lines: params.lines,
               from: params.from,
               match: params.match,
