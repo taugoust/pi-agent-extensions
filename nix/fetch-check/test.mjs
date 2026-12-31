@@ -121,6 +121,69 @@ assert.equal(
   "unavailable",
 );
 const common = { method: "GET", timeoutMs: 5000, cwd: os.tmpdir(), toolCallId: "fetch-check" };
+for (const failureKind of ["policy_or_approval_denial", "pre_exec_enforcement"]) {
+  const failure = {
+    commandStarted: false,
+    failureKind,
+    policyRule: "fixture-rule",
+    message: "Fixture rule message",
+    source: "top-level",
+  };
+  let executions = 0;
+  await assert.rejects(
+    backend.executeAgentSHFetch(
+      { ...api, exec: async () => (executions++, { normalizedFailure: failure, stderr: "" }) },
+      { ...common, url: base + "/small", maxBodyBytes: 1024 },
+    ),
+    (error) => error.cause === failure,
+  );
+  assert.equal(executions, 1);
+}
+// AgentSH answers a denied CONNECT itself. No upstream response reaches curl.
+const refusingProxy = http.createServer();
+refusingProxy.on("connect", (_request, socket) => {
+  socket.on("error", () => {});
+  const body = "denied in parent Pi\n";
+  socket.end(
+    "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\n" +
+      `Content-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+  );
+});
+await new Promise((resolve) => refusingProxy.listen(0, "127.0.0.1", resolve));
+const proxyUrl = `http://127.0.0.1:${refusingProxy.address().port}`;
+const proxiedApi = {
+  ...api,
+  exec(request) {
+    return new Promise((resolve, reject) => {
+      const env = { ...process.env, https_proxy: proxyUrl, HTTPS_PROXY: proxyUrl, no_proxy: "" };
+      const child = spawn("bash", ["-c", request.command], { cwd: request.cwd, env });
+      const stdout = [],
+        stderr = [];
+      child.stdout.on("data", (chunk) => stdout.push(chunk));
+      child.stderr.on("data", (chunk) => stderr.push(chunk));
+      child.on("error", reject);
+      child.on("close", (code) =>
+        resolve({
+          exitCode: code ?? 1,
+          stdout: Buffer.concat(stdout).toString(),
+          stderr: Buffer.concat(stderr).toString(),
+        }),
+      );
+    });
+  },
+};
+await assert.rejects(
+  backend.executeAgentSHFetch(proxiedApi, {
+    ...common,
+    url: "https://denied.invalid/",
+    maxBodyBytes: 1024,
+  }),
+  (error) =>
+    !error.message.includes("\n") &&
+    error.message.includes("denied.invalid") &&
+    error.message.includes("403"),
+);
+refusingProxy.close();
 const small = await backend.executeAgentSHFetch(api, {
   ...common,
   url: base + "/small",
@@ -189,6 +252,23 @@ assert.equal(
   "old",
   "HTTP error download replaced its destination",
 );
+// A legacy supervisor reports a normal nonzero exit as a failure with no kind.
+const legacyApi = {
+  ...api,
+  async exec(request, options) {
+    const result = await api.exec(request, options);
+    if (result.exitCode === 0) return result;
+    const failure = { code: "E_COMMAND_FAILED", message: "exit 66", source: "legacy" };
+    return { ...result, normalizedFailure: failure };
+  },
+};
+const legacyDownload = await backend.executeAgentSHFetch(legacyApi, {
+  ...common,
+  url: base + "/notfound",
+  maxBodyBytes: 1024,
+  outputPath,
+});
+assert.equal(legacyDownload.status, 404);
 await assert.rejects(
   backend.executeAgentSHFetch(api, {
     ...common,
