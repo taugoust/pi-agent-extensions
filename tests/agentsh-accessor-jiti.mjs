@@ -29,6 +29,52 @@ try {
   const fake = {};
   assert.equal(run(fake), fake, "a reader imported before installation must see the new API");
   console.log("PASS AgentSH API readers see installations made after their import");
+
+  // A child's job completion reaches the worker that owns it after /new or /resume.
+  const local = JSON.stringify(
+    fileURLToPath(new URL("../shared/local-subagents.ts", import.meta.url)),
+  );
+  const localEntry = join(root, "local.ts");
+  writeFileSync(
+    localEntry,
+    `import { currentLocalSubagents, installLocalSubagents } from ${local}; ` +
+      "export default (first: never, second: never) => { const release = " +
+      "installLocalSubagents(first); currentLocalSubagents(); release(); " +
+      "const gone = currentLocalSubagents(); installLocalSubagents(second); " +
+      "return [gone, currentLocalSubagents()]; };",
+  );
+  const runLocal = await createJiti(import.meta.url, {
+    moduleCache: false,
+    tryNative: false,
+  }).import(localEntry, { default: true });
+  const second = {};
+  assert.deepEqual(runLocal({}, second), [undefined, second]);
+  console.log("PASS local subagent readers see a replacement controller");
+
+  // Goal settings read the delegated executor installed by a later session.
+  const settings = JSON.stringify(
+    fileURLToPath(new URL("../workflows/goal/experimental-settings.ts", import.meta.url)),
+  );
+  const execution = JSON.stringify(
+    fileURLToPath(new URL("../workflows/goal-execution.ts", import.meta.url)),
+  );
+  const goalEntry = join(root, "goal.ts");
+  writeFileSync(
+    goalEntry,
+    `import { piAutoCoordinatorEnabled } from ${settings}; ` +
+      `import { installDelegatedGoalExecutor } from ${execution}; ` +
+      "export default () => { const before = piAutoCoordinatorEnabled(undefined); " +
+      "const release = installDelegatedGoalExecutor({ sessionId: 's', " +
+      "hasLocalAuthenticatedFullBridge: () => true } as never); " +
+      "const during = piAutoCoordinatorEnabled(undefined); release(); " +
+      "return [before, during, piAutoCoordinatorEnabled(undefined)]; };",
+  );
+  const runGoal = await createJiti(import.meta.url, {
+    moduleCache: false,
+    tryNative: false,
+  }).import(goalEntry, { default: true });
+  assert.deepEqual(runGoal(), [false, true, false]);
+  console.log("PASS Goal settings see delegated executors installed after their import");
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

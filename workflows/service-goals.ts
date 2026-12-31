@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { delegatedGoalExecutor } from "./goal-execution.ts";
+import { currentDelegatedGoalExecutor } from "./goal-execution.ts";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -200,7 +200,7 @@ export async function createWorkflowGoals(
   }
   function childExecutor(): DelegatedGoalExecutor {
     current();
-    const executor = delegatedGoalExecutor;
+    const executor = currentDelegatedGoalExecutor();
     if (executor?.sessionId !== sessionId)
       throw new Error("Dedicated goal child execution is unavailable for this session");
     return executor;

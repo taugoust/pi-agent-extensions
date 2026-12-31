@@ -41,7 +41,7 @@ import { ModelInactivityWatch } from "./model-inactivity.ts";
 import { localJobController, type LocalJobController } from "../shared/background-job.ts";
 import { delegatedChildGoal } from "../workflows/delegated-child.ts";
 import { permissionGateOperator } from "../shared/command-authority.ts";
-import { localSubagents } from "../shared/local-subagents.ts";
+import { currentLocalSubagents } from "../shared/local-subagents.ts";
 import { installParentIdleAdmission } from "../idle-context-warning/admission.ts";
 import { installGoalParentNotifier } from "./goal-parent-notification.ts";
 let taskNameOwner: object | undefined;
@@ -532,7 +532,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
               "Child-local job cleanup controller unavailable for this session. Reload/recover " +
                 "the child before reaping",
             );
-          const subagents = localSubagents;
+          const subagents = currentLocalSubagents();
           if (subagents?.sessionId !== session.sessionManager.getSessionId())
             throw new Error(
               `Child-local subagent cleanup controller unavailable ` +
@@ -571,7 +571,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           )
             throw new Error("Worktree cleanup reservation/session identity changed");
           const actorSessionId = session.sessionManager.getSessionId();
-          const subagents = localSubagents;
+          const subagents = currentLocalSubagents();
           if (subagents?.sessionId !== actorSessionId)
             throw new Error(
               "Authenticated managed-worker activity inventory unavailable. Recover the child " +

@@ -32,7 +32,7 @@ import { verificationLaunchStep } from "./verification-launch-machine.mjs";
 import { Type } from "@sinclair/typebox";
 import { readBinding } from "../subagent/guidance-binding.ts";
 import { requestParentJob } from "../subagent/guidance-worker.ts";
-import { localSubagents } from "../shared/local-subagents.ts";
+import { currentLocalSubagents } from "../shared/local-subagents.ts";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { getAgentDir } from "@mariozechner/pi-coding-agent";
 import { Text } from "@mariozechner/pi-tui";
@@ -911,9 +911,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
     // A stall notice still waiting for delivery is moot once the job has ended.
     quietState.consume(ctx, "notification", `${id}:stall`);
     if (record.metadata.childId) {
+      const subagents = currentLocalSubagents();
       if (
-        localSubagents?.sessionId === record.metadata.sessionId &&
-        (await localSubagents?.jobCompletion?.(record.metadata.childId, id, message))
+        subagents?.sessionId === record.metadata.sessionId &&
+        (await subagents.jobCompletion?.(record.metadata.childId, id, message))
       )
         await service.store.markNotified(id);
       return;

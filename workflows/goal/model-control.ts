@@ -46,7 +46,7 @@ import { manageSavedGoal } from "../saved-goal-tool-control.ts";
 import type { ActiveGoal } from "../../shared/goal-state.ts";
 import { currentGoalQuestionHistory } from "../../shared/goal-question-journal.ts";
 import { delegatedChildGoal } from "../delegated-child.ts";
-import { delegatedGoalExecutor } from "../goal-execution.ts";
+import { currentDelegatedGoalExecutor } from "../goal-execution.ts";
 import { piAutoCoordinatorEnabled } from "./experimental-settings.ts";
 
 const DESCRIPTION = [
@@ -279,7 +279,7 @@ export const PI_AUTO_PROGRESS_GUIDELINE =
 export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
   pi.on("before_agent_start", (event) => {
     if (
-      !delegatedGoalExecutor?.hasLocalAuthenticatedFullBridge?.() ||
+      !currentDelegatedGoalExecutor()?.hasLocalAuthenticatedFullBridge?.() ||
       !piAutoCoordinatorEnabled(runtime.settings.experimental)
     )
       return;
