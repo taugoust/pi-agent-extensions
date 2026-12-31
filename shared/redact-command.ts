@@ -17,7 +17,7 @@ const TOKEN_FORMATS = [
 const knownSecrets = new Set<string>();
 const knownTokens = new Set<string>();
 let knownForms: string[] = [];
-let knownPatterns: RegExp[] = [];
+let knownPatterns: Array<{ cores: string[]; pattern: RegExp }> = [];
 
 const BASE64_CHAR = String.raw`(?:[A-Za-z0-9+/_-]|%[0-9A-Fa-f]{2})`;
 
@@ -29,7 +29,7 @@ function escapeRegExp(value: string): string {
  * Unpadded base64 of a token after 0, 1 or 2 bytes, in both alphabets. The bytes before the token
  * share its first characters and the bytes after it share its last one, so those are wildcards.
  */
-function alignedBase64Patterns(token: string): RegExp[] {
+function alignedBase64Patterns(token: string): Array<{ cores: string[]; pattern: RegExp }> {
   const bytes = Buffer.from(token);
   return [0, 1, 2].flatMap((pad) => {
     const data = Buffer.concat([Buffer.alloc(pad), bytes]);
@@ -38,9 +38,11 @@ function alignedBase64Patterns(token: string): RegExp[] {
     return ["base64", "base64url"].map((alphabet) => {
       const text = data.toString(alphabet).replace(/=+$/, "");
       const inner = text.slice(first, whole);
+      const encoded = encodeURIComponent(inner);
       const tail = text.length > whole ? `${BASE64_CHAR}(?:=|%3D){0,2}` : "";
-      const body = `(?:${escapeRegExp(inner)}|${escapeRegExp(encodeURIComponent(inner))})`;
-      return new RegExp(`${BASE64_CHAR}{${first}}${body}${tail}`, "g");
+      const body = `(?:${escapeRegExp(inner)}|${escapeRegExp(encoded)})`;
+      const pattern = new RegExp(`${BASE64_CHAR}{${first}}${body}${tail}`, "g");
+      return { cores: [inner, encoded], pattern };
     });
   });
 }
@@ -106,7 +108,8 @@ export function redactStrings<T>(value: T): T {
 export function redactCommandLine(text: string): string {
   let result = text;
   for (const form of knownForms) result = result.replaceAll(form, "***");
-  for (const pattern of knownPatterns) result = result.replace(pattern, "***");
+  for (const { cores, pattern } of knownPatterns)
+    if (cores.some((core) => result.includes(core))) result = result.replace(pattern, "***");
   for (const [pattern, replacement] of RULES) result = result.replace(pattern, replacement);
   return result;
 }
