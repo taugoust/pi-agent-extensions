@@ -60,7 +60,10 @@ export type Result = {
 export function isCompletion(data: QuietUpdate): boolean {
   return (data.kind === "subagent" || data.kind === "job") && data.completion === true;
 }
+/** Wakes with one identity replace each other. A wake notice asks the parent to act, so it
+ * keeps its own identity and later activity or items from the same child never replace it. */
 export function completionIdentity(data: QuietUpdate): string {
+  if (isWakeNotice(data)) return JSON.stringify(["wake", data.child_id, data.id]);
   return data.child_id ?? JSON.stringify([data.kind, data.job_id ?? data.id, data.id]);
 }
 export function hasSequence(data: QuietUpdate): boolean {
