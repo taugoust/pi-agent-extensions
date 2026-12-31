@@ -94,8 +94,8 @@ test("inventory admits only terminal non-adopted jobs and keeps exact session id
     job("starting", {}, "starting"),
     job("running", {}, "running"),
     job("no-result", {}, "lost", undefined),
-    job("pane", { pane: {} }),
-    job("observed", { observed: {} }),
+    job("pane", { pane: {} }, "running", undefined),
+    job("observed", { observed: {} }, "running", undefined),
   ]) {
     // Passing undefined invokes the fixture default, so remove the result explicitly.
     if (record.metadata.id === "no-result") delete record.result;
@@ -131,7 +131,7 @@ test("inventory admits only terminal non-adopted jobs and keeps exact session id
 });
 
 test("blocked inventory messages stay bounded without changing the full inventory decision", () => {
-  const records = Array.from({ length: 102 }, (_, i) => job(String(i), { pane: {} }));
+  const records = Array.from({ length: 102 }, (_, i) => job(String(i), { pane: {} }, "running"));
   const result = step(session(), { type: "inventory", mode: "reap", records });
   assert.equal(result.accepted, false);
   assert.ok(result.reason!.length < 1000);
@@ -203,8 +203,21 @@ test("dead-session preflight requires positive death and preserves unknown facts
     },
     true,
   );
-  for (const record of [job("pane", { pane: {} }), job("observed", { observed: {} })])
+  for (const record of [
+    job("pane", { pane: {} }, "running", undefined),
+    job("observed", { observed: {} }, "running", undefined),
+  ])
     rejects(session(), { type: "inventory", mode: "dead", records: [job(), record] }, true);
+  // A finished adopted job blocks neither: reap preserves its evidence and drops its record.
+  for (const record of [job("pane", { pane: {} }), job("observed", { observed: {} }, "lost")]) {
+    accepts(session(), { type: "inventory", mode: "reap", records: [job(), record] }, "preserve");
+    const dead = accepts(
+      session(),
+      { type: "inventory", mode: "dead", records: [job(), record], owners: { one: "dead" } },
+      "cancel-dead",
+    );
+    accepts(dead, { type: "dead-record", record, owner: "absent" }, "skip");
+  }
   const state = requireCleanup(
     step(session(), {
       type: "inventory",
@@ -218,14 +231,18 @@ test("dead-session preflight requires positive death and preserves unknown facts
   for (const owner of ["live", "absent", "unknown"] as const)
     rejects(state, { type: "dead-record", record: job(), owner }, true);
   for (const record of [
-    job("pane", { pane: {} }),
-    job("observed", { observed: {} }),
+    job("pane", { pane: {} }, "running", undefined),
+    job("observed", { observed: {} }, "running", undefined),
     job("foreign", { sessionId: "foreign" }),
   ])
     rejects(state, { type: "dead-record", record, owner: "dead" }, true);
   rejects(
     state,
-    { type: "dead-record", record: job("adopted", { observed: {} }), owner: "dead" },
+    {
+      type: "dead-record",
+      record: job("adopted", { observed: {} }, "running", undefined),
+      owner: "dead",
+    },
     true,
   );
   rejects(state, { type: "evidence-saved" });
