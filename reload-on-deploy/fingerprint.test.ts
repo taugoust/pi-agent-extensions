@@ -173,3 +173,41 @@ test("workers reload after a deploy like normal Pi", async () => {
     else process.env.PI_SUBAGENT_ID = previousWorker;
   }
 });
+
+test("a Pi that is busy at every timer tick reloads once a run settles", async () => {
+  const previousSetInterval = globalThis.setInterval;
+  const previousClearInterval = globalThis.clearInterval;
+  const previousObserve = ConfigChangeDetector.prototype.observe;
+  let poll: (() => void) | undefined;
+  globalThis.setInterval = ((callback: TimerHandler) => {
+    poll = callback as () => void;
+    return 1 as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  globalThis.clearInterval = (() => {}) as typeof clearInterval;
+  ConfigChangeDetector.prototype.observe = () => true;
+  try {
+    const handlers = new Map<string, (event: unknown, ctx: any) => Promise<void>>();
+    let reloadRequest = 0;
+    let idle = false;
+    reloadOnDeploy({
+      on: (event: string, handler: (event: unknown, ctx: any) => Promise<void>) =>
+        handlers.set(event, handler),
+      registerCommand: () => {},
+      sendUserMessage: () => reloadRequest++,
+    } as any);
+    const ctx = { isIdle: () => idle, hasPendingMessages: () => false, hasUI: false };
+    await handlers.get("session_start")?.({}, ctx);
+    // Busy whenever the timer fires.
+    poll?.();
+    poll?.();
+    assert.equal(reloadRequest, 0);
+    // The run settles: Pi is idle now.
+    idle = true;
+    await handlers.get("agent_settled")?.({}, ctx);
+    assert.equal(reloadRequest, 1);
+  } finally {
+    ConfigChangeDetector.prototype.observe = previousObserve;
+    globalThis.setInterval = previousSetInterval;
+    globalThis.clearInterval = previousClearInterval;
+  }
+});
