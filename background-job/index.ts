@@ -902,6 +902,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
       /* No log is reported as no output. */
     }
     const message = completionMessage(record.result, output);
+    // A stall notice still waiting for delivery is moot once the job has ended.
+    quietState.consume(ctx, "notification", `${id}:stall`);
     if (record.metadata.childId) {
       if (
         localSubagents?.sessionId === record.metadata.sessionId &&
@@ -910,8 +912,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
         await service.store.markNotified(id);
       return;
     }
-    // A stall notice still waiting for delivery is moot once the job has ended.
-    quietState.consume(ctx, "notification", `${id}:stall`);
     quietState.enqueue(
       ctx,
       { kind: "job", id, state: record.status, completion: true, message },
@@ -2080,7 +2080,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
                     service,
                     record.result ? record : await service.cancel(id),
                   );
-                } catch {
+                } catch (error) {
+                  if (!(error instanceof BackgroundJobNotFoundError)) throw error;
                   // Reap stays unconditional. An own not-found observation clears a missed wake.
                 }
               }

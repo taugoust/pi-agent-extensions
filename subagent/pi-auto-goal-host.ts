@@ -174,7 +174,7 @@ export function workerCommandAuthority(
         auth.incarnationId === child.AGENTSH_SESSION_SUPERVISOR_INCARNATION,
       );
     } catch (error) {
-      if (error instanceof Error && error.name === "AgentSHNoTransportAuthorityError") return false;
+      if (error.name === "AgentSHNoTransportAuthorityError") return false;
       throw error;
     }
   }
