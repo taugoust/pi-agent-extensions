@@ -7573,8 +7573,9 @@ export class TuiNativeManager {
       } catch (cause) {
         const message = (await hcRoute())
           ? (cause as Error).message
-          : "The saved Goal could not start because its Pi tmux pane is unavailable. " +
-            "No coordinator or VM was started. Reopen Pi in its tmux session, then retry Start.";
+          : "The saved Goal could not start because its Pi tmux pane is unavailable " +
+            `(${(cause as Error).message}). No coordinator or VM was started. ` +
+            "Reopen Pi in its tmux session, then retry Start.";
         const refusal = new DelegatedGoalNoEffectError(message);
         Object.defineProperty(refusal, "cause", { value: cause });
         throw refusal;
