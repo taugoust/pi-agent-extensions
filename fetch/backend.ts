@@ -138,7 +138,7 @@ export async function executeAgentSHFetch(
     "--dump-header",
     '"$headers_file"',
     "--write-out",
-    '"%output{$meta_file}%{http_code}\\n%{url_effective}\\n"',
+    '"%output{$meta_file}%{http_code}\\n%{url_effective}\\n%{http_connect}\\n"',
   ];
   for (const [name, value] of Object.entries(request.headers || {}))
     curl.push("--header", shellQuote(`${name}: ${value}`));
@@ -198,13 +198,14 @@ body_size=$(wc -c <"$body_file" | tr -d ' ')
 header_size=$(wc -c <"$headers_file" | tr -d ' ')
 http_status=$(sed -n '1p' "$meta_file")
 effective_url=$(sed -n '2p' "$meta_file")
+connect_status=$(sed -n '3p' "$meta_file")
 if [ "$header_size" -le 65536 ]; then headers_b64=$(base64 <"$headers_file" | \
 tr -d '\\r\\n'); else headers_b64=; fi
 effective_b64=$(printf %s "$effective_url" | base64 | tr -d '\\r\\n')
 error_b64=$(base64 <"$curl_error" | tr -d '\\r\\n')
-printf '\\n%s%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' ${shellQuote(token)} \
+printf '\\n%s%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' ${shellQuote(token)} \
 "$curl_status" "$body_size" "$http_status" "$header_size" \
-"$effective_b64" "$headers_b64" "$error_b64" >&2
+"$effective_b64" "$headers_b64" "$error_b64" "$connect_status" >&2
 ${publish}
 ${finalStatus}`;
 
@@ -248,6 +249,15 @@ ${finalStatus}`;
   const curlError = Buffer.from(fields[6] || "", "base64")
     .toString("utf8")
     .trim();
+  // The AgentSH proxy answers a denied CONNECT itself, so no response reached curl.
+  const connectStatus = Number(fields[7] || 0);
+  if (curlStatus !== 0 && reportedStatus === 0 && connectStatus >= 400) {
+    const disposition = connectStatus === 403 ? "denied" : "blocked";
+    throw new Error(
+      `AgentSH fetch ${disposition} for ${new URL(request.url).host}. ` +
+        `The proxy refused the connection with HTTP ${connectStatus}.`,
+    );
+  }
   const parsed = parseHeaderBlocks(headerText);
   if (parsed.status !== reportedStatus)
     throw new Error("AgentSH curl status metadata did not match the final response headers");
