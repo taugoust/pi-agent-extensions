@@ -322,3 +322,19 @@ test(
     );
   },
 );
+
+test(
+  "a parent's profile follows a switch to a provider without named accounts",
+  { timeout: 30_000 },
+  async (t) => {
+    const h = await harness(t);
+    const parent = await h.launch(h.root, CODEX, CODEX_MODEL);
+    assert.deepEqual(parent.errors, []);
+    assert.equal(h.parentProvider(parent), CODEX);
+    await parent.select(BRIDGE, BRIDGE_MODEL);
+    assert.equal(h.parentProvider(parent), BRIDGE, "the profile names the provider in use");
+    await parent.reload();
+    assert.deepEqual(errorText(parent.errors), []);
+    assert.equal(h.parentProvider(parent), BRIDGE, "reload publishes the same provider");
+  },
+);

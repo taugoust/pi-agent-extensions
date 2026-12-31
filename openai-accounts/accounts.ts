@@ -22,6 +22,7 @@ import {
   prepareSessionRoutingRequest,
   getConfiguredSessionModelReference,
   isInheritedSessionRouting,
+  physicalSessionProvider,
   resolveSessionPhysicalModelReference,
   currentOwnerRoutingProfile,
   readInheritedSessionRoutingProfile,
@@ -1867,7 +1868,16 @@ export default function accountsExtension(
           "error",
         );
       }
-    } else updateStatus(ctx, owner.results, event.model);
+    } else {
+      // A provider without named accounts uses its default login. Publish it as startup does,
+      // so the profile never keeps naming a provider the session has left.
+      const physical = physicalSessionProvider({
+        model: event.model,
+        sessionManager: ctx.sessionManager,
+      });
+      if (physical) publishRoutingProfile(owner, ctx, physical, null);
+      updateStatus(ctx, owner.results, event.model);
+    }
   });
 
   pi.on("before_agent_start", async (_event, ctx) => {
