@@ -86,13 +86,15 @@ export function worktreeOption(value: unknown): WorktreeOption | undefined {
     throw new Error("Invalid worktree options");
   return v as WorktreeOption;
 }
+/** `timeout: null` runs until done or the caller aborts. Only for work that scales with data. */
 export async function worktreeGit(
   args: string[],
   cwd: string,
   signal?: AbortSignal,
   input?: Buffer,
+  timeout: number | null = 60_000,
 ): Promise<string> {
-  const result = await gitClient(input).exec("git", args, { cwd, signal, timeout: 60_000 });
+  const result = await gitClient(input).exec("git", args, { cwd, signal, timeout });
   // A killed Git has no useful stderr. Name why it stopped instead of a bare failure (#896).
   if (result.killed)
     throw new Error(
@@ -111,7 +113,7 @@ function gitClient(input?: Buffer) {
     exec(
       command: string,
       args: string[],
-      options: { cwd?: string; signal?: AbortSignal; timeout?: number } = {},
+      options: { cwd?: string; signal?: AbortSignal; timeout?: number | null } = {},
     ): Promise<any> {
       if (command !== "git") return Promise.reject(new Error("Only Git is allowed"));
       return new Promise((resolveResult, reject) => {
@@ -162,7 +164,10 @@ function gitClient(input?: Buffer) {
           }, 1000);
           force.unref();
         };
-        const timer = setTimeout(() => stop("timeout"), options.timeout ?? 15_000);
+        const timer =
+          options.timeout === null
+            ? undefined
+            : setTimeout(() => stop("timeout"), options.timeout ?? 15_000);
         const onAbort = () => stop("aborted");
         options.signal?.addEventListener("abort", onAbort, { once: true });
         if (options.signal?.aborted) onAbort();
