@@ -83,8 +83,9 @@ collected either way.
 `null` means unlimited. Per-goal limits win over these. The limits also have named options under
 `extensions.workflows.goal.continuationLimits`.
 
-`extensions.workflows.goal.experimental.piAutoCoordinator` (default `false`) runs new saved Goal
-coordinators in a Pi Auto VM. It needs `PI_AUTO_GOAL_WORKER_BIN`, which the supervised `pi` launcher
+`extensions.workflows.goal.experimental.piAutoCoordinator` (default `null`) runs new saved Goal
+coordinators in a Pi Auto VM. Unset selects Pi Auto under authenticated local full AgentSH and
+native otherwise. Explicit false opts out. It needs `PI_AUTO_GOAL_WORKER_BIN`, which the supervised `pi` launcher
 from nix-config sets. See [Pi Auto Goals](../workflows/pi-auto-daily.md).
 
 `extensions.workflows.settings.worktree` writes `pi-worktree.json`
