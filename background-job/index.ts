@@ -998,8 +998,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
     const ancestryRoot = nativeTuiStateRoot(process.env, homedir());
     const readAncestry = createJobAncestryReader(ancestryRoot, owner);
     let readonlyJobs!: HarnessReadOnlyJobs;
-    const assertReadonlyOwner = () => {
+    const assertReadonlyOwner = (requestedOwner = owner) => {
       if (
+        requestedOwner !== owner ||
         sessionContext !== ctx ||
         sessionId(ctx) !== owner ||
         harnessReadOnly.jobs !== readonlyJobs
@@ -1038,10 +1039,21 @@ export default function backgroundJob(pi: ExtensionAPI) {
     readonlyJobs = {
       protocol: HARNESS_READONLY_PROTOCOL,
       sessionId: owner,
-      async list(input) {
-        if (input.sessionId !== owner)
-          throw new Error("Read-only jobs unavailable for this Pi session");
+      async watches(input) {
+        assertReadonlyOwner(input.sessionId);
+        const watches = new WatchManager(await readonlyManager(), owner);
+        const records = await watches.list();
         assertReadonlyOwner();
+        return records
+          .filter((watch) => watch.child_id === undefined && watches.running(watch.watch_id))
+          .map((watch) => ({
+            watchId: watch.watch_id,
+            name: watch.label,
+            ...(watch.log_path ? { logPath: watch.log_path } : {}),
+          }));
+      },
+      async list(input) {
+        assertReadonlyOwner(input.sessionId);
         const limit = input.limit ?? 50;
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
           throw new Error("Invalid read-only jobs page");
@@ -1178,9 +1190,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
         return revision.stamp("list", page, view, started, first);
       },
       async output(input) {
-        if (input.sessionId !== owner)
-          throw new Error("Read-only jobs unavailable for this Pi session");
-        assertReadonlyOwner();
+        assertReadonlyOwner(input.sessionId);
         if (
           !/^job-[0-9a-f]{24}$/.test(input.jobId) ||
           (input.maxBytes !== undefined &&
