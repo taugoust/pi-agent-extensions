@@ -262,7 +262,7 @@ test("Goal display keeps receipt identity separate from unknown physical state",
   assert.deepEqual(refused.vm, []);
 });
 
-test("Pi Auto Resume uses only the exact authenticated prior journal context", async () => {
+test("Pi Auto Resume fences pending publication and uses the exact prior journal", async () => {
   const manager: any = Object.create(TuiNativeManager.prototype);
   const evidence = launchEvidence() as any;
   const resumeDraftId = evidence.status.draft_id;
@@ -313,12 +313,27 @@ test("Pi Auto Resume uses only the exact authenticated prior journal context", a
     return journal;
   };
   manager.piAuto.preparePiAutoGoalOrigins = async () => [repository];
-  const continuity = await manager.piAuto.piAutoGoalContinuity(
+  const resume = () =>
+    manager.piAuto.preparePiAutoGoalResume(
+      "owner",
+      { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
+      "goal",
+      evidence.originBindings,
+    );
+  const { withGoalPublication } = await import("./goal-publication.ts");
+  let release!: () => void;
+  const applying = withGoalPublication(
     "owner",
-    { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
-    "goal",
-    evidence.originBindings,
+    { action: "apply", draft_id: resumeDraftId },
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
   );
+  await assert.rejects(resume());
+  release();
+  await applying;
+  const continuity = await resume();
   assert.equal(continuity.piAutoContinuity.resumeDraftId, resumeDraftId);
   assert.equal(continuity.piAutoContinuity.priorResourceRecordPath, priorRecordPath);
   assert.equal(continuity.piAutoContinuity.priorManifestPath, priorManifestPath);
