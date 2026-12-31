@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { userInfo } from "node:os";
 import { posix as posixPath } from "node:path";
-import { redactCommandLine } from "../shared/redact-command.ts";
+import { redactCommandLine, redactStrings } from "../shared/redact-command.ts";
 import { step, type ClassifierVerdict, type Event, type State } from "./classifier-machine.js";
 import {
   approvalTranscript,
@@ -502,7 +502,7 @@ export function classifierRequest(
     item.truncated ||= Boolean(source?.truncated);
   });
   const draftEgress = draftEgressContextFields(approval);
-  return {
+  return redactStrings({
     request: {
       kind: (approval.kind || "").trim(),
       ...(draftEgress || {}),
@@ -534,7 +534,7 @@ export function classifierRequest(
     recent_tool_calls: transcript.recent_tool_calls,
     subagent_task: transcript.subagent_task,
     ...(transcript.subagent_context ? { subagent_context: transcript.subagent_context } : {}),
-  };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -902,7 +902,7 @@ function boundedText(value: string, limit = ORIGIN_TEXT_LIMIT) {
  * none of its fields are usable. Strings and the arg count are bounded.
  */
 function auditOrigin(approval: ApprovalRequest): AutoDecisionOrigin | undefined {
-  const origin = originOf(approval);
+  const origin = redactStrings(originOf(approval));
   if (!origin) return undefined;
   const command = text(origin.command);
   const args = stringList(origin.args)
@@ -934,7 +934,7 @@ export function autoDecisionRecord(
   now = new Date(),
 ): AutoDecisionRecord {
   const origin = auditOrigin(approval);
-  return {
+  return redactStrings({
     timestamp: now.toISOString(),
     approval_id: approval.id,
     kind: approval.kind,
@@ -950,7 +950,7 @@ export function autoDecisionRecord(
           `${requester.cwd ? ` in ${requester.cwd}` : ""}`
         : "parent",
     ...(origin ? { origin } : {}),
-  };
+  });
 }
 
 /** Append one JSON line. A failed write does not block the approval. */
