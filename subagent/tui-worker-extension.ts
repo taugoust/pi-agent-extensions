@@ -146,17 +146,20 @@ function coordinatorCompactTokens(): number {
   return Number.isSafeInteger(raw) && raw > 0 ? raw : COORDINATOR_COMPACT_TOKENS;
 }
 
-/** Bundle entry. In Pi Auto Goal worker mode the bundle and the Goal helper
- * (pi-auto-goal-worker.ts) are both loaded. Only the helper starts the worker,
- * after it has validated its pins; a second start registers every tool twice. */
-export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void> {
-  if (process.env.PI_AUTO_GOAL_WORKER === "1") return;
-  await startTuiWorker(pi);
+// Pi loads every extension entry in its own module graph, so this mark is process-wide.
+const WORKER_STARTED = Symbol.for("pi-agent-extensions.tui-worker-started");
+
+/** Whether a worker entry of this Pi process already started its worker. pi-auto loads
+ * the bundle (with this entry) and the Pi Auto Goal helper; the helper must not start
+ * a second worker, and only the bundle's graph sees the sandbox's live transport. */
+export function tuiWorkerStartedInProcess(): boolean {
+  return (globalThis as Record<symbol, unknown>)[WORKER_STARTED] === true;
 }
 
-export async function startTuiWorker(pi: ExtensionAPI): Promise<void> {
+export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void> {
   const manifestPath = process.env[TUI_WORKER_MANIFEST_ENV];
   if (!manifestPath) return;
+  (globalThis as Record<symbol, unknown>)[WORKER_STARTED] = true;
   configureGoalBackend(readExtensionDefaults("workflows").goals as GoalBackendSettings | undefined);
   const launchManifest =
     process.env.PI_DEDICATED_GOAL_CHILD === "1"

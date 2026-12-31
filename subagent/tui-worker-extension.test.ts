@@ -925,26 +925,3 @@ test("only an accepted goal_complete counts as a completion to prove", () => {
     false,
   );
 });
-
-test("the bundle worker entry leaves Pi Auto Goal workers to the Goal helper", async () => {
-  const previous = {
-    manifest: process.env.PI_TUI_WORKER_MANIFEST,
-    goalWorker: process.env.PI_AUTO_GOAL_WORKER,
-  };
-  const calls: string[] = [];
-  const pi = new Proxy({}, { get: (_target, name) => () => calls.push(String(name)) });
-  try {
-    process.env.PI_TUI_WORKER_MANIFEST = join(tmpdir(), "pi-auto-goal-worker", "manifest.json");
-    process.env.PI_AUTO_GOAL_WORKER = "1";
-    // pi-auto loads the bundle and the helper; the helper alone starts the worker.
-    await workerExtension(pi as any);
-    assert.deepEqual(calls, []);
-  } finally {
-    for (const [key, value] of [
-      ["PI_TUI_WORKER_MANIFEST", previous.manifest],
-      ["PI_AUTO_GOAL_WORKER", previous.goalWorker],
-    ] as const)
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-  }
-});
