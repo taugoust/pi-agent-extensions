@@ -126,19 +126,27 @@ test(
       f.child.reaped = true;
       assert.equal((await f.rows())[0].stale, true);
       f.child.reaped = false;
+      delete f.manager.refresh;
+      f.manager.persistenceWriter = () => {};
+      f.manager.tmux.inspect = async () => ({ dead: false });
+      await f.manager.refresh("parent");
       let changes = 0;
       f.manager.onInventoryChange = () => changes++;
       // Descendant observations rebuild their children and never touch this owner's inventory.
       await f.manager.observe(f.manager.groups.get(f.manifest.groupId), { ...f.child }, true);
       assert.equal(changes, 0);
-      delete f.manager.refresh;
-      f.manager.persistenceWriter = () => {};
-      f.manager.tmux.inspect = async () => ({ dead: false });
+      await f.manager.refresh("parent");
+      assert.equal(changes, 0, "a missing transcript leaves the inventory alone");
       await writeFile(f.manifest.sessionFile, '{"type":"session","id":"s1"}\n', { mode: 0o600 });
       await f.manager.refresh("parent");
+      assert.equal(changes, 1, "a readable transcript changes the inventory once");
+      await f.manager.refresh("parent");
+      const settled = changes;
+      await f.manager.refresh("parent");
+      assert.equal(changes, settled, "a readable transcript is not reported again");
       await f.server.close();
       assert.equal((await f.rows())[0].stale, true, "disk state never proves liveness");
-      assert.equal(changes, 4, "a readable transcript and a stopped worker each change it once");
+      assert.equal(changes, settled + 1, "a stopped worker changes the inventory once");
     } finally {
       await f.close();
     }

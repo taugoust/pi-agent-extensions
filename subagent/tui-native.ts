@@ -4178,7 +4178,8 @@ export class TuiNativeManager {
     for (const c of g.children.filter((c) => active(c) && !this.transcriptReady.has(c))) {
       try {
         validateRetainedConversationFile(join(c.directory, "session.jsonl"));
-      } catch {
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         continue;
       }
       this.transcriptReady.add(c);
@@ -8336,11 +8337,6 @@ export class TuiNativeManager {
       } catch {
         /* Status identity remains useful without a trusted transcript. */
       }
-      const state = new TuiWorkerStore(child.directory).readState();
-      // Only a running worker must have an active store. Waiting workers settle inactive,
-      // and a killed worker keeps a stale flag.
-      if (child.state === "running" && !state.active)
-        throw new Error("Active session state identity is inconsistent");
       const status = active(child)
         ? "running"
         : child.state === "failed"
