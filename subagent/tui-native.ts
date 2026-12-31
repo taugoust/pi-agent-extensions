@@ -4198,13 +4198,9 @@ export class TuiNativeManager {
     if (this.unreadableTranscripts.has(c)) return;
     this.unreadableTranscripts.add(c);
     const cause = error instanceof Error ? error.message : String(error);
-    try {
-      this.reportTerminalFailure?.(
-        `Transcript for ${g.id}/${c.childId} is not readable. ${cause} The child stays not ready.`,
-      );
-    } catch {
-      /* The child stays not ready either way. */
-    }
+    this.reportTerminalFailure?.(
+      `Transcript for ${g.id}/${c.childId} is not readable. ${cause} The child stays not ready.`,
+    );
   }
   private recordObservationError(c: Child, error?: string): void {
     const code = this.goalPromptCompactionBlockCode(c);
