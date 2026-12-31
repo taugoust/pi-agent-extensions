@@ -121,6 +121,24 @@ assert.equal(
   "unavailable",
 );
 const common = { method: "GET", timeoutMs: 5000, cwd: os.tmpdir(), toolCallId: "fetch-check" };
+for (const failureKind of ["policy_or_approval_denial", "pre_exec_enforcement"]) {
+  const failure = {
+    commandStarted: false,
+    failureKind,
+    policyRule: "fixture-rule",
+    message: "Fixture rule message",
+    source: "top-level",
+  };
+  let executions = 0;
+  await assert.rejects(
+    backend.executeAgentSHFetch(
+      { ...api, exec: async () => (executions++, { normalizedFailure: failure, stderr: "" }) },
+      { ...common, url: base + "/small", maxBodyBytes: 1024 },
+    ),
+    (error) => error.cause === failure,
+  );
+  assert.equal(executions, 1);
+}
 const small = await backend.executeAgentSHFetch(api, {
   ...common,
   url: base + "/small",
